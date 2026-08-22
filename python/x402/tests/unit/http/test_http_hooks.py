@@ -24,6 +24,7 @@ from x402.schemas import (
     PaymentPayload,
     PaymentRequirements,
     ResourceConfig,
+    ResourceInfo,
     SettleResponse,
     VerifyResponse,
 )
@@ -139,6 +140,7 @@ class TestOnProtectedRequest:
             _requirements, _resource, error, _extensions, **_kwargs
         ):
             return PaymentRequired(
+                resource=ResourceInfo(url="https://example.com/resource"),
                 x402_version=2,
                 error=error,
                 accepts=requirements,
