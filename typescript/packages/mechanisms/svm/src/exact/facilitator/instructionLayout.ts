@@ -127,13 +127,14 @@ export type PartitionedInstructions = {
 
 /**
  * Strips Lighthouse guards, then at most one allowlisted preflight block and one postflight block.
- * ComputeLimit, ComputePrice, TransferChecked, and Memo must then follow that order.
+ * ComputeLimit, ComputePrice, TransferChecked, and Memo must then follow that order and must not
+ * reference the fee payer.
  *
  * @param instructions - Decompiled top-level instructions
  * @param options - Scheme options; only the allowlists are read (empty/unset never match)
  * @param options.preflightInstructionAllowlist - Tuples allowed before the protocol instructions
  * @param options.postflightInstructionAllowlist - Tuples allowed after the protocol instructions
- * @param feePayerAddress - Facilitator fee payer that matched blocks must not reference
+ * @param feePayerAddress - Facilitator fee payer that matched blocks and protocol instructions must not reference
  * @param version - Transaction message version (v1 has no ComputeBudget prefix)
  * @returns The protocol instructions, or the first error reason encountered
  */
@@ -191,6 +192,11 @@ export function resolveProtocolLayout(
   for (const ix of rest) {
     const role = classify(ix);
     if (role === "unknown") return { errorReason: Errors.ErrUnknownInstruction };
+    try {
+      assertFeePayerIsolatedFromInstructions([ix], feePayerAddress);
+    } catch {
+      return { errorReason: Errors.ErrFeePayerTransferringFunds };
+    }
     if (role === "memo" && found.memo) {
       memoCount++;
       continue;
