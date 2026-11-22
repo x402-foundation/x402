@@ -203,8 +203,9 @@ def resolve_protocol_layout(
     from the back (each must be fee-payer-isolated, guards included, since it is
     operator-configured arbitrary code), then partitions the rest: protocol
     instructions (compute limit -> compute price -> transfer -> optional memo(s))
-    must keep that relative order, guards may appear anywhere, and any other
-    program, duplicate/out-of-order protocol instruction or missing transfer is rejected.
+    must keep that relative order and must not reference the fee payer, guards
+    may appear anywhere, and any other program, duplicate/out-of-order protocol
+    instruction or missing transfer is rejected.
 
     Raises:
         LayoutError: with the invalid reason.
@@ -238,6 +239,8 @@ def resolve_protocol_layout(
         role = _classify(static_accounts, ix)
         if role is InstructionRole.UNKNOWN:
             raise LayoutError(ERR_UNKNOWN_INSTRUCTION)
+        if not _is_fee_payer_isolated(static_accounts, [ix], fee_payer):
+            raise LayoutError(ERR_FEE_PAYER_TRANSFERRING)
         if role is InstructionRole.MEMO and role in found:
             memo_count += 1
             continue
