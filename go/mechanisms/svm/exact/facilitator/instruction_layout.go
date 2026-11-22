@@ -80,12 +80,28 @@ type partitionedInstructions struct {
 	memoCount int
 }
 
+// ReferencesFeePayer reports whether inst invokes or lists feePayer. It compares
+// the keys the message has loaded and skips indexes into unresolved lookup
+// tables: the fee payer is a static signer, so no lookup-table entry can hold it.
+func ReferencesFeePayer(tx *solana.Transaction, inst solana.CompiledInstruction, feePayer solana.PublicKey) bool {
+	keys := tx.Message.AccountKeys
+	for _, idx := range append([]uint16{inst.ProgramIDIndex}, inst.Accounts...) {
+		if int(idx) < len(keys) && keys[idx].Equals(feePayer) {
+			return true
+		}
+	}
+	return false
+}
+
 // partitionProtocolInstructions finds the protocol instructions (ComputeLimit,
 // ComputePrice, TransferChecked, optional Memo(s), in that relative order) by
-// identity. Permitted Lighthouse assertion variants may appear anywhere as guards.
-// Any other program, a duplicate or out-of-order protocol instruction, or a missing
-// transfer returns an error whose message is the invalid reason.
-func partitionProtocolInstructions(tx *solana.Transaction, instructions []solana.CompiledInstruction) (*partitionedInstructions, error) {
+// identity. Protocol instructions must not reference the fee payer. Permitted
+// Lighthouse assertion variants may appear anywhere as guards. Any other program,
+// a duplicate or out-of-order protocol instruction, or a missing transfer returns
+// an error whose message is the invalid reason.
+func partitionProtocolInstructions(
+	tx *solana.Transaction, instructions []solana.CompiledInstruction, feePayer solana.PublicKey,
+) (*partitionedInstructions, error) {
 	var found [kindMemo + 1]*solana.CompiledInstruction
 	memoCount := 0
 	next := kindComputeLimit
@@ -100,6 +116,8 @@ func partitionProtocolInstructions(tx *solana.Transaction, instructions []solana
 			continue
 		case kind == kindUnknown:
 			return nil, errors.New(ErrUnknownInstruction)
+		case ReferencesFeePayer(tx, *inst, feePayer):
+			return nil, errors.New(ErrFeePayerTransferringFunds)
 		case kind == kindMemo && found[kindMemo] != nil:
 			memoCount++
 			continue
@@ -208,7 +226,7 @@ func (f *ExactSvmScheme) resolveProtocolLayout(tx *solana.Transaction, feePayer 
 			break
 		}
 	}
-	return partitionProtocolInstructions(tx, instructions)
+	return partitionProtocolInstructions(tx, instructions, feePayer)
 }
 
 // stripAssertionGuards enforces the shared assertion-only, fee-payer-isolated guard policy.
