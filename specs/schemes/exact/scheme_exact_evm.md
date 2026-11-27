@@ -324,7 +324,7 @@ The Delegation Manager validates the delegation authority and calls the delegato
 
 ## 4. AssetTransferMethod: `transaction-proof`
 
-The `transaction-proof` asset transfer method lets the client pay with any ERC-20 token or native ETH by broadcasting the transfer itself. It is defined network-agnostically in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md), which specifies the payload, the binding object, the request binding, the settle ordering, replay and retention, and the error codes. This section defines only the EVM binding.
+The `transaction-proof` asset transfer method lets the client pay with any ERC-20 token or native ETH by broadcasting the transfer itself. It is defined network-agnostically in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md), which specifies the binding modes, payload shapes, binding objects, request binding, settle ordering, replay and retention, and error codes. This section defines only the EVM binding.
 
 The method is client-submitted and MUST use the `upfront` payment flow. The facilitator submits no transaction and needs no funds.
 
@@ -336,11 +336,19 @@ The method is client-submitted and MUST use the `upfront` payment flow. The faci
 | `payer`, `payTo`, `asset` | 20-byte address as `0x`-prefixed lowercase hex. |
 | Native ETH | `asset` is the [ERC-7528](https://eips.ethereum.org/EIPS/eip-7528) address `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. |
 
-Wire values MAY use EIP-55 checksum casing. Implementations MUST lowercase them for the binding object and the consumption key, which is `eip155:<chainId>:<transactionId>`.
+Wire values MAY use EIP-55 checksum casing. Implementations MUST lowercase them for binding objects and the consumption key, which is `eip155:<chainId>:<transactionId>`.
+
+### Supported Binding Modes
+
+This EVM binding supports **`signature`** (default) and **`instrument`**. Facilitators advertise the modes they support in `/supported` as `kinds[].extra.bindingModes` (a non-empty subset of `["signature", "instrument"]`).
+
+- **`signature`** (default when `extra.bindingMode` is omitted): usable with static `402` responses and a shared `payTo`. Uses EIP-191 `personal_sign` as defined in [Signature](#signature).
+- **`instrument`**: **single-use `payTo` addresses only** (such as a cross-chain delivery deposit address or per-challenge address). Shared `payTo` with `extra.depositMemo` is not supported on EVM. This document defines no standalone `payTo`-allocation or off-chain credential format, so `instrument` on EVM is usable only with a delivery method or specification that defines them. The client broadcasts a plain ERC-20 or native ETH transfer to `payTo` and presents `{ "transactionId": "0x..." }`.
+- **`commitment`** is not defined for EVM. EVM has no native transaction memo field, and calldata suffixes break native ETH transfers to contracts without `fallback()`, strict ERC-20 contracts, and ERC-4337 smart accounts.
 
 ### Signature
 
-The payer signs the binding bytes with [EIP-191](https://eips.ethereum.org/EIPS/eip-191) `personal_sign`, and `signature` is the `0x`-prefixed hex signature. The facilitator accepts it when either:
+In `signature` mode, the payer signs the binding bytes with [EIP-191](https://eips.ethereum.org/EIPS/eip-191) `personal_sign`, and `signature` is the `0x`-prefixed hex signature. The facilitator accepts it when either:
 
 - `ecrecover` over the EIP-191 message hash returns `payer`, or
 - `payer` has code and [ERC-1271](https://eips.ethereum.org/EIPS/eip-1271) `isValidSignature(hash, signature)` returns `0x1626ba7e`.
@@ -349,12 +357,12 @@ This covers EOAs, EIP-7702 accounts and smart contract accounts such as ERC-4337
 
 ### Transfer Identification
 
-The transaction receipt `status` MUST be `1`. Then:
+The transaction receipt `status` MUST be `1`. Let `expectedPayTo` be `paymentRequirements.payTo` in `signature` mode, or `accepted.payTo` in `instrument` mode. Then:
 
-- **ERC-20**: the receipt MUST contain a `Transfer(address indexed from, address indexed to, uint256 value)` log emitted by `asset` with `from == payer`, `to == payTo` and `value >= amount`. The log's `from` identifies the payer, not `tx.from`, so transfers executed by smart accounts through bundlers or relayers qualify.
+- **ERC-20**: the receipt MUST contain a `Transfer(address indexed from, address indexed to, uint256 value)` log emitted by `asset` with `to == expectedPayTo` and `value >= amount`. In `signature` mode, the log's `from` MUST equal `payload.payer`; in `instrument` mode, the log's `from` is reported as `payer` in `SettlementResponse`. Using the log's `from` rather than `tx.from` ensures transfers executed by smart accounts through bundlers or relayers qualify.
 - **Native ETH**:
-  - **Top-level transfer** (always accepted): `tx.from == payer`, `tx.to == payTo` and `tx.value >= amount`. Covers EOAs and EIP-7702 accounts that send the top-level transaction themselves, using only `eth_getTransactionByHash` and `eth_getTransactionReceipt`.
-  - **Internal transfer** (accepted only when `paymentRequirements.extra.internalNativeTransfers` is `true`): when the top-level check does not match, the facilitator inspects the transaction's execution call trace (e.g. `debug_traceTransaction` with `callTracer`, or `trace_transaction`). The trace MUST contain a `CALL` frame (`DELEGATECALL` and `CALLCODE` MUST NOT match) with `from == payer`, `to == payTo` and `value >= amount`, such that neither that frame nor any ancestor call frame reverted. Requiring the full ancestor path to succeed handles contracts such as ERC-4337 `EntryPoint`, where `receipt.status` can be `1` even though an inner `UserOperation` reverted.
+  - **Top-level transfer** (always accepted): `tx.to == expectedPayTo` and `tx.value >= amount`. In `signature` mode, `tx.from` MUST equal `payload.payer`; in `instrument` mode, `tx.from` is reported as `payer`. Covers EOAs and EIP-7702 accounts that send the top-level transaction themselves, using only `eth_getTransactionByHash` and `eth_getTransactionReceipt`.
+  - **Internal transfer** (accepted only when `paymentRequirements.extra.internalNativeTransfers` is `true`): when the top-level check does not match, the facilitator inspects the transaction's execution call trace (e.g. `debug_traceTransaction` with `callTracer`, or `trace_transaction`). The trace MUST contain a `CALL` frame (`DELEGATECALL` and `CALLCODE` MUST NOT match) with `to == expectedPayTo` and `value >= amount` (and `from == payload.payer` in `signature` mode), such that neither that frame nor any ancestor call frame reverted. In `instrument` mode, the matching frame's `from` is reported as `payer`. Requiring the full ancestor path to succeed handles contracts such as ERC-4337 `EntryPoint`, where `receipt.status` can be `1` even though an inner `UserOperation` reverted.
 
 ### `extra.internalNativeTransfers`
 
@@ -364,21 +372,23 @@ Internal ETH transfers leave no log in `eth_getTransactionReceipt`, so verifying
 - **Resource server (`PaymentRequirements.extra`)**: MAY set `"internalNativeTransfers": true` on a native ETH `accepts[]` entry only when its facilitator advertises `"internalNativeTransfers": true` in `/supported` for `network`.
 - **Client**: an account that moves native ETH via an internal call (such as an ERC-4337 account or Safe, as opposed to an EOA or top-level EIP-7702 sender) MUST NOT select a native ETH `transaction-proof` entry unless `extra.internalNativeTransfers` is `true`.
 
-`extra.internalNativeTransfers` is optional (boolean, default `false`). As defined in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#binding), the signed binding object covers `extra.requestHash` but no other `extra` field. Top-level transfers remain trace-free even when `extra.internalNativeTransfers` is `true`.
+`extra.internalNativeTransfers` is optional (boolean, default `false`). As defined in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#binding-modes), the signed binding object covers `extra.requestHash` but no other `extra` field. Top-level transfers remain trace-free even when `extra.internalNativeTransfers` is `true`.
 
 ### Finality
 
 A transaction is final when its block is at least the facilitator's configured confirmation depth below the chain head, or when the facilitator uses the `safe` or `finalized` block tag and the block is at or below it. The facilitator chooses the policy per network. `blockTime` is the including block's `timestamp`.
 
-Resource servers SHOULD set `maxTimeoutSeconds` well above the time the facilitator's policy takes to reach finality on the network. 
+Resource servers SHOULD set `maxTimeoutSeconds` well above the time the facilitator's policy takes to reach finality on the network.
 
 ### Account Requirements
 
 - **Payer**: holds at least `amount` of `asset`, and native ETH for gas unless a paymaster or relayer sponsors it.
-- `payTo`: receives `asset` only through `transaction-proof`, unless the facilitator records other methods' settlements to it (see [Resource Server](./scheme_exact_transaction_proof.md#resource-server)). A native transfer to a contract that rejects ETH reverts and moves no funds.
+- **`payTo`**: in `signature` mode, receives `asset` only through `transaction-proof`, unless the facilitator records other methods' settlements to it (see [Resource Server](./scheme_exact_transaction_proof.md#resource-server)). In `instrument` mode, MUST be a fresh single-use address per challenge. A native transfer to a contract that rejects ETH reverts and moves no funds.
 - **Facilitator**: an RPC endpoint for the network, plus call-tracing support (`debug_traceTransaction` with `callTracer`, or `trace_transaction`) over blocks within its maximum proof age when advertising `extra.internalNativeTransfers: true`. It holds and spends no funds.
 
-### Example
+### Example (`signature` mode)
+
+`extra.bindingMode` is omitted and defaults to `"signature"`.
 
 `PaymentPayload`:
 
@@ -601,7 +611,7 @@ contract x402ExactPermit2Proxy {
 
 | Version | Date       | Changes                                                                                   | Authors                  |
 | ------- | ---------- | ----------------------------------------------------------------------------------------- | ------------------------ |
-| v1.3    | 2026-11-11 | `transaction-proof` asset transfer method                                                 | @phdargen                |
+| v1.3    | 2026-11-29 | `transaction-proof` asset transfer method                                                 | @phdargen @alftom @IkerAlus                |
 | v1.2    | 2026-03-13 | `erc7710` asset transfer method ([#732](https://github.com/x402-foundation/x402/pull/732)) | @danfinlay               |
 | v1.1    | 2026-01-08 | `permit2` asset transfer method ([#769](https://github.com/x402-foundation/x402/pull/769)) | @fabrice-cheng  |
 | v1.0    | 2025-12-11 | Initial v2 spec ([#705](https://github.com/x402-foundation/x402/pull/705))                 | @CarsonRoscoe            |
