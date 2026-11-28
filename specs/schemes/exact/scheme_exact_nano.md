@@ -6,8 +6,9 @@
 
 ## Supported Networks
 
-- `nano:mainnet` — Nano mainnet (Main network)
-- `nano:*` — Any other Nano network
+- `nano:mainnet` — Nano Mainnet (Main network)
+- `nano:betanet` — Nano Betanet (Beta network)
+- `nano:testnet` — Nano Testnet (Test network)
 
 ## Summary
 
@@ -138,7 +139,7 @@ For the **`Facilitator`** to verify a payment in the `exact` scheme, these check
 
 1. **x402 Version Check** - `PaymentPayload.x402Version` MUST be equal to any of the **`Facilitator`**'s supported x402 versions.
 2. **Scheme Check** - `PaymentPayload.accepted.scheme` and `PaymentRequirements.scheme` MUST have the value `exact`.
-3. **Network Supported Check** - `PaymentPayload.accepted.network` and `PaymentRequirements.network` MUST be prefixed with `nano:`.
+3. **Network Supported Check** - `PaymentPayload.accepted.network` and `PaymentRequirements.network` MUST be one of the Supported Networks.
 4. **Network Mismatch Check** - `PaymentPayload.accepted.network` and `PaymentRequirements.network` MUST be equal.
 5. **Asset Check** - `PaymentPayload.accepted.asset` and `PaymentRequirements.asset` MUST have the value `XNO`.
 6. **Amount Check** - `PaymentPayload.accepted.amount` and `PaymentRequirements.amount` MUST be equal.
