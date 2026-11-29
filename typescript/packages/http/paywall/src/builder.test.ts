@@ -192,29 +192,42 @@ describe("PaywallBuilder", () => {
       expect(html).toMatch(/SVM Paywall/);
     });
 
-    it("puts the requirement the handler was picked for first in accepts", () => {
+    describe("accepts order passed to the handler", () => {
+      const evm = mockPaymentRequired.accepts[0];
       const solana = {
         scheme: "exact",
-        network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+        network: "solana:5eykt",
         asset: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         amount: "100000",
         payTo: "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHEBg4",
         maxTimeoutSeconds: 60,
       };
-      const base = { ...mockPaymentRequired.accepts[0], network: "eip155:8453" };
-      const paymentRequired = { ...mockPaymentRequired, accepts: [solana, base] };
+      const paymentRequired = { ...mockPaymentRequired, accepts: [solana, evm] };
 
-      const handler: PaywallNetworkHandler = {
-        supports: req => req.network.startsWith("eip155:"),
-        generateHtml: vi.fn(() => "<html></html>"),
+      const renderWith = (supports: PaywallNetworkHandler["supports"]) => {
+        const handler: PaywallNetworkHandler = {
+          supports,
+          generateHtml: vi.fn(() => "<html></html>"),
+        };
+        createPaywall().withNetwork(handler).build().generateHtml(paymentRequired);
+        return handler.generateHtml;
       };
-      createPaywall().withNetwork(handler).build().generateHtml(paymentRequired);
 
-      expect(handler.generateHtml).toHaveBeenCalledWith(
-        base,
-        { ...paymentRequired, accepts: [base, solana] },
-        {},
-      );
+      it("moves the requirement the handler was picked for to the front", () => {
+        const generateHtml = renderWith(req => req.network.startsWith("eip155:"));
+
+        expect(generateHtml).toHaveBeenCalledWith(
+          evm,
+          { ...paymentRequired, accepts: [evm, solana] },
+          {},
+        );
+      });
+
+      it("keeps the order when the first requirement has a handler", () => {
+        const generateHtml = renderWith(() => true);
+
+        expect(generateHtml).toHaveBeenCalledWith(solana, paymentRequired, {});
+      });
     });
 
     it("throws when no handler matches", () => {
