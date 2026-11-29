@@ -8,7 +8,7 @@
  * changes no state.
  */
 
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { buildTopUpPaymentChannelTransaction, parseU64 } from "../../payment-channels/open";
 import { requireTokenProgramHint } from "../../payment-channels/requirements";
@@ -38,7 +38,7 @@ export interface BatchBuildArgs {
   signer: BatchClientSigner;
   channel: BatchTrackedChannel;
   /** The route's batch-settlement requirements. */
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
 }
 
 /** Inputs of a builder that signs a transaction. */

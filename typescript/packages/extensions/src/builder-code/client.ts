@@ -5,7 +5,7 @@
  */
 
 import type { ClientExtension } from "@x402/core/client";
-import type { PaymentPayload, PaymentRequired } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2 } from "@x402/core/types";
 import { BUILDER_CODE, BUILDER_CODE_PATTERN, MAX_CLIENT_SERVICE_CODES } from "./types";
 
 /**
@@ -57,7 +57,10 @@ export class BuilderCodeClientExtension implements ClientExtension {
    * @param _ - Server payment requirements; core merges server extension data
    * @returns Payment payload with builder-code extension data
    */
-  async enrichPaymentPayload(payload: PaymentPayload, _: PaymentRequired): Promise<PaymentPayload> {
+  async enrichPaymentPayload(
+    payload: PaymentPayloadV2,
+    _: PaymentRequiredV2,
+  ): Promise<PaymentPayloadV2> {
     return {
       ...payload,
       extensions: {

@@ -1,8 +1,8 @@
 import {
   SchemeNetworkClient,
   SchemeClientHooks,
-  PaymentRequired,
-  PaymentRequirements,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
   PaymentPayloadResult,
   PaymentPayloadContext,
   SettleResponse,
@@ -126,8 +126,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
    * @returns A {@link PaymentPayloadResult} ready to be sent as the `X-PAYMENT` header.
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
     context?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult> {
     const deps = this.deps();
@@ -267,7 +267,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
    * @param paymentRequired - The decoded 402 response body.
    * @returns `true` if local state was successfully resynced and a retry is warranted.
    */
-  async processCorrectivePaymentRequired(paymentRequired: PaymentRequired): Promise<boolean> {
+  async processCorrectivePaymentRequired(paymentRequired: PaymentRequiredV2): Promise<boolean> {
     return processCorrectivePaymentRequired(this.deps(), paymentRequired);
   }
 
@@ -278,7 +278,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
    * @param paymentRequirements - Server payment requirements for the channel.
    * @returns The channel config that uniquely identifies the payment channel.
    */
-  buildChannelConfig(paymentRequirements: PaymentRequirements): ChannelConfig {
+  buildChannelConfig(paymentRequirements: PaymentRequirementsV2): ChannelConfig {
     return buildChannelConfig(this.deps(), paymentRequirements);
   }
 
@@ -340,7 +340,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
    * @returns Voucher-only payment payload.
    */
   private async createVoucherPayload(
-    x402Version: number,
+    x402Version: 2,
     channelId: `0x${string}`,
     maxClaimableAmount: string,
     network: string,

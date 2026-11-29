@@ -1,4 +1,4 @@
-import type { PaymentPayload, PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, VerifyResponse } from "@x402/core/types";
 import {
   errorMessage,
   hasSplits,
@@ -108,8 +108,8 @@ export type TransferExecutorVerification =
  */
 export async function verifyTransferExecutor(
   ctx: TransferExecutorContext,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
 ): Promise<TransferExecutorVerification> {
   const requirementsFailure = validateExactRequirements(payload, requirements, {
     aliasPolicy: ctx.aliasPolicy,
@@ -196,7 +196,7 @@ function canReadCustomFees(
  */
 async function checkTokenCustomFees(
   signer: Required<Pick<FacilitatorHederaSigner, "getTokenCustomFees">>,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   payer: string,
 ): Promise<TransferExecutorVerification | undefined> {
   const { network, asset } = requirements;
@@ -227,7 +227,7 @@ async function checkTokenCustomFees(
 async function verifyEnabledTransfer(
   signer: TransferExecutorSigner,
   config: HederaTransferExecutorConfig,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   transfer: ExactHederaTransferExecutorPayload,
 ): Promise<TransferExecutorVerification> {
   const { network, asset } = requirements;

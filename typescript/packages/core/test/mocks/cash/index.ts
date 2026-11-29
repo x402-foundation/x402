@@ -8,7 +8,7 @@ import {
   SchemeNetworkFacilitator,
   SchemeNetworkServer,
 } from "../../../src/types/mechanisms";
-import { PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "../../../src/types/payments";
 import { Price, AssetAmount, Network } from "../../../src/types";
 
 /**
@@ -44,8 +44,8 @@ export class CashSchemeNetworkClient implements SchemeNetworkClient {
    */
   createPaymentPayload(
     x402Version: number,
-    requirements: PaymentRequirements,
-  ): Promise<PaymentPayload> {
+    requirements: PaymentRequirementsV2,
+  ): Promise<PaymentPayloadV2> {
     return Promise.resolve({
       x402Version: 2,
       scheme: requirements.scheme,
@@ -84,7 +84,7 @@ export class CashSchemeNetworkFacilitator implements SchemeNetworkFacilitator {
    * @param requirements - The payment requirements to verify against
    * @returns Promise resolving to the verification response
    */
-  verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse> {
+  verify(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<VerifyResponse> {
     // Requirements parameter is not used in this implementation
     void requirements;
     if (payload.payload.signature !== `~${payload.payload.name}`) {
@@ -118,8 +118,8 @@ export class CashSchemeNetworkFacilitator implements SchemeNetworkFacilitator {
    * @returns Promise resolving to the settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const verifyResponse = await this.verify(payload, requirements);
     if (!verifyResponse.isValid) {
@@ -154,7 +154,7 @@ export function buildCashPaymentRequirements(
   payTo: string,
   asset: string,
   amount: string,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "cash",
     network: "x402:cash",
@@ -233,7 +233,7 @@ export class CashSchemeNetworkServer implements SchemeNetworkServer {
    * @returns Promise resolving to enhanced payment requirements
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -241,7 +241,7 @@ export class CashSchemeNetworkServer implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     facilitatorExtensions: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     // Cash scheme doesn't need any special enhancements
     // Parameters are not used in this implementation
     void supportedKind;
@@ -299,8 +299,8 @@ export class CashFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to the verification response
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -313,8 +313,8 @@ export class CashFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to the settlement response
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }

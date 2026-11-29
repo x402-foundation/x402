@@ -33,7 +33,7 @@ import type {
   XrplSettlementResult,
   XrplSimulationResult,
 } from "./types";
-import type { Network, PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 
 /**
  * Returns true when a value is a plain object record.
@@ -96,8 +96,8 @@ export function isXrplAssetTransferMethod(value: unknown): value is XrplAssetTra
  * @returns The selected method, or an invalid reason
  */
 export function resolveAssetTransferMethod(
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
 ): { method: XrplAssetTransferMethod } | { error: string } {
   const requiredMethod = requirements.extra?.assetTransferMethod;
   const acceptedMethod = payload.accepted.extra?.assetTransferMethod;
@@ -171,7 +171,7 @@ export function decodeSignedTransactionBlob(signedTxBlob: string): Transaction {
  * @param payload - x402 payment payload
  * @returns XRPL exact payload
  */
-export function getExactXrplPayload(payload: PaymentPayload): ExactXrplPayload {
+export function getExactXrplPayload(payload: PaymentPayloadV2): ExactXrplPayload {
   if (!isRecord(payload.payload) || typeof payload.payload.signedTxBlob !== "string") {
     throw new Error("XRPL exact payload requires signedTxBlob");
   }
@@ -223,7 +223,7 @@ export function isValidDestinationTag(value: unknown): value is number {
  */
 export function getMaxLastLedgerSequence(
   currentLedgerIndex: number,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): number {
   return (
     currentLedgerIndex +

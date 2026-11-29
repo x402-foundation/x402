@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { Address } from "@solana/kit";
 import {
   decompileTransactionMessage,
@@ -92,7 +92,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -134,7 +134,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -170,7 +170,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -206,7 +206,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -249,7 +249,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -304,7 +304,7 @@ describe("Memo Uniqueness", () => {
     };
 
     const sellerMemo = "pi_3abc123def456";
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -349,7 +349,7 @@ describe("Memo Uniqueness", () => {
     };
 
     const sellerMemo = "order_12345";
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -396,7 +396,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -448,7 +448,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -483,7 +483,7 @@ describe("Memo Uniqueness", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -533,7 +533,7 @@ describe("mint metadata cache", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -602,7 +602,7 @@ describe("transactionMessageHash malleability resistance", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -653,7 +653,7 @@ describe("transactionMessageHash malleability resistance", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -719,7 +719,7 @@ describe("ExactSvmScheme compute budget", () => {
       [payTo.address]: payTo.address as Address,
     };
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,

@@ -46,7 +46,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import nacl from "tweetnacl";
 import { randomBytes } from "crypto";
 import type { SIWxExtension } from "../src/sign-in-with-x/index";
-import type { PaymentRequired, PaymentPayload } from "@x402/core/types";
+import type { PaymentRequiredV2, PaymentPayloadV2 } from "@x402/core/types";
 
 /**
  * Test-only helper: builds a complete SIWX extension with nonce/issuedAt.
@@ -2352,8 +2352,8 @@ describe("createSIWxResourceServerExtension", () => {
 
     expect(
       server.validateExtensions(
-        paymentRequired as unknown as PaymentRequired,
-        paymentPayload as unknown as PaymentPayload,
+        paymentRequired as unknown as PaymentRequiredV2,
+        paymentPayload as unknown as PaymentPayloadV2,
       ),
     ).toEqual({ valid: true });
   });

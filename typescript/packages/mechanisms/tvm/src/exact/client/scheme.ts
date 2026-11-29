@@ -1,6 +1,6 @@
 import {
   SchemeNetworkClient,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   PaymentPayloadResult,
   PaymentPayloadContext,
 } from "@x402/core/types";
@@ -80,8 +80,8 @@ export class ExactTvmScheme implements SchemeNetworkClient {
   }
 
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
     _context?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult> {
     const network = String(paymentRequirements.network);
@@ -181,7 +181,7 @@ export class ExactTvmScheme implements SchemeNetworkClient {
   }: {
     client: TvmProviderClient;
     sourceWallet: string;
-    requirements: PaymentRequirements;
+    requirements: PaymentRequirementsV2;
     seqno: number;
     validUntil: number;
     transferBody: Cell;

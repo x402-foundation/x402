@@ -1,5 +1,10 @@
 import { SettleResponse } from "../types";
-import { PaymentPayload, PaymentRequired } from "../types/payments";
+import {
+  PaymentPayload,
+  PaymentRequired,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+} from "../types/payments";
 import { Base64EncodedRegex, safeBase64Decode, safeBase64Encode } from "../utils";
 
 // HTTP Methods that typically use query parameters
@@ -31,14 +36,14 @@ const requireDecodedJsonObject = (value: unknown, headerLabel: string): Record<s
  * @param paymentSignatureHeader - The base64 encoded payment signature header
  * @returns The decoded payment payload
  */
-export function decodePaymentSignatureHeader(paymentSignatureHeader: string): PaymentPayload {
+export function decodePaymentSignatureHeader(paymentSignatureHeader: string): PaymentPayloadV2 {
   if (!Base64EncodedRegex.test(paymentSignatureHeader)) {
     throw new Error("Invalid payment signature header");
   }
   return requireDecodedJsonObject(
     JSON.parse(safeBase64Decode(paymentSignatureHeader)),
     "Payment signature header",
-  ) as PaymentPayload;
+  ) as PaymentPayloadV2;
 }
 
 /**
@@ -57,14 +62,14 @@ export function encodePaymentRequiredHeader(paymentRequired: PaymentRequired): s
  * @param paymentRequiredHeader - The base64 encoded payment required header
  * @returns The decoded payment required object
  */
-export function decodePaymentRequiredHeader(paymentRequiredHeader: string): PaymentRequired {
+export function decodePaymentRequiredHeader(paymentRequiredHeader: string): PaymentRequiredV2 {
   if (!Base64EncodedRegex.test(paymentRequiredHeader)) {
     throw new Error("Invalid payment required header");
   }
   return requireDecodedJsonObject(
     JSON.parse(safeBase64Decode(paymentRequiredHeader)),
     "Payment required header",
-  ) as PaymentRequired;
+  ) as PaymentRequiredV2;
 }
 
 /**
@@ -93,11 +98,13 @@ export function decodePaymentResponseHeader(paymentResponseHeader: string): Sett
   return requireDecodedJsonObject(
     JSON.parse(safeBase64Decode(paymentResponseHeader)),
     "Payment response header",
-  ) as SettleResponse;
+  ) as unknown as SettleResponse;
 }
 
 export {
   x402HTTPResourceServer,
+  InitializedHTTPResourceServer,
+  UninitializedHTTPResourceServer,
   HTTPAdapter,
   HTTPRequestContext,
   HTTPTransportContext,
@@ -120,6 +127,7 @@ export {
   RouteValidationError,
   RouteConfigurationError,
   ProtectedRequestHook,
+  ProtectedRequestHookResult,
   HTTPResourceServerExtensionHooks,
   ResourceServerTransportExtensionHooks,
   SETTLEMENT_OVERRIDES_HEADER,

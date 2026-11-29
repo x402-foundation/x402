@@ -1,8 +1,8 @@
 import * as KeetaNet from "@keetanetwork/keetanet-client";
 import { Logger } from "@keetanetwork/keetanet-client/lib/log";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -60,8 +60,8 @@ export class ExactKeetaScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const exactKeetaPayload = payload.payload as ExactKeetaPayload;
 
@@ -177,8 +177,8 @@ export class ExactKeetaScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const exactKeetaPayload = payload.payload as ExactKeetaPayload;
 
@@ -261,7 +261,7 @@ export class ExactKeetaScheme implements SchemeNetworkFacilitator {
    */
   private verifyPaymentOperation(
     payOperation: InstanceType<typeof KeetaNet.lib.Block>["operations"][0],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): VerifyResponse | null {
     // 4.4 The operation is a SEND operation
     if (payOperation.type !== KeetaNet.lib.Block.OperationType.SEND) {
@@ -330,7 +330,7 @@ export class ExactKeetaScheme implements SchemeNetworkFacilitator {
    */
   private async simulateTransaction(
     block: InstanceType<typeof KeetaNet.lib.Block>,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse | null> {
     let signer: InstanceType<typeof KeetaNet.lib.Account>;
     const isMultiSig = Array.isArray(block.signer);

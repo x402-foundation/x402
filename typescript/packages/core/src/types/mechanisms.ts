@@ -1,5 +1,11 @@
 import { SettleResponse, SupportedKind, VerifyResponse } from "./facilitator";
-import { PaymentPayload, PaymentRequired, PaymentRequirements, ResourceInfo } from "./payments";
+import {
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
+  ResourceInfo,
+} from "./payments";
+import type { PaymentPayloadV1, PaymentRequirementsV1 } from "./v1";
 import { Price, Network, AssetAmount } from ".";
 import { FacilitatorExtension } from "./extensions";
 import type { DeepReadonly } from "./readonly";
@@ -43,7 +49,7 @@ export type MoneyParser = (
  * Schemes may return extensions (e.g., EIP-2612 gas sponsoring) that get merged
  * with server-declared extensions in the final PaymentPayload.
  */
-export type PaymentPayloadResult = Pick<PaymentPayload, "x402Version" | "payload"> & {
+export type PaymentPayloadResult = Pick<PaymentPayloadV2, "x402Version" | "payload"> & {
   extensions?: Record<string, unknown>;
 };
 
@@ -95,10 +101,28 @@ export interface SchemeNetworkClient {
   findDefaultAsset?: FindDefaultAsset;
 
   createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
     context?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult>;
+}
+
+/**
+ * V1 scheme client interface. Receives V1 payment requirements directly and returns
+ * a complete V1 payment payload without version casts.
+ */
+export interface SchemeNetworkClientV1 {
+  readonly scheme: string;
+  readonly schemeHooks?: SchemeClientHooks;
+
+  /** Optional reverse lookup for USD spend caps. Not the same as `getAssetDecimals`. */
+  findDefaultAsset?: FindDefaultAsset;
+
+  createPaymentPayload(
+    x402Version: 1,
+    paymentRequirements: PaymentRequirementsV1,
+    context?: PaymentPayloadContext,
+  ): Promise<PaymentPayloadV1>;
 }
 
 /**
@@ -173,13 +197,33 @@ export interface SchemeNetworkFacilitator {
   getSigners(network: string): string[];
 
   verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<VerifyResponse>;
   settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
+    context?: FacilitatorContext,
+  ): Promise<SettleResponse>;
+}
+
+/**
+ * V1 scheme facilitator interface. Enforces V1 payload/requirements pairing at compile time.
+ */
+export interface SchemeNetworkFacilitatorV1 {
+  readonly scheme: string;
+  readonly caipFamily: string;
+  getExtra(network: Network): Record<string, unknown> | undefined;
+  getSigners(network: string): string[];
+  verify(
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
+    context?: FacilitatorContext,
+  ): Promise<VerifyResponse>;
+  settle(
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
     context?: FacilitatorContext,
   ): Promise<SettleResponse>;
 }
@@ -203,17 +247,17 @@ export type SchemeEnrichSettlementResponseHook = (
 ) => Promise<Record<string, unknown> | void>;
 
 export interface SchemePaymentRequiredContext {
-  requirements: PaymentRequirements[];
-  paymentPayload?: DeepReadonly<PaymentPayload>;
+  requirements: PaymentRequirementsV2[];
+  paymentPayload?: DeepReadonly<PaymentPayloadV2>;
   resourceInfo: ResourceInfo;
   error?: string;
-  paymentRequiredResponse: PaymentRequired;
+  paymentRequiredResponse: PaymentRequiredV2;
   transportContext?: unknown;
 }
 
 export type SchemeEnrichPaymentRequiredResponseHook = (
   ctx: SchemePaymentRequiredContext,
-) => Promise<PaymentRequirements[] | void>;
+) => Promise<PaymentRequirementsV2[] | void>;
 
 /**
  * Named payment flow declared by a scheme. Controls whether core verifies and/or
@@ -225,22 +269,47 @@ export type SchemeEnrichPaymentRequiredResponseHook = (
 export type PaymentFlowName = "authorization" | "upfront" | "escrow";
 
 /**
- * Phase flags for a {@link PaymentFlowName}.
+ * Exact phase-flag table per {@link PaymentFlowName}.
+ * Only the 3 valid (verifyBeforeHandler, settleBeforeHandler, settleAfterHandler)
+ * combinations are representable.
  */
-export interface PaymentFlowPhases {
-  verifyBeforeHandler: boolean;
-  settleBeforeHandler: boolean;
-  settleAfterHandler: boolean;
-}
+export type PaymentFlowPhasesByName = {
+  readonly authorization: {
+    readonly flow: "authorization";
+    readonly verifyBeforeHandler: true;
+    readonly settleBeforeHandler: false;
+    readonly settleAfterHandler: true;
+  };
+  readonly upfront: {
+    readonly flow: "upfront";
+    readonly verifyBeforeHandler: false;
+    readonly settleBeforeHandler: true;
+    readonly settleAfterHandler: false;
+  };
+  readonly escrow: {
+    readonly flow: "escrow";
+    readonly verifyBeforeHandler: false;
+    readonly settleBeforeHandler: true;
+    readonly settleAfterHandler: true;
+  };
+};
+
+/**
+ * Discriminated phase flags for a {@link PaymentFlowName}.
+ */
+export type PaymentFlowPhases = PaymentFlowPhasesByName[PaymentFlowName];
 
 /**
  * Supported payment flows for one assetTransferMethod, plus the default when
  * `extra.paymentFlow` is omitted.
+ *
+ * `supported` must be non-empty, and `default` must be a member of `supported`.
+ * Use {@link definePaymentFlowConfig} to enforce the membership invariant at compile time.
  */
-export interface PaymentFlowConfig {
-  readonly supported: readonly PaymentFlowName[];
+export interface PaymentFlowConfig<TSupported extends PaymentFlowName = PaymentFlowName> {
+  readonly supported: readonly [TSupported, ...TSupported[]];
   /** Must be a member of {@link PaymentFlowConfig.supported}. */
-  readonly default: PaymentFlowName;
+  readonly default: NoInfer<TSupported>;
 }
 
 export interface SchemeNetworkServer {
@@ -275,7 +344,7 @@ export interface SchemeNetworkServer {
    */
   settleOnCancel?(
     context: VerifiedPaymentCanceledContext,
-  ): PaymentRequirements | void | Promise<PaymentRequirements | void>;
+  ): PaymentRequirementsV2 | void | Promise<PaymentRequirementsV2 | void>;
 
   /**
    * Convert a user-friendly price to the scheme's specific amount and asset format
@@ -317,10 +386,10 @@ export interface SchemeNetworkServer {
    * @returns Enhanced payment requirements ready to be sent to clients
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: SupportedKind,
     facilitatorExtensions: string[],
-  ): Promise<PaymentRequirements>;
+  ): Promise<PaymentRequirementsV2>;
 
   /**
    * Optional: validate that the facilitator's advertised capabilities for this

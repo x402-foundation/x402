@@ -20,7 +20,7 @@ import {
   getTransactionDecoder,
 } from "@solana/kit";
 import { x402Facilitator } from "@x402/core/facilitator";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import type { PaymentPayloadV1, PaymentRequirementsV1 } from "@x402/core/types/v1";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -207,7 +207,7 @@ describe("exact client honours extra.transactionVersions", () => {
     } as never);
   });
 
-  function requirements(extra: Record<string, unknown>): PaymentRequirements {
+  function requirements(extra: Record<string, unknown>): PaymentRequirementsV2 {
     return {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
@@ -284,7 +284,7 @@ describe("verifier version gates", () => {
     > = {},
   ): Promise<{
     transaction: string;
-    requirements: PaymentRequirements;
+    requirements: PaymentRequirementsV2;
   }> {
     const payer = await generateKeyPairSigner();
     const transaction = await buildExactPaymentTransaction({
@@ -310,7 +310,7 @@ describe("verifier version gates", () => {
     };
   }
 
-  function v2Payload(transaction: string, requirements: PaymentRequirements): PaymentPayload {
+  function v2Payload(transaction: string, requirements: PaymentRequirementsV2): PaymentPayloadV2 {
     return {
       x402Version: 2,
       resource: { url: "http://example.com/p", description: "", mimeType: "application/json" },

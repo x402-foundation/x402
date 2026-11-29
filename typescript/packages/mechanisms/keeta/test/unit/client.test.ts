@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { x402Client } from "@x402/core/client";
 import { getNewKeetaAccount } from "./utils";
 import { ExactKeetaScheme } from "../../src/exact/client/scheme";
@@ -20,7 +20,7 @@ function createMockSigner() {
   };
 }
 
-function createRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function createRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: KEETA_TESTNET_CAIP2,

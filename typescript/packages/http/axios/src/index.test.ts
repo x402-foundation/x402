@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { wrapAxiosWithPayment, wrapAxiosWithPaymentFromConfig } from "./index";
 import type { x402Client, x402ClientConfig } from "@x402/core/client";
 import { MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError } from "@x402/core/http";
-import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2, PaymentRequirementsV2 } from "@x402/core/types";
 
 // Mock the @x402/core/client module
 vi.mock("@x402/core/client", () => {
@@ -36,7 +36,7 @@ describe("wrapAxiosWithPayment()", () => {
   let mockClient: x402Client;
   let interceptor: (error: AxiosError) => Promise<AxiosResponse>;
 
-  const validPaymentRequired: PaymentRequired = {
+  const validPaymentRequired: PaymentRequiredV2 = {
     x402Version: 2,
     resource: {
       url: "https://api.example.com/resource",
@@ -52,11 +52,11 @@ describe("wrapAxiosWithPayment()", () => {
         payTo: "0x1234567890123456789012345678901234567890",
         maxTimeoutSeconds: 300,
         extra: {},
-      } as PaymentRequirements,
+      } as PaymentRequirementsV2,
     ],
   };
 
-  const validPaymentPayload: PaymentPayload = {
+  const validPaymentPayload: PaymentPayloadV2 = {
     x402Version: 2,
     resource: validPaymentRequired.resource,
     accepted: validPaymentRequired.accepts[0],
@@ -74,7 +74,7 @@ describe("wrapAxiosWithPayment()", () => {
   const createAxiosError = (
     status: number,
     config?: InternalAxiosRequestConfig,
-    data?: PaymentRequired | Uint8Array | string,
+    data?: PaymentRequiredV2 | Uint8Array | string,
     headers?: Record<string, string>,
   ): AxiosError => {
     return new AxiosError(
@@ -316,12 +316,12 @@ describe("wrapAxiosWithPayment()", () => {
     const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
     const successResponse = { data: "success" } as AxiosResponse;
 
-    const v1PaymentRequired: PaymentRequired = {
+    const v1PaymentRequired: PaymentRequiredV2 = {
       ...validPaymentRequired,
       x402Version: 1,
     };
 
-    const v1PaymentPayload: PaymentPayload = {
+    const v1PaymentPayload: PaymentPayloadV2 = {
       ...validPaymentPayload,
       x402Version: 1,
     };
@@ -435,7 +435,7 @@ describe("wrapAxiosWithPayment()", () => {
         "PAYMENT-RESPONSE": "settled",
       },
     );
-    const freshPaymentPayload: PaymentPayload = {
+    const freshPaymentPayload: PaymentPayloadV2 = {
       ...validPaymentPayload,
       payload: { signature: "0xfreshsignature" },
     };
@@ -813,7 +813,7 @@ describe("wrapAxiosWithPayment()", () => {
       MockX402HTTPClient.prototype.processPaymentResult as ReturnType<typeof vi.fn>
     ).mockImplementation(
       async (
-        _payload: PaymentPayload,
+        _payload: PaymentPayloadV2,
         getResponseHeader: (name: string) => string | undefined,
         status: number,
       ) => {
@@ -848,7 +848,7 @@ describe("wrapAxiosWithPayment()", () => {
       .mockResolvedValueOnce({ recovered: true })
       .mockImplementationOnce(
         async (
-          _payload: PaymentPayload,
+          _payload: PaymentPayloadV2,
           getRetryHeader: (name: string) => string | undefined,
           status: number,
         ) => {

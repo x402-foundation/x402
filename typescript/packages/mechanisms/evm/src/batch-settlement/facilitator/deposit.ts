@@ -1,8 +1,8 @@
 import {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
 } from "@x402/core/types";
@@ -70,9 +70,9 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
  */
 export async function verifyDeposit(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context?: FacilitatorContext,
   allowedFactories: string[] = [],
 ): Promise<VerifyResponse> {
@@ -107,9 +107,9 @@ export async function verifyDeposit(
  */
 async function verifyDepositPreState(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context: FacilitatorContext | undefined,
   allowedFactories: string[],
 ): Promise<VerifyResponse | { preState: ChannelState }> {
@@ -223,7 +223,7 @@ async function verifyDepositPreState(
 async function verifySharedDepositState(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): Promise<
   | {
       ok: true;
@@ -395,9 +395,9 @@ function depositSettlementCacheKey(
  */
 async function reconcilePendingDeposit(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context: FacilitatorContext | undefined,
   cachedTx: `0x${string}`,
   store: PendingSettlementStore,
@@ -485,9 +485,9 @@ async function reconcilePendingDeposit(
  */
 export async function settleDeposit(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context?: FacilitatorContext,
   dataSuffix?: `0x${string}`,
   allowedFactories: string[] = [],
@@ -724,9 +724,9 @@ type DepositExecution =
  */
 async function resolveDepositExecution(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context?: FacilitatorContext,
 ): Promise<DepositExecution | VerifyResponse> {
   const transferMethod = resolveDepositTransferMethod(payload, requirements);
@@ -824,7 +824,7 @@ async function simulateCounterfactualErc3009Deposit(
 async function deployErc3009CounterfactualIfNeeded(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   allowedFactories: string[],
 ): Promise<SettleResponse | null> {
   const config = payload.channelConfig;
@@ -894,7 +894,7 @@ async function deployErc3009CounterfactualIfNeeded(
  */
 function resolveDepositTransferMethod(
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): BatchSettlementAssetTransferMethod {
   const hinted = (
     requirements.extra as { assetTransferMethod?: BatchSettlementAssetTransferMethod }

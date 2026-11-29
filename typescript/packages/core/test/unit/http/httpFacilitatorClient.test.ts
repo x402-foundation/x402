@@ -8,10 +8,10 @@ import {
   VerifyError,
   getFacilitatorResponseError,
 } from "../../../src/types";
-import { PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "../../../src/types/payments";
 import { safeBase64Encode } from "../../../src/utils";
 
-const paymentRequirements: PaymentRequirements = {
+const paymentRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "eip155:8453",
   asset: "0x0000000000000000000000000000000000000000",
@@ -21,7 +21,7 @@ const paymentRequirements: PaymentRequirements = {
   extra: {},
 };
 
-const paymentPayload: PaymentPayload = {
+const paymentPayload: PaymentPayloadV2 = {
   x402Version: 2,
   accepted: paymentRequirements,
   payload: { signature: "0xmock" },

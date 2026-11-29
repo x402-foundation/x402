@@ -11,7 +11,7 @@ import {
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { UptoEvmScheme } from "@x402/evm/upto/client";
 import { ExactSvmScheme } from "@x402/svm/exact/client";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 config();
 
@@ -57,7 +57,7 @@ async function makeRequestWithPayment(client: x402Client, url: string): Promise<
     }
     const paymentRequired = decodePaymentRequiredHeader(paymentRequiredHeader);
 
-    const requirements: PaymentRequirements[] = Array.isArray(paymentRequired.accepts)
+    const requirements: PaymentRequirementsV2[] = Array.isArray(paymentRequired.accepts)
       ? paymentRequired.accepts
       : [paymentRequired.accepts];
 
@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   // Custom selector - pick which payment option to use
   // This selects the second payment option (Solana)
   // Create your own logic here to select preferred payment option
-  const selectPayment = (_version: number, requirements: PaymentRequirements[]) => {
+  const selectPayment = (_version: number, requirements: PaymentRequirementsV2[]) => {
     const selected = requirements[1];
     console.log(`🎯 Selected: ${selected.network} / ${selected.scheme}`);
     return selected;

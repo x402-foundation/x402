@@ -8,8 +8,8 @@ import {
   type FacilitatorClient,
 } from "@x402/core/server";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkServer,
   SettleResponse,
   VerifyResponse,
@@ -47,7 +47,7 @@ const mockSchemeServer = {
 // Test Fixtures
 // ============================================================================
 
-const mockPaymentRequirements: PaymentRequirements = {
+const mockPaymentRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "eip155:84532",
   amount: "1000",
@@ -57,7 +57,7 @@ const mockPaymentRequirements: PaymentRequirements = {
   extra: {},
 };
 
-const mockPaymentPayload: PaymentPayload = {
+const mockPaymentPayload: PaymentPayloadV2 = {
   x402Version: 2,
   accepted: mockPaymentRequirements,
   payload: {
@@ -594,7 +594,7 @@ describe("createPaymentWrapper", () => {
           network: "eip155:84532",
         }),
       });
-      const paymentPayload: PaymentPayload = {
+      const paymentPayload: PaymentPayloadV2 = {
         ...mockPaymentPayload,
         payload: { channelId: "channel-123" },
       };
@@ -1169,7 +1169,7 @@ describe("createPaymentWrapper", () => {
 
   describe("multiple payment requirements", () => {
     it("should use first payment requirement from accepts array", async () => {
-      const alternateRequirements: PaymentRequirements = {
+      const alternateRequirements: PaymentRequirementsV2 = {
         scheme: "subscription",
         network: "eip155:1",
         amount: "5000",
@@ -1204,7 +1204,7 @@ describe("createPaymentWrapper", () => {
   });
 
   describe("resource metadata", () => {
-    it("should forward discovery fields into PaymentRequired resource info", async () => {
+    it("should forward discovery fields into PaymentRequiredV2 resource info", async () => {
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
         {
@@ -1420,7 +1420,7 @@ describe("createPaymentWrapper", () => {
         throw new AfterSettleAbortError("voucher_store_unavailable", "store down");
       });
 
-      const cashRequirements: PaymentRequirements = {
+      const cashRequirements: PaymentRequirementsV2 = {
         scheme: "cash",
         network: "x402:cash",
         amount: "1000",
@@ -1433,7 +1433,7 @@ describe("createPaymentWrapper", () => {
       const wrappedHandler = paid(async () => ({
         content: [{ type: "text", text: "ok" }],
       }));
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: cashRequirements,
         payload: { signature: "~test-payer" },
@@ -1484,7 +1484,7 @@ describe("createPaymentWrapper", () => {
         throw new otherCopy.AfterSettleAbortError("voucher_store_unavailable", "store down");
       });
 
-      const cashRequirements: PaymentRequirements = {
+      const cashRequirements: PaymentRequirementsV2 = {
         scheme: "cash",
         network: "x402:cash",
         amount: "1000",
@@ -1497,7 +1497,7 @@ describe("createPaymentWrapper", () => {
       const wrappedHandler = paid(async () => ({
         content: [{ type: "text", text: "ok" }],
       }));
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: cashRequirements,
         payload: { signature: "~test-payer" },
@@ -1550,7 +1550,7 @@ describe("createPaymentWrapper", () => {
         }
         return mockPaymentRequired;
       });
-      const accepts: PaymentRequirements[] = [{ ...mockPaymentRequirements, extra: {} }];
+      const accepts: PaymentRequirementsV2[] = [{ ...mockPaymentRequirements, extra: {} }];
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
         { accepts },
@@ -1624,7 +1624,7 @@ describe("createPaymentWrapper", () => {
         };
       });
 
-      const cashRequirements = (): PaymentRequirements => ({
+      const cashRequirements = (): PaymentRequirementsV2 => ({
         scheme: "cash",
         network: "x402:cash",
         amount: "1000",
@@ -1638,7 +1638,7 @@ describe("createPaymentWrapper", () => {
       const wrappedHandler = paid(async () => ({
         content: [{ type: "text", text: "ok" }],
       }));
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: cashRequirements(),
         payload: { signature: "~test-payer" },
@@ -1663,7 +1663,7 @@ describe("createPaymentWrapper", () => {
     const textsOf = (result: { content: Array<{ text?: string }> }): string[] =>
       result.content.map(item => item.text ?? "");
 
-    const setAmount = (requirements: PaymentRequirements, amount: unknown): void => {
+    const setAmount = (requirements: PaymentRequirementsV2, amount: unknown): void => {
       (requirements as { amount: unknown }).amount = amount;
     };
 
@@ -1672,7 +1672,7 @@ describe("createPaymentWrapper", () => {
       async failure => {
         const cancel = vi.fn().mockRejectedValue(new Error("cancellation outcome unknown"));
         mockResourceServer.createPaymentCancellationDispatcher.mockReturnValue({ cancel });
-        const meter = (context: { paymentRequirements: PaymentRequirements }): boolean => {
+        const meter = (context: { paymentRequirements: PaymentRequirementsV2 }): boolean => {
           setAmount(context.paymentRequirements, "1001");
           return true;
         };
@@ -1850,7 +1850,7 @@ describe("createPaymentWrapper", () => {
       const handler = vi.fn().mockResolvedValue({
         content: [{ type: "text", text: "ok" }],
       });
-      const meter = (context: { paymentRequirements: PaymentRequirements }): boolean => {
+      const meter = (context: { paymentRequirements: PaymentRequirementsV2 }): boolean => {
         setAmount(context.paymentRequirements, "1001");
         return true;
       };

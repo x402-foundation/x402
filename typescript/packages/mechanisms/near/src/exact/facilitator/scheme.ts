@@ -1,7 +1,7 @@
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -102,8 +102,8 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
    * @returns Verification response.
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     try {
       // ── §1 Version, scheme, network ──────────────────────────────────────
@@ -339,8 +339,8 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
    * @returns Settlement response.
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     // Re-run verification; never trust a prior /verify result (spec, Settlement).
     const verified = await this.verify(payload, requirements);

@@ -1,5 +1,5 @@
 import type { SettleResponse } from "../types/facilitator";
-import type { PaymentRequirements } from "../types/payments";
+import type { PaymentRequirementsV2 } from "../types/payments";
 import { deepEqual } from "../utils";
 
 /** Protocol-reserved `extra` keys; enrichment must not add or change them. */
@@ -22,8 +22,8 @@ export function isVacantStringField(value: string): boolean {
  * @returns Cloned requirements suitable as an immutable baseline for policy checks
  */
 export function snapshotPaymentRequirementsList(
-  requirements: PaymentRequirements[],
-): PaymentRequirements[] {
+  requirements: PaymentRequirementsV2[],
+): PaymentRequirementsV2[] {
   return requirements.map(req => ({
     ...req,
     extra: structuredClone(req.extra),
@@ -45,8 +45,8 @@ export function snapshotPaymentRequirementsList(
  * @returns Nothing; throws if the policy is violated
  */
 export function assertAcceptsAllowlistedAfterExtensionEnrich(
-  baseline: PaymentRequirements[],
-  current: PaymentRequirements[],
+  baseline: PaymentRequirementsV2[],
+  current: PaymentRequirementsV2[],
   extensionKey: string,
 ): void {
   if (baseline.length !== current.length) {
@@ -117,8 +117,8 @@ export function assertAcceptsAllowlistedAfterExtensionEnrich(
  * @param network - Network whose hook was invoked
  */
 export function assertAcceptsAdditiveExtraAfterSchemeEnrich(
-  baseline: PaymentRequirements[],
-  current: PaymentRequirements[],
+  baseline: PaymentRequirementsV2[],
+  current: PaymentRequirementsV2[],
   scheme: string,
   network: string,
 ): void {
@@ -183,10 +183,15 @@ export function assertAcceptsAdditiveExtraAfterSchemeEnrich(
 /**
  * Immutable subset of {@link SettleResponse} compared across settlement extension enrich.
  */
-export type SettleResponseCoreSnapshot = Pick<
-  SettleResponse,
-  "success" | "transaction" | "network" | "amount" | "payer" | "errorReason" | "errorMessage"
->;
+export interface SettleResponseCoreSnapshot {
+  success: boolean;
+  transaction: string;
+  network: SettleResponse["network"];
+  amount?: string;
+  payer?: string;
+  errorReason?: string;
+  errorMessage?: string;
+}
 
 /**
  * Captures facilitator-settled fields that extensions must not rewrite.

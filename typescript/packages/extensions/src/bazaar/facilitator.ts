@@ -10,8 +10,8 @@
 import { domainToASCII } from "node:url";
 import Ajv from "ajv/dist/2020.js";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   PaymentRequirementsV1,
   ResourceInfo,
 } from "@x402/core/types";
@@ -560,8 +560,8 @@ export type DiscoveredResource = DiscoveredHTTPResource | DiscoveredMCPResource;
  *   from requirements outputSchema), or null if not found
  */
 export function extractDiscoveryInfo(
-  paymentPayload: PaymentPayload,
-  paymentRequirements: PaymentRequirements | PaymentRequirementsV1,
+  paymentPayload: PaymentPayloadV2,
+  paymentRequirements: PaymentRequirementsV2 | PaymentRequirementsV1,
   validate: boolean = true,
 ): DiscoveredResource | null {
   let discoveryInfo: DiscoveryInfo | null = null;

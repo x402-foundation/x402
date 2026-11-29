@@ -2,7 +2,7 @@ import type {
   AssetAmount,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   MoneyParser,
@@ -115,7 +115,7 @@ export class ExactConcordiumScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements
    */
   enhancePaymentRequirements(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -123,7 +123,7 @@ export class ExactConcordiumScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     _: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     return Promise.resolve({
       ...requirements,
       extra: {

@@ -1,4 +1,4 @@
-import { VerifyResponse, PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import { VerifyResponse, PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { getFacilitator } from "../index";
 
 /**
@@ -9,13 +9,13 @@ import { getFacilitator } from "../index";
  */
 export async function POST(req: Request) {
   // Parse request body - handle JSON parsing errors separately
-  let paymentPayload: PaymentPayload | undefined;
-  let paymentRequirements: PaymentRequirements | undefined;
+  let paymentPayload: PaymentPayloadV2 | undefined;
+  let paymentRequirements: PaymentRequirementsV2 | undefined;
 
   try {
     const body = await req.json();
-    paymentPayload = body.paymentPayload as PaymentPayload;
-    paymentRequirements = body.paymentRequirements as PaymentRequirements;
+    paymentPayload = body.paymentPayload as PaymentPayloadV2;
+    paymentRequirements = body.paymentRequirements as PaymentRequirementsV2;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error("Failed to parse request body:", errorMessage);
@@ -77,8 +77,8 @@ export async function GET() {
     endpoint: "/verify",
     description: "POST to verify x402 payments",
     body: {
-      paymentPayload: "PaymentPayload",
-      paymentRequirements: "PaymentRequirements",
+      paymentPayload: "PaymentPayloadV2",
+      paymentRequirements: "PaymentRequirementsV2",
     },
   });
 }

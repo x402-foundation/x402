@@ -1,5 +1,5 @@
 import { actionCreators } from "@near-js/transactions";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { describe, expect, it, vi } from "vitest";
 import { ExactNearScheme } from "../../src/exact/facilitator/scheme";
 import { SettlementCache } from "../../src/settlement-cache";
@@ -50,7 +50,9 @@ describe("near facilitator verify", () => {
     const { b64 } = await buildSignedDelegateB64();
     const scheme = new ExactNearScheme(mockFacilitatorSigner());
 
-    const evmReqs = makeRequirements({ network: "eip155:8453" as PaymentRequirements["network"] });
+    const evmReqs = makeRequirements({
+      network: "eip155:8453" as PaymentRequirementsV2["network"],
+    });
     expect((await scheme.verify(makePayload(b64, evmReqs), evmReqs)).invalidReason).toBe(
       "invalid_network",
     );
@@ -67,7 +69,7 @@ describe("near facilitator verify", () => {
     const scheme = new ExactNearScheme(mockFacilitatorSigner());
     const reqs = makeRequirements();
 
-    const cases: Array<[Partial<PaymentRequirements>, string]> = [
+    const cases: Array<[Partial<PaymentRequirementsV2>, string]> = [
       [{ asset: "other.testnet" }, "invalid_exact_near_asset_mismatch"],
       [{ payTo: "other.testnet" }, "invalid_exact_near_pay_to_mismatch"],
       [{ amount: "2" }, "invalid_exact_near_amount_mismatch"],

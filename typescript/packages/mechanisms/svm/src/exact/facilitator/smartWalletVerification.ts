@@ -17,7 +17,7 @@ import {
   type Address,
   type Transaction,
 } from "@solana/kit";
-import type { PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import type { PaymentRequirementsV2, VerifyResponse } from "@x402/core/types";
 import type { FacilitatorSvmSigner, SvmInnerInstructionsResult } from "../../signer";
 import {
   checkTransactionV1Budget,
@@ -572,7 +572,7 @@ export type SmartWalletVerifyResult = VerifyResponse & {
  */
 export async function verifySmartWalletTransaction(
   transactionBase64: string,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   signer: SmartWalletVerifySigner,
   feePayerAddress: string,
   signerAddresses: readonly string[],
@@ -824,7 +824,7 @@ export async function verifyPostSettlement(
   signer: FacilitatorSvmSigner,
   signature: string,
   network: string,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   signerAddresses: string[],
   balanceBefore: bigint | null,
   balanceBeforeTokenProgram?: string | null,

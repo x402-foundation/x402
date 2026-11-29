@@ -31,7 +31,7 @@ import {
   DEFAULT_ASSETS,
 } from "../../src/index";
 import type { ClientAptosSigner } from "../../src/signer";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const mockBuildSimple = vi.fn();
 
@@ -130,7 +130,7 @@ describe("@x402/aptos", () => {
   describe("ExactAptosServer enhancePaymentRequirements", () => {
     it("should add feePayer from supportedKind.extra when sponsored", async () => {
       const server = new ExactAptosServer();
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "aptos:2",
         asset: "0x123",
@@ -151,7 +151,7 @@ describe("@x402/aptos", () => {
 
     it("should not add feePayer when supportedKind.extra has no feePayer (non-sponsored)", async () => {
       const server = new ExactAptosServer();
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "aptos:2",
         asset: "0x123",
@@ -236,7 +236,9 @@ describe("@x402/aptos", () => {
       );
     });
 
-    function baseRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+    function baseRequirements(
+      overrides: Partial<PaymentRequirementsV2> = {},
+    ): PaymentRequirementsV2 {
       return {
         scheme: "exact",
         network: APTOS_TESTNET_CAIP2,

@@ -2,8 +2,8 @@ import {
   AssetAmount,
   Network,
   PaymentFlowConfig,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SchemeServerHooks,
@@ -182,7 +182,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
   readonly schemeHooks: SchemeServerHooks;
 
   private readonly requestContexts = new WeakMap<
-    DeepReadonly<PaymentPayload>,
+    DeepReadonly<PaymentPayloadV2>,
     RequestContextEntry
   >();
   private moneyParsers: MoneyParser[] = [];
@@ -266,7 +266,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param ctx - Cancellation context from the resource server.
    * @returns Zero-amount requirements for managed cancels; void otherwise.
    */
-  settleOnCancel(ctx: VerifiedPaymentCanceledContext): PaymentRequirements | void {
+  settleOnCancel(ctx: VerifiedPaymentCanceledContext): PaymentRequirementsV2 | void {
     switch (this.configuredMode) {
       case "facilitator":
         return handleManagedSettleOnCancel(this, ctx);
@@ -287,7 +287,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    */
   enrichPaymentRequiredResponse = (
     ctx: Parameters<typeof handleEnrichPaymentRequiredResponse>[1],
-  ): Promise<PaymentRequirements[] | void> => {
+  ): Promise<PaymentRequirementsV2[] | void> => {
     if (ctx.paymentPayload) {
       const accepted = ctx.paymentPayload.accepted;
       if (!this.handlersFor(accepted)) {
@@ -314,7 +314,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param ttlMs - Lifetime for a new entry.
    */
   mergeRequestContext(
-    payload: DeepReadonly<PaymentPayload>,
+    payload: DeepReadonly<PaymentPayloadV2>,
     context: BatchSettlementRequestContext,
     ttlMs = requestContextTtlMs(undefined),
   ): void {
@@ -337,7 +337,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @returns Request context, if one was recorded.
    */
   readRequestContext(
-    payload: DeepReadonly<PaymentPayload>,
+    payload: DeepReadonly<PaymentPayloadV2>,
   ): BatchSettlementRequestContext | undefined {
     const entry = this.requestContexts.get(payload);
     if (!entry) {
@@ -357,7 +357,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @returns Request context, if one was recorded.
    */
   takeRequestContext(
-    payload: DeepReadonly<PaymentPayload>,
+    payload: DeepReadonly<PaymentPayloadV2>,
   ): BatchSettlementRequestContext | undefined {
     const context = this.readRequestContext(payload);
     this.requestContexts.delete(payload);
@@ -370,7 +370,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param payload - Request-scoped payment payload object.
    * @param channel - Channel state to use during response enrichment.
    */
-  rememberChannelSnapshot(payload: DeepReadonly<PaymentPayload>, channel: Channel): void {
+  rememberChannelSnapshot(payload: DeepReadonly<PaymentPayloadV2>, channel: Channel): void {
     this.mergeRequestContext(payload, {
       channelId: channel.channelId,
       channelSnapshot: channel,
@@ -383,7 +383,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param payload - Request-scoped payment payload object.
    * @returns Stored channel state, if one was recorded.
    */
-  takeChannelSnapshot(payload: DeepReadonly<PaymentPayload>): Channel | undefined {
+  takeChannelSnapshot(payload: DeepReadonly<PaymentPayloadV2>): Channel | undefined {
     return this.takeRequestContext(payload)?.channelSnapshot;
   }
 
@@ -393,7 +393,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    *
    * @param payload - Request-scoped payment payload object.
    */
-  async releasePendingRequest(payload: DeepReadonly<PaymentPayload>): Promise<void> {
+  async releasePendingRequest(payload: DeepReadonly<PaymentPayloadV2>): Promise<void> {
     const context = this.readRequestContext(payload);
     if (!context?.reservationCommitted || !context.channelId || !context.pendingId) {
       return;
@@ -416,7 +416,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    *
    * @param payload - Request-scoped payment payload object.
    */
-  async clearPendingRequest(payload: DeepReadonly<PaymentPayload>): Promise<void> {
+  async clearPendingRequest(payload: DeepReadonly<PaymentPayloadV2>): Promise<void> {
     await this.releasePendingRequest(payload);
     this.takeRequestContext(payload);
   }
@@ -491,7 +491,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements with batched fields in `extra`.
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -499,7 +499,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     _extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void _extensionKeys;
 
     switch (this.configuredMode) {
@@ -782,7 +782,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param paymentRequirements - Base payment requirements for the current request.
    * @returns Atomic minimum deposit hint string.
    */
-  async resolveMinDepositHint(paymentRequirements: PaymentRequirements): Promise<string> {
+  async resolveMinDepositHint(paymentRequirements: PaymentRequirementsV2): Promise<string> {
     const amount = BigInt(paymentRequirements.amount);
     const routeOverride = paymentRequirements.extra?.minDeposit;
 
@@ -809,7 +809,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param requirement - Payment requirement supplying asset and network.
    * @returns Positive integer atomic min deposit.
    */
-  private resolveRouteMoneyMinDeposit(money: string, requirement: PaymentRequirements): bigint {
+  private resolveRouteMoneyMinDeposit(money: string, requirement: PaymentRequirementsV2): bigint {
     const defaultAsset = findDefaultAsset(requirement.asset, requirement.network);
     if (!defaultAsset) {
       throw new Error(
@@ -878,7 +878,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param requirements - Payment requirements to inspect.
    * @returns Matching handlers or undefined.
    */
-  private handlersFor(requirements: PaymentRequirements): VoucherStoreHandlers | undefined {
+  private handlersFor(requirements: PaymentRequirementsV2): VoucherStoreHandlers | undefined {
     if (voucherStoreMode(requirements) !== this.configuredMode) {
       return undefined;
     }
@@ -894,7 +894,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @returns The hook result.
    */
   private runHook<T>(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     run: (handlers: VoucherStoreHandlers) => T | Promise<T>,
     onMismatch: T,
   ): Promise<T> {
@@ -908,7 +908,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param requirements - Payment requirements to inspect.
    * @returns Matching handlers.
    */
-  private requireHandlers(requirements: PaymentRequirements): VoucherStoreHandlers {
+  private requireHandlers(requirements: PaymentRequirementsV2): VoucherStoreHandlers {
     const handlers = this.handlersFor(requirements);
     if (!handlers) {
       throw new Error(Errors.ErrVoucherStoreModeMismatch);

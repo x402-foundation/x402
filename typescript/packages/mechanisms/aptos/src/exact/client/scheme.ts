@@ -1,5 +1,9 @@
 import { AccountAddress, Aptos, AptosConfig, SimpleTransaction } from "@aptos-labs/ts-sdk";
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 import { APTOS_ADDRESS_REGEX, getAptosNetwork, getAptosRpcUrl } from "../../constants";
 import { findDefaultAsset } from "../../defaultAssets";
 import type { ClientAptosSigner, ClientAptosConfig } from "../../signer";
@@ -32,9 +36,9 @@ export class ExactAptosScheme implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     if (!this.signer.accountAddress) {
       throw new Error("Aptos account address is required");
     }

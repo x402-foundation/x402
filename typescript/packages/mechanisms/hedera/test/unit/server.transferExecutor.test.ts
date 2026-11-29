@@ -9,7 +9,7 @@ import {
   x402HTTPResourceServer,
   x402ResourceServer,
 } from "@x402/core/server";
-import type { Network, PaymentRequirements, Price } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2, Price } from "@x402/core/types";
 import { ExactHederaScheme } from "../../src/exact/server/scheme";
 
 const NETWORK: Network = "hedera:testnet";
@@ -110,7 +110,7 @@ async function requestUnpaid(
  * @param options - Facilitator kind extra, route extra and price
  * @returns The single requirement on the wire
  */
-async function quoteThroughCore(options: QuoteOptions = {}): Promise<PaymentRequirements> {
+async function quoteThroughCore(options: QuoteOptions = {}): Promise<PaymentRequirementsV2> {
   const response = await requestUnpaid(await startServer(options));
   return decodePaymentRequiredHeader(response.headers["PAYMENT-REQUIRED"]).accepts[0];
 }
@@ -121,7 +121,7 @@ async function quoteThroughCore(options: QuoteOptions = {}): Promise<PaymentRequ
  * @param extra - Requirements extra
  * @returns Payment requirements
  */
-function requirementsWith(extra: Record<string, unknown>): PaymentRequirements {
+function requirementsWith(extra: Record<string, unknown>): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: NETWORK,
@@ -190,7 +190,7 @@ describe("ExactHedera server enhancePaymentRequirements", () => {
       extra: { feePayer: FEE_PAYER },
     };
 
-    let quote: Promise<PaymentRequirements> | undefined;
+    let quote: Promise<PaymentRequirementsV2> | undefined;
     expect(() => {
       quote = scheme.enhancePaymentRequirements(
         requirementsWith({ assetTransferMethod: "transferExecutor" }),

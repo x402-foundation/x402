@@ -19,8 +19,8 @@ import { x402Facilitator } from "@x402/core/facilitator";
 import { type FacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -61,15 +61,15 @@ class NearFacilitatorClient implements FacilitatorClient {
   constructor(private readonly facilitator: x402Facilitator) {}
 
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
 
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -99,7 +99,7 @@ describeLive("NEAR exact live settlement", () => {
 
     const before = await facilitatorSigner.ftBalanceOf({ network, token: asset, accountId: payTo });
 
-    const accepts: PaymentRequirements[] = [
+    const accepts: PaymentRequirementsV2[] = [
       {
         scheme: "exact",
         network,
@@ -108,7 +108,7 @@ describeLive("NEAR exact live settlement", () => {
         amount,
         maxTimeoutSeconds: 120,
         extra: {},
-      } as PaymentRequirements,
+      } as PaymentRequirementsV2,
     ];
     const resource = {
       url: "https://example.com/weather",

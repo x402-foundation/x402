@@ -7,7 +7,7 @@ import {
 import { createUptoPermit2Payload } from "../../../src/upto/client/permit2";
 import type { ClientEvmSigner } from "../../../src/signer";
 import { _resetSponsoringWarnings } from "../../../src/shared/extensions/gasSponsoring";
-import { PaymentRequirements } from "@x402/core/types";
+import { PaymentRequirementsV2 } from "@x402/core/types";
 import { PERMIT2_ADDRESS, x402UptoPermit2ProxyAddress } from "../../../src/constants";
 import { isUptoPermit2Payload } from "../../../src/types";
 
@@ -26,7 +26,7 @@ describe("UptoEvmScheme (Client)", () => {
     client = new UptoEvmScheme(mockSigner);
   });
 
-  function makeRequirements(overrides?: Partial<PaymentRequirements>): PaymentRequirements {
+  function makeRequirements(overrides?: Partial<PaymentRequirementsV2>): PaymentRequirementsV2 {
     return {
       scheme: "upto",
       network: "eip155:8453",
@@ -297,7 +297,7 @@ describe("createUptoPermit2Payload (direct)", () => {
   });
 
   it("should throw when facilitatorAddress is missing from extra", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: "eip155:8453",
       amount: "1000000",
@@ -313,7 +313,7 @@ describe("createUptoPermit2Payload (direct)", () => {
   });
 
   it("should throw when extra is undefined", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: "eip155:8453",
       amount: "1000000",
@@ -328,7 +328,7 @@ describe("createUptoPermit2Payload (direct)", () => {
   });
 
   it("should succeed when facilitatorAddress is provided", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: "eip155:8453",
       amount: "1000000",

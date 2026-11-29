@@ -34,8 +34,8 @@ import {
 } from "@x402/concordium";
 import { x402Facilitator } from "@x402/core/facilitator";
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   Network,
   SettleResponse,
   VerifyResponse,
@@ -515,8 +515,8 @@ app.use(express.json());
 app.post("/verify", async (req, res) => {
   try {
     const { paymentPayload, paymentRequirements } = req.body as {
-      paymentPayload: PaymentPayload;
-      paymentRequirements: PaymentRequirements;
+      paymentPayload: PaymentPayloadV2;
+      paymentRequirements: PaymentRequirementsV2;
     };
 
     if (!paymentPayload || !paymentRequirements) {
@@ -554,8 +554,8 @@ app.post("/settle", async (req, res) => {
     }
 
     const response: SettleResponse = await facilitator.settle(
-      paymentPayload as PaymentPayload,
-      paymentRequirements as PaymentRequirements,
+      paymentPayload as PaymentPayloadV2,
+      paymentRequirements as PaymentRequirementsV2,
     );
 
     res.json(response);

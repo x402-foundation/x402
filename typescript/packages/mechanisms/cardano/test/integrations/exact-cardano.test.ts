@@ -4,8 +4,8 @@ import { x402Client } from "@x402/core/client";
 import { x402Facilitator } from "@x402/core/facilitator";
 import { x402ResourceServer, FacilitatorClient } from "@x402/core/server";
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -80,8 +80,8 @@ class CardanoFacilitatorClient implements FacilitatorClient {
    * @returns The verification response.
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -92,8 +92,8 @@ class CardanoFacilitatorClient implements FacilitatorClient {
    * @returns The settlement response.
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -393,7 +393,7 @@ describe("Cardano Integration Tests (deterministic, offline)", () => {
         50_000_000n,
         `${"b".repeat(64)}#0`,
       );
-      const second: PaymentPayload = {
+      const second: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: requirements,
         payload: otherLock,
@@ -428,7 +428,7 @@ describe("Cardano Integration Tests (deterministic, offline)", () => {
       payTo: string,
       amount: bigint,
       datum?: ReturnType<typeof inlineDatum>,
-    ): Promise<{ payload: PaymentPayload; nonceSnapshot: CardanoUtxoSnapshot }> {
+    ): Promise<{ payload: PaymentPayloadV2; nonceSnapshot: CardanoUtxoSnapshot }> {
       const built = await buildSignedTx({
         payTo,
         asset: LOVELACE_ASSET,
@@ -609,7 +609,7 @@ describe("Cardano Integration Tests (deterministic, offline)", () => {
       });
       expect(decodeCardanoTransaction(built.transaction).inputs).toHaveLength(2);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: buildRequirements(recipient, "2000000"),
         payload: { transaction: built.transaction, nonce: built.nonce },
@@ -890,7 +890,7 @@ describe.skipIf(!LIVE_READY)("Cardano Integration Tests (live preprod)", () => {
    * @param requirements - The requirements to pay.
    * @returns The settle response.
    */
-  async function payLive(requirements: PaymentRequirements): Promise<SettleResponse> {
+  async function payLive(requirements: PaymentRequirementsV2): Promise<SettleResponse> {
     const { client, server } = await liveStack();
     await waitForFreshUtxo(
       toClientCardanoSigner({

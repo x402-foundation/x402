@@ -1,7 +1,11 @@
 import { fetchMint, TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { type Address } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 
 import { findDefaultAsset } from "../../defaultAssets";
 import { buildOpenPaymentChannelTransaction } from "../../payment-channels/open";
@@ -51,9 +55,9 @@ export class UptoSvmScheme implements SchemeNetworkClient {
    * @returns The x402 version and the scheme-specific payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     const channelConfig = resolveUptoSvmPaymentChannelConfig(paymentRequirements);
 
     const rpc = createRpcClient(paymentRequirements.network, this.config?.rpcUrl);

@@ -23,7 +23,7 @@ import {
   USDM_MAINNET_ASSET,
 } from "../../src/constants";
 import type { FacilitatorCardanoSigner } from "../../src/signer";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const TX_HASH = "a".repeat(64);
 const RECIPIENT = "addr1qxytestrecipientaddress00";
@@ -35,7 +35,7 @@ class ExactCardanoFacilitator extends ExactCardanoFacilitatorBase {
   }
 }
 
-const buildRequirements = (extra: Record<string, unknown> = {}): PaymentRequirements => ({
+const buildRequirements = (extra: Record<string, unknown> = {}): PaymentRequirementsV2 => ({
   scheme: "exact",
   network: CARDANO_MAINNET_CAIP2,
   asset: USDM_MAINNET_ASSET,
@@ -156,7 +156,7 @@ describe("Cardano facilitator security", () => {
 
     class CaptureFacilitator extends ExactCardanoFacilitator {
       protected override async runMethodSpecificChecks(
-        requirements: PaymentRequirements,
+        requirements: PaymentRequirementsV2,
       ): Promise<{ ok: true } | { ok: false; reason: string }> {
         capturedExtra = requirements.extra ? { ...requirements.extra } : undefined;
         return { ok: true };

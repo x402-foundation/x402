@@ -18,8 +18,8 @@ import { x402Facilitator } from "@x402/core/facilitator";
 import { x402ResourceServer, FacilitatorClient } from "@x402/core/server";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -69,7 +69,7 @@ class LocalFacilitatorClient implements FacilitatorClient {
    * @param r - Requirements.
    * @returns Verify response.
    */
-  verify(p: PaymentPayload, r: PaymentRequirements): Promise<VerifyResponse> {
+  verify(p: PaymentPayloadV2, r: PaymentRequirementsV2): Promise<VerifyResponse> {
     return this.facilitator.verify(p, r);
   }
 
@@ -78,7 +78,7 @@ class LocalFacilitatorClient implements FacilitatorClient {
    * @param r - Requirements.
    * @returns Settle response.
    */
-  settle(p: PaymentPayload, r: PaymentRequirements): Promise<SettleResponse> {
+  settle(p: PaymentPayloadV2, r: PaymentRequirementsV2): Promise<SettleResponse> {
     return this.facilitator.settle(p, r);
   }
 
@@ -97,7 +97,7 @@ class Env {
   readonly serverScheme: BatchSettlementEvmServer;
   readonly server: x402ResourceServer;
   readonly facilitatorClient: FacilitatorClient;
-  readonly requirements: PaymentRequirements;
+  readonly requirements: PaymentRequirementsV2;
   readonly config: ReturnType<BatchSettlementEvmClient["buildChannelConfig"]>;
   readonly channelId: `0x${string}`;
 
@@ -186,7 +186,7 @@ class Env {
    * @param maxClaimable - Voucher cumulative ceiling.
    * @returns Signed deposit payload.
    */
-  async depositPayload(deposit: bigint, maxClaimable: bigint): Promise<PaymentPayload> {
+  async depositPayload(deposit: bigint, maxClaimable: bigint): Promise<PaymentPayloadV2> {
     const res = await createBatchSettlementEIP3009DepositPayload(
       this.clientSigner,
       2,
@@ -202,7 +202,7 @@ class Env {
    * @param maxClaimable - Voucher cumulative ceiling.
    * @returns Signed voucher payload.
    */
-  async voucherPayload(maxClaimable: bigint): Promise<PaymentPayload> {
+  async voucherPayload(maxClaimable: bigint): Promise<PaymentPayloadV2> {
     const voucher = await signVoucher(
       this.clientSigner,
       this.channelId,
@@ -223,7 +223,7 @@ class Env {
    * @returns Whether the request was accepted and settled.
    */
   async pay(
-    payload: PaymentPayload,
+    payload: PaymentPayloadV2,
   ): Promise<{ valid: boolean; settled: boolean; reason?: string }> {
     const v = await this.server.verifyPayment(payload, this.requirements);
     if (!v.isValid) return { valid: false, settled: false, reason: v.invalidReason };

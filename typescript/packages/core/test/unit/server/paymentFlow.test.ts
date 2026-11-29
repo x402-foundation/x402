@@ -361,6 +361,7 @@ describe("payment flows", () => {
   describe("vocabulary", () => {
     it("authorization phase table", () => {
       expect(PAYMENT_FLOWS.authorization).toEqual({
+        flow: "authorization",
         verifyBeforeHandler: true,
         settleBeforeHandler: false,
         settleAfterHandler: true,

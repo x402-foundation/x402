@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { x402Facilitator } from "../../../src/facilitator/x402Facilitator";
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
 } from "../../../src/types";
@@ -14,12 +14,12 @@ class MockSchemeFacilitator implements SchemeNetworkFacilitator {
 
   constructor(
     private verifyFn?: (
-      payload: PaymentPayload,
-      requirements: PaymentRequirements,
+      payload: PaymentPayloadV2,
+      requirements: PaymentRequirementsV2,
     ) => Promise<VerifyResponse>,
     private settleFn?: (
-      payload: PaymentPayload,
-      requirements: PaymentRequirements,
+      payload: PaymentPayloadV2,
+      requirements: PaymentRequirementsV2,
     ) => Promise<SettleResponse>,
   ) {}
 
@@ -28,8 +28,8 @@ class MockSchemeFacilitator implements SchemeNetworkFacilitator {
   }
 
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     if (this.verifyFn) {
       return this.verifyFn(payload, requirements);
@@ -38,8 +38,8 @@ class MockSchemeFacilitator implements SchemeNetworkFacilitator {
   }
 
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     if (this.settleFn) {
       return this.settleFn(payload, requirements);
@@ -48,7 +48,7 @@ class MockSchemeFacilitator implements SchemeNetworkFacilitator {
   }
 }
 
-const buildPaymentPayload = (): PaymentPayload => ({
+const buildPaymentPayload = (): PaymentPayloadV2 => ({
   x402Version: 2,
   payload: {},
   accepted: {
@@ -67,7 +67,7 @@ const buildPaymentPayload = (): PaymentPayload => ({
   },
 });
 
-const buildPaymentRequirements = (): PaymentRequirements => ({
+const buildPaymentRequirements = (): PaymentRequirementsV2 => ({
   scheme: "exact",
   network: "eip155:8453",
   asset: "0xUSDC",

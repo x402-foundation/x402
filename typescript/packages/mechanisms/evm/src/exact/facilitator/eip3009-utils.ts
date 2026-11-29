@@ -1,4 +1,4 @@
-import { PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import { PaymentRequirements, VerifyFailureResponse } from "@x402/core/types";
 import {
   encodeFunctionData,
   getAddress,
@@ -164,7 +164,7 @@ export async function diagnoseEip3009SimulationFailure(
   payload: ExactEIP3009Payload,
   requirements: PaymentRequirements,
   amountRequired: string,
-): Promise<VerifyResponse> {
+): Promise<VerifyFailureResponse> {
   const payer = payload.authorization.from;
 
   const diagnosticCalls: ContractCall[] = [

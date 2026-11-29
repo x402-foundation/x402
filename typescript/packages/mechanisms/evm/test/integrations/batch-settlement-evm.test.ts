@@ -11,8 +11,8 @@ import {
 } from "@x402/core/server";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -89,8 +89,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Verification response from the wrapped facilitator.
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -101,8 +101,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Settlement response from the wrapped facilitator.
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -127,7 +127,7 @@ function buildBatchSettlementRequirements(
   payTo: `0x${string}`,
   amount: string,
   receiverAuthorizer: `0x${string}`,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "batch-settlement",
     network: NETWORK,
@@ -431,8 +431,8 @@ describe("Batch-Settlement EVM Integration Tests", () => {
 
         const { paymentPayload: verifiedPayload, paymentRequirements: verifiedReqs } = verified as {
           type: "payment-verified";
-          paymentPayload: PaymentPayload;
-          paymentRequirements: PaymentRequirements;
+          paymentPayload: PaymentPayloadV2;
+          paymentRequirements: PaymentRequirementsV2;
         };
 
         const settlement = await httpServer.processSettlement(verifiedPayload, verifiedReqs, 200);

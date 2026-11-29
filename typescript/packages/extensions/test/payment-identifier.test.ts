@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { PaymentPayload } from "@x402/core";
+import type { PaymentPayloadV2 } from "@x402/core";
 import {
   PAYMENT_IDENTIFIER,
   PAYMENT_ID_MAX_LENGTH,
@@ -298,7 +298,7 @@ describe("Payment-Identifier Extension", () => {
   });
 
   describe("extractPaymentIdentifier", () => {
-    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayload => ({
+    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayloadV2 => ({
       x402Version: 2,
       resource: { url: "https://example.com/resource", method: "GET" },
       accepted: {
@@ -398,7 +398,7 @@ describe("Payment-Identifier Extension", () => {
   });
 
   describe("extractAndValidatePaymentIdentifier", () => {
-    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayload => ({
+    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayloadV2 => ({
       x402Version: 2,
       resource: { url: "https://example.com/resource", method: "GET" },
       accepted: {
@@ -469,7 +469,7 @@ describe("Payment-Identifier Extension", () => {
   });
 
   describe("hasPaymentIdentifier", () => {
-    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayload => ({
+    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayloadV2 => ({
       x402Version: 2,
       resource: { url: "https://example.com/resource", method: "GET" },
       accepted: {
@@ -565,7 +565,7 @@ describe("Payment-Identifier Extension", () => {
   });
 
   describe("validatePaymentIdentifierRequirement", () => {
-    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayload => ({
+    const createMockPayload = (extensions?: Record<string, unknown>): PaymentPayloadV2 => ({
       x402Version: 2,
       resource: { url: "https://example.com/resource", method: "GET" },
       accepted: {

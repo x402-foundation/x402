@@ -19,13 +19,13 @@ import {
   MCP_PAYMENT_RESPONSE_META_KEY,
   JSONRPC_PAYMENT_REQUIRED_CODE,
 } from "../../src/types";
-import type { PaymentPayload, PaymentRequired, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2, SettleResponse } from "@x402/core/types";
 
 // ============================================================================
 // Test Fixtures
 // ============================================================================
 
-const mockPaymentPayload: PaymentPayload = {
+const mockPaymentPayload: PaymentPayloadV2 = {
   x402Version: 2,
   payload: {
     signature: "0x123",
@@ -46,7 +46,7 @@ const mockSettleResponse: SettleResponse = {
   network: "eip155:84532",
 };
 
-const mockPaymentRequired: PaymentRequired = {
+const mockPaymentRequired: PaymentRequiredV2 = {
   x402Version: 2,
   accepts: [
     {
@@ -308,7 +308,7 @@ describe("createPaymentRequiredError", () => {
 // ============================================================================
 
 describe("extractPaymentRequiredFromError", () => {
-  it("should extract PaymentRequired from valid error", () => {
+  it("should extract PaymentRequiredV2 from valid error", () => {
     const error = {
       code: 402,
       message: "Payment required",
@@ -389,7 +389,7 @@ describe("isPaymentRequiredError", () => {
     expect(isPaymentRequiredError(undefined)).toBe(false);
   });
 
-  it("should accept a legacy 402 error with PaymentRequired data", () => {
+  it("should accept a legacy 402 error with PaymentRequiredV2 data", () => {
     expect(
       isPaymentRequiredError({
         code: MCP_PAYMENT_REQUIRED_CODE,
@@ -409,7 +409,7 @@ describe("isPaymentRequiredError", () => {
     ).toBe(false);
   });
 
-  it("should reject a 402 error when data is not a PaymentRequired object", () => {
+  it("should reject a 402 error when data is not a PaymentRequiredV2 object", () => {
     expect(
       isPaymentRequiredError({
         code: MCP_PAYMENT_REQUIRED_CODE,
@@ -426,7 +426,7 @@ describe("isPaymentRequiredError", () => {
     ).toBe(false);
   });
 
-  it("should accept -32042 errors with PaymentRequired in data", () => {
+  it("should accept -32042 errors with PaymentRequiredV2 in data", () => {
     expect(
       isPaymentRequiredError({
         code: JSONRPC_PAYMENT_REQUIRED_CODE,
@@ -443,7 +443,7 @@ describe("isPaymentRequiredError", () => {
     ).toBe(true);
   });
 
-  it("should reject -32042 errors that do not carry PaymentRequired", () => {
+  it("should reject -32042 errors that do not carry PaymentRequiredV2", () => {
     expect(
       isPaymentRequiredError({
         code: JSONRPC_PAYMENT_REQUIRED_CODE,

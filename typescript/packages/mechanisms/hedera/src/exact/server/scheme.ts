@@ -4,7 +4,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
 } from "@x402/core/types";
@@ -185,7 +185,7 @@ export class ExactHederaScheme implements SchemeNetworkServer {
    * @returns Enhanced requirements
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -193,7 +193,7 @@ export class ExactHederaScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
     const extra: Record<string, unknown> = { ...(paymentRequirements.extra || {}) };
     if (resolveHederaAssetTransferMethod(extra) === HEDERA_TRANSFER_EXECUTOR_METHOD) {

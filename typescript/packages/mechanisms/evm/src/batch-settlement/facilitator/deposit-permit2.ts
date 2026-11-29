@@ -1,7 +1,7 @@
 import {
   FacilitatorContext,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
 } from "@x402/core/types";
 import { encodeFunctionData, getAddress, parseErc6492Signature } from "viem";
@@ -89,9 +89,9 @@ export function buildPermit2DepositCollectorData(
  */
 export async function verifyPermit2DepositAuthorization(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   chainId: number,
   context?: FacilitatorContext,
 ): Promise<VerifyResponse | null> {
@@ -142,9 +142,9 @@ export async function verifyPermit2DepositAuthorization(
  */
 export async function resolvePermit2DepositBranch(
   signer: FacilitatorEvmSigner,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context?: FacilitatorContext,
 ): Promise<Permit2DepositBranch | VerifyResponse> {
   const payer = payload.channelConfig.payer;
@@ -271,7 +271,7 @@ export function buildDepositTransaction(
 async function verifyPermit2TypedData(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   chainId: number,
 ): Promise<VerifyResponse | null> {
   const auth = payload.deposit.authorization.permit2Authorization;

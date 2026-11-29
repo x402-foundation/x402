@@ -1,7 +1,7 @@
 import type {
   PaymentPayloadContext,
   PaymentPayloadResult,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
 } from "@x402/core/types";
 import { HEDERA_CRYPTO_TRANSFER_METHOD, HEDERA_TRANSFER_EXECUTOR_METHOD } from "../../constants";
@@ -19,8 +19,8 @@ import {
  * Builds the payment payload for one asset transfer method.
  */
 type PaymentPayloadBuilder = (
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
 ) => Promise<PaymentPayloadResult>;
 
 /**
@@ -55,8 +55,8 @@ export class ExactHederaScheme implements SchemeNetworkClient {
    * @returns Payload result
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
     _?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult> {
     if (paymentRequirements.scheme !== "exact") {
@@ -81,8 +81,8 @@ export class ExactHederaScheme implements SchemeNetworkClient {
    * @returns Payload result
    */
   private async createCryptoTransferPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<PaymentPayloadResult> {
     if (typeof paymentRequirements.extra?.feePayer !== "string") {
       throw new Error("feePayer is required in paymentRequirements.extra for Hedera exact");
@@ -103,8 +103,8 @@ export class ExactHederaScheme implements SchemeNetworkClient {
    * @returns Payload result
    */
   private async createTransferExecutorPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<PaymentPayloadResult> {
     const executors = paymentRequirements.extra?.executors;
     if (!isStringArray(executors) || executors.length === 0) {

@@ -1,4 +1,4 @@
-import { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import { PaymentPayloadV2, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { getFacilitator } from "../index";
 
 /**
@@ -9,13 +9,13 @@ import { getFacilitator } from "../index";
  */
 export async function POST(req: Request) {
   // Parse request body - only use "unknown:unknown" if parsing fails
-  let paymentPayload: PaymentPayload | undefined;
-  let paymentRequirements: PaymentRequirements | undefined;
+  let paymentPayload: PaymentPayloadV2 | undefined;
+  let paymentRequirements: PaymentRequirementsV2 | undefined;
 
   try {
     const body = await req.json();
-    paymentPayload = body.paymentPayload as PaymentPayload;
-    paymentRequirements = body.paymentRequirements as PaymentRequirements;
+    paymentPayload = body.paymentPayload as PaymentPayloadV2;
+    paymentRequirements = body.paymentRequirements as PaymentRequirementsV2;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error("Failed to parse request body:", errorMessage);
@@ -89,8 +89,8 @@ export async function GET() {
     endpoint: "/settle",
     description: "POST to settle x402 payments",
     body: {
-      paymentPayload: "PaymentPayload",
-      paymentRequirements: "PaymentRequirements",
+      paymentPayload: "PaymentPayloadV2",
+      paymentRequirements: "PaymentRequirementsV2",
     },
   });
 }

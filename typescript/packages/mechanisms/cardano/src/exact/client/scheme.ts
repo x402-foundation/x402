@@ -1,7 +1,7 @@
 import type {
   PaymentPayloadContext,
   PaymentPayloadResult,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
 } from "@x402/core/types";
 import {
@@ -48,8 +48,8 @@ export class ExactCardanoScheme implements SchemeNetworkClient {
    * @returns A promise resolving to the Cardano payment payload.
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
     context?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult> {
     void context;

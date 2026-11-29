@@ -13,7 +13,7 @@
  * the same over HTTP, MCP, or any other transport.
  */
 
-import type { Money, Network, PaymentRequirements } from "@x402/core/types";
+import type { Money, Network, PaymentRequirementsV2 } from "@x402/core/types";
 import { convertToTokenAmount, networkMatchesPattern, parseMoney } from "@x402/core/utils";
 
 import { findDefaultAsset } from "../../defaultAssets";
@@ -92,7 +92,7 @@ export class UntrustedOperatorError extends Error {
  * @param accept - One entry of `PaymentRequired.accepts`
  * @returns True for a batch-settlement accept in server mode
  */
-export function isServerSignedAccept(accept: PaymentRequirements): boolean {
+export function isServerSignedAccept(accept: PaymentRequirementsV2): boolean {
   return accept.scheme === BATCH_SETTLEMENT_SCHEME && accept.extra?.voucherSigner === "server";
 }
 
@@ -143,7 +143,7 @@ export class ServerSignedTrustPolicy {
    * @returns The operator and the atomic escrow cap for this accept's asset
    * @throws UntrustedOperatorError when the operator is not allowed or the asset is not permitted
    */
-  grantFor(requirements: PaymentRequirements): ResolvedServerSignedTrust {
+  grantFor(requirements: PaymentRequirementsV2): ResolvedServerSignedTrust {
     const operator = requirements.extra?.operator;
     if (typeof operator !== "string" || !this.operators.has(operator)) {
       throw new UntrustedOperatorError(
@@ -198,8 +198,8 @@ export class ServerSignedTrustPolicy {
    * @returns The filtered, reordered accepts
    * @throws UntrustedOperatorError when every accept required an untrusted operator
    */
-  filterAccepts(accepts: readonly PaymentRequirements[]): PaymentRequirements[] {
-    const trusted = new Set<PaymentRequirements>();
+  filterAccepts(accepts: readonly PaymentRequirementsV2[]): PaymentRequirementsV2[] {
+    const trusted = new Set<PaymentRequirementsV2>();
     const refused: string[] = [];
     const remaining = accepts.filter(accept => {
       if (!isServerSignedAccept(accept)) return true;
@@ -217,7 +217,7 @@ export class ServerSignedTrustPolicy {
       throw new UntrustedOperatorError(untrustedOperatorMessage(...refused), refused[0]);
     }
     if (trusted.size === 0) return remaining;
-    const reordered: PaymentRequirements[] = [];
+    const reordered: PaymentRequirementsV2[] = [];
     const networksSeen = new Set<string>();
     for (const accept of remaining) {
       if (accept.scheme === BATCH_SETTLEMENT_SCHEME && !networksSeen.has(accept.network)) {

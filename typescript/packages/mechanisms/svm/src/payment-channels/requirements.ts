@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { TOKEN_2022_PROGRAM_ADDRESS, TOKEN_PROGRAM_ADDRESS } from "../constants";
 import { getStablecoinTokenProgram, validateSvmAddress } from "../utils";
@@ -10,7 +10,7 @@ import { getStablecoinTokenProgram, validateSvmAddress } from "../utils";
  * @param extra - Payment requirements `extra`
  * @returns The hinted program, or undefined when unset
  */
-export function parseTokenProgramHint(extra: PaymentRequirements["extra"]): string | undefined {
+export function parseTokenProgramHint(extra: PaymentRequirementsV2["extra"]): string | undefined {
   const hint = extra?.tokenProgram;
   if (hint === undefined || hint === null || hint === "") {
     return undefined;
@@ -30,7 +30,7 @@ export function parseTokenProgramHint(extra: PaymentRequirements["extra"]): stri
  * @param requirements - Payment requirements being paid
  * @returns Token program address
  */
-export function resolveTokenProgram(requirements: PaymentRequirements): string {
+export function resolveTokenProgram(requirements: PaymentRequirementsV2): string {
   return (
     parseTokenProgramHint(requirements.extra) ??
     getStablecoinTokenProgram(requirements.asset, requirements.network)
@@ -44,7 +44,7 @@ export function resolveTokenProgram(requirements: PaymentRequirements): string {
  * @param extra - Payment requirements `extra`
  * @returns The requested memo, or undefined when unset
  */
-export function resolveUptoSvmMemo(extra: PaymentRequirements["extra"]): string | undefined {
+export function resolveUptoSvmMemo(extra: PaymentRequirementsV2["extra"]): string | undefined {
   const memo = extra?.memo;
   return typeof memo === "string" && memo !== "" ? memo : undefined;
 }
@@ -58,7 +58,7 @@ export function resolveUptoSvmMemo(extra: PaymentRequirements["extra"]): string 
  * @returns Supported token program address
  */
 export function requireTokenProgramHint(
-  extra: PaymentRequirements["extra"],
+  extra: PaymentRequirementsV2["extra"],
   invalid: string,
 ): string {
   let hinted: string | undefined;

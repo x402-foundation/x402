@@ -15,8 +15,8 @@ import type { Transaction, SignedTransaction } from "@algorandfoundation/algokit
 import { ed25519Verifier } from "@algorandfoundation/algokit-utils/crypto";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -93,8 +93,8 @@ export class ExactAvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     try {
       // Validate x402 version
@@ -218,8 +218,8 @@ export class ExactAvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     // First verify the payment
     const verification = await this.verify(payload, requirements);
@@ -483,7 +483,7 @@ export class ExactAvmScheme implements SchemeNetworkFacilitator {
    */
   private async verifyPaymentTransaction(
     stxn: SignedTransaction,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     encodedTxn: string,
   ): Promise<VerifyResponse> {
     const txn = stxn.txn;

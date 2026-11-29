@@ -21,7 +21,7 @@ import type {
   BatchSettlementDepositPayload,
 } from "../../../src/batch-settlement/types";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { encodeAbiParameters, encodeEventTopics, type Log } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { batchSettlementABI } from "../../../src/batch-settlement/abi";
@@ -71,7 +71,7 @@ function buildChannelConfig(overrides: Partial<ChannelConfig> = {}): ChannelConf
   };
 }
 
-function makeRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function makeRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "batch-settlement",
     network: NETWORK,
@@ -107,12 +107,12 @@ function buildSigner(overrides: Partial<FacilitatorEvmSigner> = {}): Facilitator
   };
 }
 
-function envelopeDeposit(payload: BatchSettlementDepositPayload): PaymentPayload {
+function envelopeDeposit(payload: BatchSettlementDepositPayload): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "batch-settlement", network: NETWORK },
     payload: payload as unknown as Record<string, unknown>,
-  } as unknown as PaymentPayload;
+  } as unknown as PaymentPayloadV2;
 }
 
 /**

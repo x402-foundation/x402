@@ -24,7 +24,7 @@ export function isFatalStartupInitError(error: unknown): boolean {
  *
  * @param initPromise - The in-flight initialize() promise, or null when unused
  */
-export function attachBackgroundInitHandler(initPromise: Promise<void> | null): void {
+export function attachBackgroundInitHandler(initPromise: Promise<unknown> | null): void {
   void initPromise?.catch(error => {
     if (!isFatalStartupInitError(error)) return;
     console.error(error);

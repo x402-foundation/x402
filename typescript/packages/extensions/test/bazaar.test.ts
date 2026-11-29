@@ -322,7 +322,7 @@ describe("Bazaar Discovery Extension", () => {
   });
 
   describe("extractDiscoveryInfo (full flow)", () => {
-    it("should extract info from v2 PaymentPayload with extensions", () => {
+    it("should extract info from v2 PaymentPayloadV2 with extensions", () => {
       const declared = declareDiscoveryExtension({
         method: "POST",
         input: { userId: "123" },
@@ -454,7 +454,7 @@ describe("Bazaar Discovery Extension", () => {
       expect(discovered!.resourceUrl).toBe("https://api.example.com/page");
     });
 
-    it("should extract info from v1 PaymentRequirements", () => {
+    it("should extract info from v1 PaymentRequirementsV2", () => {
       const v1Requirements = {
         scheme: "exact",
         network: "eip155:8453" as unknown,

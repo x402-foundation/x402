@@ -7,7 +7,7 @@ import {
   type PendingSettlementStore,
 } from "@x402/core/facilitator";
 import type { FacilitatorSvmSigner } from "../../src/signer";
-import type { PaymentRequirements, PaymentPayload } from "@x402/core/types";
+import type { PaymentRequirementsV2, PaymentPayloadV2 } from "@x402/core/types";
 import { SOLANA_DEVNET_CAIP2 } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
 import * as svmUtils from "../../src/utils";
@@ -32,7 +32,7 @@ describe("ExactSvmScheme pending-settlement store integration", () => {
   let mockSigner: FacilitatorSvmSigner;
   let store: PendingSettlementStore;
 
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: SOLANA_DEVNET_CAIP2,
     asset: USDC_DEVNET_ADDRESS,
@@ -42,7 +42,7 @@ describe("ExactSvmScheme pending-settlement store integration", () => {
     extra: { feePayer: "FeePayer1111111111111111111111111111" },
   };
 
-  function makePayload(transaction: string): PaymentPayload {
+  function makePayload(transaction: string): PaymentPayloadV2 {
     return {
       x402Version: 2,
       resource: {

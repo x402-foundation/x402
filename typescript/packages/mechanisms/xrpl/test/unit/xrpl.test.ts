@@ -19,7 +19,7 @@ import {
 } from "../../src";
 import { RLUSD_CURRENCY, RLUSD_TESTNET_ISSUER } from "../../src/defaultAssets";
 import { x402Client, type SpendControls } from "@x402/core/client";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import type { Client, Payment, Transaction } from "xrpl";
 
 const payerWallet = Wallet.fromSeed("sEdTM1uX8pu2do5XvTnutH6HsouMaM2");
@@ -28,7 +28,7 @@ const payTo = "rGsd42GGEq1tJBPQ3Aoj9iyePZbxiX5Nrv";
 const issuer = "rL4JcsJfvkYYAqNhjZ7Gvkh14eF7GXRh3q";
 const invoiceId = "INV-2026-XRPL-001";
 
-const baseXrpRequirements: PaymentRequirements = {
+const baseXrpRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: XRPL_TESTNET,
   asset: "XRP",
@@ -41,7 +41,7 @@ const baseXrpRequirements: PaymentRequirements = {
   },
 };
 
-const baseIouRequirements: PaymentRequirements = {
+const baseIouRequirements: PaymentRequirementsV2 = {
   ...baseXrpRequirements,
   asset: "USD",
   amount: "10.5",
@@ -53,7 +53,7 @@ const baseIouRequirements: PaymentRequirements = {
   },
 };
 
-const ticketXrpRequirements: PaymentRequirements = {
+const ticketXrpRequirements: PaymentRequirementsV2 = {
   ...baseXrpRequirements,
   extra: {
     ...baseXrpRequirements.extra,
@@ -66,9 +66,9 @@ function signPayment(tx: Payment): string {
 }
 
 function buildPayload(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   overrides: Partial<Payment> = {},
-): PaymentPayload {
+): PaymentPayloadV2 {
   const isXrp = requirements.asset === "XRP";
   const invoice =
     typeof requirements.extra?.invoiceId === "string"
@@ -189,7 +189,7 @@ describe("XRPL exact utilities", () => {
   });
 
   it("rejects unknown asset transfer methods", () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...baseXrpRequirements,
       extra: { ...baseXrpRequirements.extra, assetTransferMethod: "nonce" },
     };
@@ -606,7 +606,7 @@ describe("ExactXrplScheme server", () => {
         {
           ...baseIouRequirements,
           extra: { ...baseIouRequirements.extra, destinationTag: "12345" },
-        } as unknown as PaymentRequirements,
+        } as unknown as PaymentRequirementsV2,
         { x402Version: 2, scheme: "exact", network: XRPL_TESTNET },
         [],
       ),
@@ -628,7 +628,7 @@ describe("ExactXrplScheme client", () => {
       );
       if (controls !== undefined) client.setSpendControls(controls);
       const parsed = await new ExactXrplServerScheme().parsePrice(price, XRPL_TESTNET);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         ...baseIouRequirements,
         ...parsed,
         extra: { ...parsed.extra, areFeesSponsored: false },
@@ -1117,7 +1117,7 @@ describe("ExactXrplScheme facilitator verify", () => {
       requirements = { ...baseXrpRequirements, network: "xrpl:21337" };
       payload = buildPayload(requirements, { NetworkID: 21338 } as Partial<Payment>);
     } else if (caseName === "wrong network") {
-      payload = { ...payload, ...payloadPatch } as PaymentPayload;
+      payload = { ...payload, ...payloadPatch } as PaymentPayloadV2;
     }
 
     const result = await facilitator.verify(payload, requirements);
@@ -1142,7 +1142,7 @@ describe("ExactXrplScheme facilitator verify", () => {
   });
 
   it("rejects requirements that omit areFeesSponsored", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...baseXrpRequirements,
       extra: { invoiceId },
     };
@@ -1190,7 +1190,7 @@ describe("ExactXrplScheme facilitator verify", () => {
   });
 
   it("rejects IOU envelopes when both issuers are missing", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...baseIouRequirements,
       extra: {
         areFeesSponsored: false,
@@ -1228,7 +1228,7 @@ describe("ExactXrplScheme facilitator verify", () => {
   });
 
   it("rejects IOU envelopes with an invalid required issuer", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...baseIouRequirements,
       extra: { ...baseIouRequirements.extra, issuer: "not-a-classic-address" },
     };
@@ -1258,7 +1258,7 @@ describe("ExactXrplScheme facilitator verify", () => {
   });
 
   it("rejects payloads that select a method differing from the required one", async () => {
-    const sequenceRequirements: PaymentRequirements = {
+    const sequenceRequirements: PaymentRequirementsV2 = {
       ...baseXrpRequirements,
       extra: { ...baseXrpRequirements.extra, assetTransferMethod: "sequence" },
     };
@@ -1354,7 +1354,7 @@ describe("ExactXrplScheme facilitator verify", () => {
   });
 
   it("accepts a payment without invoice binding when no invoice id is required", async () => {
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...baseXrpRequirements,
       extra: { areFeesSponsored: false },
     };
@@ -1482,7 +1482,7 @@ describe("ExactXrplScheme facilitator verify", () => {
     const payload = buildPayload(baseXrpRequirements);
 
     const result = await facilitator.verify(
-      { ...payload, x402Version: 1 } as PaymentPayload,
+      { ...payload, x402Version: 1 } as PaymentPayloadV2,
       baseXrpRequirements,
     );
 
@@ -1497,7 +1497,7 @@ describe("ExactXrplScheme facilitator verify", () => {
       {
         ...payload,
         accepted: { ...baseXrpRequirements, scheme: "upto" },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       baseXrpRequirements,
     );
 
@@ -1625,7 +1625,7 @@ describe("ExactXrplScheme facilitator verify", () => {
     const requirements = {
       ...baseIouRequirements,
       extra: { ...baseIouRequirements.extra, destinationTag: "12345" },
-    } as unknown as PaymentRequirements;
+    } as unknown as PaymentRequirementsV2;
     const payload = buildPayload(requirements);
 
     const result = await facilitator.verify(payload, requirements);

@@ -4,8 +4,8 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   Price,
   SchemePaymentRequiredContext,
   SchemeNetworkServer,
@@ -69,7 +69,7 @@ export interface ExactCardanoServerConfig {
  * @param requirements - Masumi payment requirements.
  * @returns Lowercase hexadecimal terms digest.
  */
-function masumiTermsDigest(requirements: PaymentRequirements): string {
+function masumiTermsDigest(requirements: PaymentRequirementsV2): string {
   return computeTermsDigest(
     buildSignedTerms(requirements.extra as unknown as CardanoExtraMasumi, requirements),
   );
@@ -142,9 +142,9 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
    */
   async enrichPaymentRequiredResponse(
     context: SchemePaymentRequiredContext,
-  ): Promise<PaymentRequirements[] | void> {
-    let replaced: PaymentRequirements[] | undefined;
-    let paidPayload: PaymentPayload | undefined | null = null;
+  ): Promise<PaymentRequirementsV2[] | void> {
+    let replaced: PaymentRequirementsV2[] | undefined;
+    let paidPayload: PaymentPayloadV2 | undefined | null = null;
 
     for (const [index, requirement] of context.requirements.entries()) {
       if (requirement.scheme !== this.scheme || !isCardanoNetwork(requirement.network)) continue;
@@ -159,7 +159,7 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
         }
         if (paidPayload === null) {
           paidPayload = this.masumiIssuer.paidPayload(
-            context.paymentPayload as PaymentPayload | undefined,
+            context.paymentPayload as PaymentPayloadV2 | undefined,
             context.transportContext,
           );
         }
@@ -178,7 +178,7 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
       }
 
       const termsDigest = masumiTermsDigest(served);
-      const stored = structuredClone(served) as PaymentRequirements;
+      const stored = structuredClone(served) as PaymentRequirementsV2;
       await this.masumiStorage.updateTerms(
         termsDigest,
         current => current ?? { termsDigest, requirements: stored },
@@ -254,10 +254,10 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
    * @returns The unchanged payment requirements.
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: SupportedKind,
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
     if (!isCardanoNetwork(supportedKind.network)) {
       throw new Error(`Unsupported Cardano network: ${supportedKind.network}`);
@@ -294,10 +294,10 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
    * @returns The stored quote, or undefined to issue a fresh one.
    */
   private async storedQuoteFor(
-    payload: PaymentPayload | undefined,
-    template: PaymentRequirements,
-  ): Promise<PaymentRequirements | undefined> {
-    const accepted = payload?.accepted as PaymentRequirements | undefined;
+    payload: PaymentPayloadV2 | undefined,
+    template: PaymentRequirementsV2,
+  ): Promise<PaymentRequirementsV2 | undefined> {
+    const accepted = payload?.accepted as PaymentRequirementsV2 | undefined;
     if (
       !accepted ||
       accepted.scheme !== template.scheme ||
@@ -326,7 +326,7 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
     for (const [key, value] of Object.entries(template.extra ?? {})) {
       if (!deepEqual(stored.extra?.[key], value)) return undefined;
     }
-    return structuredClone(stored) as PaymentRequirements;
+    return structuredClone(stored) as PaymentRequirementsV2;
   }
 
   /**
@@ -343,7 +343,7 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
     context: Parameters<NonNullable<SchemeServerHooks["onAfterVerify"]>>[0],
   ): Promise<void | { abort: true; reason: string; message: string }> {
     if (!context.result.isValid) return;
-    const accepted = context.paymentPayload.accepted as PaymentRequirements | undefined;
+    const accepted = context.paymentPayload.accepted as PaymentRequirementsV2 | undefined;
     if (!accepted || !isMasumiExtra(accepted.extra)) return;
 
     let termsDigest: string;
@@ -414,7 +414,7 @@ export class ExactCardanoScheme implements SchemeNetworkServer {
    * @param supportedKind - Matching facilitator capability advertisement.
    */
   private assertFacilitatorSupportsRequirements(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     supportedKind: SupportedKind,
   ): void {
     const advertised = supportedKind.extra;

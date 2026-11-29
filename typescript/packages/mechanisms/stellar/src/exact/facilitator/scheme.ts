@@ -24,8 +24,8 @@ import {
 import type { FacilitatorStellarSigner } from "../../signer";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -201,8 +201,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return (await this._verify(payload, requirements)).response;
   }
@@ -215,8 +215,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const server = getRpcClient(requirements.network, this.rpcConfig);
     const networkPassphrase = getNetworkPassphrase(requirements.network);
@@ -413,8 +413,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @returns Verification response and optional simulation result
    */
   private async _verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResult> {
     let fromAddress: string | undefined;
     try {

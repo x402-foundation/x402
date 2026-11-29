@@ -2,8 +2,8 @@ import type { Address, MessagePartialSigner } from "@solana/kit";
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -142,8 +142,8 @@ export type UptoDelegatedSettleContext = {
   payer: string;
   amount: string;
   expiresAt: number;
-  payload: PaymentPayload;
-  requirements: PaymentRequirements;
+  payload: PaymentPayloadV2;
+  requirements: PaymentRequirementsV2;
   facilitatorContext?: FacilitatorContext;
 };
 
@@ -472,8 +472,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns The verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const auth = await this.validateOpenAuthorization(payload, requirements, {
       rejectVoucher: true,
@@ -515,8 +515,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns The settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const raw = payload.payload as Record<string, unknown>;
@@ -594,7 +594,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     dedupKey: string,
     signature: string,
     payer: string,
-    network: PaymentRequirements["network"],
+    network: PaymentRequirementsV2["network"],
   ): Promise<{ ok: true } | { ok: false; response: SettleResponse }> {
     try {
       await this.signer.confirmTransaction(signature, network);
@@ -661,8 +661,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns Deposit settlement response
    */
   private async settleDeposit(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     p: UptoSvmPayloadV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
@@ -946,8 +946,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns Claim settlement response
    */
   private async settleClaim(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     p: UptoSvmPayloadV2,
     actual: bigint,
     payloadMaxAmount: bigint,
@@ -1224,8 +1224,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns Open auth context or a structured failure
    */
   private async validateOpenAuthorization(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     options: { rejectVoucher: boolean; rejectType?: boolean },
   ): Promise<{ ok: true; ctx: OpenAuthContext } | { ok: false; failure: OpenAuthFailure }> {
     const raw = payload.payload as Record<string, unknown>;
@@ -1526,7 +1526,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns Failed settle response
    */
   private settleFailure(
-    payload: PaymentPayload,
+    payload: PaymentPayloadV2,
     errorReason: string,
     payer: string,
   ): SettleResponse {
@@ -1546,7 +1546,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @param requirements - Payment requirements for the settle
    * @returns True when this facilitator is the delegated receiver authorizer
    */
-  private isDelegatedSettle(requirements: PaymentRequirements): boolean {
+  private isDelegatedSettle(requirements: PaymentRequirementsV2): boolean {
     const advertised = requirements.extra?.receiverAuthorizer;
     return (
       this.authorizerSigner !== undefined &&
@@ -1586,8 +1586,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
    * @returns A failure response, or undefined when the caller matches the binding
    */
   private async authenticateDelegatedClaim(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     p: UptoSvmPayloadV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse | undefined> {

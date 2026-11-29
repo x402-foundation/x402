@@ -11,7 +11,7 @@ import {
   getCompiledTransactionMessageDecoder,
   getTransactionDecoder,
 } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -88,7 +88,7 @@ beforeAll(async () => {
   depositPayload = built.payload;
 });
 
-function requirements(extra: Record<string, unknown> = {}): PaymentRequirements {
+function requirements(extra: Record<string, unknown> = {}): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,
@@ -188,7 +188,7 @@ describe("batch wire guards", () => {
     expect(isTransactionVersionList("0")).toBe(false);
   });
 
-  it("checks the PaymentPayload envelope", () => {
+  it("checks the PaymentPayloadV2 envelope", () => {
     const envelope = { accepted: requirements(), payload: depositPayload, x402Version: 2 };
     expect(isBatchPaymentPayloadEnvelope(envelope)).toBe(true);
     expect(isBatchPaymentPayloadEnvelope({ ...envelope, x402Version: 1 })).toBe(false);
@@ -220,7 +220,7 @@ describe("batch wire guards", () => {
     expect(isBatchSettlementResponse(null)).toBe(false);
   });
 
-  it("checks a corrective PaymentRequired", () => {
+  it("checks a corrective PaymentRequiredV2", () => {
     const voucherState = { expiresAt: 0, signature: "sig", signedMaxClaimable: "3000" };
     expect(isBatchVoucherState(voucherState)).toBe(true);
     const accept = requirements({ voucherState });
@@ -584,7 +584,7 @@ describe("batch facilitator open-slot window and accepted versions", () => {
     };
   }
 
-  function payment(): PaymentPayload {
+  function payment(): PaymentPayloadV2 {
     return { accepted: requirements(), payload: depositPayload, x402Version: 2 };
   }
 

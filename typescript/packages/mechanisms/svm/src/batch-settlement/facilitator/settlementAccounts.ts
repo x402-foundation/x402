@@ -2,7 +2,7 @@
 
 import { address, type Address } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { decodeTokenAccount, unusableSettlementAccount } from "../../payment-channels/tokenAccount";
 import type { PaymentChannelFacilitatorSigner } from "../../payment-channels/signer";
@@ -26,7 +26,7 @@ import { BatchError } from "../errors";
  */
 export async function assertSettlementAccounts(
   signer: Pick<PaymentChannelFacilitatorSigner, "getAccountInfo">,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   args: { payer: string; tokenProgram: string; treasuryOwner: Address; deposit: bigint },
 ): Promise<void> {
   const mint = address(requirements.asset);

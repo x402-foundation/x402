@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import type { CardanoExtraMasumi, MasumiInputCommitment, MasumiTerms } from "../../types";
 import { jcs } from "./jcs";
@@ -158,7 +158,7 @@ export type MasumiSignedTerms = MasumiTerms & {
  */
 export function buildSignedTerms(
   extra: CardanoExtraMasumi,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): MasumiSignedTerms {
   return {
     ...extra.terms,

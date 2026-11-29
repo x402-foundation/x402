@@ -27,7 +27,7 @@ import {
   parseGrpcUrl,
   getExplorerTxUrl,
 } from "../../src";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { FacilitatorConcordiumSigner } from "../../src";
 import { convertToTokenAmount } from "@x402/core/utils";
 
@@ -84,7 +84,7 @@ describe("@x402/concordium", () => {
     it("should inject feePayer from supported kind into payment requirements", async () => {
       const feePayer = "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW";
       const server = new ExactConcordiumServer();
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: CONCORDIUM_TESTNET_CAIP2,
         asset: "CCD",
@@ -106,7 +106,7 @@ describe("@x402/concordium", () => {
 
     it("should leave feePayer undefined when facilitator metadata does not provide it", async () => {
       const server = new ExactConcordiumServer();
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: CONCORDIUM_TESTNET_CAIP2,
         asset: "CCD",
@@ -128,7 +128,7 @@ describe("@x402/concordium", () => {
     it("should preserve existing extra fields when injecting feePayer", async () => {
       const feePayer = "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW";
       const server = new ExactConcordiumServer();
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: CONCORDIUM_TESTNET_CAIP2,
         asset: "CCD",
@@ -229,7 +229,7 @@ describe("@x402/concordium", () => {
 
     it("should NOT inject decimals into extra via enhancePaymentRequirements", async () => {
       const server = new ExactConcordiumServer();
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: CONCORDIUM_TESTNET_CAIP2,
         asset: "EURR",
@@ -1644,8 +1644,8 @@ describe("@x402/concordium", () => {
       }
 
       function buildSettleRequirements(
-        overrides: Partial<PaymentRequirements> = {},
-      ): PaymentRequirements {
+        overrides: Partial<PaymentRequirementsV2> = {},
+      ): PaymentRequirementsV2 {
         return {
           scheme: "exact",
           network: CONCORDIUM_TESTNET_CAIP2,

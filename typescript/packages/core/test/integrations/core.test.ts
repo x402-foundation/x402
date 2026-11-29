@@ -14,7 +14,7 @@ import {
   CashSchemeNetworkFacilitator,
   CashSchemeNetworkServer,
 } from "../mocks";
-import { Network, PaymentPayload, PaymentRequirements } from "../../src/types";
+import { Network, PaymentPayloadV2, PaymentRequirementsV2 } from "../../src/types";
 
 describe("Core Integration Tests", () => {
   describe("x402Client / x402ResourceServer / x402Facilitator - Cash Flow", () => {
@@ -161,8 +161,8 @@ describe("Core Integration Tests", () => {
         paymentRequirements: verifiedPaymentRequirements,
       } = httpProcessResult2 as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
 
       const settlementResult = await httpServer.processSettlement(

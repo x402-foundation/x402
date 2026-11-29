@@ -9,8 +9,8 @@ import {
 } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -36,15 +36,15 @@ class NearFacilitatorClient implements FacilitatorClient {
   constructor(private readonly facilitator: x402Facilitator) {}
 
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
 
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -65,7 +65,7 @@ function buildNearPaymentRequirements(
   asset: string,
   amount: string,
   network: Network = FIXTURE.network,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network,
@@ -221,8 +221,8 @@ describe("NEAR Integration Tests", () => {
 
       const verified = secondResult as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
       expect(verified.paymentPayload.accepted.network).toBe(FIXTURE.network);
       expect(verified.paymentRequirements.asset).toBe(FIXTURE.asset);

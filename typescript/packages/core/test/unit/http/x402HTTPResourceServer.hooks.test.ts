@@ -434,7 +434,7 @@ describe("x402HTTPResourceServer Hooks", () => {
     });
 
     describe("enrichPaymentRequiredResponse", () => {
-      it("should enrich PaymentRequired response before sending 402", async () => {
+      it("should enrich PaymentRequiredV2 response before sending 402", async () => {
         const paymentRequiredExtension: ResourceServerExtension = {
           key: "payment-required-enricher",
           enrichPaymentRequiredResponse: async (
@@ -541,7 +541,7 @@ describe("x402HTTPResourceServer Hooks", () => {
         expect(transportCtx.request.method).toBe("GET");
       });
 
-      it("should pass transportContext in all PaymentRequired error scenarios", async () => {
+      it("should pass transportContext in all PaymentRequiredV2 error scenarios", async () => {
         let receivedContexts: PaymentRequiredContext[] = [];
 
         const contextCapturingExtension: ResourceServerExtension = {

@@ -1,5 +1,5 @@
 import { generateKeyPairSigner } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildDepositPayload, buildRefundPayload } from "../../src/batch-settlement/client/channel";
@@ -49,7 +49,7 @@ beforeAll(async () => {
   depositPayload = built.payload;
 });
 
-function requirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function requirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,
@@ -92,7 +92,7 @@ function state(overrides: Partial<ChannelState> = {}): ChannelState {
 }
 
 type ServerInternals = {
-  validatePayload(raw: BatchPayload, requirements: PaymentRequirements): Promise<string>;
+  validatePayload(raw: BatchPayload, requirements: PaymentRequirementsV2): Promise<string>;
   applySnapshot(
     channelId: string,
     snapshot: {
@@ -105,7 +105,7 @@ type ServerInternals = {
   persistSnapshot(
     channelId: string,
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     snapshot: {
       channelId?: string;
       balance?: bigint;
@@ -115,19 +115,19 @@ type ServerInternals = {
   ): Promise<void>;
   recoveredState(
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     channelId: string,
     snapshot: { balance?: bigint; totalClaimed: bigint; withdrawRequestedAt: number },
   ): ChannelState;
   provisionalState(
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     channelId: string,
   ): ChannelState;
   assertStoredConfig(
     value: ChannelState,
     config: BatchChannelConfig,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): void;
 };
 
@@ -147,7 +147,7 @@ describe("batch server lifecycle boundaries", () => {
   it("validates every immutable payload binding", async () => {
     const api = internals(new BatchSvmScheme({ receiverAuthorizer }));
     await expect(api.validatePayload(depositPayload, requirements())).resolves.toBe(channelId);
-    const invalid: Array<[BatchPayload, PaymentRequirements, string]> = [
+    const invalid: Array<[BatchPayload, PaymentRequirementsV2, string]> = [
       [depositPayload, requirements({ extra: undefined }), BatchError.PAYMENT_FLOW],
       [
         depositPayload,
@@ -315,7 +315,7 @@ describe("batch server lifecycle boundaries", () => {
       accepted: requirements(),
       payload: depositPayload,
       x402Version: 2,
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     await expect(
       server.schemeHooks.onBeforeVerify!({
         declaredExtensions: {},
@@ -357,7 +357,7 @@ describe("batch server lifecycle boundaries", () => {
       accepted: requirements(),
       payload: depositPayload,
       x402Version: 2,
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     const enrich = (overrides: Record<string, unknown> = {}) =>
       server.enrichPaymentRequiredResponse({
         error: BatchError.CUMULATIVE_AMOUNT_MISMATCH,
@@ -431,7 +431,7 @@ describe("batch server lifecycle boundaries", () => {
       accepted: requirements(),
       payload: voucherPayload,
       x402Version: 2,
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     const verifyContext = {
       declaredExtensions: {},
       paymentPayload: payment,
@@ -455,7 +455,7 @@ describe("batch server lifecycle boundaries", () => {
     ).resolves.toMatchObject({ abort: true, reason: BatchError.CHANNEL_STATE });
 
     const second = new BatchSvmScheme({ receiverAuthorizer, store: new MemoryChannelStore() });
-    const payment2 = { ...payment, payload: { ...voucherPayload } } as PaymentPayload;
+    const payment2 = { ...payment, payload: { ...voucherPayload } } as PaymentPayloadV2;
     const context2 = { ...verifyContext, paymentPayload: payment2 };
     await second.schemeHooks.onBeforeVerify!(context2);
     await expect(
@@ -481,7 +481,7 @@ describe("batch server lifecycle boundaries", () => {
       highestVoucherSignature: depositPayload.voucher.signature,
       signedMaxClaimable: 1_000n,
     });
-    const makePayment = (): PaymentPayload => ({
+    const makePayment = (): PaymentPayloadV2 => ({
       accepted: requirements(),
       payload: {
         channelConfig,
@@ -506,7 +506,7 @@ describe("batch server lifecycle boundaries", () => {
   it("uses local voucher verification only while the onchain snapshot is fresh", async () => {
     const freshStore = new MemoryChannelStore();
     await freshStore.put(state());
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: { channelConfig, type: "voucher", voucher: depositPayload.voucher },
       x402Version: 2,
@@ -528,7 +528,7 @@ describe("batch server lifecycle boundaries", () => {
       onchainStateTtlMs: 1_000,
       store: staleStore,
     });
-    const stalePayment = { ...payment, payload: { ...payment.payload } } as PaymentPayload;
+    const stalePayment = { ...payment, payload: { ...payment.payload } } as PaymentPayloadV2;
     const staleContext = { ...freshContext, paymentPayload: stalePayment };
     await expect(staleServer.schemeHooks.onBeforeVerify!(staleContext)).resolves.toBeUndefined();
     await expect(
@@ -561,7 +561,7 @@ describe("batch server lifecycle boundaries", () => {
   it("aborts verify when the refreshed baseline cannot be read", async () => {
     const store = new MemoryChannelStore();
     const server = new BatchSvmScheme({ receiverAuthorizer, store });
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: { channelConfig, type: "voucher", voucher: depositPayload.voucher },
       x402Version: 2,
@@ -596,7 +596,7 @@ describe("batch server lifecycle boundaries", () => {
       const store = new MemoryChannelStore();
       await store.put(stored);
       const server = new BatchSvmScheme({ receiverAuthorizer, store });
-      const payment: PaymentPayload = {
+      const payment: PaymentPayloadV2 = {
         accepted: requirements(),
         payload: depositPayload,
         x402Version: 2,
@@ -678,7 +678,7 @@ describe("batch server lifecycle boundaries", () => {
     for (const channelState of snapshots) {
       const store = new MemoryChannelStore();
       const server = new BatchSvmScheme({ receiverAuthorizer, store });
-      const payment: PaymentPayload = {
+      const payment: PaymentPayloadV2 = {
         accepted: requirements(),
         payload: depositPayload,
         x402Version: 2,
@@ -723,7 +723,7 @@ describe("batch server lifecycle boundaries", () => {
     for (const channelState of responses) {
       const store = new MemoryChannelStore();
       const server = new BatchSvmScheme({ receiverAuthorizer, store });
-      const payment: PaymentPayload = {
+      const payment: PaymentPayloadV2 = {
         accepted: requirements(),
         payload: depositPayload,
         x402Version: 2,
@@ -756,7 +756,7 @@ describe("batch server lifecycle boundaries", () => {
     const store = new MemoryChannelStore();
     await store.put(state());
     const server = new BatchSvmScheme({ receiverAuthorizer, store });
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: {
         channelConfig,
@@ -782,7 +782,7 @@ describe("batch server lifecycle boundaries", () => {
     const changedStore = new MemoryChannelStore();
     await changedStore.put(state());
     const changed = new BatchSvmScheme({ receiverAuthorizer, store: changedStore });
-    const payment2 = { ...payment, payload: { ...payment.payload } } as PaymentPayload;
+    const payment2 = { ...payment, payload: { ...payment.payload } } as PaymentPayloadV2;
     const ctx2 = { ...ctx, paymentPayload: payment2 };
     await changed.schemeHooks.onBeforeVerify!(ctx2);
     await changed.schemeHooks.onAfterVerify!({
@@ -802,7 +802,7 @@ describe("batch server lifecycle boundaries", () => {
 
   it("covers corrective validation and hook state edge cases", async () => {
     const server = new BatchSvmScheme({ receiverAuthorizer });
-    const invalidPayment: PaymentPayload = {
+    const invalidPayment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: {
         ...depositPayload,
@@ -834,7 +834,7 @@ describe("batch server lifecycle boundaries", () => {
     });
 
     const noRequest = new BatchSvmScheme({ receiverAuthorizer });
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: depositPayload,
       x402Version: 2,
@@ -884,7 +884,7 @@ describe("batch server lifecycle boundaries", () => {
       payer,
       voucher: depositPayload.voucher,
     });
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: refund,
       x402Version: 2,
@@ -1042,7 +1042,7 @@ describe("batch server lifecycle boundaries", () => {
       payer,
       voucher: depositPayload.voucher,
     });
-    const payment: PaymentPayload = { accepted: requirements(), payload: refund, x402Version: 2 };
+    const payment: PaymentPayloadV2 = { accepted: requirements(), payload: refund, x402Version: 2 };
     await expect(
       server.schemeHooks.onBeforeVerify!({
         declaredExtensions: {},
@@ -1088,7 +1088,7 @@ describe("batch server lifecycle boundaries", () => {
 
   it("rejects an unknown voucher when no verified snapshot creates state", async () => {
     const server = new BatchSvmScheme({ receiverAuthorizer });
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: { channelConfig, type: "voucher", voucher: depositPayload.voucher },
       x402Version: 2,

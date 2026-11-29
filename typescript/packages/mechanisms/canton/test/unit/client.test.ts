@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactCantonScheme } from "../../src/exact/client/scheme.js";
 import { decodeInlinePaymentPayload } from "../../src/inline-payload.js";
 import { decodePrepared } from "../../src/prepared-transfer.js";
@@ -47,7 +47,7 @@ function signer() {
   return { s, asked };
 }
 
-const reqs = (extra: Record<string, unknown> = {}, over: Partial<PaymentRequirements> = {}) =>
+const reqs = (extra: Record<string, unknown> = {}, over: Partial<PaymentRequirementsV2> = {}) =>
   ({
     scheme: "exact",
     network: "canton:mainnet",
@@ -57,7 +57,7 @@ const reqs = (extra: Record<string, unknown> = {}, over: Partial<PaymentRequirem
     maxTimeoutSeconds: 60,
     extra: { instrumentId: CC.instrumentId, executeBeforeSeconds: 120, ...extra },
     ...over,
-  }) as PaymentRequirements;
+  }) as PaymentRequirementsV2;
 
 describe("client createPaymentPayload", () => {
   it("prepares the requested transfer and carries the signed bytes inline", async () => {

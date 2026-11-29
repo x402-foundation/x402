@@ -1,7 +1,7 @@
 import type {
   FacilitatorContext,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -109,8 +109,8 @@ export class ExactTvmScheme implements SchemeNetworkFacilitator {
   }
 
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     _context?: FacilitatorContext,
   ): Promise<VerifyResponse> {
     let tvmPayload: ExactTvmPayload;
@@ -140,8 +140,8 @@ export class ExactTvmScheme implements SchemeNetworkFacilitator {
   }
 
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     let tvmPayload: ExactTvmPayload;
@@ -211,9 +211,17 @@ export class ExactTvmScheme implements SchemeNetworkFacilitator {
         settlement,
         relayRequest,
       });
+      if (result.success) {
+        return {
+          success: true,
+          payer: settlement.payer,
+          transaction: result.transaction ?? "",
+          network: requirements.network,
+        };
+      }
       return {
-        success: result.success,
-        errorReason: result.errorReason,
+        success: false,
+        errorReason: result.errorReason ?? ERR_EXACT_TVM_TRANSACTION_FAILED,
         errorMessage: result.errorMessage,
         payer: settlement.payer,
         transaction: result.transaction ?? "",
@@ -235,8 +243,8 @@ export class ExactTvmScheme implements SchemeNetworkFacilitator {
   }
 
   private async verifyParsed(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     tvmPayload: ExactTvmPayload,
     settlement: ParsedTvmSettlement,
   ): Promise<[VerifyResponse, TvmRelayRequest | null]> {

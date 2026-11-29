@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import type { PaymentRequirements, SupportedKind } from "@x402/core/types";
+import type { PaymentRequirementsV2, SupportedKind } from "@x402/core/types";
 import { ExactCantonScheme as ClientScheme } from "../../src/exact/client/scheme.js";
 import { ExactCantonScheme as ServerScheme } from "../../src/exact/server/scheme.js";
 import { ExactCantonScheme as FacilitatorScheme } from "../../src/exact/facilitator/scheme.js";
@@ -65,7 +65,7 @@ function facilitatorSigner(executes: string[]): FacilitatorCantonSigner {
 
 /** Steps 1–2 of the flow: the server's enhanced 402 and the client's signed
  *  inline payload, ready to hand a facilitator for verify/settle. */
-async function buildFlow(): Promise<{ reqs: PaymentRequirements; payload: unknown }> {
+async function buildFlow(): Promise<{ reqs: PaymentRequirementsV2; payload: unknown }> {
   const server = new ServerScheme();
   const supported: SupportedKind = {
     x402Version: 2,
@@ -73,7 +73,7 @@ async function buildFlow(): Promise<{ reqs: PaymentRequirements; payload: unknow
     network: NETWORK,
     extra: { feePayer: FAC, synchronizerId: SYNC },
   };
-  const baseReqs: PaymentRequirements = {
+  const baseReqs: PaymentRequirementsV2 = {
     scheme: "exact",
     network: NETWORK,
     amount: "100000000",
@@ -103,7 +103,7 @@ describe("exact/canton integration (CC, stubbed signers)", () => {
           "global-domain::1220b1431ef217342db44d516bb9befde802be7d8899637d290895fa58880f19accc",
       },
     };
-    const baseReqs: PaymentRequirements = {
+    const baseReqs: PaymentRequirementsV2 = {
       scheme: "exact",
       network: NETWORK,
       amount: "100000000", // 0.01 CC

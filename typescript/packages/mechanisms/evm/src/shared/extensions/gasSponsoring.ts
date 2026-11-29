@@ -1,5 +1,5 @@
 import type {
-  PaymentRequirements,
+  PaymentRequirementsV2,
   PaymentPayloadResult,
   PaymentPayloadContext,
 } from "@x402/core/types";
@@ -63,7 +63,7 @@ export function _resetSponsoringWarnings(): void {
 export async function trySignEip2612PermitExtension(
   signer: ClientEvmSigner,
   options: EvmSchemeOptions | undefined,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   result: PaymentPayloadResult,
   context?: PaymentPayloadContext,
   approvalAmount?: string,
@@ -146,7 +146,7 @@ export async function trySignEip2612PermitExtension(
 export async function trySignErc20ApprovalExtension(
   signer: ClientEvmSigner,
   options: EvmSchemeOptions | undefined,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context?: PaymentPayloadContext,
   approvalAmount?: string,
 ): Promise<Record<string, unknown> | undefined> {

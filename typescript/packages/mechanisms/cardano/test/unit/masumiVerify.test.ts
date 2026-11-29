@@ -1,5 +1,5 @@
 import { Address, Client, Data, PrivateKey, preprod } from "@evolution-sdk/evolution";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { CARDANO_PREPROD_CAIP2, LOVELACE_ASSET, USDM_PREPROD_ASSET } from "../../src/constants";
@@ -27,7 +27,7 @@ const PAY_BY_TIME = BigInt(slotToPosixMs(NETWORK, TTL_SLOT));
 
 /** A built Masumi payment: requirements, decoded transaction and payload. */
 interface Fixture {
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   extra: CardanoExtraMasumi;
   decoded: ReturnType<typeof decodeCardanoTransaction>;
   payload: ExactCardanoPayload;
@@ -94,7 +94,7 @@ function check(
   fixture: Fixture,
   overrides: {
     extra?: unknown;
-    requirements?: PaymentRequirements;
+    requirements?: PaymentRequirementsV2;
     payload?: ExactCardanoPayload;
     validateRegistryClaim?: MasumiRegistryValidator;
     validateCustomDeployment?: MasumiDeploymentValidator;

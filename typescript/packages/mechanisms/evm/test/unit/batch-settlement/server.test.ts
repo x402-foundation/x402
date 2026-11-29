@@ -18,8 +18,8 @@ import type {
 } from "../../../src/batch-settlement/types";
 import type {
   Network,
-  PaymentRequirements,
-  PaymentPayload,
+  PaymentRequirementsV2,
+  PaymentPayloadV2,
   VerifyResponse,
   SettleResponse,
 } from "@x402/core/types";
@@ -57,8 +57,8 @@ async function deleteChannel(storage: InMemoryChannelStorage, channelId: string)
 
 async function runBeforeVerify(
   server: BatchSettlementEvmScheme,
-  paymentPayload: PaymentPayload,
-  requirements: PaymentRequirements,
+  paymentPayload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
 ) {
   return server.schemeHooks.onBeforeVerify!({
     paymentPayload,
@@ -109,8 +109,8 @@ async function settleAbort(
  */
 async function reservePending(
   server: BatchSettlementEvmScheme,
-  paymentPayload: PaymentPayload,
-  requirements: PaymentRequirements,
+  paymentPayload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
 ): Promise<void> {
   const raw = paymentPayload.payload as unknown as {
     type: string;
@@ -192,7 +192,7 @@ function buildVoucherPayload(
   maxClaimableAmount: string,
   config: ChannelConfig,
   signature: `0x${string}` = "0xdeadbeef",
-): PaymentPayload {
+): PaymentPayloadV2 {
   const payload: BatchSettlementVoucherPayload = {
     type: "voucher",
     channelConfig: config,
@@ -213,7 +213,7 @@ async function buildSignedVoucherPayload(
   channelId: `0x${string}`,
   maxClaimableAmount: string,
   config: ChannelConfig,
-): Promise<PaymentPayload> {
+): Promise<PaymentPayloadV2> {
   const voucher = await signVoucher(
     buildAuthorizerSigner(),
     channelId,
@@ -228,7 +228,7 @@ function buildRefundPayload(
   maxClaimableAmount: string,
   config: ChannelConfig,
   amount?: string,
-): PaymentPayload {
+): PaymentPayloadV2 {
   const payload: BatchSettlementRefundPayload = {
     type: "refund",
     channelConfig: config,
@@ -251,7 +251,7 @@ function buildDepositPayload(
   config: ChannelConfig,
   amount: string,
   maxClaimable: string,
-): PaymentPayload {
+): PaymentPayloadV2 {
   const payload: BatchSettlementDepositPayload = {
     type: "deposit",
     channelConfig: config,
@@ -279,7 +279,7 @@ function buildDepositPayload(
   };
 }
 
-function makeRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function makeRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "batch-settlement",
     network: NETWORK,
@@ -2700,8 +2700,8 @@ describe("BatchSettlementEvmScheme — onAfterVerify", () => {
 
   describe("charge baseline when no local channel record exists", () => {
     const afterVerify = (
-      paymentPayload: PaymentPayload,
-      requirements: PaymentRequirements,
+      paymentPayload: PaymentPayloadV2,
+      requirements: PaymentRequirementsV2,
       extra: Record<string, unknown>,
     ) =>
       server.schemeHooks.onAfterVerify!({
@@ -2815,8 +2815,8 @@ describe("BatchSettlementEvmScheme — onAfterVerify", () => {
 
     /** Runs onBeforeVerify and returns its directive. */
     async function runBeforeVerifyResult(
-      paymentPayload: PaymentPayload,
-      requirements: PaymentRequirements,
+      paymentPayload: PaymentPayloadV2,
+      requirements: PaymentRequirementsV2,
     ): Promise<unknown> {
       return server.schemeHooks.onBeforeVerify!({ paymentPayload, requirements } as never);
     }
@@ -3339,7 +3339,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
           },
         ],
       } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
     await reservePending(server, refundPayload, makeRequirements({ amount: "0" }));
     server.rememberChannelSnapshot(refundPayload, channel);
 
@@ -3419,7 +3419,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
           },
         ],
       } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
     await reservePending(server, refundPayload, makeRequirements({ amount: "0" }));
     server.rememberChannelSnapshot(refundPayload, channel);
 
@@ -4554,7 +4554,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
         refundNonce: "0",
         claims: [],
       } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
 
     await expect(
       server.schemeHooks.onAfterSettle!({
@@ -4598,7 +4598,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
         refundNonce: "0",
         claims: [],
       } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
 
     await expect(
       server.schemeHooks.onAfterSettle!({
@@ -4655,7 +4655,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
         refundNonce: "0",
         claims: [],
       } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
 
     await expect(
       server.schemeHooks.onAfterSettle!({
@@ -4699,7 +4699,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
         refundNonce: "0",
         claims: [],
       } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
     const pendingId = "pending-self-refund";
     await storage.acquire(channelId, pendingId, 600_000);
     server.mergeRequestContext(refundPayload, {
@@ -4768,7 +4768,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
       scheme: "batch-settlement",
       network: NETWORK,
       payload: { type: "claim", claims: [] } as unknown as Record<string, unknown>,
-    } as unknown as PaymentPayload;
+    } as unknown as PaymentPayloadV2;
     server.rememberChannelSnapshot(paymentPayload, {
       channelId,
       channelConfig: config,
@@ -5501,7 +5501,7 @@ describe("BatchSettlementEvmScheme — facilitator-managed voucher store", () =>
       x402Version: 2,
       accepted: makeRequirements(),
       payload: { type: "claim", claims: [] },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
 
     const result = await server.schemeHooks.onBeforeVerify!({
       paymentPayload,

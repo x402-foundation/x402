@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   AccountId,
   Client,
@@ -13,7 +13,7 @@ import {
 import { ExactHederaScheme } from "../../src/exact/facilitator/scheme";
 import { HEDERA_MAINNET_USDC, HEDERA_TESTNET_USDC } from "../../src/constants";
 
-const baseRequirements: PaymentRequirements = {
+const baseRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "hedera:testnet",
   asset: "0.0.6001",
@@ -23,7 +23,7 @@ const baseRequirements: PaymentRequirements = {
   extra: { feePayer: "0.0.5001" },
 };
 
-const basePayload: PaymentPayload = {
+const basePayload: PaymentPayloadV2 = {
   x402Version: 2,
   resource: {
     url: "https://example.com",
@@ -86,7 +86,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("verifies a valid payload", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: await createTransferTransactionBase64({
@@ -107,7 +107,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects unsupported token transfers", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: await createTransferTransactionBase64({
@@ -129,7 +129,7 @@ describe("ExactHedera facilitator scheme", () => {
     const signer = createSigner();
     signer.resolveAccount = vi.fn(async () => ({ exists: false, isAlias: true }));
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: await createTransferTransactionBase64({
@@ -177,7 +177,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects undecodable transaction payload", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: "not-a-valid-hedera-transaction",
@@ -194,7 +194,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("settles when verify passes", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: await createTransferTransactionBase64({
@@ -215,7 +215,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects unsupported scheme", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       accepted: { ...baseRequirements, scheme: "something-else" },
     };
@@ -228,7 +228,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects accepted requirements mismatch", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       accepted: { ...baseRequirements, amount: "999" },
     };
@@ -241,7 +241,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects network mismatch", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       accepted: { ...baseRequirements, network: "hedera:mainnet" },
     };
@@ -257,8 +257,8 @@ describe("ExactHedera facilitator scheme", () => {
     const invalidNetworkRequirements = {
       ...baseRequirements,
       network: "eip155:1",
-    } as unknown as PaymentRequirements;
-    const payload: PaymentPayload = {
+    } as unknown as PaymentRequirementsV2;
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       accepted: invalidNetworkRequirements,
     };
@@ -314,7 +314,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects transaction fee payer mismatch", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: await createTransferTransactionBase64({
@@ -335,7 +335,7 @@ describe("ExactHedera facilitator scheme", () => {
   it("rejects non-transfer transaction types", async () => {
     const signer = createSigner();
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: await createTopicTransactionBase64({ feePayer: "0.0.5001" }) },
     };
@@ -355,7 +355,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7001"), "1000");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -375,7 +375,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7001"), "1000");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -395,7 +395,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7001"), "1000");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -413,7 +413,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7001"), "900");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -432,7 +432,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7001"), "1000");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -451,7 +451,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7002"), "1");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -470,7 +470,7 @@ describe("ExactHedera facilitator scheme", () => {
     tx.addTokenTransfer(TokenId.fromString("0.0.6001"), AccountId.fromString("0.0.7002"), "1");
     tx.setTransactionId(TransactionId.generate(AccountId.fromString("0.0.5001")));
     await tx.freezeWith(Client.forTestnet());
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: { transaction: Buffer.from(tx.toBytes()).toString("base64") },
     };
@@ -508,7 +508,7 @@ describe("ExactHedera facilitator scheme", () => {
       throw new Error("submit failed");
     });
     const scheme = new ExactHederaScheme(signer);
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...basePayload,
       payload: {
         transaction: await createTransferTransactionBase64({
@@ -549,7 +549,7 @@ describe("ExactHedera facilitator scheme", () => {
   });
 
   describe("preflightTransfer hook", () => {
-    async function buildValidPayload(): Promise<PaymentPayload> {
+    async function buildValidPayload(): Promise<PaymentPayloadV2> {
       return {
         ...basePayload,
         payload: {
@@ -628,7 +628,7 @@ describe("ExactHedera facilitator scheme", () => {
   });
 
   describe("verifyPayerSignature", () => {
-    async function buildValidPayload(): Promise<PaymentPayload> {
+    async function buildValidPayload(): Promise<PaymentPayloadV2> {
       return {
         ...basePayload,
         payload: {
@@ -699,7 +699,7 @@ describe("ExactHedera facilitator scheme", () => {
   });
 
   describe("multi-sender payloads", () => {
-    async function buildMultiSenderPayload(): Promise<PaymentPayload> {
+    async function buildMultiSenderPayload(): Promise<PaymentPayloadV2> {
       const tx = new TransferTransaction();
       const tokenId = TokenId.fromString("0.0.6001");
       tx.addTokenTransfer(tokenId, AccountId.fromString("0.0.9001"), "-600");
@@ -770,7 +770,7 @@ describe("ExactHedera facilitator scheme", () => {
   });
 
   describe("settle on-chain receipt handling", () => {
-    async function buildValidPayload(): Promise<PaymentPayload> {
+    async function buildValidPayload(): Promise<PaymentPayloadV2> {
       return {
         ...basePayload,
         payload: {
@@ -808,16 +808,16 @@ describe("ExactHedera facilitator scheme", () => {
     ["hedera:testnet", HEDERA_TESTNET_USDC],
     ["hedera:mainnet", HEDERA_MAINNET_USDC],
   ])("USDC verify + settle happy path on %s", (network, usdcAsset) => {
-    const usdcRequirements: PaymentRequirements = {
+    const usdcRequirements: PaymentRequirementsV2 = {
       scheme: "exact",
-      network: network as PaymentRequirements["network"],
+      network: network as PaymentRequirementsV2["network"],
       asset: usdcAsset,
       amount: "10000", // 0.01 USDC at 6 decimals
       payTo: "0.0.7001",
       maxTimeoutSeconds: 180,
       extra: { feePayer: "0.0.5001" },
     };
-    const usdcBasePayload: PaymentPayload = {
+    const usdcBasePayload: PaymentPayloadV2 = {
       ...basePayload,
       accepted: usdcRequirements,
     };
@@ -825,7 +825,7 @@ describe("ExactHedera facilitator scheme", () => {
     it("verifies a USDC transfer payload", async () => {
       const signer = createSigner();
       const scheme = new ExactHederaScheme(signer);
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         ...usdcBasePayload,
         payload: {
           transaction: await createTransferTransactionBase64({
@@ -846,7 +846,7 @@ describe("ExactHedera facilitator scheme", () => {
     it("settles a USDC transfer payload", async () => {
       const signer = createSigner();
       const scheme = new ExactHederaScheme(signer);
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         ...usdcBasePayload,
         payload: {
           transaction: await createTransferTransactionBase64({

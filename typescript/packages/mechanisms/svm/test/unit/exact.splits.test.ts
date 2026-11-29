@@ -40,7 +40,7 @@ import {
 } from "../../src/transactionV1";
 import { decodeTransactionFromPayload, transactionMessageHash } from "../../src/utils";
 import { x402Client } from "@x402/core/client";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactSvmScheme as ExactSvmClient } from "../../src/exact/client/scheme";
 import { ExactSvmScheme as ExactSvmFacilitator } from "../../src/exact/facilitator/scheme";
 import { ExactSvmScheme as ExactSvmServer } from "../../src/exact/server/scheme";
@@ -107,7 +107,7 @@ async function parties(): Promise<Parties> {
   return { payer, feePayer, merchant, platform, referrer };
 }
 
-function requirements(p: Parties, extra: Record<string, unknown> = {}): PaymentRequirements {
+function requirements(p: Parties, extra: Record<string, unknown> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: SOLANA_DEVNET_CAIP2,
@@ -127,7 +127,7 @@ function requirements(p: Parties, extra: Record<string, unknown> = {}): PaymentR
   };
 }
 
-function payment(req: PaymentRequirements, transaction: string): PaymentPayload {
+function payment(req: PaymentRequirementsV2, transaction: string): PaymentPayloadV2 {
   return {
     x402Version: 2,
     resource: { url: "https://example.com", description: "", mimeType: "application/json" },
@@ -422,7 +422,7 @@ describe("exact client with splits", () => {
 });
 
 describe("exact facilitator with splits", () => {
-  async function clientTransaction(p: Parties, req: PaymentRequirements): Promise<string> {
+  async function clientTransaction(p: Parties, req: PaymentRequirementsV2): Promise<string> {
     const client = new ExactSvmClient(p.payer);
     const { payload } = await client.createPaymentPayload(2, req);
     return (payload as { transaction: string }).transaction;
@@ -1098,7 +1098,7 @@ describe("split rule edges", () => {
     for (const extra of bad) {
       expect(() => parsePaymentLegs(requirements(p, extra))).toThrow(Errors.ErrSplitsInvalid);
     }
-    const noExtra = { ...requirements(p), extra: undefined } as unknown as PaymentRequirements;
+    const noExtra = { ...requirements(p), extra: undefined } as unknown as PaymentRequirementsV2;
     expect(parsePaymentLegs(noExtra)).toHaveLength(1);
   });
 

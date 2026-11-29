@@ -3,7 +3,7 @@ import {
   encodePaymentResponseHeader,
   decodePaymentSignatureHeader,
 } from "@x402/core/http";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -16,7 +16,7 @@ import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAsse
 
 const FEE_PAYER = USDC_MAINNET_ADDRESS;
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: USDC_DEVNET_ADDRESS,
@@ -56,7 +56,7 @@ const closePayload = {
 
 const build = async (
   x402Version: number,
-  _requirements: PaymentRequirements,
+  _requirements: PaymentRequirementsV2,
   options?: RefundPayloadOptions,
 ) => ({
   payload: options?.withTransaction

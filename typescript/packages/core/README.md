@@ -45,7 +45,9 @@ if (response.status === 402) {
   const settlement = client.getPaymentSettleResponse(
     (name) => paidResponse.headers.get(name)
   );
-  console.log('Transaction:', settlement.transaction);
+  if (settlement.success) {
+    console.log('Transaction:', settlement.transaction);
+  }
 }
 ```
 
@@ -62,11 +64,11 @@ const facilitatorClient = new HTTPFacilitatorClient({
 });
 
 // Create resource server with payment schemes
-const resourceServer = new x402ResourceServer(facilitatorClient)
+const uninitializedServer = new x402ResourceServer(facilitatorClient)
   .register('eip155:*', new ExactEvmScheme());
 
-// Initialize (fetches supported kinds from facilitator)
-await resourceServer.initialize();
+// Initialize (fetches supported kinds from facilitator and returns an InitializedResourceServer)
+const resourceServer = await uninitializedServer.initialize();
 
 // Configure routes with payment requirements
 const routes = {
@@ -82,8 +84,8 @@ const routes = {
   },
 };
 
-// Create HTTP server wrapper
-const httpServer = new x402HTTPResourceServer(resourceServer, routes);
+// Create and initialize HTTP server wrapper
+const httpServer = await new x402HTTPResourceServer(resourceServer, routes).initialize();
 ```
 
 ### Facilitator Usage
@@ -106,7 +108,9 @@ const verifyResult = await facilitator.verify(paymentPayload, paymentRequirement
 if (verifyResult.isValid) {
   // Settle payment
   const settleResult = await facilitator.settle(paymentPayload, paymentRequirements);
-  console.log('Transaction:', settleResult.transaction);
+  if (settleResult.success) {
+    console.log('Transaction:', settleResult.transaction);
+  }
 }
 ```
 
@@ -296,7 +300,7 @@ server.register('eip155:8453', new ExactEvmScheme());
 ```typescript
 type Network = `${string}:${string}`; // e.g., "eip155:8453"
 
-type PaymentRequirements = {
+type PaymentRequirementsV2 = {
   scheme: string;
   network: Network;
   asset: string;
@@ -306,21 +310,26 @@ type PaymentRequirements = {
   extra: Record<string, unknown>;
 };
 
-type PaymentPayload = {
-  x402Version: number;
+type PaymentPayloadV2 = {
+  x402Version: 2;
   resource: ResourceInfo;
-  accepted: PaymentRequirements;
+  accepted: PaymentRequirementsV2;
   payload: Record<string, unknown>;
   extensions?: Record<string, unknown>;
 };
 
-type PaymentRequired = {
-  x402Version: number;
+type PaymentRequiredV2 = {
+  x402Version: 2;
   error?: string;
   resource: ResourceInfo;
-  accepts: PaymentRequirements[];
+  accepts: PaymentRequirementsV2[];
   extensions?: Record<string, unknown>;
 };
+
+// Version unions (V1 | V2), discriminated on `x402Version`
+type PaymentRequirements = PaymentRequirementsV1 | PaymentRequirementsV2;
+type PaymentPayload = PaymentPayloadV1 | PaymentPayloadV2;
+type PaymentRequired = PaymentRequiredV1 | PaymentRequiredV2;
 ```
 
 ## Framework Integration

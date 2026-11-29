@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { x402Facilitator } from "@x402/core/facilitator";
 import { x402ResourceServer, type FacilitatorClient } from "@x402/core/server";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
 } from "@x402/core/types";
@@ -75,7 +75,7 @@ const EVM_ADDRESSES: Record<string, string> = {
  * @param overrides - Fields to replace
  * @returns Payment requirements
  */
-function createRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function createRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: TESTNET,
@@ -96,9 +96,9 @@ function createRequirements(overrides: Partial<PaymentRequirements> = {}): Payme
  * @returns Payment payload
  */
 function createPaymentPayload(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   overrides: Record<string, unknown> = {},
-): PaymentPayload {
+): PaymentPayloadV2 {
   return {
     x402Version: 2,
     resource: { url: "https://example.com", description: "resource", mimeType: "application/json" },

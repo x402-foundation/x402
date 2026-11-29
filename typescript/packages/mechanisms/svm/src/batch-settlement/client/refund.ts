@@ -5,7 +5,7 @@ import {
   decodePaymentResponseHeader,
   encodePaymentSignatureHeader,
 } from "@x402/core/http";
-import type { PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 
 import { BatchError } from "../errors";
 import { BATCH_SETTLEMENT_SCHEME, isBatchPayload, type BatchChannelConfig } from "../types";
@@ -31,9 +31,9 @@ export class NoBatchChannelToRefundError extends Error {
  * @returns Requirements whose `extra.voucherSigner` matches `channelConfig`
  */
 export function alignRefundRequirements(
-  probed: PaymentRequirements,
+  probed: PaymentRequirementsV2,
   channelConfig: BatchChannelConfig,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   const mode = channelConfig.voucherSigner ?? "client";
   if ((probed.extra?.voucherSigner ?? "client") === mode) return probed;
   const extra = { ...probed.extra };
@@ -58,7 +58,9 @@ export function alignRefundRequirements(
  * @param probed - Requirements from an unpaid GET on the route
  * @returns Requirements with client voucher-signer mode for discovery
  */
-export function clientSignedRefundRequirements(probed: PaymentRequirements): PaymentRequirements {
+export function clientSignedRefundRequirements(
+  probed: PaymentRequirementsV2,
+): PaymentRequirementsV2 {
   return alignRefundRequirements(probed, { voucherSigner: "client" } as BatchChannelConfig);
 }
 
@@ -68,7 +70,7 @@ export function clientSignedRefundRequirements(probed: PaymentRequirements): Pay
  * @param accepts - Every accept from the unpaid 402
  * @returns Accepts whose scheme and network are batch settlement on Solana
  */
-function batchSolanaAccepts(accepts: readonly PaymentRequirements[]): PaymentRequirements[] {
+function batchSolanaAccepts(accepts: readonly PaymentRequirementsV2[]): PaymentRequirementsV2[] {
   return accepts.filter(
     accept => accept.scheme === BATCH_SETTLEMENT_SCHEME && accept.network.startsWith("solana:"),
   );
@@ -86,10 +88,10 @@ function batchSolanaAccepts(accepts: readonly PaymentRequirements[]): PaymentReq
  * @returns The advertised requirement to bind in PAYMENT-SIGNATURE
  */
 export function selectRefundAccept(
-  accepts: readonly PaymentRequirements[],
+  accepts: readonly PaymentRequirementsV2[],
   channelConfig: BatchChannelConfig,
-  probed?: PaymentRequirements,
-): PaymentRequirements {
+  probed?: PaymentRequirementsV2,
+): PaymentRequirementsV2 {
   const mode = channelConfig.voucherSigner ?? "client";
   const match = batchSolanaAccepts(accepts).find(accept => {
     const signer = accept.extra?.voucherSigner ?? "client";
@@ -109,7 +111,7 @@ export interface BatchRefundOptions {
   /** Fetch implementation; defaults to `globalThis.fetch`. */
   fetch?: typeof fetch | undefined;
   /** Requirements to refund against; probed from `url` when omitted. */
-  requirements?: PaymentRequirements | undefined;
+  requirements?: PaymentRequirementsV2 | undefined;
 }
 
 /** How a refund payload is built. */
@@ -120,10 +122,10 @@ export interface RefundPayloadOptions {
 
 /** Builds the payer-signed close payload for a set of requirements. */
 export type RefundPayloadBuilder = (
-  x402Version: number,
-  requirements: PaymentRequirements,
+  x402Version: 2,
+  requirements: PaymentRequirementsV2,
   options?: RefundPayloadOptions,
-) => Promise<{ x402Version: number; payload: unknown }>;
+) => Promise<{ x402Version: 2; payload: unknown }>;
 
 /**
  * Probe a protected route for the requirements its channel was opened against.
@@ -141,9 +143,9 @@ export async function probeBatchRequirements(
   url: string,
   fetchImpl: typeof fetch,
 ): Promise<{
-  accepts: PaymentRequirements[];
-  requirements: PaymentRequirements;
-  x402Version: number;
+  accepts: PaymentRequirementsV2[];
+  requirements: PaymentRequirementsV2;
+  x402Version: 2;
 }> {
   const probe = await fetchImpl(url, { method: "GET" });
   if (probe.status !== 402) {
@@ -152,6 +154,9 @@ export async function probeBatchRequirements(
   const header = probe.headers.get("PAYMENT-REQUIRED");
   if (!header) throw new Error("refund probe response has no PAYMENT-REQUIRED header");
   const paymentRequired = decodePaymentRequiredHeader(header);
+  if (paymentRequired.x402Version !== 2) {
+    throw new Error(`refund probe expected x402Version 2, got ${paymentRequired.x402Version}`);
+  }
   const requirements = paymentRequired.accepts.find(
     accept => accept.scheme === BATCH_SETTLEMENT_SCHEME && accept.network.startsWith("solana:"),
   );
@@ -189,7 +194,11 @@ export async function refundBatchChannel(
     throw new Error("refund requires a fetch implementation (globalThis.fetch unavailable)");
   }
   const probed = options?.requirements
-    ? { accepts: [options.requirements], requirements: options.requirements, x402Version: 2 }
+    ? {
+        accepts: [options.requirements],
+        requirements: options.requirements,
+        x402Version: 2 as const,
+      }
     : await probeBatchRequirements(url, fetchImpl);
 
   const send = async (withTransaction: boolean) => {

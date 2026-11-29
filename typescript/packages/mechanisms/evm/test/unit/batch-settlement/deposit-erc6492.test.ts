@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { encodeAbiParameters, parseAbiParameters, concat } from "viem";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { verifyEip3009DepositAuthorization } from "../../../src/batch-settlement/facilitator/deposit-eip3009";
 import * as Errors from "../../../src/batch-settlement/errors";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
@@ -65,7 +65,7 @@ function buildCounterfactualPayload(): BatchSettlementDepositPayload {
   };
 }
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     scheme: "batch-settlement",
     network: NETWORK,
@@ -74,7 +74,7 @@ function requirements(): PaymentRequirements {
     payTo: "0x9876543210987654321098765432109876543210",
     maxTimeoutSeconds: 3600,
     extra: { name: "USDC", version: "2" },
-  } as PaymentRequirements;
+  } as PaymentRequirementsV2;
 }
 
 function buildSigner(code: `0x${string}` | undefined): FacilitatorEvmSigner {

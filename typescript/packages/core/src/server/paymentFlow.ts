@@ -1,5 +1,16 @@
-import type { PaymentFlowName, PaymentFlowPhases, SchemeNetworkServer } from "../types/mechanisms";
-import type { PaymentPayload, PaymentRequirements, SettleResponse } from "../types";
+import type {
+  PaymentFlowConfig,
+  PaymentFlowName,
+  PaymentFlowPhasesByName,
+  SchemeNetworkServer,
+} from "../types/mechanisms";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SettleFailureResponse,
+  SettleResponse,
+  SettleSuccessResponse,
+} from "../types";
 import type { DeepReadonly } from "../types/readonly";
 
 /**
@@ -9,24 +20,40 @@ import type { DeepReadonly } from "../types/readonly";
 export const SDK_DEFAULT_ASSET_TRANSFER_METHOD = "default";
 
 /**
+ * Defines a payment flow configuration while enforcing at compile time that
+ * `default` is a member of the non-empty `supported` tuple.
+ *
+ * @param config - Payment flow configuration for a single assetTransferMethod
+ * @returns The validated payment flow configuration
+ */
+export function definePaymentFlowConfig<const TSupported extends PaymentFlowName>(
+  config: PaymentFlowConfig<TSupported>,
+): PaymentFlowConfig<TSupported> {
+  return config;
+}
+
+/**
  * Closed set of payment-flow phase tables.
  *
  * Multi-settle flows (`escrow`) invoke settle lifecycle hooks once per settle.
  * Authors of side-effecting `beforeSettle` / `afterSettle` hooks should branch on
  * {@link SettleContext.phase} when used with those flows.
  */
-export const PAYMENT_FLOWS: Record<PaymentFlowName, PaymentFlowPhases> = {
+export const PAYMENT_FLOWS: PaymentFlowPhasesByName = {
   authorization: {
+    flow: "authorization",
     verifyBeforeHandler: true,
     settleBeforeHandler: false,
     settleAfterHandler: true,
   },
   upfront: {
+    flow: "upfront",
     verifyBeforeHandler: false,
     settleBeforeHandler: true,
     settleAfterHandler: false,
   },
   escrow: {
+    flow: "escrow",
     verifyBeforeHandler: false,
     settleBeforeHandler: true,
     settleAfterHandler: true,
@@ -45,7 +72,7 @@ export const PAYMENT_FLOWS: Record<PaymentFlowName, PaymentFlowPhases> = {
  */
 export function resolvePaymentFlow(
   scheme: Pick<SchemeNetworkServer, "defaultAssetTransferMethod" | "paymentFlows" | "scheme">,
-  requirements: DeepReadonly<PaymentRequirements>,
+  requirements: DeepReadonly<PaymentRequirementsV2>,
 ): { assetTransferMethod: string; paymentFlow: PaymentFlowName } {
   const atm =
     typeof requirements.extra?.assetTransferMethod === "string"
@@ -112,11 +139,13 @@ export function applyPaymentFlowWireExtra(
  * Resolve the phase table for a payment flow name.
  *
  * @param flow - Declared or default payment flow name
- * @returns Phase flags for verify/settle orchestration
+ * @returns Exact phase flags for verify/settle orchestration
  * @throws Error when `flow` is not one of the defined payment flows
  */
-export function resolvePaymentFlowPhases(flow: PaymentFlowName): PaymentFlowPhases {
-  const phases: PaymentFlowPhases | undefined = PAYMENT_FLOWS[flow];
+export function resolvePaymentFlowPhases<F extends PaymentFlowName>(
+  flow: F,
+): PaymentFlowPhasesByName[F] {
+  const phases: PaymentFlowPhasesByName[F] | undefined = PAYMENT_FLOWS[flow];
   if (!phases) {
     throw new Error(
       `[x402] Unknown payment flow "${flow}". Expected one of: ${Object.keys(PAYMENT_FLOWS).join(", ")}.`,
@@ -141,8 +170,8 @@ export function resolvePaymentFlowPhases(flow: PaymentFlowName): PaymentFlowPhas
  */
 export function resolveFailurePathSettlement(
   cancelSettlement: SettleResponse | void | undefined,
-  beforeHandlerSettlement?: { result: SettleResponse },
-  paymentPayload?: PaymentPayload,
+  beforeHandlerSettlement?: { result: SettleSuccessResponse },
+  paymentPayload?: PaymentPayloadV2,
 ): SettleResponse | undefined {
   if (cancelSettlement && beforeHandlerSettlement) {
     return cancelSettlement.success
@@ -162,13 +191,13 @@ export function resolveFailurePathSettlement(
  * @param beforeHandlerSettlement - Completed before-handler deposit, when present
  * @param beforeHandlerSettlement.result - Settle response from the before-handler deposit
  * @param paymentPayload - Client payment payload
- * @returns Normalized settle response for transport encoding
+ * @returns Normalized failed settle response for transport encoding
  */
 function buildFailedCancelReceipt(
-  cancelSettlement: SettleResponse,
-  beforeHandlerSettlement?: { result: SettleResponse },
-  paymentPayload?: PaymentPayload,
-): SettleResponse {
+  cancelSettlement: SettleFailureResponse,
+  beforeHandlerSettlement?: { result: SettleSuccessResponse },
+  paymentPayload?: PaymentPayloadV2,
+): SettleFailureResponse {
   const payload = paymentPayload?.payload as Record<string, unknown> | undefined;
   const channelId = payload?.channelId;
   return {

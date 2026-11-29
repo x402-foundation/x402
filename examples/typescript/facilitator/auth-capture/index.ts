@@ -9,8 +9,8 @@
 
 import { x402Facilitator } from "@x402/core/facilitator";
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
@@ -166,8 +166,8 @@ app.use(express.json());
 app.post("/verify", async (req, res) => {
   try {
     const { paymentPayload, paymentRequirements } = req.body as {
-      paymentPayload: PaymentPayload;
-      paymentRequirements: PaymentRequirements;
+      paymentPayload: PaymentPayloadV2;
+      paymentRequirements: PaymentRequirementsV2;
     };
 
     if (!paymentPayload || !paymentRequirements) {
@@ -201,8 +201,8 @@ app.post("/settle", async (req, res) => {
       });
     }
 
-    const payload = paymentPayload as PaymentPayload;
-    const requirements = paymentRequirements as PaymentRequirements;
+    const payload = paymentPayload as PaymentPayloadV2;
+    const requirements = paymentRequirements as PaymentRequirementsV2;
     const payloadType = (payload.payload as { type?: string }).type ?? "collect";
 
     const response: SettleResponse = await facilitator.settle(payload, requirements);

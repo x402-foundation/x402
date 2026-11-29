@@ -1,6 +1,6 @@
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   FacilitatorContext,
   SettleResponse,
@@ -107,8 +107,8 @@ export class ExactEvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
     _?: Record<string, unknown>,
   ): Promise<VerifyResponse> {
@@ -147,8 +147,8 @@ export class ExactEvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const payloadError = validateExactEvmPayload(payload.payload);

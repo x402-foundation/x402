@@ -4,7 +4,7 @@ import {
   SchemeServerHooks,
 } from "../../../src/types/mechanisms";
 import { AssetAmount, Network, Price } from "../../../src/types";
-import { PaymentRequirements } from "../../../src/types/payments";
+import { PaymentRequirementsV2 } from "../../../src/types/payments";
 import type { SupportedKind } from "../../../src/types/facilitator";
 
 /**
@@ -19,13 +19,15 @@ export class MockSchemeNetworkServer implements SchemeNetworkServer {
   public readonly schemeHooks?: SchemeServerHooks;
   public settleOnCancel?: SchemeNetworkServer["settleOnCancel"];
   private parsePriceResult: AssetAmount | Error;
-  private enhanceResult: PaymentRequirements | Error | null = null;
+  private enhanceResult: PaymentRequirementsV2 | Error | null = null;
   private assetDecimalsResult: number | undefined | null = null;
 
   // Call tracking
   public parsePriceCalls: Array<{ price: Price; network: Network }> = [];
-  public enhanceCalls: Array<{ requirements: PaymentRequirements; supportedKind: SupportedKind }> =
-    [];
+  public enhanceCalls: Array<{
+    requirements: PaymentRequirementsV2;
+    supportedKind: SupportedKind;
+  }> = [];
 
   /**
    *
@@ -67,10 +69,10 @@ export class MockSchemeNetworkServer implements SchemeNetworkServer {
    * @param facilitatorExtensions
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     _supportedKind: SupportedKind,
     _facilitatorExtensions: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     this.enhanceCalls.push({ requirements: paymentRequirements, supportedKind: _supportedKind });
 
     if (this.enhanceResult instanceof Error) {
@@ -109,7 +111,7 @@ export class MockSchemeNetworkServer implements SchemeNetworkServer {
    *
    * @param result
    */
-  setEnhanceResult(result: PaymentRequirements | Error): void {
+  setEnhanceResult(result: PaymentRequirementsV2 | Error): void {
     this.enhanceResult = result;
   }
 

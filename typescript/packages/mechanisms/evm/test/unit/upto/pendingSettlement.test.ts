@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { UptoEvmScheme } from "../../../src/upto/facilitator/scheme";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
-import { PaymentPayload, PaymentRequirements, FacilitatorContext } from "@x402/core/types";
+import { PaymentPayloadV2, PaymentRequirementsV2, FacilitatorContext } from "@x402/core/types";
 import {
   InMemoryPendingSettlementStore,
   type PendingSettlementStore,
@@ -63,15 +63,15 @@ function makePermit2Payload(overrides?: Partial<UptoPermit2Payload>): UptoPermit
   return { ...base, ...overrides };
 }
 
-function makePayload(permit2?: UptoPermit2Payload): PaymentPayload {
+function makePayload(permit2?: UptoPermit2Payload): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "upto", network: "eip155:8453" },
     payload: permit2 ?? makePermit2Payload(),
-  } as PaymentPayload;
+  } as PaymentPayloadV2;
 }
 
-function makeRequirements(overrides?: Partial<PaymentRequirements>): PaymentRequirements {
+function makeRequirements(overrides?: Partial<PaymentRequirementsV2>): PaymentRequirementsV2 {
   return {
     scheme: "upto",
     network: "eip155:8453",
@@ -155,7 +155,7 @@ describe("UptoEvmScheme pending-settlement store integration", () => {
 
   it("cache-hit with ERC-20-approval extension: reconciles via the extension signer, not the base signer", async () => {
     const scheme = new UptoEvmScheme(mockSigner, { pendingSettlementStore: store });
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       ...makePayload(),
       extensions: {
         erc20ApprovalGasSponsoring: {

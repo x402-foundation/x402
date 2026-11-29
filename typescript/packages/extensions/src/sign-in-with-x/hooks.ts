@@ -252,7 +252,8 @@ export function createSIWxClientHook(signer: SIWxSigner) {
   return async (
     context: PaymentRequiredContext,
   ): Promise<{ headers: Record<string, string> } | void> => {
-    const extensions = context.paymentRequired.extensions ?? {};
+    const extensions =
+      "extensions" in context.paymentRequired ? (context.paymentRequired.extensions ?? {}) : {};
     const siwxExtension = extensions[SIGN_IN_WITH_X] as SIWxExtension | undefined;
 
     if (!siwxExtension?.supportedChains) return;

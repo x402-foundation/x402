@@ -2,10 +2,10 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ExactEvmScheme } from "../../../src/exact/facilitator/scheme";
 import { ExactEvmScheme as ClientExactEvmScheme } from "../../../src/exact/client/scheme";
 import type { ClientEvmSigner, FacilitatorEvmSigner } from "../../../src/signer";
-import { PaymentRequirements, PaymentPayload } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadV2 } from "@x402/core/types";
 import * as Errors from "../../../src/exact/facilitator/errors";
 
-const requirements: PaymentRequirements = {
+const requirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "eip155:84532",
   amount: "1000000",
@@ -60,7 +60,7 @@ describe("verify: EIP-3009 simulation failure reason", () => {
     const facilitator = new ExactEvmScheme(signer);
 
     const paymentPayload = await client.createPaymentPayload(2, requirements);
-    const fullPayload: PaymentPayload = {
+    const fullPayload: PaymentPayloadV2 = {
       ...paymentPayload,
       accepted: requirements,
       resource: { url: "test", description: "", mimeType: "" },

@@ -1,4 +1,8 @@
-import { PaymentRequired, PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import {
+  PaymentRequiredV2,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+} from "../../../src/types/payments";
 import { VerifyResponse, SettleResponse, SupportedResponse } from "../../../src/types/facilitator";
 import { Network } from "../../../src/types";
 
@@ -11,8 +15,8 @@ import { Network } from "../../../src/types";
  * @param overrides
  */
 export function buildPaymentRequirements(
-  overrides?: Partial<PaymentRequirements>,
-): PaymentRequirements {
+  overrides?: Partial<PaymentRequirementsV2>,
+): PaymentRequirementsV2 {
   return {
     scheme: "test-scheme",
     network: "test:network" as Network,
@@ -29,7 +33,7 @@ export function buildPaymentRequirements(
  *
  * @param overrides
  */
-export function buildPaymentRequired(overrides?: Partial<PaymentRequired>): PaymentRequired {
+export function buildPaymentRequired(overrides?: Partial<PaymentRequiredV2>): PaymentRequiredV2 {
   return {
     x402Version: 2,
     resource: {
@@ -46,7 +50,7 @@ export function buildPaymentRequired(overrides?: Partial<PaymentRequired>): Paym
  *
  * @param overrides
  */
-export function buildPaymentPayload(overrides?: Partial<PaymentPayload>): PaymentPayload {
+export function buildPaymentPayload(overrides?: Partial<PaymentPayloadV2>): PaymentPayloadV2 {
   return {
     x402Version: 2,
     payload: {

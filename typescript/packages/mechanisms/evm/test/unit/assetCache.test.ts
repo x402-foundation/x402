@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import type { FacilitatorEvmSigner } from "../../src/signer";
 import { verifyEIP3009 } from "../../src/exact/facilitator/eip3009";
 import {
@@ -182,7 +182,7 @@ function nextTurn(): Promise<void> {
   });
 }
 
-function requirements(scheme: "exact" | "upto"): PaymentRequirements {
+function requirements(scheme: "exact" | "upto"): PaymentRequirementsV2 {
   return {
     scheme,
     network: "eip155:84532",
@@ -198,7 +198,7 @@ function requirements(scheme: "exact" | "upto"): PaymentRequirements {
   };
 }
 
-function payment(req: PaymentRequirements): PaymentPayload {
+function payment(req: PaymentRequirementsV2): PaymentPayloadV2 {
   return { x402Version: 2, accepted: req, payload: {} };
 }
 

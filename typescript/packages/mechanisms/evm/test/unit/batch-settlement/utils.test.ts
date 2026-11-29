@@ -50,7 +50,7 @@ import {
 } from "../../../src/batch-settlement/constants";
 import { getEvmChainId } from "../../../src/utils";
 import type { ChannelConfig } from "../../../src/batch-settlement/types";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const BASE_CONFIG: ChannelConfig = {
   payer: "0x1234567890123456789012345678901234567890",
@@ -62,7 +62,7 @@ const BASE_CONFIG: ChannelConfig = {
   salt: "0x0000000000000000000000000000000000000000000000000000000000000000",
 };
 
-const BASE_REQUIREMENTS: PaymentRequirements = {
+const BASE_REQUIREMENTS: PaymentRequirementsV2 = {
   scheme: "batch-settlement",
   network: "eip155:84532",
   amount: "1000",
@@ -331,7 +331,7 @@ describe("validateChannelConfig", () => {
       ...BASE_CONFIG,
       receiverAuthorizer: "0x2222222222222222222222222222222222222222",
     };
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...BASE_REQUIREMENTS,
       extra: {
         ...BASE_REQUIREMENTS.extra,
@@ -364,7 +364,7 @@ describe("validateChannelConfig", () => {
   it("returns ErrWithdrawDelayOutOfRange when below minimum (and extra not present)", () => {
     const config: ChannelConfig = { ...BASE_CONFIG, withdrawDelay: MIN_WITHDRAW_DELAY - 1 };
     const channelId = computeChannelId(config);
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...BASE_REQUIREMENTS,
       extra: { receiverAuthorizer: BASE_CONFIG.receiverAuthorizer },
     };
@@ -374,7 +374,7 @@ describe("validateChannelConfig", () => {
   it("returns ErrWithdrawDelayOutOfRange when above maximum (and extra not present)", () => {
     const config: ChannelConfig = { ...BASE_CONFIG, withdrawDelay: MAX_WITHDRAW_DELAY + 1 };
     const channelId = computeChannelId(config);
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...BASE_REQUIREMENTS,
       extra: { receiverAuthorizer: BASE_CONFIG.receiverAuthorizer },
     };
@@ -387,7 +387,7 @@ describe("validateChannelConfig", () => {
       receiverAuthorizer: "0x2222222222222222222222222222222222222222",
     };
     const channelId = computeChannelId(config);
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...BASE_REQUIREMENTS,
       extra: { withdrawDelay: 900 },
     };
@@ -401,7 +401,7 @@ describe("validateChannelConfig", () => {
       ...BASE_CONFIG,
       receiverAuthorizer: "0x0000000000000000000000000000000000000000",
     };
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       ...BASE_REQUIREMENTS,
       extra: {
         ...BASE_REQUIREMENTS.extra,

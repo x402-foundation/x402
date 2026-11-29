@@ -22,7 +22,7 @@ import { PERMIT2_ADDRESS, x402ExactPermit2ProxyAddress } from "../../../src/cons
 import * as Errors from "../../../src/exact/facilitator/errors";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
 import type { ExactEIP3009Payload } from "../../../src/types";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const mockedMulticall = multicall as unknown as MockedFunction<typeof multicall>;
 
@@ -226,7 +226,7 @@ describe("diagnoseEip3009SimulationFailure", () => {
     },
     signature: "0xsig",
   };
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: "eip155:84532",
     amount: "1000",

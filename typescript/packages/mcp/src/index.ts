@@ -84,11 +84,15 @@ export { x402Client } from "@x402/core/client";
 export type { x402ClientConfig, SelectPaymentRequirements, PaymentPolicy } from "@x402/core/client";
 
 export { x402ResourceServer } from "@x402/core/server";
+export type { InitializedResourceServer } from "@x402/core/server";
 
 export type {
   PaymentPayload,
   PaymentRequired,
   PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
   SettleResponse,
   Network,
   SchemeNetworkClient,

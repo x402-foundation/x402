@@ -1,6 +1,6 @@
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   FacilitatorContext,
   SettleResponse,
@@ -142,8 +142,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
    * @returns A {@link VerifyResponse} indicating validity with payer and channel state in `extra`.
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
     _?: Record<string, unknown>,
   ): Promise<VerifyResponse> {
@@ -197,8 +197,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
    * @returns A {@link SettleResponse} with the transaction hash on success.
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const rawPayload = payload.payload;

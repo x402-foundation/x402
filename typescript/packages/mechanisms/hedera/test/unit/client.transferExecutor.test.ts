@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { x402Client } from "@x402/core/client";
-import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequiredV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactHederaScheme } from "../../src/exact/client/scheme";
 import type { ClientHederaSigner } from "../../src/signer";
 
@@ -8,7 +8,7 @@ const AUTHORIZATION = "0x0f2c9d1a";
 
 const transferExecutorRequirements = (
   extra: Record<string, unknown> = {},
-): PaymentRequirements => ({
+): PaymentRequirementsV2 => ({
   scheme: "exact",
   network: "hedera:testnet",
   asset: "0.0.0",
@@ -246,7 +246,7 @@ describe("ExactHedera client scheme: assetTransferMethod dispatch", () => {
   it("treats an explicit cryptoTransfer exactly like an absent method", async () => {
     const signer = signerWithHook();
     const scheme = new ExactHederaScheme(signer);
-    const base: PaymentRequirements = {
+    const base: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "hedera:testnet",
       asset: "0.0.2001",
@@ -271,7 +271,7 @@ describe("ExactHedera client scheme: assetTransferMethod dispatch", () => {
 describe("ExactHedera client scheme: transferExecutor through x402Client", () => {
   it("echoes assetTransferMethod and executors in accepted.extra", async () => {
     const requirements = transferExecutorRequirements({ executors: ["0.0.7000", "0.0.7001"] });
-    const paymentRequired: PaymentRequired = {
+    const paymentRequired: PaymentRequiredV2 = {
       x402Version: 2,
       resource: { url: "https://example.com/weather" },
       accepts: [requirements],

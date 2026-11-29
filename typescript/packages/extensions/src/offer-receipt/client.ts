@@ -9,7 +9,7 @@
  */
 
 import { decodePaymentResponseHeader } from "@x402/core/http";
-import type { PaymentRequired, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentRequiredV2, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { OFFER_RECEIPT, type OfferPayload, type SignedOffer, type SignedReceipt } from "./types";
 import { extractOfferPayload, extractReceiptPayload } from "./signing";
 
@@ -86,7 +86,9 @@ export function verifyReceiptMatchesOffer(
  * @param paymentRequired - The PaymentRequired object from the 402 response
  * @returns Array of signed offers, or empty array if none present
  */
-export function extractOffersFromPaymentRequired(paymentRequired: PaymentRequired): SignedOffer[] {
+export function extractOffersFromPaymentRequired(
+  paymentRequired: PaymentRequiredV2,
+): SignedOffer[] {
   const extData = paymentRequired.extensions?.[OFFER_RECEIPT] as
     | OfferReceiptExtensionInfo
     | undefined;
@@ -132,8 +134,8 @@ export function decodeSignedOffers(offers: SignedOffer[]): DecodedOffer[] {
  */
 export function findAcceptsObjectFromSignedOffer(
   offer: DecodedOffer | SignedOffer,
-  accepts: PaymentRequirements[],
-): PaymentRequirements | undefined {
+  accepts: PaymentRequirementsV2[],
+): PaymentRequirementsV2 | undefined {
   // Check if it's a DecodedOffer (has signedOffer property) or SignedOffer
   const isDecoded = "signedOffer" in offer;
   const payload = isDecoded ? offer : extractOfferPayload(offer);

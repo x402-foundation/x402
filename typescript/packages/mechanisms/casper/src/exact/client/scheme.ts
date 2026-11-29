@@ -1,6 +1,6 @@
 import type {
   PaymentPayloadResult,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
 } from "@x402/core/types";
 import { SCHEME_EXACT } from "../../constants";
@@ -35,8 +35,8 @@ export class ExactCasperScheme implements SchemeNetworkClient {
    * @returns Payment payload result.
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<PaymentPayloadResult> {
     if (paymentRequirements.scheme !== SCHEME_EXACT) {
       throw new Error("invalid_exact_casper_client_invalid_scheme");

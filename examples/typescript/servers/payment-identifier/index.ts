@@ -13,7 +13,7 @@ import {
   PAYMENT_IDENTIFIER,
 } from "@x402/extensions/payment-identifier";
 import { createHash } from "crypto";
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 config();
 
 /**
@@ -25,7 +25,7 @@ config();
  * @param payload - the payment payload to fingerprint
  * @returns SHA-256 hex digest of the canonicalized payload
  */
-function payloadFingerprint(payload: PaymentPayload): string {
+function payloadFingerprint(payload: PaymentPayloadV2): string {
   const canonical = JSON.stringify(payload, (_key, value) => {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       const sorted: Record<string, unknown> = {};

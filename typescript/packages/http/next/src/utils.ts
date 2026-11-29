@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   HTTPRequestContext,
   HTTPResponseInstructions,
+  InitializedHTTPResourceServer,
   PaywallProvider,
+  ServerInitState,
   x402HTTPResourceServer,
   x402ResourceServer,
   RoutesConfig,
@@ -10,12 +12,12 @@ import {
   getFacilitatorResponseError as getCoreFacilitatorResponseError,
   prepareHttpServer,
   PaymentCancellationDispatcher,
-  CompletedSettlement,
+  CompletedBeforeHandlerSettlement,
   SETTLEMENT_OVERRIDES_HEADER,
   withPrivateCacheControl,
 } from "@x402/core/server";
 import type { PreparedHttpServer } from "@x402/core/server";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { NextAdapter } from "./adapter";
 
 /**
@@ -77,13 +79,15 @@ function decodedRoutePath(path: string): string {
  */
 export function createHttpServer(
   routes: RoutesConfig,
-  server: x402ResourceServer,
+  server: x402ResourceServer<ServerInitState>,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): HttpServerInstance {
   const httpServer = new x402HTTPResourceServer(server, routes);
 
-  return prepareHttpServer(httpServer, paywall, syncFacilitatorOnStart);
+  return syncFacilitatorOnStart
+    ? prepareHttpServer(httpServer, paywall, true)
+    : prepareHttpServer(httpServer as unknown as InitializedHTTPResourceServer, paywall, false);
 }
 
 /**
@@ -116,7 +120,7 @@ export function handlePaymentError(response: HTTPResponseInstructions): NextResp
   const headers = new Headers(response.headers);
   if (response.isHtml) {
     headers.set("Content-Type", "text/html");
-    return new NextResponse(response.body as string, {
+    return new NextResponse(response.body, {
       status: response.status,
       headers,
     });
@@ -152,14 +156,14 @@ export function handlePaymentError(response: HTTPResponseInstructions): NextResp
  * @returns The response with settlement headers or an error response if settlement fails
  */
 export async function handleSettlement(
-  httpServer: x402HTTPResourceServer,
+  httpServer: InitializedHTTPResourceServer,
   response: NextResponse,
-  paymentPayload: PaymentPayload,
-  paymentRequirements: PaymentRequirements,
+  paymentPayload: PaymentPayloadV2,
+  paymentRequirements: PaymentRequirementsV2,
   declaredExtensions: Record<string, unknown> | undefined,
   cancellationDispatcher: PaymentCancellationDispatcher,
   httpContext: HTTPRequestContext,
-  beforeHandlerSettlement?: CompletedSettlement,
+  beforeHandlerSettlement?: CompletedBeforeHandlerSettlement,
 ): Promise<NextResponse> {
   // If the response from the protected route is >= 400, do not settle payment
   if (response.status >= 400) {

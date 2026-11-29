@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { feeAmountFromBps, resolveAuthCaptureDeployment } from "./constants";
 import { computePaymentInfoHash } from "./nonce";
 import { signCapture, signCharge, signRefund, signVoid } from "./authorizerSigner";
@@ -25,7 +25,7 @@ import { isEip3009Payload } from "./types";
  */
 export function paymentInfoFromCollect(
   collect: AuthCaptureCollectPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   extra: AuthCaptureExtra,
 ): PaymentInfoStruct {
   const deployment = resolveAuthCaptureDeployment(extra.authCaptureEscrow)!;
@@ -194,7 +194,7 @@ export async function buildCaptureFields(params: {
  */
 export async function buildCaptureEnrichment(params: {
   collect: AuthCaptureCollectPayload;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   extra: NormalizedAuthCaptureExtra;
   signer?: AuthorizerSigner;
   chainId: number;
@@ -437,7 +437,7 @@ export async function buildRefundPayload(params: {
  */
 export async function buildChargeCompletionEnrichment(params: {
   collect: AuthCaptureCollectPayload;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   extra: NormalizedAuthCaptureExtra;
   signer?: AuthorizerSigner;
   chainId: number;

@@ -27,7 +27,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import type { PendingSettlementStore } from "@x402/core/facilitator";
-import type { Network, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import {
   ACCEPTED_TRANSACTION_VERSIONS,
   ADVERTISED_TRANSACTION_VERSIONS,
@@ -321,7 +321,7 @@ export function createRpcClient(
  */
 export async function resolveBlockhash(
   rpc: ReturnType<typeof createRpcClient>,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> {
   const provided = requirements.extra?.recentBlockhash;
   if (typeof provided === "string" && provided !== "") {
@@ -365,7 +365,7 @@ export async function resolveBlockhash(
  */
 export async function resolveOpenSlot(
   rpc: ReturnType<typeof createRpcClient>,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): Promise<bigint> {
   const provided = requirements.extra?.recentSlot;
   if (provided !== undefined && provided !== null) {

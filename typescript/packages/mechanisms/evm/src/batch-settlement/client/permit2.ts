@@ -1,4 +1,4 @@
-import { PaymentRequirements, PaymentPayloadResult } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadResult } from "@x402/core/types";
 import { getAddress } from "viem";
 import { PERMIT2_ADDRESS } from "../../constants";
 import { ClientEvmSigner } from "../../signer";
@@ -22,8 +22,8 @@ import { signVoucher } from "./voucher";
  */
 export async function createBatchSettlementPermit2DepositPayload(
   signer: ClientEvmSigner,
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
   channelConfig: ChannelConfig,
   depositAmount: string,
   maxClaimableAmount: string,

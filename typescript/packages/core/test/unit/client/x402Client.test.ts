@@ -3,7 +3,7 @@ import { x402Client } from "../../../src/client/x402Client";
 import { PaymentPolicy } from "../../../src/client/x402Client";
 import { MockSchemeNetworkClient } from "../../mocks";
 import { buildPaymentPayload, buildPaymentRequired, buildPaymentRequirements } from "../../mocks";
-import { Network, PaymentRequirements } from "../../../src/types";
+import { Network, PaymentRequirementsV2 } from "../../../src/types";
 
 describe("x402Client", () => {
   describe("Construction", () => {
@@ -15,7 +15,7 @@ describe("x402Client", () => {
 
     it("should use custom payment requirements selector", async () => {
       let selectorCalled = false;
-      const customSelector = (version: number, reqs: PaymentRequirements[]) => {
+      const customSelector = (version: number, reqs: PaymentRequirementsV2[]) => {
         selectorCalled = true;
         return reqs[reqs.length - 1]; // Choose last instead of first
       };
@@ -106,7 +106,7 @@ describe("x402Client", () => {
               network: "base-sepolia" as Network,
             }),
             maxAmountRequired: "1000000",
-          } as unknown as PaymentRequirements,
+          } as unknown as PaymentRequirementsV2,
         ],
       });
 
@@ -146,7 +146,7 @@ describe("x402Client", () => {
 
     it("should use custom selector from config", async () => {
       let customSelectorCalled = false;
-      const customSelector = (version: number, reqs: PaymentRequirements[]) => {
+      const customSelector = (version: number, reqs: PaymentRequirementsV2[]) => {
         customSelectorCalled = true;
         return reqs[0];
       };
@@ -315,7 +315,7 @@ describe("x402Client", () => {
 
   describe("createPaymentPayload", () => {
     describe("Happy path", () => {
-      it("should create payment payload from PaymentRequired", async () => {
+      it("should create payment payload from PaymentRequiredV2", async () => {
         const client = new x402Client();
         const mockClient = new MockSchemeNetworkClient("exact");
         client.register("eip155:8453" as Network, mockClient);
@@ -614,7 +614,7 @@ describe("x402Client", () => {
         ).rejects.toThrow("No network/scheme registered");
       });
 
-      it("should throw if PaymentRequired has empty accepts array", async () => {
+      it("should throw if PaymentRequiredV2 has empty accepts array", async () => {
         const client = new x402Client();
         const mockClient = new MockSchemeNetworkClient("exact");
         client.register("eip155:8453" as Network, mockClient);
@@ -862,7 +862,7 @@ describe("x402Client", () => {
 
       it("should respect custom selector logic", async () => {
         // Selector that chooses cheapest option
-        const cheapestSelector = (version: number, reqs: PaymentRequirements[]) => {
+        const cheapestSelector = (version: number, reqs: PaymentRequirementsV2[]) => {
           return reqs.reduce((cheapest, current) =>
             BigInt(current.amount) < BigInt(cheapest.amount) ? current : cheapest,
           );
@@ -1965,7 +1965,7 @@ describe("x402Client", () => {
         description: "",
         mimeType: "",
         resource: "https://example.com",
-      } as unknown as PaymentRequirements;
+      } as unknown as PaymentRequirementsV2;
 
       await expect(
         client.createPaymentPayload(
@@ -2136,7 +2136,7 @@ describe("x402Client", () => {
       expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBe("500000");
     });
 
-    function withAsset(asset: unknown): PaymentRequirements {
+    function withAsset(asset: unknown): PaymentRequirementsV2 {
       return {
         ...buildPaymentRequirements({
           scheme: "exact",
@@ -2144,7 +2144,7 @@ describe("x402Client", () => {
           amount: "1000",
         }),
         asset,
-      } as unknown as PaymentRequirements;
+      } as unknown as PaymentRequirementsV2;
     }
 
     it("rejects a requirement that is missing asset", async () => {

@@ -31,7 +31,7 @@ import {
   hasSignature,
   toClientAvmSigner,
 } from "../../src";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { decodeAddress } from "@algorandfoundation/algokit-utils/common";
 import {
   Transaction,
@@ -208,7 +208,7 @@ describe("@x402/avm", () => {
 
     it("enhances payment requirements with feePayer when provided", async () => {
       const server = new ExactAvmServerScheme();
-      const base: PaymentRequirements = {
+      const base: PaymentRequirementsV2 = {
         scheme: "exact",
         network: ALGORAND_TESTNET_CAIP2,
         asset: USDC_TESTNET_ASA_ID,
@@ -246,7 +246,7 @@ describe("@x402/avm", () => {
       const clientSigner = toClientAvmSigner(CLIENT_KEY);
       const facilitator = toClientAvmSigner(FACIL_KEY);
       const scheme = new ExactAvmClientScheme(clientSigner);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: ALGORAND_TESTNET_CAIP2,
         asset: USDC_TESTNET_ASA_ID,
@@ -271,7 +271,7 @@ describe("@x402/avm", () => {
         const scheme = new ExactAvmClientScheme(clientSigner, {
           algodUrl: "https://testnet-api.algonode.cloud",
         });
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           scheme: "exact",
           network: ALGORAND_TESTNET_CAIP2,
           asset: USDC_TESTNET_ASA_ID,
@@ -292,7 +292,7 @@ describe("@x402/avm", () => {
       const clientSigner = toClientAvmSigner(CLIENT_KEY);
       const algorandClient = AlgorandClient.testNet();
       const scheme = new ExactAvmClientScheme(clientSigner, { algorandClient });
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: ALGORAND_MAINNET_CAIP2,
         asset: "CUSTOM_ASA",

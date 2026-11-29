@@ -6,7 +6,7 @@ import {
   encodeTransactionRaw,
   encodeSignedTransaction,
 } from "@algorandfoundation/algokit-utils/transact";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactAvmScheme as ExactAvmFacilitator } from "../../src/exact/facilitator/scheme";
 import * as Errors from "../../src/exact/facilitator/errors";
 import {
@@ -27,7 +27,7 @@ const FACIL_KEY =
 const PAY_TO = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY5HFKQ";
 const AMOUNT = "1000";
 
-const baseRequirements: PaymentRequirements = {
+const baseRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: ALGORAND_TESTNET_CAIP2,
   asset: USDC_TESTNET_ASA_ID,
@@ -108,8 +108,8 @@ async function buildPaymentGroup(overrides?: {
 function makePayload(
   paymentGroup: string[],
   paymentIndex: number,
-  requirements: PaymentRequirements = baseRequirements,
-): PaymentPayload {
+  requirements: PaymentRequirementsV2 = baseRequirements,
+): PaymentPayloadV2 {
   const payload: ExactAvmPayloadV2 = { paymentGroup, paymentIndex };
   return {
     x402Version: 2,

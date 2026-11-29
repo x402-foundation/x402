@@ -6,7 +6,7 @@ import {
   VerifyRequest,
   SettleRequest,
 } from "../../../src/types/facilitator";
-import { PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "../../../src/types/payments";
 
 /**
  * Mock facilitator client for testing.
@@ -18,8 +18,10 @@ export class MockFacilitatorClient implements FacilitatorClient {
   private settleResponseOrError: SettleResponse | Error;
 
   // Call tracking
-  public verifyCalls: Array<{ payload: PaymentPayload; requirements: PaymentRequirements }> = [];
-  public settleCalls: Array<{ payload: PaymentPayload; requirements: PaymentRequirements }> = [];
+  public verifyCalls: Array<{ payload: PaymentPayloadV2; requirements: PaymentRequirementsV2 }> =
+    [];
+  public settleCalls: Array<{ payload: PaymentPayloadV2; requirements: PaymentRequirementsV2 }> =
+    [];
   public getSupportedCalls: number = 0;
 
   /**
@@ -53,15 +55,18 @@ export class MockFacilitatorClient implements FacilitatorClient {
   /**
    *
    */
-  async verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
+  async verify(
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
+  ): Promise<VerifyResponse>;
   /**
    *
    * @param payloadOrRequest
    * @param requirements
    */
   async verify(
-    payloadOrRequest: PaymentPayload | VerifyRequest,
-    requirements?: PaymentRequirements,
+    payloadOrRequest: PaymentPayloadV2 | VerifyRequest,
+    requirements?: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const payload =
       "paymentPayload" in payloadOrRequest ? payloadOrRequest.paymentPayload : payloadOrRequest;
@@ -86,15 +91,18 @@ export class MockFacilitatorClient implements FacilitatorClient {
   /**
    *
    */
-  async settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse>;
+  async settle(
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
+  ): Promise<SettleResponse>;
   /**
    *
    * @param payloadOrRequest
    * @param requirements
    */
   async settle(
-    payloadOrRequest: PaymentPayload | SettleRequest,
-    requirements?: PaymentRequirements,
+    payloadOrRequest: PaymentPayloadV2 | SettleRequest,
+    requirements?: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const payload =
       "paymentPayload" in payloadOrRequest ? payloadOrRequest.paymentPayload : payloadOrRequest;

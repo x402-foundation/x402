@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { zeroAddress } from "viem";
 import { x402ResourceServer, type FacilitatorClient, type SettlePhase } from "@x402/core/server";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { AuthCaptureEvmScheme as ClientScheme } from "../../../src/auth-capture/client/scheme";
 import { AuthCaptureEvmScheme as ServerScheme } from "../../../src/auth-capture/server/scheme";
 import { AuthCaptureEvmScheme as FacilitatorScheme } from "../../../src/auth-capture/facilitator/scheme";
@@ -20,7 +20,7 @@ async function createScenario(
   captureMode: "sync" | "deferred" = "sync",
 ) {
   const now = Math.floor(Date.now() / 1000);
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "auth-capture",
     network: "eip155:84532",
     amount: "1000000",
@@ -43,7 +43,7 @@ async function createScenario(
     },
   };
   const created = await new ClientScheme(payer).createPaymentPayload(2, requirements);
-  const payment: PaymentPayload = { ...created, accepted: requirements };
+  const payment: PaymentPayloadV2 = { ...created, accepted: requirements };
   const storage = new InMemoryAuthorizedPaymentStorage();
   const scheme = new ServerScheme({ storage, receiverAuthorizerSigner: authorizer });
   const chain = { hasCollectedPayment: true, capturableAmount: 1000000n, refundableAmount: 0n };

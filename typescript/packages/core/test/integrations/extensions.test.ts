@@ -14,7 +14,7 @@ import {
   CashSchemeNetworkFacilitator,
   CashSchemeNetworkServer,
 } from "../mocks";
-import { PaymentPayload, PaymentRequired } from "../../src/types";
+import { PaymentPayloadV2, PaymentRequiredV2 } from "../../src/types";
 
 describe("Extension Integration Tests", () => {
   describe("Client Extension Enrichment in Full Payment Flow", () => {
@@ -40,7 +40,10 @@ describe("Extension Integration Tests", () => {
       let enrichWasCalled = false;
       const testExtension: ClientExtension = {
         key: "testGasSponsoring",
-        enrichPaymentPayload: async (payload: PaymentPayload, paymentRequired: PaymentRequired) => {
+        enrichPaymentPayload: async (
+          payload: PaymentPayloadV2,
+          paymentRequired: PaymentRequiredV2,
+        ) => {
           if (!paymentRequired.extensions?.testGasSponsoring) {
             return payload;
           }
@@ -91,7 +94,10 @@ describe("Extension Integration Tests", () => {
       let enrichWasCalled = false;
       const testExtension: ClientExtension = {
         key: "testGasSponsoring",
-        enrichPaymentPayload: async (payload: PaymentPayload, paymentRequired: PaymentRequired) => {
+        enrichPaymentPayload: async (
+          payload: PaymentPayloadV2,
+          paymentRequired: PaymentRequiredV2,
+        ) => {
           if (!paymentRequired.extensions?.testGasSponsoring) {
             return payload;
           }
@@ -118,7 +124,7 @@ describe("Extension Integration Tests", () => {
       let enrichWasCalled = false;
       const testExtension: ClientExtension = {
         key: "clientOwnedExtension",
-        enrichPaymentPayload: async (payload: PaymentPayload) => {
+        enrichPaymentPayload: async (payload: PaymentPayloadV2) => {
           enrichWasCalled = true;
           const extensions = { ...(payload.extensions ?? {}) };
           extensions["clientOwnedExtension"] = {

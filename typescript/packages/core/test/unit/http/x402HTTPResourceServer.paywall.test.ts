@@ -11,14 +11,14 @@ import {
   MockSchemeNetworkServer,
   buildSupportedResponse,
 } from "../../mocks";
-import { Network, PaymentRequirements, Price } from "../../../src/types";
+import { Network, PaymentRequirementsV2, Price } from "../../../src/types";
 
 // Stands in for an installed @x402/paywall. Without this mock the package is
 // not resolvable from core, which the fallback tests in
 // x402HTTPResourceService.test.ts rely on.
 const paywall = vi.hoisted(() => {
   const handler = (prefix: string) => ({
-    supports: (requirement: PaymentRequirements) => requirement.network.startsWith(prefix),
+    supports: (requirement: PaymentRequirementsV2) => requirement.network.startsWith(prefix),
     generateHtml: vi.fn(() => `<html>${prefix} paywall</html>`),
   });
   return {

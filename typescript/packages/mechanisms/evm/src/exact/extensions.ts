@@ -1,4 +1,4 @@
-import type { FacilitatorContext, PaymentPayload } from "@x402/core/types";
+import type { FacilitatorContext, PaymentPayloadV2 } from "@x402/core/types";
 import type { FacilitatorEvmSigner } from "../signer";
 
 export const EIP2612_GAS_SPONSORING_KEY = "eip2612GasSponsoring" as const;
@@ -58,7 +58,7 @@ export interface Erc20ApprovalGasSponsoringFacilitatorExtension {
  * @returns The extension `info` object when present; otherwise null.
  */
 function _extractInfo(
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   extensionKey: string,
 ): Record<string, unknown> | null {
   const extensions = payload.extensions;
@@ -75,7 +75,7 @@ function _extractInfo(
  * @returns Parsed EIP-2612 gas sponsoring info when available and complete.
  */
 export function extractEip2612GasSponsoringInfo(
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
 ): Eip2612GasSponsoringInfo | null {
   const info = _extractInfo(payload, EIP2612_GAS_SPONSORING_KEY);
   if (!info) return null;
@@ -124,7 +124,7 @@ export function validateEip2612GasSponsoringInfo(info: Eip2612GasSponsoringInfo)
  * @returns Parsed ERC-20 approval sponsoring info when available and complete.
  */
 export function extractErc20ApprovalGasSponsoringInfo(
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
 ): Erc20ApprovalGasSponsoringInfo | null {
   const info = _extractInfo(payload, ERC20_APPROVAL_GAS_SPONSORING_KEY);
   if (!info) return null;
@@ -196,7 +196,7 @@ export function resolveErc20ApprovalExtensionSigner(
  */
 export function resolvePermit2ReceiptWaitSigner(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   context: FacilitatorContext | undefined,
 ): FacilitatorEvmSigner {
   if (!context) return signer;

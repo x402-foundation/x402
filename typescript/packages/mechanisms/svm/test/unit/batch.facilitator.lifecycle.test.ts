@@ -1,6 +1,6 @@
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import { address, generateKeyPairSigner, type Signature } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { settlementAtaReader } from "./helpers/tokenAccount";
 
@@ -87,7 +87,7 @@ beforeAll(async () => {
   actualDeposit = built.payload;
 });
 
-function requirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function requirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,
@@ -152,7 +152,7 @@ function signer(overrides: Record<string, unknown> = {}) {
 type FacilitatorInternals = {
   resolveTerms(
     config: BatchChannelConfig,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     binding?: "requirements" | "payload",
   ): Promise<{
     feePayer: string;
@@ -177,19 +177,19 @@ type FacilitatorInternals = {
   validateDeposit: ReturnType<typeof vi.fn>;
   validateVoucherOnly: ReturnType<typeof vi.fn>;
   settleDeposit(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: unknown,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<unknown>;
   settleRefund(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: unknown,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<unknown>;
   settleVoucher(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: unknown,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<unknown>;
   reconcileBroadcast(
     key: string,
@@ -202,11 +202,11 @@ type FacilitatorInternals = {
   assertServerModeProof(
     payload: unknown,
     channelId: string,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     proofBound?: "exact" | "ceiling",
   ): Promise<void>;
   assertSettlementAccounts(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     payer: string,
     tokenProgram: string,
     deposit: bigint,
@@ -401,7 +401,7 @@ describe("batch facilitator lifecycle", () => {
       ),
     ).resolves.toMatchObject({ memo: "invoice", receiverAuthorizer });
 
-    const cases: Array<[BatchChannelConfig, PaymentRequirements]> = [
+    const cases: Array<[BatchChannelConfig, PaymentRequirementsV2]> = [
       [
         channelConfig,
         { ...requirements(), extra: { ...requirements().extra, paymentFlow: "upfront" } },
@@ -489,7 +489,7 @@ describe("batch facilitator lifecycle", () => {
       accepted: requirements(),
       payload: { channelConfig, type: "voucher", voucher },
       x402Version: 2,
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     await expect(
       scheme.verify(payment, { ...requirements(), scheme: "exact" }),
     ).resolves.toMatchObject({ isValid: false, invalidReason: "unsupported_scheme" });
@@ -500,7 +500,7 @@ describe("batch facilitator lifecycle", () => {
       ),
     ).resolves.toMatchObject({ isValid: false, invalidReason: "unsupported_scheme" });
     // Spec 4.5: `accepted` must equal the requirements in every payment field.
-    const mismatches: Partial<PaymentRequirements>[] = [
+    const mismatches: Partial<PaymentRequirementsV2>[] = [
       { network: "solana:other" },
       { amount: "999" },
       { asset: RECEIVER },
@@ -646,7 +646,7 @@ describe("batch facilitator lifecycle", () => {
       .mockResolvedValue(channel({ settlement: { payoutWatermark: 0n, settled: 500n } }));
     const verifyVoucher = async (
       maxClaimableAmount: bigint,
-      req: PaymentRequirements = requirements({ amount: "100" }),
+      req: PaymentRequirementsV2 = requirements({ amount: "100" }),
     ) => {
       const voucher = await signBatchVoucher(payer, {
         channelId,
@@ -703,7 +703,7 @@ describe("batch facilitator lifecycle", () => {
             type: "deposit";
             voucher: Awaited<ReturnType<typeof signBatchVoucher>>;
           },
-          requirements: PaymentRequirements,
+          requirements: PaymentRequirementsV2,
           bound: "exact" | "ceiling",
         ) => Promise<unknown>;
       }
@@ -2206,7 +2206,7 @@ describe("batch facilitator lifecycle", () => {
     });
     const api = internals(scheme) as FacilitatorInternals & {
       resolveFeePayer(value: string): unknown;
-      assertDepositChannel(value: Channel, validated: unknown, req: PaymentRequirements): void;
+      assertDepositChannel(value: Channel, validated: unknown, req: PaymentRequirementsV2): void;
     };
     expect(() => api.assertExpiry(1)).toThrow(BatchError.VOUCHER_EXPIRY);
     expect(() => api.resolveFeePayer(payer.address)).toThrow(BatchError.FEE_PAYER_MISMATCH);

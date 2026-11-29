@@ -31,7 +31,7 @@ import {
 } from "../../src/shared";
 import { createEd25519Signer } from "../../src/signer";
 import * as stellarUtils from "../../src/utils";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 vi.mock("../../src/utils", async () => {
   const actual = await vi.importActual<typeof stellarUtils>("../../src/utils");
@@ -330,7 +330,7 @@ describe("Stellar Shared Utilities", () => {
     });
 
     // paymenrRequirements is used to create a valid payload for the test
-    const paymentRequirements: PaymentRequirements = {
+    const paymentRequirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: STELLAR_TESTNET_CAIP2,
       asset: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",

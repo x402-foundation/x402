@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { BatchSettlementPaymentResponseExtra, BatchSettlementVoucherManager } from "./types";
 import type { Channel, ChannelStorage } from "./storage/channel";
 
@@ -78,7 +78,7 @@ export function advertisedVoucherManagers(
  * @param requirements - Current request payment requirements.
  * @returns `"facilitator"` when `extra.voucherManager === "facilitator"`, otherwise `"self"`.
  */
-export function voucherStoreMode(requirements: PaymentRequirements): VoucherStoreMode {
+export function voucherStoreMode(requirements: PaymentRequirementsV2): VoucherStoreMode {
   return isFacilitatorManaged(requirements) ? "facilitator" : "self";
 }
 

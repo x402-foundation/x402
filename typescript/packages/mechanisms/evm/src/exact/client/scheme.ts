@@ -1,6 +1,6 @@
 import {
   SchemeNetworkClient,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   PaymentPayloadResult,
   PaymentPayloadContext,
 } from "@x402/core/types";
@@ -59,8 +59,8 @@ export class ExactEvmScheme implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload result (with optional extensions)
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
     context?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult> {
     const assetTransferMethod =

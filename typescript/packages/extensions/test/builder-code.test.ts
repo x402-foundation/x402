@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import type { PaymentPayload, PaymentRequired } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2 } from "@x402/core/types";
 import {
   BUILDER_CODE,
   declareBuilderCodeExtension,
@@ -28,7 +28,7 @@ const WALLET = "bc_my_facilitator";
  * @param appCode - Server app code; omitted when the extension should be absent
  * @returns PaymentRequired for client enrichment tests
  */
-function paymentRequiredWithApp(appCode?: string): PaymentRequired {
+function paymentRequiredWithApp(appCode?: string): PaymentRequiredV2 {
   return {
     x402Version: 2,
     resource: { url: "https://example.com/resource" },
@@ -42,7 +42,7 @@ function paymentRequiredWithApp(appCode?: string): PaymentRequired {
  *
  * @returns Base payment payload without extensions
  */
-function basePayload(): PaymentPayload {
+function basePayload(): PaymentPayloadV2 {
   return {
     x402Version: 2,
     resource: { url: "https://example.com/resource" },
@@ -189,7 +189,7 @@ describe("Builder Code Extension", () => {
 
     it("leaves server info preservation to core extension merging", async () => {
       const client = new BuilderCodeClientExtension(SERVICE);
-      const paymentRequired: PaymentRequired = {
+      const paymentRequired: PaymentRequiredV2 = {
         x402Version: 2,
         resource: { url: "https://example.com/resource" },
         accepts: [],

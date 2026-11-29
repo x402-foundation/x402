@@ -5,7 +5,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SupportedKind,
@@ -84,7 +84,7 @@ export class UptoSvmScheme implements SchemeNetworkServer {
    * @param ctx - Cancellation context from the resource server
    * @returns Zero-amount requirements for prompt refund paths
    */
-  settleOnCancel(ctx: VerifiedPaymentCanceledContext): PaymentRequirements | void {
+  settleOnCancel(ctx: VerifiedPaymentCanceledContext): PaymentRequirementsV2 | void {
     if (!ctx.settledPhases.includes("before-handler")) return;
     if (
       ctx.reason === "handler_failed" ||
@@ -210,7 +210,7 @@ export class UptoSvmScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -218,7 +218,7 @@ export class UptoSvmScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
     const withdrawDelay =
       this.withdrawDelay ??

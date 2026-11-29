@@ -6,7 +6,7 @@ import {
   getTransactionDecoder,
 } from "@solana/kit";
 import type { PendingSettlementStore } from "@x402/core/facilitator";
-import type { Network, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
 
@@ -223,7 +223,7 @@ export async function readBatchOrClosed<T extends { channelId: string; terms: Ba
   network: Network;
   prepared: readonly T[];
   configOf: (item: T) => BatchChannelConfig;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   fetchChannelOrClosed: (
     network: string,
     channelId: string,
@@ -234,7 +234,7 @@ export async function readBatchOrClosed<T extends { channelId: string; terms: Ba
     channel: Channel,
     config: BatchChannelConfig,
     terms: BatchTerms,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     allowedStatuses: readonly ChannelStatus[],
   ) => void;
 }): Promise<{ channels: Channel[] } | { response: SettleResponse }> {

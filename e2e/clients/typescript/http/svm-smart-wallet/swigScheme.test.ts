@@ -10,7 +10,7 @@ import {
 } from "@solana/kit";
 import { fetchMint, findAssociatedTokenPda } from "@solana-program/token-2022";
 import { fetchSwig, getSignInstructions, getSwigWalletAddress } from "@swig-wallet/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactSwigSvmScheme } from "./swigScheme";
 
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
@@ -74,7 +74,7 @@ describe("Swig payment legs", () => {
           data: new Uint8Array([0]),
         },
       ] as never);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
         asset: MINT,

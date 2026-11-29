@@ -28,7 +28,7 @@ import { paymentPayloadFromTransportContext } from "../../src/exact/server/masum
 import type { CardanoExtraMasumi } from "../../src/types";
 import { validateMasumiExtra } from "../../src/exact/masumi/schema";
 import { issueMasumiRequirements } from "../helpers/masumi";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { buildSignedTx } from "../helpers/buildSignedTx";
 import {
   freshPreprodAddress,
@@ -64,20 +64,20 @@ const masumiRequirements = () =>
   });
 
 /** The seller-signed digest a Masumi requirement is stored under. */
-const termsDigestOf = (requirements: PaymentRequirements): string =>
+const termsDigestOf = (requirements: PaymentRequirementsV2): string =>
   computeTermsDigest(
     buildSignedTerms(requirements.extra as unknown as CardanoExtraMasumi, requirements),
   );
 
 /** Minimal enrich context: the hook only reads the advertised requirements. */
-const enrichContext = (requirements: PaymentRequirements[]) => ({
+const enrichContext = (requirements: PaymentRequirementsV2[]) => ({
   requirements,
   resourceInfo: { url: "https://example.com/jobs", mimeType: "application/json" },
   paymentRequiredResponse: { x402Version: 2, accepts: requirements },
 });
 
 /** Minimal after-verify context for a successfully verified payment. */
-const verifyContext = (paymentPayload: { accepted: PaymentRequirements }) => ({
+const verifyContext = (paymentPayload: { accepted: PaymentRequirementsV2 }) => ({
   paymentPayload,
   requirements: paymentPayload.accepted,
   declaredExtensions: {},
@@ -109,7 +109,9 @@ const TX_HASH = "a".repeat(64);
 
 const RECIPIENT = "addr1qxytestrecipientaddress00";
 
-const buildRequirements = (overrides: Partial<PaymentRequirements> = {}): PaymentRequirements => ({
+const buildRequirements = (
+  overrides: Partial<PaymentRequirementsV2> = {},
+): PaymentRequirementsV2 => ({
   scheme: "exact",
   network: CARDANO_MAINNET_CAIP2,
   asset: USDM_MAINNET_ASSET,
@@ -338,7 +340,7 @@ describe("ExactCardanoScheme facilitator", () => {
     const result = await (
       facilitator as unknown as {
         runMethodSpecificChecks: (
-          requirements: PaymentRequirements,
+          requirements: PaymentRequirementsV2,
           decoded: unknown,
           context: unknown,
         ) => Promise<{ ok: true } | { ok: false; reason: string }>;
@@ -364,9 +366,9 @@ describe("ExactCardanoScheme facilitator", () => {
     let transaction: string;
     let canonicalTxHash: string;
     /** Requirements the fixture does NOT pay (verification is faked around them). */
-    let reqs: PaymentRequirements;
+    let reqs: PaymentRequirementsV2;
     /** Requirements the fixture really pays, for tests that run real verification. */
-    let realReqs: PaymentRequirements;
+    let realReqs: PaymentRequirementsV2;
 
     /** A facilitator whose verification always passes, on first call and on the retry. */
     class FakeOk extends ExactCardanoFacilitator {
@@ -1056,7 +1058,7 @@ describe("ExactCardanoScheme server", () => {
       accepted: {
         ...requirements,
         extra: { ...(requirements.extra as Record<string, unknown>), areFeesSponsored: true },
-      } as PaymentRequirements,
+      } as PaymentRequirementsV2,
     };
 
     expect(await server.schemeHooks.onAfterVerify!(verifyContext(mutated) as never)).toEqual({
@@ -1331,7 +1333,7 @@ describe("ExactCardanoScheme server Masumi issuer", () => {
   });
 
   /** A route template: the method selected, the escrow as payTo, no terms yet. */
-  const template = (extra: Record<string, unknown> = {}): PaymentRequirements =>
+  const template = (extra: Record<string, unknown> = {}): PaymentRequirementsV2 =>
     buildRequirements({
       network: PREPROD,
       asset: LOVELACE_ASSET,
@@ -1352,9 +1354,9 @@ describe("ExactCardanoScheme server Masumi issuer", () => {
 
   const enrich = async (
     server: ExactCardanoServer,
-    requirements: PaymentRequirements[],
+    requirements: PaymentRequirementsV2[],
     extra: Record<string, unknown> = {},
-  ): Promise<PaymentRequirements[]> =>
+  ): Promise<PaymentRequirementsV2[]> =>
     (await server.enrichPaymentRequiredResponse({
       ...enrichContext(requirements),
       ...extra,

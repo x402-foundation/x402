@@ -10,8 +10,8 @@ import {
 } from "@x402/core/server";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -60,8 +60,8 @@ class AptosFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to verification response
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -74,8 +74,8 @@ class AptosFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to settlement response
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -105,7 +105,7 @@ function buildAptosPaymentRequirements(
   amount: string,
   feePayer?: string,
   network: Network = "aptos:2",
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network,
@@ -378,8 +378,8 @@ describe("Aptos Integration Tests", () => {
         paymentRequirements: verifiedPaymentRequirements,
       } = httpProcessResult2 as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
 
       expect(verifiedPaymentPayload).toBeDefined();

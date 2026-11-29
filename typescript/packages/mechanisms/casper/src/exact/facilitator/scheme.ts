@@ -1,8 +1,8 @@
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -140,8 +140,8 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    * @returns Verify response.
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     _context?: FacilitatorContext,
   ): Promise<VerifyResponse> {
     if (payload.accepted.scheme !== SCHEME_EXACT || requirements.scheme !== SCHEME_EXACT) {
@@ -188,8 +188,8 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    * @returns Settlement response.
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const verifyResp = await this.verify(payload, requirements, context);
@@ -247,7 +247,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    */
   private async buildTransferWithAuthorizationTransaction(
     payload: ExactCasperPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     mode: "transaction-v1" | "deploy" = "transaction-v1",
   ): Promise<Transaction> {
     const facilitatorPublicKey = PublicKey.fromHex(
@@ -271,7 +271,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    * @param payload - Payment payload.
    * @returns Exact payload or undefined.
    */
-  private extractPayload(payload: PaymentPayload): ExactCasperPayload | undefined {
+  private extractPayload(payload: PaymentPayloadV2): ExactCasperPayload | undefined {
     const maybePayload = payload.payload as Partial<ExactCasperPayload> | undefined;
     const authorization = maybePayload?.authorization;
     if (
@@ -300,7 +300,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    */
   private validateAuthorization(
     payload: ExactCasperPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): VerifyResponse | undefined {
     const payer = payload.authorization.from;
     if (payload.authorization.to !== requirements.payTo) {
@@ -374,7 +374,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    */
   private async validateSignature(
     payload: ExactCasperPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse | undefined> {
     const payer = payload.authorization.from;
     try {
@@ -487,7 +487,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    */
   private async validatePreflight(
     payload: ExactCasperPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse | undefined> {
     const payer = payload.authorization.from;
     let networkConfig: NetworkConfig;
@@ -516,7 +516,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    */
   private async validateTargetedPreflight(
     payload: ExactCasperPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     rpcUrl: string,
   ): Promise<VerifyResponse | undefined> {
     const payer = payload.authorization.from;
@@ -588,7 +588,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    */
   private async validateSpeculativeExecution(
     payload: ExactCasperPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     speculativeRpcUrl: string,
   ): Promise<VerifyResponse | undefined> {
     const payer = payload.authorization.from;

@@ -20,8 +20,8 @@ import * as Errors from "../../../src/batch-settlement/errors";
 import type { FacilitatorClient } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
   SupportedResponse,
@@ -96,8 +96,8 @@ type FakeFacilitator = FacilitatorClient & {
 
 function buildFacilitator(
   settleImpl: (
-    payload: PaymentPayload,
-    reqs: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    reqs: PaymentRequirementsV2,
   ) => Promise<SettleResponse> = async (_, reqs) => ({
     success: true,
     transaction: "0xtx",

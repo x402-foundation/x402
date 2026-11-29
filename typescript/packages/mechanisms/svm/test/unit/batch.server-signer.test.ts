@@ -1,6 +1,6 @@
 import { generateKeyPairSigner, getBase58Decoder } from "@solana/kit";
 import { x402ResourceServer } from "@x402/core/server";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -66,7 +66,7 @@ beforeAll(async () => {
   ).payload;
 });
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: USDC_DEVNET_ADDRESS,
@@ -311,7 +311,10 @@ describe("batch server voucher signer boundaries", () => {
   it("rejects every server-mode term and proof mismatch", async () => {
     type Internals = {
       signOperatorVoucher(channelId: string, cumulative: bigint): Promise<unknown>;
-      validatePayload(raw: BatchDepositPayload, requirements: PaymentRequirements): Promise<string>;
+      validatePayload(
+        raw: BatchDepositPayload,
+        requirements: PaymentRequirementsV2,
+      ): Promise<string>;
       validateRequestProof(
         raw: BatchDepositPayload,
         channelId: string,
@@ -402,7 +405,7 @@ describe("batch server voucher signer boundaries", () => {
       operationStore,
       store,
     });
-    const depositPayment: PaymentPayload = {
+    const depositPayment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: serverDeposit,
       x402Version: 2,
@@ -436,7 +439,7 @@ describe("batch server voucher signer boundaries", () => {
       signedMaxClaimable: 1_000n,
     });
 
-    const authorizationPayment: PaymentPayload = {
+    const authorizationPayment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: {
         authorization: await authorizationFor("request-2"),
@@ -497,7 +500,7 @@ describe("batch server voucher signer boundaries", () => {
         ...authorizationPayment.payload,
         authorization: await authorizationFor("request-3"),
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     const zeroContext = { ...authorizationContext, paymentPayload: zeroPayment };
     const zeroVerified = await server.schemeHooks.onBeforeVerify!(zeroContext);
     await server.schemeHooks.onAfterVerify!({
@@ -526,7 +529,7 @@ describe("batch server voucher signer boundaries", () => {
     const replayPayment = {
       ...authorizationPayment,
       payload: { ...authorizationPayment.payload },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     const replayContext = { ...authorizationContext, paymentPayload: replayPayment };
     await expect(server.schemeHooks.onBeforeVerify!(replayContext)).resolves.toMatchObject({
       skip: true,
@@ -616,7 +619,7 @@ describe("batch server voucher signer boundaries", () => {
     const store = new MemoryChannelStore();
     const operationStore = new MemoryBatchOperationStore();
     const server = new BatchServerScheme({ receiverAuthorizer, operator, operationStore, store });
-    const openPayment: PaymentPayload = {
+    const openPayment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: serverDeposit,
       x402Version: 2,
@@ -644,7 +647,7 @@ describe("batch server voucher signer boundaries", () => {
     });
     const channelId = serverDeposit.authorization!.channelId;
     const ceiling = { ...requirements(), amount: "4000" };
-    const payment = async (requestId: string, accepted = ceiling): Promise<PaymentPayload> => ({
+    const payment = async (requestId: string, accepted = ceiling): Promise<PaymentPayloadV2> => ({
       accepted,
       payload: {
         authorization: await authorizationFor(requestId, BigInt(accepted.amount)),
@@ -653,7 +656,7 @@ describe("batch server voucher signer boundaries", () => {
       },
       x402Version: 2,
     });
-    const reserve = async (value: PaymentPayload, accepted = ceiling) => {
+    const reserve = async (value: PaymentPayloadV2, accepted = ceiling) => {
       const context = { declaredExtensions: {}, paymentPayload: value, requirements: accepted };
       const verified = await server.schemeHooks.onBeforeVerify!(context);
       expect(verified).toMatchObject({ skip: true });
@@ -687,7 +690,7 @@ describe("batch server voucher signer boundaries", () => {
       reason: BatchError.CUMULATIVE_EXCEEDS_DEPOSIT,
     });
 
-    const refundPayment: PaymentPayload = {
+    const refundPayment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: await buildRefundPayload({
         authorization: await authorizationFor("refund-close", 0n),
@@ -802,7 +805,7 @@ describe("batch server voucher signer boundaries", () => {
       feePayer: feePayer.address,
       payer,
     });
-    const payment: PaymentPayload = {
+    const payment: PaymentPayloadV2 = {
       accepted: requirements(),
       payload: refund,
       x402Version: 2,

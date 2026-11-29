@@ -39,28 +39,31 @@ describe("prepareHttpServer", () => {
       .fn()
       .mockRejectedValueOnce(new Error("facilitator request timed out"))
       .mockResolvedValueOnce(undefined);
-    const { init } = prepareHttpServer(createHttpServer(initialize), undefined, true);
+    const httpServer = createHttpServer(initialize);
+    const { init } = prepareHttpServer(httpServer, undefined, true);
 
     await expect(init()).rejects.toThrow("facilitator request timed out");
-    await expect(init()).resolves.toBeUndefined();
+    await expect(init()).resolves.toBe(httpServer);
     expect(initialize).toHaveBeenCalledTimes(2);
   });
 
   it("does not initialize when startup sync is disabled", async () => {
     const initialize = vi.fn().mockResolvedValue(undefined);
-    const { init } = prepareHttpServer(createHttpServer(initialize), undefined, false);
+    const httpServer = createHttpServer(initialize);
+    const { init } = prepareHttpServer(httpServer, undefined, false);
 
-    await init();
+    await expect(init()).resolves.toBe(httpServer);
 
     expect(initialize).not.toHaveBeenCalled();
   });
 
   it("shares the eager initialization with the first protected request", async () => {
     const initialize = vi.fn().mockResolvedValue(undefined);
-    const { init } = prepareHttpServer(createHttpServer(initialize), undefined, true);
+    const httpServer = createHttpServer(initialize);
+    const { init } = prepareHttpServer(httpServer, undefined, true);
 
-    await init();
-    await init();
+    await expect(init()).resolves.toBe(httpServer);
+    await expect(init()).resolves.toBe(httpServer);
 
     expect(initialize).toHaveBeenCalledTimes(1);
   });
@@ -70,10 +73,11 @@ describe("prepareHttpServer", () => {
       .fn()
       .mockRejectedValueOnce(new Error("facilitator request timed out"))
       .mockResolvedValueOnce(undefined);
-    const { init } = prepareHttpServer(createHttpServer(initialize), undefined, true);
+    const httpServer = createHttpServer(initialize);
+    const { init } = prepareHttpServer(httpServer, undefined, true);
 
     await expect(init()).rejects.toThrow("facilitator request timed out");
-    await expect(init()).resolves.toBeUndefined();
+    await expect(init()).resolves.toBe(httpServer);
     expect(initialize).toHaveBeenCalledTimes(2);
   });
 
@@ -88,14 +92,15 @@ describe("prepareHttpServer", () => {
         .fn()
         .mockRejectedValueOnce(new Error("facilitator request timed out"))
         .mockResolvedValueOnce(undefined);
-      const { init } = prepareHttpServer(createHttpServer(initialize), undefined, true);
+      const httpServer = createHttpServer(initialize);
+      const { init } = prepareHttpServer(httpServer, undefined, true);
 
       await new Promise(resolve => setTimeout(resolve, 0));
       await new Promise(resolve => setTimeout(resolve, 0));
 
       expect(unhandled).toHaveLength(0);
       await expect(init()).rejects.toThrow("facilitator request timed out");
-      await expect(init()).resolves.toBeUndefined();
+      await expect(init()).resolves.toBe(httpServer);
     } finally {
       process.off("unhandledRejection", onUnhandledRejection);
     }

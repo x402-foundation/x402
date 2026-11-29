@@ -13,7 +13,7 @@ import {
   reconstructPaymentInfo,
   unpackForSettle,
 } from "../../../src/auth-capture/utils";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const PAYER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as `0x${string}`;
 const SALT = "0x0000000000000000000000000000000000000000000000000000000000000abc" as `0x${string}`;
@@ -28,7 +28,7 @@ const EXTRA: AuthCaptureExtra = {
   version: "2",
 };
 
-const REQUIREMENTS: PaymentRequirements = {
+const REQUIREMENTS: PaymentRequirementsV2 = {
   scheme: "auth-capture",
   network: "eip155:84532",
   amount: "1000000",

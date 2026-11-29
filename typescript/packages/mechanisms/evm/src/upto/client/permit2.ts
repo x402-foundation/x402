@@ -1,4 +1,4 @@
-import { PaymentRequirements, PaymentPayloadResult } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadResult } from "@x402/core/types";
 import {
   PERMIT2_ADDRESS,
   uptoPermit2WitnessTypes,
@@ -26,8 +26,8 @@ export type { Permit2AllowanceParams } from "../../exact/client/permit2";
  */
 export async function createUptoPermit2Payload(
   signer: ClientEvmSigner,
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
 ): Promise<PaymentPayloadResult> {
   const facilitatorAddress = paymentRequirements.extra?.facilitatorAddress as
     | `0x${string}`

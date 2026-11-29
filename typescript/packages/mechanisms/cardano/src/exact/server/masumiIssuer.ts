@@ -1,4 +1,4 @@
-import type { PaymentPayload, PaymentRequirements, ResourceInfo } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, ResourceInfo } from "@x402/core/types";
 
 import { ASSET_TRANSFER_METHOD_MASUMI } from "../../constants";
 import type { MasumiDeployment } from "../../types";
@@ -23,7 +23,7 @@ export interface MasumiSellerSigner {
 /** What the issuer knows about the request a quote is being issued for. */
 export interface MasumiIssueContext {
   /** The template requirement the route declared. */
-  requirement: PaymentRequirements;
+  requirement: PaymentRequirementsV2;
   /** The protected resource the 402 is being served for. */
   resourceInfo: ResourceInfo;
   /** Transport-specific request context (HTTP request, MCP tool call), if any. */
@@ -93,7 +93,7 @@ export interface MasumiIssuerConfig {
    * recognise. The HTTP `PAYMENT-SIGNATURE` header and MCP `_meta["x402/payment"]`
    * are handled without it.
    */
-  paymentPayloadFromTransport?: (transportContext: unknown) => PaymentPayload | undefined;
+  paymentPayloadFromTransport?: (transportContext: unknown) => PaymentPayloadV2 | undefined;
 }
 
 /** `extra` keys a Masumi template may carry; everything else is issued. */
@@ -145,7 +145,7 @@ export function isMasumiTemplate(extra: unknown): extra is Record<string, unknow
  * @throws When the template cannot be issued as declared.
  */
 export function assertMasumiTemplate(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   config: Pick<MasumiIssuerConfig, "deployment" | "deadlines" | "maxDeadlineHorizonMs">,
 ): void {
   const extra = requirements.extra ?? {};
@@ -198,7 +198,7 @@ export function assertMasumiTemplate(
  */
 export function paymentPayloadFromTransportContext(
   transportContext: unknown,
-): PaymentPayload | undefined {
+): PaymentPayloadV2 | undefined {
   if (typeof transportContext !== "object" || transportContext === null) return undefined;
   const context = transportContext as {
     request?: { paymentHeader?: unknown };
@@ -224,7 +224,7 @@ export function paymentPayloadFromTransportContext(
  * @param value - Candidate value.
  * @returns True when the value has the payload shape.
  */
-function isPaymentPayloadLike(value: unknown): value is PaymentPayload {
+function isPaymentPayloadLike(value: unknown): value is PaymentPayloadV2 {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as { x402Version?: unknown; accepted?: unknown; payload?: unknown };
   return (
@@ -253,7 +253,7 @@ export class MasumiQuoteIssuer {
    * @param requirements - The template requirements.
    * @throws When the template cannot be issued as declared.
    */
-  assertTemplate(requirements: PaymentRequirements): void {
+  assertTemplate(requirements: PaymentRequirementsV2): void {
     assertMasumiTemplate(requirements, this.config);
   }
 
@@ -265,9 +265,9 @@ export class MasumiQuoteIssuer {
    * @returns The payload, or undefined for an unpaid request.
    */
   paidPayload(
-    paymentPayload: PaymentPayload | undefined,
+    paymentPayload: PaymentPayloadV2 | undefined,
     transportContext: unknown,
-  ): PaymentPayload | undefined {
+  ): PaymentPayloadV2 | undefined {
     return (
       paymentPayload ??
       paymentPayloadFromTransportContext(transportContext) ??
@@ -289,10 +289,10 @@ export class MasumiQuoteIssuer {
    * @returns The complete, seller-signed requirements.
    */
   async issue(
-    template: PaymentRequirements,
+    template: PaymentRequirementsV2,
     resourceInfo: ResourceInfo,
     transportContext: unknown,
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     const templateExtra = (template.extra ?? {}) as Record<string, unknown>;
     const seller =
       typeof this.config.seller === "function"

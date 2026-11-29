@@ -4,7 +4,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
 } from "@x402/core/types";
@@ -88,7 +88,7 @@ export class ExactAptosScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements with feePayer in extra
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -96,7 +96,7 @@ export class ExactAptosScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
 
     const extra: Record<string, unknown> = { ...paymentRequirements.extra };

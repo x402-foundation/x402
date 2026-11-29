@@ -12,7 +12,7 @@ import {
   TransactionInput,
 } from "@evolution-sdk/evolution";
 import { addressFromSeed } from "@evolution-sdk/evolution/sdk/wallet/Derivation";
-import type { PaymentRequirements, ResourceInfo } from "@x402/core/types";
+import type { PaymentRequirementsV2, ResourceInfo } from "@x402/core/types";
 
 import {
   ASSET_TRANSFER_METHOD_MASUMI,
@@ -592,7 +592,7 @@ export function toClientCardanoSigner(config: ClientCardanoSignerConfig): Client
           masumiExtra,
           {
             scheme: "exact",
-            network: input.network as PaymentRequirements["network"],
+            network: input.network as PaymentRequirementsV2["network"],
             asset: input.asset,
             amount: input.amount,
             payTo: input.payTo,

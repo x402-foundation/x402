@@ -12,8 +12,8 @@ import {
 import type { SequenceNumber } from "@concordium/web-sdk/types";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
   Network,
 } from "@x402/core/types";
@@ -83,9 +83,9 @@ export class ExactConcordiumScheme implements SchemeNetworkClient {
    * @returns The x402 version and scheme-specific payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    requirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    requirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     if (!this.signer.accountAddress) {
       throw new Error("Concordium account address is required");
     }
@@ -102,7 +102,7 @@ export class ExactConcordiumScheme implements SchemeNetworkClient {
     if (typeof feePayer !== "string" || !feePayer) {
       throw new Error(
         "requirements.extra.feePayer is required. " +
-          "The resource server must include the facilitator's fee payer address in PaymentRequirements.",
+          "The resource server must include the facilitator's fee payer address in PaymentRequirementsV2.",
       );
     }
 
@@ -155,7 +155,7 @@ export class ExactConcordiumScheme implements SchemeNetworkClient {
 
     return {
       x402Version,
-      payload: concordiumPayload as unknown as PaymentPayload["payload"],
+      payload: concordiumPayload as unknown as PaymentPayloadV2["payload"],
     };
   }
 

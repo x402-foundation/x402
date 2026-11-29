@@ -7,7 +7,7 @@ import {
   type PaywallProvider,
   type PaymentCancellationDispatcher,
 } from "@x402/core/server";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   createFacilitatorErrorResponse,
   createHttpServer,
@@ -156,10 +156,10 @@ describe("createHttpServer", () => {
     } as const;
     const server = createMockResourceServer();
 
-    const { init } = createHttpServer(routes, server);
+    const { httpServer, init } = createHttpServer(routes, server);
 
     await expect(init()).rejects.toThrow("not-json");
-    await expect(init()).resolves.toBeUndefined();
+    await expect(init()).resolves.toBe(httpServer);
     expect(mockInitialize).toHaveBeenCalledTimes(2);
   });
 
@@ -187,13 +187,13 @@ describe("createHttpServer", () => {
       } as const;
       const server = createMockResourceServer();
 
-      const { init } = createHttpServer(routes, server);
+      const { httpServer, init } = createHttpServer(routes, server);
       await new Promise(resolve => setTimeout(resolve, 0));
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(unhandled).toHaveLength(0);
 
       await expect(init()).rejects.toThrow("facilitator request timed out");
-      await expect(init()).resolves.toBeUndefined();
+      await expect(init()).resolves.toBe(httpServer);
       expect(initializeCalls).toBe(2);
     } finally {
       process.off("unhandledRejection", onUnhandledRejection);
@@ -308,11 +308,11 @@ describe("handleSettlement", () => {
   const mockPaymentPayload = {
     scheme: "exact",
     network: "eip155:84532",
-  } as unknown as PaymentPayload;
+  } as unknown as PaymentPayloadV2;
   const mockRequirements = {
     scheme: "exact",
     network: "eip155:84532",
-  } as unknown as PaymentRequirements;
+  } as unknown as PaymentRequirementsV2;
   const mockDeclaredExtensions = {};
   let mockPaymentCancellationDispatcher: PaymentCancellationDispatcher;
 

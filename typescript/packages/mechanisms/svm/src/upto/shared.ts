@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { BASIS_POINTS_DENOMINATOR } from "../payment-channels/commitments";
 import type { ChannelSplit } from "../payment-channels/open";
@@ -22,7 +22,7 @@ export interface UptoSvmPaymentChannelConfig {
  * @returns Fee payer, receiver authorizer, withdraw delay, and split recipients
  */
 export function resolveUptoSvmPaymentChannelConfig(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): UptoSvmPaymentChannelConfig {
   const feePayer = requirements.extra?.feePayer;
   if (typeof feePayer !== "string" || feePayer.length === 0) {

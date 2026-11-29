@@ -1,15 +1,20 @@
 import {
   SettleError,
+  SettleFailureResponse,
   SettleResponse,
+  SettleSuccessResponse,
+  VerifyFailureResponse,
   VerifyResponse,
+  VerifySuccessResponse,
   SupportedResponse,
   SupportedKind,
   FacilitatorCapabilityError,
 } from "../types/facilitator";
 import {
   PaymentPayload,
-  PaymentRequirements,
-  PaymentRequired,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  PaymentRequiredV2,
   ResourceInfo,
 } from "../types/payments";
 import {
@@ -23,11 +28,16 @@ import {
   ADDITIVE_ARRAY_INFO_FIELDS,
   ADDITIVE_ARRAY_MAX_LENGTHS,
   SERVER_OWNED_INFO_FIELDS,
-  deepEqual,
-  convertToTokenAmount,
   findByNetworkAndScheme,
-  toComparableArray,
 } from "../utils";
+import { resolveSettlementOverrideAmount, SettlementOverrides } from "./settlementOverrides";
+import {
+  extensionInfoMatchesAdvertised,
+  getExtensionInfo,
+  omitFields,
+  paymentRequirementsMatchAccepted,
+  serverOwnedInfoFieldsMatch,
+} from "./requirementsMatching";
 import {
   assertAcceptsAllowlistedAfterExtensionEnrich,
   assertAcceptsAdditiveExtraAfterSchemeEnrich,
@@ -46,6 +56,31 @@ import {
 import { FacilitatorClient, HTTPFacilitatorClient } from "../http/httpFacilitatorClient";
 import { x402Version } from "..";
 
+export { resolveSettlementOverrideAmount } from "./settlementOverrides";
+export type { SettlementOverrides } from "./settlementOverrides";
+
+/**
+ * Compile-time initialization state for {@link x402ResourceServer} and
+ * {@link x402HTTPResourceServer}.
+ */
+export type ServerInitState = "uninitialized" | "initialized";
+
+/**
+ * Unique phantom brand symbol encoding server initialization state in `.d.ts`.
+ * Never exists at runtime.
+ */
+export declare const serverInitStateBrand: unique symbol;
+
+/**
+ * A resource server that has completed {@link x402ResourceServer.initialize}.
+ */
+export type InitializedResourceServer = x402ResourceServer<"initialized">;
+
+/**
+ * A resource server that has not yet completed {@link x402ResourceServer.initialize}.
+ */
+export type UninitializedResourceServer = x402ResourceServer<"uninitialized">;
+
 /**
  * Which settle invocation is running for a payment.
  *
@@ -59,6 +94,16 @@ import { x402Version } from "..";
  * this field when a hook has side effects that must not double-run.
  */
 export type SettlePhase = "before-handler" | "after-handler" | "cancel";
+
+/**
+ * Payment flows that perform settlement before invoking the resource handler.
+ */
+export type BeforeHandlerFlowName = "upfront" | "escrow";
+
+/**
+ * Payment flows that perform settlement after invoking the resource handler.
+ */
+export type AfterHandlerFlowName = "authorization" | "escrow";
 
 /**
  * Configuration for a protected resource
@@ -88,10 +133,10 @@ export interface ResourceConfig {
  * during enrichment (enrichment must not add or rewrite them).
  */
 export interface PaymentRequiredContext {
-  requirements: PaymentRequirements[];
+  requirements: PaymentRequirementsV2[];
   resourceInfo: ResourceInfo;
   error?: string;
-  paymentRequiredResponse: PaymentRequired;
+  paymentRequiredResponse: PaymentRequiredV2;
   transportContext?: unknown;
 }
 
@@ -100,8 +145,8 @@ export interface PaymentRequiredContext {
  * Control flow uses **abort** / **recover** return values only, not in-place mutation.
  */
 export interface VerifyContext {
-  paymentPayload: DeepReadonly<PaymentPayload>;
-  requirements: DeepReadonly<PaymentRequirements>;
+  paymentPayload: DeepReadonly<PaymentPayloadV2>;
+  requirements: DeepReadonly<PaymentRequirementsV2>;
   declaredExtensions: DeepReadonly<Record<string, unknown>>;
   transportContext?: unknown;
 }
@@ -120,24 +165,41 @@ export interface SkipHandlerDirective {
   body?: unknown;
 }
 
-export type ResourceVerifyRespone = VerifyResponse & {
+/**
+ * Valid verification response from {@link x402ResourceServer.verifyPayment},
+ * optionally carrying an in-process `skipHandler` directive.
+ */
+export type ResourceVerifySuccessResponse = VerifySuccessResponse & {
   skipHandler?: SkipHandlerDirective;
 };
+
+/**
+ * Verification response from {@link x402ResourceServer.verifyPayment}.
+ * `skipHandler` is only present when `isValid` is `true`.
+ */
+export type ResourceVerifyResponse = ResourceVerifySuccessResponse | VerifyFailureResponse;
+
+/**
+ * Deprecated spelling alias for {@link ResourceVerifyResponse}.
+ *
+ * @deprecated Use {@link ResourceVerifyResponse}.
+ */
+export type ResourceVerifyRespone = ResourceVerifyResponse;
 
 export interface VerifyFailureContext extends VerifyContext {
   error: Error;
 }
 
 export interface SettleContext {
-  paymentPayload: DeepReadonly<PaymentPayload>;
-  requirements: DeepReadonly<PaymentRequirements>;
+  paymentPayload: DeepReadonly<PaymentPayloadV2>;
+  requirements: DeepReadonly<PaymentRequirementsV2>;
   declaredExtensions: DeepReadonly<Record<string, unknown>>;
   phase: SettlePhase;
   transportContext?: unknown;
 }
 
 export interface SettleResultContext extends SettleContext {
-  result: DeepReadonly<SettleResponse>;
+  result: DeepReadonly<SettleSuccessResponse>;
 }
 
 export interface SettleFailureContext extends SettleContext {
@@ -157,33 +219,94 @@ export interface SettleFailureContext extends SettleContext {
  */
 const SETTLEMENT_PENDING_REASON = "settlement_pending";
 
-export type VerifiedPaymentCancellationReason =
-  | "handler_threw"
-  | "handler_failed"
-  | "after_verify_aborted"
-  | "settlement_preflight_failed";
+export type VerifiedPaymentCancelOptions =
+  | {
+      reason: "handler_threw";
+      error?: unknown;
+      responseStatus?: never;
+      verifyResult?: never;
+    }
+  | {
+      reason: "handler_failed";
+      responseStatus?: number;
+      error?: unknown;
+      verifyResult?: never;
+    }
+  | {
+      reason: "after_verify_aborted";
+      verifyResult?: VerifyResponse;
+      error?: unknown;
+      responseStatus?: never;
+    }
+  | {
+      reason: "settlement_preflight_failed";
+      error?: unknown;
+      responseStatus?: never;
+      verifyResult?: never;
+    };
 
-export interface VerifiedPaymentCanceledContext extends SettleContext {
-  reason: VerifiedPaymentCancellationReason;
-  error?: unknown;
-  responseStatus?: number;
-  readonly verifyResult?: DeepReadonly<VerifyResponse>;
+export type VerifiedPaymentCancellationReason = VerifiedPaymentCancelOptions["reason"];
+
+interface VerifiedPaymentCanceledBase extends SettleContext {
+  readonly phase: "cancel";
   readonly settledPhases: readonly SettlePhase[];
 }
 
-export interface VerifiedPaymentCancelOptions {
-  reason: VerifiedPaymentCancellationReason;
-  error?: unknown;
-  responseStatus?: number;
-  verifyResult?: VerifyResponse;
+export type VerifiedPaymentCanceledContext =
+  | (VerifiedPaymentCanceledBase & {
+      reason: "handler_threw";
+      error?: unknown;
+      responseStatus?: never;
+      readonly verifyResult?: never;
+    })
+  | (VerifiedPaymentCanceledBase & {
+      reason: "handler_failed";
+      responseStatus?: number;
+      error?: unknown;
+      readonly verifyResult?: never;
+    })
+  | (VerifiedPaymentCanceledBase & {
+      reason: "after_verify_aborted";
+      readonly verifyResult?: DeepReadonly<VerifyResponse>;
+      error?: unknown;
+      responseStatus?: never;
+    })
+  | (VerifiedPaymentCanceledBase & {
+      reason: "settlement_preflight_failed";
+      error?: unknown;
+      responseStatus?: never;
+      readonly verifyResult?: never;
+    });
+
+/**
+ * A completed successful settlement that ran before the resource handler
+ * (valid only for `"upfront"` and `"escrow"` flows).
+ */
+export interface CompletedBeforeHandlerSettlement {
+  phase: "before-handler";
+  flow: BeforeHandlerFlowName;
+  result: SettleSuccessResponse;
+  requirements: PaymentRequirementsV2;
 }
 
-export interface CompletedSettlement {
-  phase: SettlePhase;
-  flow: PaymentFlowName;
-  result: SettleResponse;
-  requirements: PaymentRequirements;
-}
+/**
+ * A completed successful settlement, with `flow` constrained to flows that
+ * support `phase`.
+ */
+export type CompletedSettlement =
+  | CompletedBeforeHandlerSettlement
+  | {
+      phase: "after-handler";
+      flow: AfterHandlerFlowName;
+      result: SettleSuccessResponse;
+      requirements: PaymentRequirementsV2;
+    }
+  | {
+      phase: "cancel";
+      flow: PaymentFlowName;
+      result: SettleSuccessResponse;
+      requirements: PaymentRequirementsV2;
+    };
 
 /**
  * Failure-path cancel hook for a payment that already passed pre-handler gates.
@@ -198,15 +321,17 @@ export interface PaymentCancellationDispatcher {
 export type BeforeVerifyHook = (
   context: VerifyContext,
 ) => Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: VerifyResponse }
+  | void
+  | { abort: true; reason: string; message?: string; skip?: never }
+  | { skip: true; result: VerifyResponse; abort?: never }
 >;
 
 export type AfterVerifyHook = (
   context: VerifyResultContext,
 ) => Promise<
   | void
-  | { skipHandler: true; response?: SkipHandlerDirective }
-  | { abort: true; reason: string; message?: string }
+  | { skipHandler: true; response?: SkipHandlerDirective; abort?: never }
+  | { abort: true; reason: string; message?: string; skipHandler?: never }
 >;
 
 export type OnVerifyFailureHook = (
@@ -216,7 +341,9 @@ export type OnVerifyFailureHook = (
 export type BeforeSettleHook = (
   context: SettleContext,
 ) => Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: SettleResponse }
+  | void
+  | { abort: true; reason: string; message?: string; skip?: never }
+  | { skip: true; result: SettleResponse; abort?: never }
 >;
 
 /**
@@ -229,6 +356,20 @@ export type AfterSettleHook = (context: SettleResultContext) => Promise<void>;
 const AFTER_SETTLE_ABORT_NAME = "AfterSettleAbortError";
 // Registry symbol so separately bundled copies of this module share the marker.
 const AFTER_SETTLE_ABORTED = Symbol.for("x402.afterSettleAborted");
+
+/**
+ * Phantom brand symbol marking a failed settle response whose funds already
+ * settled onchain before an `afterSettle` hook threw {@link AfterSettleAbortError}.
+ */
+export declare const afterSettleAbortedBrand: unique symbol;
+
+/**
+ * A failed settle response produced when an `afterSettle` hook aborts an
+ * already-settled onchain transaction.
+ */
+export type AfterSettleAbortedSettleResponse = SettleFailureResponse & {
+  readonly [afterSettleAbortedBrand]: true;
+};
 
 /**
  * Thrown from an `afterSettle` hook to fail a successful settle closed after funds
@@ -272,7 +413,9 @@ function isAfterSettleAbortError(error: unknown): error is AfterSettleAbortError
  * @param response - Settlement response returned by {@link x402ResourceServer.settlePayment}
  * @returns True when the response was failed closed by an {@link AfterSettleAbortError}
  */
-export function isAfterSettleAborted(response: SettleResponse): boolean {
+export function isAfterSettleAborted(
+  response: SettleResponse,
+): response is AfterSettleAbortedSettleResponse {
   return AFTER_SETTLE_ABORTED in response;
 }
 
@@ -284,95 +427,9 @@ export type OnVerifiedPaymentCanceledHook = (
   context: VerifiedPaymentCanceledContext,
 ) => Promise<void>;
 
-/**
- * Optional overrides for settlement parameters.
- * Used to support partial settlement (e.g., upto scheme billing by actual usage).
- *
- * Note: Overriding the amount to a value different from the agreed-upon
- * `PaymentRequirements.amount` is only valid in schemes that explicitly support
- * partial settlement, such as the `upto` scheme. Using this with standard
- * x402 schemes (e.g., `exact`) will likely cause settlement verification to fail.
- */
 export type ExtensionValidationResult =
   | { valid: true }
   | { valid: false; invalidReason: "extension_echo_mismatch"; extensionKey: string };
-
-export interface SettlementOverrides {
-  /**
-   * Amount to settle. Supports three formats:
-   *
-   * - **Raw atomic units** — e.g., `"1000"` settles exactly 1000 atomic units.
-   * - **Percent** — e.g., `"50%"` settles 50% of `PaymentRequirements.amount`.
-   *   Supports up to two decimal places (e.g., `"33.33%"`). The result is floored
-   *   to the nearest atomic unit.
-   * - **Dollar price** — e.g., `"$0.05"` converts a USD-denominated price to
-   *   atomic units. Decimals are determined from the registered scheme's
-   *   `getAssetDecimals` method, falling back to 6 (standard for USDC stablecoins).
-   *   The result is rounded to the nearest atomic unit.
-   *
-   * The resolved amount must be <= the authorized maximum in `PaymentRequirements`.
-   *
-   * Note: Setting this to an amount other than `PaymentRequirements.amount` is
-   * only valid in schemes that support partial settlement, such as `upto`.
-   */
-  amount?: string;
-}
-
-/**
- * Resolves a settlement override amount string to a final atomic-unit string.
- *
- * Supports three input formats (see {@link SettlementOverrides.amount}):
- * - Raw atomic units: `"1000"`
- * - Percent of `PaymentRequirements.amount`: `"50%"`
- * - Dollar price: `"$0.05"` (converted using the provided decimals)
- *
- * @param rawAmount - The override amount string (e.g., `"1000"`, `"50%"`, `"$0.05"`)
- * @param requirements - The payment requirements containing the base amount
- * @param decimals - Decimal precision for dollar-format conversion. Required for `$…` amounts.
- * @returns The resolved amount as an atomic-unit string
- */
-export function resolveSettlementOverrideAmount(
-  rawAmount: string,
-  requirements: PaymentRequirements,
-  decimals?: number,
-): string {
-  let resolved: string;
-
-  // Percent format: "50%" or "33.33%"
-  const percentMatch = rawAmount.match(/^(\d+(?:\.\d{0,2})?)%$/);
-  if (percentMatch) {
-    const [intPart, decPart = ""] = percentMatch[1].split(".");
-    const scaledPercent = BigInt(intPart) * 100n + BigInt(decPart.padEnd(2, "0").slice(0, 2));
-    const base = BigInt(requirements.amount);
-    resolved = ((base * scaledPercent) / 10000n).toString();
-  } else {
-    // Dollar price format: "$0.05"
-    const dollarMatch = rawAmount.match(/^\$(\d+(?:\.\d+)?)$/);
-    if (dollarMatch) {
-      if (decimals === undefined) {
-        throw new Error(
-          `Cannot convert dollar settlement override "${rawAmount}" to atomic units: ` +
-            `asset decimals are unknown. Pass an atomic amount or register the asset.`,
-        );
-      }
-      resolved = convertToTokenAmount(dollarMatch[1], decimals);
-    } else {
-      // Raw atomic units (existing behavior)
-      resolved = rawAmount;
-    }
-  }
-
-  // SettlementOverrides.amount's own contract: the resolved amount must be
-  // <= the authorized maximum in PaymentRequirements, for every format above.
-  if (BigInt(resolved) > BigInt(requirements.amount)) {
-    throw new Error(
-      `Settlement override amount "${rawAmount}" resolves to ${resolved} atomic units, ` +
-        `which exceeds the authorized maximum of ${requirements.amount} in PaymentRequirements.`,
-    );
-  }
-
-  return resolved;
-}
 
 type HookAdapterHandles = {
   beforeVerify?: BeforeVerifyHook;
@@ -390,13 +447,29 @@ type SchemeAdapterHandles = HookAdapterHandles;
 /** Keys shared by adapter handles and manual `*Hooks` arrays on the server. */
 type ResourceServerHookPhase = keyof HookAdapterHandles;
 
-type ResourceServerManualHookArrayKey = `${ResourceServerHookPhase}Hooks`;
+type PendingRetryDecision = { action: "return"; result: SettleResponse } | { action: "retry" };
+
+type SettlementProgress = { stage: "preflight" } | { stage: "facilitator_called" };
+
+type CancellationState =
+  | { status: "idle" }
+  | { status: "dispatched"; promise: Promise<SettleResponse | void> };
+
+type AfterSettleOutcome =
+  | { aborted: false }
+  | { aborted: true; response: AfterSettleAbortedSettleResponse };
 
 /**
- * Core x402 protocol server for resource protection
- * Transport-agnostic implementation of the x402 payment protocol
+ * Core x402 protocol server for resource protection.
+ * Transport-agnostic implementation of the x402 payment protocol.
+ *
+ * Call {@link initialize} to transition from `"uninitialized"` to
+ * {@link InitializedResourceServer} before building requirements, verifying,
+ * or settling payments.
  */
-export class x402ResourceServer {
+export class x402ResourceServer<TState extends ServerInitState = "uninitialized"> {
+  declare readonly [serverInitStateBrand]: TState;
+
   private facilitatorClients: FacilitatorClient[];
   private registeredServerSchemes: Map<string, Map<string, SchemeNetworkServer>> = new Map();
   private schemeHookAdapters: Map<string, Map<string, SchemeAdapterHandles>> = new Map();
@@ -406,6 +479,7 @@ export class x402ResourceServer {
     new Map();
   private registeredExtensions: Map<string, ResourceServerExtension> = new Map();
   private extensionHookAdapters = new Map<string, ExtensionAdapterHandles>();
+  private _initialized = false;
 
   private beforeVerifyHooks: BeforeVerifyHook[] = [];
   private afterVerifyHooks: AfterVerifyHook[] = [];
@@ -432,13 +506,27 @@ export class x402ResourceServer {
   }
 
   /**
-   * Register a scheme/network server implementation.
+   * Runtime type guard reporting whether {@link initialize} has succeeded.
    *
+   * @returns True when this server has completed facilitator initialization
+   */
+  isInitialized(): this is InitializedResourceServer {
+    return this._initialized;
+  }
+
+  /**
+   * Register a scheme/network server implementation before initialization.
+   *
+   * @param this - Uninitialized resource server instance
    * @param network - The network identifier
    * @param server - The scheme/network server implementation
    * @returns The x402ResourceServer instance for chaining
    */
-  register(network: Network, server: SchemeNetworkServer): x402ResourceServer {
+  register(
+    this: UninitializedResourceServer,
+    network: Network,
+    server: SchemeNetworkServer,
+  ): UninitializedResourceServer {
     if (!this.registeredServerSchemes.has(network)) {
       this.registeredServerSchemes.set(network, new Map());
     }
@@ -508,7 +596,7 @@ export class x402ResourceServer {
    * @param requirements - The payment requirements containing scheme, network, and asset
    * @returns The number of decimal places for the asset
    */
-  getAssetDecimalsForRequirements(requirements: PaymentRequirements): number {
+  getAssetDecimalsForRequirements(requirements: PaymentRequirementsV2): number {
     const scheme = findByNetworkAndScheme(
       this.registeredServerSchemes,
       requirements.scheme,
@@ -627,9 +715,9 @@ export class x402ResourceServer {
    * Can abort verification by returning { abort: true, reason: string }
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onBeforeVerify(hook: BeforeVerifyHook): x402ResourceServer {
+  onBeforeVerify(hook: BeforeVerifyHook): this {
     this.beforeVerifyHooks.push(hook);
     return this;
   }
@@ -639,9 +727,9 @@ export class x402ResourceServer {
    * a facilitator response with `isValid: false`.
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onAfterVerify(hook: AfterVerifyHook): x402ResourceServer {
+  onAfterVerify(hook: AfterVerifyHook): this {
     this.afterVerifyHooks.push(hook);
     return this;
   }
@@ -652,9 +740,9 @@ export class x402ResourceServer {
    * Can recover from failure by returning { recovered: true, result: VerifyResponse }
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onVerifyFailure(hook: OnVerifyFailureHook): x402ResourceServer {
+  onVerifyFailure(hook: OnVerifyFailureHook): this {
     this.onVerifyFailureHooks.push(hook);
     return this;
   }
@@ -664,9 +752,9 @@ export class x402ResourceServer {
    * Can abort settlement by returning { abort: true, reason: string }
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onBeforeSettle(hook: BeforeSettleHook): x402ResourceServer {
+  onBeforeSettle(hook: BeforeSettleHook): this {
     this.beforeSettleHooks.push(hook);
     return this;
   }
@@ -675,9 +763,9 @@ export class x402ResourceServer {
    * Register a hook to execute after successful payment settlement.
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onAfterSettle(hook: AfterSettleHook): x402ResourceServer {
+  onAfterSettle(hook: AfterSettleHook): this {
     this.afterSettleHooks.push(hook);
     return this;
   }
@@ -687,9 +775,9 @@ export class x402ResourceServer {
    * Can recover from failure by returning { recovered: true, result: SettleResponse }
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onSettleFailure(hook: OnSettleFailureHook): x402ResourceServer {
+  onSettleFailure(hook: OnSettleFailureHook): this {
     this.onSettleFailureHooks.push(hook);
     return this;
   }
@@ -698,21 +786,30 @@ export class x402ResourceServer {
    * Register a hook to execute when verified payment work is canceled before settlement.
    *
    * @param hook - The hook function to register
-   * @returns The x402ResourceServer instance for chaining
+   * @returns This x402ResourceServer instance for chaining
    */
-  onVerifiedPaymentCanceled(hook: OnVerifiedPaymentCanceledHook): x402ResourceServer {
+  onVerifiedPaymentCanceled(hook: OnVerifiedPaymentCanceledHook): this {
     this.onVerifiedPaymentCanceledHooks.push(hook);
     return this;
   }
 
   /**
-   * Initialize by fetching supported kinds from all facilitators
-   * Creates mappings for supported responses and facilitator clients
-   * Earlier facilitators in the array get precedence
+   * Initialize by fetching supported kinds from all facilitators.
+   * Builds candidate mappings locally and swaps them atomically after capability
+   * validation succeeds, so a failed re-initialization never leaves torn state.
+   * Earlier facilitators in the array get precedence.
+   *
+   * @returns This server narrowed to {@link InitializedResourceServer}
    */
-  async initialize(): Promise<void> {
-    this.supportedResponsesMap.clear();
-    this.facilitatorClientsMap.clear();
+  async initialize(): Promise<InitializedResourceServer> {
+    const nextSupportedResponsesMap: Map<
+      number,
+      Map<string, Map<string, SupportedResponse>>
+    > = new Map();
+    const nextFacilitatorClientsMap: Map<
+      number,
+      Map<string, Map<string, FacilitatorClient>>
+    > = new Map();
     let lastError: Error | undefined;
 
     for (const facilitatorClient of this.facilitatorClients) {
@@ -720,17 +817,17 @@ export class x402ResourceServer {
         const supported = await facilitatorClient.getSupported();
 
         for (const kind of supported.kinds) {
-          const x402Version = kind.x402Version;
+          const kindVersion = kind.x402Version;
 
-          if (!this.supportedResponsesMap.has(x402Version)) {
-            this.supportedResponsesMap.set(x402Version, new Map());
+          if (!nextSupportedResponsesMap.has(kindVersion)) {
+            nextSupportedResponsesMap.set(kindVersion, new Map());
           }
-          const responseVersionMap = this.supportedResponsesMap.get(x402Version)!;
+          const responseVersionMap = nextSupportedResponsesMap.get(kindVersion)!;
 
-          if (!this.facilitatorClientsMap.has(x402Version)) {
-            this.facilitatorClientsMap.set(x402Version, new Map());
+          if (!nextFacilitatorClientsMap.has(kindVersion)) {
+            nextFacilitatorClientsMap.set(kindVersion, new Map());
           }
-          const clientVersionMap = this.facilitatorClientsMap.get(x402Version)!;
+          const clientVersionMap = nextFacilitatorClientsMap.get(kindVersion)!;
 
           if (!responseVersionMap.has(kind.network)) {
             responseVersionMap.set(kind.network, new Map());
@@ -755,7 +852,7 @@ export class x402ResourceServer {
       }
     }
 
-    if (this.supportedResponsesMap.size === 0) {
+    if (nextSupportedResponsesMap.size === 0) {
       throw lastError
         ? new Error(
             "Failed to initialize: no supported payment kinds loaded from any facilitator.",
@@ -768,58 +865,62 @@ export class x402ResourceServer {
           );
     }
 
-    this.validateFacilitatorCapabilities();
+    this.validateFacilitatorCapabilities(nextSupportedResponsesMap);
+
+    this.supportedResponsesMap = nextSupportedResponsesMap;
+    this.facilitatorClientsMap = nextFacilitatorClientsMap;
+    this._initialized = true;
+    return this as unknown as InitializedResourceServer;
   }
 
   /**
-   * Get supported kind for a specific version, network, and scheme
+   * Get supported kind for a specific version, network, and scheme.
    *
+   * @param this - Initialized resource server instance
    * @param x402Version - The x402 version
    * @param network - The network identifier
    * @param scheme - The payment scheme
    * @returns The supported kind or undefined if not found
    */
   getSupportedKind(
+    this: InitializedResourceServer,
     x402Version: number,
     network: Network,
     scheme: string,
   ): SupportedKind | undefined {
-    const versionMap = this.supportedResponsesMap.get(x402Version);
-    if (!versionMap) return undefined;
-
-    const supportedResponse = findByNetworkAndScheme(versionMap, scheme, network);
-    if (!supportedResponse) return undefined;
-
-    return supportedResponse.kinds.find(
-      kind =>
-        kind.x402Version === x402Version && kind.network === network && kind.scheme === scheme,
-    );
+    return lookupSupportedKind(this.supportedResponsesMap, x402Version, network, scheme);
   }
 
   /**
-   * Get facilitator extensions for a specific version, network, and scheme
+   * Get facilitator extensions for a specific version, network, and scheme.
    *
+   * @param this - Initialized resource server instance
    * @param x402Version - The x402 version
    * @param network - The network identifier
    * @param scheme - The payment scheme
    * @returns The facilitator extensions or empty array if not found
    */
-  getFacilitatorExtensions(x402Version: number, network: Network, scheme: string): string[] {
-    const versionMap = this.supportedResponsesMap.get(x402Version);
-    if (!versionMap) return [];
-
-    const supportedResponse = findByNetworkAndScheme(versionMap, scheme, network);
-    return supportedResponse?.extensions || [];
+  getFacilitatorExtensions(
+    this: InitializedResourceServer,
+    x402Version: number,
+    network: Network,
+    scheme: string,
+  ): string[] {
+    return lookupFacilitatorExtensions(this.supportedResponsesMap, x402Version, network, scheme);
   }
 
   /**
-   * Build payment requirements for a protected resource
+   * Build payment requirements for a protected resource.
    *
+   * @param this - Initialized resource server instance
    * @param resourceConfig - Configuration for the protected resource
    * @returns Array of payment requirements
    */
-  async buildPaymentRequirements(resourceConfig: ResourceConfig): Promise<PaymentRequirements[]> {
-    const requirements: PaymentRequirements[] = [];
+  async buildPaymentRequirements(
+    this: InitializedResourceServer,
+    resourceConfig: ResourceConfig,
+  ): Promise<PaymentRequirementsV2[]> {
+    const requirements: PaymentRequirementsV2[] = [];
 
     const scheme = resourceConfig.scheme;
     const SchemeNetworkServer = findByNetworkAndScheme(
@@ -859,7 +960,7 @@ export class x402ResourceServer {
       resourceConfig.network,
     );
 
-    const baseRequirements: PaymentRequirements = {
+    const baseRequirements: PaymentRequirementsV2 = {
       scheme: SchemeNetworkServer.scheme,
       network: resourceConfig.network,
       amount: parsedPrice.amount,
@@ -886,14 +987,16 @@ export class x402ResourceServer {
   }
 
   /**
-   * Build payment requirements from multiple payment options
-   * This method handles resolving dynamic payTo/price functions and builds requirements for each option
+   * Build payment requirements from multiple payment options.
+   * This method handles resolving dynamic payTo/price functions and builds requirements for each option.
    *
+   * @param this - Initialized resource server instance
    * @param paymentOptions - Array of payment options to convert
    * @param context - HTTP request context for resolving dynamic functions
    * @returns Array of payment requirements (one per option)
    */
   async buildPaymentRequirementsFromOptions<TContext = unknown>(
+    this: InitializedResourceServer,
     paymentOptions: Array<{
       scheme: string;
       payTo: string | ((context: TContext) => string | Promise<string>);
@@ -903,8 +1006,8 @@ export class x402ResourceServer {
       extra?: Record<string, unknown>;
     }>,
     context: TContext,
-  ): Promise<PaymentRequirements[]> {
-    const allRequirements: PaymentRequirements[] = [];
+  ): Promise<PaymentRequirementsV2[]> {
+    const allRequirements: PaymentRequirementsV2[] = [];
 
     for (const option of paymentOptions) {
       const resolvedPayTo =
@@ -940,13 +1043,13 @@ export class x402ResourceServer {
    * @returns Payment required response object
    */
   async createPaymentRequiredResponse(
-    requirements: PaymentRequirements[],
+    requirements: PaymentRequirementsV2[],
     resourceInfo: ResourceInfo,
     error?: string,
     extensions?: Record<string, unknown>,
     transportContext?: unknown,
-    paymentPayload?: PaymentPayload,
-  ): Promise<PaymentRequired> {
+    paymentPayload?: PaymentPayloadV2,
+  ): Promise<PaymentRequiredV2> {
     const acceptsClone = requirements.map(req => ({
       ...req,
       extra: structuredClone(req.extra),
@@ -955,7 +1058,7 @@ export class x402ResourceServer {
     let baselineAccepts = snapshotPaymentRequirementsList(workingAccepts);
 
     // V2 response with resource at top level
-    let response: PaymentRequired = {
+    const response: PaymentRequiredV2 = {
       x402Version: 2,
       error,
       resource: resourceInfo,
@@ -1048,6 +1151,7 @@ export class x402ResourceServer {
    * `onVerifyFailure` still run when a `VerifyResponse` exists (facilitator result or a
    * beforeVerify skip).
    *
+   * @param this - Initialized resource server instance
    * @param paymentPayload - Signed payment payload from the client
    * @param requirements - Requirements matched to the payload
    * @param declaredExtensions - Optional per-extension declarations for the request
@@ -1056,11 +1160,12 @@ export class x402ResourceServer {
    *   or abort/recovery as driven by hooks
    */
   async verifyPayment(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    this: InitializedResourceServer,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions?: Record<string, unknown>,
     transportContext?: unknown,
-  ): Promise<ResourceVerifyRespone> {
+  ): Promise<ResourceVerifyResponse> {
     const resolvedDeclaredExtensions = declaredExtensions ?? {};
     const extensionKeysInUse = Object.keys(resolvedDeclaredExtensions);
     const matchedScheme = {
@@ -1082,14 +1187,14 @@ export class x402ResourceServer {
     )) {
       try {
         const result = await hook(context);
-        if (result && "abort" in result && result.abort) {
+        if (result?.abort) {
           return {
             isValid: false,
             invalidReason: result.reason,
             invalidMessage: result.message,
           };
         }
-        if (result && "skip" in result && result.skip) {
+        if (result?.skip) {
           return this.runAfterVerifyHooks(
             result.result,
             context,
@@ -1166,8 +1271,8 @@ export class x402ResourceServer {
    * @returns Resolved payment flow name
    */
   getPaymentFlow(
-    _payload: DeepReadonly<PaymentPayload>,
-    requirements: DeepReadonly<PaymentRequirements>,
+    _payload: DeepReadonly<PaymentPayloadV2>,
+    requirements: DeepReadonly<PaymentRequirementsV2>,
   ): PaymentFlowName {
     const scheme = findByNetworkAndScheme(
       this.registeredServerSchemes,
@@ -1193,36 +1298,48 @@ export class x402ResourceServer {
    * @returns Dispatcher with cancel only
    */
   createPaymentCancellationDispatcher(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions?: Record<string, unknown>,
     transportContext?: unknown,
     settledPhases: readonly SettlePhase[] = [],
   ): PaymentCancellationDispatcher {
     const resolvedDeclaredExtensions = declaredExtensions ?? {};
     const resolvedSettledPhases = settledPhases;
-    let cancelPromise: Promise<SettleResponse | void> | undefined;
+    let state: CancellationState = { status: "idle" };
 
     return {
       cancel: (options: VerifiedPaymentCancelOptions) => {
-        if (!cancelPromise) {
-          cancelPromise = this.dispatchVerifiedPaymentCanceled(
-            paymentPayload,
-            requirements,
-            resolvedDeclaredExtensions,
-            options,
-            transportContext,
-            resolvedSettledPhases,
-          );
+        switch (state.status) {
+          case "idle": {
+            const promise = this.dispatchVerifiedPaymentCanceled(
+              paymentPayload,
+              requirements,
+              resolvedDeclaredExtensions,
+              options,
+              transportContext,
+              resolvedSettledPhases,
+            );
+            state = { status: "dispatched", promise };
+            return promise;
+          }
+          case "dispatched":
+            return state.promise;
+          /* v8 ignore start */
+          default: {
+            const _exhaustive: never = state;
+            return _exhaustive;
+          }
+          /* v8 ignore stop */
         }
-        return cancelPromise;
       },
     };
   }
 
   /**
-   * Settle a verified payment
+   * Settle a verified payment.
    *
+   * @param this - Initialized resource server instance
    * @param paymentPayload - The payment payload to settle
    * @param requirements - The payment requirements
    * @param declaredExtensions - Optional declared extensions (for per-key enrichment)
@@ -1232,38 +1349,22 @@ export class x402ResourceServer {
    * @returns Settlement response
    */
   async settlePayment(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    this: InitializedResourceServer,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions?: Record<string, unknown>,
     transportContext?: unknown,
     settlementOverrides?: SettlementOverrides,
     phase: SettlePhase = "after-handler",
   ): Promise<SettleResponse> {
-    const resolvedDeclaredExtensions = declaredExtensions ?? {};
-    const progress = { facilitatorCalled: false };
-    try {
-      return await this.settlePaymentInternal(
-        paymentPayload,
-        requirements,
-        resolvedDeclaredExtensions,
-        transportContext,
-        settlementOverrides,
-        phase,
-        progress,
-      );
-    } catch (error) {
-      if (!progress.facilitatorCalled) {
-        await this.cancelUnsettledPayment(
-          paymentPayload,
-          requirements,
-          resolvedDeclaredExtensions,
-          phase,
-          error,
-          transportContext,
-        );
-      }
-      throw error;
-    }
+    return this.settlePaymentCore(
+      paymentPayload,
+      requirements,
+      declaredExtensions,
+      transportContext,
+      settlementOverrides,
+      phase,
+    );
   }
 
   /**
@@ -1275,7 +1376,7 @@ export class x402ResourceServer {
    * @returns Whether echoed extension info preserves server-advertised values
    */
   validateExtensions(
-    paymentRequired: PaymentRequired,
+    paymentRequired: PaymentRequiredV2,
     paymentPayload: PaymentPayload,
   ): ExtensionValidationResult {
     if (paymentPayload.x402Version !== 2) {
@@ -1332,13 +1433,13 @@ export class x402ResourceServer {
    * Finds the server-advertised requirement that matches a client payment payload.
    *
    * @param availableRequirements - Payment requirements advertised for the resource.
-   * @param paymentPayload - Signed payment payload from the client.
+   * @param paymentPayload - Signed payment payload from the client (V1 or V2).
    * @returns The matching requirement, or undefined when none match.
    */
   findMatchingRequirements(
-    availableRequirements: PaymentRequirements[],
+    availableRequirements: PaymentRequirementsV2[],
     paymentPayload: PaymentPayload,
-  ): PaymentRequirements | undefined {
+  ): PaymentRequirementsV2 | undefined {
     switch (paymentPayload.x402Version) {
       case 2:
         if (!paymentPayload.accepted) {
@@ -1358,19 +1459,62 @@ export class x402ResourceServer {
           );
         });
       case 1:
-        if (!paymentPayload.accepted) {
-          return undefined;
-        }
-
         return availableRequirements.find(
-          req =>
-            req.scheme === paymentPayload.accepted.scheme &&
-            req.network === paymentPayload.accepted.network,
+          req => req.scheme === paymentPayload.scheme && req.network === paymentPayload.network,
         );
-      default:
+      default: {
+        const _exhaustive: never = paymentPayload;
         throw new Error(
-          `Unsupported x402 version: ${(paymentPayload as PaymentPayload).x402Version}`,
+          `Unsupported x402 version: ${String((_exhaustive as { x402Version?: unknown }).x402Version)}`,
         );
+      }
+    }
+  }
+
+  /**
+   * Shared settlement implementation invoked by {@link settlePayment} and
+   * cancel settlement dispatch.
+   *
+   * @param paymentPayload - The payment payload to settle
+   * @param requirements - The payment requirements
+   * @param declaredExtensions - Optional declared extensions
+   * @param transportContext - Optional transport-specific context
+   * @param settlementOverrides - Optional settlement parameter overrides
+   * @param phase - Settle phase
+   * @returns Settlement response
+   */
+  private async settlePaymentCore(
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
+    declaredExtensions?: Record<string, unknown>,
+    transportContext?: unknown,
+    settlementOverrides?: SettlementOverrides,
+    phase: SettlePhase = "after-handler",
+  ): Promise<SettleResponse> {
+    const resolvedDeclaredExtensions = declaredExtensions ?? {};
+    const progress: { current: SettlementProgress } = { current: { stage: "preflight" } };
+    try {
+      return await this.settlePaymentInternal(
+        paymentPayload,
+        requirements,
+        resolvedDeclaredExtensions,
+        transportContext,
+        settlementOverrides,
+        phase,
+        progress,
+      );
+    } catch (error) {
+      if (progress.current.stage === "preflight") {
+        await this.cancelUnsettledPayment(
+          paymentPayload,
+          requirements,
+          resolvedDeclaredExtensions,
+          phase,
+          error,
+          transportContext,
+        );
+      }
+      throw error;
     }
   }
 
@@ -1383,18 +1527,18 @@ export class x402ResourceServer {
    * @param transportContext - Optional transport context.
    * @param settlementOverrides - Optional settlement amount override.
    * @param phase - Settlement phase.
-   * @param progress - Mutable settlement progress.
-   * @param progress.facilitatorCalled - Set once the facilitator boundary is crossed.
+   * @param progress - Mutable settlement progress tracker.
+   * @param progress.current - Transitions from `preflight` to `facilitator_called`.
    * @returns Settlement response.
    */
   private async settlePaymentInternal(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions: Record<string, unknown>,
     transportContext: unknown,
     settlementOverrides: SettlementOverrides | undefined,
     phase: SettlePhase,
-    progress: { facilitatorCalled: boolean },
+    progress: { current: SettlementProgress },
   ): Promise<SettleResponse> {
     const extensionKeysInUse = Object.keys(declaredExtensions);
 
@@ -1440,7 +1584,7 @@ export class x402ResourceServer {
     )) {
       try {
         const result = await hook(context);
-        if (result && "abort" in result && result.abort) {
+        if (result?.abort) {
           throw new SettleError(400, {
             success: false,
             errorReason: result.reason,
@@ -1449,22 +1593,24 @@ export class x402ResourceServer {
             network: requirements.network,
           });
         }
-        if (result && "skip" in result && result.skip) {
+        if (result?.skip) {
           const settleResult = result.result;
+          if (!settleResult.success) {
+            return settleResult;
+          }
           const skipResultContext: SettleResultContext = {
             ...context,
             result: settleResult,
             transportContext,
           };
-          if (
-            await this.runAfterSettleHooks(
-              settleResult,
-              skipResultContext,
-              extensionKeysInUse,
-              matchedScheme,
-            )
-          ) {
-            return settleResult;
+          const afterSettleOutcome = await this.runAfterSettleHooks(
+            settleResult,
+            skipResultContext,
+            extensionKeysInUse,
+            matchedScheme,
+          );
+          if (afterSettleOutcome.aborted) {
+            return afterSettleOutcome.response;
           }
           await this.enrichSettlementResponse(
             settleResult,
@@ -1499,7 +1645,7 @@ export class x402ResourceServer {
       // Settle-local payload copy so a second settle can enrich the same keys
       // without mutating the caller's object (assertAdditivePayloadEnrichment
       // still runs against the original client payload).
-      let settlePayload: PaymentPayload = paymentPayload;
+      let settlePayload: PaymentPayloadV2 = paymentPayload;
       const payloadEnrichmentHook = scheme?.enrichSettlementPayload;
       if (payloadEnrichmentHook) {
         const label = `scheme "${matchedScheme.scheme}" enrichSettlementPayload`;
@@ -1517,7 +1663,7 @@ export class x402ResourceServer {
         settlePayload.x402Version,
         effectiveRequirements,
         client => {
-          progress.facilitatorCalled = true;
+          progress.current = { stage: "facilitator_called" };
           return this.settleWithPendingRetry(client, settlePayload, effectiveRequirements);
         },
       );
@@ -1541,7 +1687,7 @@ export class x402ResourceServer {
         )) {
           try {
             const result = await hook(failureContext);
-            if (result && "recovered" in result && result.recovered) {
+            if (result && "recovered" in result) {
               return result.result;
             }
           } catch (error) {
@@ -1558,15 +1704,14 @@ export class x402ResourceServer {
       };
 
       // Enrichment must not replace an aborted receipt, which carries the onchain transaction.
-      if (
-        await this.runAfterSettleHooks(
-          settleResult,
-          resultContext,
-          extensionKeysInUse,
-          matchedScheme,
-        )
-      ) {
-        return settleResult;
+      const afterSettleOutcome = await this.runAfterSettleHooks(
+        settleResult,
+        resultContext,
+        extensionKeysInUse,
+        matchedScheme,
+      );
+      if (afterSettleOutcome.aborted) {
+        return afterSettleOutcome.response;
       }
 
       await this.enrichSettlementResponse(
@@ -1583,7 +1728,7 @@ export class x402ResourceServer {
         error: error as Error,
       };
 
-      if (progress.facilitatorCalled) {
+      if (progress.current.stage === "facilitator_called") {
         for (const { label, hook } of this.getLabeledHooks(
           "onSettleFailure",
           extensionKeysInUse,
@@ -1591,7 +1736,7 @@ export class x402ResourceServer {
         )) {
           try {
             const result = await hook(failureContext);
-            if (result && "recovered" in result && result.recovered) {
+            if (result && "recovered" in result) {
               return result.result;
             }
           } catch (error) {
@@ -1616,8 +1761,8 @@ export class x402ResourceServer {
    * @returns A promise that resolves once cancellation completes.
    */
   private async cancelUnsettledPayment(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions: Record<string, unknown>,
     phase: SettlePhase,
     error: unknown,
@@ -1639,10 +1784,12 @@ export class x402ResourceServer {
         }
         break;
       }
+      /* v8 ignore start */
       default: {
         const _exhaustive: never = phase;
         return _exhaustive;
       }
+      /* v8 ignore stop */
     }
 
     const dispatcher = this.createPaymentCancellationDispatcher(
@@ -1674,25 +1821,34 @@ export class x402ResourceServer {
    */
   private async settleWithPendingRetry(
     facilitatorClient: FacilitatorClient,
-    settlePayload: PaymentPayload,
-    effectiveRequirements: PaymentRequirements,
+    settlePayload: PaymentPayloadV2,
+    effectiveRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
-    let result: SettleResponse | undefined;
-    let retryable: boolean;
+    let decision: PendingRetryDecision;
     try {
-      result = await facilitatorClient.settle(settlePayload, effectiveRequirements);
-      retryable = isRetryableSettlementPendingResult(result);
+      const result = await facilitatorClient.settle(settlePayload, effectiveRequirements);
+      decision = isRetryableSettlementPendingResult(result)
+        ? { action: "retry" }
+        : { action: "return", result };
     } catch (error) {
       if (!isRetryableSettlementPendingError(error)) {
         throw error;
       }
-      retryable = true;
+      decision = { action: "retry" };
     }
 
-    if (!retryable) {
-      return result!;
+    switch (decision.action) {
+      case "return":
+        return decision.result;
+      case "retry":
+        return facilitatorClient.settle(settlePayload, effectiveRequirements);
+      /* v8 ignore start */
+      default: {
+        const _exhaustive: never = decision;
+        return _exhaustive;
+      }
+      /* v8 ignore stop */
     }
-    return facilitatorClient.settle(settlePayload, effectiveRequirements);
   }
 
   /**
@@ -1700,20 +1856,33 @@ export class x402ResourceServer {
    * facilitator capabilities advertised for the scheme/network combinations it
    * supports. Only schemes the facilitator actually supports are validated.
    *
+   * @param supportedResponsesMap - Candidate supported-response map built by `initialize()`
    * @throws Error listing every capability problem when one or more schemes report one.
    */
-  private validateFacilitatorCapabilities(): void {
+  private validateFacilitatorCapabilities(
+    supportedResponsesMap: Map<number, Map<string, Map<string, SupportedResponse>>>,
+  ): void {
     const configErrors: string[] = [];
 
     for (const [network, schemeMap] of this.registeredServerSchemes) {
       for (const [scheme, server] of schemeMap) {
         if (!server.validateFacilitatorSupport) continue;
 
-        for (const x402Version of this.supportedResponsesMap.keys()) {
-          const supportedKind = this.getSupportedKind(x402Version, network as Network, scheme);
+        for (const kindVersion of supportedResponsesMap.keys()) {
+          const supportedKind = lookupSupportedKind(
+            supportedResponsesMap,
+            kindVersion,
+            network as Network,
+            scheme,
+          );
           if (!supportedKind) continue;
 
-          const extensions = this.getFacilitatorExtensions(x402Version, network as Network, scheme);
+          const extensions = lookupFacilitatorExtensions(
+            supportedResponsesMap,
+            kindVersion,
+            network as Network,
+            scheme,
+          );
           const problem = server.validateFacilitatorSupport(
             network as Network,
             supportedKind,
@@ -1769,7 +1938,7 @@ export class x402ResourceServer {
     context: VerifyContext,
     extensionKeysInUse: readonly string[],
     matchedScheme: { network: Network; scheme: string },
-  ): Promise<ResourceVerifyRespone> {
+  ): Promise<ResourceVerifyResponse> {
     const resultContext: VerifyResultContext = {
       ...context,
       result: verifyResult,
@@ -1783,7 +1952,7 @@ export class x402ResourceServer {
     )) {
       try {
         const directive = await hook(resultContext);
-        if (directive && "abort" in directive && directive.abort) {
+        if (directive?.abort) {
           await this.dispatchVerifiedPaymentCanceled(
             context.paymentPayload,
             context.requirements,
@@ -1798,12 +1967,16 @@ export class x402ResourceServer {
             invalidMessage: directive.message,
           };
         }
-        if (directive && "skipHandler" in directive && directive.skipHandler) {
+        if (directive?.skipHandler) {
           skipHandler = directive.response ?? {};
         }
       } catch (error) {
         this.warnResourceServerHookFailure("afterVerify", label, error);
       }
+    }
+
+    if (!verifyResult.isValid) {
+      return verifyResult;
     }
 
     return skipHandler ? { ...verifyResult, skipHandler } : verifyResult;
@@ -1812,7 +1985,7 @@ export class x402ResourceServer {
   /**
    * Runs response enrichment after settlement lifecycle hooks complete.
    *
-   * @param settleResult - Mutable settlement result being returned to the caller
+   * @param settleResult - Mutable successful settlement result being returned to the caller
    * @param context - Read-only hook context for enrichment callbacks
    * @param declaredExtensions - Extension declarations present on this payment
    * @param matchedScheme - Scheme/network selected for this settlement
@@ -1820,7 +1993,7 @@ export class x402ResourceServer {
    * @param matchedScheme.scheme - Matched payment scheme
    */
   private async enrichSettlementResponse(
-    settleResult: SettleResponse,
+    settleResult: SettleSuccessResponse,
     context: SettleResultContext,
     declaredExtensions: Record<string, unknown>,
     matchedScheme: { network: Network; scheme: string },
@@ -1881,8 +2054,8 @@ export class x402ResourceServer {
    * @returns Cancel settle response when the scheme provides settleOnCancel requirements, otherwise undefined
    */
   private async dispatchVerifiedPaymentCanceled(
-    paymentPayload: DeepReadonly<PaymentPayload>,
-    requirements: DeepReadonly<PaymentRequirements>,
+    paymentPayload: DeepReadonly<PaymentPayloadV2>,
+    requirements: DeepReadonly<PaymentRequirementsV2>,
     declaredExtensions: DeepReadonly<Record<string, unknown>>,
     options: VerifiedPaymentCancelOptions,
     fallbackTransportContext?: unknown,
@@ -1893,18 +2066,15 @@ export class x402ResourceServer {
       network: requirements.network as Network,
       scheme: requirements.scheme,
     };
-    const context: VerifiedPaymentCanceledContext = {
+    const baseContext: VerifiedPaymentCanceledBase = {
       paymentPayload,
       requirements,
       declaredExtensions,
       phase: "cancel",
       transportContext: fallbackTransportContext,
-      reason: options.reason,
-      error: options.error,
-      responseStatus: options.responseStatus,
-      verifyResult: options.verifyResult,
       settledPhases,
     };
+    const context = buildVerifiedPaymentCanceledContext(baseContext, options);
 
     for (const { label, hook } of this.getLabeledHooks(
       "onVerifiedPaymentCanceled",
@@ -1933,8 +2103,8 @@ export class x402ResourceServer {
       if (!cancelRequirements) {
         return;
       }
-      return await this.settlePayment(
-        paymentPayload as PaymentPayload,
+      return await this.settlePaymentCore(
+        paymentPayload as PaymentPayloadV2,
         cancelRequirements,
         declaredExtensions as Record<string, unknown>,
         fallbackTransportContext,
@@ -1947,7 +2117,7 @@ export class x402ResourceServer {
       return {
         success: false,
         errorReason:
-          error instanceof SettleError ? (error.errorReason ?? errorMessage) : errorMessage,
+          error instanceof SettleError ? error.errorReason || errorMessage : errorMessage,
         errorMessage: error instanceof SettleError ? error.errorMessage : undefined,
         transaction: "",
         network: requirements.network as Network,
@@ -1957,23 +2127,24 @@ export class x402ResourceServer {
 
   /**
    * Runs `afterSettle` hooks. An {@link AfterSettleAbortError} fails the onchain-successful settle
-   * closed in place, keeping transaction, amount, payer, and onchain extra, and stops later hooks.
-   * Other thrown errors are logged and non-fatal.
+   * closed without mutating the original response, returning a branded
+   * {@link AfterSettleAbortedSettleResponse} that preserves transaction, amount, payer, and
+   * onchain extra, and stops later hooks. Other thrown errors are logged and non-fatal.
    *
-   * @param result - Settle response to fail closed (mutated in place) when a hook aborts
+   * @param result - Successful settle response produced by the facilitator or beforeSettle skip
    * @param context - Settle result context passed to each hook
    * @param extensionKeysInUse - Declared extension keys for this request
    * @param matchedScheme - Scheme/network selected for this payment
    * @param matchedScheme.network - Matched payment network
    * @param matchedScheme.scheme - Matched payment scheme
-   * @returns True when a hook aborted and the result was failed closed
+   * @returns Outcome indicating whether an `afterSettle` hook aborted the settlement
    */
   private async runAfterSettleHooks(
-    result: SettleResponse,
+    result: SettleSuccessResponse,
     context: SettleResultContext,
     extensionKeysInUse: readonly string[],
     matchedScheme: { network: Network; scheme: string },
-  ): Promise<boolean> {
+  ): Promise<AfterSettleOutcome> {
     for (const { label, hook } of this.getLabeledHooks(
       "afterSettle",
       extensionKeysInUse,
@@ -1986,14 +2157,17 @@ export class x402ResourceServer {
           this.warnResourceServerHookFailure("afterSettle", label, error);
           continue;
         }
-        result.success = false;
-        result.errorReason = error.reason;
-        result.errorMessage = error.message;
-        Object.defineProperty(result, AFTER_SETTLE_ABORTED, { value: true });
-        return true;
+        const abortedResponse: AfterSettleAbortedSettleResponse = {
+          ...result,
+          success: false,
+          errorReason: error.reason,
+          errorMessage: error.message,
+        } as AfterSettleAbortedSettleResponse;
+        Object.defineProperty(abortedResponse, AFTER_SETTLE_ABORTED, { value: true });
+        return { aborted: true, response: abortedResponse };
       }
     }
-    return false;
+    return { aborted: false };
   }
 
   /**
@@ -2016,8 +2190,7 @@ export class x402ResourceServer {
     hook: NonNullable<ExtensionAdapterHandles[P]>;
   }> {
     type HookFn = NonNullable<ExtensionAdapterHandles[P]>;
-    const manualKey = `${phase}Hooks` as ResourceServerManualHookArrayKey;
-    const manual = (this as Record<ResourceServerManualHookArrayKey, HookFn[]>)[manualKey];
+    const manual = this.getManualHooks(phase);
 
     const out: Array<{ label: string; hook: HookFn }> = [];
     manual.forEach((hook, index) => {
@@ -2052,6 +2225,53 @@ export class x402ResourceServer {
   }
 
   /**
+   * Returns the manually registered hook array for a given lifecycle phase.
+   *
+   * @param phase - Lifecycle hook phase
+   * @returns Readonly array of manually registered hooks for that phase
+   */
+  private getManualHooks<P extends ResourceServerHookPhase>(
+    phase: P,
+  ): readonly NonNullable<ExtensionAdapterHandles[P]>[] {
+    switch (phase) {
+      case "beforeVerify":
+        return this.beforeVerifyHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      case "afterVerify":
+        return this.afterVerifyHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      case "onVerifyFailure":
+        return this.onVerifyFailureHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      case "beforeSettle":
+        return this.beforeSettleHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      case "afterSettle":
+        return this.afterSettleHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      case "onSettleFailure":
+        return this.onSettleFailureHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      case "onVerifiedPaymentCanceled":
+        return this.onVerifiedPaymentCanceledHooks as unknown as readonly NonNullable<
+          ExtensionAdapterHandles[P]
+        >[];
+      /* v8 ignore start */
+      default: {
+        const _exhaustive: never = phase;
+        return _exhaustive;
+      }
+      /* v8 ignore stop */
+    }
+  }
+
+  /**
    * Calls the facilitator selected for this version, scheme, and network.
    * When none is selected, tries each registered client and keeps the first result that does not throw.
    *
@@ -2062,7 +2282,7 @@ export class x402ResourceServer {
    */
   private async invokeFacilitator<T>(
     x402Version: number,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     invoke: (client: FacilitatorClient) => Promise<T>,
   ): Promise<T> {
     const facilitatorClient = this.getFacilitatorClient(
@@ -2118,107 +2338,91 @@ export class x402ResourceServer {
 }
 
 /**
- * Normalizes an extension declaration or echo to its comparable `info` payload.
+ * Looks up a supported kind from a supported-responses map.
  *
- * @param value - Extension value that may wrap its payload under `info`.
- * @returns The nested `info` value when present; otherwise `value` unchanged.
+ * @param supportedResponsesMap - Map keyed by x402Version, network, and scheme
+ * @param kindVersion - The x402 version
+ * @param network - The network identifier
+ * @param scheme - The payment scheme
+ * @returns The supported kind or undefined if not found
  */
-function getExtensionInfo(value: unknown): unknown {
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.prototype.hasOwnProperty.call(value, "info")
-  ) {
-    return (value as Record<string, unknown>).info;
-  }
-  return value;
+function lookupSupportedKind(
+  supportedResponsesMap: Map<number, Map<string, Map<string, SupportedResponse>>>,
+  kindVersion: number,
+  network: Network,
+  scheme: string,
+): SupportedKind | undefined {
+  const versionMap = supportedResponsesMap.get(kindVersion);
+  if (!versionMap) return undefined;
+
+  const supportedResponse = findByNetworkAndScheme(versionMap, scheme, network);
+  if (!supportedResponse) return undefined;
+
+  return supportedResponse.kinds.find(
+    kind => kind.x402Version === kindVersion && kind.network === network && kind.scheme === scheme,
+  );
 }
 
 /**
- * Returns whether client-echoed server-owned fields match the server advertisement.
- * When the server did not declare the extension, `advertised` is treated as empty
- * so clients cannot invent fields such as builder-code `a`.
+ * Looks up facilitator extensions from a supported-responses map.
  *
- * @param advertised - Extension info advertised by the server, if any.
- * @param echoed - Extension info echoed back by the client.
- * @param serverOwnedFields - Field names the client must not invent.
- * @returns True when every echoed server-owned field matches the advertisement.
+ * @param supportedResponsesMap - Map keyed by x402Version, network, and scheme
+ * @param kindVersion - The x402 version
+ * @param network - The network identifier
+ * @param scheme - The payment scheme
+ * @returns The facilitator extensions or an empty array if not found
  */
-function serverOwnedInfoFieldsMatch(
-  advertised: unknown,
-  echoed: unknown,
-  serverOwnedFields: ReadonlySet<string>,
-): boolean {
-  if (echoed === null || typeof echoed !== "object" || Array.isArray(echoed)) {
-    return true;
-  }
+function lookupFacilitatorExtensions(
+  supportedResponsesMap: Map<number, Map<string, Map<string, SupportedResponse>>>,
+  kindVersion: number,
+  network: Network,
+  scheme: string,
+): string[] {
+  const versionMap = supportedResponsesMap.get(kindVersion);
+  if (!versionMap) return [];
 
-  const echoedRecord = echoed as Record<string, unknown>;
-  const advertisedRecord =
-    advertised !== null && typeof advertised === "object" && !Array.isArray(advertised)
-      ? (advertised as Record<string, unknown>)
-      : {};
-
-  for (const field of serverOwnedFields) {
-    if (!Object.prototype.hasOwnProperty.call(echoedRecord, field)) {
-      continue;
-    }
-    const echoedValue = echoedRecord[field];
-    if (echoedValue === undefined) {
-      continue;
-    }
-    if (
-      !Object.prototype.hasOwnProperty.call(advertisedRecord, field) ||
-      !deepEqual(advertisedRecord[field], echoedValue)
-    ) {
-      return false;
-    }
-  }
-
-  return true;
+  const supportedResponse = findByNetworkAndScheme(versionMap, scheme, network);
+  return supportedResponse?.extensions || [];
 }
 
 /**
- * Returns a copy of an object without the named dynamic fields.
+ * Constructs a discriminated {@link VerifiedPaymentCanceledContext} from base
+ * fields and cancellation options.
  *
- * @param value - Object to filter (extension info or payment-requirements extra).
- * @param fields - Field names regenerated per response that must not be compared.
- * @returns The value unchanged when no fields apply; otherwise a copy without them.
+ * @param base - Common cancel context fields
+ * @param options - Cancellation reason and diagnostics
+ * @returns Discriminated verified-payment canceled context
  */
-function omitFields(value: unknown, fields?: string[]): unknown {
-  if (!fields || fields.length === 0) {
-    return value;
+function buildVerifiedPaymentCanceledContext(
+  base: VerifiedPaymentCanceledBase,
+  options: VerifiedPaymentCancelOptions,
+): VerifiedPaymentCanceledContext {
+  switch (options.reason) {
+    case "handler_threw":
+      return { ...base, reason: "handler_threw", error: options.error };
+    case "handler_failed":
+      return {
+        ...base,
+        reason: "handler_failed",
+        responseStatus: options.responseStatus,
+        error: options.error,
+      };
+    case "after_verify_aborted":
+      return {
+        ...base,
+        reason: "after_verify_aborted",
+        verifyResult: options.verifyResult,
+        error: options.error,
+      };
+    case "settlement_preflight_failed":
+      return { ...base, reason: "settlement_preflight_failed", error: options.error };
+    /* v8 ignore start */
+    default: {
+      const _exhaustive: never = options;
+      return _exhaustive;
+    }
+    /* v8 ignore stop */
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return value;
-  }
-  const copy = { ...(value as Record<string, unknown>) };
-  for (const field of fields) {
-    delete copy[field];
-  }
-  return copy;
-}
-
-/**
- * Returns whether a client-echoed extension payload preserves the server advertisement.
- * Fields listed in `additiveFields` (e.g. builder-code `s`) allow the echo to add array
- * entries; every other array field must match exactly via `deepEqual`, same as the
- * exact-match arrays required when matching a client's selected `extra` fields.
- *
- * @param advertised - Extension info advertised by the server.
- * @param echoed - Extension info echoed back by the client.
- * @param additiveFields - Field names whose array values may be extended by the echo.
- * @param maxLengths - Combined-length caps for additive fields, keyed by field name.
- * @returns True when `echoed` contains every field from `advertised`.
- */
-function extensionInfoMatchesAdvertised(
-  advertised: unknown,
-  echoed: unknown,
-  additiveFields?: ReadonlySet<string>,
-  maxLengths?: Record<string, number>,
-): boolean {
-  return objectContainsSubset(advertised, echoed, additiveFields, maxLengths);
 }
 
 /**
@@ -2256,7 +2460,7 @@ function isRetryableSettlementPendingError(error: unknown): boolean {
 
 /**
  * Synthesizes an {@link Error} from a returned `success: false`
- * {@link SettleResponse} so it can flow through the same
+ * {@link SettleFailureResponse} so it can flow through the same
  * {@link SettleFailureContext} / {@link OnSettleFailureHook} path as a thrown
  * error. Mirrors Go's `settleResponseToError` (`go/server.go`) and Python's
  * `Exception(settle_result.error_reason or "Settlement failed")` fallback
@@ -2265,107 +2469,9 @@ function isRetryableSettlementPendingError(error: unknown): boolean {
  * @param result - The failed settle response
  * @returns A {@link SettleError} carrying the response's failure details
  */
-function settleResponseToError(result: SettleResponse): SettleError {
+function settleResponseToError(result: SettleFailureResponse): SettleError {
   const reason = result.errorReason || "Settlement failed";
   return new SettleError(500, { ...result, errorReason: reason });
-}
-
-/**
- * Returns whether a client-selected requirement satisfies a server-advertised requirement.
- *
- * Core payment terms and all server-declared `extra` fields must match exactly,
- * but clients may include additive scheme-specific metadata under `accepted.extra`.
- * Fields listed in `dynamicExtraFields` are excluded from the extra comparison.
- *
- * @param required - Server-advertised payment requirement.
- * @param accepted - Client-selected payment requirement from the payment payload.
- * @param dynamicExtraFields - Scheme-declared `extra` keys regenerated per PaymentRequired.
- * @returns True when `accepted` preserves every server-declared requirement.
- */
-function paymentRequirementsMatchAccepted(
-  required: PaymentRequirements,
-  accepted: PaymentRequirements,
-  dynamicExtraFields?: string[],
-): boolean {
-  const { extra: requiredExtra, ...requiredCore } = required;
-  const { extra: acceptedExtra, ...acceptedCore } = accepted;
-
-  if (!deepEqual(requiredCore, acceptedCore)) {
-    return false;
-  }
-
-  if (requiredExtra === undefined) {
-    return true;
-  }
-
-  return objectContainsSubset(
-    omitFields(requiredExtra, dynamicExtraFields),
-    omitFields(acceptedExtra, dynamicExtraFields),
-  );
-}
-
-/**
- * Recursively checks that `actual` contains every field and value from `expected`.
- * Object values may contain additional fields. Primitives must match exactly.
- *
- * When the current field's name is in `additiveFields` (e.g. builder-code `s`) and
- * either side is an array, the array is additive: every element of `expected` must
- * appear in `actual` (extra elements allowed), and a bare scalar on either side is
- * treated as a single-element array so it compares against an array on the other
- * side. When `fieldKey` also has an entry in `maxLengths`, `actual` is rejected
- * outright if it exceeds that combined length, rather than being accepted and
- * silently truncated downstream. Every other array field - including
- * payment-requirements `extra` matching, which never passes `additiveFields` - must
- * match exactly via `deepEqual`, same as any other primitive.
- *
- * @param expected - Required subset.
- * @param actual - Candidate object.
- * @param additiveFields - Field names whose array values may be extended by `actual`.
- * @param maxLengths - Combined-length caps for additive fields, keyed by field name.
- * @param fieldKey - Name of the field being compared at this recursion level, used to
- *   test membership in `additiveFields`; undefined at the root call.
- * @returns True when `actual` contains `expected`.
- */
-function objectContainsSubset(
-  expected: unknown,
-  actual: unknown,
-  additiveFields?: ReadonlySet<string>,
-  maxLengths?: Record<string, number>,
-  fieldKey?: string,
-): boolean {
-  if (
-    fieldKey !== undefined &&
-    additiveFields?.has(fieldKey) &&
-    (Array.isArray(expected) || Array.isArray(actual))
-  ) {
-    const expectedArray = toComparableArray(expected);
-    const actualArray = toComparableArray(actual);
-    if (!expectedArray || !actualArray) {
-      return false;
-    }
-    const maxLength = maxLengths?.[fieldKey];
-    if (maxLength !== undefined && actualArray.length > maxLength) {
-      return false;
-    }
-    return expectedArray.every(expItem => actualArray.some(actItem => deepEqual(expItem, actItem)));
-  }
-
-  if (expected === null || typeof expected !== "object" || Array.isArray(expected)) {
-    return deepEqual(expected, actual);
-  }
-
-  if (actual === null || typeof actual !== "object" || Array.isArray(actual)) {
-    return false;
-  }
-
-  const actualRecord = actual as Record<string, unknown>;
-  return Object.entries(expected as Record<string, unknown>).every(([key, value]) => {
-    const hasActualKey = Object.prototype.hasOwnProperty.call(actualRecord, key);
-    if (!hasActualKey) {
-      return value === undefined;
-    }
-    return objectContainsSubset(value, actualRecord[key], additiveFields, maxLengths, key);
-  });
 }
 
 export default x402ResourceServer;

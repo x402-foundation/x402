@@ -1,14 +1,15 @@
 import type {
-  PaymentPayload,
-  PaymentRequired,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
   SettleResponse,
-  Network,
-  SchemeNetworkClient,
 } from "@x402/core/types";
 import { parsePaymentRequired } from "@x402/core/schemas";
 import { x402Client } from "@x402/core/client";
 import type {
   PaymentPolicy,
+  PaymentResponseContext,
+  SchemeRegistration,
   SelectPaymentRequirements,
   SpendControls,
   x402ClientConfig,
@@ -33,6 +34,52 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_PROBE_TIMEOUT_SECONDS = 300;
 const DEFAULT_ACCEPT_TIMEOUT_SECONDS = 300;
 const DEFAULT_MAX_REQUEST_TIMEOUT_SECONDS = 600;
+
+/**
+ * Builds a discriminated `PaymentResponseContext` from MCP response artifacts.
+ *
+ * @param paymentPayload - The payment payload that was sent
+ * @param requirements - The accepted payment requirements
+ * @param settleResponse - Decoded settlement response from `_meta`, if present
+ * @param paymentRequired - Corrective PaymentRequired payload from result, if present
+ * @returns Discriminated PaymentResponseContext
+ */
+function buildMCPPaymentResponseContext(
+  paymentPayload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
+  settleResponse?: SettleResponse | null,
+  paymentRequired?: PaymentRequiredV2 | null,
+): PaymentResponseContext {
+  if (settleResponse) {
+    if (settleResponse.success) {
+      return {
+        outcome: "settled",
+        paymentPayload,
+        requirements,
+        settleResponse,
+      };
+    }
+    return {
+      outcome: "settle_failed",
+      paymentPayload,
+      requirements,
+      settleResponse,
+    };
+  }
+  if (paymentRequired) {
+    return {
+      outcome: "payment_required",
+      paymentPayload,
+      requirements,
+      paymentRequired,
+    };
+  }
+  return {
+    outcome: "no_payment_header",
+    paymentPayload,
+    requirements,
+  };
+}
 
 /**
  * Normalizes client maxRequestTimeoutSeconds (default 600).
@@ -185,7 +232,7 @@ export type BeforePaymentHook = (context: PaymentRequestedContext) => Promise<vo
  */
 export type AfterPaymentHook = (context: {
   toolName: string;
-  paymentPayload: PaymentPayload;
+  paymentPayload: PaymentPayloadV2;
   result: MCPResultWithMeta;
   settleResponse: SettleResponse | null;
 }) => Promise<void> | void;
@@ -574,7 +621,7 @@ export class x402MCPClient {
 
     // First attempt without payment
     let result: MCPCallToolResult;
-    let paymentRequired: PaymentRequired | null = null;
+    let paymentRequired: PaymentRequiredV2 | null = null;
 
     try {
       const rawResult = await this.mcpClient.callTool(
@@ -637,7 +684,7 @@ export class x402MCPClient {
       // Auto-payment disabled, throw with payment info
       const err = new Error("Payment required") as Error & {
         code: number;
-        paymentRequired: PaymentRequired;
+        paymentRequired: PaymentRequiredV2;
       };
       err.code = MCP_PAYMENT_REQUIRED_CODE;
       err.paymentRequired = paymentRequired;
@@ -687,7 +734,7 @@ export class x402MCPClient {
   async callToolWithPayment(
     name: string,
     args: Record<string, unknown>,
-    paymentPayload: PaymentPayload,
+    paymentPayload: PaymentPayloadV2,
     options?: { timeout?: number; signal?: AbortSignal; resetTimeoutOnProgress?: boolean },
   ): Promise<x402MCPToolCallResult> {
     const paidOptions = {
@@ -739,12 +786,14 @@ export class x402MCPClient {
 
     const paymentRequired = this.extractPaymentRequiredFromResult(result);
     const recoveryResult = paymentPayload.accepted
-      ? await this._paymentClient.handlePaymentResponse({
-        paymentPayload,
-        requirements: paymentPayload.accepted,
-        ...(paymentResponse ? { settleResponse: paymentResponse } : {}),
-        ...(paymentRequired ? { paymentRequired } : {}),
-      })
+      ? await this._paymentClient.handlePaymentResponse(
+          buildMCPPaymentResponseContext(
+            paymentPayload,
+            paymentPayload.accepted,
+            paymentResponse,
+            paymentRequired,
+          ),
+        )
       : undefined;
 
     // A paid attempt can return a corrective 402. Scheme hooks recover local
@@ -757,7 +806,7 @@ export class x402MCPClient {
         arguments: args,
         paymentRequired,
       };
-      let correctivePayload: PaymentPayload | undefined;
+      let correctivePayload: PaymentPayloadV2 | undefined;
       for (const hook of this.paymentRequiredHooks) {
         const hookResult = await hook(correctiveRequiredContext);
         if (hookResult?.abort) {
@@ -825,14 +874,14 @@ export class x402MCPClient {
 
       const retryCorrectivePaymentRequired = this.extractPaymentRequiredFromResult(retryResult);
       if (freshPayload.accepted) {
-        await this._paymentClient.handlePaymentResponse({
-          paymentPayload: freshPayload,
-          requirements: freshPayload.accepted,
-          ...(retryPaymentResponse ? { settleResponse: retryPaymentResponse } : {}),
-          ...(retryCorrectivePaymentRequired
-            ? { paymentRequired: retryCorrectivePaymentRequired }
-            : {}),
-        });
+        await this._paymentClient.handlePaymentResponse(
+          buildMCPPaymentResponseContext(
+            freshPayload,
+            freshPayload.accepted,
+            retryPaymentResponse,
+            retryCorrectivePaymentRequired,
+          ),
+        );
       }
 
       return {
@@ -885,7 +934,7 @@ export class x402MCPClient {
   async getToolPaymentRequirements(
     name: string,
     args: Record<string, unknown> = {},
-  ): Promise<PaymentRequired | null> {
+  ): Promise<PaymentRequiredV2 | null> {
     // Note: This actually calls the tool to trigger 402 if paid.
     // If the tool is free, it will execute as a side effect.
     try {
@@ -922,7 +971,7 @@ export class x402MCPClient {
    * @param result - The tool call result
    * @returns PaymentRequired if this is a 402 response, null otherwise
    */
-  private extractPaymentRequiredFromResult(result: MCPCallToolResult): PaymentRequired | null {
+  private extractPaymentRequiredFromResult(result: MCPCallToolResult): PaymentRequiredV2 | null {
     // Only check if isError is true
     if (!result.isError) {
       return null;
@@ -969,10 +1018,10 @@ export class x402MCPClient {
    * @param obj - The object to extract from
    * @returns PaymentRequired if found, null otherwise
    */
-  private extractPaymentRequiredFromObject(obj: Record<string, unknown>): PaymentRequired | null {
+  private extractPaymentRequiredFromObject(obj: Record<string, unknown>): PaymentRequiredV2 | null {
     // parsePaymentRequired yields the schema (V1 | V2) union; cast to the transport PaymentRequired type
     const result = parsePaymentRequired(obj);
-    return result.success ? (result.data as PaymentRequired) : null;
+    return result.success ? (result.data as PaymentRequiredV2) : null;
   }
 
   /**
@@ -986,14 +1035,14 @@ export class x402MCPClient {
    * @param error - The caught error
    * @returns PaymentRequired if this is a payment error, null otherwise
    */
-  private extractPaymentRequiredFromError(error: unknown): PaymentRequired | null {
+  private extractPaymentRequiredFromError(error: unknown): PaymentRequiredV2 | null {
     if (!isPaymentRequiredError(error)) {
       return null;
     }
 
     const data = "x402" in error.data ? error.data.x402 : error.data;
     const result = parsePaymentRequired(data);
-    return result.success ? (result.data as PaymentRequired) : null;
+    return result.success ? (result.data as PaymentRequiredV2) : null;
   }
 
 }
@@ -1012,11 +1061,7 @@ export interface x402MCPClientConfig {
    * Payment scheme registrations.
    * Each registration maps a network to its scheme client implementation.
    */
-  schemes: Array<{
-    network: Network;
-    client: SchemeNetworkClient;
-    x402Version?: number;
-  }>;
+  schemes: SchemeRegistration[];
 
   /**
    * Optional spend / selection policies (same as x402Client.fromConfig).

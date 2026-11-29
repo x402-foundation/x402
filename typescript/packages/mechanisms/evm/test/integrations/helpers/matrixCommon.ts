@@ -19,8 +19,8 @@ import { x402Client } from "@x402/core/client";
 import { x402Facilitator } from "@x402/core/facilitator";
 import { x402ResourceServer, FacilitatorClient } from "@x402/core/server";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -131,10 +131,10 @@ export const USDC_ABI = [
 
 class LocalFacilitatorClient implements FacilitatorClient {
   constructor(private readonly facilitator: x402Facilitator) {}
-  verify(p: PaymentPayload, r: PaymentRequirements): Promise<VerifyResponse> {
+  verify(p: PaymentPayloadV2, r: PaymentRequirementsV2): Promise<VerifyResponse> {
     return this.facilitator.verify(p, r);
   }
-  settle(p: PaymentPayload, r: PaymentRequirements): Promise<SettleResponse> {
+  settle(p: PaymentPayloadV2, r: PaymentRequirementsV2): Promise<SettleResponse> {
     return this.facilitator.settle(p, r);
   }
   getSupported(): Promise<SupportedResponse> {
@@ -207,7 +207,7 @@ export async function factoryGetAddress(
   return ("0x" + data!.slice(-40)) as `0x${string}`;
 }
 
-export function buildExactEip3009Accepts(payTo: string): PaymentRequirements[] {
+export function buildExactEip3009Accepts(payTo: string): PaymentRequirementsV2[] {
   return [
     {
       scheme: "exact" as const,
@@ -221,7 +221,7 @@ export function buildExactEip3009Accepts(payTo: string): PaymentRequirements[] {
   ];
 }
 
-export function buildExactPermit2Accepts(payTo: string): PaymentRequirements[] {
+export function buildExactPermit2Accepts(payTo: string): PaymentRequirementsV2[] {
   return [
     {
       scheme: "exact" as const,
@@ -238,7 +238,7 @@ export function buildExactPermit2Accepts(payTo: string): PaymentRequirements[] {
 export function buildUptoPermit2Accepts(
   payTo: string,
   facilitatorAddr: string,
-): PaymentRequirements[] {
+): PaymentRequirementsV2[] {
   return [
     {
       scheme: "upto" as const,
@@ -261,7 +261,7 @@ type FlowSigner = ClientEvmSigner | ReturnType<typeof privateKeyToAccount>;
 
 export async function runExactFlow(
   clientSigner: FlowSigner,
-  accepts: PaymentRequirements[],
+  accepts: PaymentRequirementsV2[],
   server: x402ResourceServer,
   label: string,
   sigOverride?: `0x${string}`,
@@ -294,7 +294,7 @@ export async function runExactFlow(
 
 export async function runUptoFlow(
   clientAcct: ReturnType<typeof privateKeyToAccount>,
-  accepts: PaymentRequirements[],
+  accepts: PaymentRequirementsV2[],
   facilitatorKey: `0x${string}`,
   label: string,
 ): Promise<SettleResponse> {

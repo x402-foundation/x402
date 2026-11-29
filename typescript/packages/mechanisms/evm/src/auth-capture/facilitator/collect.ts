@@ -1,8 +1,8 @@
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
@@ -177,8 +177,8 @@ function invalidPayerSignatureReason(
 export async function verifyCollect(
   signers: readonly FacilitatorEvmSigner[],
   config: AuthCaptureFacilitatorConfig | undefined,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureCollectPayload,
   dataSuffix?: `0x${string}`,
   requireChargeCompletion = false,
@@ -614,8 +614,8 @@ async function awaitCollectSettlement(
  */
 async function buildCollectSettleExecution(
   signers: readonly FacilitatorEvmSigner[],
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureCollectPayload,
   payerOverride?: string,
 ): Promise<CollectSettleExecution | SettleResponse> {
@@ -765,8 +765,8 @@ async function snapshotCustomOperatorBalances(
 export async function settleCollect(
   signers: readonly FacilitatorEvmSigner[],
   config: AuthCaptureFacilitatorConfig | undefined,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureCollectPayload,
   store: PendingSettlementStore,
   context?: FacilitatorContext,
@@ -904,8 +904,8 @@ export async function settleCollect(
 async function authenticateDelegatedCollect(
   delegated: DelegatedAuthorizer,
   config: AuthCaptureFacilitatorConfig | undefined,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureCollectPayload,
   execution: CollectSettleExecution,
   context?: FacilitatorContext,

@@ -15,8 +15,8 @@ import type {
   SchemePaymentRequiredContext,
   Network,
   PaymentFlowConfig,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SchemeServerHooks,
@@ -117,9 +117,9 @@ export class BatchSvmScheme implements SchemeNetworkServer {
 
   private readonly store: ChannelStore;
   private readonly operationStore: BatchOperationStore;
-  private readonly requestContexts = new WeakMap<DeepReadonly<PaymentPayload>, RequestContext>();
+  private readonly requestContexts = new WeakMap<DeepReadonly<PaymentPayloadV2>, RequestContext>();
   private readonly settlementExtras = new WeakMap<
-    DeepReadonly<PaymentPayload>,
+    DeepReadonly<PaymentPayloadV2>,
     Record<string, unknown>
   >();
   private readonly redemptionCapacity = new Map<Network, RedemptionCapacity>();
@@ -227,7 +227,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    */
   enrichPaymentRequiredResponse = async (
     ctx: SchemePaymentRequiredContext,
-  ): Promise<PaymentRequirements[] | void> => {
+  ): Promise<PaymentRequirementsV2[] | void> => {
     if (ctx.error !== BatchError.CUMULATIVE_AMOUNT_MISMATCH) return;
     const raw = ctx.paymentPayload?.payload;
     if (!raw || !isBatchPayload(raw)) return;
@@ -368,7 +368,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    * @returns Enriched payment requirements for the 402 challenge
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -376,7 +376,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
     const withdrawDelay =
       this.config.withdrawDelay ??
@@ -428,7 +428,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    * @param paymentRequirements - Route accept, before or after enrichment
    * @returns True when the operator signs vouchers for this accept
    */
-  isServerSigned(paymentRequirements: PaymentRequirements): boolean {
+  isServerSigned(paymentRequirements: PaymentRequirementsV2): boolean {
     const routeMode = paymentRequirements.extra?.voucherSigner;
     if (routeMode !== undefined && routeMode !== "client" && routeMode !== "server") {
       throw new Error('extra.voucherSigner must be "client" or "server"');
@@ -471,7 +471,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
       capacity: () => this.redemptionCapacity.get(network),
       network,
       settle: (payload, accepted) =>
-        facilitator.settle(payload as unknown as PaymentPayload, accepted),
+        facilitator.settle(payload as unknown as PaymentPayloadV2, accepted),
       store: this.store,
     });
   }
@@ -482,7 +482,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    * @param paymentRequirements - Route requirements, optionally with a target override
    * @returns The normalized deposit target in atomic units
    */
-  resolveMinDepositHint(paymentRequirements: PaymentRequirements): string {
+  resolveMinDepositHint(paymentRequirements: PaymentRequirementsV2): string {
     const amount = BigInt(paymentRequirements.amount);
     const override = paymentRequirements.extra?.minDeposit;
     let configured: bigint | undefined;
@@ -964,7 +964,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    *
    * @param payload - The payment whose verification failed
    */
-  private async markChannelClosing(payload: DeepReadonly<PaymentPayload>): Promise<void> {
+  private async markChannelClosing(payload: DeepReadonly<PaymentPayloadV2>): Promise<void> {
     const raw = payload.payload;
     if (!isBatchPayload(raw) || raw.type === "refund") return;
     const channelId = this.requestContexts.get(payload)?.channelId;
@@ -1001,7 +1001,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    *
    * @param payload - Payment whose reservation should be cleared
    */
-  private async clearReservation(payload: DeepReadonly<PaymentPayload>): Promise<void> {
+  private async clearReservation(payload: DeepReadonly<PaymentPayloadV2>): Promise<void> {
     const request = this.requestContexts.get(payload);
     this.requestContexts.delete(payload);
     if (!request?.pendingId) return;
@@ -1027,7 +1027,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    */
   private async validatePayload(
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<string> {
     const extra = requirements.extra;
     if (!extra || (extra.paymentFlow !== undefined && extra.paymentFlow !== "authorization")) {
@@ -1335,7 +1335,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
   private async persistSnapshot(
     channelId: string,
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     snapshot: VerifiedChannelState,
   ): Promise<void> {
     await this.store.update(channelId, current => {
@@ -1380,7 +1380,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    */
   private recoveredState(
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     channelId: string,
     snapshot: VerifiedChannelState,
   ): ChannelState {
@@ -1417,7 +1417,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
    */
   private provisionalState(
     raw: BatchPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     channelId: string,
   ): ChannelState {
     if (raw.type !== "deposit") throw new Error(BatchError.CHANNEL_STATE);
@@ -1454,7 +1454,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
   private assertStoredConfig(
     state: ChannelState,
     config: BatchChannelConfig,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): void {
     if (JSON.stringify(state.channelConfig) !== JSON.stringify(config)) {
       throw new Error(BatchError.CHANNEL_STATE);
@@ -1505,7 +1505,10 @@ export class BatchSvmScheme implements SchemeNetworkServer {
  * @param requirements - Requirements that were settled
  * @returns Settle response with channel extras for the client
  */
-function acceptedResponse(state: ChannelState, requirements: PaymentRequirements): SettleResponse {
+function acceptedResponse(
+  state: ChannelState,
+  requirements: PaymentRequirementsV2,
+): SettleResponse {
   return {
     success: true,
     payer: state.payer,

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ExactEvmScheme } from "../../../src/exact/facilitator/scheme";
 import { ExactEvmScheme as ClientExactEvmScheme } from "../../../src/exact/client/scheme";
 import type { ClientEvmSigner, FacilitatorEvmSigner } from "../../../src/signer";
-import { PaymentRequirements, PaymentPayload } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadV2 } from "@x402/core/types";
 import { x402Facilitator } from "@x402/core/facilitator";
 import { registerExactEvmScheme } from "../../../src/exact/facilitator/register";
 import { NETWORKS } from "../../../src/v1";
@@ -115,7 +115,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
   describe("verify", () => {
     it("should run signature verification through the strict primitive (getCode + isValidSignature for contract addresses)", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -131,7 +131,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // Create valid payload structure
       const paymentPayload = await client.createPaymentPayload(2, requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "test", description: "", mimeType: "" },
@@ -151,7 +151,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject if scheme doesn't match", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "intent", // Wrong scheme
         network: "eip155:84532",
         amount: "1000000",
@@ -161,7 +161,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         extra: { name: "USDC", version: "2" },
       };
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           authorization: {
@@ -185,7 +185,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject if missing EIP-712 domain parameters", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -200,7 +200,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         extra: { name: "USDC", version: "2" }, // Client has it
       });
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -213,7 +213,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject if network doesn't match", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -225,7 +225,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
       const paymentPayload = await client.createPaymentPayload(2, requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -240,7 +240,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject if recipient doesn't match payTo", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -252,7 +252,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
       const paymentPayload = await client.createPaymentPayload(2, requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -271,7 +271,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject if amount doesn't match", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -283,7 +283,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
       const paymentPayload = await client.createPaymentPayload(2, requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -303,7 +303,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should include payer in response", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -315,7 +315,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
       const paymentPayload = await client.createPaymentPayload(2, requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -329,7 +329,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
   describe("Permit2 payload verification", () => {
     it("should verify Permit2 payloads with valid signature and simulation success", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -342,7 +342,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // Simulation of settle() on the proxy succeeds (readContract doesn't throw)
       mockFacilitatorSigner.readContract = rcWithSig(undefined);
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -372,7 +372,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject Permit2 payloads when simulation fails and allowance is insufficient", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -406,7 +406,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         return Promise.resolve(BigInt(0));
       });
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -437,7 +437,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject Permit2 payloads with expired deadline", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -447,7 +447,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
       };
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -478,7 +478,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject Permit2 payloads with wrong spender", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -488,7 +488,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
       };
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -519,7 +519,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should reject Permit2 payloads with recipient mismatch", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -529,7 +529,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
       };
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -562,7 +562,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
   describe("Permit2 settlement", () => {
     it("should settle Permit2 payloads successfully", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -575,7 +575,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // settle's re-verify has simulate=false (default), so no simulation readContract needed
       mockFacilitatorSigner.readContract = rcWithSig(undefined);
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -607,7 +607,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should report settlement_pending with the broadcast tx hash when the receipt wait fails", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -622,7 +622,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         .fn()
         .mockRejectedValue(new Error("rpc: timeout waiting for receipt"));
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -654,7 +654,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should fail terminally when the signer reports success without a usable tx hash", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -667,7 +667,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       mockFacilitatorSigner.readContract = rcWithSig(undefined);
       mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue("0xnothash");
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -699,7 +699,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should report settlement_pending when the receipt wait throws a programmer error", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -714,7 +714,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         .fn()
         .mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'status')"));
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -745,7 +745,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should fail Permit2 settlement when signature verification fails", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -761,7 +761,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         .fn()
         .mockImplementation(mockGetCodeEOAPayer("0x036CbD53842c5426634e7929541eC2318f3dCF7e"));
 
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -794,7 +794,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
   describe("EIP-3009 settlement", () => {
     it("should report settlement_pending with the broadcast tx hash when the receipt wait fails", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -805,7 +805,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       };
 
       const paymentPayload = await client.createPaymentPayload(2, requirements);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -826,7 +826,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
   describe("Error cases", () => {
     it("should handle invalid signature format", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -836,7 +836,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         extra: { name: "USDC", version: "2" },
       };
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           authorization: {
@@ -863,7 +863,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("should normalize addresses (case-insensitive)", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -875,7 +875,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
       const paymentPayload = await client.createPaymentPayload(2, requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -894,7 +894,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // Simulation of settleWithPermit on proxy succeeds
       mockFacilitatorSigner.readContract = rcWithSig(undefined);
 
-      const permit2Requirements: PaymentRequirements = {
+      const permit2Requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000",
@@ -913,7 +913,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const paymentPayload = await permit2Client.createPaymentPayload(2, permit2Requirements);
 
       const now = Math.floor(Date.now() / 1000);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: permit2Requirements,
         resource: { url: "https://test.com", description: "", mimeType: "" },
@@ -967,7 +967,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         return Promise.resolve(BigInt(0));
       });
 
-      const permit2Requirements: PaymentRequirements = {
+      const permit2Requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000",
@@ -985,7 +985,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const permit2Client = new ClientExactEvmScheme(permit2ClientSigner);
       const paymentPayload = await permit2Client.createPaymentPayload(2, permit2Requirements);
 
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: permit2Requirements,
         resource: { url: "https://test.com", description: "", mimeType: "" },
@@ -999,7 +999,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     it("should reject EIP-2612 extension with wrong spender", async () => {
       mockFacilitatorSigner.readContract = rcWithSig(undefined);
 
-      const permit2Requirements: PaymentRequirements = {
+      const permit2Requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000",
@@ -1018,7 +1018,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const paymentPayload = await permit2Client.createPaymentPayload(2, permit2Requirements);
 
       const now = Math.floor(Date.now() / 1000);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: permit2Requirements,
         resource: { url: "https://test.com", description: "", mimeType: "" },
@@ -1061,7 +1061,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       return concat([encoded, ERC6492_MAGIC]) as `0x${string}`;
     }
 
-    const erc6492Requirements: PaymentRequirements = {
+    const erc6492Requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000000",
@@ -1077,7 +1077,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     const garbageInnerSig = ("0x" + "00".repeat(65)) as `0x${string}`;
     const erc6492Sig = makeERC6492Sig(factory, factoryCalldata, garbageInnerSig);
 
-    function makeERC6492Payload(sig: `0x${string}`): PaymentPayload {
+    function makeERC6492Payload(sig: `0x${string}`): PaymentPayloadV2 {
       return {
         x402Version: 2,
         payload: {
@@ -1414,7 +1414,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
   });
 
   describe("EIP-2612 Gas Sponsoring - Settlement", () => {
-    const permit2Requirements: PaymentRequirements = {
+    const permit2Requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000",
@@ -1424,7 +1424,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       extra: { assetTransferMethod: "permit2", name: "USDC", version: "2" },
     };
 
-    function makePermit2Payload(extensions?: Record<string, unknown>): PaymentPayload {
+    function makePermit2Payload(extensions?: Record<string, unknown>): PaymentPayloadV2 {
       const now = Math.floor(Date.now() / 1000);
       return {
         x402Version: 2,
@@ -1572,7 +1572,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       `0x095ea7b3000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba3` +
       `ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`;
 
-    const erc20Requirements: PaymentRequirements = {
+    const erc20Requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000",
@@ -1582,7 +1582,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       extra: { assetTransferMethod: "permit2" },
     };
 
-    function makeErc20Permit2Payload(extensions?: Record<string, unknown>): PaymentPayload {
+    function makeErc20Permit2Payload(extensions?: Record<string, unknown>): PaymentPayloadV2 {
       const now = Math.floor(Date.now() / 1000);
       return {
         x402Version: 2,
@@ -1967,7 +1967,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       `0x095ea7b3000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba3` +
       `ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`;
 
-    const erc20Requirements: PaymentRequirements = {
+    const erc20Requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000",
@@ -1977,7 +1977,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       extra: { assetTransferMethod: "permit2" },
     };
 
-    function makeErc20Permit2Payload(extensions?: Record<string, unknown>): PaymentPayload {
+    function makeErc20Permit2Payload(extensions?: Record<string, unknown>): PaymentPayloadV2 {
       const now = Math.floor(Date.now() / 1000);
       return {
         x402Version: 2,
@@ -2272,7 +2272,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     const SETTLE_FACTORY_CALLDATA = "0xdeadbeef" as `0x${string}`;
     const SETTLE_PAYER = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd" as `0x${string}`;
 
-    const settleRequirements: PaymentRequirements = {
+    const settleRequirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000000",
@@ -2293,7 +2293,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       return concat([encoded, ERC6492_MAGIC]) as `0x${string}`;
     }
 
-    function makeSettlePayload(sig: `0x${string}`): PaymentPayload {
+    function makeSettlePayload(sig: `0x${string}`): PaymentPayloadV2 {
       return {
         x402Version: 2,
         payload: {
@@ -2490,7 +2490,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // 65-byte sig fixture — strict primitive will attempt ecrecover. The
       // recovered address won't match SETTLE_PAYER, so sig will be invalid.
       const eoaSig = ("0x" + "aa".repeat(65)) as `0x${string}`;
-      const eoaPayload: PaymentPayload = {
+      const eoaPayload: PaymentPayloadV2 = {
         ...makeSettlePayload(eoaSig),
         payload: {
           authorization: {
@@ -2514,10 +2514,10 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
   describe("asset contract cache", () => {
     async function deployedPayment(): Promise<{
-      payload: PaymentPayload;
-      requirements: PaymentRequirements;
+      payload: PaymentPayloadV2;
+      requirements: PaymentRequirementsV2;
     }> {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -2562,7 +2562,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
 
     it("does not cache a positive asset check when Permit2 fails a cheap pre-check", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000000",
@@ -2571,7 +2571,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         maxTimeoutSeconds: 300,
         extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
       };
-      const permit2Payload: PaymentPayload = {
+      const permit2Payload: PaymentPayloadV2 = {
         x402Version: 2,
         payload: {
           signature: "0xmocksignature",
@@ -2625,7 +2625,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     const amounts = ["1e4", "10000.0", "0x2710", "0.01", "1_000", "+1000", " 1000 "];
 
     async function signedPayload(assetTransferMethod?: "permit2") {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:84532",
         amount: "1000",
@@ -2639,7 +2639,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         },
       };
       const paymentPayload = await client.createPaymentPayload(2, requirements);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: requirements,
         resource: { url: "", description: "", mimeType: "" },
@@ -2690,7 +2690,7 @@ describe("shared Permit2 helpers", () => {
   it("mapSettleError maps known revert strings and truncates unknown ones", () => {
     const payload = {
       accepted: { scheme: "exact", network: "eip155:84532" },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     const payer = "0x1234567890123456789012345678901234567890" as `0x${string}`;
 
     expect(mapSettleError(new Error("Permit2612AmountMismatch"), payload, payer).errorReason).toBe(
@@ -2998,7 +2998,7 @@ describe("x402Facilitator malformed exact EVM payloads", () => {
   const payer = "0x1234567890123456789012345678901234567890";
   const payTo = "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0";
   const asset = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network,
     amount: "1000000",
@@ -3116,7 +3116,7 @@ describe("x402Facilitator malformed exact EVM payloads", () => {
     return { facilitator, getCode };
   }
 
-  function payment(payload: Record<string, unknown>): PaymentPayload {
+  function payment(payload: Record<string, unknown>): PaymentPayloadV2 {
     return {
       x402Version: 2,
       payload,
@@ -3190,7 +3190,7 @@ describe("exact EVM malformed payload field errors", () => {
   const recipient = "0x0987654321098765432109876543210987654321";
   const asset = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
   const nonce = `0x${"11".repeat(32)}`;
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network,
     amount: "100000",
@@ -3290,7 +3290,7 @@ describe("exact EVM malformed payload field errors", () => {
     };
   }
 
-  function payment(body: Record<string, unknown>): PaymentPayload {
+  function payment(body: Record<string, unknown>): PaymentPayloadV2 {
     return {
       x402Version: 2,
       payload: body,

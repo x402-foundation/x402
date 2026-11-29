@@ -7,7 +7,7 @@
  */
 
 import Ajv from "ajv/dist/2020.js";
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 import {
   ERC20_APPROVAL_GAS_SPONSORING,
   type Erc20ApprovalGasSponsoringInfo,
@@ -26,7 +26,7 @@ import { erc20ApprovalGasSponsoringSchema } from "./resourceService";
  * @returns The ERC-20 approval gas sponsoring info, or null if not present
  */
 export function extractErc20ApprovalGasSponsoringInfo(
-  paymentPayload: PaymentPayload,
+  paymentPayload: PaymentPayloadV2,
 ): Erc20ApprovalGasSponsoringInfo | null {
   if (!paymentPayload.extensions) {
     return null;

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ExactKeetaScheme } from "../../src/exact/server/scheme";
 import { KEETA_TESTNET_CAIP2 } from "../../src/constants";
 import { USDC_TESTNET_ADDRESS } from "../../src/defaultAssets";
-import type { Network, PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2 } from "@x402/core/types";
 import { getNewKeetaAccount } from "./utils";
 
 const KEETA_ACCOUNT = getNewKeetaAccount().publicKeyString.toString();
@@ -170,7 +170,7 @@ describe("ExactKeetaServer", () => {
 
   describe("enhancePaymentRequirements", () => {
     it("returns payment requirements unchanged", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: KEETA_TESTNET_CAIP2,
         asset: usdcTestnetAddress,

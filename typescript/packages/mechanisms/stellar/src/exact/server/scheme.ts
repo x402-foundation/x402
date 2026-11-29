@@ -4,7 +4,7 @@ import type {
   AssetAmount,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   MoneyParser,
@@ -97,7 +97,7 @@ export class ExactStellarScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements with `areFeesSponsored` in extra
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -105,7 +105,7 @@ export class ExactStellarScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     // Mark unused parameters to satisfy linter
     void extensionKeys;
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { x402Facilitator } from "../../../src/facilitator/x402Facilitator";
 import { SchemeNetworkFacilitator, FacilitatorContext } from "../../../src/types/mechanisms";
-import { PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "../../../src/types/payments";
 import { VerifyResponse, SettleResponse } from "../../../src/types/facilitator";
 import { Network } from "../../../src/types";
 import { buildPaymentPayload, buildPaymentRequirements } from "../../mocks";
@@ -12,8 +12,10 @@ import { buildPaymentPayload, buildPaymentRequirements } from "../../mocks";
  */
 class TestFacilitator implements SchemeNetworkFacilitator {
   public readonly scheme: string;
-  public verifyCalls: Array<{ payload: PaymentPayload; requirements: PaymentRequirements }> = [];
-  public settleCalls: Array<{ payload: PaymentPayload; requirements: PaymentRequirements }> = [];
+  public verifyCalls: Array<{ payload: PaymentPayloadV2; requirements: PaymentRequirementsV2 }> =
+    [];
+  public settleCalls: Array<{ payload: PaymentPayloadV2; requirements: PaymentRequirementsV2 }> =
+    [];
 
   /**
    *
@@ -43,8 +45,8 @@ class TestFacilitator implements SchemeNetworkFacilitator {
    * @param requirements
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     this.verifyCalls.push({ payload, requirements });
     if (this.verifyResponse instanceof Error) {
@@ -59,8 +61,8 @@ class TestFacilitator implements SchemeNetworkFacilitator {
    * @param requirements
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     this.settleCalls.push({ payload, requirements });
     if (this.settleResponse instanceof Error) {
@@ -560,8 +562,8 @@ describe("x402Facilitator", () => {
         }
 
         async verify(
-          _payload: PaymentPayload,
-          _requirements: PaymentRequirements,
+          _payload: PaymentPayloadV2,
+          _requirements: PaymentRequirementsV2,
           context?: FacilitatorContext,
         ): Promise<VerifyResponse> {
           this.verifyContextExtension = context?.getExtension("bazaar");
@@ -569,8 +571,8 @@ describe("x402Facilitator", () => {
         }
 
         async settle(
-          _payload: PaymentPayload,
-          _requirements: PaymentRequirements,
+          _payload: PaymentPayloadV2,
+          _requirements: PaymentRequirementsV2,
           context?: FacilitatorContext,
         ): Promise<SettleResponse> {
           this.settleContextExtension = context?.getExtension("bazaar");

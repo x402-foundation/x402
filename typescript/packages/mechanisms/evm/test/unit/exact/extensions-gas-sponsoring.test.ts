@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 import {
   EIP2612_GAS_SPONSORING_KEY,
   ERC20_APPROVAL_GAS_SPONSORING_KEY,
@@ -10,7 +10,7 @@ import {
 } from "../../../src/exact/extensions";
 import { PERMIT2_ADDRESS } from "../../../src/constants";
 
-const basePayload = { x402Version: 2, accepted: {}, payload: {} } as PaymentPayload;
+const basePayload = { x402Version: 2, accepted: {}, payload: {} } as PaymentPayloadV2;
 
 describe("gas sponsoring extension extraction", () => {
   it("returns null when extension info is incomplete", () => {
@@ -19,7 +19,7 @@ describe("gas sponsoring extension extraction", () => {
       extensions: {
         [EIP2612_GAS_SPONSORING_KEY]: { info: { from: "0x" + "aa".repeat(20) } },
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     expect(extractEip2612GasSponsoringInfo(payload)).toBeNull();
     expect(
       extractErc20ApprovalGasSponsoringInfo({
@@ -27,7 +27,7 @@ describe("gas sponsoring extension extraction", () => {
         extensions: {
           [ERC20_APPROVAL_GAS_SPONSORING_KEY]: { info: { from: "0x" + "bb".repeat(20) } },
         },
-      } as PaymentPayload),
+      } as PaymentPayloadV2),
     ).toBeNull();
   });
 
@@ -90,7 +90,7 @@ describe("gas sponsoring extension extraction", () => {
           },
         },
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     expect(extractErc20ApprovalGasSponsoringInfo(payload)).toMatchObject({ from, asset: token });
   });
 
@@ -115,7 +115,7 @@ describe("gas sponsoring extension extraction", () => {
           },
         },
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     expect(extractEip2612GasSponsoringInfo(payload)).toMatchObject({ from, asset: token });
   });
 });

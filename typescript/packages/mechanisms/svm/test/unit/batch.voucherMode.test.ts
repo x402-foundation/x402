@@ -1,5 +1,5 @@
 import { generateKeyPairSigner } from "@solana/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -52,7 +52,7 @@ beforeAll(async () => {
   };
 });
 
-function requirements(extra: Record<string, unknown> = {}): PaymentRequirements {
+function requirements(extra: Record<string, unknown> = {}): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: USDC_DEVNET_ADDRESS,

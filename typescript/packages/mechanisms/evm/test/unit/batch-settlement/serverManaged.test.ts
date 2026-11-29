@@ -15,7 +15,7 @@ import {
 } from "../../../src/batch-settlement/server/managed";
 import { InMemoryChannelStorage } from "../../../src/batch-settlement/server/storage";
 import type { ChannelConfig } from "../../../src/batch-settlement/types";
-import type { PaymentPayload, VerifyResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, VerifyResponse } from "@x402/core/types";
 import { privateKeyToAccount } from "viem/accounts";
 import * as Errors from "../../../src/batch-settlement/errors";
 import { computeChannelId as computeChannelIdForNetwork } from "../../../src/batch-settlement/utils";
@@ -67,7 +67,7 @@ function buildManagedServer(
   });
 }
 
-function voucherPayload(channelId: string, maxClaimable = "1000"): PaymentPayload {
+function voucherPayload(channelId: string, maxClaimable = "1000"): PaymentPayloadV2 {
   const config = buildConfig();
   return {
     x402Version: 2,
@@ -81,10 +81,10 @@ function voucherPayload(channelId: string, maxClaimable = "1000"): PaymentPayloa
         signature: "0xdeadbeef",
       },
     },
-  } as PaymentPayload;
+  } as PaymentPayloadV2;
 }
 
-function depositPayload(channelId: string): PaymentPayload {
+function depositPayload(channelId: string): PaymentPayloadV2 {
   const config = buildConfig();
   return {
     x402Version: 2,
@@ -109,10 +109,10 @@ function depositPayload(channelId: string): PaymentPayload {
         },
       },
     },
-  } as PaymentPayload;
+  } as PaymentPayloadV2;
 }
 
-function refundPayload(channelId: string): PaymentPayload {
+function refundPayload(channelId: string): PaymentPayloadV2 {
   const config = buildConfig();
   return {
     x402Version: 2,
@@ -126,11 +126,11 @@ function refundPayload(channelId: string): PaymentPayload {
         signature: "0xdeadbeef",
       },
     },
-  } as PaymentPayload;
+  } as PaymentPayloadV2;
 }
 
 function cancelContext(
-  paymentPayload: PaymentPayload,
+  paymentPayload: PaymentPayloadV2,
   reason:
     | "handler_failed"
     | "handler_threw"
@@ -172,7 +172,7 @@ describe("facilitator-managed server hooks", () => {
           voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdeadbeef" },
           pendingId: "0xclient",
         },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: {
         scheme: "batch-settlement",
         network: NETWORK,
@@ -203,7 +203,7 @@ describe("facilitator-managed server hooks", () => {
           voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdeadbeef" },
           cancel: true,
         },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: {
         scheme: "batch-settlement",
         network: NETWORK,
@@ -234,7 +234,7 @@ describe("facilitator-managed server hooks", () => {
           voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdeadbeef" },
           deposit: { amount: "1000", authorization: {} },
         },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: {
         scheme: "batch-settlement",
         network: NETWORK,
@@ -265,7 +265,7 @@ describe("facilitator-managed server hooks", () => {
           channelConfig: config,
           voucher: { channelId: wrongId, maxClaimableAmount: "1000", signature: "0xdeadbeef" },
         },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: {
         scheme: "batch-settlement",
         network: NETWORK,
@@ -294,7 +294,7 @@ describe("facilitator-managed server hooks", () => {
         x402Version: 2,
         accepted: { scheme: "batch-settlement", network: NETWORK },
         payload: { type: "claim", claims: [] },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: {
         scheme: "batch-settlement",
         network: NETWORK,
@@ -380,7 +380,7 @@ describe("facilitator-managed server hooks", () => {
         voucher: { channelId, maxClaimableAmount: "2000", signature: "0xabc" },
         deposit: { amount: "1000", authorization: {} },
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     server.mergeRequestContext(paymentPayload, {
       channelSnapshot: {
         channelId,
@@ -475,7 +475,7 @@ describe("facilitator-managed server hooks", () => {
         voucher: { channelId, maxClaimableAmount: "5000", signature: "0xdeadbeef" },
         amount: "1000",
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
     server.mergeRequestContext(paymentPayload, {
       pendingId: "0xabc123",
       channelSnapshot: {
@@ -521,7 +521,7 @@ describe("facilitator-managed server hooks", () => {
             channelConfig: config,
             voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdead" },
           },
-        } as PaymentPayload,
+        } as PaymentPayloadV2,
         requirements: { network: NETWORK, amount: "0" } as never,
       } as never),
     ).rejects.toMatchObject({ message: Errors.ErrMissingChannel });
@@ -537,7 +537,7 @@ describe("facilitator-managed server hooks", () => {
         receiver: RECEIVER,
         token: TOKEN,
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
 
     await handleManagedAfterVerify(server, {
       paymentPayload,
@@ -878,7 +878,7 @@ describe("facilitator-managed server hooks", () => {
         channelConfig: config,
         voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdeadbeef" },
       },
-    } as PaymentPayload;
+    } as PaymentPayloadV2;
 
     const directive = await handleManagedAfterVerify(server, {
       paymentPayload,
@@ -1060,7 +1060,7 @@ describe("facilitator-managed server hooks", () => {
         x402Version: 2,
         accepted: { scheme: "batch-settlement", network: NETWORK },
         payload: { type: "claim", claims: [], channelConfig: config },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: { network: NETWORK } as never,
       result: {
         success: true,
@@ -1506,7 +1506,7 @@ describe("facilitator-managed server hooks", () => {
           channelConfig: config,
           voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdeadbeef" },
         },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: {
         scheme: "batch-settlement",
         network: NETWORK,
@@ -1551,7 +1551,7 @@ describe("facilitator-managed server hooks", () => {
             voucher: { channelId, maxClaimableAmount: "5000", signature: "0xdeadbeef" },
             amount: "1000",
           },
-        } as PaymentPayload,
+        } as PaymentPayloadV2,
         requirements: { network } as never,
         result: {
           success: true,
@@ -1608,7 +1608,7 @@ describe("facilitator-managed server hooks", () => {
           voucher: { channelId, maxClaimableAmount: "5000", signature: "0xdeadbeef" },
           amount: "5000",
         },
-      } as PaymentPayload,
+      } as PaymentPayloadV2,
       requirements: { network: NETWORK } as never,
       result: {
         success: true,
@@ -1845,7 +1845,7 @@ describe("facilitator-managed server hooks", () => {
   });
 
   describe("request context release", () => {
-    const stashContext = (server: BatchSettlementEvmScheme, paymentPayload: PaymentPayload) =>
+    const stashContext = (server: BatchSettlementEvmScheme, paymentPayload: PaymentPayloadV2) =>
       server.mergeRequestContext(paymentPayload, { pendingId: "0xpending" });
 
     it("drops the context after a failed settle", async () => {

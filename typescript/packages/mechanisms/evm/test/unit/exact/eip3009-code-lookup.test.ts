@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
 import { verifyEIP3009 } from "../../../src/exact/facilitator/eip3009";
@@ -14,7 +14,7 @@ const PAYER = "0xabcA8d06A3925a6C06D142788a1A90ae431ccB00" as const;
 const PAY_TO = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C" as const;
 const ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as const;
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: "eip155:84532",
@@ -26,7 +26,7 @@ function requirements(): PaymentRequirements {
   };
 }
 
-function payload(req: PaymentRequirements): PaymentPayload {
+function payload(req: PaymentRequirementsV2): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: req,

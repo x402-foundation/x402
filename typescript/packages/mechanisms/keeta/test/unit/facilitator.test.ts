@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import * as KeetaNet from "@keetanetwork/keetanet-client";
 import { KeyPairKeyAlgorithm } from "@keetanetwork/keetanet-client/lib/account";
 import { BlockOperations } from "@keetanetwork/keetanet-client/lib/block/operations";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { getNewKeetaAccount } from "./utils";
 import { ExactKeetaScheme } from "../../src/exact/facilitator/scheme";
 import { KEETA_MAINNET_CAIP2, KEETA_TESTNET_CAIP2 } from "../../src/constants";
@@ -83,7 +83,7 @@ describe("ExactKeetaFacilitator", () => {
     [Symbol.asyncDispose]: () => Promise<void>;
   };
 
-  function createValidPayload(blockStr?: string): PaymentPayload {
+  function createValidPayload(blockStr?: string): PaymentPayloadV2 {
     return {
       x402Version: 2,
       accepted: {
@@ -105,8 +105,8 @@ describe("ExactKeetaFacilitator", () => {
   }
 
   function createValidRequirements(
-    overrides: Partial<PaymentRequirements> = {},
-  ): PaymentRequirements {
+    overrides: Partial<PaymentRequirementsV2> = {},
+  ): PaymentRequirementsV2 {
     return {
       scheme: "exact",
       network: KEETA_TESTNET_CAIP2,

@@ -411,12 +411,12 @@ describe("x402 Schemas", () => {
     });
 
     describe("PaymentRequiredSchema (discriminated union)", () => {
-      it("should accept V1 PaymentRequired", () => {
+      it("should accept V1 PaymentRequiredV2", () => {
         const result = PaymentRequiredSchema.safeParse(validPaymentRequiredV1);
         expect(result.success).toBe(true);
       });
 
-      it("should accept V2 PaymentRequired", () => {
+      it("should accept V2 PaymentRequiredV2", () => {
         const result = PaymentRequiredSchema.safeParse(validPaymentRequiredV2);
         expect(result.success).toBe(true);
       });
@@ -429,12 +429,12 @@ describe("x402 Schemas", () => {
     });
 
     describe("PaymentPayloadSchema (discriminated union)", () => {
-      it("should accept V1 PaymentPayload", () => {
+      it("should accept V1 PaymentPayloadV2", () => {
         const result = PaymentPayloadSchema.safeParse(validPaymentPayloadV1);
         expect(result.success).toBe(true);
       });
 
-      it("should accept V2 PaymentPayload", () => {
+      it("should accept V2 PaymentPayloadV2", () => {
         const result = PaymentPayloadSchema.safeParse(validPaymentPayloadV2);
         expect(result.success).toBe(true);
       });

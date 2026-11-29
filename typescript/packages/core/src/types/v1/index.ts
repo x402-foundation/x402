@@ -30,19 +30,28 @@ export type PaymentPayloadV1 = {
 
 // Facilitator Requests/Responses
 export type VerifyRequestV1 = {
-  x402Version: number;
+  x402Version: 1;
   paymentPayload: PaymentPayloadV1;
   paymentRequirements: PaymentRequirementsV1;
 };
 
 export type SettleRequestV1 = {
-  x402Version: number;
+  x402Version: 1;
   paymentPayload: PaymentPayloadV1;
   paymentRequirements: PaymentRequirementsV1;
 };
 
-export type SettleResponseV1 = {
-  success: boolean;
+export type SettleSuccessResponseV1 = {
+  success: true;
+  errorReason?: never;
+  errorMessage?: never;
+  payer?: string;
+  transaction: string;
+  network: Network;
+};
+
+export type SettleFailureResponseV1 = {
+  success: false;
   errorReason?: string;
   errorMessage?: string;
   payer?: string;
@@ -50,9 +59,11 @@ export type SettleResponseV1 = {
   network: Network;
 };
 
+export type SettleResponseV1 = SettleSuccessResponseV1 | SettleFailureResponseV1;
+
 export type SupportedResponseV1 = {
   kinds: {
-    x402Version: number;
+    x402Version: 1;
     scheme: string;
     network: Network;
     extra?: Record<string, unknown>;

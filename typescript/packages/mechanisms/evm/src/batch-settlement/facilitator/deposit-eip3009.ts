@@ -1,4 +1,4 @@
-import { PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import { PaymentRequirementsV2, VerifyResponse } from "@x402/core/types";
 import { getAddress, isAddressEqual, parseErc6492Signature } from "viem";
 import { FacilitatorEvmSigner } from "../../signer";
 import { BatchSettlementDepositPayload } from "../types";
@@ -70,7 +70,7 @@ export function buildEip3009DepositCollectorData(
 export async function verifyEip3009DepositAuthorization(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementDepositPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   chainId: number,
   allowedFactories: string[] = [],
 ): Promise<Erc3009DepositVerifyResult> {

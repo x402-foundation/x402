@@ -1,4 +1,4 @@
-import { SettleResponse, PaymentRequirements } from "@x402/core/types";
+import { SettleResponse, PaymentRequirementsV2 } from "@x402/core/types";
 import { encodeFunctionData, getAddress, isAddressEqual, type Log } from "viem";
 import { FacilitatorEvmSigner } from "../../signer";
 import type {
@@ -181,7 +181,7 @@ function deriveRefundState(
 export async function executeRefundWithSignature(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementEnrichedRefundPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   authorizerSigner: AuthorizerSigner | undefined,
   dataSuffix?: `0x${string}`,
   delegatedRefund = false,

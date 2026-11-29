@@ -3,7 +3,7 @@
  * the Mirror Node and the SDK, and payloads carrying MockTransferExecutor authorizations.
  */
 import { randomBytes } from "node:crypto";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   AccountAllowanceApproveTransaction,
   AccountCreateTransaction,
@@ -144,12 +144,12 @@ export function createFacilitator(
   if (recorded) {
     for (const op of ["verify", "settle"] as const) {
       const run = scheme[op].bind(scheme) as (
-        payload: PaymentPayload,
-        requirements: PaymentRequirements,
+        payload: PaymentPayloadV2,
+        requirements: PaymentRequirementsV2,
       ) => Promise<unknown>;
       (scheme as unknown as Record<string, unknown>)[op] = async (
-        payload: PaymentPayload,
-        requirements: PaymentRequirements,
+        payload: PaymentPayloadV2,
+        requirements: PaymentRequirementsV2,
       ) => {
         const before = submits.length;
         const response = await asFacilitatorCall(() => run(payload, requirements));
@@ -196,7 +196,7 @@ export type PaymentOptions = {
 export async function createPayment(
   env: LiveEnv,
   options: PaymentOptions,
-): Promise<{ payload: PaymentPayload; requirements: PaymentRequirements }> {
+): Promise<{ payload: PaymentPayloadV2; requirements: PaymentRequirementsV2 }> {
   const mirrorNodeUrl = env.mirrorNodeUrl ?? DEFAULT_MIRROR;
   const amount = options.amount ?? DEFAULT_AMOUNT;
   const resolve = createHederaResolveEvmAddress({ mirrorNodeUrl: env.mirrorNodeUrl });
@@ -220,7 +220,7 @@ export async function createPayment(
     binding,
     validBefore: options.validBefore,
   });
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: NETWORK,
     amount: amount.toString(),
@@ -551,7 +551,7 @@ export async function createSignedPayment(
     signedAmount?: bigint;
     validBefore?: bigint;
   } = {},
-): Promise<{ payload: PaymentPayload; requirements: PaymentRequirements }> {
+): Promise<{ payload: PaymentPayloadV2; requirements: PaymentRequirementsV2 }> {
   const amount = options.amount ?? DEFAULT_AMOUNT;
   const resolve = createHederaResolveEvmAddress({ mirrorNodeUrl: env.mirrorNodeUrl });
   const to = await resolve({ account: env.payTo, network: NETWORK });
@@ -597,7 +597,7 @@ export async function createSignedPayment(
     word("40") + // signature length
     signature;
 
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: NETWORK,
     amount: amount.toString(),

@@ -2,7 +2,7 @@ import {
   AssetAmount,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   MoneyParser,
@@ -61,7 +61,7 @@ export class ExactTvmScheme implements SchemeNetworkServer {
   }
 
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     _supportedKind: {
       x402Version: number;
       scheme: string;
@@ -69,7 +69,7 @@ export class ExactTvmScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
     const extra = {
       ...(paymentRequirements.extra ?? {}),

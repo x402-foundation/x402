@@ -1,6 +1,6 @@
 /** Client-side check of a corrective 402's channel snapshot (spec section 4.6). */
 
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { parseU64 } from "../../payment-channels/open";
 import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment-channels/voucher";
@@ -42,7 +42,7 @@ export interface AdoptableCorrectiveState {
 export async function checkCorrectiveState(args: {
   channelId: string;
   channelConfig: Pick<BatchChannelConfig, "payerAuthorizer">;
-  accept: Pick<PaymentRequirements, "extra">;
+  accept: Pick<PaymentRequirementsV2, "extra">;
   deposit?: bigint | undefined;
 }): Promise<AdoptableCorrectiveState> {
   const state = args.accept.extra?.channelState;

@@ -3,7 +3,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SupportedKind,
@@ -95,10 +95,10 @@ export class ExactCasperScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements.
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: SupportedKind,
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     if (!isValidContractPackageHash(paymentRequirements.asset)) {
       throw new Error(`${ErrInvalidAsset}: ${paymentRequirements.asset}`);
     }

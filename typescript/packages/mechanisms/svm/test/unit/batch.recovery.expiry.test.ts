@@ -13,7 +13,7 @@ import {
   signTransactionMessageWithSigners,
   type Signature,
 } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { BatchError } from "../../src/batch-settlement/errors";
@@ -64,7 +64,7 @@ beforeAll(async () => {
   signature = getSignatureFromTransaction(signed);
 });
 
-function requirements(payTo = USDC_MAINNET_ADDRESS): PaymentRequirements {
+function requirements(payTo = USDC_MAINNET_ADDRESS): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,
@@ -269,7 +269,7 @@ describe("ambiguous payout attribution", () => {
       type: "settle",
       channels: [{ channelId: CHANNEL_ID, channelConfig: channelConfig() }],
     };
-    const payment = { accepted: requirements(payTo), payload, x402Version: 2 } as PaymentPayload;
+    const payment = { accepted: requirements(payTo), payload, x402Version: 2 } as PaymentPayloadV2;
 
     const response = await scheme.settleDistributions(payment, payload, requirements(payTo));
 

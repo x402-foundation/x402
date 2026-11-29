@@ -4,8 +4,8 @@ import { x402Facilitator } from "@x402/core/facilitator";
 import { FacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -130,7 +130,7 @@ class SvmFacilitatorClient implements FacilitatorClient {
    * @param requirements - Requirements to verify against
    * @returns The facilitator's verification result
    */
-  verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse> {
+  verify(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<VerifyResponse> {
     return this.facilitator.verify(payload, requirements);
   }
 
@@ -139,7 +139,7 @@ class SvmFacilitatorClient implements FacilitatorClient {
    * @param requirements - Requirements to settle against
    * @returns The facilitator's settlement result
    */
-  settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse> {
+  settle(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<SettleResponse> {
     return this.facilitator.settle(payload, requirements);
   }
 
@@ -200,7 +200,7 @@ describe("batch-settlement SVM onchain", () => {
       return { client, clientScheme, server, store };
     }
 
-    function accepts(): PaymentRequirements[] {
+    function accepts(): PaymentRequirementsV2[] {
       return [
         {
           amount: PRICE,
@@ -531,7 +531,7 @@ describe("batch-settlement SVM onchain", () => {
           serverSignedChannelsPolicy: { allowedOperators: [voucherOperator.address] },
         });
         const client = new x402Client().register(NETWORK, clientScheme);
-        const accepts: PaymentRequirements[] = [
+        const accepts: PaymentRequirementsV2[] = [
           {
             amount: PRICE,
             asset: USDC_DEVNET_ADDRESS,

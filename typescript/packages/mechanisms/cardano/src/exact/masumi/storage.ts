@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 /**
  * One issued Masumi 402, keyed by the `termsDigest` the seller signed.
@@ -10,7 +10,7 @@ import type { PaymentRequirements } from "@x402/core/types";
 export interface MasumiTerms {
   termsDigest: string;
   /** Requirements exactly as served in the 402. */
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   /** Canonical transaction id bound to these terms by the first paid retry. */
   claimedTxHash?: string;
 }

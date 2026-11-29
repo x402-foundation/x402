@@ -7,19 +7,19 @@
 
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   ResourceInfo,
   SettleResponse,
 } from "@x402/core/types";
 import {
-  CompletedSettlement,
+  type CompletedBeforeHandlerSettlement,
+  type InitializedResourceServer,
   isAfterSettleAborted,
   resolveFailurePathSettlement,
   resolvePaymentFlow,
   resolvePaymentFlowPhases,
   snapshotPaymentRequirementsList,
-  x402ResourceServer,
 } from "@x402/core/server";
 
 import type {
@@ -51,7 +51,7 @@ export interface PaymentWrapperConfig {
    * - maxTimeoutSeconds: Payment timeout (optional)
    * - extra: Scheme-specific data (optional)
    */
-  accepts: PaymentRequirements[];
+  accepts: PaymentRequirementsV2[];
 
   /** Resource metadata for the tool */
   resource?: {
@@ -189,7 +189,7 @@ export type MCPToolCallback<TArgs = Record<string, unknown>> = (
  * ```
  */
 export function createPaymentWrapper(
-  resourceServer: x402ResourceServer,
+  resourceServer: InitializedResourceServer,
   config: PaymentWrapperConfig,
 ): <TArgs extends Record<string, unknown>>(
   handler: PaymentWrappedHandler<TArgs>,
@@ -278,7 +278,7 @@ function meteredSettlementAmount(verifiedAmount: string, amount: unknown): strin
  * @returns Wrapped MCP tool result
  */
 async function processPaidToolCall<TArgs extends Record<string, unknown>>(
-  resourceServer: x402ResourceServer,
+  resourceServer: InitializedResourceServer,
   config: PaymentWrapperConfig,
   handler: PaymentWrappedHandler<TArgs>,
   args: TArgs,
@@ -360,10 +360,9 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
 
   const extMap = config.extensions ?? {};
   const flow = resourceServer.getPaymentFlow(paymentPayload, paymentRequirements);
-  const phases = resolvePaymentFlowPhases(flow);
 
   // Hooks see a copy so amount edits do not rewrite the verified terms used to cancel.
-  const hookRequirements: PaymentRequirements = { ...paymentRequirements };
+  const hookRequirements: PaymentRequirementsV2 = { ...paymentRequirements };
   const hookContext: ServerHookContext = {
     toolName,
     arguments: args,
@@ -403,9 +402,9 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
     );
   }
 
-  let beforeHandlerSettlement: CompletedSettlement | undefined;
+  let beforeHandlerSettlement: CompletedBeforeHandlerSettlement | undefined;
 
-  if (phases.settleBeforeHandler) {
+  if (flow === "upfront" || flow === "escrow") {
     try {
       const beforeSettle = await resourceServer.settlePayment(
         paymentPayload,
@@ -453,6 +452,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
   // Re-bind after the null checks. A nested function does not keep that narrowing.
   const verifiedPayload = paymentPayload;
   const verifiedRequirements = paymentRequirements;
+  const verifiedResult = verifyResult;
 
   /**
    * Cancel a verified payment after metering or a failed tool result.
@@ -475,7 +475,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
       const settled = await cancellationDispatcher.cancel(
         meteringError === undefined
           ? { reason: "handler_failed" }
-          : { reason: "after_verify_aborted", error: meteringError },
+          : { reason: "after_verify_aborted", verifyResult: verifiedResult },
       );
       cancellationCompleted = true;
       if (settled) {
@@ -675,16 +675,16 @@ function createSkipHandlerResult(body: unknown): WrappedToolResult {
  * @returns Tool result including `_meta` with settlement details, or a settlement-failure error result.
  */
 async function settlePaymentResult(
-  resourceServer: x402ResourceServer,
+  resourceServer: InitializedResourceServer,
   toolName: string,
   config: PaymentWrapperConfig,
   hookContext: ServerHookContext,
-  paymentPayload: PaymentPayload,
-  paymentRequirements: PaymentRequirements,
+  paymentPayload: PaymentPayloadV2,
+  paymentRequirements: PaymentRequirementsV2,
   extMap: Record<string, unknown>,
   transportContext: MCPPaymentTransportContext,
   result: WrappedToolResult | ToolResult,
-  beforeHandlerSettlement?: CompletedSettlement,
+  beforeHandlerSettlement?: CompletedBeforeHandlerSettlement,
 ): Promise<WrappedToolResult> {
   try {
     const flow =
@@ -804,12 +804,12 @@ function buildToolResourceInfo(toolName: string, config: PaymentWrapperConfig): 
  * @returns Promise resolving to structured 402 error result with payment requirements
  */
 async function createPaymentRequiredResult(
-  resourceServer: x402ResourceServer,
+  resourceServer: InitializedResourceServer,
   toolName: string,
   config: PaymentWrapperConfig,
   errorMessage: string,
   transportContext?: MCPPaymentTransportContext,
-  paymentPayload?: PaymentPayload,
+  paymentPayload?: PaymentPayloadV2,
 ): Promise<WrappedToolResult> {
   const resourceInfo = buildToolResourceInfo(toolName, config);
   // Enrichers may mutate Extra in place (e.g. batch-settlement channelState).
@@ -849,7 +849,7 @@ async function createPaymentRequiredResult(
  * @returns Promise resolving to structured 402 error result with settlement failure info
  */
 async function createSettlementFailedResult(
-  resourceServer: x402ResourceServer,
+  resourceServer: InitializedResourceServer,
   toolName: string,
   config: PaymentWrapperConfig,
   errorMessage: string,

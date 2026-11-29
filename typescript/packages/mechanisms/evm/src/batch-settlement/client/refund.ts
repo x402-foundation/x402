@@ -1,9 +1,9 @@
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from "@x402/core/http";
 import { x402Client, x402HTTPClient } from "@x402/core/client";
 import type {
-  PaymentPayload,
-  PaymentRequired,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
   SettleResponse,
 } from "@x402/core/types";
 import { BATCH_SETTLEMENT_SCHEME } from "../constants";
@@ -28,8 +28,8 @@ const NON_RECOVERABLE_REFUND_ERRORS: ReadonlySet<string> = new Set([
 ]);
 
 interface RefundRequirementsProbe {
-  paymentRequired: PaymentRequired;
-  requirements: PaymentRequirements;
+  paymentRequired: PaymentRequiredV2;
+  requirements: PaymentRequirementsV2;
 }
 
 /**
@@ -190,10 +190,10 @@ async function executeRefund(
  */
 async function buildRefundPaymentPayload(
   ctx: BatchSettlementClientDeps,
-  paymentRequired: PaymentRequired,
-  requirements: PaymentRequirements,
+  paymentRequired: PaymentRequiredV2,
+  requirements: PaymentRequirementsV2,
   refundAmount: string | undefined,
-): Promise<PaymentPayload> {
+): Promise<PaymentPayloadV2> {
   const config = buildChannelConfig(ctx, requirements);
   const channelId = computeChannelId(config, requirements.network);
   const key = channelId.toLowerCase();
@@ -245,7 +245,7 @@ async function buildRefundPaymentPayload(
  */
 function createRefundHttpClient(
   ctx: BatchSettlementClientDeps,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): x402HTTPClient {
   const client = new x402Client().register(requirements.network, {
     scheme: BATCH_SETTLEMENT_SCHEME,
@@ -284,7 +284,7 @@ function getNonRecoverableRefundFailure(response: Response): string | undefined 
  * @returns The decoded {@link PaymentRequired} payload.
  * @throws When the header is missing.
  */
-function getRefundPaymentRequired(response: Response): PaymentRequired {
+function getRefundPaymentRequired(response: Response): PaymentRequiredV2 {
   const requiredHeader = response.headers.get("PAYMENT-REQUIRED");
   if (!requiredHeader) {
     throw new Error("Refund 402 missing PAYMENT-REQUIRED header");

@@ -1,6 +1,6 @@
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -43,8 +43,8 @@ type AssetTransferMethodSelection =
  * Verify and settle for one asset transfer method.
  */
 type AssetTransferMethodHandler = {
-  verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
-  settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse>;
+  verify(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<VerifyResponse>;
+  settle(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<SettleResponse>;
 };
 
 /**
@@ -57,8 +57,8 @@ type AssetTransferMethodHandler = {
  * @returns The method, or the reason no method applies
  */
 function selectAssetTransferMethod(
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
 ): AssetTransferMethodSelection {
   const method = resolveHederaAssetTransferMethod(requirements.extra);
   const accepted = resolveHederaAssetTransferMethod(payload.accepted.extra);
@@ -198,8 +198,8 @@ export class ExactHederaScheme implements SchemeNetworkFacilitator {
    * @returns Verification result
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const selection = selectAssetTransferMethod(payload, requirements);
     if (selection.method === null) {
@@ -216,8 +216,8 @@ export class ExactHederaScheme implements SchemeNetworkFacilitator {
    * @returns Settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const selection = selectAssetTransferMethod(payload, requirements);
     if (selection.method === null) {

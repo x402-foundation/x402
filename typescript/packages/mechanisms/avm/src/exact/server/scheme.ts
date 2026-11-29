@@ -8,7 +8,7 @@ import type {
   AssetAmount,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   MoneyParser,
@@ -116,7 +116,7 @@ export class ExactAvmScheme implements SchemeNetworkServer {
    * @returns Payment requirements ready to be sent to clients
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -124,7 +124,7 @@ export class ExactAvmScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     // Mark unused parameter
     void extensionKeys;
 

@@ -1,5 +1,5 @@
 import { address, generateKeyPairSigner } from "@solana/kit";
-import type { PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { describe, expect, it, vi } from "vitest";
 
 import { BatchError } from "../../src/batch-settlement/errors";
@@ -69,10 +69,10 @@ type RedemptionPayload = {
 
 /** Records what the worker submitted, answering however the test asks. */
 function recorder(answer: (payload: RedemptionPayload) => SettleResponse = recovered) {
-  const submitted: { type: string; channels: string[]; accepted?: PaymentRequirements }[] = [];
+  const submitted: { type: string; channels: string[]; accepted?: PaymentRequirementsV2 }[] = [];
   const settle = async (
-    request: { payload: unknown; accepted: PaymentRequirements },
-    requirements: PaymentRequirements,
+    request: { payload: unknown; accepted: PaymentRequirementsV2 },
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> => {
     const raw = request.payload as RedemptionPayload;
     submitted.push({

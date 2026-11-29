@@ -1,4 +1,4 @@
-import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequiredV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { getAddress, recoverTypedDataAddress } from "viem";
 import { BATCH_SETTLEMENT_SCHEME, voucherTypes } from "../constants";
 import type { BatchSettlementClientContext } from "./storage";
@@ -30,7 +30,7 @@ import type { BatchSettlementChannelStateExtra, BatchSettlementVoucherStateExtra
  */
 export async function processCorrectivePaymentRequired(
   deps: BatchSettlementClientDeps,
-  paymentRequired: PaymentRequired,
+  paymentRequired: PaymentRequiredV2,
 ): Promise<boolean> {
   if (
     paymentRequired.error !== Errors.ErrCumulativeAmountMismatch &&
@@ -71,7 +71,7 @@ export async function processCorrectivePaymentRequired(
  */
 export async function recoverFromSignature(
   deps: BatchSettlementClientDeps,
-  accept: PaymentRequirements,
+  accept: PaymentRequirementsV2,
   channelState: BatchSettlementChannelStateExtra,
   voucherState: BatchSettlementVoucherStateExtra,
 ): Promise<boolean> {
@@ -149,7 +149,7 @@ export async function recoverFromSignature(
  */
 export async function recoverFromOnChainState(
   deps: BatchSettlementClientDeps,
-  accept: PaymentRequirements,
+  accept: PaymentRequirementsV2,
 ): Promise<boolean> {
   if (!deps.signer.readContract) {
     return false;

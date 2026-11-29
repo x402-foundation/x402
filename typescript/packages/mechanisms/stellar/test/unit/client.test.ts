@@ -5,7 +5,7 @@ import { ExactStellarScheme } from "../../src/exact/client/scheme";
 import * as stellarUtils from "../../src/utils";
 import type { ClientStellarSigner } from "../../src/signer";
 import type { RpcConfig } from "../../src/utils";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const { mockAssembledTransactionBuild } = vi.hoisted(() => ({
   mockAssembledTransactionBuild: vi.fn(),
@@ -46,7 +46,7 @@ describe("ExactStellarScheme", () => {
     signAuthEntry: vi.fn().mockResolvedValue({ signedAuthEntry: "signed" }),
   };
 
-  const validPaymentReq: PaymentRequirements = {
+  const validPaymentReq: PaymentRequirementsV2 = {
     scheme: "exact",
     network: STELLAR_TESTNET_CAIP2,
     amount: "1000000",
@@ -116,7 +116,10 @@ describe("ExactStellarScheme", () => {
       }
 
       await expect(
-        client.createPaymentPayload(2, { ...validPaymentReq, ...overrides } as PaymentRequirements),
+        client.createPaymentPayload(2, {
+          ...validPaymentReq,
+          ...overrides,
+        } as PaymentRequirementsV2),
       ).rejects.toThrow(expectedError);
     });
 
@@ -129,7 +132,7 @@ describe("ExactStellarScheme", () => {
       const pubnetReq = {
         ...validPaymentReq,
         network: STELLAR_PUBNET_CAIP2,
-      } as PaymentRequirements;
+      } as PaymentRequirementsV2;
       vi.mocked(stellarUtils.getRpcUrl).mockReturnValueOnce("https://mainnet-rpc.example.com");
       setupSuccessfulTransaction();
 
@@ -186,7 +189,7 @@ describe("ExactStellarScheme", () => {
       const pubnetReq = {
         ...validPaymentReq,
         network: STELLAR_PUBNET_CAIP2,
-      } as PaymentRequirements;
+      } as PaymentRequirementsV2;
       vi.mocked(stellarUtils.getRpcUrl).mockImplementation(
         (network: string, rpcConfig?: RpcConfig) => {
           if (network === STELLAR_PUBNET_CAIP2 && !rpcConfig?.url) {
@@ -244,7 +247,7 @@ describe("ExactStellarScheme", () => {
       async (_, network, passphrase, rpcUrl, rpcConfig) => {
         const client = new ExactStellarScheme(mockSigner, rpcConfig);
         setupSuccessfulTransaction();
-        const req = { ...validPaymentReq, network } as PaymentRequirements;
+        const req = { ...validPaymentReq, network } as PaymentRequirementsV2;
         vi.mocked(stellarUtils.getRpcUrl).mockReturnValue(rpcUrl);
 
         const result = await client.createPaymentPayload(2, req);

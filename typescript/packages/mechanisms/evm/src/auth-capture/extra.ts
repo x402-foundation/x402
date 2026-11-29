@@ -1,5 +1,5 @@
 import { getAddress, isAddress, isAddressEqual, zeroAddress } from "viem";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { getEvmChainId } from "../utils";
 import { extraAddress, isNonZeroAddress } from "./nonce";
 import type {
@@ -346,7 +346,7 @@ export function resolveSettleTarget(extra: NormalizedAuthCaptureExtra): `0x${str
 export function verifyCommon(
   payloadScheme: string,
   payloadNetwork: string,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   scheme: string,
   submitters: readonly `0x${string}`[],
   config: AuthCaptureFacilitatorConfig | undefined,

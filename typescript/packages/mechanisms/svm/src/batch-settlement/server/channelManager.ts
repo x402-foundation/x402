@@ -11,7 +11,7 @@ import { address, type MessagePartialSigner } from "@solana/kit";
 import { getChannelDecoder } from "../../payment-channels/generated/accounts/channel";
 import { PAYMENT_CHANNELS_PROGRAM_ID } from "../../payment-channels/onchain";
 import { createRpcClient } from "../../utils";
-import type { Network, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 
 import { signCloseAuthorization } from "../closeAuthorization";
 import { BatchError } from "../errors";
@@ -33,8 +33,8 @@ const U64_MAX = (1n << 64n) - 1n;
 
 /** Submits a server-authored redemption payload; normally a facilitator. */
 export type RedemptionSettler = (
-  payload: { x402Version: number; payload: unknown; accepted: PaymentRequirements },
-  requirements: PaymentRequirements,
+  payload: { x402Version: number; payload: unknown; accepted: PaymentRequirementsV2 },
+  requirements: PaymentRequirementsV2,
 ) => Promise<SettleResponse>;
 
 /** Outcome of a successful onchain claim batch. */
@@ -250,7 +250,7 @@ export class BatchChannelManager {
    */
   private async claimBatch(
     batch: ChannelState[],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     result: { claimed: string[]; sealed: string[] },
     resynced = false,
   ): Promise<void> {
@@ -412,7 +412,7 @@ export class BatchChannelManager {
    */
   private async resyncClaim(
     batch: ChannelState[],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     response: SettleResponse,
     result: { claimed: string[]; sealed: string[] },
     resynced: boolean,
@@ -631,7 +631,7 @@ export class BatchChannelManager {
    */
   private async distributeBatch(
     batch: ChannelState[],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     resynced: boolean,
   ): Promise<string[]> {
     const response = await this.config.settle(
@@ -708,7 +708,7 @@ export class BatchChannelManager {
    */
   private async resyncDistribute(
     batch: ChannelState[],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     response: SettleResponse,
     resynced: boolean,
   ): Promise<string[]> {
@@ -1013,7 +1013,7 @@ export class BatchChannelManager {
    * @param channel - Channel to redeem
    * @returns Requirements for that channel
    */
-  private termsFor(channel: ChannelState): PaymentRequirements {
+  private termsFor(channel: ChannelState): PaymentRequirementsV2 {
     const { channelConfig } = channel;
     const serverSigned = channelConfig.voucherSigner === "server";
     return {
@@ -1043,10 +1043,10 @@ export class BatchChannelManager {
    */
   private groupByTerms(
     channels: ChannelState[],
-  ): { requirements: PaymentRequirements; channels: ChannelState[] }[] {
+  ): { requirements: PaymentRequirementsV2; channels: ChannelState[] }[] {
     const groups = new Map<
       string,
-      { requirements: PaymentRequirements; channels: ChannelState[] }
+      { requirements: PaymentRequirementsV2; channels: ChannelState[] }
     >();
     for (const channel of channels) {
       const requirements = this.termsFor(channel);

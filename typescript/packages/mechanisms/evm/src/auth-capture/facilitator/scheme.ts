@@ -12,8 +12,8 @@
 
 import type {
   FacilitatorContext,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -167,8 +167,8 @@ export class AuthCaptureEvmScheme implements SchemeNetworkFacilitator {
    * @returns A `VerifyResponse` with `isValid` and, on failure, a stable `invalidReason`.
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<VerifyResponse> {
     const raw = payload.payload;
@@ -200,8 +200,8 @@ export class AuthCaptureEvmScheme implements SchemeNetworkFacilitator {
    *          success), and a stable `errorReason` (on failure).
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const raw = payload.payload;

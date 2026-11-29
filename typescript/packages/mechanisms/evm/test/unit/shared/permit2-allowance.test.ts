@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { zeroAddress } from "viem";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   verifyPermit2Allowance,
   validateEip2612PermitForPayment,
@@ -13,7 +13,7 @@ import type { FacilitatorEvmSigner } from "../../../src/signer";
 const PAYER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as `0x${string}`;
 const TOKEN = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as `0x${string}`;
 
-const requirements: PaymentRequirements = {
+const requirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "eip155:84532",
   amount: "1000000",
@@ -23,7 +23,7 @@ const requirements: PaymentRequirements = {
   extra: {},
 };
 
-const basePayload = { x402Version: 2, accepted: requirements, payload: {} } as PaymentPayload;
+const basePayload = { x402Version: 2, accepted: requirements, payload: {} } as PaymentPayloadV2;
 
 function eip2612Payload(from = PAYER) {
   const future = String(Math.floor(Date.now() / 1000) + 3600);
@@ -44,7 +44,7 @@ function eip2612Payload(from = PAYER) {
         },
       },
     },
-  } as PaymentPayload;
+  } as PaymentPayloadV2;
 }
 
 function mockSigner(allowance: bigint | "throw"): FacilitatorEvmSigner {
