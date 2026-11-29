@@ -136,26 +136,53 @@ func TestPaywallBuilder_Build(t *testing.T) {
 	})
 }
 
-func TestPaywallBuilder_RendersSelectedRequirement(t *testing.T) {
-	solana := makePaymentRequired("solana:mainnet").Accepts[0]
-	solana.Amount = "5000000"
-	evm := makePaymentRequired("eip155:8453").Accepts[0]
-	paymentRequired := makePaymentRequired("eip155:8453")
-	paymentRequired.Accepts = []types.PaymentRequirements{solana, evm}
+type acceptsCapturingHandler struct {
+	prefix    string
+	gotReq    types.PaymentRequirements
+	gotAccept []string
+}
 
-	provider := NewPaywallBuilder().WithNetwork(&EVMPaywallHandler{}).Build()
-	got := provider.GenerateHTML(paymentRequired, nil)
+func (h *acceptsCapturingHandler) Supports(req types.PaymentRequirements) bool {
+	return strings.HasPrefix(req.Network, h.prefix)
+}
 
-	evmIdx := strings.Index(got, `"network":"eip155:8453"`)
-	solanaIdx := strings.Index(got, `"network":"solana:mainnet"`)
-	if evmIdx < 0 || solanaIdx < 0 || evmIdx > solanaIdx {
-		t.Errorf("expected the EVM requirement first in the embedded accepts (evm at %d, solana at %d)", evmIdx, solanaIdx)
+func (h *acceptsCapturingHandler) GenerateHTML(req types.PaymentRequirements, paymentRequired types.PaymentRequired, _ *PaywallConfig) string {
+	h.gotReq = req
+	h.gotAccept = nil
+	for _, r := range paymentRequired.Accepts {
+		h.gotAccept = append(h.gotAccept, r.Network)
 	}
-	if !strings.Contains(got, "amount: 1.000000") {
-		t.Error("expected the EVM requirement's amount, not the Solana one")
+	return "<captured>"
+}
+
+func TestPaywallBuilder_AcceptsOrderPassedToHandler(t *testing.T) {
+	tests := []struct {
+		name     string
+		accepts  []string
+		expected []string
+	}{
+		{"moves the selected requirement to the front", []string{"solana:mainnet", "eip155:8453"}, []string{"eip155:8453", "solana:mainnet"}},
+		{"keeps the order when the first requirement has a handler", []string{"eip155:8453", "solana:mainnet"}, []string{"eip155:8453", "solana:mainnet"}},
 	}
-	if paymentRequired.Accepts[0].Network != "solana:mainnet" {
-		t.Error("expected the caller's accepts to be left unchanged")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paymentRequired := makePaymentRequired(tt.accepts[0])
+			paymentRequired.Accepts = append(paymentRequired.Accepts, makePaymentRequired(tt.accepts[1]).Accepts[0])
+
+			handler := &acceptsCapturingHandler{prefix: "eip155:"}
+			NewPaywallBuilder().WithNetwork(handler).Build().GenerateHTML(paymentRequired, nil)
+
+			if handler.gotReq.Network != "eip155:8453" {
+				t.Errorf("expected requirement eip155:8453, got %q", handler.gotReq.Network)
+			}
+			if strings.Join(handler.gotAccept, ",") != strings.Join(tt.expected, ",") {
+				t.Errorf("expected accepts %v, got %v", tt.expected, handler.gotAccept)
+			}
+			if paymentRequired.Accepts[0].Network != tt.accepts[0] {
+				t.Error("expected the caller's accepts to be left unchanged")
+			}
+		})
 	}
 }
 
