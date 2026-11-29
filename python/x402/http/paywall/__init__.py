@@ -422,7 +422,12 @@ class PaywallProvider:
             req_dict = requirement.model_dump(by_alias=True, exclude_none=True)
             for handler in self.handlers:
                 if handler.supports(req_dict):
-                    return handler.generate_html(req_dict, payment_required, merged_config)
+                    # The built-in paywall templates render accepts[0], so put this requirement first.
+                    accepts = [requirement] + [
+                        r for r in payment_required.accepts if r is not requirement
+                    ]
+                    selected = payment_required.model_copy(update={"accepts": accepts})
+                    return handler.generate_html(req_dict, selected, merged_config)
 
         networks = ", ".join(
             req.network for req in payment_required.accepts if hasattr(req, "network")
