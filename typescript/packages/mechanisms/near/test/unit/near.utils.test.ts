@@ -74,4 +74,56 @@ describe("near utils", () => {
       ),
     ).toThrow();
   });
+
+  // Each of these is accepted by JSON.parse but rejected by the token contract, which decodes
+  // ft_transfer args with serde_json through near-sdk. Accepting them would let a payment pass
+  // verify and then fail on chain.
+  it("rejects ft_transfer args the token contract cannot deserialize", () => {
+    const utf8 = (text: string) => new TextEncoder().encode(text);
+    const tail = `"receiver_id":"merchant.testnet","amount":"1000000"`;
+    const rejected: Record<string, Uint8Array> = {
+      "duplicate amount": utf8(
+        `{"receiver_id":"merchant.testnet","amount":"1","amount":"1000000"}`,
+      ),
+      "duplicate amount, escaped name": utf8(
+        `{"receiver_id":"merchant.testnet","amount":"1","\\u0061mount":"1000000"}`,
+      ),
+      "duplicate receiver_id": utf8(`{"receiver_id":"evil.testnet",${tail}}`),
+      "duplicate memo": utf8(`{${tail},"memo":"a","memo":"b"}`),
+      "memo that is not a string": utf8(`{${tail},"memo":123}`),
+      "leading byte order mark": new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(`{${tail}}`)]),
+      "invalid UTF-8 in memo": new Uint8Array([...utf8(`{${tail},"memo":"`), 0xff, ...utf8(`"}`)]),
+      "lone high surrogate in memo": utf8(`{${tail},"memo":"\\ud800"}`),
+      "lone low surrogate in memo": utf8(`{${tail},"memo":"\\udc00"}`),
+      "high surrogate without a low one": utf8(`{${tail},"memo":"\\ud800\\u0041"}`),
+      "lone surrogate in a member name": utf8(`{${tail},"\\ud800":1}`),
+      "invalid UTF-8 in a member name": new Uint8Array([
+        ...utf8(`{${tail},"`),
+        0xff,
+        ...utf8(`":1}`),
+      ]),
+    };
+    for (const [name, args] of Object.entries(rejected)) {
+      expect(() => parseFtTransferArgs(args), name).toThrow();
+    }
+  });
+
+  it("accepts ft_transfer args the token contract accepts", () => {
+    const utf8 = (text: string) => new TextEncoder().encode(text);
+    const tail = `"receiver_id":"merchant.testnet","amount":"1000000"`;
+    const accepted: Record<string, Uint8Array> = {
+      "null memo": utf8(`{${tail},"memo":null}`),
+      "memo with a surrogate pair": utf8(`{${tail},"memo":"\\ud83d\\ude00"}`),
+      "escaped receiver_id": utf8(`{"receiver_id":"merch\\u0061nt.testnet","amount":"1000000"}`),
+      "escaped backslash in memo": utf8(`{${tail},"memo":"C:\\\\ud800"}`),
+      "unknown fields, repeated": utf8(`{${tail},"x":1e400,"x":[[[]]]}`),
+      // the contract skips the values of fields it does not read without decoding them
+      "lone surrogate in an unknown value": utf8(`{${tail},"x":"\\ud800","y":{"\\ud800":1}}`),
+    };
+    for (const [name, args] of Object.entries(accepted)) {
+      const parsed = parseFtTransferArgs(args);
+      expect(parsed.receiver_id, name).toBe("merchant.testnet");
+      expect(parsed.amount, name).toBe("1000000");
+    }
+  });
 });
