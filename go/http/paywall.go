@@ -106,9 +106,12 @@ func (p *compositePaywallProvider) GenerateHTML(paymentRequired types.PaymentReq
 		effectiveConfig = p.config
 	}
 
-	for _, req := range paymentRequired.Accepts {
+	for i, req := range paymentRequired.Accepts {
 		for _, handler := range p.handlers {
 			if handler.Supports(req) {
+				// The built-in paywall templates render Accepts[0], so put this requirement first.
+				accepts := append([]types.PaymentRequirements{req}, paymentRequired.Accepts[:i]...)
+				paymentRequired.Accepts = append(accepts, paymentRequired.Accepts[i+1:]...)
 				return handler.GenerateHTML(req, paymentRequired, effectiveConfig)
 			}
 		}
