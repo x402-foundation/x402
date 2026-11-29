@@ -136,6 +136,29 @@ func TestPaywallBuilder_Build(t *testing.T) {
 	})
 }
 
+func TestPaywallBuilder_RendersSelectedRequirement(t *testing.T) {
+	solana := makePaymentRequired("solana:mainnet").Accepts[0]
+	solana.Amount = "5000000"
+	evm := makePaymentRequired("eip155:8453").Accepts[0]
+	paymentRequired := makePaymentRequired("eip155:8453")
+	paymentRequired.Accepts = []types.PaymentRequirements{solana, evm}
+
+	provider := NewPaywallBuilder().WithNetwork(&EVMPaywallHandler{}).Build()
+	got := provider.GenerateHTML(paymentRequired, nil)
+
+	evmIdx := strings.Index(got, `"network":"eip155:8453"`)
+	solanaIdx := strings.Index(got, `"network":"solana:mainnet"`)
+	if evmIdx < 0 || solanaIdx < 0 || evmIdx > solanaIdx {
+		t.Errorf("expected the EVM requirement first in the embedded accepts (evm at %d, solana at %d)", evmIdx, solanaIdx)
+	}
+	if !strings.Contains(got, "amount: 1.000000") {
+		t.Error("expected the EVM requirement's amount, not the Solana one")
+	}
+	if paymentRequired.Accepts[0].Network != "solana:mainnet" {
+		t.Error("expected the caller's accepts to be left unchanged")
+	}
+}
+
 func TestPaywallBuilder_WithConfig(t *testing.T) {
 	var capturedConfig *PaywallConfig
 
