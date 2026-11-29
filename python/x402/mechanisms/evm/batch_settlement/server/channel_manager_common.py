@@ -15,11 +15,12 @@ from .....schemas import (
     SettleResponse,
 )
 from .....server_base import FacilitatorClient, FacilitatorClientSync
+from ..claims import select_claimable_vouchers
 from ..constants import SCHEME_BATCH_SETTLEMENT
 from ..errors import ERR_CLAIM_SIMULATION_FAILED
+from ..storage import Channel, ChannelLockStorage, ChannelStorage, rethrow_lock_implementation_error
 from ..types import VoucherClaim
 from ..utils import channel_id_binding_error, compute_channel_id
-from .storage import Channel, ChannelStorage
 from .utils import read_channel_state_extra
 
 if TYPE_CHECKING:
@@ -136,8 +137,25 @@ def format_facilitator_failure(operation: str, response: SettleResponse) -> str:
     return f"{operation} failed: {reason} — {message}"
 
 
-def has_live_pending_request(channel: Channel, now_ms: int) -> bool:
-    return channel.pending_request is not None and channel.pending_request.expires_at > now_ms
+def channel_is_held(lock: ChannelLockStorage | None, channel_id: str) -> bool:
+    """Whether a live admission lock is held.
+
+    A missing lock store is treated as not held. Lock-store I/O failures are optimistic (not
+    held); implementation and parse errors fail closed and propagate.
+    """
+    if lock is None:
+        return False
+    try:
+        return lock.is_held(channel_id)
+    except Exception as err:
+        rethrow_lock_implementation_error(err)
+        return False
+
+
+def assert_refund_allowed(scheme: BatchSettlementEvmScheme, network: str) -> None:
+    """Raise when the manager is attached to a facilitator-managed server."""
+    if scheme.is_facilitator_managed_voucher_store(network):
+        raise RuntimeError("cooperative refunds are client-initiated in facilitator-managed mode")
 
 
 def has_refundable_balance(channel: Channel) -> bool:
@@ -161,27 +179,9 @@ def get_claimable_vouchers_from_channels(
     channels: list[Channel], idle_secs: int | None
 ) -> list[VoucherClaim]:
     """Collect claimable vouchers, capped at the stored balance the contract will accept."""
-    now = now_ms()
-    out: list[VoucherClaim] = []
-    for c in channels:
-        charged = int(c.charged_cumulative_amount)
-        claimed = int(c.total_claimed)
-        balance = int(c.balance)
-        if charged <= claimed or balance <= claimed:
-            continue
-        if idle_secs is not None and c.withdraw_requested_at <= 0:
-            idle_ms = now - c.last_request_timestamp
-            if idle_ms < idle_secs * 1000:
-                continue
-        out.append(
-            VoucherClaim(
-                channel=c.channel_config,
-                max_claimable_amount=c.signed_max_claimable,
-                signature=c.signature,
-                total_claimed=str(min(charged, balance)),
-            )
-        )
-    return out
+    return select_claimable_vouchers(
+        channels, now=now_ms(), idle_secs=idle_secs, cap_at_balance=True
+    )
 
 
 def balance_capped_channel_ids(channels: list[Channel]) -> list[str]:
@@ -471,14 +471,17 @@ def build_refund_payment_payload(
     return PaymentPayload(x402_version=2, payload=inner_payload, accepted=requirements)
 
 
-def get_idle_channels_for_refund(channels: list[Channel], idle_secs: int) -> list[Channel]:
+def get_idle_channels_for_refund(
+    channels: list[Channel], idle_secs: int, lock: ChannelLockStorage | None
+) -> list[Channel]:
+    """Idle channels that still have escrow, skipping live admission locks."""
     now = now_ms()
     idle_ms = idle_secs * 1000
     out: list[Channel] = []
     for c in channels:
         if int(c.balance) == 0:
             continue
-        if has_live_pending_request(c, now):
+        if channel_is_held(lock, c.channel_id):
             continue
         if now - c.last_request_timestamp < idle_ms:
             continue
@@ -513,8 +516,9 @@ __all__ = [
     "filter_in_network",
     "format_facilitator_failure",
     "get_claimable_vouchers_from_channels",
+    "assert_refund_allowed",
+    "channel_is_held",
     "get_idle_channels_for_refund",
-    "has_live_pending_request",
     "has_refundable_balance",
     "is_claim_simulation_failure",
     "normalize_settle_error",

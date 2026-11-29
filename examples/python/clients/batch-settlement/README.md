@@ -37,7 +37,7 @@ Use `deposit_strategy` only for app-specific decisions:
 | `ENDPOINT_PATH` | no | Path of the protected resource (default `/weather`). |
 | `EVM_VOUCHER_SIGNER_PRIVATE_KEY` | no | Dedicated voucher-signing key (`payerAuthorizer`). Defaults to `EVM_PRIVATE_KEY`. |
 | `EVM_RPC_URL` | no | EVM JSON-RPC endpoint. Defaults to `https://sepolia.base.org`. |
-| `CHANNEL_SALT` | no | 32-byte hex salt for channel ID derivation. Defaults to all-zeros. |
+| `CHANNEL_SALT` | no | 32-byte hex salt for channel ID derivation. Defaults to all-zeros. When a facilitator-managed 402 carries a `refundAuthorizer`, the SDK keeps only the low 96 bits as the channel index. |
 | `DEPOSIT_MULTIPLIER` | no | Deposit target is `amount ×` this multiplier when `extra.minDeposit` is absent; lock ceiling is `spendCap ×` this multiplier (integer **≥ 3**; default `5`). |
 | `STORAGE_DIR` | no | Directory for persistent file-backed channel storage. Defaults to in-memory. |
 | `NUMBER_OF_REQUESTS` | no | Number of paid requests to issue (default `3`). |
