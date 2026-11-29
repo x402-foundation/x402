@@ -207,17 +207,32 @@ def test_server_default_paywall_injects_faucet_urls() -> None:
     assert _injected_config(html)["faucetUrls"] == urls
 
 
-def test_builder_renders_the_requirement_it_picked_a_handler_for() -> None:
+def _evm_after_solana() -> tuple[PaymentRequired, PaymentRequirements, PaymentRequirements]:
+    base = _make_evm_payment_required()
+    evm = base.accepts[0]
     solana = _make_svm_payment_required().accepts[0].model_copy(update={"amount": "5000000"})
-    evm = _make_evm_payment_required().accepts[0]
-    payment_required = _make_evm_payment_required().model_copy(update={"accepts": [solana, evm]})
+    return base, evm, solana
+
+
+def _rendered_networks(html: str) -> list[str]:
+    return [r["network"] for r in _injected_config(html)["paymentRequired"]["accepts"]]
+
+
+def test_builder_renders_the_requirement_it_picked_a_handler_for() -> None:
+    base, evm, solana = _evm_after_solana()
+    payment_required = base.model_copy(update={"accepts": [solana, evm]})
 
     html = _build_evm_provider().generate_html(payment_required)
 
-    config = _injected_config(html)
-    assert [r["network"] for r in config["paymentRequired"]["accepts"]] == [
-        evm.network,
-        solana.network,
-    ]
-    assert config["amount"] == 1.0
+    assert _rendered_networks(html) == [evm.network, solana.network]
+    assert _injected_config(html)["amount"] == 1.0
     assert payment_required.accepts == [solana, evm]
+
+
+def test_builder_keeps_accepts_order_when_the_first_requirement_has_a_handler() -> None:
+    base, evm, solana = _evm_after_solana()
+    payment_required = base.model_copy(update={"accepts": [evm, solana]})
+
+    html = _build_evm_provider().generate_html(payment_required)
+
+    assert _rendered_networks(html) == [evm.network, solana.network]

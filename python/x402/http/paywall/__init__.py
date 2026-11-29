@@ -96,7 +96,8 @@ class PaywallNetworkHandler(Protocol):
 
         Args:
             requirement: The specific payment requirement being used.
-            payment_required: Full payment required response.
+            payment_required: Payment required response, with `requirement` moved to
+                the front of `accepts`.
             config: Optional paywall configuration.
 
         Returns:
