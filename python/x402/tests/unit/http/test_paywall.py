@@ -205,3 +205,19 @@ def test_server_default_paywall_injects_faucet_urls() -> None:
         _make_evm_payment_required(), PaywallConfig(faucet_urls=urls), None
     )
     assert _injected_config(html)["faucetUrls"] == urls
+
+
+def test_builder_renders_the_requirement_it_picked_a_handler_for() -> None:
+    solana = _make_svm_payment_required().accepts[0].model_copy(update={"amount": "5000000"})
+    evm = _make_evm_payment_required().accepts[0]
+    payment_required = _make_evm_payment_required().model_copy(update={"accepts": [solana, evm]})
+
+    html = _build_evm_provider().generate_html(payment_required)
+
+    config = _injected_config(html)
+    assert [r["network"] for r in config["paymentRequired"]["accepts"]] == [
+        evm.network,
+        solana.network,
+    ]
+    assert config["amount"] == 1.0
+    assert payment_required.accepts == [solana, evm]
