@@ -716,11 +716,18 @@ class TestTransportOptions:
         assert len(mock_client.create_calls) == 1
 
     @pytest.mark.parametrize("factory", [wrapHttpxWithPayment, x402HttpxClient])
-    def test_verify_is_applied(self, factory):
-        ssl_context = ssl.create_default_context()
-        client = factory(MockX402Client(), verify=ssl_context)
+    def test_verify_is_applied(self, factory, monkeypatch):
+        transport_kwargs = {}
 
-        assert client._transport._transport._pool._ssl_context is ssl_context
+        class RecordingTransport(httpx.AsyncBaseTransport):
+            def __init__(self, **kwargs):
+                transport_kwargs.update(kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", RecordingTransport)
+        ssl_context = ssl.create_default_context()
+        factory(MockX402Client(), verify=ssl_context)
+
+        assert transport_kwargs["verify"] is ssl_context
 
 
 # =============================================================================

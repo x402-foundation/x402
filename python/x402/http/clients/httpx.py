@@ -324,6 +324,7 @@ def _payment_transport(
     x402_client: x402Client | x402HTTPClient,
     httpx_kwargs: dict[str, Any],
 ) -> x402AsyncTransport:
+    """Build the payment transport. Removes ``proxy`` from ``httpx_kwargs``."""
     options = {name: httpx_kwargs[name] for name in _TRANSPORT_OPTIONS if name in httpx_kwargs}
     # A client-level proxy would be mounted as its own transport and skip payment handling.
     httpx_kwargs.pop("proxy", None)
