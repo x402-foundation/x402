@@ -7,10 +7,16 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
 
 from ..storage_utils import read_json_file, resolve_within_dir, write_json_atomic
 from ..utils import normalize_channel_id
@@ -164,6 +170,10 @@ class acquire_exclusive_file:  # noqa: N801 - context manager used like a functi
     only when its owner PID is provably gone, or when an unreadable legacy marker is
     older than ``stale_ms``. A live owner is never stolen: contenders fail with
     ``contended`` after ``max_attempts``.
+
+    Stale inspection, reclamation and release all run under a short-lived ``flock`` guard
+    on the lock's parent directory, so the marker cannot be swapped between check and unlink, and
+    release unlinks only the marker this holder created.
     """
 
     def __init__(
@@ -179,13 +189,24 @@ class acquire_exclusive_file:  # noqa: N801 - context manager used like a functi
         self._stale_ms = stale_ms
         self._fd: int | None = None
 
+    def _reclaim_if_stale(self) -> bool:
+        """Remove a stale marker while holding the guard; return True if one was removed.
+
+        Every unlink of the marker (stale reclaim and release) runs under the guard, so
+        the marker inspected here cannot be replaced before it is unlinked.
+        """
+        with _marker_guard(self._lock_path):
+            if not _is_stale_lock(self._lock_path, self._stale_ms):
+                return False
+            self._lock_path.unlink(missing_ok=True)
+            return True
+
     def __enter__(self) -> acquire_exclusive_file:
         for _ in range(self._max_attempts):
             try:
                 fd = os.open(self._lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             except FileExistsError:
-                if _is_stale_lock(self._lock_path, self._stale_ms):
-                    self._lock_path.unlink(missing_ok=True)
+                if self._reclaim_if_stale():
                     continue
                 time.sleep(self._retry_interval_s)
                 continue
@@ -201,13 +222,46 @@ class acquire_exclusive_file:  # noqa: N801 - context manager used like a functi
         raise TimeoutError(f"acquire lock {self._lock_path}: contended")
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if self._fd is not None:
+        fd = self._fd
+        self._fd = None
+        if fd is None:
+            return
+        try:
+            # Unlink only the marker this holder created: while ``fd`` is open its inode
+            # cannot be recycled, so a matching (dev, ino) identifies our own marker even
+            # if it was reclaimed and replaced by another holder in the meantime.
+            with _marker_guard(self._lock_path):
+                try:
+                    owned = os.fstat(fd)
+                    current = os.stat(self._lock_path)
+                except FileNotFoundError:
+                    return
+                if (owned.st_dev, owned.st_ino) == (current.st_dev, current.st_ino):
+                    self._lock_path.unlink(missing_ok=True)
+        finally:
             try:
-                os.close(self._fd)
+                os.close(fd)
             except OSError:
                 pass
-            self._fd = None
-        self._lock_path.unlink(missing_ok=True)
+
+
+@contextmanager
+def _marker_guard(lock_path: Path) -> Iterator[None]:
+    """Serialize inspect/unlink of a lock marker via an ``flock`` on its parent directory.
+
+    The kernel drops ``flock`` when the holder exits, so the guard itself never goes stale,
+    and no extra guard file is created. It is held only for a stat/read/unlink, never across
+    the protected critical section. Platforms without ``fcntl`` fall back to unguarded behavior.
+    """
+    if fcntl is None:
+        yield
+        return
+    guard_fd = os.open(lock_path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(guard_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(guard_fd)
 
 
 def _is_stale_lock(lock_path: Path, stale_ms: int) -> bool:
@@ -215,7 +269,8 @@ def _is_stale_lock(lock_path: Path, stale_ms: int) -> bool:
         mtime_ms = lock_path.stat().st_mtime * 1000
         raw = lock_path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return True
+        # Released (and possibly replaced) while inspecting: never treat as stale.
+        return False
     legacy_stale = _now_ms() - mtime_ms >= stale_ms
     if not raw.strip():
         return legacy_stale

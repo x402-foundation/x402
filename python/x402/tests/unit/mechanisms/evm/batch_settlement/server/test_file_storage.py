@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
 try:
     from x402.mechanisms.evm.batch_settlement.errors import ERR_INVALID_CHANNEL_ID
+    from x402.mechanisms.evm.batch_settlement.storage.file_storage import (
+        _is_stale_lock,
+        acquire_exclusive_file,
+    )
     from x402.mechanisms.evm.batch_settlement.server.file_storage import (
         FileChannelStorage,
         FileChannelStorageOptions,
@@ -100,3 +110,85 @@ class TestFileChannelStorage:
         assert list((tmp_path).rglob("*")) == [] or not any(
             p.suffix == ".json" for p in tmp_path.rglob("*")
         )
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _write_marker(path: Path, pid: int) -> None:
+    path.write_text(json.dumps({"pid": pid, "token": "t", "createdAt": 0}), encoding="utf-8")
+
+
+def _contend(lock_path: str, section_path: str, iterations: int, out) -> None:
+    violations = 0
+    for _ in range(iterations):
+        with acquire_exclusive_file(Path(lock_path), max_attempts=2000, retry_interval_s=0.001):
+            try:
+                fd = os.open(section_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                violations += 1
+            else:
+                os.close(fd)
+                time.sleep(0.001)
+                os.unlink(section_path)
+    out.put(violations)
+
+
+class TestAcquireExclusiveFile:
+    def test_missing_marker_is_not_stale(self, tmp_path: Path):
+        assert _is_stale_lock(tmp_path / "gone.lock", 30_000) is False
+
+    def test_dead_owner_is_stale(self, tmp_path: Path):
+        lock = tmp_path / "a.lock"
+        _write_marker(lock, _dead_pid())
+        assert _is_stale_lock(lock, 30_000) is True
+
+    def test_release_removes_own_marker(self, tmp_path: Path):
+        lock = tmp_path / "a.lock"
+        with acquire_exclusive_file(lock):
+            assert lock.exists()
+        assert not lock.exists()
+
+    def test_release_keeps_marker_replaced_by_another_holder(self, tmp_path: Path):
+        lock = tmp_path / "a.lock"
+        with acquire_exclusive_file(lock):
+            lock.unlink()
+            _write_marker(lock, os.getpid())
+        assert lock.exists()
+
+    def test_reclaims_dead_owner_marker(self, tmp_path: Path):
+        lock = tmp_path / "a.lock"
+        _write_marker(lock, _dead_pid())
+        with acquire_exclusive_file(lock, max_attempts=5):
+            assert json.loads(lock.read_text())["pid"] == os.getpid()
+
+    def test_live_owner_is_not_stolen(self, tmp_path: Path):
+        lock = tmp_path / "a.lock"
+        _write_marker(lock, os.getpid())
+        with pytest.raises(TimeoutError):
+            with acquire_exclusive_file(lock, max_attempts=3, retry_interval_s=0.001):
+                pass
+        assert lock.exists()
+
+    def test_concurrent_reclaimers_of_dead_owner_are_mutually_exclusive(self, tmp_path: Path):
+        lock = tmp_path / "a.lock"
+        section = tmp_path / "section"
+        ctx = multiprocessing.get_context("spawn")
+        for _ in range(5):
+            _write_marker(lock, _dead_pid())
+            out = ctx.Queue()
+            procs = [
+                ctx.Process(target=_contend, args=(str(lock), str(section), 20, out))
+                for _ in range(6)
+            ]
+            for p in procs:
+                p.start()
+            violations = sum(out.get(timeout=60) for _ in procs)
+            for p in procs:
+                p.join(timeout=60)
+            assert violations == 0
+            assert not lock.exists()
+        assert sorted(p.name for p in tmp_path.iterdir()) == []
