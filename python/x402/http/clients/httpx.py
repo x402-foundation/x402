@@ -315,6 +315,20 @@ def x402_httpx_hooks(
 # Wrapper Functions
 # ============================================================================
 
+# AsyncClient applies these only to the transport it builds itself, so they are
+# passed to the transport that x402AsyncTransport wraps.
+_TRANSPORT_OPTIONS = ("verify", "cert", "trust_env", "http1", "http2", "limits", "proxy")
+
+
+def _payment_transport(
+    x402_client: x402Client | x402HTTPClient,
+    httpx_kwargs: dict[str, Any],
+) -> x402AsyncTransport:
+    options = {name: httpx_kwargs[name] for name in _TRANSPORT_OPTIONS if name in httpx_kwargs}
+    # A client-level proxy would be mounted as its own transport and skip payment handling.
+    httpx_kwargs.pop("proxy", None)
+    return x402AsyncTransport(x402_client, httpx.AsyncHTTPTransport(**options))
+
 
 def wrapHttpxWithPayment(
     x402_client: x402Client | x402HTTPClient,
@@ -348,7 +362,7 @@ def wrapHttpxWithPayment(
             response = await client.get("https://api.example.com/paid")
         ```
     """
-    transport = x402AsyncTransport(x402_client)
+    transport = _payment_transport(x402_client, httpx_kwargs)
     return httpx.AsyncClient(transport=transport, **httpx_kwargs)
 
 
@@ -429,6 +443,5 @@ class x402HttpxClient(httpx.AsyncClient):
             x402_client: x402Client or x402HTTPClient for payments.
             **kwargs: Additional arguments for httpx.AsyncClient.
         """
-        # Create payment transport
-        transport = x402AsyncTransport(x402_client)
+        transport = _payment_transport(x402_client, kwargs)
         super().__init__(transport=transport, **kwargs)
