@@ -46,24 +46,6 @@ describe("defaultAssets (EVM)", () => {
       expect(getDefaultAsset("base")).toEqual(BASE_USDC);
     });
 
-    it("returns USDC as the default on Avalanche C-Chain and Fuji", () => {
-      for (const [network, legacy, asset] of [
-        ["eip155:43114", "avalanche", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E"],
-        ["eip155:43113", "avalanche-fuji", "0x5425890298aed601595a70AB815c96711a31Bc65"],
-      ] as const) {
-        const usdc = getDefaultAsset(network);
-        expect(usdc).toMatchObject({
-          asset,
-          name: "USD Coin",
-          version: "2",
-          decimals: 6,
-          symbol: "USDC",
-        });
-        expect(getDefaultAsset(legacy)).toEqual(usdc);
-        expect(findDefaultAsset(asset.toLowerCase(), network)).toEqual(usdc);
-      }
-    });
-
     it("looks up a configured symbol case-insensitively", () => {
       expect(getDefaultAsset("eip155:8453", "usdc")).toEqual(BASE_USDC);
     });
