@@ -30,7 +30,7 @@ describe("FetchRequestAdapter", () => {
         },
       },
     });
-    const url = "https://example.com/api/protected?city=a&city=b";
+    const url = "https://example.com/api/protected";
     const process = (request: Request) => {
       const adapter = new FetchRequestAdapter(request);
       return httpServer.processHTTPRequest({
@@ -88,7 +88,7 @@ describe("FetchRequestAdapter", () => {
     ).getQueryParams();
 
     expect(Object.getPrototypeOf(params)).toBe(Object.prototype);
-    expect(Object.hasOwn(params, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(params, "__proto__")?.value).toEqual(["a", "b"]);
   });
 
   it("parses a JSON body without consuming the request", async () => {
