@@ -93,18 +93,22 @@ The application declares its builder code per-route in the payment middleware co
 
 ## `PaymentPayload`
 
-The client attaches its own service code(s) (`s`) when the `BuilderCodeClientExtension` is registered. When the server declared `builder-code` in `PaymentRequired`, the client also echoes the server's app code (`a`).
+The client attaches its own service code(s) (`s`) when the `BuilderCodeClientExtension` is registered. When the server declared `builder-code` in `PaymentRequired`, the client also echoes the server's app code (`a`). The client places `a` and `s` under `info`.
 
 ```json
 {
   "extensions": {
     "builder-code": {
-      "a": "my_app",
-      "s": "my_client"
+      "info": {
+        "a": "my_app",
+        "s": "my_client"
+      }
     }
   }
 }
 ```
+
+A flat object is also accepted. `a` and `s` then sit on `extensions["builder-code"]` itself. Readers use `info` when that key is present, and the extension object when `info` is absent.
 
 When the server did not declare `builder-code`, the client still attaches `s` but MUST NOT set `a`:
 
@@ -112,7 +116,9 @@ When the server did not declare `builder-code`, the client still attaches `s` bu
 {
   "extensions": {
     "builder-code": {
-      "s": "my_client"
+      "info": {
+        "s": "my_client"
+      }
     }
   }
 }
@@ -124,8 +130,10 @@ Layered clients (e.g. an MCP server acting as middleware) can attribute multiple
 {
   "extensions": {
     "builder-code": {
-      "a": "my_app",
-      "s": ["base_mcp", "demo_app"]
+      "info": {
+        "a": "my_app",
+        "s": ["base_mcp", "demo_app"]
+      }
     }
   }
 }
@@ -201,6 +209,8 @@ A suffix is emitted when any of `a`, `w`, `s`, or `m` is present, so metadata al
 
 ## Protocol Flow
 
+A flat `builder-code` object is also accepted.
+
 ```
 Client (App)                   Resource Server                Facilitator
       |                              |                              |
@@ -208,19 +218,19 @@ Client (App)                   Resource Server                Facilitator
       |                              |                              |
   2.  |<-- 402 PaymentRequired ------|                              |
       |   extensions.builder-code:   |                              |
-      |     { a: "my_app" }         |                              |
+      |     { info: { a: "my_app" } }|                              |
       |                              |                              |
   3.  | (sign payment, echo extensions)                             |
       |                              |                              |
   4.  |--- request + payment ------->|                              |
       |   extensions.builder-code:   |                              |
-      |     { a: "my_app",          |                              |
-      |       s: "my_client" }      |                              |
+      |     { info: { a: "my_app",  |                              |
+      |       s: "my_client" } }    |                              |
       |                              |                              |
   5.  |                              |--- verify/settle ----------->|
       |                              |   extensions.builder-code:   |
-      |                              |     { a: "my_app",          |
-      |                              |       s: "my_client" }      |
+      |                              |     { info: { a: "my_app",  |
+      |                              |       s: "my_client" } }    |
       |                              |                              |
   6.  |                              |         Facilitator adds w,  |
       |                              |         encodes CBOR suffix, |
@@ -316,7 +326,7 @@ The resource server MUST also reject the payment (`extension_echo_mismatch`) bef
 
 ### App Code Echo Validation
 
-The resource server is the authority for `a`. Before forwarding a v2 payment to the facilitator, the resource server MUST reject the payment (`extension_echo_mismatch`) when `PaymentPayload.extensions["builder-code"].a` is present and does not exactly match `PaymentRequired.extensions["builder-code"].info.a` (including when the server did not declare `a`).
+The resource server is the authority for `a`. Before forwarding a v2 payment to the facilitator, the resource server MUST reject the payment (`extension_echo_mismatch`) when the echoed app code is present and does not exactly match `PaymentRequired.extensions["builder-code"].info.a` (including when the server did not declare `a`). The compared value is `PaymentPayload.extensions["builder-code"].info` when `info` is present, and `PaymentPayload.extensions["builder-code"]` when `info` is absent. The echoed app code is that value's `a`.
 
 
 ### Schema Validation

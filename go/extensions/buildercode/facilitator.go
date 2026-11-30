@@ -82,18 +82,22 @@ func containsCode(codes []string, code string) bool {
 	return false
 }
 
-// extractClientExtension returns the `info` object of the builder-code extension
-// from payment-payload extensions, or nil if absent or malformed.
+// extractClientExtension returns the builder-code map used for `a` and `s`.
+// A present info key wins. The extension map is used only when info is absent.
 func extractClientExtension(extensions map[string]interface{}) map[string]interface{} {
 	ext, ok := extensions[BUILDER_CODE].(map[string]interface{})
 	if !ok {
 		return nil
 	}
-	info, ok := ext["info"].(map[string]interface{})
+	info, present := ext["info"]
+	if !present {
+		return ext
+	}
+	infoMap, ok := info.(map[string]interface{})
 	if !ok {
 		return nil
 	}
-	return info
+	return infoMap
 }
 
 // maxEchoedServiceCodes is the maximum echoed client+server service codes,
