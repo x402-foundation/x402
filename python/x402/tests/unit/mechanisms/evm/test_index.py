@@ -197,6 +197,19 @@ class TestGetAssetInfo:
 
         assert asset_info["address"].lower() == asset["asset"].lower()
 
+    @pytest.mark.parametrize(
+        ("network", "address"),
+        [
+            ("eip155:43114", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E"),
+            ("eip155:43113", "0x5425890298aed601595a70AB815c96711a31Bc65"),
+        ],
+    )
+    def test_should_return_avalanche_usdc_defaults(self, network, address):
+        """Avalanche C-Chain and Fuji default to Circle USDC (EIP-712 'USD Coin' / '2')."""
+        asset = get_default_asset(network)
+        assert asset["asset"] == address
+        assert (asset["name"], asset["version"], asset["decimals"]) == ("USD Coin", "2", 6)
+
     def test_should_raise_for_unknown_asset(self):
         """Should raise ValueError for an unregistered asset address."""
         unknown_address = "0x1234567890123456789012345678901234567890"
