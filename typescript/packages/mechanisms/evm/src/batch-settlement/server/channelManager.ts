@@ -11,9 +11,10 @@ import { BATCH_SETTLEMENT_SCHEME } from "../constants";
 import * as Errors from "../errors";
 import { signClaimBatch, signRefund } from "../authorizerSigner";
 import { applyClaimedTotals, selectClaimableVouchers } from "../claims";
-import { channelIdBindingError } from "../utils";
+import { channelIdBindingError, computeChannelId } from "../utils";
 import type { Channel, ChannelLockStorage, ChannelQuery } from "./storage";
 import { queryChannels, rethrowLockImplementationError } from "./storage";
+import { maxSafeCount, maxTotalClaimed, parseRefundSettlementSnapshot } from "./utils";
 
 export interface ChannelManagerConfig {
   scheme: BatchSettlementEvmScheme;
@@ -89,6 +90,19 @@ export class BatchClaimError extends Error {
 export interface RefundResult {
   channel: string;
   transaction: string;
+}
+
+/** A claim batch the facilitator rejected, with the response that rejected it. */
+class ClaimRejectedError extends Error {
+  /**
+   * Creates a claim failure from the facilitator response.
+   *
+   * @param response - The failed settle response.
+   */
+  constructor(readonly response: SettleResponse) {
+    super(formatFacilitatorFailure("Claim", response));
+    this.name = "ClaimRejectedError";
+  }
 }
 
 type AutoJob = "claim" | "settle" | "refund";
@@ -638,21 +652,89 @@ export class BatchSettlementChannelManager {
     const results: ClaimResult[] = [];
     const errors: unknown[] = [];
     for (let i = 0; i < allClaims.length; i += opts.maxClaimsPerBatch) {
-      const batch = allClaims.slice(i, i + opts.maxClaimsPerBatch);
-      try {
-        const result = await this.submitClaim(batch);
-        results.push(result);
-        this.pendingSettle = true;
-        await this.updateClaimedSessions(batch);
-      } catch (error) {
-        errors.push(error);
-      }
+      await this.claimBisecting(allClaims.slice(i, i + opts.maxClaimsPerBatch), results, errors);
     }
 
     if (errors.length > 0) {
       throw new BatchClaimError(errors, results);
     }
     return results;
+  }
+
+  /**
+   * Submits one claim batch. A batch that fails simulation is split in half and retried,
+   * so one unclaimable channel cannot block the rest. A single failing claim resyncs its
+   * row from the onchain state the facilitator returns.
+   *
+   * @param batch - Voucher claims to submit together.
+   * @param results - Collects successful batch results.
+   * @param errors - Collects batch failures.
+   */
+  private async claimBisecting(
+    batch: BatchSettlementVoucherClaim[],
+    results: ClaimResult[],
+    errors: unknown[],
+  ): Promise<void> {
+    try {
+      const result = await this.submitClaim(batch);
+      results.push(result);
+      this.pendingSettle = true;
+      await this.updateClaimedSessions(batch);
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof ClaimRejectedError) ||
+        error.response.errorReason !== Errors.ErrClaimSimulationFailed
+      ) {
+        errors.push(error);
+        return;
+      }
+      if (batch.length > 1) {
+        const mid = Math.floor(batch.length / 2);
+        await this.claimBisecting(batch.slice(0, mid), results, errors);
+        await this.claimBisecting(batch.slice(mid), results, errors);
+        return;
+      }
+      errors.push(error);
+      try {
+        await this.syncUnclaimableChannel(batch[0], error.response);
+      } catch (syncError) {
+        errors.push(syncError);
+      }
+    }
+  }
+
+  /**
+   * Writes the onchain state returned with a failed single-claim simulation onto the
+   * stored row, so claim selection caps or skips it on later runs.
+   *
+   * @param claim - The claim that failed simulation.
+   * @param response - Facilitator response carrying `extra.channelState`.
+   */
+  private async syncUnclaimableChannel(
+    claim: BatchSettlementVoucherClaim,
+    response: SettleResponse,
+  ): Promise<void> {
+    const snapshot = parseRefundSettlementSnapshot(response.extra);
+    const balance = snapshot?.balance;
+    if (balance === undefined || snapshot?.totalClaimed === undefined) {
+      return;
+    }
+    const channelId = computeChannelId(claim.voucher.channel, this.network);
+    const now = Date.now();
+    await this.scheme.getStorage().updateChannel(channelId, current => {
+      if (!current) {
+        return current;
+      }
+      return {
+        ...current,
+        balance,
+        totalClaimed: maxTotalClaimed(current.totalClaimed, snapshot.totalClaimed),
+        withdrawRequestedAt: snapshot.withdrawRequestedAt ?? current.withdrawRequestedAt,
+        refundNonce: maxSafeCount(current.refundNonce, snapshot.refundNonce),
+        onchainSyncedAt: now,
+      };
+    });
   }
 
   /**
@@ -823,7 +905,7 @@ export class BatchSettlementChannelManager {
     );
 
     if (!response.success) {
-      throw new Error(formatFacilitatorFailure("Claim", response));
+      throw new ClaimRejectedError(response);
     }
 
     return { vouchers: claims.length, transaction: response.transaction };

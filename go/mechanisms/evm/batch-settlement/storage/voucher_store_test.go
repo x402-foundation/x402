@@ -239,6 +239,58 @@ func TestCommitVoucherCharge_CapExceededDoesNotMutate(t *testing.T) {
 	}
 }
 
+func TestCommitVoucherCharge_GuardBalance(t *testing.T) {
+	cases := []struct {
+		name     string
+		stored   *Channel
+		snapshot *Channel
+		local    bool
+		want     CommitVoucherChargeStatus
+		balance  string
+	}{
+		{name: "charge above stored balance", stored: &Channel{Balance: "2400"}, local: true, want: CommitBalanceExceeded, balance: "2400"},
+		{name: "refund landed after the snapshot", stored: &Channel{Balance: "2001", TotalClaimed: "2000", RefundNonce: 1}, snapshot: &Channel{Balance: "10000"}, want: CommitBalanceExceeded, balance: "2001"},
+		{name: "fresh snapshot raises the balance", stored: &Channel{Balance: "2400"}, snapshot: &Channel{Balance: "10000"}, want: CommitCommitted, balance: "10000"},
+		{name: "charge within stored balance", stored: &Channel{Balance: "2500"}, local: true, want: CommitCommitted, balance: "2500"},
+		{name: "corrupt stored balance", stored: &Channel{Balance: "not-a-number"}, local: true, want: CommitBalanceExceeded, balance: "not-a-number"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryChannelStorage[*Channel]()
+			if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel {
+				return voucherBaseChannel(tc.stored)
+			}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			input := CommitVoucherChargeInput[*Channel]{
+				Increment:    big.NewInt(500),
+				SignedCap:    big.NewInt(3000),
+				Voucher:      batchsettlement.BatchSettlementVoucherFields{MaxClaimableAmount: "2500", Signature: "0xbbb"},
+				LocalVerify:  tc.local,
+				GuardBalance: true,
+			}
+			if tc.snapshot != nil {
+				input.Snapshot = voucherBaseChannel(tc.snapshot)
+			}
+			result, err := CommitVoucherCharge(context.Background(), store, voucherChannelId, input)
+			if err != nil {
+				t.Fatalf("CommitVoucherCharge: %v", err)
+			}
+			if result.Status != tc.want {
+				t.Fatalf("status = %q", result.Status)
+			}
+			got, _ := store.Get(context.Background(), voucherChannelId)
+			wantCharged := "2000"
+			if tc.want == CommitCommitted {
+				wantCharged = "2500"
+			}
+			if got.Balance != tc.balance || got.ChargedCumulativeAmount != wantCharged {
+				t.Fatalf("stored balance=%q charged=%q", got.Balance, got.ChargedCumulativeAmount)
+			}
+		})
+	}
+}
+
 func TestCommitVoucherCharge_ExpectedCharged(t *testing.T) {
 	voucher := batchsettlement.BatchSettlementVoucherFields{MaxClaimableAmount: "5000", Signature: "0xbbb"}
 

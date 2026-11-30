@@ -14,6 +14,7 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/facilitator"
 )
 
 // ChannelManagerConfig wires the channel manager to its dependencies.
@@ -656,7 +657,7 @@ func (m *BatchSettlementChannelManager) filterInNetwork(channels []*ChannelSessi
 }
 
 func (m *BatchSettlementChannelManager) collectClaimsFromChannels(channels []*ChannelSession, idleSecs int) []batchsettlement.BatchSettlementVoucherClaim {
-	opts := &SelectClaimableOptions{Now: time.Now().UnixMilli()}
+	opts := &SelectClaimableOptions{Now: time.Now().UnixMilli(), CapAtBalance: true}
 	if idleSecs > 0 {
 		opts.IdleSecs = &idleSecs
 	}
@@ -683,18 +684,9 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 		if end > len(all) {
 			end = len(all)
 		}
-		batch := all[i:end]
-		res, err := m.submitClaim(ctx, batch)
-		if err != nil {
-			batchErrors = append(batchErrors, err)
-			if ctx.Err() != nil {
-				break
-			}
-			continue
-		}
-		results = append(results, *res)
-		if err := m.updateClaimedSessions(ctx, batch); err != nil {
-			log.Printf("[batched] post-claim storage update failed: %v", err)
+		m.claimBisecting(ctx, all[i:end], &results, &batchErrors)
+		if ctx.Err() != nil {
+			break
 		}
 	}
 	if len(results) > 0 {
@@ -704,6 +696,72 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 	}
 	return results, errors.Join(batchErrors...)
 }
+
+func (m *BatchSettlementChannelManager) claimBisecting(
+	ctx context.Context,
+	batch []batchsettlement.BatchSettlementVoucherClaim,
+	results *[]ClaimResult,
+	batchErrors *[]error,
+) {
+	res, err := m.submitClaim(ctx, batch)
+	if err == nil {
+		*results = append(*results, *res)
+		if err := m.updateClaimedSessions(ctx, batch); err != nil {
+			log.Printf("[batched] post-claim storage update failed: %v", err)
+		}
+		return
+	}
+	var rejected *claimRejectedError
+	if ctx.Err() != nil || !errors.As(err, &rejected) || rejected.response.ErrorReason != facilitator.ErrClaimSimulationFailed {
+		*batchErrors = append(*batchErrors, err)
+		return
+	}
+	if len(batch) > 1 {
+		mid := len(batch) / 2
+		m.claimBisecting(ctx, batch[:mid], results, batchErrors)
+		if ctx.Err() != nil {
+			return
+		}
+		m.claimBisecting(ctx, batch[mid:], results, batchErrors)
+		return
+	}
+	*batchErrors = append(*batchErrors, err)
+	if syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response); syncErr != nil {
+		*batchErrors = append(*batchErrors, syncErr)
+	}
+}
+
+func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
+	ctx context.Context,
+	claim batchsettlement.BatchSettlementVoucherClaim,
+	resp *x402.SettleResponse,
+) error {
+	state, err := parseSettleChannelState(resp.Extra)
+	if err != nil || state == nil || !state.balanceSet || !state.claimedSet {
+		return err
+	}
+	channelId, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, string(m.network))
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	_, err = m.scheme.GetStorage().UpdateChannel(ctx, channelId, func(current *ChannelSession) *ChannelSession {
+		if current == nil {
+			return current
+		}
+		next := current.Clone()
+		applySettleChannelState(next, state, true)
+		next.OnchainSyncedAt = now
+		return next
+	})
+	return err
+}
+
+type claimRejectedError struct {
+	response *x402.SettleResponse
+}
+
+func (e *claimRejectedError) Error() string { return formatFacilitatorFailure("Claim", e.response) }
 
 // submitClaim sends a single claim batch to the facilitator.
 func (m *BatchSettlementChannelManager) submitClaim(ctx context.Context, claims []batchsettlement.BatchSettlementVoucherClaim) (*ClaimResult, error) {
@@ -720,7 +778,7 @@ func (m *BatchSettlementChannelManager) submitClaim(ctx context.Context, claims 
 		return nil, err
 	}
 	if !resp.Success {
-		return nil, fmt.Errorf("%s", formatFacilitatorFailure("Claim", resp))
+		return nil, &claimRejectedError{response: resp}
 	}
 	return &ClaimResult{Vouchers: len(claims), Transaction: resp.Transaction}, nil
 }

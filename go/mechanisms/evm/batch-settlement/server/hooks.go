@@ -740,6 +740,7 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 		RecoverFromSnapshot: &recoverFromSnapshot,
 		Now:                 now,
 		LocalVerify:         localVerify,
+		GuardBalance:        true,
 	})
 	if err != nil {
 		return nil, err
@@ -751,12 +752,13 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 		}
 		if hold == admissionSelf {
 			outcome, err = storage.CommitVoucherCharge(ctx.Ctx, s.GetStorage(), channelId, storage.CommitVoucherChargeInput[*ChannelSession]{
-				Increment:   increment,
-				SignedCap:   signedCap,
-				Voucher:     voucher,
-				Snapshot:    snapshot,
-				Now:         now,
-				LocalVerify: localVerify,
+				Increment:    increment,
+				SignedCap:    signedCap,
+				Voucher:      voucher,
+				Snapshot:     snapshot,
+				Now:          now,
+				LocalVerify:  localVerify,
+				GuardBalance: true,
 			})
 			if err != nil {
 				return nil, err
@@ -778,6 +780,12 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 			Abort:   true,
 			Reason:  batchsettlement.ErrChargeExceedsSignedCumulative,
 			Message: fmt.Sprintf("Charged %s exceeds signed max %s", outcome.Charged, signedCap.String()),
+		}, nil
+	case storage.CommitBalanceExceeded:
+		return &x402.BeforeHookResult{
+			Abort:   true,
+			Reason:  batchsettlement.ErrCumulativeExceedsBalance,
+			Message: fmt.Sprintf("Charged %s exceeds channel balance", outcome.Charged),
 		}, nil
 	case storage.CommitWatermarkMismatch:
 		return &x402.BeforeHookResult{

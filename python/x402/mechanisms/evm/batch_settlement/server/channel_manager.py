@@ -18,6 +18,7 @@ from .channel_manager_common import (
     ChannelManagerConfig,
     ClaimChannelSelector,
     ClaimOptions,
+    ClaimRejectedError,
     ClaimResult,
     RefundChannelSelector,
     RefundResult,
@@ -33,7 +34,9 @@ from .channel_manager_common import (
     get_idle_channels_for_refund,
     has_live_pending_request,
     has_refundable_balance,
+    is_claim_simulation_failure,
     now_ms,
+    sync_unclaimable_channel,
 )
 from .storage import Channel
 
@@ -293,17 +296,37 @@ class BatchSettlementChannelManager:
         results: list[ClaimResult] = []
         errors: list[BaseException] = []
         for i in range(0, len(all_claims), max_claims_per_batch):
-            batch = all_claims[i : i + max_claims_per_batch]
-            try:
-                result = await self._submit_claim(batch)
-                results.append(result)
-                self._pending_settle = True
-                self._update_claimed_sessions(batch)
-            except Exception as err:
-                errors.append(err)
+            await self._claim_bisecting(all_claims[i : i + max_claims_per_batch], results, errors)
         if errors:
             raise BatchClaimError(errors, results)
         return results
+
+    async def _claim_bisecting(
+        self,
+        batch: list[VoucherClaim],
+        results: list[ClaimResult],
+        errors: list[BaseException],
+    ) -> None:
+        try:
+            result = await self._submit_claim(batch)
+            results.append(result)
+            self._pending_settle = True
+            self._update_claimed_sessions(batch)
+        except Exception as err:
+            if not is_claim_simulation_failure(err):
+                errors.append(err)
+            elif len(batch) > 1:
+                mid = len(batch) // 2
+                await self._claim_bisecting(batch[:mid], results, errors)
+                await self._claim_bisecting(batch[mid:], results, errors)
+            else:
+                errors.append(err)
+                try:
+                    sync_unclaimable_channel(
+                        self._scheme.get_storage(), batch[0], err.response, self._network
+                    )
+                except Exception as sync_err:
+                    errors.append(sync_err)
 
     async def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
         now = now_ms()
@@ -368,7 +391,7 @@ class BatchSettlementChannelManager:
         )
         response = await self._facilitator.settle(payment_payload, requirements)
         if not response.success:
-            raise RuntimeError(format_facilitator_failure("Claim", response))
+            raise ClaimRejectedError(response)
         return ClaimResult(vouchers=len(claims), transaction=response.transaction)
 
     def _update_claimed_sessions(self, claims: list[VoucherClaim]) -> None:

@@ -2242,6 +2242,80 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
     expect(signer.writeContract).not.toHaveBeenCalled();
   });
 
+  it("returns onchain channelState when a single-claim batch fails simulation", async () => {
+    mockedMulticall.mockResolvedValue([
+      { status: "success", result: [110000n, 110000n] },
+      { status: "success", result: [0n, 0n] },
+      { status: "success", result: 2n },
+    ]);
+    const signer = buildSigner({
+      readContract: vi.fn().mockImplementation(args => {
+        if (args.functionName === "claimWithSignature") {
+          return Promise.reject(new Error("execution reverted: ClaimExceedsBalance()"));
+        }
+        return Promise.resolve(undefined);
+      }),
+    });
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer);
+    const config = buildChannelConfig({ receiverAuthorizer: authorizer.address });
+    const cp: BatchSettlementClaimPayload = {
+      type: "claim",
+      claims: [
+        {
+          voucher: { channel: config, maxClaimableAmount: "160000" },
+          signature: "0xcafe",
+          totalClaimed: "160000",
+        },
+      ],
+    };
+    const result = await scheme.settle(
+      envelopeSettle(cp as unknown as Record<string, unknown>),
+      makeRequirements(),
+    );
+    expect(result.errorReason).toBe(Errors.ErrClaimSimulationFailed);
+    expect(result.extra).toEqual({
+      channelState: {
+        channelId: computeChannelId(config),
+        balance: "110000",
+        totalClaimed: "110000",
+        withdrawRequestedAt: 0,
+        refundNonce: "2",
+      },
+    });
+  });
+
+  it("omits channelState when a multi-claim batch fails simulation", async () => {
+    const signer = buildSigner({
+      readContract: vi.fn().mockImplementation(args => {
+        if (args.functionName === "claimWithSignature") {
+          return Promise.reject(new Error("execution reverted"));
+        }
+        return Promise.resolve(undefined);
+      }),
+    });
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer);
+    const claim = (salt: `0x${string}`) => ({
+      voucher: {
+        channel: buildChannelConfig({ receiverAuthorizer: authorizer.address, salt }),
+        maxClaimableAmount: "1000",
+      },
+      signature: "0xcafe" as const,
+      totalClaimed: "1000",
+    });
+    const cp: BatchSettlementClaimPayload = {
+      type: "claim",
+      claims: [claim(`0x${"00".repeat(32)}`), claim(`0x${"00".repeat(31)}01`)],
+    };
+    mockedMulticall.mockClear();
+    const result = await scheme.settle(
+      envelopeSettle(cp as unknown as Record<string, unknown>),
+      makeRequirements(),
+    );
+    expect(result.errorReason).toBe(Errors.ErrClaimSimulationFailed);
+    expect(result.extra).toBeUndefined();
+    expect(mockedMulticall).not.toHaveBeenCalled();
+  });
+
   it("returns ErrClaimTransactionFailed when claim broadcast throws", async () => {
     const signer = buildSigner({
       writeContract: vi.fn().mockRejectedValue(new Error("nonce too low")),

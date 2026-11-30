@@ -15,34 +15,9 @@ import type { AuthorizerSigner } from "../types";
 import type { BatchSettlementEvmScheme } from "./scheme";
 import type { Channel } from "./storage";
 import { rethrowLockImplementationError } from "./storage";
-import { parseRefundSettlementSnapshot } from "./utils";
+import { maxSafeCount, maxTotalClaimed, parseRefundSettlementSnapshot } from "./utils";
 
 type AdmissionHold = "self" | "other" | "none";
-
-/**
- * Keeps the larger of the stored and settled `totalClaimed`.
- *
- * @param stored - `totalClaimed` already on the channel record.
- * @param settled - `totalClaimed` from the settle response, if present and canonical.
- * @returns The larger value as a decimal string.
- */
-function maxTotalClaimed(stored: string, settled: string | undefined): string {
-  return settled !== undefined && BigInt(settled) > BigInt(stored) ? settled : stored;
-}
-
-/**
- * Keeps the larger of the stored and settled counter.
- *
- * `deposit` does not clear a pending withdrawal, and a settle response can carry the
- * verify-time nonce. Callers pass counters `parseRefundSettlementSnapshot` already checked.
- *
- * @param stored - Counter already on the channel record.
- * @param settled - Counter from the settle response, if present.
- * @returns The larger counter.
- */
-function maxSafeCount(stored: number, settled: number | undefined): number {
-  return settled !== undefined && settled > stored ? settled : stored;
-}
 
 /**
  * Inspects the admission lock for this request.
@@ -153,6 +128,14 @@ export async function handleBeforeSettle(
       abort: true,
       reason: Errors.ErrChargeExceedsSignedCumulative,
       message: `Charged ${outcome.charged} exceeds signed max ${signedCap.toString()}`,
+    };
+  }
+
+  if (outcome.status === "balance_exceeded") {
+    return {
+      abort: true,
+      reason: Errors.ErrCumulativeExceedsBalance,
+      message: `Charged ${outcome.charged} exceeds channel balance`,
     };
   }
 

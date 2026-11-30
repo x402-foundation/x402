@@ -312,6 +312,60 @@ func TestScheme_ManagedClaimSimulationLeavesStore(t *testing.T) {
 	}
 }
 
+func TestScheme_ClaimSimulationFailureCarriesChannelState(t *testing.T) {
+	auth := managedAuthorizer()
+	claimFor := func(salt string) batchsettlement.BatchSettlementVoucherClaim {
+		claim := batchsettlement.BatchSettlementVoucherClaim{Signature: dummySig, TotalClaimed: "160000"}
+		claim.Voucher.Channel = managedConfig(auth.addr, salt)
+		claim.Voucher.MaxClaimableAmount = "160000"
+		return claim
+	}
+	selfManaged := managedRequirements(auth.addr)
+	delete(selfManaged.Extra, "voucherManager")
+
+	cases := []struct {
+		name      string
+		claims    []batchsettlement.BatchSettlementVoucherClaim
+		wantState bool
+	}{
+		{name: "single claim", claims: []batchsettlement.BatchSettlementVoucherClaim{claimFor("00")}, wantState: true},
+		{name: "multi claim", claims: []batchsettlement.BatchSettlementVoucherClaim{claimFor("00"), claimFor("01")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := &managedRPC{
+				simFail:     "claimWithSignature",
+				refundNonce: big.NewInt(2),
+				resyncView:  &managedChainView{Balance: big.NewInt(110000), TotalClaimed: big.NewInt(110000)},
+			}
+			scheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, rpc), auth, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := managedEnvelope((&batchsettlement.BatchSettlementClaimPayload{Type: "claim", Claims: tc.claims}).ToMap())
+
+			resp, err := scheme.Settle(context.Background(), payload, selfManaged, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Success || resp.ErrorReason != ErrClaimSimulationFailed {
+				t.Fatalf("resp = %+v", resp)
+			}
+			state, _ := resp.Extra["channelState"].(map[string]interface{})
+			if !tc.wantState {
+				if state != nil {
+					t.Fatalf("unexpected channelState %+v", state)
+				}
+				return
+			}
+			wantId := mustChannelId(t, tc.claims[0].Voucher.Channel)
+			if state["channelId"] != wantId || state["balance"] != "110000" || state["totalClaimed"] != "110000" || state["refundNonce"] != "2" {
+				t.Fatalf("channelState = %+v", state)
+			}
+		})
+	}
+}
+
 func TestScheme_ManagedVoucherSettleIncrementsChargeCount(t *testing.T) {
 	auth := managedAuthorizer()
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()

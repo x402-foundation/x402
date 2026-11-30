@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 from .....schemas import (
     PaymentPayload,
@@ -14,9 +14,11 @@ from .....schemas import (
 )
 from .....server_base import FacilitatorClient, FacilitatorClientSync
 from ..constants import SCHEME_BATCH_SETTLEMENT
+from ..errors import ERR_CLAIM_SIMULATION_FAILED
 from ..types import VoucherClaim
-from ..utils import channel_id_binding_error
-from .storage import Channel
+from ..utils import channel_id_binding_error, compute_channel_id
+from .storage import Channel, ChannelStorage
+from .utils import parse_refund_settlement_snapshot, read_channel_state_extra
 
 if TYPE_CHECKING:
     from .scheme import BatchSettlementEvmScheme
@@ -156,10 +158,14 @@ def filter_in_network(channels: list[Channel], network: str) -> list[Channel]:
 def get_claimable_vouchers_from_channels(
     channels: list[Channel], idle_secs: int | None
 ) -> list[VoucherClaim]:
+    """Collect claimable vouchers, capped at the stored balance the contract will accept."""
     now = now_ms()
     out: list[VoucherClaim] = []
     for c in channels:
-        if int(c.charged_cumulative_amount) <= int(c.total_claimed):
+        charged = int(c.charged_cumulative_amount)
+        claimed = int(c.total_claimed)
+        balance = int(c.balance)
+        if charged <= claimed or balance <= claimed:
             continue
         if idle_secs is not None and c.withdraw_requested_at <= 0:
             idle_ms = now - c.last_request_timestamp
@@ -170,10 +176,51 @@ def get_claimable_vouchers_from_channels(
                 channel=c.channel_config,
                 max_claimable_amount=c.signed_max_claimable,
                 signature=c.signature,
-                total_claimed=c.charged_cumulative_amount,
+                total_claimed=str(min(charged, balance)),
             )
         )
     return out
+
+
+class ClaimRejectedError(RuntimeError):
+    """A claim batch the facilitator rejected, with the response that rejected it."""
+
+    def __init__(self, response: SettleResponse) -> None:
+        super().__init__(format_facilitator_failure("Claim", response))
+        self.response = response
+
+
+def is_claim_simulation_failure(error: BaseException) -> TypeGuard[ClaimRejectedError]:
+    return (
+        isinstance(error, ClaimRejectedError)
+        and error.response.error_reason == ERR_CLAIM_SIMULATION_FAILED
+    )
+
+
+def sync_unclaimable_channel(
+    storage: ChannelStorage, claim: VoucherClaim, response: SettleResponse, network: str
+) -> None:
+    """Write the onchain state returned with a failed single-claim simulation onto the row.
+
+    Claim selection then caps or skips the row on later runs.
+    """
+    if read_channel_state_extra(response.extra) is None:
+        return
+    snapshot = parse_refund_settlement_snapshot(response.extra)
+    now = now_ms()
+
+    def update(current: Channel | None) -> Channel | None:
+        if current is None:
+            return current
+        next_ch = current.copy()
+        next_ch.balance = snapshot.balance
+        next_ch.total_claimed = str(max(int(current.total_claimed), int(snapshot.total_claimed)))
+        next_ch.withdraw_requested_at = snapshot.withdraw_requested_at
+        next_ch.refund_nonce = max(current.refund_nonce, snapshot.refund_nonce)
+        next_ch.onchain_synced_at = now
+        return next_ch
+
+    storage.update_channel(compute_channel_id(claim.channel, network), update)
 
 
 def build_refund_claims(channel: Channel) -> list[VoucherClaim]:
@@ -279,6 +326,7 @@ __all__ = [
     "ClaimChannelSelector",
     "ClaimChannelSelectorSync",
     "ClaimOptions",
+    "ClaimRejectedError",
     "ClaimResult",
     "RefundChannelSelector",
     "RefundChannelSelectorSync",
@@ -296,5 +344,7 @@ __all__ = [
     "get_idle_channels_for_refund",
     "has_live_pending_request",
     "has_refundable_balance",
+    "is_claim_simulation_failure",
     "now_ms",
+    "sync_unclaimable_channel",
 ]

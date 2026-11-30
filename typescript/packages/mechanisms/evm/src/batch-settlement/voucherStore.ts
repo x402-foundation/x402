@@ -30,6 +30,7 @@ export type CommitVoucherChargeInput<T extends Channel = Channel> = {
 export type CommitVoucherChargeResult<T extends Channel = Channel> =
   | { status: "missing" }
   | { status: "cap_exceeded"; charged: string }
+  | { status: "balance_exceeded"; charged: string }
   | { status: "watermark_mismatch"; charged: string }
   | { status: "committed"; previous: Channel; current: T }
   | { status: "conflict" };
@@ -168,6 +169,17 @@ export function paymentResponseExtra(extra: {
 }
 
 /**
+ * Whether a refund landed after the snapshot was read.
+ *
+ * @param snapshot - Escrow snapshot captured at verify.
+ * @param stored - Channel record currently in storage.
+ * @returns True when the stored refund nonce is ahead of the snapshot.
+ */
+function snapshotPredatesRefund(snapshot: Channel, stored: Channel): boolean {
+  return snapshot.refundNonce < stored.refundNonce;
+}
+
+/**
  * Atomically increments `chargedCumulativeAmount` under the storage CAS.
  *
  * Any storage outcome other than `{ status: "updated" }` with a committed callback result
@@ -209,17 +221,30 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
       return current;
     }
 
+    const mirror =
+      !input.localVerify && resolvedSnapshot && !snapshotPredatesRefund(resolvedSnapshot, base)
+        ? resolvedSnapshot
+        : undefined;
+    const balance = mirror ? mirror.balance : base.balance;
+    if (newCharged > BigInt(balance)) {
+      outcome = { status: "balance_exceeded", charged: newCharged.toString() };
+      return current;
+    }
+
     let updatedChannel = {
       ...base,
-      ...(input.localVerify || !resolvedSnapshot
-        ? {}
-        : {
-            balance: resolvedSnapshot.balance,
-            totalClaimed: resolvedSnapshot.totalClaimed,
-            withdrawRequestedAt: resolvedSnapshot.withdrawRequestedAt,
-            refundNonce: resolvedSnapshot.refundNonce,
+      ...(mirror
+        ? {
+            balance: mirror.balance,
+            totalClaimed:
+              BigInt(mirror.totalClaimed) > BigInt(base.totalClaimed)
+                ? mirror.totalClaimed
+                : base.totalClaimed,
+            withdrawRequestedAt: Math.max(base.withdrawRequestedAt, mirror.withdrawRequestedAt),
+            refundNonce: mirror.refundNonce,
             onchainSyncedAt: now,
-          }),
+          }
+        : {}),
       chargedCumulativeAmount: newCharged.toString(),
       signedMaxClaimable: input.voucher.maxClaimableAmount,
       signature: input.voucher.signature,
@@ -235,6 +260,7 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
   if (
     outcome?.status === "missing" ||
     outcome?.status === "cap_exceeded" ||
+    outcome?.status === "balance_exceeded" ||
     outcome?.status === "watermark_mismatch"
   ) {
     return outcome;

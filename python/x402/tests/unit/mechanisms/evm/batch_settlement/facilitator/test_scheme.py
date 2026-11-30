@@ -10,6 +10,7 @@ try:
     from x402.mechanisms.evm.batch_settlement.constants import SCHEME_BATCH_SETTLEMENT
     from x402.mechanisms.evm.batch_settlement.errors import (
         ERR_AUTHORIZER_NOT_CONFIGURED,
+        ERR_CLAIM_SIMULATION_FAILED,
         ERR_CLAIM_TRANSACTION_FAILED,
         ERR_DEPOSIT_TRANSACTION_FAILED,
         ERR_INVALID_PAYLOAD_TYPE,
@@ -18,6 +19,7 @@ try:
         ERR_REFUND_AUTHORIZER_SIGNATURE,
         ERR_SETTLE_TRANSACTION_FAILED,
     )
+    from x402.mechanisms.evm.batch_settlement.facilitator import claim as claim_mod
     from x402.mechanisms.evm.batch_settlement.facilitator import refund as refund_mod
     from x402.mechanisms.evm.batch_settlement.facilitator.claim import (
         execute_claim_with_signature,
@@ -38,6 +40,7 @@ try:
         VoucherClaim,
         VoucherFields,
     )
+    from x402.mechanisms.evm.batch_settlement.utils import compute_channel_id
     from x402.mechanisms.evm.constants import ERR_SETTLEMENT_PENDING, TX_STATUS_SUCCESS
     from x402.schemas import PaymentPayload, PaymentRequirements, VerifyResponse
 except ImportError:
@@ -248,6 +251,70 @@ class TestClaimAuthorizerNotConfigured:
 
         assert out.success is True
         assert out.transaction == _SUCCESSFUL_TX_HASH
+
+
+class _SimulationRevertsSigner(_SignerNotExpected):
+    def read_contract(self, *args, **kwargs):
+        raise RuntimeError("execution reverted: 0x7d8242b6")
+
+
+class TestClaimSimulationFailureChannelState:
+    def _execute(self, claims: list[VoucherClaim]):
+        return execute_claim_with_signature(
+            _SimulationRevertsSigner(),
+            ClaimPayload(claims=claims, claim_authorizer_signature="0x" + "11" * 65),
+            _requirements(),
+            None,
+        )
+
+    def test_single_claim_failure_returns_onchain_channel_state(self, monkeypatch):
+        read_ids: list[str] = []
+
+        def read_state(signer, channel_id):
+            read_ids.append(channel_id)
+            return ChannelState(
+                balance=200, total_claimed=50, withdraw_requested_at=0, refund_nonce=3
+            )
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim()])
+
+        channel_id = compute_channel_id(_channel_config(), NETWORK)
+        assert out.success is False
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert read_ids == [channel_id]
+        assert out.extra == {
+            "channelState": {
+                "channelId": channel_id,
+                "balance": "200",
+                "totalClaimed": "50",
+                "withdrawRequestedAt": 0,
+                "refundNonce": "3",
+            }
+        }
+
+    def test_multi_claim_failure_omits_channel_state(self, monkeypatch):
+        def read_state(signer, channel_id):  # pragma: no cover
+            raise AssertionError("read_channel_state should not be called for multi-claim")
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim(), _voucher_claim()])
+
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+    def test_failed_state_read_still_returns_simulation_failure(self, monkeypatch):
+        def read_state(signer, channel_id):
+            raise RuntimeError("rpc down")
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim()])
+
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
 
 
 class TestRefundAuthorizerNotConfigured:

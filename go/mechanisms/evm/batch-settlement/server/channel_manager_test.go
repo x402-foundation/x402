@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/facilitator"
 )
 
 // fakeFacilitator records Settle/Verify calls and returns canned responses.
@@ -21,6 +23,7 @@ type fakeFacilitator struct {
 	settleResp     *x402.SettleResponse
 	settleErr      error
 	settleErrAt    map[int]error // fails the Nth (1-indexed) Settle call
+	settleFn       func(payload map[string]interface{}) *x402.SettleResponse
 	verifyCalls    int
 	verifyResp     *x402.VerifyResponse
 	verifyErr      error
@@ -41,10 +44,15 @@ func (f *fakeFacilitator) Settle(_ context.Context, payloadBytes []byte, _ []byt
 	defer f.mu.Unlock()
 	f.settleCalls++
 	var env map[string]interface{}
+	var payload map[string]interface{}
 	if json.Unmarshal(payloadBytes, &env) == nil {
 		if p, ok := env["payload"].(map[string]interface{}); ok {
 			f.settlePayloads = append(f.settlePayloads, p)
+			payload = p
 		}
+	}
+	if f.settleFn != nil {
+		return f.settleFn(payload), nil
 	}
 	if err, ok := f.settleErrAt[f.settleCalls]; ok {
 		return nil, err
@@ -154,6 +162,7 @@ func TestClaim_AdvancesTotalClaimedInStorageAfterSuccess(t *testing.T) {
 	sess.ChannelConfig = cfg
 	sess.SignedMaxClaimable = "1000"
 	sess.TotalClaimed = "100"
+	sess.Balance = "1000"
 	seedSession(t, s, channelId, sess)
 
 	f := &fakeFacilitator{}
@@ -174,6 +183,90 @@ func TestClaim_AdvancesTotalClaimedInStorageAfterSuccess(t *testing.T) {
 	}
 	if f.settleCalls != 1 {
 		t.Fatalf("expected 1 facilitator settle call total, got %d (channel was re-claimed)", f.settleCalls)
+	}
+}
+
+func TestClaim_SplitsSimulationFailureAndResyncsUnclaimableChannel(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	seed := func(salt, charged, balance, claimed string) string {
+		cfg := batchsettlement.ChannelConfig{
+			Payer:              "0xabc1000000000000000000000000000000000001",
+			PayerAuthorizer:    "0xabc1000000000000000000000000000000000001",
+			Receiver:           "0xabc2000000000000000000000000000000000002",
+			ReceiverAuthorizer: "0xabc3000000000000000000000000000000000003",
+			Token:              "0xabc4000000000000000000000000000000000004",
+			WithdrawDelay:      900,
+			Salt:               "0x00000000000000000000000000000000000000000000000000000000000000" + salt,
+		}
+		channelId, err := batchsettlement.ComputeChannelId(cfg, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess := sampleSession(channelId, charged)
+		sess.ChannelConfig = cfg
+		sess.SignedMaxClaimable = charged
+		sess.Balance = balance
+		sess.TotalClaimed = claimed
+		seedSession(t, s, channelId, sess)
+		return channelId
+	}
+	honest := []string{seed("01", "1000", "1000", "0"), seed("02", "1000", "1000", "0"), seed("03", "1000", "1000", "0")}
+	poisoned := seed("04", "160000", "1000000", "110000")
+	poisonedSalt := "0x0000000000000000000000000000000000000000000000000000000000000004"
+
+	f := &fakeFacilitator{settleFn: func(payload map[string]interface{}) *x402.SettleResponse {
+		claims, _ := payload["claims"].([]interface{})
+		for _, raw := range claims {
+			claim, _ := raw.(map[string]interface{})
+			voucher, _ := claim["voucher"].(map[string]interface{})
+			channel, _ := voucher["channel"].(map[string]interface{})
+			if channel["salt"] != poisonedSalt {
+				continue
+			}
+			resp := &x402.SettleResponse{Success: false, ErrorReason: facilitator.ErrClaimSimulationFailed}
+			if len(claims) == 1 {
+				resp.Extra = map[string]interface{}{"channelState": map[string]interface{}{
+					"channelId":           poisoned,
+					"balance":             "110000",
+					"totalClaimed":        "110000",
+					"withdrawRequestedAt": 0,
+					"refundNonce":         "0",
+				}}
+			}
+			return resp
+		}
+		return &x402.SettleResponse{Success: true, Transaction: "0xtx"}
+	}}
+	m := newManagerOn(s, f, network)
+
+	results, err := m.Claim(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), facilitator.ErrClaimSimulationFailed) {
+		t.Fatalf("err = %v", err)
+	}
+	claimed := 0
+	for _, r := range results {
+		claimed += r.Vouchers
+	}
+	if claimed != len(honest) {
+		t.Fatalf("claimed %d vouchers, want %d (results %+v)", claimed, len(honest), results)
+	}
+	for _, id := range honest {
+		if got, _ := s.GetSession(id); got == nil || got.TotalClaimed != "1000" {
+			t.Fatalf("honest channel %s not claimed: %+v", id, got)
+		}
+	}
+	got, _ := s.GetSession(poisoned)
+	if got == nil || got.Balance != "110000" || got.TotalClaimed != "110000" || got.ChargedCumulativeAmount != "160000" || got.OnchainSyncedAt == 0 {
+		t.Fatalf("poisoned row not resynced: %+v", got)
+	}
+
+	calls := f.settleCalls
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if f.settleCalls != calls {
+		t.Fatalf("second claim submitted %d batches, want 0", f.settleCalls-calls)
 	}
 }
 

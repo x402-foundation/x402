@@ -352,6 +352,80 @@ describe("independent claim batches", () => {
     });
   });
 
+  it("splits a batch that fails simulation and resyncs the unclaimable channel", async () => {
+    const { manager, facilitator, storage } = setup;
+    const poisonedConfig = buildChannelConfig("03");
+    const poisoned = buildSession({
+      channelConfig: poisonedConfig,
+      network: NETWORK,
+      chargedCumulativeAmount: "160000",
+      signedMaxClaimable: "160000",
+      balance: "1000000",
+      totalClaimed: "110000",
+    });
+    await storeChannel(storage, poisoned);
+    const isPoisoned = (claim: { voucher: { channel: ChannelConfig } }) =>
+      claim.voucher.channel.salt === poisonedConfig.salt;
+    facilitator.settle.mockImplementation(async (payload, reqs) => {
+      const claims = (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] })
+        .claims;
+      if (!claims.some(isPoisoned)) {
+        return { success: true, transaction: "0xtx", network: reqs.network };
+      }
+      return {
+        success: false,
+        errorReason: Errors.ErrClaimSimulationFailed,
+        errorMessage: "ClaimExceedsBalance()",
+        transaction: "",
+        network: reqs.network,
+        ...(claims.length === 1
+          ? {
+              extra: {
+                channelState: {
+                  channelId: poisoned.channelId,
+                  balance: "110000",
+                  totalClaimed: "110000",
+                  withdrawRequestedAt: 0,
+                  refundNonce: "0",
+                },
+              },
+            }
+          : {}),
+      };
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({
+      name: "BatchClaimError",
+      errors: [expect.objectContaining({ message: expect.stringContaining("claim_simulation") })],
+      results: [{ vouchers: 1 }, { vouchers: 1 }],
+    });
+    for (const channel of channels) {
+      expect((await storage.get(channel.channelId))?.totalClaimed).toBe("1000");
+    }
+    expect(await storage.get(poisoned.channelId)).toMatchObject({
+      balance: "110000",
+      totalClaimed: "110000",
+      chargedCumulativeAmount: "160000",
+    });
+
+    facilitator.settle.mockClear();
+    expect(await manager.claim()).toEqual([]);
+    expect(facilitator.settle).not.toHaveBeenCalled();
+  });
+
+  it("does not split a batch that fails for a reason other than simulation", async () => {
+    const { manager, facilitator } = setup;
+    facilitator.settle.mockResolvedValueOnce({
+      success: false,
+      errorReason: Errors.ErrClaimTransactionFailed,
+      transaction: "",
+      network: NETWORK,
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({ errors: [expect.any(Error)] });
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+  });
+
   it("reports automatic claim successes as well as batch failures", async () => {
     const { manager, facilitator } = setup;
     vi.useFakeTimers();
