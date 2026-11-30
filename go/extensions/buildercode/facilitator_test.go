@@ -83,6 +83,35 @@ func TestBuildDataSuffixSpecShapedCodes(t *testing.T) {
 	}
 }
 
+func TestBuildDataSuffixReadsFlatEchoAndWrappedInfo(t *testing.T) {
+	wantS := []string{serviceCode}
+	cases := []map[string]interface{}{
+		{BUILDER_CODE: map[string]interface{}{"a": appCode, "s": serviceCode}},
+		{BUILDER_CODE: map[string]interface{}{
+			"info":   map[string]interface{}{"a": appCode, "s": serviceCode},
+			"schema": map[string]interface{}{},
+		}},
+	}
+	for _, extensions := range cases {
+		parsed := parsedFromFacilitator(t, evm.DataSuffixContext{
+			Payload: types.PaymentPayload{X402Version: 2, Extensions: extensions},
+		})
+		if parsed.W != walletCode || parsed.A != appCode || !reflect.DeepEqual(parsed.S, wantS) {
+			t.Fatalf("expected app and service codes in the suffix, got %+v", parsed)
+		}
+	}
+
+	nonObjectInfo := map[string]interface{}{
+		BUILDER_CODE: map[string]interface{}{"info": nil, "a": appCode, "s": serviceCode},
+	}
+	parsed := parsedFromFacilitator(t, evm.DataSuffixContext{
+		Payload: types.PaymentPayload{X402Version: 2, Extensions: nonObjectInfo},
+	})
+	if parsed.W != walletCode || parsed.A != "" || len(parsed.S) != 0 {
+		t.Fatalf("expected a non-object info to hide sibling codes, got %+v", parsed)
+	}
+}
+
 func TestBuildDataSuffixServiceCodeArray(t *testing.T) {
 	info := map[string]interface{}{"s": []interface{}{"INVALID", serviceCode, "bc_other"}}
 	parsed := parsedFromFacilitator(t, suffixContext(info))
