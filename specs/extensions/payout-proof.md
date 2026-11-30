@@ -97,43 +97,12 @@ server.
 
 ---
 
-## `PaymentRequired`
+## Wire format
 
-A server MAY advertise that it publishes a proof:
-
-```json
-{
-  "extensions": {
-    "payout-proof": {
-      "info": {
-        "version": "x402payto1",
-        "dns": true
-      },
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "version": { "const": "x402payto1" },
-          "dns": { "type": "boolean" },
-          "wellKnown": { "type": "string", "format": "uri" }
-        },
-        "required": ["version"]
-      }
-    }
-  }
-}
-```
-
-The advertisement is a hint only. It comes from the same server whose `payTo` is being checked, so:
-
-- Clients MUST derive the domain to look up from the resource URL's host, never from the advertisement.
-- Clients MUST NOT treat a missing advertisement as a missing proof; a compromised server would simply omit it.
-- `wellKnown`, if present, MUST be on the resource's host.
-
-`PaymentPayload` carries nothing for this extension.
-
-The same record also covers MPP payees: there the address checked is the `recipient` in a
-`WWW-Authenticate: Payment` challenge. A seller paid at one address on both protocols publishes one record.
+This extension adds no fields to `PaymentRequired`, `PaymentPayload` or `SettlementResponse`. Everything a client
+needs comes from the resource URL's host and from DNS (or the well-known file). A server-side advertisement would
+come from the same server whose `payTo` is being checked, so a client could neither rely on its presence nor
+treat its absence as anything.
 
 ---
 
@@ -187,8 +156,8 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
 - TTL: 300 s is the suggested default. It bounds how long a revoked address can still match, and a
   compromise gives no warning to lower it first.
 - Verifiers that keep history (a monitor, or a client with persistent state) SHOULD remember the addresses a
-  domain has proven, trust on first use, and hold a newly listed address for a period before it counts (the
-  reference implementation uses 72 hours), treating quotes of it as `mismatch` meanwhile and alerting anyone
+  domain has proven, trust on first use, and hold a newly listed address for a period before it counts (for
+  example 72 hours), treating quotes of it as `mismatch` meanwhile and alerting anyone
   watching the seller. A planned rotation never hits the hold.
 - A domain's first proof SHOULD be held the same way when it names an address the endpoint wasn't already
   quoting, since a hijacker could swap the address and publish a "first" proof in one move.
@@ -226,14 +195,4 @@ with the wallet's own signature. The two compose, and a client MAY require both.
 
 ---
 
-## Implementations
-
-- [x402-trust-guard](https://www.npmjs.com/package/x402-trust-guard): client hook for `x402Client` that runs the
-  check before paying (outcomes, caching, signature status, the hold).
-- [teppi-check](https://www.npmjs.com/package/teppi-check) 0.6.0+: `--payout-proof` reports the outcome per `payTo`.
-- [Settle Watch](https://settlewatch.com/proofs.html): monitor that keeps the history behind the hold, and a
-  self-serve page for sellers to create a proof.
-
-Full draft with rationale and open questions:
-[payout-proof-spec.md](https://github.com/benmcalillycreative/x402-trust-board/blob/main/docs/payout-proof-spec.md).
 Discussion: [#4320](https://github.com/x402-foundation/x402/issues/4320).
