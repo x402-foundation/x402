@@ -356,12 +356,8 @@ func AcquireExclusiveFile(lockPath string, opts *ExclusiveFileOptions) (*os.File
 	return nil, fmt.Errorf("acquire lock %s: contended", lockPath)
 }
 
-// tryAcquireExclusiveFile makes one create attempt. It holds an flock on the
-// lock's directory so that judging a marker stale and unlinking it cannot
-// interleave with another process creating its replacement; otherwise two
-// contenders that both saw the same stale marker could each end up holding
-// the lock. retry reports that a stale marker was removed and the caller
-// should try again without waiting.
+// tryAcquireExclusiveFile makes one O_EXCL attempt under a directory flock so
+// a stale unlink cannot race a replacement. retry means the marker was removed.
 func tryAcquireExclusiveFile(lockPath string, staleAfter time.Duration) (f *os.File, retry bool, err error) {
 	dir, err := os.Open(filepath.Dir(lockPath))
 	if err != nil {
@@ -375,9 +371,8 @@ func tryAcquireExclusiveFile(lockPath string, staleAfter time.Duration) (f *os.F
 
 	f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err == nil {
-		// Best effort: the O_EXCL marker already serializes writers even if
-		// the owner payload cannot be persisted; steal decisions fall back
-		// to mtime.
+		// O_EXCL serializes writers even when the owner JSON is not written.
+		// Unreadable markers fall back to mtime.
 		if raw, marshalErr := json.Marshal(FileLockOwner{
 			Pid:       os.Getpid(),
 			Token:     newFileLockToken(),

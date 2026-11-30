@@ -1885,8 +1885,8 @@ func TestPaymentMiddleware_DropsHandlerHeadersWhenSettlementFails(t *testing.T) 
 				},
 			}
 
-			// http.ServeContent sets Content-Length, Last-Modified and Accept-Ranges
-			// for the file it serves.
+			// ServeContent sets Content-Length and Last-Modified, which must not
+			// survive a failed settlement.
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.SetCookie(w, &http.Cookie{Name: "session", Value: "paid"})
 				w.Header().Set("Content-Disposition", `attachment; filename="report.pdf"`)
