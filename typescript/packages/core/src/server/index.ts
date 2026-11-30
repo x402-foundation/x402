@@ -70,8 +70,8 @@ export {
 } from "../types";
 export { attachBackgroundInitHandler, isFatalStartupInitError } from "../http/backgroundInit";
 export { prepareHttpServer } from "../http/prepareHttpServer";
-export { FetchRequestAdapter } from "../http/fetchRequestAdapter";
 export type { PreparedHttpServer } from "../http/prepareHttpServer";
+export { FetchRequestAdapter } from "../http/fetchRequestAdapter";
 
 export {
   x402HTTPResourceServer,

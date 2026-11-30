@@ -2,8 +2,8 @@ import type { HTTPAdapter } from "./x402HTTPResourceServer";
 
 /**
  * HTTPAdapter for a Fetch API `Request`, for runtimes and frameworks whose
- * handlers receive one (Cloudflare Workers, Bun, Deno, SvelteKit, Remix,
- * Next.js route handlers and similar).
+ * handlers receive one (Cloudflare Workers, Bun, Deno, SvelteKit, Remix and
+ * similar).
  */
 export class FetchRequestAdapter implements HTTPAdapter {
   private readonly url: URL;
@@ -79,7 +79,10 @@ export class FetchRequestAdapter implements HTTPAdapter {
    */
   getQueryParams(): Record<string, string | string[]> {
     return Object.fromEntries(
-      [...new Set(this.url.searchParams.keys())].map(key => [key, this.getQueryParam(key)!]),
+      [...new Set(this.url.searchParams.keys())].map(key => {
+        const values = this.url.searchParams.getAll(key);
+        return [key, values.length === 1 ? values[0] : values];
+      }),
     );
   }
 

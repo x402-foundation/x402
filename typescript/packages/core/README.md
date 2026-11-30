@@ -333,7 +333,7 @@ For framework-specific middleware, use:
 - `@x402/axios` - Axios interceptor
 - `@x402/fetch` - Fetch wrapper
 
-For runtimes whose handlers receive a Fetch API `Request` (Cloudflare Workers, Bun, Deno, SvelteKit, Remix and similar), pass a `FetchRequestAdapter` to `x402HTTPResourceServer`:
+For runtimes whose handlers receive a Fetch API `Request` (Cloudflare Workers, Bun, Deno, SvelteKit, Remix and similar), pass a `FetchRequestAdapter` to the `httpServer` from [Server Usage](#server-usage):
 
 ```typescript
 import { FetchRequestAdapter } from '@x402/core/http';
@@ -345,6 +345,8 @@ const result = await httpServer.processHTTPRequest({
   method: adapter.getMethod(),
 });
 ```
+
+Then handle `result` the way the `@x402/hono` middleware does: return `result.response` for `payment-error`, run the handler, and call `processSettlement` for `payment-verified` when the handler status is below 400.
 
 ## Implementation Packages
 
