@@ -14,9 +14,10 @@ import (
 // This prevents duplicate settlement on the same intent, which can happen if the
 // client retries a request without an idempotency key.
 type IdempotentAuthorizer struct {
-	inner   Authorizer // interface that the underlying authorizer implements
-	mu     sync.Mutex
-	seen   map[common.Hash]struct{}
+	inner Authorizer // interface that the underlying authorizer implements
+	mu    sync.Mutex
+	// seen maps an intent hash to the settlement hash returned by the inner authorizer.
+	seen map[common.Hash]common.Hash
 }
 
 // Authorizer defines the minimal methods required from a settlement authorizer.
@@ -29,13 +30,13 @@ type Authorizer interface {
 func NewIdempotentAuthorizer(inner Authorizer) *IdempotentAuthorizer {
 	return &IdempotentAuthorizer{
 		inner: inner,
-		seen:  make(map[common.Hash]struct{}),
+		seen:  make(map[common.Hash]common.Hash),
 	}
 }
 
 // Authorize forwards the call to the wrapped authorizer, but first checks whether
 // the intent (identified by the transaction hash) has already been processed.
-// If it has, the previously returned hash is returned without invoking the inner
+// If it has, the previously returned settlement hash is returned without invoking the inner
 // authorizer again.
 func (ia *IdempotentAuthorizer) Authorize(ctx context.Context, payTo common.Address, amount *big.Int, quote *Quote, sig []byte) (common.Hash, error) {
 	// Build a deterministic transaction hash that represents the intent.
@@ -45,10 +46,10 @@ func (ia *IdempotentAuthorizer) Authorize(ctx context.Context, payTo common.Addr
 	intentHash := tx.Hash()
 
 	ia.mu.Lock()
-	if _, exists := ia.seen[intentHash]; exists {
+	if settleHash, exists := ia.seen[intentHash]; exists {
 		ia.mu.Unlock()
-		// Intent already settled; return the same hash.
-		return intentHash, nil
+		// Intent already settled; return the previously recorded settlement hash.
+		return settleHash, nil
 	}
 	ia.mu.Unlock()
 
@@ -60,7 +61,7 @@ func (ia *IdempotentAuthorizer) Authorize(ctx context.Context, payTo common.Addr
 
 	// Record the settled intent.
 	ia.mu.Lock()
-	ia.seen[intentHash] = struct{}{}
+	ia.seen[intentHash] = settleHash
 	ia.mu.Unlock()
 
 	return settleHash, nil
