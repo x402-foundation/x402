@@ -19,6 +19,7 @@ If you are evaluating a mainnet EVM route, decide on your production facilitator
 
 | Name | Description |
 | ---- | ----------- | 
+| [0xGasless](https://docs.0xgasless.com/x402/) | Free, public x402 facilitator for Avalanche C-Chain, Avalanche Fuji and Solana (mainnet and devnet); `exact`, `upto` and `batch-settlement` on Avalanche via EIP-3009 and Permit2; pays settlement gas, no API key required (API: `https://x402.0xgasless.com`) |
 | [AlgoVoi](https://pay.algovoi.co.uk) | Chain-agnostic x402 facilitator across 12 mainnet chains incl. Algorand, Base, Solana, Stellar, Hedera, Voi and Tempo; hosted or self-hosted |
 | [Built on Stellar](https://developers.stellar.org/docs/build/apps/x402/built-on-stellar) | Free, public x402 facilitator for Stellar |
 | [CDP Facilitator](https://docs.cdp.coinbase.com/x402/docs/quickstart-sellers) | Coinbase-hosted facilitator with KYT/OFAC checks on every transaction |
