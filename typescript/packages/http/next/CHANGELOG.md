@@ -1,5 +1,29 @@
 # @x402/next Changelog
 
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [bf3908f](https://github.com/x402-foundation/x402/commit/bf3908f)
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/extensions@2.32.0
+  - @x402/core@2.32.0
+  - @x402/paywall@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+  - @x402/paywall@2.31.0
+  - @x402/extensions@2.31.0
+
+### Patch Changes
+
+- [b9cbd85](https://github.com/x402-foundation/x402/commit/b9cbd85): Fixed Next.js builds failing with `ERR_MODULE_NOT_FOUND` for `@x402/extensions/bazaar` when Bazaar routes use either a pre-registered or automatically registered extension. The bazaar extension is lazily imported without `webpackIgnore` so the bundler traces `@x402/extensions`. Startup validation runs from that import for routes that declare Bazaar, including pre-registered extensions. ([#3976](https://github.com/x402-foundation/x402/pull/3976)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.30.0
 
 ### Minor Changes

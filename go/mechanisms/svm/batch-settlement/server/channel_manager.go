@@ -17,6 +17,7 @@ import (
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/svm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels/generated"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
 
@@ -51,19 +52,39 @@ type SealResult struct {
 type WatermarkReader func(ctx context.Context, channelID string) (amount uint64, ok bool, err error)
 
 // BatchChannelManagerConfig configures autonomous redemption.
+//
+// Channel state comes from the facilitator's responses (`extra.channelStates`)
+// or is inferred from what the manager submitted, except a distribute's payout
+// watermark, which is never inferred. The chain is read only
+// through ReadSettledWatermark, ReadPayoutWatermark, or RPCURL, never through
+// an implicit public RPC.
 type BatchChannelManagerConfig struct {
-	Store                ChannelStore
-	Settle               RedemptionSettler
-	Requirements         types.PaymentRequirements
-	MaxChannelsPerBatch  int
-	RPCURL               string
-	ReadPayoutWatermark  WatermarkReader
+	Store   ChannelStore
+	Settle  RedemptionSettler
+	Network string
+	// Capacity returns the facilitator's advertised batch capacity, read at each
+	// pass. Nil, or zero fields, mean none was advertised.
+	Capacity            func() RedemptionCapacity
+	MaxChannelsPerBatch int
+	// RPCURL enables chain reads through this endpoint. Empty disables them
+	// unless a watermark reader is set.
+	RPCURL string
+	// ReadPayoutWatermark overrides the payout watermark read; setting it enables chain reads.
+	ReadPayoutWatermark WatermarkReader
+	// ReadSettledWatermark overrides the settled watermark read; setting it enables chain reads.
 	ReadSettledWatermark WatermarkReader
 	OnClaim              func(ClaimResult)
 	OnSettle             func(SettleResult)
 	OnSeal               func(SealResult)
 	OnError              func(error)
 	ReceiverAuthorizer   svm.ReceiverAuthorizerSigner
+}
+
+// RedemptionCapacity is the batch capacity a facilitator advertises in /supported.
+// A zero field means the facilitator advertised none.
+type RedemptionCapacity struct {
+	MaxClaimChannels  int
+	MaxSettleChannels int
 }
 
 // RedemptionResult is what one redemption pass moved.
@@ -179,25 +200,24 @@ func (m *BatchChannelManager) runPass(ctx context.Context) (RedemptionResult, er
 }
 
 func (m *BatchChannelManager) claim(ctx context.Context, channels []ChannelState) ([]string, []string, error) {
-	var unclaimed []ChannelState
-	for _, channel := range channels {
-		if channel.HighestVoucherSignature != "" && channel.SignedMaxClaimable > channel.Settled {
-			unclaimed = append(unclaimed, channel)
-		}
-	}
 	var claimable, closing []ChannelState
-	for _, channel := range unclaimed {
-		if channel.Status == ChannelStatusOpen {
-			claimable = append(claimable, channel)
+	for _, channel := range channels {
+		if channel.HighestVoucherSignature == "" || channel.SignedMaxClaimable <= channel.Settled {
+			continue
 		}
-		if channel.Status == ChannelStatusClosing {
+		switch channel.Status {
+		case ChannelStatusOpen:
+			claimable = append(claimable, channel)
+		case ChannelStatusClosing:
 			closing = append(closing, channel)
 		}
 	}
 	result := &passOutcome{claimed: []string{}, sealed: []string{}}
-	for _, batch := range chunk(claimable, m.claimBatchSize()) {
-		if err := m.claimBatch(ctx, batch, result); err != nil {
-			return nil, nil, err
+	for _, group := range m.groupByTerms(claimable) {
+		for _, batch := range chunk(group.channels, m.claimBatchSize()) {
+			if err := m.claimBatch(ctx, batch, group.requirements, result, false); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	for _, channel := range closing {
@@ -217,7 +237,9 @@ type passOutcome struct {
 	sealed  []string
 }
 
-func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelState, result *passOutcome) error {
+// resynced is true once a resync re-claim has run in this chain, so a second
+// mismatch is reported rather than retried.
+func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelState, requirements types.PaymentRequirements, result *passOutcome, resynced bool) error {
 	claims := make([]batchsettlement.BatchVoucherClaim, 0, len(batch))
 	for _, channel := range batch {
 		claims = append(claims, batchsettlement.BatchVoucherClaim{
@@ -231,7 +253,7 @@ func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelSta
 			},
 		})
 	}
-	response, err := m.submit(ctx, batchsettlement.BatchClaimPayload{Type: batchsettlement.PayloadTypeClaim, Claims: claims})
+	response, err := m.submit(ctx, batchsettlement.BatchClaimPayload{Type: batchsettlement.PayloadTypeClaim, Claims: claims}, requirements)
 	if err != nil {
 		return err
 	}
@@ -239,7 +261,7 @@ func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelSta
 		if response.ErrorReason == batchsettlement.ErrChannelClosing {
 			if len(batch) > 1 {
 				for _, channel := range batch {
-					if err := m.claimBatch(ctx, []ChannelState{channel}, result); err != nil {
+					if err := m.claimBatch(ctx, []ChannelState{channel}, requirements, result, resynced); err != nil {
 						return err
 					}
 				}
@@ -254,14 +276,18 @@ func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelSta
 			}
 			return nil
 		}
-		m.report(fmt.Errorf("%s claim failed: %s", batchsettlement.Scheme, reasonOrUnknown(response.ErrorReason)))
+		if response.ErrorReason == batchsettlement.ErrCumulativeAmountMismatch || response.ErrorReason == batchsettlement.ErrChannelState {
+			return m.resyncClaim(ctx, batch, requirements, response, result, resynced)
+		}
+		m.reportClaimFailure(response)
 		return nil
 	}
-	if string(response.Network) != m.config.Requirements.Network {
+	if string(response.Network) != m.config.Network {
 		m.report(fmt.Errorf("%s claim response bound to another network", batchsettlement.Scheme))
 		return nil
 	}
-	if accepts, present := extraField(response.Extra, "accepts"); present {
+	accepts, hasAccepts := extraField(response.Extra, "accepts")
+	if hasAccepts {
 		if !claimAcceptsMatch(accepts, batch) {
 			m.report(fmt.Errorf("%s claim missing confirmed settled watermark", batchsettlement.Scheme))
 			return nil
@@ -270,7 +296,7 @@ func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelSta
 	claimedInBatch := 0
 	for _, channel := range batch {
 		settled := channel.SignedMaxClaimable
-		if _, present := extraField(response.Extra, "accepts"); !present {
+		if !hasAccepts && m.hasSettledReader() {
 			observed, ok, err := m.readSettledWatermark(ctx, channel.ChannelID)
 			if err != nil {
 				m.report(err)
@@ -282,14 +308,7 @@ func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelSta
 			}
 			settled = observed
 		}
-		if err := m.record(channel.ChannelID, func(state ChannelState) ChannelState {
-			if state.Settled > settled {
-				settled = state.Settled
-			}
-			state.OnchainSyncedAt = time.Now().UnixMilli()
-			state.Settled = settled
-			return state
-		}); err != nil {
+		if err := m.recordObserved(channel.ChannelID, observedChannel{settled: settled}); err != nil {
 			return err
 		}
 		result.claimed = append(result.claimed, channel.ChannelID)
@@ -299,6 +318,56 @@ func (m *BatchChannelManager) claimBatch(ctx context.Context, batch []ChannelSta
 		m.config.OnClaim(ClaimResult{Transaction: response.Transaction, Vouchers: claimedInBatch})
 	}
 	return nil
+}
+
+func (m *BatchChannelManager) reportClaimFailure(response *x402.SettleResponse) {
+	m.report(fmt.Errorf("%s claim failed: %s", batchsettlement.Scheme, reasonOrUnknown(response.ErrorReason)))
+}
+
+func (m *BatchChannelManager) reportDistributeFailure(response *x402.SettleResponse) {
+	m.report(fmt.Errorf("%s distribute failed: %s", batchsettlement.Scheme, reasonOrUnknown(response.ErrorReason)))
+}
+
+// resyncClaim's resynced channels are not new claims, so they do not reach OnClaim.
+func (m *BatchChannelManager) resyncClaim(ctx context.Context, batch []ChannelState, requirements types.PaymentRequirements, response *x402.SettleResponse, result *passOutcome, resynced bool) error {
+	states := m.adoptChannelStates(response, batch)
+	var behind []ChannelState
+	for _, channel := range batch {
+		if state, ok := states[channel.ChannelID]; ok {
+			switch state.status {
+			case batchsettlement.ChannelStatusClosed, batchsettlement.ChannelStatusDistributed, batchsettlement.ChannelStatusSealed:
+				if err := m.recordObserved(channel.ChannelID, state); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		settled, ok := m.observeSettled(ctx, channel.ChannelID, states)
+		if !ok || settled < channel.SignedMaxClaimable {
+			behind = append(behind, channel)
+			continue
+		}
+		if err := m.recordObserved(channel.ChannelID, observedChannel{settled: settled}); err != nil {
+			return err
+		}
+	}
+	if len(behind) == len(batch) || (len(behind) > 0 && resynced) {
+		m.reportClaimFailure(response)
+		return nil
+	}
+	if len(behind) > 0 {
+		return m.claimBatch(ctx, behind, requirements, result, true)
+	}
+	return nil
+}
+
+func (m *BatchChannelManager) reportClosedUnclaimed(channel ChannelState) {
+	if channel.SignedMaxClaimable > channel.Settled {
+		m.report(fmt.Errorf(
+			"%s channel %s closed onchain with unclaimed voucher value (%d > settled %d)",
+			batchsettlement.Scheme, channel.ChannelID, channel.SignedMaxClaimable, channel.Settled,
+		))
+	}
 }
 
 func (m *BatchChannelManager) seal(ctx context.Context, channel ChannelState) (bool, error) {
@@ -322,11 +391,7 @@ func (m *BatchChannelManager) seal(ctx context.Context, channel ChannelState) (b
 	}); err != nil {
 		return false, err
 	}
-	feePayer, _ := m.config.Requirements.Extra[batchsettlement.ExtraFeePayer].(string)
-	if feePayer == "" {
-		m.report(fmt.Errorf("%s seal requires requirements.extra.feePayer", batchsettlement.Scheme))
-		return false, nil
-	}
+	requirements := m.termsFor(channel)
 	expiresAt := channel.HighestVoucherExpiresAt
 	payload := batchsettlement.BatchSealPayload{
 		Type:          batchsettlement.PayloadTypeSeal,
@@ -341,38 +406,34 @@ func (m *BatchChannelManager) seal(ctx context.Context, channel ChannelState) (b
 	}
 	if m.config.ReceiverAuthorizer != nil {
 		closeAuthorization, err := batchsettlement.SignCloseAuthorization(ctx, m.config.ReceiverAuthorizer, batchsettlement.CloseAuthorizationBinding{
-			Network:            m.config.Requirements.Network,
-			FeePayer:           feePayer,
+			Network:            m.config.Network,
+			FeePayer:           channel.FeePayer,
 			ChannelID:          channel.ChannelID,
 			MaxClaimableAmount: batchsettlement.BigU64(channel.SignedMaxClaimable),
 			VoucherExpiresAt:   expiresAt,
-			ValidBefore:        now + int64(m.config.Requirements.MaxTimeoutSeconds),
+			ValidBefore:        now + int64(requirements.MaxTimeoutSeconds),
 		})
 		if err != nil {
 			return false, err
 		}
 		payload.CloseAuthorization = &closeAuthorization
 	}
-	response, err := m.submit(ctx, payload)
+	response, err := m.submit(ctx, payload, requirements)
 	if err != nil {
 		return false, err
 	}
-	if !response.Success || string(response.Network) != m.config.Requirements.Network {
+	if !response.Success || string(response.Network) != m.config.Network {
+		if !response.Success && (response.ErrorReason == batchsettlement.ErrCloseState || response.ErrorReason == batchsettlement.ErrChannelState) {
+			paidOut, err := m.resyncSeal(ctx, channel, response)
+			if err != nil || paidOut {
+				return false, err
+			}
+		}
 		m.report(fmt.Errorf("%s seal failed: %s", batchsettlement.Scheme, reasonOrUnknown(response.ErrorReason)))
 		return false, nil
 	}
-	finalAmount := channel.SignedMaxClaimable
-	if err := m.record(channel.ChannelID, func(state ChannelState) ChannelState {
-		if state.PayoutWatermark < finalAmount {
-			state.PayoutWatermark = finalAmount
-		}
-		if state.Settled < finalAmount {
-			state.Settled = finalAmount
-		}
-		state.OnchainSyncedAt = time.Now().UnixMilli()
-		state.Status = ChannelStatusDistributed
-		return state
-	}); err != nil {
+	final := channel.SignedMaxClaimable
+	if err := m.recordObserved(channel.ChannelID, observedChannel{status: ChannelStatusDistributed, settled: final, payout: final}); err != nil {
 		return false, err
 	}
 	if m.config.OnSeal != nil {
@@ -381,100 +442,322 @@ func (m *BatchChannelManager) seal(ctx context.Context, channel ChannelState) (b
 	return true, nil
 }
 
+// resyncSeal reports whether the channel is already paid out, which needs no
+// further seal. A sealed-only channel is recorded as sealed, which a distribute
+// still sweeps. A resynced seal is not a new one, so OnSeal is not called.
+func (m *BatchChannelManager) resyncSeal(ctx context.Context, channel ChannelState, response *x402.SettleResponse) (bool, error) {
+	observed, ok := m.adoptChannelStates(response, []ChannelState{channel})[channel.ChannelID]
+	if !ok && m.config.RPCURL != "" {
+		read, err := m.readSettlement(ctx, channel.ChannelID)
+		if err != nil {
+			m.report(err)
+		}
+		if read != nil {
+			observed, ok = *read, true
+		}
+	}
+	if !ok {
+		return false, nil
+	}
+	switch observed.status {
+	case batchsettlement.ChannelStatusClosed, batchsettlement.ChannelStatusDistributed:
+		return true, m.recordObserved(channel.ChannelID, observed)
+	case batchsettlement.ChannelStatusSealed:
+		return false, m.recordObserved(channel.ChannelID, observed)
+	default:
+		return false, nil
+	}
+}
+
 func (m *BatchChannelManager) distribute(ctx context.Context, channels []ChannelState) ([]string, error) {
 	var payable []ChannelState
 	for _, channel := range channels {
-		if channel.Status == ChannelStatusOpen && channel.Settled > channel.PayoutWatermark {
+		if (channel.Status == ChannelStatusOpen || channel.Status == ChannelStatusSealed) && channel.Settled > channel.PayoutWatermark {
 			payable = append(payable, channel)
 		}
 	}
 	distributed := []string{}
-	for _, batch := range chunk(payable, m.settleBatchSize()) {
-		entries := make([]batchsettlement.BatchSettleChannel, 0, len(batch))
-		for _, channel := range batch {
-			entries = append(entries, batchsettlement.BatchSettleChannel{
-				ChannelID:     channel.ChannelID,
-				ChannelConfig: channel.ChannelConfig,
-			})
-		}
-		response, err := m.submit(ctx, batchsettlement.BatchSettlePayload{Type: batchsettlement.PayloadTypeSettle, Channels: entries})
-		if err != nil {
-			return nil, err
-		}
-		if !response.Success {
-			m.report(fmt.Errorf("%s distribute failed: %s", batchsettlement.Scheme, reasonOrUnknown(response.ErrorReason)))
-			continue
-		}
-		if string(response.Network) != m.config.Requirements.Network {
-			m.report(fmt.Errorf("%s distribute response bound to another network", batchsettlement.Scheme))
-			continue
-		}
-		if listed, present := extraField(response.Extra, "channels"); present && !distributeChannelsMatch(listed, batch) {
-			m.report(fmt.Errorf("%s distribute response channel mismatch", batchsettlement.Scheme))
-			continue
-		}
-		distributedInBatch := 0
-		for _, channel := range batch {
-			paid, ok, err := m.readPayoutWatermark(ctx, channel.ChannelID)
+	for _, group := range m.groupByTerms(payable) {
+		for _, batch := range chunk(group.channels, m.settleBatchSize()) {
+			paidOut, err := m.distributeBatch(ctx, batch, group.requirements, false)
 			if err != nil {
-				m.report(err)
-				continue
+				return nil, err
 			}
-			if !ok || paid > channel.Deposit {
-				m.report(errors.New("confirmed payout watermark unavailable or invalid"))
-				continue
-			}
-			if err := m.record(channel.ChannelID, func(state ChannelState) ChannelState {
-				if state.PayoutWatermark < paid {
-					state.PayoutWatermark = paid
-				}
-				state.OnchainSyncedAt = time.Now().UnixMilli()
-				return state
-			}); err != nil {
-				m.report(err)
-				continue
-			}
-			if paid >= channel.Settled {
-				distributed = append(distributed, channel.ChannelID)
-				distributedInBatch++
-			}
-		}
-		if distributedInBatch > 0 && m.config.OnSettle != nil {
-			m.config.OnSettle(SettleResult{Transaction: response.Transaction})
+			distributed = append(distributed, paidOut...)
 		}
 	}
 	return distributed, nil
 }
 
+// resynced is true once a closed-channel resync retry has run in this chain,
+// so a second rejection is reported rather than retried.
+func (m *BatchChannelManager) distributeBatch(ctx context.Context, batch []ChannelState, requirements types.PaymentRequirements, resynced bool) ([]string, error) {
+	entries := make([]batchsettlement.BatchSettleChannel, 0, len(batch))
+	for _, channel := range batch {
+		entries = append(entries, batchsettlement.BatchSettleChannel{
+			ChannelID:     channel.ChannelID,
+			ChannelConfig: channel.ChannelConfig,
+		})
+	}
+	response, err := m.submit(ctx, batchsettlement.BatchSettlePayload{Type: batchsettlement.PayloadTypeSettle, Channels: entries}, requirements)
+	if err != nil {
+		return nil, err
+	}
+	if !response.Success {
+		if response.ErrorReason == batchsettlement.ErrCumulativeAmountMismatch && len(m.recordPayouts(ctx, batch, m.adoptChannelStates(response, batch))) > 0 {
+			return nil, nil
+		}
+		if response.ErrorReason == batchsettlement.ErrChannelState {
+			return m.resyncDistribute(ctx, batch, requirements, response, resynced)
+		}
+		m.reportDistributeFailure(response)
+		return nil, nil
+	}
+	if string(response.Network) != m.config.Network {
+		m.report(fmt.Errorf("%s distribute response bound to another network", batchsettlement.Scheme))
+		return nil, nil
+	}
+	if listed, present := extraField(response.Extra, "channels"); present && !distributeChannelsMatch(listed, batch) {
+		m.report(fmt.Errorf("%s distribute response channel mismatch", batchsettlement.Scheme))
+		return nil, nil
+	}
+	states := m.adoptChannelStates(response, batch)
+	if states == nil && !m.hasPayoutReader() {
+		m.report(errors.New("distribute confirmed but payout unknown: facilitator sent no channelStates and neither RPCURL nor ReadPayoutWatermark is set"))
+	}
+	paidOut := m.recordPayouts(ctx, batch, states)
+	if len(paidOut) > 0 && m.config.OnSettle != nil {
+		m.config.OnSettle(SettleResult{Transaction: response.Transaction})
+	}
+	return paidOut, nil
+}
+
+func (m *BatchChannelManager) resyncDistribute(ctx context.Context, batch []ChannelState, requirements types.PaymentRequirements, response *x402.SettleResponse, resynced bool) ([]string, error) {
+	states := m.adoptChannelStates(response, batch)
+	if states == nil {
+		m.reportDistributeFailure(response)
+		return nil, nil
+	}
+	var remaining []ChannelState
+	for _, channel := range batch {
+		observed := states[channel.ChannelID]
+		if err := m.recordObserved(channel.ChannelID, observed); err != nil {
+			m.report(err)
+			continue
+		}
+		if observed.status == batchsettlement.ChannelStatusClosed ||
+			observed.status == batchsettlement.ChannelStatusDistributed ||
+			observed.status == batchsettlement.ChannelStatusClosing {
+			continue
+		}
+		settled := max(channel.Settled, observed.settled)
+		payout := max(channel.PayoutWatermark, observed.payout)
+		if settled > payout {
+			channel.Settled = settled
+			channel.PayoutWatermark = payout
+			if observed.status == batchsettlement.ChannelStatusSealed {
+				channel.Status = ChannelStatusSealed
+			}
+			remaining = append(remaining, channel)
+		}
+	}
+	if len(remaining) == len(batch) || (len(remaining) > 0 && resynced) {
+		m.reportDistributeFailure(response)
+		return nil, nil
+	}
+	if len(remaining) > 0 {
+		return m.distributeBatch(ctx, remaining, requirements, true)
+	}
+	return nil, nil
+}
+
+// recordPayouts records the confirmed payout watermarks of batch and returns the
+// channels paid up to their settled value. A confirmed distribute may answer for
+// an earlier sweep that a later claim has passed, so it never stands in for the
+// payout watermark: a channel without one stays payable for the next pass.
+func (m *BatchChannelManager) recordPayouts(ctx context.Context, batch []ChannelState, states map[string]observedChannel) []string {
+	var covered []string
+	for _, channel := range batch {
+		observed, ok := m.observePayout(ctx, channel, states)
+		if !ok {
+			continue
+		}
+		if err := m.recordObserved(channel.ChannelID, observed); err != nil {
+			m.report(err)
+			continue
+		}
+		if observed.status == batchsettlement.ChannelStatusClosed || observed.payout >= channel.Settled {
+			covered = append(covered, channel.ChannelID)
+		}
+	}
+	return covered
+}
+
+func (m *BatchChannelManager) observePayout(ctx context.Context, channel ChannelState, states map[string]observedChannel) (observedChannel, bool) {
+	if state, ok := states[channel.ChannelID]; ok {
+		return state, true
+	}
+	if !m.hasPayoutReader() {
+		return observedChannel{}, false
+	}
+	paid, ok, err := m.readPayoutWatermark(ctx, channel.ChannelID)
+	if err != nil {
+		m.report(err)
+		return observedChannel{}, false
+	}
+	if !ok || paid > channel.Deposit {
+		m.report(errors.New("confirmed payout watermark unavailable or invalid"))
+		return observedChannel{}, false
+	}
+	return observedChannel{payout: paid}, true
+}
+
+func (m *BatchChannelManager) observeSettled(ctx context.Context, channelID string, states map[string]observedChannel) (uint64, bool) {
+	if state, ok := states[channelID]; ok {
+		return state.settled, true
+	}
+	if !m.hasSettledReader() {
+		return 0, false
+	}
+	settled, ok, err := m.readSettledWatermark(ctx, channelID)
+	if err != nil {
+		m.report(err)
+		return 0, false
+	}
+	return settled, ok
+}
+
+// recordObserved reports unclaimed voucher value after a closed channel is persisted.
+func (m *BatchChannelManager) recordObserved(channelID string, observed observedChannel) error {
+	var closed *ChannelState
+	if err := m.record(channelID, func(state ChannelState) ChannelState {
+		state.Settled = max(state.Settled, observed.settled)
+		state.PayoutWatermark = max(state.PayoutWatermark, observed.payout)
+		switch {
+		case observed.status == batchsettlement.ChannelStatusClosed:
+			state.Status = ChannelStatusDistributed
+			state.PayoutWatermark = max(state.PayoutWatermark, state.Settled)
+			copied := state
+			closed = &copied
+		case observed.status == batchsettlement.ChannelStatusDistributed:
+			state.Status = ChannelStatusDistributed
+		case observed.status == batchsettlement.ChannelStatusSealed && state.Status != ChannelStatusDistributed:
+			state.Status = ChannelStatusSealed
+		}
+		state.OnchainSyncedAt = time.Now().UnixMilli()
+		return state
+	}); err != nil {
+		return err
+	}
+	if closed != nil {
+		m.reportClosedUnclaimed(*closed)
+	}
+	return nil
+}
+
+func (m *BatchChannelManager) hasSettledReader() bool {
+	return m.config.ReadSettledWatermark != nil || m.config.RPCURL != ""
+}
+
+func (m *BatchChannelManager) hasPayoutReader() bool {
+	return m.config.ReadPayoutWatermark != nil || m.config.RPCURL != ""
+}
+
+type observedChannel struct {
+	status  string
+	settled uint64
+	payout  uint64
+}
+
+// adoptChannelStates returns response's `extra.channelStates` keyed by channel,
+// or nil unless the response is bound to this network and names exactly the
+// batch's channels. Every entry must satisfy payout <= settled <= deposit.
+func (m *BatchChannelManager) adoptChannelStates(response *x402.SettleResponse, batch []ChannelState) map[string]observedChannel {
+	if string(response.Network) != m.config.Network {
+		return nil
+	}
+	return parseChannelStates(response.Extra, batch)
+}
+
+func parseChannelStates(extra map[string]any, batch []ChannelState) map[string]observedChannel {
+	raw, present := extraField(extra, batchsettlement.ExtraChannelStates)
+	if !present {
+		return nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var entries []batchsettlement.BatchRedemptionChannelState
+	if err := json.Unmarshal(encoded, &entries); err != nil || len(entries) != len(batch) {
+		return nil
+	}
+	observed := make(map[string]observedChannel, len(entries))
+	for _, entry := range entries {
+		state, ok := parseChannelState(entry)
+		if !ok {
+			return nil
+		}
+		if _, duplicate := observed[entry.ChannelID]; duplicate {
+			return nil
+		}
+		observed[entry.ChannelID] = state
+	}
+	for _, channel := range batch {
+		if _, named := observed[channel.ChannelID]; !named {
+			return nil
+		}
+	}
+	return observed
+}
+
+func parseChannelState(entry batchsettlement.BatchRedemptionChannelState) (observedChannel, bool) {
+	switch entry.Status {
+	case batchsettlement.ChannelStatusOpen, batchsettlement.ChannelStatusClosing, batchsettlement.ChannelStatusSealed, batchsettlement.ChannelStatusDistributed:
+	case batchsettlement.ChannelStatusClosed:
+		if entry.Balance != "0" || entry.TotalClaimed != "0" || entry.PayoutWatermark != "0" || entry.WithdrawRequestedAt != 0 {
+			return observedChannel{}, false
+		}
+		return observedChannel{status: entry.Status}, true
+	default:
+		return observedChannel{}, false
+	}
+	settled, settledErr := paymentchannels.ParseU64(entry.TotalClaimed, "totalClaimed")
+	payout, payoutErr := paymentchannels.ParseU64(entry.PayoutWatermark, "payoutWatermark")
+	deposit, depositErr := paymentchannels.ParseU64(entry.Balance, "balance")
+	if settledErr != nil || payoutErr != nil || depositErr != nil || payout > settled || settled > deposit {
+		return observedChannel{}, false
+	}
+	return observedChannel{status: entry.Status, settled: settled, payout: payout}, true
+}
+
+// readPayoutWatermark and readSettledWatermark require a reader: callers check
+// hasPayoutReader and hasSettledReader first.
 func (m *BatchChannelManager) readPayoutWatermark(ctx context.Context, channelID string) (uint64, bool, error) {
 	if m.config.ReadPayoutWatermark != nil {
 		return m.config.ReadPayoutWatermark(ctx, channelID)
 	}
-	settlement, err := m.readSettlement(ctx, channelID)
-	if err != nil || settlement == nil {
+	observed, err := m.readSettlement(ctx, channelID)
+	if err != nil || observed == nil {
 		return 0, false, err
 	}
-	return settlement.payout, true, nil
+	return observed.payout, true, nil
 }
 
 func (m *BatchChannelManager) readSettledWatermark(ctx context.Context, channelID string) (uint64, bool, error) {
 	if m.config.ReadSettledWatermark != nil {
 		return m.config.ReadSettledWatermark(ctx, channelID)
 	}
-	settlement, err := m.readSettlement(ctx, channelID)
-	if err != nil || settlement == nil {
+	observed, err := m.readSettlement(ctx, channelID)
+	if err != nil || observed == nil {
 		return 0, false, err
 	}
-	return settlement.settled, true, nil
+	return observed.settled, true, nil
 }
 
-type settlementWatermarks struct {
-	settled uint64
-	payout  uint64
-}
-
-func (m *BatchChannelManager) readSettlement(ctx context.Context, channelID string) (*settlementWatermarks, error) {
-	client, err := svm.CreateRPCClient(m.config.Requirements.Network, m.config.RPCURL)
+// readSettlement returns nil when the channel account is absent.
+func (m *BatchChannelManager) readSettlement(ctx context.Context, channelID string) (*observedChannel, error) {
+	client, err := svm.CreateRPCClient(m.config.Network, m.config.RPCURL)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +785,11 @@ func (m *BatchChannelManager) readSettlement(ctx context.Context, channelID stri
 	if err != nil {
 		return nil, err
 	}
-	return &settlementWatermarks{settled: decoded.Settlement.Settled, payout: decoded.Settlement.PayoutWatermark}, nil
+	return &observedChannel{
+		status:  batchsettlement.RedemptionStatus(generated.ChannelStatus(decoded.Status)),
+		settled: decoded.Settlement.Settled,
+		payout:  decoded.Settlement.PayoutWatermark,
+	}, nil
 }
 
 func (m *BatchChannelManager) record(channelID string, updater func(ChannelState) ChannelState) error {
@@ -515,12 +802,12 @@ func (m *BatchChannelManager) record(channelID string, updater func(ChannelState
 	return err
 }
 
-func (m *BatchChannelManager) submit(ctx context.Context, payload any) (*x402.SettleResponse, error) {
+func (m *BatchChannelManager) submit(ctx context.Context, payload any, requirements types.PaymentRequirements) (*x402.SettleResponse, error) {
 	response, err := m.config.Settle(ctx, RedemptionRequest{
 		X402Version: 2,
 		Payload:     payload,
-		Accepted:    m.config.Requirements,
-	}, m.config.Requirements)
+		Accepted:    requirements,
+	}, requirements)
 	var settleErr *x402.SettleError
 	if errors.As(err, &settleErr) {
 		return &x402.SettleResponse{
@@ -535,27 +822,33 @@ func (m *BatchChannelManager) submit(ctx context.Context, payload any) (*x402.Se
 	return response, err
 }
 
-// claimBatchSize is how many channels one claim request carries: the
-// facilitator's advertised maxClaimChannels (4 when absent, at most
-// V1MaxClaimChannels), lowered by
-// MaxChannelsPerBatch when set.
+// claimBatchSize is the number of channels in one claim. It uses advertised
+// maxClaimChannels (4 when absent, at most V1MaxClaimChannels), then MaxChannelsPerBatch when that is lower.
 func (m *BatchChannelManager) claimBatchSize() int {
-	return m.batchSize(batchsettlement.ExtraMaxClaimChannels, batchsettlement.V1MaxClaimChannels)
+	return m.batchSize(m.advertised().MaxClaimChannels, batchsettlement.V1MaxClaimChannels)
 }
 
-// settleBatchSize is how many channels one settle request carries: the
-// facilitator's advertised maxSettleChannels (4 when absent, at most
-// V1MaxSettleChannels), lowered by
-// MaxChannelsPerBatch when set.
+// settleBatchSize is the number of channels in one settle. It uses advertised
+// maxSettleChannels (4 when absent, at most V1MaxSettleChannels), then MaxChannelsPerBatch when that is lower.
 func (m *BatchChannelManager) settleBatchSize() int {
-	return m.batchSize(batchsettlement.ExtraMaxSettleChannels, batchsettlement.V1MaxSettleChannels)
+	return m.batchSize(m.advertised().MaxSettleChannels, batchsettlement.V1MaxSettleChannels)
+}
+
+func (m *BatchChannelManager) advertised() RedemptionCapacity {
+	if m.config.Capacity == nil {
+		return RedemptionCapacity{}
+	}
+	return m.config.Capacity()
 }
 
 // batchSize never exceeds ceiling, the protocol maximum: a facilitator
 // misadvertising a larger capacity would otherwise get batches the wire guard
 // rejects.
-func (m *BatchChannelManager) batchSize(capacityKey string, ceiling int) int {
-	capacity := min(advertisedCapacity(m.config.Requirements.Extra[capacityKey]), ceiling)
+func (m *BatchChannelManager) batchSize(advertised, ceiling int) int {
+	capacity := maxChannelsPerBatch
+	if advertised > 0 {
+		capacity = min(advertised, ceiling)
+	}
 	size := m.config.MaxChannelsPerBatch
 	if size == 0 || size > capacity {
 		size = capacity
@@ -566,8 +859,6 @@ func (m *BatchChannelManager) batchSize(capacityKey string, ceiling int) int {
 	return size
 }
 
-// advertisedCapacity reads a copied maxClaimChannels/maxSettleChannels value.
-// Anything but a positive integer means the facilitator advertised none.
 func advertisedCapacity(value any) int {
 	var n float64
 	switch v := value.(type) {
@@ -582,16 +873,62 @@ func advertisedCapacity(value any) int {
 	case json.Number:
 		parsed, err := v.Int64()
 		if err != nil {
-			return maxChannelsPerBatch
+			return 0
 		}
 		n = float64(parsed)
 	default:
-		return maxChannelsPerBatch
+		return 0
 	}
 	if n < 1 || n != math.Trunc(n) || n > math.MaxInt32 {
-		return maxChannelsPerBatch
+		return 0
 	}
 	return int(n)
+}
+
+type redemptionGroup struct {
+	requirements types.PaymentRequirements
+	channels     []ChannelState
+}
+
+// Receiver, mint, and withdraw delay come from ChannelConfig. The facilitator checks those fields.
+func (m *BatchChannelManager) termsFor(channel ChannelState) types.PaymentRequirements {
+	extra := map[string]interface{}{
+		batchsettlement.ExtraFeePayer:           channel.FeePayer,
+		batchsettlement.ExtraTokenProgram:       channel.TokenProgram,
+		batchsettlement.ExtraWithdrawDelay:      channel.ChannelConfig.WithdrawDelay,
+		batchsettlement.ExtraReceiverAuthorizer: channel.ChannelConfig.ReceiverAuthorizer,
+	}
+	if channel.ChannelConfig.VoucherSigner == batchsettlement.VoucherSignerServer {
+		extra[batchsettlement.ExtraOperator] = channel.ChannelConfig.PayerAuthorizer
+		extra[batchsettlement.ExtraVoucherSigner] = batchsettlement.VoucherSignerServer
+	}
+	return types.PaymentRequirements{
+		Scheme:            batchsettlement.Scheme,
+		Network:           m.config.Network,
+		Asset:             channel.ChannelConfig.Token,
+		Amount:            "0",
+		PayTo:             channel.ChannelConfig.Receiver,
+		MaxTimeoutSeconds: redemptionTimeoutSeconds,
+		Extra:             extra,
+	}
+}
+
+func (m *BatchChannelManager) groupByTerms(channels []ChannelState) []redemptionGroup {
+	var groups []redemptionGroup
+	index := map[string]int{}
+	for _, channel := range channels {
+		requirements := m.termsFor(channel)
+		encoded, _ := json.Marshal(requirements)
+		key := string(encoded)
+		position, seen := index[key]
+		if !seen {
+			position = len(groups)
+			index[key] = position
+			groups = append(groups, redemptionGroup{requirements: requirements})
+		}
+		groups[position].channels = append(groups[position].channels, channel)
+	}
+	return groups
 }
 
 func (m *BatchChannelManager) report(err error) {
@@ -601,9 +938,6 @@ func (m *BatchChannelManager) report(err error) {
 }
 
 func chunk(items []ChannelState, size int) [][]ChannelState {
-	if size < 1 {
-		size = 1
-	}
 	var batches [][]ChannelState
 	for index := 0; index < len(items); index += size {
 		end := index + size

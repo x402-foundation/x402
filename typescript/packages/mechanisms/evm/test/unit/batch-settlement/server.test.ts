@@ -30,6 +30,7 @@ import {
   type FacilitatorClient,
 } from "@x402/core/server";
 import { privateKeyToAccount } from "viem/accounts";
+import { MIN_WITHDRAW_DELAY } from "../../../src/batch-settlement/constants";
 import * as Errors from "../../../src/batch-settlement/errors";
 
 function buildManager(scheme: BatchSettlementEvmScheme): BatchSettlementChannelManager {
@@ -308,7 +309,7 @@ describe("BatchSettlementEvmScheme — construction", () => {
     expect(server.getStorage()).toBeInstanceOf(InMemoryChannelStorage);
     expect(server.getLockStorage()).toBe(server.getStorage());
     expect(server.getReceiverAddress()).toBe(RECEIVER);
-    expect(server.getWithdrawDelay()).toBe(900);
+    expect(server.getWithdrawDelay()).toBe(MIN_WITHDRAW_DELAY);
     expect(server.getOnchainStateTtlMs()).toBe(300_000);
     expect(server.getReceiverAuthorizerSigner()).toBeUndefined();
   });
@@ -469,8 +470,8 @@ describe("BatchSettlementEvmScheme — enhancePaymentRequirements", () => {
 
   it("does not throw for a network absent from the default-asset registry when asset is explicit", async () => {
     const server = new BatchSettlementEvmScheme(RECEIVER, { withdrawDelay: 1800 });
-    const unlistedNetwork = "eip155:10" as Network;
-    const explicitAsset = "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85";
+    const unlistedNetwork = "eip155:56" as Network;
+    const explicitAsset = "0x2222222222222222222222222222222222222222";
     const enhanced = await server.enhancePaymentRequirements(
       makeRequirements({
         network: unlistedNetwork,
@@ -669,16 +670,16 @@ describe("BatchSettlementEvmScheme — createChannelManager", () => {
   it("throws for a network absent from the default-asset registry when no token is given", () => {
     const server = new BatchSettlementEvmScheme(RECEIVER);
     expect(() =>
-      server.createChannelManager({} as FacilitatorClient, "eip155:10" as Network),
+      server.createChannelManager({} as FacilitatorClient, "eip155:56" as Network),
     ).toThrow(/No default asset configured/);
   });
 
   it("uses an explicit token for a network absent from the default-asset registry", () => {
     const server = new BatchSettlementEvmScheme(RECEIVER);
-    const explicitToken = "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85" as `0x${string}`;
+    const explicitToken = "0x2222222222222222222222222222222222222222" as `0x${string}`;
     const manager = server.createChannelManager(
       {} as FacilitatorClient,
-      "eip155:10" as Network,
+      "eip155:56" as Network,
       explicitToken,
     );
     expect(manager).toBeInstanceOf(BatchSettlementChannelManager);
@@ -944,6 +945,32 @@ describe("BatchSettlementEvmScheme — onBeforeVerify", () => {
     } as never);
     expect(await storage.isHeld(channelId)).toBe(true);
     expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("1000");
+  });
+
+  it("falls through to facilitator verification when a withdrawal is pending despite fresh onchain state", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "1000",
+      signedMaxClaimable: "1000",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 1234,
+      refundNonce: 2,
+      onchainSyncedAt: Date.now(),
+      lastRequestTimestamp: 0,
+    });
+
+    const result = await server.schemeHooks.onBeforeVerify!({
+      paymentPayload: await buildSignedVoucherPayload(channelId, "2000", config),
+      requirements: makeRequirements({ amount: "1000" }),
+    } as never);
+
+    expect(result).toBeUndefined();
+    expect(await storage.isHeld(channelId)).toBe(true);
   });
 
   it("does not refresh onchain sync time after a local voucher verify", async () => {
@@ -3493,6 +3520,622 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
       expect((await storage.get(channelId))?.network).toBe(NETWORK);
     },
   );
+
+  it.each([
+    ["keeps a stored totalClaimed above the deposit snapshot", "700", "700"],
+    ["advances totalClaimed to a higher deposit snapshot", "100", "300"],
+  ])("%s", async (_, storedTotalClaimed, expected) => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: storedTotalClaimed,
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildDepositPayload(channelId, config, "10000", "1000"),
+      requirements: makeRequirements({ amount: "1000" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "11000",
+            totalClaimed: "300",
+            withdrawRequestedAt: 0,
+            refundNonce: "0",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.totalClaimed).toBe(expected);
+    expect(channel?.balance).toBe("11000");
+  });
+
+  it("keeps a stored refundNonce above the deposit snapshot", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "400",
+      withdrawRequestedAt: 77,
+      refundNonce: 5,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildDepositPayload(channelId, config, "10000", "1000"),
+      requirements: makeRequirements({ amount: "1000" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "11000",
+            totalClaimed: "400",
+            withdrawRequestedAt: 77,
+            refundNonce: "1",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.refundNonce).toBe(5);
+    expect(channel?.totalClaimed).toBe("400");
+    expect(channel?.withdrawRequestedAt).toBe(77);
+  });
+
+  it("keeps a stored withdrawRequestedAt when a deposit snapshot reports 0", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "400",
+      withdrawRequestedAt: 77,
+      refundNonce: 5,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildDepositPayload(channelId, config, "10000", "1000"),
+      requirements: makeRequirements({ amount: "1000" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "11000",
+            totalClaimed: "400",
+            withdrawRequestedAt: 0,
+            refundNonce: "1",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.withdrawRequestedAt).toBe(77);
+    expect(channel?.balance).toBe("11000");
+    expect(channel?.refundNonce).toBe(5);
+  });
+
+  it("keeps stored deposit fields when the response omits channelState", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "40",
+      withdrawRequestedAt: 77,
+      refundNonce: 5,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildDepositPayload(channelId, config, "10000", "1000"),
+      requirements: makeRequirements({ amount: "1000" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {},
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.chargedCumulativeAmount).toBe("1000");
+    expect(channel?.balance).toBe("1000");
+    expect(channel?.totalClaimed).toBe("40");
+    expect(channel?.withdrawRequestedAt).toBe(77);
+    expect(channel?.refundNonce).toBe(5);
+  });
+
+  it.each<[string, Record<string, string | number>]>([
+    ["totalClaimed", { balance: "11000", withdrawRequestedAt: 77, refundNonce: "1" }],
+    ["withdrawRequestedAt", { balance: "11000", totalClaimed: "40", refundNonce: "1" }],
+  ])("leaves onchainSyncedAt unchanged when a deposit omits %s", async (_, fields) => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    const onchainSyncedAt = Date.now() - 5_000;
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "40",
+      withdrawRequestedAt: 77,
+      refundNonce: 5,
+      onchainSyncedAt,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildDepositPayload(channelId, config, "10000", "1000"),
+      requirements: makeRequirements({ amount: "1000" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            ...fields,
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    expect((await storage.get(channelId))?.onchainSyncedAt).toBe(onchainSyncedAt);
+  });
+
+  it("rejects a deposit channelState field that is not a canonical uint", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "40",
+      withdrawRequestedAt: 77,
+      refundNonce: 5,
+      lastRequestTimestamp: 0,
+    });
+
+    await expect(
+      server.schemeHooks.onAfterSettle!({
+        paymentPayload: buildDepositPayload(channelId, config, "10000", "1000"),
+        requirements: makeRequirements({ amount: "1000" }),
+        result: {
+          success: true,
+          transaction: "0xtx",
+          network: NETWORK,
+          payer: PAYER,
+          extra: { channelState: { channelId, balance: "01", totalClaimed: "40" } },
+        } as SettleResponse,
+      } as never),
+    ).rejects.toThrow(Errors.ErrRefundPayload);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.chargedCumulativeAmount).toBe("0");
+    expect(channel?.balance).toBe("1000");
+    expect(channel?.refundNonce).toBe(5);
+  });
+
+  it("clears withdrawRequestedAt when a refund snapshot reports 0", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "100",
+      withdrawRequestedAt: 77,
+      refundNonce: 2,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "0", config, "2000"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "8000",
+            totalClaimed: "100",
+            withdrawRequestedAt: 0,
+            refundNonce: "3",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.withdrawRequestedAt).toBe(0);
+    expect(channel?.balance).toBe("8000");
+    expect(channel?.refundNonce).toBe(3);
+  });
+
+  it("keeps a stored withdrawRequestedAt when a refund response omits it", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "100",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "100",
+      withdrawRequestedAt: 77,
+      refundNonce: 2,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "0", config, "2000"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "8000",
+            totalClaimed: "100",
+            refundNonce: "3",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.withdrawRequestedAt).toBe(77);
+    expect(channel?.balance).toBe("8000");
+    expect(channel?.refundNonce).toBe(3);
+  });
+
+  it("keeps a stored refundNonce above the refund snapshot", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "100",
+      withdrawRequestedAt: 0,
+      refundNonce: 5,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "0", config, "2000"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "8000",
+            totalClaimed: "100",
+            withdrawRequestedAt: 0,
+            refundNonce: "2",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.refundNonce).toBe(5);
+    expect(channel?.balance).toBe("8000");
+  });
+
+  it("keeps the channel when a refund response omits balance", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "100",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "40",
+      withdrawRequestedAt: 77,
+      refundNonce: 4,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "0", config, "150"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            totalClaimed: "40",
+            withdrawRequestedAt: 77,
+            refundNonce: "5",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.balance).toBe("1000");
+    expect(channel?.totalClaimed).toBe("40");
+    expect(channel?.withdrawRequestedAt).toBe(77);
+    expect(channel?.refundNonce).toBe(5);
+  });
+
+  it("clears onchainSyncedAt when a refund omits balance so the next voucher re-reads", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "1000",
+      signedMaxClaimable: "1000",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 2,
+      onchainSyncedAt: Date.now(),
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "1000", config, "2000"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            totalClaimed: "0",
+            withdrawRequestedAt: 0,
+            refundNonce: "3",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.balance).toBe("10000");
+    expect(channel?.onchainSyncedAt).toBe(0);
+
+    const verify = await server.schemeHooks.onBeforeVerify!({
+      paymentPayload: await buildSignedVoucherPayload(channelId, "2000", config),
+      requirements: makeRequirements({ amount: "1000" }),
+    } as never);
+    expect(verify).toBeUndefined();
+  });
+
+  it("re-reads after a refund that omits balance while a withdrawal is pending", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "1000",
+      signedMaxClaimable: "1000",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 1234,
+      refundNonce: 2,
+      onchainSyncedAt: Date.now(),
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "1000", config, "2000"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            totalClaimed: "0",
+            withdrawRequestedAt: 1234,
+            refundNonce: "3",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.withdrawRequestedAt).toBe(1234);
+    expect(channel?.onchainSyncedAt).toBe(0);
+
+    const verify = await server.schemeHooks.onBeforeVerify!({
+      paymentPayload: await buildSignedVoucherPayload(channelId, "2000", config),
+      requirements: makeRequirements({ amount: "1000" }),
+    } as never);
+    expect(verify).toBeUndefined();
+  });
+
+  it("keeps the stored channel when a refund response omits channelState", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "100",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "40",
+      withdrawRequestedAt: 77,
+      refundNonce: 4,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "0", config, "150"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {},
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.balance).toBe("1000");
+    expect(channel?.totalClaimed).toBe("40");
+    expect(channel?.withdrawRequestedAt).toBe(77);
+    expect(channel?.refundNonce).toBe(4);
+    expect(channel?.lastRequestTimestamp).toBe(0);
+  });
+
+  it("rejects a refund channelState field that is not a canonical uint", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "100",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "40",
+      withdrawRequestedAt: 77,
+      refundNonce: 4,
+      lastRequestTimestamp: 0,
+    });
+
+    await expect(
+      server.schemeHooks.onAfterSettle!({
+        paymentPayload: buildRefundPayload(channelId, "0", config, "150"),
+        requirements: makeRequirements({ amount: "0" }),
+        result: {
+          success: true,
+          transaction: "0xtx",
+          network: NETWORK,
+          payer: PAYER,
+          extra: { channelState: { channelId, balance: "01" } },
+        } as SettleResponse,
+      } as never),
+    ).rejects.toThrow(Errors.ErrRefundPayload);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.balance).toBe("1000");
+    expect(channel?.refundNonce).toBe(4);
+  });
+
+  it.each([
+    ["keeps a stored totalClaimed above the refund snapshot", "700", "700"],
+    ["advances totalClaimed to a higher refund snapshot", "100", "300"],
+  ])("%s", async (_, storedTotalClaimed, expected) => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: storedTotalClaimed,
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      lastRequestTimestamp: 0,
+    });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: buildRefundPayload(channelId, "0", config, "9000"),
+      requirements: makeRequirements({ amount: "0" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "1000",
+            totalClaimed: "300",
+            withdrawRequestedAt: 0,
+            refundNonce: "1",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.totalClaimed).toBe(expected);
+    expect(channel?.balance).toBe("1000");
+  });
 
   it("aborts MissingChannel when a deposit settle has no row and no verify snapshot", async () => {
     const config = buildChannelConfig();
