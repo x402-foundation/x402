@@ -28,11 +28,8 @@ var transientPattern = regexp.MustCompile(`(?i)\b429\b|\b503\b|too many requests
 
 const extraPaidToReceiver = "paidToReceiver"
 
-// EnvelopeFailure checks the request envelope: paymentPayload.accepted MUST
-// equal paymentRequirements (spec 4.5). The extra fields a server regenerates
-// for every PaymentRequired are left out, since the forwarded requirements
-// carry this response's values while accepted echoes the client's. It returns
-// the failure reason, or "" when the envelope matches.
+// EnvelopeFailure reports when accepted differs from requirements (spec 4.5),
+// ignoring batchsettlement.DynamicExtraFields. Empty means they match.
 func EnvelopeFailure(accepted, requirements types.PaymentRequirements) string {
 	if accepted.Scheme != batchsettlement.Scheme || requirements.Scheme != batchsettlement.Scheme {
 		return "unsupported_scheme"
@@ -86,7 +83,7 @@ func PendingSignatureOf(err error) (string, bool) {
 	return "", false
 }
 
-func snapshotChannel(channelID string, channel *generated.Channel, charged *uint64) batchsettlement.BatchChannelState {
+func snapshotChannel(channelID string, channel *generated.Channel) batchsettlement.BatchChannelState {
 	snapshot := batchsettlement.BatchChannelState{
 		ChannelID:    channelID,
 		Balance:      strconv.FormatUint(channel.Deposit, 10),
@@ -94,9 +91,6 @@ func snapshotChannel(channelID string, channel *generated.Channel, charged *uint
 	}
 	if generated.ChannelStatus(channel.Status) == generated.ChannelStatus_Closing {
 		snapshot.WithdrawRequestedAt = channel.ClosureStartedAt
-	}
-	if charged != nil {
-		snapshot.ChargedCumulativeAmount = strconv.FormatUint(*charged, 10)
 	}
 	return snapshot
 }
@@ -114,6 +108,19 @@ func redemptionSnapshot(channelID string, channel *generated.Channel) batchsettl
 		state.WithdrawRequestedAt = channel.ClosureStartedAt
 	}
 	return state
+}
+
+// closedSnapshot reports a channel PDA that is absent onchain and permanently
+// terminal (closed and deallocated, or past open_slot + OPEN_SLOT_WINDOW so it
+// can never be opened). Watermarks are zeroed because no onchain account remains.
+func closedSnapshot(channelID string) batchsettlement.BatchRedemptionChannelState {
+	return batchsettlement.BatchRedemptionChannelState{
+		ChannelID:       channelID,
+		Status:          batchsettlement.ChannelStatusClosed,
+		Balance:         "0",
+		TotalClaimed:    "0",
+		PayoutWatermark: "0",
+	}
 }
 
 // distributedSnapshot is the state a confirmed distribute leaves behind: payout caught up to settled, and a sealed channel paid out.
@@ -137,7 +144,7 @@ func ResyncFailure(network x402.Network, reason, message string, states []batchs
 
 // VerifiedChannelExtra projects a channel onto the flat verify response extra.
 func VerifiedChannelExtra(channelID string, channel *generated.Channel) map[string]any {
-	snapshot := snapshotChannel(channelID, channel, nil)
+	snapshot := snapshotChannel(channelID, channel)
 	return map[string]any{
 		"channelId":           snapshot.ChannelID,
 		"balance":             snapshot.Balance,
@@ -155,7 +162,7 @@ func DepositResponse(channelID string, channel *generated.Channel, network x402.
 		Network:     network,
 		Amount:      strconv.FormatUint(amount, 10),
 		Extra: map[string]any{
-			"channelState": snapshotChannel(channelID, channel, nil),
+			"channelState": snapshotChannel(channelID, channel),
 		},
 	}
 }
@@ -185,7 +192,7 @@ func RefundResponse(channelID string, channel *generated.Channel, network x402.N
 		Transaction: transaction,
 		Network:     network,
 		Extra: map[string]any{
-			"channelState": snapshotChannel(channelID, channel, nil),
+			"channelState": snapshotChannel(channelID, channel),
 		},
 	}
 }

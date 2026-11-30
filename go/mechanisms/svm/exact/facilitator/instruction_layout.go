@@ -58,7 +58,7 @@ func classifyProtocolInstruction(tx *solana.Transaction, inst solana.CompiledIns
 				return kindComputePrice
 			}
 		}
-	case isTokenProgram(progID):
+	case svm.IsSplTokenProgram(progID):
 		if len(inst.Data) >= 10 && inst.Data[0] == ixTokenTransferChecked {
 			return kindTransfer
 		}
@@ -170,19 +170,10 @@ func matchTuple(
 // verification and the settle-time path re-derivation.
 func (f *ExactSvmScheme) resolveProtocolLayout(tx *solana.Transaction, feePayer solana.PublicKey) (*partitionedInstructions, error) {
 	instructions := tx.Message.Instructions
-	// Validate every Lighthouse instruction before tuple matching so an allowlist
-	// or recoverable layout error cannot bypass assertion-only guard policy.
-	for _, inst := range instructions {
-		progID, err := tx.Message.Program(inst.ProgramIDIndex)
-		if err != nil || !progID.Equals(lighthouseProgramID) {
-			continue
-		}
-		if classifyProtocolInstruction(tx, inst) != kindGuard {
-			return nil, errors.New(ErrInvalidLighthouseInstruction)
-		}
-		if err := assertFeePayerIsolatedFromInstructions(tx, []solana.CompiledInstruction{inst}, feePayer); err != nil {
-			return nil, errors.New(ErrFeePayerTransferringFunds)
-		}
+	var err error
+	instructions, err = stripAssertionGuards(tx, instructions, feePayer)
+	if err != nil {
+		return nil, err
 	}
 	if tx.Message.GetVersion() == solana.MessageVersionV1 {
 		for _, inst := range instructions {
@@ -206,7 +197,7 @@ func (f *ExactSvmScheme) resolveProtocolLayout(tx *solana.Transaction, feePayer 
 			}
 			for _, inst := range matched {
 				progID, err := tx.Message.Program(inst.ProgramIDIndex)
-				if err == nil && isTokenProgram(progID) && len(inst.Data) > 0 && inst.Data[0] == ixTokenTransferChecked {
+				if err == nil && svm.IsSplTokenProgram(progID) && len(inst.Data) > 0 && inst.Data[0] == ixTokenTransferChecked {
 					return nil, errors.New(ErrPreflightPostflightTransferNotAllowed)
 				}
 			}
@@ -218,4 +209,29 @@ func (f *ExactSvmScheme) resolveProtocolLayout(tx *solana.Transaction, feePayer 
 		}
 	}
 	return partitionProtocolInstructions(tx, instructions)
+}
+
+// stripAssertionGuards enforces the shared assertion-only, fee-payer-isolated guard policy.
+func stripAssertionGuards(tx *solana.Transaction, instructions []solana.CompiledInstruction, feePayer solana.PublicKey) ([]solana.CompiledInstruction, error) {
+	// Validate every Lighthouse instruction before tuple matching so an allowlist
+	// or recoverable layout error cannot bypass assertion-only guard policy.
+	for _, inst := range instructions {
+		progID, err := tx.Message.Program(inst.ProgramIDIndex)
+		if err != nil || !progID.Equals(lighthouseProgramID) {
+			continue
+		}
+		if classifyProtocolInstruction(tx, inst) != kindGuard {
+			return nil, errors.New(ErrInvalidLighthouseInstruction)
+		}
+		if err := assertFeePayerIsolatedFromInstructions(tx, []solana.CompiledInstruction{inst}, feePayer); err != nil {
+			return nil, errors.New(ErrFeePayerTransferringFunds)
+		}
+	}
+	protocol := make([]solana.CompiledInstruction, 0, len(instructions))
+	for _, instruction := range instructions {
+		if classifyProtocolInstruction(tx, instruction) != kindGuard {
+			protocol = append(protocol, instruction)
+		}
+	}
+	return protocol, nil
 }

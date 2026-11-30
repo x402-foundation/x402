@@ -1,6 +1,6 @@
 {
   "name": "@x402/next",
-  "version": "2.31.0",
+  "version": "2.32.0",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/index.d.ts",
@@ -45,7 +45,7 @@
   },
   "peerDependencies": {
     "@x402/paywall": "workspace:^",
-    "next": ">=16.4.1"
+    "next": ">=16.4.6"
   },
   "peerDependenciesMeta": {
     "@x402/paywall": {

@@ -39,11 +39,8 @@ func recoveryContext(ctx context.Context) (context.Context, context.CancelFunc) 
 // and a signature:blockhash pair are also valid records.
 const broadcastRecordSeparator = ":"
 
-// encodeBroadcastRecord is the value held under an operation key while a broadcast
-// is unresolved. The blockhash lets a retry tell a broadcast that can no longer
-// land from one still in flight. The wire, kept only once a confirmation timed
-// out, lets that retry send the same transaction again. Empty trailing parts are
-// omitted.
+// encodeBroadcastRecord holds the signature, its blockhash, and the signed
+// transaction after a confirmation timeout, so a retry can resend it or see that it expired.
 func encodeBroadcastRecord(signature, blockhash, wire string) string {
 	switch {
 	case wire != "":
@@ -93,8 +90,7 @@ func (f *BatchSvmScheme) expiredWithoutLanding(ctx context.Context, signature so
 		return false
 	}
 	validity, ok := f.raw.(svm.FacilitatorBlockhashCapabilities)
-	history, historyOK := f.raw.(svm.FacilitatorConfirmedTransactionReader)
-	if !ok || !historyOK {
+	if !ok {
 		return false
 	}
 	hash, err := solana.HashFromBase58(blockhash)
@@ -105,7 +101,7 @@ func (f *BatchSvmScheme) expiredWithoutLanding(ctx context.Context, signature so
 	if err != nil || valid {
 		return false
 	}
-	confirmed, err := history.GetConfirmedTransaction(ctx, signature, network)
+	confirmed, err := f.raw.GetConfirmedTransaction(ctx, signature, network)
 	return err == nil && confirmed == nil
 }
 
