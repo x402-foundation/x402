@@ -1840,7 +1840,6 @@ func TestPaymentMiddleware_DropsHandlerHeadersWhenSettlementFails(t *testing.T) 
 			}
 
 			e := createTestEcho()
-			// Header set by an earlier middleware before the payment middleware runs.
 			e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 				return func(c echo.Context) error {
 					c.Response().Header().Set("Access-Control-Allow-Origin", "*")

@@ -357,7 +357,7 @@ func AcquireExclusiveFile(lockPath string, opts *ExclusiveFileOptions) (*os.File
 }
 
 // tryAcquireExclusiveFile makes one O_EXCL attempt under a directory flock so
-// a stale unlink cannot race a replacement. retry means the marker was removed.
+// a stale unlink cannot race a replacement.
 func tryAcquireExclusiveFile(lockPath string, staleAfter time.Duration) (f *os.File, retry bool, err error) {
 	dir, err := os.Open(filepath.Dir(lockPath))
 	if err != nil {

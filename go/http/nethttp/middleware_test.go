@@ -1885,8 +1885,7 @@ func TestPaymentMiddleware_DropsHandlerHeadersWhenSettlementFails(t *testing.T) 
 				},
 			}
 
-			// ServeContent sets Content-Length and Last-Modified, which must not
-			// survive a failed settlement.
+			// ServeContent sets Content-Length and Last-Modified.
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.SetCookie(w, &http.Cookie{Name: "session", Value: "paid"})
 				w.Header().Set("Content-Disposition", `attachment; filename="report.pdf"`)
@@ -1900,7 +1899,6 @@ func TestPaymentMiddleware_DropsHandlerHeadersWhenSettlementFails(t *testing.T) 
 				WithTimeout(5*time.Second),
 			)(handler)
 
-			// Header set by an outer middleware before the payment middleware runs.
 			wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Access-Control-Allow-Origin", "*")
 				paid.ServeHTTP(w, r)

@@ -2311,7 +2311,6 @@ func TestPaymentMiddleware_DropsHandlerHeadersWhenSettlementFails(t *testing.T) 
 			}
 
 			router := createTestRouter()
-			// Header set by an earlier middleware before the payment middleware runs.
 			router.Use(func(c *gin.Context) {
 				c.Header("Access-Control-Allow-Origin", "*")
 				c.Next()
