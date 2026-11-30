@@ -333,6 +333,19 @@ For framework-specific middleware, use:
 - `@x402/axios` - Axios interceptor
 - `@x402/fetch` - Fetch wrapper
 
+For runtimes whose handlers receive a Fetch API `Request` (Cloudflare Workers, Bun, Deno, SvelteKit, Remix and similar), pass a `FetchRequestAdapter` to `x402HTTPResourceServer`:
+
+```typescript
+import { FetchRequestAdapter } from '@x402/core/http';
+
+const adapter = new FetchRequestAdapter(request);
+const result = await httpServer.processHTTPRequest({
+  adapter,
+  path: adapter.getPath(),
+  method: adapter.getMethod(),
+});
+```
+
 ## Implementation Packages
 
 For blockchain-specific implementations:
