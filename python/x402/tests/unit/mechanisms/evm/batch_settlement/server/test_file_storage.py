@@ -14,15 +14,15 @@ import pytest
 
 try:
     from x402.mechanisms.evm.batch_settlement.errors import ERR_INVALID_CHANNEL_ID
-    from x402.mechanisms.evm.batch_settlement.storage.file_storage import (
-        _is_stale_lock,
-        acquire_exclusive_file,
-    )
     from x402.mechanisms.evm.batch_settlement.server.file_storage import (
         FileChannelStorage,
         FileChannelStorageOptions,
     )
     from x402.mechanisms.evm.batch_settlement.server.storage import Channel
+    from x402.mechanisms.evm.batch_settlement.storage.file_storage import (
+        _is_stale_lock,
+        acquire_exclusive_file,
+    )
     from x402.mechanisms.evm.batch_settlement.types import ChannelConfig
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
