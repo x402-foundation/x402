@@ -295,14 +295,15 @@ class TestHandleBeforeVerify:
         assert _is_held(scheme, "0xpending")
         assert scheme.read_request_context(ctx.payment_payload) is None
 
+    @pytest.mark.parametrize("value", ["x", None])
     @pytest.mark.parametrize(
         ("field", "reason"),
         [("pendingId", ERR_UNEXPECTED_PENDING_ID), ("cancel", ERR_UNEXPECTED_CANCEL)],
     )
-    def test_rejects_server_authored_settle_fields(self, field, reason):
+    def test_rejects_server_authored_settle_fields(self, field, reason, value):
         scheme = _scheme()
         payload = _voucher_payload()
-        payload.payload[field] = "x"
+        payload.payload[field] = value
         out = handle_before_verify(
             scheme, VerifyContext(payment_payload=payload, requirements=_requirements())
         )

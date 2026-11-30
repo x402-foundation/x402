@@ -81,12 +81,12 @@ def verification_state_unavailable() -> AbortResult:
 
 def abort_if_unexpected_server_authored_settle_fields(raw: dict[str, Any]) -> AbortResult | None:
     """Reject client-supplied server-authored settle fields (``pendingId`` / ``cancel``)."""
-    if raw.get("pendingId") is not None:
+    if "pendingId" in raw:
         return AbortResult(
             reason=ERR_UNEXPECTED_PENDING_ID,
             message="pendingId is server-authored and must not be supplied by the client",
         )
-    if raw.get("cancel") is not None:
+    if "cancel" in raw:
         return AbortResult(
             reason=ERR_UNEXPECTED_CANCEL,
             message="cancel is server-authored and must not be supplied by the client",

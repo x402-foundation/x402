@@ -10,6 +10,8 @@ try:
         ERR_CHANNEL_ID_MISMATCH,
         ERR_CUMULATIVE_AMOUNT_MISMATCH,
         ERR_MISSING_CHANNEL,
+        ERR_UNEXPECTED_CANCEL,
+        ERR_UNEXPECTED_PENDING_ID,
         ERR_VERIFICATION_STATE_UNAVAILABLE,
         ERR_VOUCHER_STORE_MODE_MISMATCH,
         ERR_WITHDRAWAL_PENDING,
@@ -167,11 +169,17 @@ class TestModeDispatch:
 
 
 class TestManagedVerify:
-    def test_before_verify_rejects_server_authored_fields(self):
+    @pytest.mark.parametrize("value", ["x", None])
+    @pytest.mark.parametrize(
+        ("field", "reason"),
+        [("pendingId", ERR_UNEXPECTED_PENDING_ID), ("cancel", ERR_UNEXPECTED_CANCEL)],
+    )
+    def test_before_verify_rejects_server_authored_fields(self, field, reason, value):
         out = _scheme().before_verify(
-            VerifyContext(payment_payload=_payload(pendingId="x"), requirements=_requirements())
+            VerifyContext(payment_payload=_payload(**{field: value}), requirements=_requirements())
         )
         assert isinstance(out, AbortResult)
+        assert out.reason == reason
 
     def test_before_verify_rejects_unbound_channel_id(self):
         payload = _payload()
