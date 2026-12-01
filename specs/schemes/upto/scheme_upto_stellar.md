@@ -18,7 +18,7 @@ The x402 `upto` scheme on Stellar enables usage-based payments: the Client (Buye
 Like [`exact` on Stellar](../exact/scheme_exact_stellar.md), this scheme uses [SEP-41][SEP-41]-compliant Soroban tokens, the Client signs authorization entries (not the full transaction), and the Facilitator sponsors transaction fees. It differs in **what** the Client signs: instead of a fixed `transfer(from, to, amount)`, the Client authorizes a call to a **settlement Kernel** contract that caps the transfer at the signed maximum while letting the Facilitator supply the lower actual amount at settlement time.
 
 > [!NOTE]
-> **Scope:** This spec covers [SEP-41]-compliant Soroban tokens **only**. Classic Stellar assets are not supported.
+> **Scope:** This scheme works with any [SEP-41]-compliant Soroban token, referenced by its contract id (`C…`) — including a native Soroban token and a classic Stellar asset used through its Stellar Asset Contract (SAC), such as the default USDC.
 
 > [!NOTE]
 > **Status.** The Kernel is a canonical, per-network deployment, pinned by contract id and WASM hash. Its ABI and addresses are still provisional, pending a standardized, versioned x402 release and independent review; a code change yields a new address and a new pinned constant. Implementations MUST pin the exact Kernel contract id per network (see [The Settlement Kernel](#the-settlement-kernel)) and MUST NOT adopt a Kernel address advertised by a Facilitator without verifying it against their own pinned value. Integrity SHOULD be established by a reproducible build reproducing the pinned WASM hash and an on-chain `stellar contract fetch … | sha256sum` check.
