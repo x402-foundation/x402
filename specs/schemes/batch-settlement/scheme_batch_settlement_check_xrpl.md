@@ -20,6 +20,8 @@ total.
 | Payment flow | x402 `escrow`, the name of an order of calls: a settle reserves each request before it runs, a second records its charge. No funds are escrowed. |
 | Facilitator interface | The standard `/verify`, `/settle` and `/supported` ([Facilitator interface](#facilitator-interface)) |
 | Custody | The facilitator never holds the payer's or the merchant's keys |
+| Fees | Not sponsored: the payer pays for its `CheckCreate`, the merchant for its `CheckCash` ([Fees](#fees)) |
+| Facilitator state | The facilitator keeps each session's budget and receipts, which the ledger cannot rebuild ([Facilitator state](#facilitator-state)) |
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT** and **MAY** are to be
 interpreted as described in BCP 14 when they appear in all capitals.
@@ -80,6 +82,35 @@ XRP allocated in advance uses the payment-channel binding. A resource server MAY
   compared with validated-ledger close times. Proof and nonce times (`created`, `expires`,
   `nonceExpiresAt`) are Unix seconds, checked against the facilitator's clock.
 
+## Fees
+
+No fee is sponsored. As in [`upto` on XRPL](../upto/scheme_upto_xrpl.md), XRPL charges a
+transaction's fee to its `Account`; the facilitator signs no transaction, so it pays none:
+
+- The payer pays the `CheckCreate` fee, within the facilitator's cap
+  ([`CheckCreate`](#checkcreate)), and holds the Check's owner reserve until the Check is cashed or
+  cancelled.
+- `pay_to` pays the fee of each `CheckCash` it signs, a replacement's included.
+- Whoever signs a cleanup `CheckCancel` pays its fee
+  ([Zero use and cleanup](#zero-use-and-cleanup)).
+
+Paid requests involve no transaction and no fee.
+
+## Account requirements
+
+| Role | Requirement |
+| --- | --- |
+| Payer | An account single-signed by its master key, not disabled, or its `RegularKey`, with XRP for the `CheckCreate` fee and the Check's owner reserve, in an issued-currency session too. When `pay_to` cashes: for XRP, a balance above the account reserve that covers the frozen amount; for an issued currency, a trust line to `issuer` that is not frozen and holds the frozen amount. |
+| Merchant (`pay_to`) | An account other than the payer, with XRP for its `CheckCash` fees. It does not set `lsfDisallowIncomingCheck`, and if it sets `lsfRequireDestTag` the terms carry a `destination_tag`. For an issued currency it can hold the asset when it cashes, for example on a trust line the issuer has not frozen. |
+| Merchant signer | Holds the key of `pay_to` (its master key, not disabled, or its `RegularKey`) and has ledger access to fill each `CheckCash` ([Redemption](#redemption-checkcash)). |
+| Issuer | Exists, is not globally frozen, and charges no transfer fee unless the payer or `pay_to` is the issuer ([Amounts and assets](#amounts-and-assets)). |
+| Facilitator | Ledger access. It needs no ledger account, signs no transaction and pays no fee. |
+
+The facilitator checks the payer's account and the issuer when it admits the `CheckCreate`, and
+SHOULD check the payer's funds ([`CheckCreate`](#checkcreate)). The ledger enforces the rest: a
+`CheckCreate` it refuses returns the session to `PROPOSED`, and a `CheckCash` it refuses can be
+replaced while the Check exists and has not expired ([Redemption](#redemption-checkcash)).
+
 ## Protocol flow
 
 1. The client gets `402` with a `batch-settlement` offer whose `extra.binding` is
@@ -101,18 +132,26 @@ XRP allocated in advance uses the payment-channel binding. A resource server MAY
 
 Once a session is open, the client MAY sign a request without fetching a `402` first. Each request
 is reserved by a settle before the resource executes and charged by a second settle after it: the
-x402 `escrow` payment flow (x402 v2 §6.1), so `extra.paymentFlow` is `"escrow"`. The binding's one
-asset transfer method is `sequence`, as in `exact` on XRPL: every transaction it admits uses its
-account's `Sequence`, never a Ticket. That method is the default, so `extra.assetTransferMethod` is
-omitted.
+x402 `escrow` payment flow
+(x402 v2 [§6.1](../../x402-specification-v2.md#61-asset-transfer-methods-and-payment-flow-models)),
+so `extra.paymentFlow` is `"escrow"`. The binding's one asset transfer method is `sequence`, as in
+`exact` on XRPL: every transaction it admits uses its account's `Sequence`, never a Ticket. That
+method is the default, so `extra.assetTransferMethod` is omitted.
+
+A `Sequence` holds up no paid work here. The payer's `CheckCreate` validates before the session
+serves any request, and paid requests use no transaction, so a `Sequence` the payer spends elsewhere
+fails only the open: the payer then signs a new `CheckCreate` for the same terms before
+`createSubmitDeadline` ([Open](#open-post-sessionssessionidopen)). The merchant's `CheckCash` comes
+after the work, and a `Sequence` conflict there is resolved by a replacement
+([Redemption](#redemption-checkcash)).
 
 The flow's name describes the order of calls, not custody. x402 v2 §6.1 says the first settle
 commits "a deposit or ceiling"; here it is a ceiling, the request's worst case, reserved in the
 facilitator's session budget within the Check's own ceiling. Nothing is locked on the ledger
 ([Trust model](#trust-model)). A reservation is payment state, so a settle makes it and `/verify`
-commits no payment state (x402 v2 §7.1): a session serves concurrent requests, each keeps its
-reservation until it is committed or released, and a new request is admitted only within what the
-others leave.
+commits no payment state (x402 v2 [§7.1](../../x402-specification-v2.md#71-post-verify)): a session
+serves concurrent requests, each keeps its reservation until it is committed or released, and a new
+request is admitted only within what the others leave.
 
 ## `PaymentRequirements`
 
@@ -187,7 +226,8 @@ Extensions:
   `409`, with the stored receipt once the request is committed, never with a cached response
   ([Replays](#replays)).
 
-Every `PAYMENT-SIGNATURE` payload echoes these extensions, as x402 v2 §5.1.2 requires
+Every `PAYMENT-SIGNATURE` payload echoes these extensions, as x402 v2
+[§5.1.2](../../x402-specification-v2.md#512-field-descriptions) requires
 ([`PAYMENT-SIGNATURE`](#payment-signature)).
 
 Two `402` answers correct a request without reserving anything:
@@ -392,7 +432,7 @@ currency, a trust line to the issuer that the issuer has not frozen and that hol
 `SendMax`; for XRP, a balance covering `SendMax` above the account reserve, including the new
 Check's owner reserve. This only turns away a payer who could not pay at the outset.
 
-The facilitator persists the blob and its hash before submitting. The session opens only on a
+The facilitator MUST persist the blob and its hash before submitting it. The session opens only on a
 validated `tesSUCCESS` that creates the Check, whose ID is
 `SHA-512Half(0x0043 ‖ AccountID ‖ UInt32(Sequence))`. A definitive failure (a validated `tec` result,
 or proof that the blob can no longer apply) returns the session to `PROPOSED`. Anything else is
@@ -709,7 +749,10 @@ merchant signs a replacement once it can receive the asset.
 
 The merchant signer MUST sign only an amount backed by the frozen snapshot, MUST check that its own
 account is the Check's destination, and MUST serialize its account's Sequences, because concurrent
-sessions settle from one account.
+sessions settle from one account. The merchant signer therefore needs ledger access, to fill its
+account's next `Sequence`, the `Fee` and `LastLedgerSequence`, which `settlementIntent` does not
+carry, as the resource server in [`upto` on XRPL](../upto/scheme_upto_xrpl.md#account-requirements)
+does to build its claim. Paid requests need none: the resource server reads no ledger per request.
 
 A validated `tesSUCCESS` is `SETTLED`. A validated `tec` result is `SETTLEMENT_FAILED`, recording
 whether the Check still exists. While it does and has not expired (for example after
@@ -755,8 +798,8 @@ off happens outside the protocol.
   blob's Sequence is still unused or was used by another transaction. Everything else, including
   transport errors, provisional results, `tef`, `tel` and `ter` answers and gaps in server history,
   is unknown, and is never cached as a failure.
-- Every signed `CheckCreate` and `CheckCash` blob and its hash are persisted before submission. An
-  unknown outcome is resolved by looking up that exact blob, and rebroadcasting it while it can
+- Every signed `CheckCreate` and `CheckCash` blob and its hash MUST be persisted before submission.
+  An unknown outcome is resolved by looking up that exact blob, and rebroadcasting it while it can
   still apply: one hash applies at most once. A cleanup `CheckCancel` moves no funds; only its hash
   is recorded, and the session changes only when the facilitator finds the validated cancel.
 - A replacement `CheckCreate` needs a definitive failure of the last one
@@ -766,12 +809,12 @@ off happens outside the protocol.
   commitment.
 - If validated evidence later contradicts a recorded failure, the ledger wins: the session becomes
   `OPEN` or `SETTLED`, and the facilitator raises an alert.
-- Facilitator state is durable and shared by every replica, and a crash between steps is recovered
-  from it. A resource server that loses the answer to a reservation tries to release that request
-  (`execution_not_started`, with that attempt's `proof`) before answering `503`. When another
-  attempt holds the reservation, the release is refused `request_in_progress` and the resource
-  server answers `409` `request_in_progress` instead. If the release fails too, the request stays
-  reserved until it is reconciled.
+- A crash between steps is recovered from the facilitator's durable state
+  ([Facilitator state](#facilitator-state)). A resource server that loses the answer to a
+  reservation tries to release that request (`execution_not_started`, with that attempt's `proof`)
+  before answering `503`. When another attempt holds the reservation, the release is refused
+  `request_in_progress` and the resource server answers `409` `request_in_progress` instead. If the
+  release fails too, the request stays reserved until it is reconciled.
 
 ### Session states
 
@@ -803,7 +846,7 @@ Sessions use the standard x402 facilitator interface: `POST /verify`, `POST /set
   step (below).
 - `paymentPayload.payload.type` names the step, as in the other `batch-settlement` bindings. x402
   v2 lets a scheme settle one payment more than once and asks it to say how the settles differ
-  (§7.2): here, by `type`.
+  ([§7.2](../../x402-specification-v2.md#72-post-settle)): here, by `type`.
 - For a step that carries a client's request (`reserve`, `commit`, `release`, `reconcile`, a client's
   `close`, `lookup`), `paymentPayload` is the client's `PAYMENT-SIGNATURE` payload; the resource
   server adds the step's fields to its `payload`, beside the client's `sessionId`. Where the step
@@ -854,7 +897,7 @@ value otherwise.
 - A success is `isValid: true` or `success: true`, with `extra` as above.
 - A settle that records an off-ledger commitment (`propose`, `reserve`, `commit`, `release`,
   `reconcile`, `close`) has `transaction` and `amount` empty, as `transaction` names a ledger
-  transaction only (x402 v2 §5.3).
+  transaction only (x402 v2 [§5.3](../../x402-specification-v2.md#53-settlementresponse-schema)).
 - Every successful settle carries its non-empty commitment identifier in `extra`: the `sessionId`
   for every step, with the `requestId` for `reserve` and `commit`, and the receipt's
   `receiptDigest` for `commit`. `open`, `cash` and `cancel` also return their transaction's hash in
@@ -867,9 +910,10 @@ value otherwise.
   - `usageReceipt` for `request_already_committed`;
   - `expected` for `amount_mismatch`.
 - A `CheckCreate`, `CheckCash` or `CheckCancel` that was broadcast but whose outcome is not known is
-  `settlement_pending` (x402 v2 §9), with its hash in `transaction` and the session status in
-  `extra`. A `CheckCreate` or `CheckCash` the ledger refused is `invalid_transaction_state`, also
-  with the session status; a refused `CheckCancel` is `cleanup_failed`, without it.
+  `settlement_pending` (x402 v2 [§9](../../x402-specification-v2.md#9-error-handling)), with its
+  hash in `transaction` and the session status in `extra`. A `CheckCreate` or `CheckCash` the
+  ledger refused is `invalid_transaction_state`, also with the session status; a refused
+  `CheckCancel` is `cleanup_failed`, without it.
 - A refusal is HTTP `200`; a missing or unknown resource-server credential is `401`, and an
   unavailable ledger `503`.
 
@@ -930,16 +974,55 @@ for example a bearer API key per resource-server account.
   (`tenant_not_authorized`).
 
 **Discovery.** `GET /supported` lists the binding as one entry in `kinds`, beside the response's
-`extensions` and `signers` (x402 v2 §7.3):
+`extensions` and `signers` (x402 v2 [§7.3](../../x402-specification-v2.md#73-get-supported)):
 
 ```json
 {"x402Version": 2, "scheme": "batch-settlement", "network": "xrpl:<id>", "extra": {"binding": "xrpl-check-session", "version": "1"}}
 ```
 
 A facilitator MUST include `extra.binding`, because two XRPL bindings share `batch-settlement` on
-`xrpl:*`. Clients still pick a binding from the `402` offer. A facilitator MAY offer further
-endpoints of its own, such as a list of sessions waiting for the merchant's signature; they are
-outside this binding.
+`xrpl:*`. Clients still pick a binding from the `402` offer. The binding uses no facilitator
+endpoint other than these three.
+
+## Facilitator state
+
+The facilitator keeps each session's payment state, and the ledger cannot rebuild it. Version 1 has
+no mode in which the resource server keeps it instead ([Out of scope](#out-of-scope)).
+
+**Why.** A Check locks nothing, and one ceiling covers all of a session's requests, which may run at
+once on several resource-server replicas. Before each request runs, one party has to decide
+atomically whether its reservation still fits within `committed + reserved <= ceiling`, and each
+charge is priced from the signed table by a party other than the resource server that reports the
+usage ([Verification](#verification)). The facilitator is that party.
+
+**What it keeps.** Per session: the canonical terms; the state; the committed, reserved and frozen
+totals and the snapshot digest; the live nonces; each signed `CheckCreate` and `CheckCash` blob with
+its hash, and the hash of a cleanup `CheckCancel`. Per request: its ID, body hash, model,
+reservation and state, the digest of the proof it was reserved with, and its receipt. Every replica
+that can change a session MUST use one durable store and keep the invariants of
+[Reserve](#reserve-execute-commit) in it.
+
+**What the ledger keeps.** The Check, with its `CheckID`, `SendMax`, `Expiration` and, in
+`InvoiceID`, a hash of the terms; and the transaction that cashed or cancelled it. The terms
+themselves, the reservations, the receipts and the committed total exist only in the store; the
+ledger records only the amount cashed. Clients and resource servers see each receipt, but receipts
+are not signed ([Security considerations](#security-considerations)), so neither can stand in for
+the store. A facilitator that loses a session's records cannot freeze its committed total, and the
+merchant loses that usage, as unclaimed vouchers are forfeited after a state loss in the
+[EVM binding](./scheme_batch_settlement_evm.md#recovery-after-state-loss). The payer's exposure
+stays capped at `SendMax`.
+
+**Portability.** The terms name the resource server's account at the facilitator (`tenant_id`), and
+only that facilitator holds the session, so a session cannot move to another facilitator. A
+resource server can use another facilitator for new sessions, and, as the facilitator signs no
+transaction and needs no ledger account, it can run its own. A session lasts at most
+`maxSessionSeconds` from its proposal, until its Check's `Expiration`.
+
+**Retention.** A facilitator MUST keep a session and its requests' records until the session is in
+a terminal state and its `expiration` has passed, so that no Check for it can be created or cashed.
+A session that ends with usage owed (`EXPIRED_UNSETTLED`, `CANCELLED_UNSETTLED`) is kept until the
+receivable is resolved outside the protocol. The facilitator MAY then archive and delete the
+records; a request ID cannot be replayed afterwards, because its session no longer exists.
 
 ## Error codes
 
@@ -1063,6 +1146,16 @@ bypassing the facilitator. The facilitator detects such a cash, a `CheckCash` it
 cannot prevent it: it stops an open session's new requests, raises an alert and leaves the outcome
 to an operator. Payers SHOULD size ceilings to the merchant they trust.
 
+The facilitator holds no key and moves no funds, but the merchant relies on its records: it prices
+each charge, decides the frozen amount the merchant signer cashes, and can hold a close in
+`CLOSE_BLOCKED` ([Close and freeze](#close-and-freeze)). A resource server that uses it gives up an
+authoritative account of its own: a facilitator that misprices, loses its records or is unavailable
+until the Check expires leaves committed usage uncollected
+([Facilitator state](#facilitator-state)). A resource server can compare each receipt it relays
+with its own metering, and the frozen amount with the largest `cumulativeCommitted` it relayed. The
+Check itself does not depend on the facilitator: it stays payable to `pay_to` alone, up to
+`SendMax`, until `Expiration`.
+
 ## Security considerations
 
 - **Proof of possession, not a bearer credential.** The session ID is not a secret. Authority comes
@@ -1106,7 +1199,7 @@ specify:
 | --- | --- |
 | 1. Commitment format | Per session, a validated `CheckCreate` whose `InvoiceID` commits to the canonical terms, the session key included. Per request, the `PAYMENT-SIGNATURE` payload (session, request ID, signed maximum) under an RFC 9421 Ed25519 signature with that key. |
 | 2. Verification rules | `CheckCreate` admission and a validated `tesSUCCESS`; per request, the payload, target, digest, proof, nonce, freshness and maximum checks the `reserve` settle makes ([Verification](#verification)). |
-| 3. Storage behavior and commitment identifier | The facilitator stores each reservation and receipt durably, under the session's lock. A request's commitment identifier is its `receiptDigest` with `sessionId` and `requestId`, returned by the `commit` settle; a session's is its `CheckID` and `sessionAuthorizationId`. Every other successful settle names its session, and a `reserve` its request ([Answers](#facilitator-interface)). |
+| 3. Storage behavior and commitment identifier | The facilitator stores each reservation and receipt durably, under the session's lock ([Facilitator state](#facilitator-state)). A request's commitment identifier is its `receiptDigest` with `sessionId` and `requestId`, returned by the `commit` settle; a session's is its `CheckID` and `sessionAuthorizationId`. Every other successful settle names its session, and a `reserve` its request ([Answers](#facilitator-interface)). |
 | 4. Double-spend prevention | Single-use request IDs; reservations within the signed maximum; `committed + reserved <= ceiling` enforced atomically; one `CheckCash`, which consumes the Check; exact-blob rebroadcast, with replacements only after proven failure. |
 | 5. Commitment expiry | Proofs expire within the maximum proof age and nonces within their lifetime. New requests stop at `expiration − settlement_grace_seconds` and the Check expires at `expiration`; usage committed but not cashed by then is a receivable. Unopened proposals lapse at `createSubmitDeadline`. |
 | 6. Redemption | After the close and drain, the merchant signer signs a `CheckCash` for the frozen total, and the resource server settles it as a `cash` step, which the facilitator validates and submits. The client, the merchant or the facilitator's policy closes the session. |
@@ -1116,12 +1209,13 @@ specify:
 
 Tickets (`TicketSequence`); multi-signed payers or merchants; issuers that charge transfer fees; a
 `CheckCreate` held unsubmitted until close; topping up or extending a session (open another);
-partial-delivery rules for streamed responses; transports other than HTTP.
+partial-delivery rules for streamed responses; a mode in which the resource server, not the
+facilitator, keeps the session's budget and receipts ([Facilitator state](#facilitator-state));
+transports other than HTTP, as each request's proof signs HTTP message components.
 
 ## Appendix A: conformance vectors
 
-Computed with an implementation of this binding and recomputed independently. All addresses come
-from test-only keys.
+All addresses come from test-only keys.
 
 ### A.1 Canonical terms and identifiers
 
