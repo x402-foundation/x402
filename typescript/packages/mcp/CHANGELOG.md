@@ -1,5 +1,16 @@
 # @x402/mcp Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [39c5241](https://github.com/x402-foundation/x402/commit/39c5241): Keep the tool's `structuredContent` in `x402MCPClient.callTool` results, for free and paid calls. ([#4387](https://github.com/x402-foundation/x402/pull/4387)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
 ## 2.32.0
 
 ### Minor Changes

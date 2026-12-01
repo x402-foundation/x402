@@ -1,5 +1,21 @@
 # @x402/express Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [a7ed5d4](https://github.com/x402-foundation/x402/commit/a7ed5d4)
+- Updated dependencies [1c86317](https://github.com/x402-foundation/x402/commit/1c86317)
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/paywall@2.33.0
+  - @x402/extensions@2.33.0
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [277607c](https://github.com/x402-foundation/x402/commit/277607c): When settlement fails after the route handler ran, the 402 (or 502) response no longer carries the headers the handler set, such as `Set-Cookie` or `Content-Disposition`. The buffered body was already dropped; its headers are now dropped too, and headers set before the handler (for example CORS) are kept. Hono and Next.js already answer with a fresh response. ([#4420](https://github.com/x402-foundation/x402/pull/4420)) - Thanks [@DigitalA7](https://github.com/DigitalA7) and [@claude](https://github.com/claude)!
+- [6b8a11b](https://github.com/x402-foundation/x402/commit/6b8a11b): Do not settle a payment when the route handler sets an error status with `res.writeHead()`. The buffered `writeHead` call now updates `res.statusCode`, so the `>= 400` check skips settlement as it does for `res.status()`. ([#4374](https://github.com/x402-foundation/x402/pull/4374)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
 ## 2.32.0
 
 ### Minor Changes
