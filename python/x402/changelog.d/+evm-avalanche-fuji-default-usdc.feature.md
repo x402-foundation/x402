@@ -1,1 +1,0 @@
-Added Circle USDC on Avalanche Fuji (`eip155:43113`, EIP-712 domain `USD Coin` / `2`) as the default EVM asset for that network, so money prices such as `"$0.01"` work on Fuji like they already do on Avalanche C-Chain.
