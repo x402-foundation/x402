@@ -343,7 +343,7 @@ Wire values MAY use EIP-55 checksum casing. Implementations MUST lowercase them 
 This EVM binding supports **`signature`** (default) and **`instrument`**. Facilitators advertise the modes they support in `/supported` as `kinds[].extra.bindingModes` (a non-empty subset of `["signature", "instrument"]`).
 
 - **`signature`** (default when `extra.bindingMode` is omitted): usable with static `402` responses and a shared `payTo`. Uses EIP-191 `personal_sign` as defined in [Signature](#signature).
-- **`instrument`**: **single-use `payTo` addresses only** (such as a cross-chain delivery deposit address or per-challenge address). Shared `payTo` with `extra.depositMemo` is not supported on EVM. This document defines no standalone `payTo`-allocation or off-chain credential format, so `instrument` on EVM is usable only with a delivery method or specification that defines them. The client broadcasts a plain ERC-20 or native ETH transfer to `payTo` and presents `{ "transactionId": "0x..." }`.
+- **`instrument`**: **single-use `payTo` addresses only** (such as a per-challenge deposit address). Shared `payTo` with `extra.depositMemo` is not supported on EVM. This document defines no `payTo`-allocation or off-chain credential format, so `instrument` on EVM is usable only with a specification that defines them. The client broadcasts a plain ERC-20 or native ETH transfer to `payTo` and presents `{ "transactionId": "0x..." }`.
 - **`commitment`** is not defined for EVM. EVM has no native transaction memo field, and calldata suffixes break native ETH transfers to contracts without `fallback()`, strict ERC-20 contracts, and ERC-4337 smart accounts.
 
 ### Signature
