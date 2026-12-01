@@ -99,9 +99,17 @@ The facilitator refuses the payment, with the reason in brackets, unless all of 
 4. The body holds exactly one message and no extension options. The message
    is a `MsgSend` to `payTo` whose `amount` is exactly `amount` of `asset`
    and nothing else (`..._message`, `..._recipient_mismatch`, `..._amount_mismatch`).
-5. There is exactly one signer, in `SIGN_MODE_DIRECT`. Its public key is a
-   type the chain accepts, and its address is the message's `from_address`
-   (`..._signer`).
+5. 5. There is exactly one signer, in `SIGN_MODE_DIRECT`. Its public key is a
+   type the chain accepts, and it is the key that signs for the message's
+   `from_address`: the key stored on that account
+   (`cosmos.auth.v1beta1.Query/AccountInfo`, `pub_key`), or, if the account
+   has no key stored yet, a key whose address is `from_address`
+   (`..._signer`). On a chain where an account's key never changes, the
+   stored key's address is always the account's, so this is the same as
+   checking the address. A chain that lets an account change its key (Aether
+   does) keeps the address and stores the new key: checking only the
+   address would accept the retired key, which the chain then refuses, and
+   refuse the new one, which the chain accepts.
 6. The fee has no `granter`, and its `payer` is empty or the signer (`..._fee`).
 7. `timeout_height`, if set, is above the latest block (`..._expired`).
 8. The signer info's sequence is at least the account's current sequence
@@ -126,12 +134,17 @@ minimum gas price at broadcast, which is reported as `..._fee`.
 ## Settlement
 
 The facilitator verifies again and then broadcasts the transaction
-(`BroadcastTx`, sync mode). A non-zero `CheckTx` code is a failure. It
-then polls `GetTx` by hash until the transaction is in a block, or until
-`maxTimeoutSeconds` passes, which gives `invalid_transaction_state`.
-Success requires the transaction's code to be 0. `transaction` in the
-`SettleResponse` is the uppercase hex SHA-256 of the `TxRaw` bytes, the
-hash the chain indexes it by.
+(`BroadcastTx`, sync mode). A non-zero `CheckTx` code is a failure, and
+its `SettleResponse` names no `transaction`. That includes a node refusing
+a transaction it already holds (in its mempool or cache), which is what a
+second settlement of the same payment sees after another settlement
+broadcast it first: the payment belongs to the settlement that broadcast
+it, and a resource server must not serve on another's broadcast. After a
+successful broadcast the facilitator polls `GetTx` by hash until the
+transaction is in a block, or until `maxTimeoutSeconds` passes, which
+gives `invalid_transaction_state`. Success requires the transaction's code
+to be 0. `transaction` in the `SettleResponse` is the uppercase hex
+SHA-256 of the `TxRaw` bytes, the hash the chain indexes it by.
 
 A facilitator should settle a given transaction at most once, so one
 payment can't be used for two responses. The chain's sequence check
