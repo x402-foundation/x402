@@ -27,16 +27,6 @@ A network binding MUST define:
 
 A network binding MUST NOT redefine the payload shapes, the binding objects, the settle ordering, the consumption key format, or the error codes.
 
-These limits apply to network bindings. A delivery method is a separate layer and replaces parts of this document as [Delivery Methods](#delivery-methods) defines.
-
-## Delivery Methods
-
-When `extra.assetDeliveryMethod` is present ([core §6.1](../../x402-specification-v2.md#61-asset-transfer-methods-and-payment-flow-models)), this method contributes the client's transfer broadcast of `asset` to `payTo` on `network` (carrying any mode-specific commitment or `extra.depositMemo`) and the `PaymentPayload` for the selected `bindingMode`. The delivery method's specification states which binding modes it composes with (typically `instrument`, where `payload` is `{ "transactionId": "..." }`) and governs transfer observation, consumption key, finality, amount and refund handling, and the receipt. The method stays client-submitted and MUST use `upfront`.
-
-A delivery method MUST satisfy the presenter-authentication requirements of the binding mode it selects: a value that is public once the transaction is broadcast does not suffice. It MAY support networks that have no network binding for this method, in which case it defines the canonical encoding of `transactionId` (and `depositMemo`, if used).
-
-A client that implements this method but not the delivery method MUST skip the entry. Broadcasting to its `payTo` commits funds to a route the client cannot complete.
-
 ## Payment Flow
 
 1. The resource server returns `402` with an `accepts[]` entry carrying `extra.assetTransferMethod: "transaction-proof"`, `extra.paymentFlow: "upfront"`, and optionally `extra.bindingMode` (default `"signature"`).
@@ -48,14 +38,14 @@ A client that implements this method but not the delivery method MUST skip the e
 
 ## `PaymentRequirements`
 
-The method uses the standard fields and defines the `extra` fields below; a network binding or delivery method MAY define additional `extra` fields:
+The method uses the standard fields and defines the `extra` fields below; a network binding MAY define additional `extra` fields:
 
 | Field | Requirement |
 |---|---|
 | `extra.assetTransferMethod` | MUST be `"transaction-proof"`. |
 | `extra.paymentFlow` | MUST be `"upfront"`. |
-| `extra.bindingMode` | OPTIONAL, default `"signature"`. MUST be `"signature"`, `"commitment"`, or `"instrument"`, supported by the network binding (or delivery method) and advertised by the facilitator. |
-| `extra.depositMemo` | CONDITIONAL. Used in `instrument` mode when a network binding or delivery method uses a native memo or destination tag. |
+| `extra.bindingMode` | OPTIONAL, default `"signature"`. MUST be `"signature"`, `"commitment"`, or `"instrument"`, supported by the network binding and advertised by the facilitator. |
+| `extra.depositMemo` | CONDITIONAL. Used in `instrument` mode when the network binding supports a native memo or destination tag. |
 | `extra.requestBindingProfile`, `extra.requestBindingParams`, `extra.requestHash` | OPTIONAL, all three or none. The request binding, as [Request Hash](#request-hash) defines. |
 | `maxTimeoutSeconds` | The proof age bound. See [Replay and Retention](#replay-and-retention). |
 
@@ -155,17 +145,17 @@ The facilitator MUST build `binding` from `paymentRequirements` (never from `acc
 
 ### 3. `instrument`
 
-**`instrument` mode MUST NOT be used with static `402` responses.** It suits delivery methods (such as cross-chain quote flows) and single-use deposit-address servers, and allows custodial or exchange withdrawals because the sender only broadcasts a plain transfer.
+**`instrument` mode MUST NOT be used with static `402` responses.** It suits single-use deposit-address servers, and allows custodial or exchange withdrawals because the sender only broadcasts a plain transfer.
 
 Every challenge using `instrument` mode MUST satisfy both of the following:
 
-1. **Single-use onchain instrument.** The challenge allocates a fresh, single-use `payTo` address, or (only where the network binding or delivery method explicitly supports it) a shared `payTo` paired with a unique native destination tag or memo in `extra.depositMemo`. The instrument MUST NOT be reused across challenges.
+1. **Single-use onchain instrument.** The challenge allocates a fresh, single-use `payTo` address, or (only where the network binding explicitly supports it) a shared `payTo` paired with a unique native destination tag or memo in `extra.depositMemo`. The instrument MUST NOT be reused across challenges.
 2. **Off-chain presenter credential.** Because `payTo` (and any `depositMemo`) becomes public once broadcast, each challenge MUST also carry an unpredictable off-chain credential in `PaymentRequirements.extra`, issued by the facilitator or an issuer the facilitator trusts. The credential:
    - MUST NOT be placed onchain or included in `SettlementResponse` receipts;
-   - MUST cryptographically bind the single-use instrument (`network`, `payTo`, and `extra.depositMemo` if present) to the payment terms (`asset`, `amount`, and `extra.requestHash` if present, or the delivery destination terms when a delivery method is used) and an expiry;
+   - MUST cryptographically bind the single-use instrument (`network`, `payTo`, and `extra.depositMemo` if present) to the payment terms (`asset`, `amount`, and `extra.requestHash` if present) and an expiry;
    - MUST be verified by the facilitator on `/settle` before accepting the proof.
 
-A mechanism or delivery method that uses `instrument` mode MUST specify how the single-use instrument is allocated, the format and verification of its off-chain credential, and how the resource server matches the resolved `accepted.payTo` (and `extra.depositMemo`) on retry.
+A specification that uses `instrument` mode MUST specify how the single-use instrument is allocated, the format and verification of its off-chain credential, and how the resource server matches the resolved `accepted.payTo` (and `extra.depositMemo`) on retry.
 
 ### Request Hash
 
@@ -202,7 +192,7 @@ For both profiles, the resource server derives the fields from the actual reques
 
 ## Client
 
-Before broadcasting, the client MUST validate `scheme`, `network`, `asset`, `amount`, `payTo`, `extra.assetTransferMethod`, `extra.paymentFlow`, `extra.bindingMode` (default `"signature"`), `extra.assetDeliveryMethod` if present, and the request binding if present, because the transfer cannot be undone. It MUST skip any entry whose `extra.bindingMode` it does not implement.
+Before broadcasting, the client MUST validate `scheme`, `network`, `asset`, `amount`, `payTo`, `extra.assetTransferMethod`, `extra.paymentFlow`, `extra.bindingMode` (default `"signature"`), and the request binding if present, because the transfer cannot be undone. It MUST skip any entry whose `extra.bindingMode` it does not implement.
 
 - In `signature` mode, the client MUST pay from the account that signs the binding object.
 - In `commitment` mode, the client MUST generate a fresh 32-byte cryptographically random `secret` per broadcast, embed the commitment via the network binding's carrier, and retain `secret` until settlement completes.
@@ -214,7 +204,7 @@ After broadcasting, the client SHOULD present the payload once the transaction i
 
 The resource server:
 
-- MUST select `extra.bindingMode` only from modes supported by the network binding (or delivery method) and advertised in its facilitator's `/supported` `kinds[].extra.bindingModes`.
+- MUST select `extra.bindingMode` only from modes supported by the network binding and advertised in its facilitator's `/supported` `kinds[].extra.bindingModes`.
 - MUST NOT use `instrument` mode with static `402` responses.
 - When it binds the request, MUST set the request binding `extra` fields from the actual request, as [Request Hash](#request-hash) defines.
 - In `signature` mode, MUST use a `payTo` that receives `asset` only through this method, unless its facilitator records the settlements of other methods to that `payTo` in the consumption store (see [Replay and Retention](#replay-and-retention)). A single-use `payTo` satisfies this automatically.
@@ -239,7 +229,7 @@ The facilitator treats the payload and `accepted` as untrusted. It MUST run thes
 5. **Claim.** Atomically insert the consumption key. If the key already exists, return `duplicate_settlement`.
 6. **Respond.** Return the receipt.
 
-The proof is not self-verifying: step 3 depends on reading the network. The claim is the final step and a single atomic insert, so no in-flight state exists and an attempt that terminates abnormally leaves nothing to release. Of two concurrent presentations of the same transaction, exactly one succeeds.
+The proof is not self-verifying: step 3 depends on reading the network. The claim is the final step and a single atomic insert, so no in-flight state exists and an attempt that terminates abnormally leaves nothing to release. Of two concurrent presentations with the same consumption key, exactly one succeeds.
 
 On success, `transaction` is `payload.transactionId` and `payer` is the debited account (authenticated in `signature` mode; observed onchain in `commitment` and `instrument` modes):
 
@@ -254,10 +244,12 @@ On success, `transaction` is `payload.transactionId` and `payer` is the debited 
 
 ## Replay and Retention
 
-- **Consumption key.** `network + ":" + payload.transactionId`, with `network` as the CAIP-2 identifier and `payload.transactionId` in canonical encoding. A transaction pays for at most one request, even if it contains several matching transfers.
+- **Consumption key.** Defined by the binding mode, with `network` as the CAIP-2 identifier and all other values in canonical encoding.
+  - **`signature` and `commitment`:** `network + ":" + payload.transactionId`. A transaction pays for at most one request, even if it contains several matching transfers.
+  - **`instrument`:** `network + ":" + accepted.payTo`, followed by `":" + accepted.extra.depositMemo` when present. The instrument pays for at most one request, however many transactions pay it. A further transfer to a consumed instrument is overpayment (see [Amount](#amount)).
 - **Store.** The consumption store MUST be restart-durable and support an atomic insert that fails if the key exists. All facilitator instances settling for the same `payTo` MUST share it. An in-memory store is not compliant: the network has no spent marker for a transaction identifier.
 - **Proof age bound.** A proof is presentable while `now <= blockTime + maxTimeoutSeconds + skew`, where `blockTime` is the time of the including block and `skew` is the facilitator's clock-skew allowance, defaulting to 60 seconds.
-- **Retention.** A facilitator configures a maximum proof age and MUST reject `maxTimeoutSeconds` above it. It MUST retain each consumed key until at least `blockTime + maxProofAge + skew`. After that every presentation fails the proof age bound, so dropping the key cannot make the proof presentable again.
+- **Retention.** A facilitator configures a maximum proof age and MUST reject `maxTimeoutSeconds` above it. It MUST retain each consumed key until at least `blockTime + maxProofAge + skew`. After that every presentation fails the proof age bound, so dropping the key cannot make the proof presentable again. An `instrument` key MUST instead be retained until at least the expiry of the instrument's off-chain credential plus `skew`, since a later transaction to the same instrument has a fresh `blockTime`; after the credential expires, step 2 rejects every presentation.
 - **Other methods.** In `signature` mode, a settlement made by another method, such as `eip3009` or `permit2`, produces a transfer of `asset` from `payer` to `payTo` that this method's transfer check accepts. A facilitator that settles another method to a `payTo` it also serves under `signature` mode MUST insert the consumption key of each transaction it submits to that `payTo` into the same store, when it submits the transaction. Otherwise a payer could pay once by the other method and present the same transaction here for a second request. (`commitment` mode prevents this via the onchain commitment, and `instrument` mode prevents it via the single-use instrument.)
 
 Resource servers SHOULD set `maxTimeoutSeconds` to cover broadcast, finality and presentation; network bindings state the expected finality latency. Replay of a proof can only cause duplicate delivery. It cannot move funds, because the facilitator submits nothing.
