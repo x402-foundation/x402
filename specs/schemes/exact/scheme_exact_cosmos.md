@@ -99,7 +99,7 @@ The facilitator refuses the payment, with the reason in brackets, unless all of 
 4. The body holds exactly one message and no extension options. The message
    is a `MsgSend` to `payTo` whose `amount` is exactly `amount` of `asset`
    and nothing else (`..._message`, `..._recipient_mismatch`, `..._amount_mismatch`).
-5. 5. There is exactly one signer, in `SIGN_MODE_DIRECT`. Its public key is a
+5. There is exactly one signer, in `SIGN_MODE_DIRECT`. Its public key is a
    type the chain accepts, and it is the key that signs for the message's
    `from_address`: the key stored on that account
    (`cosmos.auth.v1beta1.Query/AccountInfo`, `pub_key`), or, if the account
