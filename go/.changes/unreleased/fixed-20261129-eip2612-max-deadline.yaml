@@ -1,3 +1,0 @@
-kind: fixed
-body: 'Accept EIP-2612 permits whose `deadline` does not fit in an int64, such as the max uint256 "no expiry" value. `ValidateEip2612PermitForPayment` compared the deadline with `Int64()`, which overflows for these values, so the `exact`, `upto` and batch-settlement facilitators rejected them as `eip2612_deadline_expired`.'
-time: 2026-11-29T12:11:52Z
