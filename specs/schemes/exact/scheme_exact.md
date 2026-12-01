@@ -77,7 +77,6 @@ Solana defines the full schema, transaction structure, ATA-creation authorizatio
 
 | Version | Date       | Changes                                                                                              | Authors                |
 | ------- | ---------- | ---------------------------------------------------------------------------------------------------- | ---------------------- |
-| v1.4    | 2026-11-11 | `transaction-proof` asset transfer method                                                            | @phdargen              |
 | v1.3    | 2026-10-26 | Multi-payee splits ([#3221](https://github.com/x402-foundation/x402/pull/3221))                       | @lgalabru @phdargen    |
 | v1.2    | 2026-09-02 | Asset transfer method families ([#3145](https://github.com/x402-foundation/x402/pull/3145))           | @IkerAlus              |
 | v1.1    | 2026-08-25 | `authorization` and `upfront` payment flows ([#3240](https://github.com/x402-foundation/x402/pull/3240)) | @phdargen              |
