@@ -174,7 +174,7 @@ from .server import (
     x402ResourceServerSync,
 )
 
-__version__ = "2.29.0"
+__version__ = "2.30.0"
 
 __all__ = [
     # Version

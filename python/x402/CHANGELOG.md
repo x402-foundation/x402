@@ -2,6 +2,26 @@
 
 <!-- towncrier release notes start -->
 
+## [2.30.0] - 2026-12-01
+
+### Fixed
+
+- MCP clients now return a tool's structured content on `MCPToolCallResult.structured_content` for free and paid calls. ([#4476](https://github.com/x402-foundation/x402/pull/4476)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- Python MCP examples now use the current `create_payment_wrapper_sync` / `create_payment_wrapper` API instead of the removed `wrap_fastmcp_tool_sync` bridge, the leftover `server_async.wrap_fastmcp_tool` that raised `ImportError` on first call is gone, and the `x402.mcp` README lists only names the package actually exports. ([#4413](https://github.com/x402-foundation/x402/pull/4413)) - Thanks [@minia2auk](https://github.com/minia2auk) and [@claude](https://github.com/claude)!
+- Python client selection and resource servers now resolve a scheme registered under a network pattern (for example `eip155:*`) when the same network also has an exact registration for a different scheme. Previously the exact network's scheme map hid the pattern scheme, so an `upto` payment on `eip155:1` failed with `NoMatchingRequirementsError` and a route that used it raised `SchemeNotFoundError`. ([#4431](https://github.com/x402-foundation/x402/pull/4431)) - Thanks [@KhomDev](https://github.com/KhomDev) and [@claude](https://github.com/claude)!
+- SVM exact verification rejects transactions that list the facilitator fee payer in a protocol instruction. A compiled Solana message gives every instruction that lists the fee payer its signer privilege, so the v2 static path now rejects the fee payer in any ComputeBudget, `TransferChecked` or Memo instruction (for example as an extra multisig signer on the transfer), and the x402 v1 scheme rejects it in every instruction, including its optional Lighthouse and Memo instructions. Both return `invalid_exact_svm_payload_transaction_fee_payer_transferring_funds`. ([#4550](https://github.com/x402-foundation/x402/pull/4550)) - Thanks [@notorious-d-e-v](https://github.com/notorious-d-e-v)!
+- The EVM batch-settlement facilitator now rejects a self-managed refund without `refundAuthorizerSignature` with `invalid_batch_settlement_evm_refund_authorizer_signature` instead of signing it with its authorizer signer, matching the advertised `delegatedRefund: false`. Server-signed refunds are unchanged. ([#4416](https://github.com/x402-foundation/x402/pull/4416)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- The FastAPI middleware now keeps repeated response headers on paid routes. Previously, rebuilding the settled response from a dict kept only the first `Set-Cookie` (and any other repeated header) the handler set, and sent the handler's `Cache-Control` and the added `private` directive as two separate headers. ([#4366](https://github.com/x402-foundation/x402/pull/4366)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+- The HTTP resource server now answers `412 Precondition Failed` when verification fails with `permit2_allowance_required`, as the exact and upto EVM specs and the TypeScript server do. Previously it returned `402`, so clients could not tell that a one-time Permit2 approval is needed before retrying. ([#4379](https://github.com/x402-foundation/x402/pull/4379)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+- The SIWX `supportedChains` list now keeps the order of the payment requirements, as the TypeScript and Go servers do. Previously it was built from a set, so its order could change between processes. ([#4427](https://github.com/x402-foundation/x402/pull/4427)) - Thanks [@shlee1223](https://github.com/shlee1223)!
+- The facilitator now runs after_verify for a verify result with is_valid false and keeps on_verify_failure for raised errors, as the Python server, TypeScript and Go do. Previously a rejection went to on_verify_failure, where a recovery hook could replace it with a valid result. ([#4468](https://github.com/x402-foundation/x402/pull/4468)) - Thanks [@aeonframework](https://github.com/aeonframework)!
+
+### Added
+
+- Added Circle USDC on Avalanche Fuji (`eip155:43113`, EIP-712 domain `USD Coin` / `2`) as the default EVM asset for that network, so money prices such as `"$0.01"` work on Fuji like they already do on Avalanche C-Chain. ([#4527](https://github.com/x402-foundation/x402/pull/4527)) - Thanks [@Adi-21](https://github.com/Adi-21) and [@claude](https://github.com/claude)!
+- Added multi-payee splits to the SVM `exact` scheme (`extra.splits`, `ataCreationRequired`). The client builds one `TransferChecked` per leg plus fee-payer-funded `CreateIdempotent` for marked recipients, and accepts valid splits by default. The quoted total can pay multiple recipients; applications can screen them through the core `on_before_payment_creation` hook before signing. The server rejects split terms the facilitator does not advertise. The facilitator advertises `maxSplits` / `ataCreationSponsored` only when configured with `max_splits` / `ata_creation_sponsored` and verifies split charges on the static layout. Split charges work on transaction versions 0 and 1. ([#3968](https://github.com/x402-foundation/x402/pull/3968)) - Thanks [@lgalabru](https://github.com/lgalabru)!
+
+
 ## [2.29.0] - 2026-11-20
 
 ### Fixed
