@@ -145,7 +145,7 @@ The facilitator MUST build `binding` from `paymentRequirements` (never from `acc
 
 ### 3. `instrument`
 
-**`instrument` mode MUST NOT be used with static `402` responses.** It suits single-use deposit-address servers, and allows custodial or exchange withdrawals because the sender only broadcasts a plain transfer.
+**`instrument` mode MUST NOT be used with static `402` responses.** It suits challenges that allocate a single-use deposit instrument, such as deposit-address servers. The binding comes from the challenge, so the sender only broadcasts a plain transfer, which also admits custodial and exchange withdrawals.
 
 Every challenge using `instrument` mode MUST satisfy both of the following:
 
@@ -294,7 +294,7 @@ Facilitators MUST use these `errorReason` values. Network bindings reuse them an
 - **Presenter authentication.** Without presenter authentication, any observer of the network could claim a payment or call `/settle` first to lock out the real payer. All three binding modes prevent this: `signature` requires a signature from the debited account, `commitment` requires the off-chain preimage `secret` of the onchain hash commitment, and `instrument` requires an off-chain credential bound to a single-use instrument. A plaintext onchain nonce or memo alone does not suffice.
 - **`payer` semantics across modes.** In `signature` mode, `payer` is cryptographically authenticated as controlling the debited account. In `commitment` and `instrument` modes, `payer` in `SettlementResponse` identifies the debited account observed onchain for reconciliation, not that the presenter holds its signing key.
 - **Bearer payload.** Until consumed or expired, a complete payload (including `secret` in `commitment` mode, or `accepted`'s off-chain credential in `instrument` mode) is valid in anyone's hands, for its bound request or, without request binding, for any request at the same terms. Clients MUST send it only to the resource server, over an authenticated transport.
-- **Custodial senders.** Exchange and custodial withdrawals cannot produce `signature` proofs or embed arbitrary `commitment` hashes, so they require `instrument` mode (a single-use `payTo`, or a shared `payTo` with a native `depositMemo` where the network supports it).
+- **Custodial senders.** Exchange and custodial withdrawals cannot produce `signature` proofs or embed arbitrary `commitment` hashes, so only `instrument` mode can serve them, and only when the challenge allocates the single-use `payTo` (or a shared `payTo` with a native `depositMemo` where the network supports it) and its off-chain credential.
 - **Shared `payTo`.** Under `signature` mode, a payer could present any other transfer it made to `payTo` within the proof age bound, including one already settled by another x402 method. The dedicated `payTo` rule in [Resource Server](#resource-server) and the other-methods rule in [Replay and Retention](#replay-and-retention) close this.
 - **Reorganizations.** A transaction below a sufficient depth can be reverted after the resource executed. The depth policy is the facilitator's risk choice.
 - **Facilitator exposure.** The facilitator signs and pays nothing. Its costs are signature or credential checks, RPC reads, and store writes. Facilitators SHOULD rate-limit presentations that fail at steps 2 and 3.
@@ -311,5 +311,5 @@ Facilitators MUST use these `errorReason` values. Network bindings reuse them an
 
 | Version | Date       | Changes                                  | Authors   |
 | ------- | ---------- | ---------------------------------------- | --------- |
-| v1.0    | 2026-11-29 | `transaction-proof` asset transfer method | @phdargen @IkerAlus |
+| v1.0    | 2026-12-01 | `transaction-proof` asset transfer method | @phdargen @alftom @IkerAlus |
 | v0.1    | 2026-01-21 | Draft TXID payment payload ([#1004](https://github.com/x402-foundation/x402/pull/1004)) | @alftom   |
