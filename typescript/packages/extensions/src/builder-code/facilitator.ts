@@ -20,19 +20,15 @@ import {
 } from "./types";
 
 /**
- * Reads builder-code `a` and `s` from payment-payload extensions.
+ * Reads the client builder-code extension object from payment-payload extensions.
  *
  * @param extensions - Extensions map from PaymentPayload
- * @returns `info` when that key is present and is an object, the extension object when `info` is absent, or undefined otherwise
+ * @returns Raw builder-code extension object, or undefined if absent
  */
 function extractClientExtension(
   extensions?: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
-  const ext = extensions?.[BUILDER_CODE];
-  if (typeof ext !== "object" || ext === null || Array.isArray(ext)) return undefined;
-  const record = ext as Record<string, unknown>;
-  if (!Object.prototype.hasOwnProperty.call(record, "info")) return record;
-  const info = record.info;
+  const info = (extensions?.[BUILDER_CODE] as { info?: unknown } | undefined)?.info;
   if (typeof info !== "object" || info === null || Array.isArray(info)) return undefined;
   return info as Record<string, unknown>;
 }

@@ -72,16 +72,6 @@ class TestBuildDataSuffix:
         payload = _payload({BUILDER_CODE: {"info": {"a": APP, "s": SERVICE}, "schema": {}}})
         assert _parse(ext, payload) == BuilderCodeSuffixData(a=APP, w=WALLET, s=[SERVICE])
 
-    def test_reads_flat_echo_and_wrapped_info(self) -> None:
-        ext = BuilderCodeFacilitatorExtension(builder_code=WALLET)
-        want = BuilderCodeSuffixData(a=APP, w=WALLET, s=[SERVICE])
-        flat = _payload({BUILDER_CODE: {"a": APP, "s": SERVICE}})
-        wrapped = _payload({BUILDER_CODE: {"info": {"a": APP, "s": SERVICE}, "schema": {}}})
-        assert _parse(ext, flat) == want
-        assert _parse(ext, wrapped) == want
-        non_object_info = _payload({BUILDER_CODE: {"info": None, "a": APP, "s": SERVICE}})
-        assert _parse(ext, non_object_info) == BuilderCodeSuffixData(w=WALLET)
-
     def test_keeps_valid_service_entries_drops_invalid(self) -> None:
         ext = BuilderCodeFacilitatorExtension(builder_code=WALLET)
         payload = _payload(

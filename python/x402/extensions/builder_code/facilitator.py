@@ -35,18 +35,16 @@ _MAX_ECHOED_SERVICE_CODES = MAX_CLIENT_SERVICE_CODES + MAX_SERVER_SERVICE_CODES
 
 
 def _extract_client_info(extensions: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Return the builder-code map for ``a`` and ``s``, preferring a present ``info`` key."""
+    """Read the client builder-code ``info`` object from payment-payload extensions."""
     if not extensions:
         return None
     ext = extensions.get(BUILDER_CODE)
     if not isinstance(ext, dict):
         return None
-    if "info" not in ext:
-        return ext
-    info = ext["info"]
-    if isinstance(info, dict):
-        return info
-    return None
+    info = ext.get("info")
+    if not isinstance(info, dict):
+        return None
+    return info
 
 
 def _resolve_service_codes(raw: Any) -> list[str]:

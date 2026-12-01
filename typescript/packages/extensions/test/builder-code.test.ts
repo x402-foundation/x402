@@ -264,36 +264,6 @@ describe("Builder Code Extension", () => {
       expect(parsed).toEqual({ w: WALLET, a: APP, s: [SERVICE] });
     });
 
-    it("reads app and service codes from a flat echo and from info", () => {
-      const want = { w: WALLET, a: APP, s: [SERVICE] };
-      const flat = parsedFromFacilitator(
-        suffixContext({
-          paymentPayloadExtensions: {
-            [BUILDER_CODE]: { a: APP, s: SERVICE },
-          },
-        }),
-      );
-      const wrapped = parsedFromFacilitator(
-        suffixContext({
-          paymentPayloadExtensions: {
-            [BUILDER_CODE]: { info: { a: APP, s: SERVICE }, schema: {} },
-          },
-        }),
-      );
-
-      expect(flat).toEqual(want);
-      expect(wrapped).toEqual(want);
-
-      const nonObjectInfo = parsedFromFacilitator(
-        suffixContext({
-          paymentPayloadExtensions: {
-            [BUILDER_CODE]: { info: null, a: APP, s: SERVICE },
-          },
-        }),
-      );
-      expect(nonObjectInfo).toEqual({ w: WALLET });
-    });
-
     it("encodes all valid entries from a service code array and drops invalid ones", () => {
       const parsed = parsedFromFacilitator(
         suffixContext({
