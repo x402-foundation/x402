@@ -240,6 +240,30 @@ func TestEchoAdapter_GetURL(t *testing.T) {
 			e := createTestEcho()
 			var adapter *EchoAdapter
 
+			// Register a handler that captures the adapter
+			e.GET(tt.target, func(c echo.Context) error {
+				adapter = NewEchoAdapter(c)
+				return c.NoContent(http.StatusOK)
+			})
+
+			// Create request with proper Host to allow GetURL to construct full URL
+			req := httptest.NewRequest("GET", tt.target, nil)
+			req.Host = "example.com"
+
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, req)
+
+			if adapter == nil {
+				t.Fatalf("Adapter was not initialized")
+			}
+			if got := adapter.GetURL(); got != tt.expected {
+				t.Errorf("Expected URL %s, got %s", tt.expected, got)
+			}
+		})
+	}
+}
+			var adapter *EchoAdapter
+
 			e.GET("/api/test", func(c echo.Context) error {
 				adapter = NewEchoAdapter(c)
 				return c.NoContent(http.StatusOK)
