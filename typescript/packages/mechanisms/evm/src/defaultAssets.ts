@@ -74,6 +74,15 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
       symbol: "USDC",
     },
   ], // Avalanche C-Chain USDC
+  "eip155:43113": [
+    {
+      asset: "0x5425890298aed601595a70AB815c96711a31Bc65",
+      name: "USD Coin",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // Avalanche Fuji USDC
   "eip155:4326": [
     {
       asset: "0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7",
