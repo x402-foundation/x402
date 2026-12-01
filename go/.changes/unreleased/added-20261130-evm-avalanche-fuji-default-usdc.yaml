@@ -1,7 +1,3 @@
 kind: added
-body: >-
-  Add Circle USDC on Avalanche Fuji (eip155:43113,
-  0x5425890298aed601595a70AB815c96711a31Bc65, EIP-712 domain USD Coin / 2) as
-  the network's default EVM asset, so money prices such as "$0.01" work on Fuji
-  like they already do on Avalanche C-Chain.
+body: ">- Add Circle USDC on Avalanche Fuji (eip155:43113, 0x5425890298aed601595a70AB815c96711a31Bc65, EIP-712 domain USD Coin / 2) as the network's default EVM asset, so money prices such as \"$0.01\" work on Fuji like they already do on Avalanche C-Chain. ([#4527](https://github.com/x402-foundation/x402/pull/4527)) - Thanks [@Adi-21](https://github.com/Adi-21) and [@claude](https://github.com/claude)!"
 time: 2026-11-30T12:00:00Z

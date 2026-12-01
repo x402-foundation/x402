@@ -1,3 +1,3 @@
 kind: fixed
-body: Batch-settlement file storage serializes stale-lock recovery with lock creation, so two callers that find the same stale lock can no longer both acquire it and lose one channel update.
+body: "Batch-settlement file storage serializes stale-lock recovery with lock creation, so two callers that find the same stale lock can no longer both acquire it and lose one channel update. ([#4466](https://github.com/x402-foundation/x402/pull/4466)) - Thanks [@aeonframework](https://github.com/aeonframework)!"
 time: 2026-11-27T00:00:00Z
