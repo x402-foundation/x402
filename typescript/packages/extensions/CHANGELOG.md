@@ -1,5 +1,16 @@
 # @x402/extensions Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [1c86317](https://github.com/x402-foundation/x402/commit/1c86317): `wrapFetchWithSIWx` now picks the SIWX chain that matches the signer type, as `createSIWxClientHook` does. Previously it looked up only the network of `accepts[0]`, so it never signed in on auth-only routes (`accepts: []`) and gave up when the first payment option was on a different chain family than the signer. ([#4482](https://github.com/x402-foundation/x402/pull/4482)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
 ## 2.32.0
 
 ### Minor Changes

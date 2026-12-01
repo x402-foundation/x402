@@ -1,5 +1,11 @@
 # @x402/core Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- [e014e31](https://github.com/x402-foundation/x402/commit/e014e31): Resolve a scheme registered for a network pattern such as `eip155:*` on a network that also has a different scheme registered for it, in both the client and the resource server. ([#4372](https://github.com/x402-foundation/x402/pull/4372)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
 ## 2.32.0
 
 ### Minor Changes

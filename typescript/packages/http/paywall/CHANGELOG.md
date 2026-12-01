@@ -1,5 +1,16 @@
 # @x402/paywall Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [a7ed5d4](https://github.com/x402-foundation/x402/commit/a7ed5d4): The paywall no longer labels Solana testnet as "Solana Mainnet". `getNetworkDisplayName` now returns "Solana Testnet" for it, and `isTestnetNetwork` treats it as a testnet, so the faucet hint shows up. ([#4503](https://github.com/x402-foundation/x402/pull/4503)) - Thanks [@studiokvc](https://github.com/studiokvc) and [@claude](https://github.com/claude)!
+
 ## 2.32.0
 
 ### Minor Changes

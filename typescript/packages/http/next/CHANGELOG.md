@@ -1,5 +1,20 @@
 # @x402/next Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [a7ed5d4](https://github.com/x402-foundation/x402/commit/a7ed5d4)
+- Updated dependencies [1c86317](https://github.com/x402-foundation/x402/commit/1c86317)
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/paywall@2.33.0
+  - @x402/extensions@2.33.0
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [259b988](https://github.com/x402-foundation/x402/commit/259b988): Raise the Next.js peer floor to 15.5.29 on the 15 line and 16.4.6 on the 16 line. The previous floors still allowed releases covered by the 2026-11-19 Next.js advisories. ([#4386](https://github.com/x402-foundation/x402/pull/4386)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.32.0
 
 ### Minor Changes
