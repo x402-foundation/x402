@@ -82,7 +82,7 @@ These server-level hooks run for every payment regardless of which extensions ar
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402ResourceServer } from "@x402/core";
+    import { x402ResourceServer } from "@x402/core/server";
 
     const server = new x402ResourceServer(facilitatorClient);
 
@@ -159,7 +159,7 @@ Register hooks for HTTP-specific request handling before payment processing. Use
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402ResourceServer, x402HTTPResourceServer } from "@x402/core";
+    import { x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 
     const server = new x402ResourceServer(facilitatorClient);
     const httpServer = new x402HTTPResourceServer(server, routes);
@@ -237,7 +237,7 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Client } from "@x402/core";
+    import { x402Client } from "@x402/core/client";
 
     const client = new x402Client();
 
@@ -318,7 +318,7 @@ Register hooks for HTTP-specific payment required handling. Use cases include tr
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Client, x402HTTPClient } from "@x402/core";
+    import { x402Client, x402HTTPClient } from "@x402/core/client";
 
     const client = new x402Client();
     const httpClient = new x402HTTPClient(client);
@@ -375,7 +375,7 @@ Register hooks on the facilitator for verification and settlement lifecycle even
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Facilitator } from "@x402/core";
+    import { x402Facilitator } from "@x402/core/facilitator";
     import { extractDiscoveryInfo } from "@x402/extensions/bazaar";
 
     const facilitator = new x402Facilitator();
