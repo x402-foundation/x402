@@ -1,3 +1,0 @@
-kind: fixed
-body: "'Resolve resource server scheme lookups through wildcard registrations such as `eip155:*`. Route validation, `GetRegisteredScheme`, payment requirement building, payment flow resolution and scheme hooks previously required an exact network key, so a server registered with `Register(\"eip155:*\", ...)` failed `Initialize` and answered protected requests with 500.' ([#3862](https://github.com/x402-foundation/x402/pull/3862)) - Thanks [@Revinand](https://github.com/Revinand)!"
-time: 2026-10-21T09:57:08Z
