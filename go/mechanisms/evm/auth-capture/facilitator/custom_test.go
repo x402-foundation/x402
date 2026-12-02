@@ -481,19 +481,20 @@ func TestSettleCustomCollect(t *testing.T) {
 		assert.Empty(t, run.signer.writtenFunctions)
 	})
 
-	// Arc testnet collect 0xe6817eb4d75653eb5dab1971d88fe2abb2c8a648eca3ee0c29de66a9c8abc32c.
-	// gasUsed 390572 and effectiveGasPrice 58215299998 cost 22738 of the 6-decimal gas token.
 	price, ok := new(big.Int).SetString("58215299998", 10)
 	require.True(t, ok)
 	gasUsed := uint64(390572)
-	const arcToken = "0x3600000000000000000000000000000000000000"
+	const (
+		arcToken       = "0x3600000000000000000000000000000000000000"
+		arcGasFeeUnits = 22738
+	)
 
 	t.Run("a gas-token fee within the receipt allowance settles", func(t *testing.T) {
 		for _, network := range []string{"eip155:5042", "eip155:5042002"} {
 			t.Run(network, func(t *testing.T) {
 				run := newCustomRunOn(t, network, arcToken)
 				arm(run)
-				run.debitSubmitter(22738)
+				run.debitSubmitter(arcGasFeeUnits)
 				run.setReceiptGas(&gasUsed, price)
 
 				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
@@ -506,7 +507,7 @@ func TestSettleCustomCollect(t *testing.T) {
 	t.Run("a gas-token debit above the receipt allowance is rejected", func(t *testing.T) {
 		run := newCustomRunOn(t, "eip155:5042", arcToken)
 		arm(run)
-		run.debitSubmitter(22739)
+		run.debitSubmitter(arcGasFeeUnits + 1)
 		run.setReceiptGas(&gasUsed, price)
 
 		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
@@ -541,7 +542,7 @@ func TestSettleCustomCollect(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				run := newCustomRunOn(t, "eip155:5042", arcToken)
 				arm(run)
-				run.debitSubmitter(22738)
+				run.debitSubmitter(arcGasFeeUnits)
 				run.setReceiptGas(tc.used, tc.price)
 
 				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
