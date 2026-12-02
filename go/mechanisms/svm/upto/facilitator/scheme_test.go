@@ -470,6 +470,24 @@ func TestNewUptoSvmSchemeRejectsUnusableLimits(t *testing.T) {
 	assert.NotPanics(t, func() { NewUptoSvmScheme(signer, nil) }, "an unset config takes defaults")
 }
 
+func TestNewUptoSvmSchemeRejectsAPriceAboveTheCap(t *testing.T) {
+	signer := newMockSigner(t, 1)
+	operatorCap := uint64(2_000)
+	atCap := uint64(2_000)
+	aboveCap := uint64(2_001)
+	aboveCeiling := uint64(svm.MaxComputeUnitPriceMicrolamports + 1)
+
+	assert.NotPanics(t, func() {
+		NewUptoSvmScheme(signer, &Config{MaxPriorityFeeMicroLamports: &operatorCap, ComputeUnitPriceMicroLamports: &atCap})
+	})
+	assert.Panics(t, func() {
+		NewUptoSvmScheme(signer, &Config{MaxPriorityFeeMicroLamports: &operatorCap, ComputeUnitPriceMicroLamports: &aboveCap})
+	}, "a price above the operator's own ceiling")
+	assert.Panics(t, func() {
+		NewUptoSvmScheme(signer, &Config{ComputeUnitPriceMicroLamports: &aboveCeiling})
+	}, "a price above the spec ceiling when no cap is set")
+}
+
 func TestVerifyRejectsAnUnusableTimeout(t *testing.T) {
 	signer := newMockSigner(t, 1)
 	fixture := newPaymentFixture(t, signer)

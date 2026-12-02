@@ -97,8 +97,8 @@ type Config struct {
 	// settle, seal, refund, and rent-cleanup transactions the facilitator
 	// builds itself: the SetComputeUnitPrice instruction on version 0, the
 	// total priority fee on version 1. A value of 0 omits it. Unset defaults to
-	// svm.DefaultComputeUnitPriceMicrolamports. It does not bound the price on
-	// client-built transactions; MaxPriorityFeeMicroLamports does.
+	// svm.DefaultComputeUnitPriceMicrolamports. A value above
+	// MaxPriorityFeeMicroLamports panics at construction.
 	ComputeUnitPriceMicroLamports *uint64
 }
 
@@ -173,6 +173,9 @@ func NewBatchSvmScheme(ctx context.Context, signer svm.FacilitatorSvmSigner, con
 	}
 	transactionVersions, err := svm.NormalizeAcceptedTransactionVersions(config.TransactionVersions)
 	if err != nil {
+		panic("BatchSvmScheme: " + err.Error())
+	}
+	if err := paymentchannels.AssertComputeUnitPriceWithinCap(config.ComputeUnitPriceMicroLamports, config.MaxPriorityFeeMicroLamports); err != nil {
 		panic("BatchSvmScheme: " + err.Error())
 	}
 	facilitatorVersion := resolveFacilitatorTransactionVersion(config.FacilitatorTransactionVersion)

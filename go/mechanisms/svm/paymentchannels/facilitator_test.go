@@ -259,3 +259,31 @@ func unsignedMemoTransaction(t *testing.T, feePayer solana.PublicKey) string {
 	tx.Signatures = make([]solana.Signature, tx.Message.Header.NumRequiredSignatures)
 	return encodeTransaction(t, tx)
 }
+
+func TestAssertComputeUnitPriceWithinCap(t *testing.T) {
+	u := func(v uint64) *uint64 { return &v }
+	tests := []struct {
+		name    string
+		price   *uint64
+		cap     *uint64
+		wantErr bool
+	}{
+		{name: "unset price is not checked", cap: u(0)},
+		{name: "price at the cap", price: u(2_000), cap: u(2_000)},
+		{name: "price above the cap", price: u(2_001), cap: u(2_000), wantErr: true},
+		{name: "zero price under any cap", price: u(0), cap: u(0)},
+		{name: "price at the spec ceiling with no cap", price: u(MaxComputeUnitPriceMicroLamports)},
+		{name: "price above the spec ceiling with no cap", price: u(MaxComputeUnitPriceMicroLamports + 1), wantErr: true},
+		{name: "a cap above the spec ceiling is clamped", price: u(MaxComputeUnitPriceMicroLamports + 1), cap: u(MaxComputeUnitPriceMicroLamports * 2), wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := AssertComputeUnitPriceWithinCap(test.price, test.cap)
+			if test.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

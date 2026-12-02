@@ -22,6 +22,23 @@ func TestResolveFacilitatorTransactionVersion(t *testing.T) {
 	assert.Equal(t, 1, resolveFacilitatorTransactionVersion(intPtr(paymentchannels.FacilitatorTransactionVersion1)))
 }
 
+func TestComputeUnitPriceAboveTheCapPanicsAtConstruction(t *testing.T) {
+	ceiling := uint64(2_000)
+	atCeiling := uint64(2_000)
+	above := uint64(2_001)
+	aboveSpec := uint64(svm.MaxComputeUnitPriceMicrolamports + 1)
+
+	assert.NotPanics(t, func() {
+		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{MaxPriorityFeeMicroLamports: &ceiling, ComputeUnitPriceMicroLamports: &atCeiling})
+	})
+	assert.Panics(t, func() {
+		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{MaxPriorityFeeMicroLamports: &ceiling, ComputeUnitPriceMicroLamports: &above})
+	}, "a price above MaxPriorityFeeMicroLamports")
+	assert.Panics(t, func() {
+		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{ComputeUnitPriceMicroLamports: &aboveSpec})
+	}, "a price above the spec ceiling when no cap is set")
+}
+
 func TestInvalidFacilitatorTransactionVersionPanicsAtConstruction(t *testing.T) {
 	for _, version := range []int{-1, 2, 3} {
 		assert.Panics(t, func() {
