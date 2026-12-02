@@ -203,6 +203,7 @@ The `PaymentPayload` schema contains the following fields:
 | `extensions`  | `object` | Optional | Protocol extensions data                                            |
 
 The `accepted` field contains a `PaymentRequirements` object (see section 5.1.2).
+It is the client's copy of the terms it chose. A resource server MUST NOT pass it to a facilitator in place of its own requirement (see section 10.3).
 
 The `payload` field contains scheme-specific data. For example, with exact EVM scheme, this includes:
 
@@ -625,6 +626,18 @@ The x402 protocol implements multiple layers of protection against replay attack
 ### 10.2 Authentication Integration
 
 The protocol supports integration with authentication systems (e.g., Sign-In with Ethereum - SIWE) to enable authenticated pricing models where verified users receive discounted rates or special access terms.
+
+### 10.3 Requirement Binding
+
+A facilitator verifies a payment payload against the `PaymentRequirements` it receives. It cannot tell whether those requirements came from the resource server or were chosen by the client. Binding the payment to the server's own terms is therefore a resource server obligation.
+
+A resource server:
+
+- MUST verify, before invoking `/verify` or `/settle`, that `accepted` matches one of the `PaymentRequirements` it offered for the requested resource on `scheme`, `network`, `amount`, `asset`, `payTo`, and any server-declared `extra` fields that the payment signature commits to (for EVM `exact`, the EIP-712 domain).
+- MUST pass its own matching `PaymentRequirements` to the facilitator, not the client's `accepted`.
+- SHOULD NOT refuse a payment solely because `accepted` differs in a field that does not change what is paid, to whom, or how it is signed (for example `maxTimeoutSeconds`).
+
+A server that forwards the client's `accepted` lets the client set the price and the recipient, and the facilitator will verify and settle that payment.
 
 ## 11. Implementation Notes
 
