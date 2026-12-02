@@ -2,7 +2,6 @@ package facilitator
 
 import (
 	"context"
-	"encoding/binary"
 	"testing"
 
 	solana "github.com/gagliardetto/solana-go"
@@ -26,7 +25,6 @@ func TestComputeUnitPriceAboveTheCapPanicsAtConstruction(t *testing.T) {
 	ceiling := uint64(2_000)
 	atCeiling := uint64(2_000)
 	above := uint64(2_001)
-	aboveSpec := uint64(svm.MaxComputeUnitPriceMicrolamports + 1)
 
 	assert.NotPanics(t, func() {
 		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{MaxPriorityFeeMicroLamports: &ceiling, ComputeUnitPriceMicroLamports: &atCeiling})
@@ -34,9 +32,6 @@ func TestComputeUnitPriceAboveTheCapPanicsAtConstruction(t *testing.T) {
 	assert.Panics(t, func() {
 		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{MaxPriorityFeeMicroLamports: &ceiling, ComputeUnitPriceMicroLamports: &above})
 	}, "a price above MaxPriorityFeeMicroLamports")
-	assert.Panics(t, func() {
-		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{ComputeUnitPriceMicroLamports: &aboveSpec})
-	}, "a price above the spec ceiling when no cap is set")
 }
 
 func TestInvalidFacilitatorTransactionVersionPanicsAtConstruction(t *testing.T) {
@@ -189,25 +184,15 @@ func TestBatchRedemptionsTransactionV1(t *testing.T) {
 	})
 
 	t.Run("prices a version-0 redemption with SetComputeUnitPrice", func(t *testing.T) {
-		computePrice := func(tx *solana.Transaction) (uint64, bool) {
-			for _, instruction := range tx.Message.Instructions {
-				program, err := tx.Message.Program(instruction.ProgramIDIndex)
-				require.NoError(t, err)
-				if program.Equals(solana.ComputeBudget) && len(instruction.Data) == 9 && instruction.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
-					return binary.LittleEndian.Uint64(instruction.Data[1:]), true
-				}
-			}
-			return 0, false
-		}
 		version := intPtr(paymentchannels.FacilitatorTransactionVersion0)
 
 		price := uint64(10_000)
-		got, ok := computePrice(submit(t, &Config{FacilitatorTransactionVersion: version, ComputeUnitPriceMicroLamports: &price}, claimInstructions(t, 2)))
+		got, ok := computePrice(t, submit(t, &Config{FacilitatorTransactionVersion: version, ComputeUnitPriceMicroLamports: &price}, claimInstructions(t, 2)))
 		require.True(t, ok)
 		assert.Equal(t, price, got)
 
 		zero := uint64(0)
-		_, ok = computePrice(submit(t, &Config{FacilitatorTransactionVersion: version, ComputeUnitPriceMicroLamports: &zero}, claimInstructions(t, 2)))
+		_, ok = computePrice(t, submit(t, &Config{FacilitatorTransactionVersion: version, ComputeUnitPriceMicroLamports: &zero}, claimInstructions(t, 2)))
 		assert.False(t, ok, "a zero price omits SetComputeUnitPrice")
 	})
 

@@ -55,26 +55,35 @@ func requireNoComputeBudgetInstruction(t *testing.T, tx *solana.Transaction) {
 	require.NotNil(t, tx.Message.TransactionConfig.LoadedAccountsDataSizeLimit)
 }
 
-// computeUnitPrice is the price of a client-built transaction: the
-// SetComputeUnitPrice argument on version 0, or the message-config priority fee
-// converted back on version 1.
-func computeUnitPrice(t *testing.T, tx *solana.Transaction) (uint64, bool) {
+func requireComputeUnitPrice(t *testing.T, tx *solana.Transaction, microLamports uint64, name string) {
 	t.Helper()
 	if tx.Message.GetVersion() == solana.MessageVersionV1 {
-		require.NotNil(t, tx.Message.TransactionConfig.ComputeUnitLimit)
-		if tx.Message.TransactionConfig.PriorityFee == nil {
-			return 0, false
+		require.NotNil(t, tx.Message.TransactionConfig.ComputeUnitLimit, name)
+		if microLamports == 0 {
+			require.Nil(t, tx.Message.TransactionConfig.PriorityFee, name)
+			return
 		}
-		return *tx.Message.TransactionConfig.PriorityFee, true
+		want, err := svm.PriorityFeeLamports(*tx.Message.TransactionConfig.ComputeUnitLimit, microLamports)
+		require.NoError(t, err, name)
+		require.NotNil(t, tx.Message.TransactionConfig.PriorityFee, name)
+		require.Equal(t, want, *tx.Message.TransactionConfig.PriorityFee, name)
+		return
 	}
+	var got *uint64
 	for _, ix := range tx.Message.Instructions {
 		program, err := tx.Message.Program(ix.ProgramIDIndex)
-		require.NoError(t, err)
+		require.NoError(t, err, name)
 		if program.Equals(solana.ComputeBudget) && len(ix.Data) == 9 && ix.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
-			return binary.LittleEndian.Uint64(ix.Data[1:9]), true
+			price := binary.LittleEndian.Uint64(ix.Data[1:9])
+			got = &price
 		}
 	}
-	return 0, false
+	if microLamports == 0 {
+		require.Nil(t, got, name)
+		return
+	}
+	require.NotNil(t, got, name)
+	require.Equal(t, microLamports, *got, name)
 }
 
 func TestBatchClientPricesOpenAndTopUpFromConfig(t *testing.T) {
@@ -109,21 +118,8 @@ func TestBatchClientPricesOpenAndTopUpFromConfig(t *testing.T) {
 			topUp := mustCreate(t, scheme, req, x402.PaymentPayloadContext{})
 			topUpTx := decodeVersion(t, nestedString(t, topUp.Payload, "deposit", "transaction"))
 
-			for name, tx := range map[string]*solana.Transaction{"open": open, "top_up": topUpTx} {
-				got, found := computeUnitPrice(t, tx)
-				if *test.price == 0 {
-					require.False(t, found, name)
-					continue
-				}
-				require.True(t, found, name)
-				if tx.Message.GetVersion() == solana.MessageVersionV1 {
-					want, err := svm.PriorityFeeLamports(*tx.Message.TransactionConfig.ComputeUnitLimit, *test.price)
-					require.NoError(t, err)
-					require.Equal(t, want, got, name)
-				} else {
-					require.Equal(t, *test.price, got, name)
-				}
-			}
+			requireComputeUnitPrice(t, open, *test.price, "open")
+			requireComputeUnitPrice(t, topUpTx, *test.price, "top_up")
 		})
 	}
 }

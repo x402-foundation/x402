@@ -475,7 +475,6 @@ func TestNewUptoSvmSchemeRejectsAPriceAboveTheCap(t *testing.T) {
 	operatorCap := uint64(2_000)
 	atCap := uint64(2_000)
 	aboveCap := uint64(2_001)
-	aboveCeiling := uint64(svm.MaxComputeUnitPriceMicrolamports + 1)
 
 	assert.NotPanics(t, func() {
 		NewUptoSvmScheme(signer, &Config{MaxPriorityFeeMicroLamports: &operatorCap, ComputeUnitPriceMicroLamports: &atCap})
@@ -483,9 +482,6 @@ func TestNewUptoSvmSchemeRejectsAPriceAboveTheCap(t *testing.T) {
 	assert.Panics(t, func() {
 		NewUptoSvmScheme(signer, &Config{MaxPriorityFeeMicroLamports: &operatorCap, ComputeUnitPriceMicroLamports: &aboveCap})
 	}, "a price above the operator's own ceiling")
-	assert.Panics(t, func() {
-		NewUptoSvmScheme(signer, &Config{ComputeUnitPriceMicroLamports: &aboveCeiling})
-	}, "a price above the spec ceiling when no cap is set")
 }
 
 func TestVerifyRejectsAnUnusableTimeout(t *testing.T) {

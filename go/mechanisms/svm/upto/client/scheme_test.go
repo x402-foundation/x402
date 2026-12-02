@@ -293,9 +293,6 @@ func TestCreatePaymentPayloadUsesChallengeHintsWithoutRPC(t *testing.T) {
 	assert.Equal(t, solana.Hash(solana.SystemProgramID), transaction.Message.RecentBlockhash)
 }
 
-// The open's compute-unit limit is fixed by the scheme and its price defaults to
-// svm.DefaultComputeUnitPriceMicrolamports: the facilitator's compute-unit and
-// priority-fee caps are verified against them.
 func TestCreatePaymentPayloadUsesTheOpenComputeBudgetDefaults(t *testing.T) {
 	signer := newTestSigner(t)
 	feePayer := solana.MustPrivateKeyFromBase58(mustNewKey(t)).PublicKey()

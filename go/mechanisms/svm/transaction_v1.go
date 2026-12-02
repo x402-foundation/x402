@@ -184,8 +184,7 @@ func TransactionV1ConfigFor(computeUnitLimit uint32, priceMicroLamports uint64) 
 // message version. Version 0 prepends SetComputeUnitLimit and
 // SetComputeUnitPrice (each omitted when zero); version 1 carries the same
 // budget in its TransactionConfig and contains no ComputeBudget instruction. A
-// price above MaxComputeUnitPriceMicrolamports is rejected, as no facilitator
-// can accept it.
+// price above MaxComputeUnitPriceMicrolamports is rejected.
 func BuildClientTransaction(
 	version solana.MessageVersion,
 	feePayer solana.PublicKey,

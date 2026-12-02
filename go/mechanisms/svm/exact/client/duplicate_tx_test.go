@@ -501,8 +501,6 @@ func TestFixedBlockhashProducesDistinctTransactions(t *testing.T) {
 	})
 }
 
-// TestComputeBudgetUsesSchemeDefaults pins the ComputeBudget prefix the exact
-// client emits when ClientConfig leaves the compute-unit price unset.
 func TestComputeBudgetUsesSchemeDefaults(t *testing.T) {
 	server := httptest.NewServer(mockSolanaRPCHandler(t, func() string { return fixedBlockhash }))
 	defer server.Close()

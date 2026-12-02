@@ -2,6 +2,7 @@ package facilitator
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -956,6 +957,18 @@ func computeLimit(t *testing.T, tx *solana.Transaction) uint32 {
 	}
 	t.Fatal("transaction has no SetComputeUnitLimit instruction")
 	return 0
+}
+
+func computePrice(t *testing.T, tx *solana.Transaction) (uint64, bool) {
+	t.Helper()
+	for _, instruction := range tx.Message.Instructions {
+		program, err := tx.Message.Program(instruction.ProgramIDIndex)
+		require.NoError(t, err)
+		if program.Equals(solana.ComputeBudget) && len(instruction.Data) == 9 && instruction.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
+			return binary.LittleEndian.Uint64(instruction.Data[1:]), true
+		}
+	}
+	return 0, false
 }
 
 func maxInt(values []int) int {
