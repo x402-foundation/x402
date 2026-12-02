@@ -122,22 +122,25 @@ async function reservePending(
   const pendingId = `pending-${Math.random().toString(36).slice(2)}`;
   const now = Date.now();
   const snapshot = await server.getStorage().get(channelId);
-  const channelSnapshot: Channel = snapshot ?? {
-    channelId,
-    channelConfig: raw.channelConfig,
-    chargedCumulativeAmount: inferCharged(
-      raw.voucher.maxClaimableAmount,
-      requirements.amount,
-      isPaid,
-    ),
-    signedMaxClaimable: raw.voucher.maxClaimableAmount,
-    signature: raw.voucher.signature,
-    balance: "0",
-    totalClaimed: "0",
-    withdrawRequestedAt: 0,
-    refundNonce: 0,
-    lastRequestTimestamp: now,
-  };
+  const channelSnapshot: Channel = snapshot
+    ? { ...snapshot, onchainSyncedAt: now }
+    : {
+        channelId,
+        channelConfig: raw.channelConfig,
+        chargedCumulativeAmount: inferCharged(
+          raw.voucher.maxClaimableAmount,
+          requirements.amount,
+          isPaid,
+        ),
+        signedMaxClaimable: raw.voucher.maxClaimableAmount,
+        signature: raw.voucher.signature,
+        balance: "0",
+        totalClaimed: "0",
+        withdrawRequestedAt: 0,
+        refundNonce: 0,
+        onchainSyncedAt: now,
+        lastRequestTimestamp: now,
+      };
 
   await lockStorage(server).acquire(channelId, pendingId, 600_000);
   server.mergeRequestContext(paymentPayload, {

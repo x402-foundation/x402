@@ -416,7 +416,11 @@ def handle_after_verify(
             if keep_current_onchain
             else (max(current.refund_nonce, refund_nonce) if current is not None else refund_nonce)
         )
-        next_onchain_synced_at = current.onchain_synced_at if keep_current_onchain else now
+        next_onchain_synced_at = (
+            current.onchain_synced_at
+            if keep_current_onchain
+            else (verify_started_at if verify_started_at is not None else now)
+        )
 
         outcome["status"] = "reserved"
         channel = Channel(

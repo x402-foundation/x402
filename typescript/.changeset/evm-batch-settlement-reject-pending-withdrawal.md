@@ -1,4 +1,5 @@
 ---
+"@x402/core": patch
 "@x402/evm": patch
 ---
 

@@ -1053,7 +1053,7 @@ func heldVoucherMirror(
 	readAt := time.Now().UnixMilli()
 	state, err := readChannelStateCovering(ctx, deps.Signer, channelId, signedCap)
 	if err != nil {
-		if stored != nil {
+		if stored != nil && stored.WithdrawRequestedAt == 0 {
 			return voucherMirror{}, "", nil, nil
 		}
 		return voucherMirror{}, "", nil, x402.NewSettleError(

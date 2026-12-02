@@ -245,7 +245,10 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
                 : base.totalClaimed,
             withdrawRequestedAt: Math.max(base.withdrawRequestedAt, mirror.withdrawRequestedAt),
             refundNonce: mirror.refundNonce,
-            onchainSyncedAt: now,
+            onchainSyncedAt:
+              mirror.onchainSyncedAt !== undefined
+                ? Math.max(base.onchainSyncedAt ?? 0, mirror.onchainSyncedAt)
+                : now,
           }
         : {}),
       chargedCumulativeAmount: newCharged.toString(),

@@ -340,9 +340,13 @@ describe("voucherStore helpers — commitVoucherCharge", () => {
       signedCap: 3000n,
       voucher: { maxClaimableAmount: "2500", signature: "0xbbb" },
       snapshot: baseChannel({ balance: "10000", onchainSyncedAt: 200 }),
+      now: 5000,
     });
     expect(result.status).toBe("committed");
-    expect(await storage.get(CHANNEL_ID)).toMatchObject({ balance: "10000" });
+    expect(await storage.get(CHANNEL_ID)).toMatchObject({
+      balance: "10000",
+      onchainSyncedAt: 200,
+    });
   });
 });
 

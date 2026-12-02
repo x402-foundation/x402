@@ -2985,6 +2985,26 @@ func TestSettleManagedVoucher_HeldStaleMirrorRejectsPendingWithdrawal(t *testing
 	}
 }
 
+func TestSettleManagedVoucher_HeldPendingWithdrawalFailsClosedOnReadError(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{WithdrawRequestedAt: pendingWithdrawAt}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, store, "0xpending", voucher)
+
+	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true})),
+		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrRpcReadFailed {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrRpcReadFailed)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.ChargedCumulativeAmount != "1000" || got.WithdrawRequestedAt != pendingWithdrawAt {
+		t.Fatalf("stored %+v, want charge rejected and pending withdrawal kept", got)
+	}
+}
+
 func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *testing.T) {
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()

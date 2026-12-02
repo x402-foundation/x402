@@ -696,6 +696,39 @@ class TestHandleAfterVerifyPendingWithdrawal:
         assert ch_after.charged_cumulative_amount == "1000"
         assert ch_after.pending_request is None
 
+    def test_after_verify_stamps_onchain_synced_at_with_verify_started_at(self):
+        scheme = _scheme()
+        payload = _voucher_payload("1000")
+        requirements = _requirements(amount="1000")
+        handle_before_verify(scheme, VerifyContext(payment_payload=payload, requirements=requirements))
+        rc = scheme.read_request_context(payload)
+        assert rc is not None and rc.verify_started_at is not None
+        verify_started_at = rc.verify_started_at - 5_000
+        rc.verify_started_at = verify_started_at
+
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=VerifyResponse(
+                    is_valid=True,
+                    payer="0xpayer",
+                    extra={
+                        "channelId": _channel_id(),
+                        "balance": "5000",
+                        "totalClaimed": "0",
+                        "withdrawRequestedAt": 0,
+                        "refundNonce": "0",
+                    },
+                ),
+            ),
+        )
+        assert out is None
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.onchain_synced_at == verify_started_at
+
     def test_refund_is_still_admitted(self):
         scheme = _scheme()
         _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
