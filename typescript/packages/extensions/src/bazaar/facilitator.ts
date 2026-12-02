@@ -8,7 +8,6 @@
  */
 
 import { domainToASCII } from "node:url";
-import Ajv from "ajv/dist/2020.js";
 import type {
   PaymentPayload,
   PaymentRequirements,
@@ -21,6 +20,7 @@ import type { DiscoveredHTTPResource } from "./http/types";
 import type { DiscoveredMCPResource } from "./mcp/types";
 import { BAZAAR } from "./types";
 import { buildV1CatalogExtensions, extractDiscoveryInfoV1 } from "./v1/facilitator";
+import { compileSchema } from "../shared/compileSchema";
 
 /**
  * Valid routeTemplate pattern: must start with "/", contain only safe URL path characters
@@ -397,8 +397,7 @@ export function validateDiscoveryExtension(extension: DiscoveryExtension): Valid
       };
     }
 
-    const ajv = new Ajv({ strict: false, allErrors: true });
-    const validate = ajv.compile(extension.schema);
+    const validate = compileSchema(extension.schema);
 
     // The schema describes the structure of info directly
     // Schema has properties: { input: {...}, output: {...} }

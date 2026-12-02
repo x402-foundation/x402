@@ -2,12 +2,12 @@
  * Validation and extraction utilities for the Payment-Identifier Extension
  */
 
-import Ajv from "ajv/dist/2020.js";
 import type { PaymentPayload } from "@x402/core/types";
 import type { PaymentIdentifierExtension, PaymentIdentifierInfo } from "./types";
 import { PAYMENT_IDENTIFIER } from "./types";
 import { paymentIdentifierSchema } from "./schema";
 import { isValidPaymentId } from "./utils";
+import { compileSchema } from "../shared/compileSchema";
 
 /**
  * Type guard to check if an object is a valid payment-identifier extension structure.
@@ -129,8 +129,7 @@ export function validatePaymentIdentifier(extension: unknown): PaymentIdentifier
   // If schema is provided, validate against it
   if (ext.schema) {
     try {
-      const ajv = new Ajv({ strict: false, allErrors: true });
-      const validate = ajv.compile(ext.schema);
+      const validate = compileSchema(ext.schema);
       const valid = validate(ext.info);
 
       if (!valid && validate.errors) {
