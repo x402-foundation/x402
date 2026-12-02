@@ -263,7 +263,7 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 
 		mirror := !input.LocalVerify && !isZeroRecord(resolved)
 		if input.GuardBalance {
-			mirror = mirror && !snapshotPredatesRefund(resolved.Base(), base.Base())
+			mirror = mirror && !snapshotStale(resolved.Base(), base.Base())
 			balance := base.Base().Balance
 			if mirror {
 				balance = resolved.Base().Balance
@@ -314,8 +314,9 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 	return outcome, nil
 }
 
-func snapshotPredatesRefund(snapshot, stored *Channel) bool {
-	return snapshot.RefundNonce < stored.RefundNonce
+func snapshotStale(snapshot, stored *Channel) bool {
+	return snapshot.RefundNonce < stored.RefundNonce ||
+		(snapshot.OnchainSyncedAt != 0 && stored.OnchainSyncedAt > snapshot.OnchainSyncedAt)
 }
 
 // MaxUint256String returns the greater decimal uint256.

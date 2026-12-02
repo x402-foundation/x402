@@ -66,6 +66,14 @@ func verificationStateUnavailable() *x402.BeforeHookResult {
 	}
 }
 
+func withdrawalPendingAbortAfter() *x402.AfterVerifyResult {
+	return &x402.AfterVerifyResult{
+		Abort:   true,
+		Reason:  batchsettlement.ErrWithdrawalPending,
+		Message: "Channel has a pending withdrawal",
+	}
+}
+
 func verificationStateUnavailableAfter() *x402.AfterVerifyResult {
 	return &x402.AfterVerifyResult{
 		Abort:   true,
@@ -528,6 +536,9 @@ func voucherStoreModeMismatchAbortAfter() *x402.AfterVerifyResult {
 
 func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext) (*x402.AfterVerifyResult, error) {
 	if ctx.Result != nil && !ctx.Result.IsValid {
+		if ctx.Result.InvalidReason == batchsettlement.ErrWithdrawalPending {
+			s.mirrorWithdrawRequestedAt(ctx, mapIntField(ctx.Result.Extra, "withdrawRequestedAt", 0))
+		}
 		// A structured facilitator rejection does not run OnVerifyFailure, so release the BeforeVerify admission lock here.
 		return nil, s.ClearPendingRequest(ctx.Payload)
 	}
@@ -594,6 +605,13 @@ func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext
 	}
 	withdrawRequestedAt := mapIntField(ex, "withdrawRequestedAt", 0)
 	refundNonce := mapIntField(ex, "refundNonce", 0)
+	if !isRefundVoucher && withdrawRequestedAt != 0 {
+		s.mirrorWithdrawRequestedAt(ctx, withdrawRequestedAt)
+		if err := s.ClearPendingRequest(ctx.Payload); err != nil {
+			return nil, err
+		}
+		return withdrawalPendingAbortAfter(), nil
+	}
 
 	// With no local record the baseline is the facilitator-verified onchain
 	// totalClaimed, never a value derived from the payer-signed voucher.
@@ -655,6 +673,16 @@ func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext
 		return SkipHandlerForRefund(normalizedId), nil
 	}
 	return nil, nil
+}
+
+func (s *BatchSettlementEvmScheme) mirrorWithdrawRequestedAt(ctx x402.VerifyResultContext, at int) {
+	rc := s.ReadRequestContext(ctx.Payload)
+	if rc == nil || rc.ChannelId == "" {
+		return
+	}
+	if err := storage.RaiseWithdrawRequestedAt(ctx.Ctx, s.storage, rc.ChannelId, at); err != nil {
+		log.Printf("[batched] AfterVerify: mirror pending withdrawal for channel %s failed: %v", rc.ChannelId, err)
+	}
 }
 
 // OnVerifyFailureHook releases a reservation when facilitator verification fails.

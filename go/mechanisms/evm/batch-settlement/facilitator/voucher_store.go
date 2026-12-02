@@ -211,6 +211,7 @@ func VerifyManaged(
 		return verifyResponseFromErr(verifyErr, payer), nil
 	}
 	if !verified.IsValid {
+		mirrorWithdrawalPending(ctx, deps, channelId, verified)
 		return verified, nil
 	}
 
@@ -1067,6 +1068,7 @@ func verifiedVoucherMirror(
 		return voucherMirror{}, invalidReasonOr(err, ErrVoucherSignatureInvalid)
 	}
 	if !verified.IsValid {
+		mirrorWithdrawalPending(ctx, deps, raw.Voucher.ChannelId, verified)
 		reason := verified.InvalidReason
 		if reason == "" {
 			reason = ErrVoucherSignatureInvalid
@@ -1078,6 +1080,19 @@ func verifiedVoucherMirror(
 		return voucherMirror{}, ErrRpcReadFailed
 	}
 	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, ""
+}
+
+func mirrorWithdrawalPending(ctx context.Context, deps VoucherStoreDeps, channelId string, verified *x402.VerifyResponse) {
+	if verified.InvalidReason != ErrWithdrawalPending {
+		return
+	}
+	at := optionalUintNumber(verified.Extra["withdrawRequestedAt"])
+	if at == nil {
+		return
+	}
+	if err := storage.RaiseWithdrawRequestedAt(ctx, deps.Storage, channelId, *at); err != nil {
+		voucherStoreLogger(deps).Warn("batch-settlement: pending withdrawal was not mirrored", "channel_id", channelId, "error", err)
+	}
 }
 
 // mirrorChannel is the escrow snapshot stamped at readAt.

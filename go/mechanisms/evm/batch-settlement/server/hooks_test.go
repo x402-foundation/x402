@@ -958,6 +958,83 @@ func TestAfterVerifyHook_RefundReturnsSkipHandler(t *testing.T) {
 	}
 }
 
+const pendingWithdrawAt = 1700000000
+
+func withdrawalPendingExtra() map[string]interface{} {
+	return map[string]interface{}{
+		"balance": "900", "totalClaimed": "100", "withdrawRequestedAt": pendingWithdrawAt, "refundNonce": "0",
+	}
+}
+
+func TestAfterVerifyHook_WithdrawalPendingMirrorsAndReleases(t *testing.T) {
+	signedVoucher := func(t *testing.T) (string, map[string]interface{}) {
+		fx := newSignedVoucherFixture(t)
+		return fx.channelId, fx.payload(t, "110")
+	}
+	deposit := func(t *testing.T) (string, map[string]interface{}) {
+		id := testChannelId(t)
+		return id, depositPayloadFor(id, "110", "0xsig")
+	}
+	cases := map[string]struct {
+		payload   func(t *testing.T) (string, map[string]interface{})
+		result    *x402.VerifyResponse
+		wantAbort bool
+	}{
+		"voucher rejected by facilitator": {
+			payload: signedVoucher,
+			result:  &x402.VerifyResponse{IsValid: false, InvalidReason: batchsettlement.ErrWithdrawalPending, Extra: withdrawalPendingExtra()},
+		},
+		"voucher admitted by facilitator": {
+			payload:   signedVoucher,
+			result:    &x402.VerifyResponse{IsValid: true, Payer: "0xpayer", Extra: withdrawalPendingExtra()},
+			wantAbort: true,
+		},
+		"deposit admitted by facilitator": {
+			payload:   deposit,
+			result:    &x402.VerifyResponse{IsValid: true, Payer: "0xpayer", Extra: withdrawalPendingExtra()},
+			wantAbort: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+			id, raw := tc.payload(t)
+			seedSession(t, s, id, sampleSession(id, "100"))
+			stub := &stubPayload{data: raw}
+			if res := runBeforeVerify(t, s, stub); res != nil {
+				t.Fatalf("BeforeVerify: %+v", res)
+			}
+			res := runAfterVerify(t, s, stub, tc.result)
+			if tc.wantAbort != (res != nil && res.Abort && res.Reason == batchsettlement.ErrWithdrawalPending) {
+				t.Fatalf("got %+v", res)
+			}
+			got, _ := s.GetSession(id)
+			if got == nil || got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "100" {
+				t.Fatalf("expected only withdrawRequestedAt mirrored, got %+v", got)
+			}
+			if lockHeld(t, s, id, "") {
+				t.Fatal("admission lock must be released")
+			}
+		})
+	}
+}
+
+func TestAfterVerifyHook_RefundAllowedWithPendingWithdrawal(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	stub := &stubPayload{data: refundPayload(id, "100", "0xsig")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+	res := runAfterVerify(t, s, stub, &x402.VerifyResponse{IsValid: true, Payer: "0xpayer", Extra: withdrawalPendingExtra()})
+	if res == nil || res.Abort || !res.SkipHandler {
+		t.Fatalf("got %+v", res)
+	}
+	if rc := s.ReadRequestContext(stub); rc == nil || rc.ChannelSnapshot == nil || rc.ChannelSnapshot.WithdrawRequestedAt != pendingWithdrawAt {
+		t.Fatalf("snapshot = %+v", rc)
+	}
+}
+
 func TestOnVerifyFailureHook_ClearsPendingRequest(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	id := testChannelId(t)

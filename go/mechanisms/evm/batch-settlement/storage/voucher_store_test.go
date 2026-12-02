@@ -50,6 +50,9 @@ func voucherBaseChannel(overrides *Channel) *Channel {
 	if overrides.WithdrawRequestedAt != 0 {
 		out.WithdrawRequestedAt = overrides.WithdrawRequestedAt
 	}
+	if overrides.OnchainSyncedAt != 0 {
+		out.OnchainSyncedAt = overrides.OnchainSyncedAt
+	}
 	return out
 }
 
@@ -250,7 +253,9 @@ func TestCommitVoucherCharge_GuardBalance(t *testing.T) {
 	}{
 		{name: "charge above stored balance", stored: &Channel{Balance: "2400"}, local: true, want: CommitBalanceExceeded, balance: "2400"},
 		{name: "refund landed after the snapshot", stored: &Channel{Balance: "2001", TotalClaimed: "2000", RefundNonce: 1}, snapshot: &Channel{Balance: "10000"}, want: CommitBalanceExceeded, balance: "2001"},
+		{name: "resync landed after the snapshot", stored: &Channel{Balance: "2001", TotalClaimed: "2000", OnchainSyncedAt: 200}, snapshot: &Channel{Balance: "10000", OnchainSyncedAt: 100}, want: CommitBalanceExceeded, balance: "2001"},
 		{name: "fresh snapshot raises the balance", stored: &Channel{Balance: "2400"}, snapshot: &Channel{Balance: "10000"}, want: CommitCommitted, balance: "10000"},
+		{name: "snapshot newer than the stored sync", stored: &Channel{Balance: "2400", OnchainSyncedAt: 100}, snapshot: &Channel{Balance: "10000", OnchainSyncedAt: 200}, want: CommitCommitted, balance: "10000"},
 		{name: "charge within stored balance", stored: &Channel{Balance: "2500"}, local: true, want: CommitCommitted, balance: "2500"},
 		{name: "corrupt stored balance", stored: &Channel{Balance: "not-a-number"}, local: true, want: CommitBalanceExceeded, balance: "not-a-number"},
 	}

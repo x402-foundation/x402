@@ -327,6 +327,9 @@ func verifyDepositState(
 		return nil, nil, x402.NewVerifyError(ErrChannelStateReadFailed, config.Payer,
 			fmt.Sprintf("failed to read channel state: %s", err))
 	}
+	if state.WithdrawRequestedAt != 0 {
+		return nil, withdrawalPendingResponse(channelId, config.Payer, state), nil
+	}
 
 	// Validate maxClaimableAmount <= balance + deposit
 	maxClaimable, ok := new(big.Int).SetString(payload.Voucher.MaxClaimableAmount, 10)
