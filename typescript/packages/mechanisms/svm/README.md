@@ -105,11 +105,10 @@ When a channel's receiver is also its payer or the protocol treasury, aggregate 
 
 **Exports:**
 - `registerExactSvmScheme(client, config)` - Registers the exact SVM schemes on an x402Client
-- `SvmClientConfig` - Configuration interface
+- `SvmClientConfig` - Configuration interface (`signer`, optional `networks` and `policies`)
 
 **What it does:**
-- Automatically registers V2 wildcard scheme (`solana:*`)
-- Automatically registers all V1 networks from `NETWORKS`
+- Registers the V2 wildcard scheme (`solana:*`) and all V1 networks from `NETWORKS`, or only those matching `networks` when set
 - Optionally applies payment policies
 
 **Example:**
