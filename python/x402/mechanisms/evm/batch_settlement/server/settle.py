@@ -12,11 +12,13 @@ from ..errors import (
     ERR_CHANNEL_BUSY,
     ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE,
     ERR_CUMULATIVE_AMOUNT_MISMATCH,
+    ERR_CUMULATIVE_EXCEEDS_BALANCE,
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_MISSING_CHANNEL,
     ERR_REFUND_AMOUNT_INVALID,
     ERR_REFUND_NO_BALANCE,
     ERR_VOUCHER_STORE_UNAVAILABLE,
+    ERR_WITHDRAWAL_PENDING,
 )
 from ..types import (
     VoucherClaim,
@@ -32,6 +34,7 @@ from .utils import (
     read_extra_number,
     read_extra_string,
 )
+from .verify import mirror_withdraw_requested_at
 
 if TYPE_CHECKING:
     from .....schemas.hooks import (
@@ -108,6 +111,13 @@ def handle_before_settle(scheme: BatchSettlementEvmScheme, ctx: SettleContext):
             next_ch.pending_request = None
             return next_ch
 
+        if new_charged > int(current.balance):
+            outcome["status"] = "balance_exceeded"
+            outcome["charged"] = str(new_charged)
+            next_ch = current.copy()
+            next_ch.pending_request = None
+            return next_ch
+
         next_ch = current.copy()
         next_ch.network = requirements.network or current.network
         next_ch.charged_cumulative_amount = str(new_charged)
@@ -130,6 +140,13 @@ def handle_before_settle(scheme: BatchSettlementEvmScheme, ctx: SettleContext):
     if status == "cap_exceeded":
         scheme.take_request_context(payment_payload)
         return AbortResult(reason=ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE)
+
+    if status == "balance_exceeded":
+        scheme.take_request_context(payment_payload)
+        return AbortResult(
+            reason=ERR_CUMULATIVE_EXCEEDS_BALANCE,
+            message=f"Charged {outcome['charged']} exceeds channel balance",
+        )
 
     if update_result.status != "updated" or status != "committed":
         scheme.take_request_context(payment_payload)
@@ -249,6 +266,14 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
     requirements = ctx.requirements
     result = ctx.result
     if not result.success:
+        if result.error_reason == ERR_WITHDRAWAL_PENDING:
+            channel_state = read_channel_state_extra(result.extra)
+            mirror_withdraw_requested_at(
+                scheme,
+                payment_payload,
+                read_extra_number(channel_state, "withdrawRequestedAt", 0),
+                hook="AfterSettle",
+            )
         return
 
     raw = payment_payload.payload

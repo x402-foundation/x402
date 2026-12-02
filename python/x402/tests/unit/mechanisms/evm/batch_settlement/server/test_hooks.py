@@ -13,6 +13,7 @@ try:
         ERR_CHANNEL_BUSY,
         ERR_CHANNEL_ID_MISMATCH,
         ERR_CUMULATIVE_AMOUNT_MISMATCH,
+        ERR_CUMULATIVE_EXCEEDS_BALANCE,
         ERR_DEPOSIT_BELOW_MIN_DEPOSIT,
         ERR_INVALID_CHANNEL_ID,
         ERR_MISSING_CHANNEL,
@@ -586,11 +587,110 @@ class TestHandleAfterVerifyPendingWithdrawal:
             assert out.reason == ERR_WITHDRAWAL_PENDING
         else:
             assert out is None
-            assert scheme.take_request_context(payload) is None
+        assert scheme.take_request_context(payload) is None
         ch = scheme.get_storage().get(_channel_id())
         assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
         assert ch.charged_cumulative_amount == "100"
         assert ch.pending_request is None
+
+    def test_failed_deposit_settle_mirrors_withdraw_requested_at(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = _deposit_payload("500", "200")
+        requirements = _requirements(amount="100")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        handle_after_settle(
+            scheme,
+            SettleResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=SettleResponse(
+                    success=False,
+                    error_reason=ERR_WITHDRAWAL_PENDING,
+                    transaction="",
+                    network=NETWORK,
+                    extra={"channelState": _pending_withdrawal_extra()},
+                ),
+            ),
+        )
+
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.charged_cumulative_amount == "100"
+
+    def test_stale_verify_snapshot_does_not_overwrite_balance_and_settle_guards_balance(self):
+        scheme = _scheme()
+        _seed_channel(
+            scheme,
+            balance="5000",
+            charged_cumulative_amount="1000",
+            signed_max_claimable="1000",
+            refund_nonce=0,
+        )
+        payload = _voucher_payload(max_claimable="2000")
+        requirements = _requirements(amount="1000")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        # Simulate a concurrent refund landing while /verify was in flight.
+        def apply_refund(current: Channel | None) -> Channel | None:
+            assert current is not None
+            next_ch = current.copy()
+            next_ch.balance = "1500"
+            next_ch.refund_nonce = 1
+            next_ch.onchain_synced_at = int(time.time() * 1000) + 10_000
+            return next_ch
+
+        scheme.get_storage().update_channel(_channel_id(), apply_refund)
+
+        # /verify returns the pre-refund snapshot (balance=5000, refundNonce=0).
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=VerifyResponse(
+                    is_valid=True,
+                    payer="0xpayer",
+                    extra={
+                        "channelId": _channel_id(),
+                        "balance": "5000",
+                        "totalClaimed": "0",
+                        "withdrawRequestedAt": 0,
+                        "refundNonce": "0",
+                    },
+                ),
+            ),
+        )
+        assert out is None
+
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.balance == "1500"
+        assert ch.refund_nonce == 1
+
+        # Voucher commit must reject charging 2000 above the 1500 balance.
+        settle_out = handle_before_settle(
+            scheme,
+            SettleContext(payment_payload=payload, requirements=requirements),
+        )
+        assert isinstance(settle_out, AbortResult)
+        assert settle_out.reason == ERR_CUMULATIVE_EXCEEDS_BALANCE
+        ch_after = scheme.get_storage().get(_channel_id())
+        assert ch_after is not None
+        assert ch_after.charged_cumulative_amount == "1000"
+        assert ch_after.pending_request is None
 
     def test_refund_is_still_admitted(self):
         scheme = _scheme()

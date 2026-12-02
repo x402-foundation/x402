@@ -599,11 +599,13 @@ export function withdrawalPendingAbort(): { abort: true; reason: string; message
  * @param scheme - Owning scheme for storage and request-context access.
  * @param paymentPayload - Request-scoped payment payload object.
  * @param at - Onchain `withdrawRequestedAt`.
+ * @param hook - Lifecycle hook name for warning logs.
  */
-async function mirrorWithdrawRequestedAt(
+export async function mirrorWithdrawRequestedAt(
   scheme: BatchSettlementEvmScheme,
   paymentPayload: VerifyResultContext["paymentPayload"],
   at: number,
+  hook = "AfterVerify",
 ): Promise<void> {
   const channelId = scheme.readRequestContext(paymentPayload)?.channelId;
   if (!channelId) {
@@ -613,7 +615,7 @@ async function mirrorWithdrawRequestedAt(
     await raiseWithdrawRequestedAt(scheme.getStorage(), channelId, at);
   } catch (err) {
     console.warn(
-      `[batched] AfterVerify: mirror pending withdrawal for channel ${channelId} failed: ${err instanceof Error ? err.message : String(err)}`,
+      `[batched] ${hook}: mirror pending withdrawal for channel ${channelId} failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }

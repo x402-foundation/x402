@@ -1753,6 +1753,32 @@ describe("BatchSettlementEvmScheme — two-phase reservation (security)", () => 
       },
     );
 
+    it("mirrors withdrawRequestedAt when a deposit settle fails with ErrWithdrawalPending", async () => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      await seedStored(channelId, config);
+      const payload = buildDepositPayload(channelId, config, "10000", "2000");
+      const requirements = makeRequirements({ amount: "1000" });
+      expect(await runBeforeVerify(server, payload, requirements)).toBeUndefined();
+
+      await server.schemeHooks.onAfterSettle!({
+        paymentPayload: payload,
+        requirements,
+        result: {
+          success: false,
+          errorReason: Errors.ErrWithdrawalPending,
+          transaction: "",
+          network: NETWORK,
+          extra: { channelState: pendingExtra },
+        } as SettleResponse,
+      } as never);
+
+      expect(await storage.get(channelId)).toMatchObject({
+        withdrawRequestedAt: pendingWithdrawAt,
+        chargedCumulativeAmount: "1000",
+      });
+    });
+
     it("still admits a refund while a withdrawal is pending", async () => {
       const config = buildChannelConfig();
       const channelId = computeChannelId(config);

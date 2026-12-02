@@ -26,7 +26,7 @@ from ..errors import (
 )
 from ..types import AuthorizerSigner, ClaimPayload, VoucherClaim
 from ..utils import compute_channel_id
-from .utils import read_channel_state, to_contract_channel_config
+from .utils import read_channel_state, to_channel_state_extra, to_contract_channel_config
 
 
 def build_voucher_claim_args(claims: list[VoucherClaim]) -> list[tuple]:
@@ -49,20 +49,12 @@ def _read_failed_claim_extra(
 ) -> dict[str, Any] | None:
     if len(claims) != 1:
         return None
-    channel_id = compute_channel_id(claims[0].channel, network)
     try:
+        channel_id = compute_channel_id(claims[0].channel, network)
         state = read_channel_state(signer, channel_id)
     except Exception:
         return None
-    return {
-        "channelState": {
-            "channelId": channel_id,
-            "balance": str(state.balance),
-            "totalClaimed": str(state.total_claimed),
-            "withdrawRequestedAt": state.withdraw_requested_at,
-            "refundNonce": str(state.refund_nonce),
-        }
-    }
+    return {"channelState": to_channel_state_extra(channel_id, state)}
 
 
 def execute_claim_with_signature(

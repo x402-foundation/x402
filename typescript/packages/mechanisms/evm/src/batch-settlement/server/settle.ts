@@ -15,7 +15,13 @@ import type { AuthorizerSigner } from "../types";
 import type { BatchSettlementEvmScheme } from "./scheme";
 import type { Channel } from "./storage";
 import { rethrowLockImplementationError } from "./storage";
-import { maxSafeCount, maxTotalClaimed, parseRefundSettlementSnapshot } from "./utils";
+import {
+  maxSafeCount,
+  maxTotalClaimed,
+  parseRefundSettlementSnapshot,
+  readExtraNumber,
+} from "./utils";
+import { mirrorWithdrawRequestedAt } from "./verify";
 
 type AdmissionHold = "self" | "other" | "none";
 
@@ -333,6 +339,17 @@ export async function handleAfterSettle(
 ): Promise<void> {
   const { paymentPayload, requirements, result } = ctx;
   if (!result.success) {
+    if (result.errorReason === Errors.ErrWithdrawalPending) {
+      const cs = result.extra?.channelState;
+      const channelState =
+        cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
+      await mirrorWithdrawRequestedAt(
+        scheme,
+        paymentPayload,
+        readExtraNumber(channelState, "withdrawRequestedAt", 0),
+        "AfterSettle",
+      );
+    }
     return;
   }
 

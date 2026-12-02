@@ -1019,6 +1019,47 @@ func TestAfterVerifyHook_WithdrawalPendingMirrorsAndReleases(t *testing.T) {
 	}
 }
 
+func TestAfterSettleHook_MirrorsPendingWithdrawalOnFailedDeposit(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	seedSession(t, s, id, sampleSession(id, "100"))
+	stub := &stubPayload{data: depositPayloadFor(id, "110", "0xsig")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+	err := s.AfterSettleHook()(x402.SettleResultContext{
+		SettleContext: x402.SettleContext{
+			Ctx:          context.Background(),
+			Payload:      stub,
+			Requirements: batchedReqs(),
+		},
+		Result: &x402.SettleResponse{
+			Success:     false,
+			ErrorReason: batchsettlement.ErrWithdrawalPending,
+			Extra:       map[string]interface{}{"channelState": withdrawalPendingExtra()},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AfterSettle: %v", err)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "100" {
+		t.Fatalf("expected withdrawRequestedAt mirrored, got %+v", got)
+	}
+}
+
+func TestEvaluateVoucherAgainstCachedState_DisablesCacheWhenTtlNonPositive(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	s.onchainStateTtlMs = 0
+	fx := newSignedVoucherFixture(t)
+	now := int64(1_700_000_000_000)
+	session := sampleSession(fx.channelId, "100")
+	session.OnchainSyncedAt = now
+	if got := s.evaluateVoucherAgainstCachedState(batchedReqs(), fx.payload(t, "110"), session, now); got != nil {
+		t.Fatalf("expected nil (fall back to facilitator) when onchainStateTtlMs == 0, got %+v", got)
+	}
+}
+
 func TestAfterVerifyHook_RefundAllowedWithPendingWithdrawal(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	id := testChannelId(t)

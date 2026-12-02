@@ -316,6 +316,18 @@ class TestClaimSimulationFailureChannelState:
         assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
         assert not out.extra
 
+    def test_failed_channel_id_computation_still_returns_simulation_failure(self, monkeypatch):
+        def bad_channel_id(channel, network):
+            raise ValueError("malformed channel config")
+
+        monkeypatch.setattr(claim_mod, "compute_channel_id", bad_channel_id)
+
+        out = self._execute([_voucher_claim()])
+
+        assert out.success is False
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
 
 class TestRefundAuthorizerNotConfigured:
     def _enriched_refund(

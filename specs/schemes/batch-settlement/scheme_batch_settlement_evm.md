@@ -502,7 +502,7 @@ Example facilitator response for a claim:
 
 `amount` is empty because claim only updates accounting; no funds move.
 
-When a claim with a single entry fails with `invalid_batch_settlement_evm_claim_simulation_failed`, the facilitator MUST include `extra.channelState` (`channelId`, `balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) read from chain. A self-managed server splits a failing batch until a single claim isolates the unclaimable channel, adopts that snapshot for the channel, and caps later claims at `balance`.
+When a claim with a single entry fails with `invalid_batch_settlement_evm_claim_simulation_failed`, the facilitator MUST include `extra.channelState` (`channelId`, `balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) read from chain when the onchain read succeeds. A self-managed server splits a failing batch until a single claim isolates the unclaimable channel, adopts that snapshot for the channel, and caps later claims at `balance`.
 
 Example facilitator response for a settle:
 
