@@ -38,16 +38,24 @@ type customRun struct {
 
 func newCustomRun(t *testing.T, charge bool) *customRun {
 	t.Helper()
-	var payload types.PaymentPayload
-	var requirements types.PaymentRequirements
 	if charge {
 		fx := newChargeFixture(t, map[string]interface{}{"operatorType": "custom"}, collectOpts{})
-		payload, requirements = fx.complete(t, chargeOpts{}), fx.requirements
-	} else {
-		requirements = facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{"operatorType": "custom"})
-		payload = buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+		return finishCustomRun(t, true, fx.complete(t, chargeOpts{}), fx.requirements)
 	}
+	return newCustomRunOn(t, facNetwork, facAsset)
+}
 
+func newCustomRunOn(t *testing.T, network, asset string) *customRun {
+	t.Helper()
+	requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{"operatorType": "custom"})
+	requirements.Network = network
+	requirements.Asset = asset
+	payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+	return finishCustomRun(t, false, payload, requirements)
+}
+
+func finishCustomRun(t *testing.T, charge bool, payload types.PaymentPayload, requirements types.PaymentRequirements) *customRun {
+	t.Helper()
 	signer := newMockFacSigner(customSubmitter)
 	signer.tokenStore = customTokenStore
 	// The custom operator is not a signer address, so the scheme is relay-only.
@@ -326,6 +334,21 @@ func TestVerifyCustomCollect_Rejections(t *testing.T) {
 	}
 }
 
+func TestVerifyCustomCollect_GasTokenDropStillFailsWithoutAReceipt(t *testing.T) {
+	run := newCustomRunOn(t, "eip155:5042", "0x3600000000000000000000000000000000000000")
+	s := run.happy()
+	capturable, refundable := run.finalState()
+	s.after = run.reads(true, capturable, refundable, func(address string) *big.Int {
+		if strings.EqualFold(address, customSubmitter) {
+			return big.NewInt(-1)
+		}
+		return run.delta(address)
+	})
+	run.script(s)
+
+	assertVerifyReason(t, run.verify(), ErrUnexpectedPaymentState)
+}
+
 func TestVerifyCustomCollect_SimulatorFailures(t *testing.T) {
 	t.Run("the simulator errors", func(t *testing.T) {
 		run := newCustomRun(t, false)
@@ -457,6 +480,94 @@ func TestSettleCustomCollect(t *testing.T) {
 		assert.False(t, resp.Success)
 		assert.Empty(t, run.signer.writtenFunctions)
 	})
+
+	// Arc testnet collect 0xe6817eb4d75653eb5dab1971d88fe2abb2c8a648eca3ee0c29de66a9c8abc32c.
+	// gasUsed 390572 and effectiveGasPrice 58215299998 cost 22738 of the 6-decimal gas token.
+	price, ok := new(big.Int).SetString("58215299998", 10)
+	require.True(t, ok)
+	gasUsed := uint64(390572)
+	const arcToken = "0x3600000000000000000000000000000000000000"
+
+	t.Run("a gas-token fee within the receipt allowance settles", func(t *testing.T) {
+		for _, network := range []string{"eip155:5042", "eip155:5042002"} {
+			t.Run(network, func(t *testing.T) {
+				run := newCustomRunOn(t, network, arcToken)
+				arm(run)
+				run.debitSubmitter(22738)
+				run.setReceiptGas(&gasUsed, price)
+
+				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+				require.NoError(t, err)
+				assert.True(t, resp.Success, resp.ErrorMessage)
+			})
+		}
+	})
+
+	t.Run("a gas-token debit above the receipt allowance is rejected", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		run.debitSubmitter(22739)
+		run.setReceiptGas(&gasUsed, price)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a non-gas token rejects any facilitator debit", func(t *testing.T) {
+		run := newCustomRun(t, false)
+		arm(run)
+		run.debitSubmitter(1)
+		run.setReceiptGas(&gasUsed, price)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a gas-token debit without receipt gas is rejected", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			used  *uint64
+			price *big.Int
+		}{
+			{name: "neither field"},
+			{name: "gas used only", used: &gasUsed},
+			{name: "price only", price: price},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				run := newCustomRunOn(t, "eip155:5042", arcToken)
+				arm(run)
+				run.debitSubmitter(22738)
+				run.setReceiptGas(tc.used, tc.price)
+
+				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+				require.NoError(t, err)
+				assert.False(t, resp.Success)
+				assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+			})
+		}
+	})
+}
+
+func (r *customRun) debitSubmitter(units int64) {
+	write := r.signer.afterWrite
+	r.signer.afterWrite = func(function string) {
+		write(function)
+		key := strings.ToLower(customSubmitter)
+		r.signer.balances[key].Sub(r.signer.balances[key], big.NewInt(units))
+	}
+}
+
+func (r *customRun) setReceiptGas(used *uint64, price *big.Int) {
+	r.signer.receipt.GasUsed = used
+	r.signer.receipt.EffectiveGasPrice = nil
+	if price != nil {
+		r.signer.receipt.EffectiveGasPrice = new(big.Int).Set(price)
+	}
 }
 
 func TestCustomOperatorRequiresASimulatingSigner(t *testing.T) {
