@@ -749,6 +749,9 @@ func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 		if current == nil {
 			return current
 		}
+		if state.nonceSet && state.refundNonce.Cmp(big.NewInt(int64(current.RefundNonce))) < 0 {
+			return current
+		}
 		next := current.Clone()
 		applySettleChannelState(next, state, true)
 		next.OnchainSyncedAt = now

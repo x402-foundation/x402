@@ -227,7 +227,7 @@ async function reserveAndVerifyLocally(
     }
   }
 
-  scheme.mergeRequestContext(paymentPayload, { channelSnapshot });
+  scheme.mergeRequestContext(paymentPayload, { channelSnapshot, verifyStartedAt: now });
 
   if (isBatchSettlementVoucherPayload(raw)) {
     let localResult: VerifyResponse | undefined;
@@ -569,7 +569,7 @@ export async function handleAfterVerify(
     totalClaimed,
     withdrawRequestedAt,
     refundNonce,
-    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : now,
+    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : (requestContext.verifyStartedAt ?? now),
     lastRequestTimestamp: now,
   };
 

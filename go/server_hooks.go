@@ -175,6 +175,9 @@ type SettleResultContext struct {
 type SettleFailureContext struct {
 	SettleContext
 	Error error
+	// Result carries the structured failed SettleResponse when the facilitator
+	// returned success:false rather than an error.
+	Result *SettleResponse
 }
 
 // VerifiedPaymentCancellationReason describes why a verified payment is being canceled

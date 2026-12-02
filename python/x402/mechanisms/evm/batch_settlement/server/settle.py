@@ -266,14 +266,6 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
     requirements = ctx.requirements
     result = ctx.result
     if not result.success:
-        if result.error_reason == ERR_WITHDRAWAL_PENDING:
-            channel_state = read_channel_state_extra(result.extra)
-            mirror_withdraw_requested_at(
-                scheme,
-                payment_payload,
-                read_extra_number(channel_state, "withdrawRequestedAt", 0),
-                hook="AfterSettle",
-            )
         return
 
     raw = payment_payload.payload
@@ -374,7 +366,16 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
 
 
 def handle_settle_failure(scheme: BatchSettlementEvmScheme, ctx: SettleFailureContext) -> None:
-    """Clear this request's reservation after settlement throws."""
+    """Mirror a pending-withdrawal settle rejection and clear this request's reservation."""
+    result = ctx.result
+    if result is not None and not result.success and result.error_reason == ERR_WITHDRAWAL_PENDING:
+        channel_state = read_channel_state_extra(result.extra)
+        mirror_withdraw_requested_at(
+            scheme,
+            ctx.payment_payload,
+            read_extra_number(channel_state, "withdrawRequestedAt", 0),
+            hook="OnSettleFailure",
+        )
     scheme.clear_pending_request(ctx.payment_payload)
 
 

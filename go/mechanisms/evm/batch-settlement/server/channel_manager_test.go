@@ -270,6 +270,53 @@ func TestClaim_SplitsSimulationFailureAndResyncsUnclaimableChannel(t *testing.T)
 	}
 }
 
+func TestClaim_SyncUnclaimableChannelIgnoresStaleRefundNonce(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	cfg := batchsettlement.ChannelConfig{
+		Payer:              "0xabc1000000000000000000000000000000000001",
+		PayerAuthorizer:    "0xabc1000000000000000000000000000000000001",
+		Receiver:           "0xabc2000000000000000000000000000000000002",
+		ReceiverAuthorizer: "0xabc3000000000000000000000000000000000003",
+		Token:              "0xabc4000000000000000000000000000000000004",
+		WithdrawDelay:      900,
+		Salt:               "0x0000000000000000000000000000000000000000000000000000000000000005",
+	}
+	channelId, err := batchsettlement.ComputeChannelId(cfg, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := sampleSession(channelId, "200")
+	sess.ChannelConfig = cfg
+	sess.SignedMaxClaimable = "200"
+	sess.Balance = "200"
+	sess.TotalClaimed = "100"
+	sess.RefundNonce = 2
+	seedSession(t, s, channelId, sess)
+
+	f := &fakeFacilitator{settleFn: func(_ map[string]interface{}) *x402.SettleResponse {
+		return &x402.SettleResponse{
+			Success:     false,
+			ErrorReason: facilitator.ErrClaimSimulationFailed,
+			Extra: map[string]interface{}{"channelState": map[string]interface{}{
+				"channelId":           channelId,
+				"balance":             "500",
+				"totalClaimed":        "100",
+				"withdrawRequestedAt": 999,
+				"refundNonce":         "1",
+			}},
+		}
+	}}
+	m := newManagerOn(s, f, network)
+	if _, err := m.Claim(context.Background(), nil); err == nil {
+		t.Fatal("expected claim error")
+	}
+	got, _ := s.GetSession(channelId)
+	if got == nil || got.Balance != "200" || got.RefundNonce != 2 || got.WithdrawRequestedAt != 0 {
+		t.Fatalf("stale failed-claim snapshot overwrote newer refund state: %+v", got)
+	}
+}
+
 func TestClaim_BatchesAcrossMaxClaimsPerBatch(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	for _, id := range []string{testChA, testChB, testChC} {

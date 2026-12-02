@@ -1686,7 +1686,11 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	// as settled. Route it through onSettleFailure like a thrown error so
 	// hooks get a chance to recover, matching the Python SDK.
 	if settleResult != nil && !settleResult.Success {
-		failureCtx := SettleFailureContext{SettleContext: hookCtx, Error: settleResponseToError(settleResult)}
+		failureCtx := SettleFailureContext{
+			SettleContext: hookCtx,
+			Error:         settleResponseToError(settleResult),
+			Result:        settleResult,
+		}
 		for _, lh := range settleFailureHooks {
 			result, _ := lh.Hook(failureCtx)
 			if result != nil && result.Recovered {

@@ -339,17 +339,6 @@ export async function handleAfterSettle(
 ): Promise<void> {
   const { paymentPayload, requirements, result } = ctx;
   if (!result.success) {
-    if (result.errorReason === Errors.ErrWithdrawalPending) {
-      const cs = result.extra?.channelState;
-      const channelState =
-        cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
-      await mirrorWithdrawRequestedAt(
-        scheme,
-        paymentPayload,
-        readExtraNumber(channelState, "withdrawRequestedAt", 0),
-        "AfterSettle",
-      );
-    }
     return;
   }
 
@@ -526,6 +515,18 @@ export async function handleSettleFailure(
   scheme: BatchSettlementEvmScheme,
   ctx: SettleFailureContext,
 ): Promise<void> {
+  const { result } = ctx;
+  if (result && !result.success && result.errorReason === Errors.ErrWithdrawalPending) {
+    const cs = result.extra?.channelState;
+    const channelState =
+      cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
+    await mirrorWithdrawRequestedAt(
+      scheme,
+      ctx.paymentPayload,
+      readExtraNumber(channelState, "withdrawRequestedAt", 0),
+      "OnSettleFailure",
+    );
+  }
   await scheme.clearPendingRequest(ctx.paymentPayload);
 }
 

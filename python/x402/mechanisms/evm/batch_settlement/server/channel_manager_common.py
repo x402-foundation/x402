@@ -212,6 +212,8 @@ def sync_unclaimable_channel(
     def update(current: Channel | None) -> Channel | None:
         if current is None:
             return current
+        if snapshot.refund_nonce < current.refund_nonce:
+            return current
         next_ch = current.copy()
         next_ch.balance = snapshot.balance
         next_ch.total_claimed = str(max(int(current.total_claimed), int(snapshot.total_claimed)))

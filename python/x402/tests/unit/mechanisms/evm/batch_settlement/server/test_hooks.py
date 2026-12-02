@@ -29,6 +29,7 @@ try:
     from x402.mechanisms.evm.batch_settlement.server.settle import (
         handle_after_settle,
         handle_before_settle,
+        handle_settle_failure,
     )
     from x402.mechanisms.evm.batch_settlement.server.storage import (
         Channel,
@@ -56,6 +57,7 @@ try:
     from x402.schemas.hooks import (
         AbortResult,
         SettleContext,
+        SettleFailureContext,
         SettleResultContext,
         SkipHandlerResult,
         SkipSettleResult,
@@ -605,11 +607,12 @@ class TestHandleAfterVerifyPendingWithdrawal:
             is None
         )
 
-        handle_after_settle(
+        handle_settle_failure(
             scheme,
-            SettleResultContext(
+            SettleFailureContext(
                 payment_payload=payload,
                 requirements=requirements,
+                error=Exception(ERR_WITHDRAWAL_PENDING),
                 result=SettleResponse(
                     success=False,
                     error_reason=ERR_WITHDRAWAL_PENDING,
@@ -624,6 +627,7 @@ class TestHandleAfterVerifyPendingWithdrawal:
         assert ch is not None
         assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
         assert ch.charged_cumulative_amount == "100"
+        assert scheme.read_request_context(payload) is None
 
     def test_stale_verify_snapshot_does_not_overwrite_balance_and_settle_guards_balance(self):
         scheme = _scheme()

@@ -1019,7 +1019,7 @@ func TestAfterVerifyHook_WithdrawalPendingMirrorsAndReleases(t *testing.T) {
 	}
 }
 
-func TestAfterSettleHook_MirrorsPendingWithdrawalOnFailedDeposit(t *testing.T) {
+func TestOnSettleFailureHook_MirrorsPendingWithdrawalOnFailedDeposit(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	id := testChannelId(t)
 	seedSession(t, s, id, sampleSession(id, "100"))
@@ -1027,12 +1027,13 @@ func TestAfterSettleHook_MirrorsPendingWithdrawalOnFailedDeposit(t *testing.T) {
 	if res := runBeforeVerify(t, s, stub); res != nil {
 		t.Fatalf("BeforeVerify: %+v", res)
 	}
-	err := s.AfterSettleHook()(x402.SettleResultContext{
+	_, err := s.OnSettleFailureHook()(x402.SettleFailureContext{
 		SettleContext: x402.SettleContext{
 			Ctx:          context.Background(),
 			Payload:      stub,
 			Requirements: batchedReqs(),
 		},
+		Error: x402.NewSettleError(batchsettlement.ErrWithdrawalPending, "0xpayer", x402.Network(batchedReqs().GetNetwork()), "", "pending"),
 		Result: &x402.SettleResponse{
 			Success:     false,
 			ErrorReason: batchsettlement.ErrWithdrawalPending,
@@ -1040,11 +1041,73 @@ func TestAfterSettleHook_MirrorsPendingWithdrawalOnFailedDeposit(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("AfterSettle: %v", err)
+		t.Fatalf("OnSettleFailure: %v", err)
 	}
 	got, _ := s.GetSession(id)
 	if got == nil || got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "100" {
 		t.Fatalf("expected withdrawRequestedAt mirrored, got %+v", got)
+	}
+	if s.ReadRequestContext(stub) != nil {
+		t.Fatal("expected request context cleared on settle failure")
+	}
+}
+
+func TestBeforeSettle_ConcurrentResyncDuringVerifyNotClobbered(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	id := fx.channelId
+	seedSession(t, s, id, sampleSession(id, "100"))
+	stub := &stubPayload{data: fx.payload(t, "110")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+
+	// Simulate a concurrent syncUnclaimableChannel (e.g. after finalizeWithdraw,
+	// refundNonce unchanged) landing while remote /verify is in flight.
+	time.Sleep(2 * time.Millisecond)
+	resyncedAt := time.Now().UnixMilli()
+	_, err := s.GetStorage().UpdateChannel(context.Background(), id, func(current *ChannelSession) *ChannelSession {
+		next := current.Clone()
+		next.Balance = "100"
+		next.OnchainSyncedAt = resyncedAt
+		return next
+	})
+	if err != nil {
+		t.Fatalf("UpdateChannel: %v", err)
+	}
+
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{
+			Ctx:          context.Background(),
+			Payload:      stub,
+			Requirements: batchedReqs(),
+		},
+		Result: &x402.VerifyResponse{
+			IsValid: true,
+			Payer:   "0xpayer",
+			Extra: map[string]interface{}{
+				"channelId":           id,
+				"balance":             "1000",
+				"totalClaimed":        "0",
+				"withdrawRequestedAt": 0,
+				"refundNonce":         "0",
+			},
+		},
+	}); err != nil || (res != nil && res.Abort) {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+
+	res, err := s.BeforeSettleHook()(x402.SettleContext{
+		Ctx:          context.Background(),
+		Payload:      stub,
+		Requirements: batchedReqs(),
+	})
+	if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrCumulativeExceedsBalance {
+		t.Fatalf("BeforeSettle: res=%+v err=%v, want abort %s", res, err, batchsettlement.ErrCumulativeExceedsBalance)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.Balance != "100" || got.ChargedCumulativeAmount != "100" {
+		t.Fatalf("stored session clobbered by stale verify snapshot: %+v", got)
 	}
 }
 

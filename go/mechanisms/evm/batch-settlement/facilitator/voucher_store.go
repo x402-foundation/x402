@@ -373,12 +373,13 @@ func settleManagedVoucher(
 	}
 	var mirror voucherMirror
 	var reason string
+	var rejectExtra map[string]interface{}
 	if heldErr == nil && held {
 		if configErr := batchsettlement.ValidateChannelConfig(raw.ChannelConfig, raw.Voucher.ChannelId, requirements); configErr != "" {
 			return failSettle(requirements, configErr), nil
 		}
 		var err error
-		mirror, err = heldVoucherMirror(ctx, deps, raw, requirements, signedCap)
+		mirror, reason, rejectExtra, err = heldVoucherMirror(ctx, deps, raw, requirements, signedCap)
 		if resp, settleErr := failSettleFromErr(requirements, err); settleErr != nil || resp != nil {
 			return resp, settleErr
 		}
@@ -390,10 +391,15 @@ func settleManagedVoucher(
 		defer func() {
 			_ = releaseAdmission(ctx, deps, channelId, fresh)
 		}()
-		mirror, reason = verifiedVoucherMirror(ctx, deps, raw, requirements)
+		mirror, reason, rejectExtra = verifiedVoucherMirror(ctx, deps, raw, requirements)
 	}
 	if reason != "" {
-		return failSettle(requirements, reason), nil
+		resp := failSettle(requirements, reason)
+		if reason == ErrWithdrawalPending && rejectExtra != nil {
+			resp.Payer = strings.ToLower(raw.ChannelConfig.Payer)
+			resp.Extra = map[string]interface{}{"channelState": rejectExtra}
+		}
+		return resp, nil
 	}
 
 	outcome, err := storage.CommitVoucherCharge(ctx, deps.Storage, channelId, storage.CommitVoucherChargeInput[*FacilitatorChannel]{
@@ -1030,31 +1036,36 @@ func heldVoucherMirror(
 	raw *batchsettlement.BatchSettlementVoucherPayload,
 	requirements types.PaymentRequirements,
 	signedCap *big.Int,
-) (voucherMirror, error) {
+) (voucherMirror, string, map[string]interface{}, error) {
 	channelId := raw.Voucher.ChannelId
 	stored, getErr := deps.Storage.Get(ctx, channelId)
 	if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
-		return voucherMirror{}, impl
+		return voucherMirror{}, "", nil, impl
 	}
 	if getErr != nil {
-		return voucherMirror{}, x402.NewSettleError(
+		return voucherMirror{}, "", nil, x402.NewSettleError(
 			ErrRpcReadFailed, "", x402.Network(requirements.Network), "", getErr.Error(),
 		)
 	}
 	if stored != nil && batchsettlement.IsOnchainStateFresh(*cachedOnchain(stored), onchainStateTtlMs(deps), time.Now().UnixMilli()) {
-		return voucherMirror{}, nil
+		return voucherMirror{}, "", nil, nil
 	}
 	readAt := time.Now().UnixMilli()
 	state, err := readChannelStateCovering(ctx, deps.Signer, channelId, signedCap)
 	if err != nil {
 		if stored != nil {
-			return voucherMirror{}, nil
+			return voucherMirror{}, "", nil, nil
 		}
-		return voucherMirror{}, x402.NewSettleError(
+		return voucherMirror{}, "", nil, x402.NewSettleError(
 			ErrRpcReadFailed, "", x402.Network(requirements.Network), "", err.Error(),
 		)
 	}
-	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, nil
+	if state.WithdrawRequestedAt != 0 {
+		extra := BuildVerifyExtra(channelId, state)
+		mirrorWithdrawalPending(ctx, deps, channelId, ErrWithdrawalPending, extra)
+		return voucherMirror{}, ErrWithdrawalPending, extra, nil
+	}
+	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, "", nil, nil
 }
 
 // verifiedVoucherMirror runs the full voucher verify and mirrors the state it read.
@@ -1063,11 +1074,11 @@ func verifiedVoucherMirror(
 	deps VoucherStoreDeps,
 	raw *batchsettlement.BatchSettlementVoucherPayload,
 	requirements types.PaymentRequirements,
-) (voucherMirror, string) {
+) (voucherMirror, string, map[string]interface{}) {
 	readAt := time.Now().UnixMilli()
 	verified, err := VerifyVoucher(ctx, deps.Signer, raw, requirements, raw.ChannelConfig)
 	if err != nil {
-		return voucherMirror{}, invalidReasonOr(err, ErrVoucherSignatureInvalid)
+		return voucherMirror{}, invalidReasonOr(err, ErrVoucherSignatureInvalid), nil
 	}
 	if !verified.IsValid {
 		mirrorWithdrawalPending(ctx, deps, raw.Voucher.ChannelId, verified.InvalidReason, verified.Extra)
@@ -1075,13 +1086,13 @@ func verifiedVoucherMirror(
 		if reason == "" {
 			reason = ErrVoucherSignatureInvalid
 		}
-		return voucherMirror{}, reason
+		return voucherMirror{}, reason, verified.Extra
 	}
 	state, ok := channelStateFromVerifyExtra(verified.Extra)
 	if !ok {
-		return voucherMirror{}, ErrRpcReadFailed
+		return voucherMirror{}, ErrRpcReadFailed, nil
 	}
-	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, ""
+	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, "", nil
 }
 
 func mirrorWithdrawalPending(ctx context.Context, deps VoucherStoreDeps, channelId, reason string, channelState map[string]interface{}) {

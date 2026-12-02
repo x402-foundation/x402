@@ -726,6 +726,9 @@ export class BatchSettlementChannelManager {
       if (!current) {
         return current;
       }
+      if (snapshot.refundNonce !== undefined && snapshot.refundNonce < current.refundNonce) {
+        return current;
+      }
       return {
         ...current,
         balance,

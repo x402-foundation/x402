@@ -413,6 +413,57 @@ describe("independent claim batches", () => {
     expect(facilitator.settle).not.toHaveBeenCalled();
   });
 
+  it("ignores a stale failed-claim snapshot whose refundNonce is behind storage", async () => {
+    const { manager, facilitator, storage } = setup;
+    const staleConfig = buildChannelConfig("05");
+    const stale = buildSession({
+      channelConfig: staleConfig,
+      network: NETWORK,
+      chargedCumulativeAmount: "200",
+      signedMaxClaimable: "200",
+      balance: "200",
+      totalClaimed: "100",
+      refundNonce: 2,
+      withdrawRequestedAt: 0,
+    });
+    await storeChannel(storage, stale);
+    const isStale = (claim: { voucher: { channel: ChannelConfig } }) =>
+      claim.voucher.channel.salt === staleConfig.salt;
+    facilitator.settle.mockImplementation(async (payload, reqs) => {
+      const claims = (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] })
+        .claims;
+      if (!claims.some(isStale)) {
+        return { success: true, transaction: "0xtx", network: reqs.network };
+      }
+      return {
+        success: false,
+        errorReason: Errors.ErrClaimSimulationFailed,
+        transaction: "",
+        network: reqs.network,
+        ...(claims.length === 1
+          ? {
+              extra: {
+                channelState: {
+                  channelId: stale.channelId,
+                  balance: "500",
+                  totalClaimed: "100",
+                  withdrawRequestedAt: 999,
+                  refundNonce: "1",
+                },
+              },
+            }
+          : {}),
+      };
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+    expect(await storage.get(stale.channelId)).toMatchObject({
+      balance: "200",
+      refundNonce: 2,
+      withdrawRequestedAt: 0,
+    });
+  });
+
   it("does not split a batch that fails for a reason other than simulation", async () => {
     const { manager, facilitator } = setup;
     facilitator.settle.mockResolvedValueOnce({

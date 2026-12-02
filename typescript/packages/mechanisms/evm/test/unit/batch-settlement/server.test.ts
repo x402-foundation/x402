@@ -1761,9 +1761,10 @@ describe("BatchSettlementEvmScheme — two-phase reservation (security)", () => 
       const requirements = makeRequirements({ amount: "1000" });
       expect(await runBeforeVerify(server, payload, requirements)).toBeUndefined();
 
-      await server.schemeHooks.onAfterSettle!({
+      await server.schemeHooks.onSettleFailure!({
         paymentPayload: payload,
         requirements,
+        error: new Error(Errors.ErrWithdrawalPending),
         result: {
           success: false,
           errorReason: Errors.ErrWithdrawalPending,
@@ -1775,6 +1776,54 @@ describe("BatchSettlementEvmScheme — two-phase reservation (security)", () => 
 
       expect(await storage.get(channelId)).toMatchObject({
         withdrawRequestedAt: pendingWithdrawAt,
+        chargedCumulativeAmount: "1000",
+      });
+      expect(await storage.isHeld(channelId)).toBe(false);
+    });
+
+    it("does not clobber a resync that landed while remote verify was in flight", async () => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      await seedStored(channelId, config);
+      const payload = await buildSignedVoucherPayload(channelId, "2000", config);
+      const requirements = makeRequirements({ amount: "1000" });
+      expect(await runBeforeVerify(server, payload, requirements)).toBeUndefined();
+
+      // Simulate a concurrent syncUnclaimableChannel (e.g. after finalizeWithdraw,
+      // refundNonce unchanged) updating storage while remote /verify is in flight.
+      const resyncedAt = Date.now() + 10;
+      await storage.updateChannel(channelId, current =>
+        current ? { ...current, balance: "1000", onchainSyncedAt: resyncedAt } : current,
+      );
+
+      expect(
+        await server.schemeHooks.onAfterVerify!({
+          paymentPayload: payload,
+          requirements,
+          result: {
+            isValid: true,
+            payer: PAYER,
+            extra: {
+              channelId,
+              balance: "10000",
+              totalClaimed: "0",
+              withdrawRequestedAt: 0,
+              refundNonce: "0",
+            },
+          } as VerifyResponse,
+        } as never),
+      ).toBeUndefined();
+
+      const settleRes = await server.schemeHooks.onBeforeSettle!({
+        paymentPayload: payload,
+        requirements,
+      } as never);
+      expect(settleRes).toMatchObject({
+        abort: true,
+        reason: Errors.ErrCumulativeExceedsBalance,
+      });
+      expect(await storage.get(channelId)).toMatchObject({
+        balance: "1000",
         chargedCumulativeAmount: "1000",
       });
     });

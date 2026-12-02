@@ -361,7 +361,10 @@ func handleBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyContext) (*x
 		}
 	}
 
-	s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{ChannelSnapshot: channelSnapshot})
+	s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{
+		ChannelSnapshot: channelSnapshot,
+		VerifyStartedAt: now,
+	})
 
 	if batchsettlement.IsVoucherPayload(payload) {
 		localResult := s.evaluateVoucherAgainstCachedState(ctx.Requirements, payload, channelSnapshot, now)
@@ -656,6 +659,8 @@ func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext
 	onchainSyncedAt := now
 	if localVerify && prior != nil {
 		onchainSyncedAt = prior.OnchainSyncedAt
+	} else if !localVerify && rc.VerifyStartedAt != 0 {
+		onchainSyncedAt = rc.VerifyStartedAt
 	}
 
 	channelSnapshot := &ChannelSession{
@@ -866,6 +871,11 @@ func (s *BatchSettlementEvmScheme) OnSettleFailureHook() x402.OnSettleFailureHoo
 		}
 		if s.configuredMode == VoucherStoreModeFacilitator {
 			return handleManagedSettleFailure(s, ctx)
+		}
+		if ctx.Result != nil && !ctx.Result.Success && ctx.Result.ErrorReason == batchsettlement.ErrWithdrawalPending {
+			if cs, _ := ctx.Result.Extra["channelState"].(map[string]interface{}); cs != nil {
+				s.mirrorWithdrawRequestedAt(ctx.Ctx, ctx.Payload, "OnSettleFailure", mapIntField(cs, "withdrawRequestedAt", 0))
+			}
 		}
 		return nil, s.ClearPendingRequest(ctx.Payload)
 	}
@@ -1093,11 +1103,6 @@ func (s *BatchSettlementEvmScheme) AfterSettleHook() x402.AfterSettleHook {
 
 func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext) error {
 	if ctx.Result == nil || !ctx.Result.Success {
-		if ctx.Result != nil && ctx.Result.ErrorReason == batchsettlement.ErrWithdrawalPending {
-			if cs, _ := ctx.Result.Extra["channelState"].(map[string]interface{}); cs != nil {
-				s.mirrorWithdrawRequestedAt(ctx.Ctx, ctx.Payload, "AfterSettle", mapIntField(cs, "withdrawRequestedAt", 0))
-			}
-		}
 		return nil
 	}
 

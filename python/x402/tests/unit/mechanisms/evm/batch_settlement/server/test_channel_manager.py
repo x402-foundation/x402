@@ -663,6 +663,40 @@ class TestClaimSplitsUnclaimableChannel:
         _assert_split_and_resynced(exc_info.value, scheme, good1, bad, good2)
         assert fac.responder.batch_sizes == [3, 1, 2, 1, 1]
 
+    def test_sync_unclaimable_channel_ignores_stale_refund_nonce(self):
+        ch = _channel(_channel_config("09"), charged="200", balance="200")
+        ch.total_claimed = "100"
+        ch.refund_nonce = 2
+        ch.withdraw_requested_at = 0
+
+        class _StaleFailFac(_FakeFacilitator):
+            def settle(self, payload, requirements):
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_CLAIM_SIMULATION_FAILED,
+                    transaction="",
+                    network=NETWORK,
+                    extra={
+                        "channelState": {
+                            "channelId": ch.channel_id,
+                            "balance": "500",
+                            "totalClaimed": "100",
+                            "withdrawRequestedAt": 999,
+                            "refundNonce": "1",
+                        }
+                    },
+                )
+
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=_StaleFailFac())
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+
+        stored = scheme.get_storage().get(ch.channel_id)
+        assert stored is not None
+        assert stored.balance == "200"
+        assert stored.refund_nonce == 2
+        assert stored.withdraw_requested_at == 0
+
     def test_next_run_claims_resynced_channel_up_to_onchain_balance(self):
         good1, bad, good2 = _unclaimable_fixture()
         fac = _UnclaimableFacilitator(bad)
