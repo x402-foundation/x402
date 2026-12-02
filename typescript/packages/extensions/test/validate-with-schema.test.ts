@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Ajv from "ajv/dist/2020.js";
 import type { AnySchema, ValidateFunction } from "ajv/dist/2020.js";
 import {
-  compileSchema,
+  getValidatorCacheStats,
+  JSON_VALUE_CHARS,
   MAX_CACHED_CHARS,
   MAX_CACHED_VALIDATORS,
-} from "../src/shared/compileSchema";
+  validateWithSchema,
+} from "../src/shared/validateWithSchema";
 import { validateDiscoveryExtension } from "../src/bazaar/index";
 import type { DiscoveryExtension } from "../src/bazaar/types";
 import { validatePaymentIdentifier } from "../src/payment-identifier/index";
@@ -13,7 +15,7 @@ import { validatePaymentIdentifier } from "../src/payment-identifier/index";
 // The cache is module state shared by every test in this file, so each test builds schemas
 // that no other test uses.
 let schemaCounter = 0;
-const uniqueComment = () => `compile-schema test ${++schemaCounter}`;
+const uniqueComment = () => `validate-with-schema test ${++schemaCounter}`;
 
 /**
  * Reference validation that compiles the schema with a fresh Ajv instance on every call.
@@ -54,7 +56,7 @@ const httpSchema = (comment: string) => ({
   required: ["input"],
 });
 
-describe("compileSchema", () => {
+describe("validateWithSchema", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -168,16 +170,112 @@ describe("compileSchema", () => {
         expect(validatePaymentIdentifier(extension)).toEqual(expected);
       },
     );
+
+    /** A schema value whose class Ajv's deep equality compares. */
+    class Box {
+      v = 1;
+    }
+    const holey = ["x"];
+    holey.length = 2;
+    const objectCases: [string, () => Record<string, unknown>, unknown][] = [
+      [
+        "null-prototype object under const",
+        () => ({ $comment: uniqueComment(), const: Object.assign(Object.create(null), { v: 1 }) }),
+        { v: 1 },
+      ],
+      [
+        "null-prototype schema object",
+        () => Object.assign(Object.create(null), { $comment: uniqueComment(), const: { v: 1 } }),
+        { v: 1 },
+      ],
+      [
+        "class instance under enum",
+        () => ({ $comment: uniqueComment(), enum: [new Box()] }),
+        { v: 1 },
+      ],
+      ["sparse array under enum", () => ({ $comment: uniqueComment(), enum: holey }), null],
+    ];
+
+    it.each(objectCases)(
+      "returns the uncached result on cold and warm calls: %s",
+      (_, makeSchema, data) => {
+        const schema = makeSchema();
+        const expected = validateUncached(schema, data);
+        const actual = () => {
+          try {
+            const { valid, errors } = validateWithSchema(schema, data);
+            return valid
+              ? { valid: true }
+              : {
+                  valid: false,
+                  errors: errors?.map(err => `${err.instancePath || "(root)"}: ${err.message}`),
+                };
+          } catch (error) {
+            return {
+              valid: false,
+              errors: [`Schema validation failed: ${(error as Error).message}`],
+            };
+          }
+        };
+
+        expect(actual()).toEqual(expected);
+        expect(actual()).toEqual(expected);
+      },
+    );
+  });
+
+  it("clears the errors a cached validator and its $ref targets keep after validation", () => {
+    const compile = vi.spyOn(Ajv.prototype, "compile");
+    // Ajv compiles a `$ref` target that itself contains a `$ref` into a separate function, which
+    // keeps its own errors. The first `anyOf` branch fails inside a valid validation.
+    const schema = {
+      $comment: uniqueComment(),
+      $defs: {
+        outer: { allOf: [{ $ref: "#/$defs/inner" }, { $ref: "#/$defs/inner" }] },
+        inner: { type: "string", minLength: 2 },
+      },
+      anyOf: [{ $ref: "#/$defs/outer" }, { type: "number" }],
+    };
+
+    const result = validateWithSchema(schema, "a");
+    expect(result.valid).toBe(false);
+    expect(result.errors?.length).toBeGreaterThan(0);
+    expect(validateWithSchema(schema, 1).valid).toBe(true);
+
+    const cached = compile.mock.results[0].value as ValidateFunction;
+    const refTargets = Object.values(cached.schemaEnv.root.refs).flatMap(ref =>
+      typeof (ref as { validate?: unknown }).validate === "function"
+        ? [(ref as { validate: ValidateFunction }).validate]
+        : [],
+    );
+    expect(refTargets.length).toBeGreaterThan(0);
+    for (const validate of [cached, ...refTargets]) {
+      expect(validate.errors).toBeNull();
+    }
+  });
+
+  it("counts the code Ajv generates for a schema, but not for the meta-schema", () => {
+    // Ajv generates about 57,000 characters of code for the draft 2020-12 meta-schema, and a few
+    // hundred for this schema. The cache is far from full here, so nothing is evicted.
+    const schema = { $comment: uniqueComment(), type: "string" };
+    const before = getValidatorCacheStats();
+    expect(before.entries).toBeLessThan(MAX_CACHED_VALIDATORS);
+
+    validateWithSchema(schema, "a");
+
+    const added = getValidatorCacheStats().chars - before.chars;
+    const counted = JSON.stringify(schema).length + 3 * JSON_VALUE_CHARS;
+    expect(added).toBeGreaterThan(counted);
+    expect(added).toBeLessThan(counted + 10_000);
   });
 
   it("compiles identical schema content once, across distinct objects", () => {
     const compile = vi.spyOn(Ajv.prototype, "compile");
     const comment = uniqueComment();
 
-    const first = compileSchema(httpSchema(comment));
-    const second = compileSchema(httpSchema(comment));
+    validateWithSchema(httpSchema(comment), {});
+    validateWithSchema(httpSchema(comment), {});
 
-    expect(second).toBe(first);
     expect(compile).toHaveBeenCalledTimes(1);
   });
 
@@ -185,29 +283,31 @@ describe("compileSchema", () => {
     const stringSchema = { $comment: uniqueComment(), type: "string" };
     const numberSchema = { $comment: stringSchema.$comment, type: "number" };
 
+    const compile = vi.spyOn(Ajv.prototype, "compile");
+
     for (let i = 0; i < 2; i++) {
-      expect(compileSchema(stringSchema)("a")).toBe(true);
-      expect(compileSchema(stringSchema)(1)).toBe(false);
-      expect(compileSchema(numberSchema)(1)).toBe(true);
-      expect(compileSchema(numberSchema)("a")).toBe(false);
+      expect(validateWithSchema(stringSchema, "a").valid).toBe(true);
+      expect(validateWithSchema(stringSchema, 1).valid).toBe(false);
+      expect(validateWithSchema(numberSchema, 1).valid).toBe(true);
+      expect(validateWithSchema(numberSchema, "a").valid).toBe(false);
     }
-    expect(compileSchema(numberSchema)).not.toBe(compileSchema(stringSchema));
+    expect(compile).toHaveBeenCalledTimes(2);
   });
 
   it("compiles two schemas with the same $id but different content", () => {
     const id = `https://example.com/${uniqueComment().replace(/ /g, "-")}.json`;
 
-    expect(compileSchema({ $id: id, type: "string" })("a")).toBe(true);
-    expect(compileSchema({ $id: id, type: "number" })("a")).toBe(false);
+    expect(validateWithSchema({ $id: id, type: "string" }, "a").valid).toBe(true);
+    expect(validateWithSchema({ $id: id, type: "number" }, "a").valid).toBe(false);
   });
 
   it("reflects a schema object's current content after it is mutated", () => {
     const schema = { $comment: uniqueComment(), type: "string" };
-    expect(compileSchema(schema)("a")).toBe(true);
+    expect(validateWithSchema(schema, "a").valid).toBe(true);
 
     schema.type = "number";
-    expect(compileSchema(schema)("a")).toBe(false);
-    expect(compileSchema(schema)(1)).toBe(true);
+    expect(validateWithSchema(schema, "a").valid).toBe(false);
+    expect(validateWithSchema(schema, 1).valid).toBe(true);
   });
 
   it("is not affected by mutating a schema object that was compiled earlier", () => {
@@ -215,19 +315,19 @@ describe("compileSchema", () => {
     const comment = uniqueComment();
     const makeSchema = () => ({ $comment: comment, const: { v: 1 } });
     const schema = makeSchema();
-    expect(compileSchema(schema)({ v: 1 })).toBe(true);
+    expect(validateWithSchema(schema, { v: 1 }).valid).toBe(true);
 
     schema.const.v = 2;
-    expect(compileSchema(makeSchema())({ v: 1 })).toBe(true);
-    expect(compileSchema(makeSchema())({ v: 2 })).toBe(false);
+    expect(validateWithSchema(makeSchema(), { v: 1 }).valid).toBe(true);
+    expect(validateWithSchema(makeSchema(), { v: 2 }).valid).toBe(false);
   });
 
   it("does not cache compile failures", () => {
     const compile = vi.spyOn(Ajv.prototype, "compile");
     const schema = { $comment: uniqueComment(), type: "not-a-type" };
 
-    expect(() => compileSchema(schema)).toThrow(/schema is invalid/);
-    expect(() => compileSchema(schema)).toThrow(/schema is invalid/);
+    expect(() => validateWithSchema(schema, 1)).toThrow(/schema is invalid/);
+    expect(() => validateWithSchema(schema, 1)).toThrow(/schema is invalid/);
     expect(compile).toHaveBeenCalledTimes(2);
   });
 
@@ -235,8 +335,8 @@ describe("compileSchema", () => {
     const compile = vi.spyOn(Ajv.prototype, "compile");
     const schema = { $comment: uniqueComment(), type: "number", maximum: undefined };
 
-    compileSchema(schema);
-    compileSchema(schema);
+    validateWithSchema(schema, 1);
+    validateWithSchema(schema, 1);
 
     expect(compile).toHaveBeenCalledTimes(2);
     expect(compile.mock.calls[0][0]).toBe(schema);
@@ -250,35 +350,39 @@ describe("compileSchema", () => {
     let comment = uniqueComment();
 
     // A non-finite schema first, then the null schema its JSON text collides with.
-    expect(compileSchema(infinite())(null)).toBe(false);
-    expect(compileSchema(nullConst())(null)).toBe(true);
-    expect(compileSchema(infinite())(null)).toBe(false);
+    expect(validateWithSchema(infinite(), null).valid).toBe(false);
+    expect(validateWithSchema(nullConst(), null).valid).toBe(true);
+    expect(validateWithSchema(infinite(), null).valid).toBe(false);
 
     // The null schema first, then the colliding non-finite schema.
     comment = uniqueComment();
-    expect(compileSchema(nullConst())(null)).toBe(true);
-    expect(compileSchema(infinite())(null)).toBe(false);
-    expect(compileSchema(nullConst())(null)).toBe(true);
+    expect(validateWithSchema(nullConst(), null).valid).toBe(true);
+    expect(validateWithSchema(infinite(), null).valid).toBe(false);
+    expect(validateWithSchema(nullConst(), null).valid).toBe(true);
 
     const negativeZero = { $comment: uniqueComment(), minimum: -0 };
-    compileSchema(negativeZero);
-    compileSchema(negativeZero);
+    validateWithSchema(negativeZero, 1);
+    validateWithSchema(negativeZero, 1);
     expect(compile.mock.calls.filter(([schema]) => schema === negativeZero)).toHaveLength(2);
   });
 
   describe("cache bounds", () => {
     /**
      * Stubs Ajv's compile so bound tests do not run hundreds of real compiles. Each stubbed
-     * compile reports `generatedChars` characters of generated code to the instance's
-     * `code.process` option, as a real compile does for each function it generates.
+     * compile reports as much generated code to the instance's `code.process` option as the
+     * schema's `generated` property says, as a real compile does for each function it generates.
      *
-     * @param generatedChars - Length of the generated code to report
      * @returns The compile spy
      */
-    const stubCompile = (generatedChars = 0) =>
-      vi.spyOn(Ajv.prototype, "compile").mockImplementation(function (this: Ajv) {
-        this.opts.code.process?.("x".repeat(generatedChars));
-        return vi.fn() as unknown as ValidateFunction;
+    const stubCompile = () =>
+      vi.spyOn(Ajv.prototype, "compile").mockImplementation(function (
+        this: Ajv,
+        schema: { generated?: number },
+      ) {
+        this.opts.code.process?.("x".repeat(schema.generated ?? 0));
+        return Object.assign(vi.fn(), {
+          schemaEnv: { root: { refs: {} } },
+        }) as unknown as ValidateFunction;
       } as never);
 
     it("evicts the least recently used validator once the cache is full", () => {
@@ -286,50 +390,78 @@ describe("compileSchema", () => {
       const prefix = uniqueComment();
       const schemaAt = (i: number) => ({ $comment: `${prefix} ${i}`, type: "string" });
 
-      compileSchema(schemaAt(0));
-      compileSchema(schemaAt(1));
+      validateWithSchema(schemaAt(0), "a");
+      validateWithSchema(schemaAt(1), "a");
       for (let i = 2; i < MAX_CACHED_VALIDATORS; i++) {
-        compileSchema(schemaAt(i));
+        validateWithSchema(schemaAt(i), "a");
       }
-      compileSchema(schemaAt(0)); // refresh: schema 1 is now the least recently used
-      compileSchema(schemaAt(MAX_CACHED_VALIDATORS)); // exceeds the bound and evicts schema 1
+      validateWithSchema(schemaAt(0), "a"); // refresh: schema 1 is now the least recently used
+      validateWithSchema(schemaAt(MAX_CACHED_VALIDATORS), "a"); // exceeds the bound, evicts schema 1
       expect(compile).toHaveBeenCalledTimes(MAX_CACHED_VALIDATORS + 1);
 
-      compileSchema(schemaAt(0));
+      validateWithSchema(schemaAt(0), "a");
       expect(compile).toHaveBeenCalledTimes(MAX_CACHED_VALIDATORS + 1);
 
-      compileSchema(schemaAt(1));
+      validateWithSchema(schemaAt(1), "a");
       expect(compile).toHaveBeenCalledTimes(MAX_CACHED_VALIDATORS + 2);
     });
 
     it("counts generated code toward the size bound", () => {
-      const compile = stubCompile(MAX_CACHED_CHARS / 2);
+      const compile = stubCompile();
       const comment = uniqueComment();
+      const first = { $comment: comment, title: "first", generated: MAX_CACHED_CHARS / 2 };
+      const second = { $comment: comment, title: "second", generated: MAX_CACHED_CHARS / 2 };
 
-      compileSchema({ $comment: comment, title: "first" });
-      compileSchema({ $comment: comment, title: "second" }); // evicts "first"
-      compileSchema({ $comment: comment, title: "second" });
+      validateWithSchema(first, 1);
+      validateWithSchema(second, 1); // evicts first
+      validateWithSchema(second, 1);
       expect(compile).toHaveBeenCalledTimes(2);
 
-      compileSchema({ $comment: comment, title: "first" });
+      validateWithSchema(first, 1);
       expect(compile).toHaveBeenCalledTimes(3);
     });
 
-    it("does not cache a validator whose generated code exceeds the size bound", () => {
-      const compile = stubCompile(MAX_CACHED_CHARS);
-      const schema = { $comment: uniqueComment(), type: "string" };
+    it("counts each JSON value toward the size bound", () => {
+      // Dense small values cost far more memory in the parsed copy than their JSON text.
+      const compile = stubCompile();
+      const comment = uniqueComment();
+      const values = MAX_CACHED_CHARS / 2 / JSON_VALUE_CHARS;
+      const schemaWith = (title: string) => ({
+        $comment: comment,
+        title,
+        examples: Array.from({ length: values }, () => ({})),
+      });
+      expect(JSON.stringify(schemaWith("first")).length).toBeLessThan(MAX_CACHED_CHARS / 2);
 
-      compileSchema(schema);
-      compileSchema(schema);
+      validateWithSchema(schemaWith("first"), 1);
+      validateWithSchema(schemaWith("second"), 1); // evicts first
+      validateWithSchema(schemaWith("second"), 1);
       expect(compile).toHaveBeenCalledTimes(2);
+
+      validateWithSchema(schemaWith("first"), 1);
+      expect(compile).toHaveBeenCalledTimes(3);
+    });
+
+    it("does not cache, or evict for, a validator whose generated code exceeds the size bound", () => {
+      const compile = stubCompile();
+      const small = { $comment: uniqueComment(), type: "string" };
+      const huge = { $comment: uniqueComment(), type: "string", generated: MAX_CACHED_CHARS };
+
+      validateWithSchema(small, "a");
+      validateWithSchema(huge, "a");
+      validateWithSchema(huge, "a");
+      expect(compile).toHaveBeenCalledTimes(3);
+
+      validateWithSchema(small, "a");
+      expect(compile).toHaveBeenCalledTimes(3);
     });
 
     it("compiles a schema whose JSON text exceeds the size bound from the caller's object", () => {
       const compile = stubCompile();
       const schema = { $comment: uniqueComment(), description: "x".repeat(MAX_CACHED_CHARS) };
 
-      compileSchema(schema);
-      compileSchema(schema);
+      validateWithSchema(schema, "a");
+      validateWithSchema(schema, "a");
       expect(compile).toHaveBeenCalledTimes(2);
       expect(compile.mock.calls[1][0]).toBe(schema);
     });

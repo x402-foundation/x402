@@ -13,7 +13,7 @@ import {
   type Erc20ApprovalGasSponsoringExtension,
 } from "./types";
 import { erc20ApprovalGasSponsoringSchema } from "./resourceService";
-import { compileSchema } from "../shared/compileSchema";
+import { validateWithSchema } from "../shared/validateWithSchema";
 
 /**
  * Extracts the ERC-20 approval gas sponsoring info from a payment payload's extensions.
@@ -72,6 +72,5 @@ export function extractErc20ApprovalGasSponsoringInfo(
 export function validateErc20ApprovalGasSponsoringInfo(
   info: Erc20ApprovalGasSponsoringInfo,
 ): boolean {
-  const validate = compileSchema(erc20ApprovalGasSponsoringSchema);
-  return validate(info) as boolean;
+  return validateWithSchema(erc20ApprovalGasSponsoringSchema, info).valid;
 }
