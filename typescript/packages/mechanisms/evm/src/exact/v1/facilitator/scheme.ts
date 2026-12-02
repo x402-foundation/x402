@@ -1,8 +1,6 @@
 import {
-  PaymentPayload,
   PaymentPayloadV1,
-  PaymentRequirements,
-  SchemeNetworkFacilitator,
+  SchemeNetworkFacilitatorV1,
   FacilitatorContext,
   SettleResponse,
   VerifyResponse,
@@ -57,7 +55,7 @@ export interface ExactEvmSchemeV1Config {
 /**
  * EVM facilitator implementation for the Exact payment scheme (V1).
  */
-export class ExactEvmSchemeV1 implements SchemeNetworkFacilitator {
+export class ExactEvmSchemeV1 implements SchemeNetworkFacilitatorV1 {
   readonly scheme = "exact";
   readonly caipFamily = "eip155:*";
   private readonly config: Required<ExactEvmSchemeV1Config>;
@@ -108,8 +106,8 @@ export class ExactEvmSchemeV1 implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
   ): Promise<VerifyResponse> {
     const payloadError = validateEip3009Payload(payload.payload);
     if (payloadError) {
@@ -132,11 +130,11 @@ export class ExactEvmSchemeV1 implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
-    const payloadV1 = payload as unknown as PaymentPayloadV1;
+    const payloadV1 = payload;
     const exactEvmPayload = payload.payload as ExactEvmPayloadV1;
     const payloadError = validateEip3009Payload(payload.payload);
     if (payloadError) {
@@ -298,12 +296,12 @@ export class ExactEvmSchemeV1 implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   private async _verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
     options?: VerifyV1Options,
   ): Promise<VerifyResponse> {
-    const requirementsV1 = requirements as unknown as PaymentRequirementsV1;
-    const payloadV1 = payload as unknown as PaymentPayloadV1;
+    const requirementsV1 = requirements;
+    const payloadV1 = payload;
     const exactEvmPayload = payload.payload as ExactEvmPayloadV1;
     const payer = exactEvmPayload.authorization.from;
     let eip6492Deployment:
@@ -508,7 +506,6 @@ export class ExactEvmSchemeV1 implements SchemeNetworkFacilitator {
 
     return {
       isValid: true,
-      invalidReason: undefined,
       payer,
     };
   }

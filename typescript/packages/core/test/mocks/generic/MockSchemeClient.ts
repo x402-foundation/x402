@@ -5,7 +5,7 @@ import {
   SchemeClientHooks,
   SchemeNetworkClient,
 } from "../../../src/types/mechanisms";
-import { PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "../../../src/types/payments";
 
 /**
  * Mock scheme network client for testing.
@@ -14,12 +14,12 @@ export class MockSchemeNetworkClient implements SchemeNetworkClient {
   public readonly scheme: string;
   public readonly schemeHooks?: SchemeClientHooks;
   public findDefaultAsset?: FindDefaultAsset;
-  private payloadResult: Pick<PaymentPayload, "x402Version" | "payload"> | Error;
+  private payloadResult: Pick<PaymentPayloadV2, "x402Version" | "payload"> | Error;
 
   // Call tracking
   public createPaymentPayloadCalls: Array<{
     x402Version: number;
-    requirements: PaymentRequirements;
+    requirements: PaymentRequirementsV2;
     context?: PaymentPayloadContext;
   }> = [];
 
@@ -30,7 +30,7 @@ export class MockSchemeNetworkClient implements SchemeNetworkClient {
    */
   constructor(
     scheme: string,
-    payloadResult?: Pick<PaymentPayload, "x402Version" | "payload"> | Error,
+    payloadResult?: Pick<PaymentPayloadV2, "x402Version" | "payload"> | Error,
     schemeHooks?: SchemeClientHooks,
   ) {
     this.scheme = scheme;
@@ -69,9 +69,9 @@ export class MockSchemeNetworkClient implements SchemeNetworkClient {
    */
   async createPaymentPayload(
     x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     context?: PaymentPayloadContext,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     this.createPaymentPayloadCalls.push({
       x402Version,
       requirements: paymentRequirements,
@@ -89,7 +89,7 @@ export class MockSchemeNetworkClient implements SchemeNetworkClient {
    *
    * @param result
    */
-  setPayloadResult(result: Pick<PaymentPayload, "x402Version" | "payload"> | Error): void {
+  setPayloadResult(result: Pick<PaymentPayloadV2, "x402Version" | "payload"> | Error): void {
     this.payloadResult = result;
   }
 

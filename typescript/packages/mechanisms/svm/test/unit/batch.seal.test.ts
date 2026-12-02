@@ -1,6 +1,6 @@
 import { address, generateKeyPairSigner, type Signature } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
-import type { PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { signCloseAuthorization } from "../../src/batch-settlement/closeAuthorization";
@@ -73,7 +73,7 @@ beforeAll(async () => {
   };
 });
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,

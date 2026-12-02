@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { DEFAULT_ASSETS } from "../../../src/defaultAssets";
 import { UptoEvmScheme } from "../../../src/upto/server/scheme";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { convertToTokenAmount } from "@x402/core/utils";
 
 const FACILITATOR_ADDRESS = "0xFAC11174700123456789012345678901234aBCDe";
@@ -162,7 +162,7 @@ describe("UptoEvmScheme (Server)", () => {
   });
 
   describe("enhancePaymentRequirements", () => {
-    const baseRequirements: PaymentRequirements = {
+    const baseRequirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: "eip155:8453",
       amount: "1000000",

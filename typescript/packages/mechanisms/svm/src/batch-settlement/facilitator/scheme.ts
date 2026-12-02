@@ -4,8 +4,8 @@ import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -270,8 +270,8 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   async verify(
-    payment: PaymentPayload,
-    requirements: PaymentRequirements,
+    payment: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const payload = payment.payload;
     if (!isBatchPayload(payload)) return verifyFailure(BatchError.PAYLOAD_TYPE, "");
@@ -382,8 +382,8 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   async settle(
-    payment: PaymentPayload,
-    requirements: PaymentRequirements,
+    payment: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const payload = payment.payload;
@@ -425,9 +425,9 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   async settleClaims(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: BatchClaimPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     if (payload.claims.length > this.redemption.maxClaimChannels) {
       throw new Error(`${BatchError.PAYLOAD_TYPE}: claims exceed maxClaimChannels`);
@@ -571,9 +571,9 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   async settleDistributions(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: BatchSettlePayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     if (
       payload.channels.length === 0 ||
@@ -599,9 +599,9 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   private async distributeCurrent(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: BatchSettlePayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     key: string,
   ): Promise<SettleResponse> {
     const prepared: PreparedDistribution[] = [];
@@ -718,7 +718,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     key: string,
     signature: string,
     prepared: PreparedDistribution[],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     channelsBefore: readonly (Channel | undefined)[] | undefined,
   ): Promise<SettleResponse> {
     try {
@@ -850,7 +850,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   // account with them, so the two cannot be told apart.
   private async attributeClose(
     signature: string,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     terms: SealTerms,
     payer: string,
   ): Promise<CloseAttribution> {
@@ -871,7 +871,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
 
   private async validateDeposit(
     payload: BatchDepositPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     proofBound: ProofAmountBound,
   ): Promise<ValidatedDeposit> {
     const terms = await this.resolveTerms(payload.channelConfig, requirements, "requirements");
@@ -999,9 +999,9 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   private async settleDeposit(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: BatchDepositPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const validated = await this.validateDeposit(payload, requirements, "ceiling");
@@ -1154,7 +1154,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   private async assertSettlementAccounts(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     payer: string,
     tokenProgram: string,
     deposit: bigint,
@@ -1168,9 +1168,9 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   private async settleVoucher(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: Extract<BatchPayload, { type: "authorization" | "voucher" }>,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     void requirements;
     return settleFailure(
@@ -1182,7 +1182,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
 
   private async validateVoucherOnly(
     payload: Extract<BatchPayload, { type: "voucher" }>,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     terms: BatchTerms,
     channelId: string,
   ): Promise<Channel> {
@@ -1205,9 +1205,9 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   }
 
   private async settleRefund(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: BatchRefundPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const deps = this.sealDependencies();
@@ -1305,7 +1305,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
 
   private async resolveTerms(
     config: BatchChannelConfig,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     binding: VoucherModeBinding = "requirements",
   ): Promise<BatchTerms> {
     const extra = requirements.extra;
@@ -1853,7 +1853,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   private assertRecoveredClaims(
     channels: readonly (Channel | undefined)[],
     prepared: readonly PreparedClaim[],
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     allowAbsent = false,
   ): void {
     for (let index = 0; index < prepared.length; index += 1) {
@@ -1876,7 +1876,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   private assertDepositChannel(
     channel: Channel,
     validated: ValidatedDeposit,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): void {
     this.assertClaimChannel(
       channel,
@@ -1893,7 +1893,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   private assertServerModeProof(
     payload: Extract<BatchPayload, { type: "authorization" | "deposit" }>,
     channelId: string,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     proofBound: ProofAmountBound = "exact",
   ): Promise<void> {
     return checkServerModeProof(payload, channelId, requirements, proofBound);
@@ -1903,7 +1903,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     channel: Channel,
     config: BatchChannelConfig,
     terms: Pick<BatchTerms, "feePayer" | "withdrawDelay">,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     allowedStatuses: readonly ChannelStatus[],
   ): void {
     const expectedDistributionHash = getChannelDistributionHash([
@@ -1931,7 +1931,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     channelId: string,
     channel: Channel,
     terms: BatchTerms,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<ServerInstruction> {
     return buildDistributeInstruction({
       channelId,

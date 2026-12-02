@@ -18,8 +18,8 @@ import {
 } from "../mocks";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkServer,
   SettleResponse,
   SupportedResponse,
@@ -51,7 +51,7 @@ class CountingFacilitatorClient implements FacilitatorClient {
    * @param requirements - Payment requirements
    * @returns Verify response from the inner client
    */
-  verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse> {
+  verify(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<VerifyResponse> {
     this.verifyCalls++;
     return this.inner.verify(payload, requirements);
   }
@@ -61,7 +61,7 @@ class CountingFacilitatorClient implements FacilitatorClient {
    * @param requirements - Payment requirements
    * @returns Settle response from the inner client
    */
-  settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse> {
+  settle(payload: PaymentPayloadV2, requirements: PaymentRequirementsV2): Promise<SettleResponse> {
     this.settleCalls++;
     return this.inner.settle(payload, requirements);
   }

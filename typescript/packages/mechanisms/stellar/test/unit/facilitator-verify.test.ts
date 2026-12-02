@@ -26,7 +26,7 @@ import { getAddressCredentials } from "../../src/shared";
 import { createEd25519Signer } from "../../src/signer";
 import * as stellarUtils from "../../src/utils";
 import type { FacilitatorStellarSigner } from "../../src/signer";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 
 /**
  * Creates a mock transfer event for testing event validation.
@@ -167,8 +167,8 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
   let baseInvokeContractArgs: xdr.InvokeContractArgs;
   let facilitatorSigners: FacilitatorStellarSigner[];
   let facilitator: ExactStellarScheme;
-  let validPayload: PaymentPayload;
-  let validRequirements: PaymentRequirements;
+  let validPayload: PaymentPayloadV2;
+  let validRequirements: PaymentRequirementsV2;
 
   // Use a real transaction XDR from shared test (base64 encoded JSON with tx field)
   const signedTxJson =
@@ -230,7 +230,7 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
   function buildStellarPayloadFromOp(
     operation: xdr.Operation,
     options?: { includeSorobanData?: boolean },
-  ): PaymentPayload {
+  ): PaymentPayloadV2 {
     const modifiedTx = new TransactionBuilder(account, {
       fee: baseTransaction.fee,
       networkPassphrase,
@@ -349,7 +349,7 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
 
     describe("mismatching networks", () => {
       it("should reject mismatching requirement<>payload networks", async () => {
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           ...validRequirements,
           network: "eip155:84532" as never, // ❌ requirements network != payload accepted
         };
@@ -359,11 +359,11 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
 
       it("should reject when network is not a Stellar network", async () => {
         const wrongNetwork = "eip155:84532" as never; // ❌ non-Stellar network
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           ...validRequirements,
           network: wrongNetwork,
         };
-        const payload: PaymentPayload = {
+        const payload: PaymentPayloadV2 = {
           ...validPayload,
           accepted: { ...validPayload.accepted, network: wrongNetwork },
         };
@@ -396,7 +396,7 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
         .setTimeout(validRequirements.maxTimeoutSeconds)
         .build();
 
-      const modifiedStellarPayload: PaymentPayload = {
+      const modifiedStellarPayload: PaymentPayloadV2 = {
         ...validPayload,
         payload: { transaction: modifiedTx.toXDR() },
       };
@@ -918,7 +918,7 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
             .setTimeout(validRequirements.maxTimeoutSeconds)
             .build();
 
-          const modifiedStellarPayload: PaymentPayload = {
+          const modifiedStellarPayload: PaymentPayloadV2 = {
             ...validPayload,
             payload: {
               transaction: modifiedTx.toXDR(),

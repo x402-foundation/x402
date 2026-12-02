@@ -1,6 +1,6 @@
 import { generateKeyPairSigner, getTransactionDecoder, getBase64Codec } from "@solana/kit";
 import { x402ResourceServer } from "@x402/core/server";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { BatchError } from "../../src/batch-settlement/errors";
@@ -95,7 +95,7 @@ beforeAll(async () => {
   openTransaction = built.payload.deposit.transaction;
 });
 
-function requirements(amount = "1000"): PaymentRequirements {
+function requirements(amount = "1000"): PaymentRequirementsV2 {
   return {
     amount,
     asset: MINT,
@@ -348,8 +348,8 @@ describe("batch-settlement SVM", () => {
       expect(larger.extra).toMatchObject({ maxClaimChannels: 18, maxSettleChannels: 13 });
       const resourceServer = new x402ResourceServer({} as never);
       resourceServer.register(SOLANA_DEVNET_CAIP2, new BatchServerScheme({ receiverAuthorizer }));
-      const paying = (accepted: PaymentRequirements) =>
-        ({ accepted, payload: {}, x402Version: 2 }) as PaymentPayload;
+      const paying = (accepted: PaymentRequirementsV2) =>
+        ({ accepted, payload: {}, x402Version: 2 }) as PaymentPayloadV2;
       for (const [issued, held] of [
         [absent, larger],
         [larger, absent],
@@ -930,6 +930,7 @@ describe("batch-settlement SVM", () => {
       };
 
       const result = await client.schemeHooks.onPaymentResponse!({
+        outcome: "payment_required",
         paymentPayload: { accepted: requirements(), ...voucherPayment(stale) },
         paymentRequired: {
           accepts: [requirements({ network: "solana:other" }), corrective],
@@ -937,7 +938,6 @@ describe("batch-settlement SVM", () => {
           x402Version: 2,
         },
         requirements: requirements(),
-        settleResponse: { success: false },
       } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
 
       // The transport retries, now signing from the base the server proved.
@@ -998,6 +998,7 @@ describe("batch-settlement SVM", () => {
           ...(voucherState ? { voucherState } : {}),
         };
         const result = await client.schemeHooks.onPaymentResponse!({
+          outcome: "payment_required",
           paymentPayload: { accepted: requirements(), ...voucherPayment(stale) },
           paymentRequired: {
             accepts: [corrective],
@@ -1005,7 +1006,6 @@ describe("batch-settlement SVM", () => {
             x402Version: 2,
           },
           requirements: requirements(),
-          settleResponse: { success: false },
         } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
         expect(result, what).toBeUndefined();
         // The confirmed base is restored, never the server's claim.
@@ -1037,6 +1037,7 @@ describe("batch-settlement SVM", () => {
         },
       };
       const result = await client.schemeHooks.onPaymentResponse!({
+        outcome: "payment_required",
         paymentPayload: { accepted: requirements(), ...voucherPayment(stale) },
         paymentRequired: {
           accepts: [corrective],
@@ -1044,7 +1045,6 @@ describe("batch-settlement SVM", () => {
           x402Version: 2,
         },
         requirements: requirements(),
-        settleResponse: { success: false },
       } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
       expect(result).toMatchObject({ recovered: true });
       expect(await storage.get(key)).toMatchObject({ chargedCumulativeAmount: "2000" });
@@ -1071,6 +1071,7 @@ describe("batch-settlement SVM", () => {
           payment: deposit,
         });
         const result = await client.schemeHooks.onPaymentResponse!({
+          outcome: "settled",
           paymentPayload: { accepted: requirements(), ...deposit },
           requirements: requirements(),
           settleResponse: { extra, success: true },
@@ -1154,6 +1155,7 @@ describe("batch-settlement SVM", () => {
       expect(recovered).toBeUndefined();
 
       await client.schemeHooks.onPaymentResponse!({
+        outcome: "settle_failed",
         paymentPayload: {
           accepted: requirements(),
           payload: {

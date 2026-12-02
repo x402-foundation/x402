@@ -14,7 +14,7 @@ import {
   PrivateKey,
   VKey,
 } from "@evolution-sdk/evolution";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { getCardanoNetworkId } from "../../src/constants";
 import { issueMasumiRequirements as issue } from "../../src/exact/masumi/issue";
@@ -42,7 +42,7 @@ export interface IssueMasumiOptions {
 
 /** A complete Masumi 402 plus the seller that authorized it. */
 export interface IssuedMasumiRequirements {
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   extra: CardanoExtraMasumi;
   sellerAddress: string;
 }

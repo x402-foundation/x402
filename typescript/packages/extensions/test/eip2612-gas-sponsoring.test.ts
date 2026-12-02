@@ -12,7 +12,7 @@ import type {
   Eip2612GasSponsoringInfo,
   Eip2612GasSponsoringExtension,
 } from "../src/eip2612-gas-sponsoring/types";
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 
 describe("EIP-2612 Gas Sponsoring Extension", () => {
   describe("declareEip2612GasSponsoringExtension", () => {
@@ -66,7 +66,7 @@ describe("EIP-2612 Gas Sponsoring Extension", () => {
             schema: {},
           } as Eip2612GasSponsoringExtension,
         },
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractEip2612GasSponsoringInfo(payload);
       expect(result).not.toBeNull();
@@ -79,7 +79,7 @@ describe("EIP-2612 Gas Sponsoring Extension", () => {
     it("should return null when no extensions", () => {
       const payload = {
         x402Version: 2,
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractEip2612GasSponsoringInfo(payload);
       expect(result).toBeNull();
@@ -89,7 +89,7 @@ describe("EIP-2612 Gas Sponsoring Extension", () => {
       const payload = {
         x402Version: 2,
         extensions: {},
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractEip2612GasSponsoringInfo(payload);
       expect(result).toBeNull();
@@ -107,7 +107,7 @@ describe("EIP-2612 Gas Sponsoring Extension", () => {
             schema: {},
           },
         },
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractEip2612GasSponsoringInfo(payload);
       expect(result).toBeNull();

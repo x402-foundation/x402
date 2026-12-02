@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { keyPairFromSeed } from "@ton/crypto";
 import { Address, beginCell, Cell } from "@ton/core";
 import { ExactTvmScheme } from "../../../src/exact/facilitator/scheme";
@@ -489,7 +489,7 @@ function createQueuedSettlement(fixture: Awaited<ReturnType<typeof createFixture
 }
 
 async function createFixture(
-  overrides: Partial<PaymentRequirements> = {},
+  overrides: Partial<PaymentRequirementsV2> = {},
   options: {
     jettonBalance?: bigint;
     facilitatorBalance?: bigint;
@@ -499,7 +499,7 @@ async function createFixture(
 ) {
   const keyPair = keyPairFromSeed(Buffer.alloc(32, 7));
   const clientSigner = toClientTvmSigner(keyPair, { network: TVM_TESTNET });
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: TVM_TESTNET,
     amount: "10000",
@@ -526,7 +526,7 @@ async function createFixture(
     ],
     { includeStateInit: true },
   );
-  const payload: PaymentPayload = {
+  const payload: PaymentPayloadV2 = {
     x402Version: 2,
     accepted: requirements,
     payload: {

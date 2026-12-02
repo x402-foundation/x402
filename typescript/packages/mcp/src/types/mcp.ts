@@ -1,8 +1,8 @@
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequired,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
   Price,
   SettleResponse,
 } from "@x402/core/types";
@@ -100,8 +100,8 @@ export type MCPPaymentProcessResult =
   | { type: "no-payment-required" }
   | {
       type: "payment-verified";
-      paymentPayload: PaymentPayload;
-      paymentRequirements: PaymentRequirements;
+      paymentPayload: PaymentPayloadV2;
+      paymentRequirements: PaymentRequirementsV2;
     }
   | {
       type: "payment-error";
@@ -117,7 +117,7 @@ export interface MCPPaymentError {
   /** Human-readable error message */
   message: string;
   /** PaymentRequired data for 402 errors */
-  data?: PaymentRequired;
+  data?: PaymentRequiredV2;
 }
 
 /**
@@ -129,7 +129,7 @@ export interface PaymentRequiredContext {
   /** The arguments that were passed to the tool */
   arguments: Record<string, unknown>;
   /** The payment requirements from the server */
-  paymentRequired: PaymentRequired;
+  paymentRequired: PaymentRequiredV2;
 }
 
 /**
@@ -137,7 +137,7 @@ export interface PaymentRequiredContext {
  */
 export interface PaymentRequiredHookResult {
   /** Custom payment payload to use instead of auto-generated */
-  payment?: PaymentPayload;
+  payment?: PaymentPayloadV2;
   /** Skip payment and abort the call */
   abort?: boolean;
 }
@@ -187,7 +187,7 @@ export interface PaymentRequestedContext {
   /** The arguments passed to the tool */
   arguments: Record<string, unknown>;
   /** The payment requirements from the server */
-  paymentRequired: PaymentRequired;
+  paymentRequired: PaymentRequiredV2;
 }
 
 // ============================================================================
@@ -203,9 +203,9 @@ export interface ServerHookContext {
   /** The arguments passed to the tool */
   arguments: Record<string, unknown>;
   /** The resolved payment requirements */
-  paymentRequirements: PaymentRequirements;
+  paymentRequirements: PaymentRequirementsV2;
   /** The payment payload from the client */
-  paymentPayload: PaymentPayload;
+  paymentPayload: PaymentPayloadV2;
 }
 
 /**
@@ -271,7 +271,7 @@ export interface MCPToolResultWithPayment {
  */
 export interface MCPMetaWithPayment {
   [key: string]: unknown;
-  [MCP_PAYMENT_META_KEY]?: PaymentPayload;
+  [MCP_PAYMENT_META_KEY]?: PaymentPayloadV2;
 }
 
 /**
@@ -319,17 +319,17 @@ export type MCPPaymentRequiredError =
   | {
       code: typeof MCP_PAYMENT_REQUIRED_CODE;
       message: string;
-      data: PaymentRequired;
+      data: PaymentRequiredV2;
     }
   | {
       code: typeof JSONRPC_PAYMENT_REQUIRED_CODE;
       message: string;
-      data: PaymentRequired;
+      data: PaymentRequiredV2;
     }
   | {
       code: typeof JSONRPC_PAYMENT_REQUIRED_CODE;
       message: string;
-      data: { x402: PaymentRequired } & Record<string, unknown>;
+      data: { x402: PaymentRequiredV2 } & Record<string, unknown>;
     };
 
 /**

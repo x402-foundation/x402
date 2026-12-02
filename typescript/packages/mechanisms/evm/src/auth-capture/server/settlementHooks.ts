@@ -1,7 +1,7 @@
 import type {
   DeepReadonly,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
 } from "@x402/core/types";
 import type {
@@ -38,7 +38,7 @@ export interface AuthCaptureSettlementHooksConfig {
  * @returns Collect payload when the shape matches.
  */
 function asCollectPayload(
-  payload: DeepReadonly<PaymentPayload>["payload"],
+  payload: DeepReadonly<PaymentPayloadV2>["payload"],
 ): AuthCaptureCollectPayload | undefined {
   return isAuthCaptureCollectPayload(payload) ? payload : undefined;
 }
@@ -92,7 +92,7 @@ export class AuthCaptureSettlementHooks {
 
     if (ctx.phase === "cancel") {
       if (extra.paymentFlow !== "escrow") return;
-      const requirements = ctx.requirements as PaymentRequirements;
+      const requirements = ctx.requirements as PaymentRequirementsV2;
       const paymentInfo = paymentInfoFromCollect(collect, requirements, extra);
       const chainId = getEvmChainId(ctx.requirements.network);
       return buildVoidEnrichment({
@@ -111,7 +111,7 @@ export class AuthCaptureSettlementHooks {
     if (extra.paymentFlow === "authorization") {
       return buildChargeCompletionEnrichment({
         collect,
-        requirements: ctx.requirements as PaymentRequirements,
+        requirements: ctx.requirements as PaymentRequirementsV2,
         extra,
         signer,
         chainId,
@@ -120,8 +120,8 @@ export class AuthCaptureSettlementHooks {
     }
 
     if (extra.paymentFlow === "escrow" && extra.captureMode !== "deferred") {
-      const requirements = ctx.requirements as PaymentRequirements;
-      const authorizeRequirements: PaymentRequirements = {
+      const requirements = ctx.requirements as PaymentRequirementsV2;
+      const authorizeRequirements: PaymentRequirementsV2 = {
         ...requirements,
         amount: signedCollectAmount(collect),
       };
@@ -151,7 +151,7 @@ export class AuthCaptureSettlementHooks {
    */
   async settleOnCancel(
     context: VerifiedPaymentCanceledContext,
-  ): Promise<PaymentRequirements | void> {
+  ): Promise<PaymentRequirementsV2 | void> {
     if (!context.settledPhases.includes("before-handler")) return;
     const extraParsed = parseAuthCaptureExtra(context.requirements.extra);
     if ("error" in extraParsed) return;
@@ -159,7 +159,7 @@ export class AuthCaptureSettlementHooks {
     if (extra.paymentFlow !== "escrow") return;
     const mode = authorizerMode(extra.receiverAuthorizer, this.config.receiverAuthorizerSigner);
     if (mode === "collect-only") return;
-    return context.requirements as PaymentRequirements;
+    return context.requirements as PaymentRequirementsV2;
   }
 
   /**
@@ -212,7 +212,7 @@ export class AuthCaptureSettlementHooks {
     // Core passes the original collect envelope to hooks, not the enriched settle payload.
     const raw = ctx.paymentPayload.payload as Record<string, unknown>;
     const paymentInfo = collect
-      ? paymentInfoFromCollect(collect, ctx.requirements as PaymentRequirements, extra)
+      ? paymentInfoFromCollect(collect, ctx.requirements as PaymentRequirementsV2, extra)
       : (raw.paymentInfo as PaymentInfoStruct | undefined);
     if (!paymentInfo) return;
     const hash = computePaymentInfoHash(
@@ -253,7 +253,7 @@ export class AuthCaptureSettlementHooks {
   ): Promise<void> {
     const paymentInfo = paymentInfoFromCollect(
       collect,
-      ctx.requirements as PaymentRequirements,
+      ctx.requirements as PaymentRequirementsV2,
       extra,
     );
     const chainId = getEvmChainId(ctx.requirements.network);

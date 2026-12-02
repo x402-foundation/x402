@@ -16,8 +16,8 @@
  */
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   VerifyResponse,
   SettleResponse,
@@ -130,8 +130,8 @@ export class ExactCantonScheme implements SchemeNetworkFacilitator {
    * @returns Whether the payment is valid, with the proven payer or a reason.
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const r = await verifyInlineTransfer(payload, requirements, this.signer, this.options);
     if (r.ok) {
@@ -154,8 +154,8 @@ export class ExactCantonScheme implements SchemeNetworkFacilitator {
    * @returns The settlement result: on success the on-ledger updateId.
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const network = requirements.network;
     const earlier = await this.earlierRelay(payload, requirements);
@@ -218,8 +218,8 @@ export class ExactCantonScheme implements SchemeNetworkFacilitator {
    * @returns The earlier relay with the proven payer, an unverifiable one, or undefined.
    */
   private async earlierRelay(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<
     | { status: "found"; key: string; record: PendingSubmission; payer: string }
     | { status: "unverifiable"; key: string; payer: string }
@@ -261,7 +261,7 @@ export class ExactCantonScheme implements SchemeNetworkFacilitator {
     key: string,
     record: PendingSubmission,
     payer: string,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const network = requirements.network;
     await this.pendingStore.delete(key);

@@ -12,7 +12,7 @@ import type {
   Erc20ApprovalGasSponsoringInfo,
   Erc20ApprovalGasSponsoringExtension,
 } from "../src/erc20-approval-gas-sponsoring/types";
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 
 describe("ERC-20 Approval Gas Sponsoring Extension", () => {
   describe("declareErc20ApprovalGasSponsoringExtension", () => {
@@ -85,7 +85,7 @@ describe("ERC-20 Approval Gas Sponsoring Extension", () => {
             schema: {},
           } as Erc20ApprovalGasSponsoringExtension,
         },
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractErc20ApprovalGasSponsoringInfo(payload);
       expect(result).not.toBeNull();
@@ -98,7 +98,7 @@ describe("ERC-20 Approval Gas Sponsoring Extension", () => {
     it("should return null when no extensions", () => {
       const payload = {
         x402Version: 2,
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractErc20ApprovalGasSponsoringInfo(payload);
       expect(result).toBeNull();
@@ -108,7 +108,7 @@ describe("ERC-20 Approval Gas Sponsoring Extension", () => {
       const payload = {
         x402Version: 2,
         extensions: {},
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractErc20ApprovalGasSponsoringInfo(payload);
       expect(result).toBeNull();
@@ -126,7 +126,7 @@ describe("ERC-20 Approval Gas Sponsoring Extension", () => {
             schema: {},
           },
         },
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractErc20ApprovalGasSponsoringInfo(payload);
       expect(result).toBeNull();
@@ -148,7 +148,7 @@ describe("ERC-20 Approval Gas Sponsoring Extension", () => {
             schema: {},
           },
         },
-      } as unknown as PaymentPayload;
+      } as unknown as PaymentPayloadV2;
 
       const result = extractErc20ApprovalGasSponsoringInfo(payload);
       expect(result).toBeNull();

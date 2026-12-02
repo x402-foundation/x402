@@ -4,7 +4,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { x402MCPClient } from "../../src";
-import type { PaymentRequired, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 import { x402Client } from "@x402/core/client";
 
 const NETWORK = "eip155:84532";
@@ -12,7 +16,7 @@ const USDC = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; // stands in for a de
 const PAY_TO = "0x1111111111111111111111111111111111111111";
 const ATTACKER = "0x2222222222222222222222222222222222222222";
 
-const accept = (overrides: Partial<PaymentRequirements> = {}): PaymentRequirements => ({
+const accept = (overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 => ({
   scheme: "exact",
   network: NETWORK,
   amount: "10000", // $0.01
@@ -23,14 +27,14 @@ const accept = (overrides: Partial<PaymentRequirements> = {}): PaymentRequiremen
   ...overrides,
 });
 
-const paymentRequired = (overrides: Partial<PaymentRequirements> = {}): PaymentRequired => ({
+const paymentRequired = (overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequiredV2 => ({
   x402Version: 2,
   accepts: [accept(overrides)],
   error: "Payment required",
   resource: { url: "mcp://tool/quote", description: "Quote", mimeType: "application/json" },
 });
 
-const asToolError = (pr: PaymentRequired) => ({
+const asToolError = (pr: PaymentRequiredV2) => ({
   content: [{ type: "text" as const, text: JSON.stringify(pr) }],
   isError: true as const,
 });

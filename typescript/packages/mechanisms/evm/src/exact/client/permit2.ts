@@ -1,4 +1,4 @@
-import { PaymentRequirements, PaymentPayloadResult } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadResult } from "@x402/core/types";
 import { encodeFunctionData, getAddress } from "viem";
 import {
   PERMIT2_ADDRESS,
@@ -24,8 +24,8 @@ const MAX_UINT256 = BigInt("0xffffffffffffffffffffffffffffffffffffffffffffffffff
  */
 export async function createPermit2Payload(
   signer: ClientEvmSigner,
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
 ): Promise<PaymentPayloadResult> {
   return createPermit2PayloadForProxy(
     x402ExactPermit2ProxyAddress,

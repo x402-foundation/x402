@@ -13,7 +13,7 @@ export interface OpenChannel {
 /** A payment the client has built and not yet heard back about. */
 export type PendingPayment = {
   payload: Extract<BatchPayload, { type: "authorization" | "deposit" | "voucher" }>;
-  x402Version: number;
+  x402Version: 2;
 };
 
 /** An in-flight payment plus the confirmed allocation to restore if it is rejected. */

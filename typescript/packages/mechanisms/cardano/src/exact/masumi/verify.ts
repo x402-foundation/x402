@@ -1,4 +1,4 @@
-import type { PaymentRequirements, ResourceInfo } from "@x402/core/types";
+import type { PaymentRequirementsV2, ResourceInfo } from "@x402/core/types";
 
 import {
   ERR_MASUMI_AGENT_IDENTIFIER,
@@ -348,7 +348,7 @@ function verifyMasumiTermDeadlines(
  */
 export async function verifyMasumiAuthorization(
   extra: CardanoExtraMasumi,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   options: MasumiAuthorizationOptions = {},
 ): Promise<
   | { ok: true; escrowAddress: string; termsDigest: string }
@@ -536,7 +536,7 @@ export async function verifyMasumiAuthorization(
  */
 export async function verifyMasumiLock(
   rawExtra: unknown,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   decoded: DecodedCardanoTransaction,
   context: MasumiVerifyContext,
 ): Promise<MasumiLockCheck> {

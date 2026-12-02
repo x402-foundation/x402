@@ -8,7 +8,7 @@ import * as Errors from "../../src/exact/facilitator/errors";
 import { ExactSvmSchemeV1 } from "../../src/exact/v1/facilitator/scheme";
 import { SettlementCache } from "../../src/settlement-cache";
 import type { FacilitatorSvmSigner } from "../../src/signer";
-import type { PaymentRequirements, PaymentPayload } from "@x402/core/types";
+import type { PaymentRequirementsV2, PaymentPayloadV2 } from "@x402/core/types";
 import type { PaymentPayloadV1, PaymentRequirementsV1 } from "@x402/core/types/v1";
 import {
   LIGHTHOUSE_PROGRAM_ADDRESS,
@@ -44,7 +44,7 @@ function makeComputeLimitData(units: number): Uint8Array {
   return new Uint8Array(buf);
 }
 
-function v2Requirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function v2Requirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: SOLANA_DEVNET_CAIP2,
@@ -59,8 +59,8 @@ function v2Requirements(overrides: Partial<PaymentRequirements> = {}): PaymentRe
 
 function v2Payment(
   transaction: string,
-  acceptedOverrides: Partial<PaymentRequirements> = {},
-): PaymentPayload {
+  acceptedOverrides: Partial<PaymentRequirementsV2> = {},
+): PaymentPayloadV2 {
   const accepted = v2Requirements(acceptedOverrides);
   return {
     x402Version: 2,
@@ -148,7 +148,7 @@ describe("ExactSvmScheme", () => {
     it("should reject if scheme does not match", async () => {
       const facilitator = new ExactSvmScheme(mockSigner);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         resource: {
           url: "http://example.com/protected",
@@ -169,7 +169,7 @@ describe("ExactSvmScheme", () => {
         },
       };
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -188,7 +188,7 @@ describe("ExactSvmScheme", () => {
     it("should reject if network does not match", async () => {
       const facilitator = new ExactSvmScheme(mockSigner);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         resource: {
           url: "http://example.com/protected",
@@ -209,7 +209,7 @@ describe("ExactSvmScheme", () => {
         },
       };
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2, // Devnet
         asset: USDC_DEVNET_ADDRESS,
@@ -229,7 +229,7 @@ describe("ExactSvmScheme", () => {
     it("should reject if feePayer is missing", async () => {
       const facilitator = new ExactSvmScheme(mockSigner);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         resource: {
           url: "http://example.com/protected",
@@ -250,7 +250,7 @@ describe("ExactSvmScheme", () => {
         },
       };
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -269,7 +269,7 @@ describe("ExactSvmScheme", () => {
     it("should reject if feePayer is not managed by this facilitator", async () => {
       const facilitator = new ExactSvmScheme(mockSigner);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         resource: {
           url: "http://example.com/protected",
@@ -290,7 +290,7 @@ describe("ExactSvmScheme", () => {
         },
       };
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -309,7 +309,7 @@ describe("ExactSvmScheme", () => {
     it("should reject if transaction cannot be decoded", async () => {
       const facilitator = new ExactSvmScheme(mockSigner);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         resource: {
           url: "http://example.com/protected",
@@ -330,7 +330,7 @@ describe("ExactSvmScheme", () => {
         },
       };
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -1266,7 +1266,7 @@ describe("ExactSvmScheme", () => {
     it("should fail settlement if verification fails", async () => {
       const facilitator = new ExactSvmScheme(mockSigner);
 
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         resource: {
           url: "http://example.com/protected",
@@ -1287,7 +1287,7 @@ describe("ExactSvmScheme", () => {
         },
       };
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -1332,7 +1332,7 @@ describe("ExactSvmScheme", () => {
             extra: { feePayer: "FeePayer1111111111111111111111111111" },
           },
           payload: { transaction: "base64transaction==" },
-        } as unknown as PaymentPayload,
+        } as unknown as PaymentPayloadV2,
         {
           scheme: "exact",
           network: SOLANA_DEVNET_CAIP2,
@@ -1341,7 +1341,7 @@ describe("ExactSvmScheme", () => {
           payTo: "PayToAddress11111111111111111111111111",
           maxTimeoutSeconds: 3600,
           extra: { feePayer: "FeePayer1111111111111111111111111111" },
-        } as PaymentRequirements,
+        } as PaymentRequirementsV2,
       );
 
       expect(result.success).toBe(false);
@@ -1365,7 +1365,7 @@ describe("ExactSvmScheme", () => {
       vi.restoreAllMocks();
     });
 
-    function makePayload(transaction: string): PaymentPayload {
+    function makePayload(transaction: string): PaymentPayloadV2 {
       return {
         x402Version: 2,
         resource: {
@@ -1386,7 +1386,7 @@ describe("ExactSvmScheme", () => {
       };
     }
 
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,

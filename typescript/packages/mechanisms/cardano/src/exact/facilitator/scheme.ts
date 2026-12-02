@@ -1,7 +1,7 @@
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -293,8 +293,8 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @returns A verify response describing success or failure.
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const result = await this.runVerification(payload, requirements);
     return result.response;
@@ -318,8 +318,8 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @returns A settle response describing success, pending or failure.
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const network = payload.accepted.network;
     const fail = (
@@ -526,8 +526,8 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @returns A verify response describing success or failure.
    */
   protected async verifyBroadcast(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const result = await this.runVerification(payload, requirements, { alreadyBroadcast: true });
     return result.response;
@@ -558,14 +558,14 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @returns Result describing success or a precise failure reason.
    */
   protected async runMethodSpecificChecks(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     decoded: DecodedCardanoTransaction,
     context: {
       payload: ExactCardanoPayload;
       payer: string;
       coinsPerUtxoByte?: bigint;
       validateRegistryClaim?: MasumiRegistryValidator;
-      resource?: PaymentPayload["resource"];
+      resource?: PaymentPayloadV2["resource"];
       validateCustomDeployment?: MasumiDeploymentValidator;
     },
   ): Promise<{ ok: true } | { ok: false; reason: string; detail?: string }> {
@@ -604,8 +604,8 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @returns The resolved state, or why it could not be derived.
    */
   private resolvePaymentState(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): { ok: true; state: ResolvedPayment } | { ok: false; reason: string; message?: string } {
     let cardanoPayload: ExactCardanoPayload;
     try {
@@ -644,8 +644,8 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @returns The verify response plus, on success, the resolved payment state.
    */
   private async runVerification(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     options: { alreadyBroadcast?: boolean } = {},
   ): Promise<{ response: VerifyResponse; verified?: VerifiedPayment }> {
     try {
@@ -1304,7 +1304,7 @@ export class ExactCardanoScheme implements SchemeNetworkFacilitator {
    * @param requirements - Accepted payment requirements.
    * @returns Canonical terms digest, or undefined for another transfer method.
    */
-  private masumiTermsDigest(requirements: PaymentRequirements): string | undefined {
+  private masumiTermsDigest(requirements: PaymentRequirementsV2): string | undefined {
     const extra = requirements.extra as CardanoExtra | undefined;
     if (extra?.assetTransferMethod !== ASSET_TRANSFER_METHOD_MASUMI) return undefined;
     const schema = validateMasumiExtra(extra, requirements.network);

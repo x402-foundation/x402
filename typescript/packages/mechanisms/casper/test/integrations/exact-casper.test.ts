@@ -29,8 +29,8 @@ import {
 } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -74,8 +74,8 @@ class CasperFacilitatorClient implements FacilitatorClient {
    * @returns Verify response.
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -88,8 +88,8 @@ class CasperFacilitatorClient implements FacilitatorClient {
    * @returns Settle response.
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -123,8 +123,8 @@ function createMockFacilitatorSigner(
 }
 
 function buildPaymentRequirements(
-  overrides: Partial<PaymentRequirements> = {},
-): PaymentRequirements {
+  overrides: Partial<PaymentRequirementsV2> = {},
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: NETWORK,
@@ -338,8 +338,8 @@ describe("Casper integration", () => {
 
       const verified = secondResult as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
       expect(verified.paymentPayload.accepted.network).toBe(NETWORK);
       expect(verified.paymentRequirements.asset).toBe(ASSET);

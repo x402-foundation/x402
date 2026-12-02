@@ -1,7 +1,7 @@
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
 } from "@x402/core/types";
 import type { FacilitatorClient } from "@x402/core/server";
@@ -394,7 +394,7 @@ export class BatchSettlementChannelManager {
         ? await signClaimBatch(authorizerSigner, claims, this.network)
         : undefined;
 
-    const paymentPayload: PaymentPayload = {
+    const paymentPayload: PaymentPayloadV2 = {
       x402Version: 2,
       accepted: this.buildPaymentRequirements(),
       payload: {
@@ -786,7 +786,7 @@ export class BatchSettlementChannelManager {
       ? await signClaimBatch(authorizerSigner, claims, this.network)
       : undefined;
 
-    const paymentPayload: PaymentPayload = {
+    const paymentPayload: PaymentPayloadV2 = {
       x402Version: 2,
       accepted: this.buildPaymentRequirements(),
       payload: {
@@ -813,7 +813,7 @@ export class BatchSettlementChannelManager {
    *
    * @returns Payload with `type: "settle"` and receiver/token fields.
    */
-  private buildSettlePaymentPayload(): PaymentPayload {
+  private buildSettlePaymentPayload(): PaymentPayloadV2 {
     return {
       x402Version: 2,
       accepted: this.buildPaymentRequirements(),
@@ -830,7 +830,7 @@ export class BatchSettlementChannelManager {
    *
    * @returns Requirements describing batched operations for this manager.
    */
-  private buildPaymentRequirements(): PaymentRequirements {
+  private buildPaymentRequirements(): PaymentRequirementsV2 {
     return {
       scheme: BATCH_SETTLEMENT_SCHEME,
       network: this.network,

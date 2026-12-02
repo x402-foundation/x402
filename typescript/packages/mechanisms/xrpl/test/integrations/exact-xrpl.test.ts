@@ -2,13 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { Wallet } from "xrpl";
 import { ExactXrplScheme } from "../../src/exact/facilitator/scheme";
 import { invoiceIdToInvoiceIdField } from "../../src";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import type { Payment } from "xrpl";
 
 const payerWallet = Wallet.fromSeed("sEdTM1uX8pu2do5XvTnutH6HsouMaM2");
 const invoiceId = "INV-2026-XRPL-SETTLE";
 
-const requirements: PaymentRequirements = {
+const requirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "xrpl:1",
   asset: "XRP",
@@ -18,7 +18,7 @@ const requirements: PaymentRequirements = {
   extra: { areFeesSponsored: false, invoiceId },
 };
 
-function payload(): PaymentPayload {
+function payload(): PaymentPayloadV2 {
   const tx: Payment = {
     TransactionType: "Payment",
     Account: payerWallet.classicAddress,

@@ -112,7 +112,11 @@ export class BuilderCodeFacilitatorExtension implements FacilitatorExtension {
    * @returns Hex-encoded ERC-8021 builder-code calldata suffix, or undefined when no attribution or metadata is present
    */
   buildDataSuffix(ctx: DataSuffixContext): Hex | undefined {
-    const clientExt = extractClientExtension(ctx.paymentPayload.extensions);
+    const rawExtensions =
+      "extensions" in ctx.paymentPayload
+        ? (ctx.paymentPayload.extensions as Record<string, unknown> | undefined)
+        : undefined;
+    const clientExt = extractClientExtension(rawExtensions);
     // v1 payloads omit `a`: the resource-server echo gate does not run on v1.
     const a =
       ctx.paymentPayload.x402Version === 2 &&

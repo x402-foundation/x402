@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { wrapFetchWithPayment, wrapFetchWithPaymentFromConfig } from "./index";
 import type { x402Client, x402HTTPClient, x402ClientConfig } from "@x402/core/client";
-import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { ResponseBodyTooLargeError } from "@x402/core/http";
 
 // Mock the @x402/core/client module
@@ -29,7 +29,7 @@ describe("wrapFetchWithPayment()", () => {
   let mockClient: x402Client;
   let wrappedFetch: ReturnType<typeof wrapFetchWithPayment>;
 
-  const validPaymentRequired: PaymentRequired = {
+  const validPaymentRequired: PaymentRequiredV2 = {
     x402Version: 2,
     resource: {
       url: "https://api.example.com/resource",
@@ -45,11 +45,11 @@ describe("wrapFetchWithPayment()", () => {
         payTo: "0x1234567890123456789012345678901234567890",
         maxTimeoutSeconds: 300,
         extra: {},
-      } as PaymentRequirements,
+      } as PaymentRequirementsV2,
     ],
   };
 
-  const validPaymentPayload: PaymentPayload = {
+  const validPaymentPayload: PaymentPayloadV2 = {
     x402Version: 2,
     resource: validPaymentRequired.resource,
     accepted: validPaymentRequired.accepts[0],
@@ -235,12 +235,12 @@ describe("wrapFetchWithPayment()", () => {
     const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
     const successResponse = createResponse(200, { data: "success" });
 
-    const v1PaymentRequired: PaymentRequired = {
+    const v1PaymentRequired: PaymentRequiredV2 = {
       ...validPaymentRequired,
       x402Version: 1,
     };
 
-    const v1PaymentPayload: PaymentPayload = {
+    const v1PaymentPayload: PaymentPayloadV2 = {
       ...validPaymentPayload,
       x402Version: 1,
     };
@@ -678,7 +678,7 @@ describe("wrapFetchWithPayment()", () => {
       MockX402HTTPClient.prototype.processPaymentResult as ReturnType<typeof vi.fn>
     ).mockImplementation(
       async (
-        _payload: PaymentPayload,
+        _payload: PaymentPayloadV2,
         getResponseHeader: (name: string) => string | null,
         status: number,
       ) => {
@@ -710,7 +710,7 @@ describe("wrapFetchWithPayment()", () => {
       .mockResolvedValueOnce({ recovered: true })
       .mockImplementationOnce(
         async (
-          _payload: PaymentPayload,
+          _payload: PaymentPayloadV2,
           getRetryHeader: (name: string) => string | null,
           status: number,
         ) => {

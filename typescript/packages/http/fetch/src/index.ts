@@ -207,9 +207,12 @@ export type {
 } from "@x402/core/client";
 export { decodePaymentResponseHeader, ResponseBodyTooLargeError } from "@x402/core/http";
 export type {
-  Network,
   PaymentPayload,
   PaymentRequired,
   PaymentRequirements,
+  Network,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
 } from "@x402/core/types";

@@ -1,4 +1,4 @@
-import type { PaymentPayload, PaymentRequired, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2, SettleResponse } from "@x402/core/types";
 import { parsePaymentRequired } from "@x402/core/schemas";
 import {
   MCP_PAYMENT_META_KEY,
@@ -31,7 +31,7 @@ export function isObject(value: unknown): value is Record<string, unknown> {
  * @param value - The value to check
  * @returns True if value is a PaymentPayload structure
  */
-function isPaymentPayloadStructure(value: unknown): value is PaymentPayload {
+function isPaymentPayloadStructure(value: unknown): value is PaymentPayloadV2 {
   if (!isObject(value)) {
     return false;
   }
@@ -58,7 +58,7 @@ function isSettleResponseStructure(value: unknown): value is SettleResponse {
  * @param value - The value to check
  * @returns True if value is a PaymentRequired structure
  */
-function isPaymentRequiredStructure(value: unknown): value is PaymentRequired {
+function isPaymentRequiredStructure(value: unknown): value is PaymentRequiredV2 {
   if (!isObject(value)) {
     return false;
   }
@@ -82,7 +82,7 @@ function isPaymentRequiredStructure(value: unknown): value is PaymentRequired {
  */
 export function extractPaymentFromMeta(
   params: MCPRequestParamsWithMeta | undefined,
-): PaymentPayload | null {
+): PaymentPayloadV2 | null {
   if (!params?._meta) {
     return null;
   }
@@ -110,7 +110,7 @@ export function extractPaymentFromMeta(
  */
 export function attachPaymentToMeta(
   params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> },
-  paymentPayload: PaymentPayload,
+  paymentPayload: PaymentPayloadV2,
 ): MCPRequestParamsWithMeta {
   return {
     ...params,
@@ -183,7 +183,7 @@ export function attachPaymentResponseToMeta(
  * @returns JSON-RPC error object
  */
 export function createPaymentRequiredError(
-  paymentRequired: PaymentRequired,
+  paymentRequired: PaymentRequiredV2,
   message?: string,
 ): MCPPaymentRequiredError {
   return {
@@ -199,7 +199,7 @@ export function createPaymentRequiredError(
  * @param error - The error object from a JSON-RPC response
  * @returns The PaymentRequired if this is a 402 error, null otherwise
  */
-export function extractPaymentRequiredFromError(error: unknown): PaymentRequired | null {
+export function extractPaymentRequiredFromError(error: unknown): PaymentRequiredV2 | null {
   if (!isObject(error)) {
     return null;
   }
@@ -217,7 +217,7 @@ export function extractPaymentRequiredFromError(error: unknown): PaymentRequired
 
   // parsePaymentRequired yields the schema (V1 | V2) union; cast to the transport PaymentRequired type
   const result = parsePaymentRequired(data);
-  return result.success ? (result.data as PaymentRequired) : null;
+  return result.success ? (result.data as PaymentRequiredV2) : null;
 }
 
 /**

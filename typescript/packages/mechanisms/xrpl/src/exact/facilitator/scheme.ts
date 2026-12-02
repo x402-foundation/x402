@@ -30,8 +30,8 @@ import { SettlementCache } from "../../settlement-cache";
 import type { XrplAssetTransferMethod, XrplFacilitatorOptions } from "../../types";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -86,8 +86,8 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    * @returns Verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     let payer = "";
     try {
@@ -181,8 +181,8 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    * @returns Settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const verification = await this.verify(payload, requirements);
     if (!verification.isValid) {
@@ -260,8 +260,8 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    * @returns Invalid reason, if validation fails
    */
   private verifyEnvelope(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): string | undefined {
     if (payload.x402Version !== 2) {
       return "invalid_x402_version";
@@ -322,7 +322,7 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    */
   private verifyPaymentTransactionStructure(
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): string | undefined {
     const expectedDestination = requireClassicAddress(requirements.payTo, "payTo");
     if (transaction.Destination !== expectedDestination) {
@@ -389,7 +389,7 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    */
   private verifyXrpAmount(
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): string | undefined {
     const destinationAmount = getDestinationAmount(transaction);
     if (typeof destinationAmount !== "string" || !/^\d+$/.test(destinationAmount)) {
@@ -422,7 +422,7 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    */
   private verifyIouAmount(
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): string | undefined {
     const destinationAmount = getDestinationAmount(transaction);
     if (!isIssuedCurrencyAmount(destinationAmount)) {
@@ -470,7 +470,7 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    */
   private verifyInvoiceBinding(
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): string | undefined {
     if (transaction.Memos !== undefined) {
       return "invalid_exact_xrpl_payload_memos_not_allowed";
@@ -519,7 +519,7 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    */
   private verifyLedgerExpiry(
     transaction: Transaction,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     currentLedgerIndex: number,
   ): string | undefined {
     if (typeof transaction.LastLedgerSequence !== "number") {
@@ -655,7 +655,7 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
    */
   private async verifySimulation(
     signedTxBlob: string,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<string | undefined> {
     const result = await simulateSignedTransaction(
       signedTxBlob,

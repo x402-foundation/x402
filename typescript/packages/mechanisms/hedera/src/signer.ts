@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 // `@hiero-ledger/proto` must stay pinned in lockstep with `@hiero-ledger/sdk`
 // `parseMirrorKey` below relies on the SDK's internal `Key._fromProtobufKey`,
 // so re-check its availability whenever either dependency is bumped.
@@ -37,7 +37,7 @@ export type ClientHederaSigner = {
    * @param requirements - Chosen payment requirements
    * @returns Base64 transaction
    */
-  createPartiallySignedTransferTransaction(requirements: PaymentRequirements): Promise<string>;
+  createPartiallySignedTransferTransaction(requirements: PaymentRequirementsV2): Promise<string>;
 
   /**
    * Optional hook that obtains an executor authorization for a
@@ -54,7 +54,7 @@ export type ClientHederaSigner = {
    * @returns Executor contract id and its authorization
    */
   createTransferExecutorAuthorization?(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<HederaTransferExecutorAuthorization>;
 };
 
@@ -381,7 +381,7 @@ export function createClientHederaSigner(
   return {
     accountId: parsedAccountId.toString(),
     createPartiallySignedTransferTransaction: async (
-      requirements: PaymentRequirements,
+      requirements: PaymentRequirementsV2,
     ): Promise<string> => {
       assertSupportedHederaNetwork(requirements.network);
       const feePayer = requirements.extra?.feePayer;

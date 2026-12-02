@@ -1,8 +1,13 @@
 import {
   x402ResourceServer,
+  InitializedResourceServer,
+  ServerInitState,
+  serverInitStateBrand,
   SettlementOverrides,
   SkipHandlerDirective,
   PaymentCancellationDispatcher,
+  BeforeHandlerFlowName,
+  CompletedBeforeHandlerSettlement,
   CompletedSettlement,
   SettlePhase,
   resolvePaymentFlow,
@@ -15,20 +20,32 @@ import {
   encodePaymentResponseHeader,
 } from ".";
 import {
-  PaymentPayload,
-  PaymentRequired,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+  SettleFailureResponse,
   SettleResponse,
+  SettleSuccessResponse,
   SettleError,
   FacilitatorResponseError,
   Price,
   Network,
-  PaymentRequirements,
+  PaymentRequirementsV2,
 } from "../types";
 import { x402Version } from "..";
 
 export const SETTLEMENT_OVERRIDES_HEADER = "Settlement-Overrides";
 
 export const PAYMENT_REQUIRED_CACHE_CONTROL = "no-store";
+
+/**
+ * An HTTP resource server that has completed {@link x402HTTPResourceServer.initialize}.
+ */
+export type InitializedHTTPResourceServer = x402HTTPResourceServer<"initialized">;
+
+/**
+ * An HTTP resource server that has not yet completed {@link x402HTTPResourceServer.initialize}.
+ */
+export type UninitializedHTTPResourceServer = x402HTTPResourceServer<"uninitialized">;
 
 /**
  * Appends the `private` directive to an existing Cache-Control header value.
@@ -101,7 +118,7 @@ export interface PaywallConfig {
  * Paywall provider interface for generating HTML
  */
 export interface PaywallProvider {
-  generateHtml(paymentRequired: PaymentRequired, config?: PaywallConfig): string;
+  generateHtml(paymentRequired: PaymentRequiredV2, config?: PaywallConfig): string;
 }
 
 /**
@@ -229,6 +246,14 @@ export function checkIfBazaarNeeded(routes: RoutesConfig): boolean {
 }
 
 /**
+ * Mutually exclusive directive returned by a protected-request hook.
+ */
+export type ProtectedRequestHookResult =
+  | void
+  | { grantAccess: true; abort?: never; reason?: never }
+  | { abort: true; reason: string; grantAccess?: never };
+
+/**
  * Hook that runs on every request to a protected route, before payment processing.
  * Can grant access without payment, deny the request, or continue to payment flow.
  *
@@ -240,14 +265,14 @@ export function checkIfBazaarNeeded(routes: RoutesConfig): boolean {
 export type ProtectedRequestHook = (
   context: HTTPRequestContext,
   routeConfig: RouteConfig,
-) => Promise<void | { grantAccess: true } | { abort: true; reason: string }>;
+) => Promise<ProtectedRequestHookResult>;
 
 export interface HTTPResourceServerExtensionHooks {
   onProtectedRequest?: (
     declaration: unknown,
     context: HTTPRequestContext,
     routeConfig: RouteConfig,
-  ) => Promise<void | { grantAccess: true } | { abort: true; reason: string }>;
+  ) => Promise<ProtectedRequestHookResult>;
 }
 
 export interface ResourceServerTransportExtensionHooks {
@@ -289,43 +314,57 @@ export interface HTTPTransportContext {
 }
 
 /**
- * HTTP response instructions for the framework middleware
+ * HTTP response instructions for the framework middleware.
+ * When `isHtml` is `true`, `body` is guaranteed to be a `string`.
  */
-export interface HTTPResponseInstructions {
-  status: number;
-  headers: Record<string, string>;
-  body?: unknown; // e.g. Paywall for web browser requests, but could be any other type
-  isHtml?: boolean; // e.g. if body is a paywall, then isHtml is true
+export type HTTPResponseInstructions =
+  | {
+      status: number;
+      headers: Record<string, string>;
+      isHtml: true;
+      body: string;
+    }
+  | {
+      status: number;
+      headers: Record<string, string>;
+      isHtml?: false;
+      body?: unknown;
+    };
+
+interface HTTPProcessPaymentVerifiedBase {
+  type: "payment-verified";
+  cancellationDispatcher: PaymentCancellationDispatcher;
+  paymentPayload: PaymentPayloadV2;
+  paymentRequirements: PaymentRequirementsV2;
+  declaredExtensions?: Record<string, unknown>;
 }
 
 /**
- * Result of processing an HTTP request for payment
+ * Result of processing an HTTP request for payment.
  */
 export type HTTPProcessResult =
   | { type: "no-payment-required" }
-  | {
-      type: "payment-verified";
-      cancellationDispatcher: PaymentCancellationDispatcher;
-      beforeHandlerSettlement?: CompletedSettlement;
-      paymentPayload: PaymentPayload;
-      paymentRequirements: PaymentRequirements;
-      declaredExtensions?: Record<string, unknown>;
-    }
-  | { type: "payment-error"; response: HTTPResponseInstructions };
+  | (HTTPProcessPaymentVerifiedBase & {
+      paymentFlow: "authorization";
+      beforeHandlerSettlement?: never;
+    })
+  | (HTTPProcessPaymentVerifiedBase & {
+      paymentFlow: BeforeHandlerFlowName;
+      beforeHandlerSettlement: CompletedBeforeHandlerSettlement;
+    })
+  | { type: "payment-error"; response: HTTPResponseInstructions }
+  | { type: "payment-handled"; response: HTTPResponseInstructions };
 
 /**
  * Result of processSettlement
  */
-export type ProcessSettleSuccessResponse = SettleResponse & {
-  success: true;
+export type ProcessSettleSuccessResponse = SettleSuccessResponse & {
   headers: Record<string, string>;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
 };
 
-export type ProcessSettleFailureResponse = SettleResponse & {
-  success: false;
+export type ProcessSettleFailureResponse = SettleFailureResponse & {
   errorReason: string;
-  errorMessage?: string;
   headers: Record<string, string>;
   response: HTTPResponseInstructions;
 };
@@ -408,27 +447,39 @@ const PAYWALL_PACKAGE = "@x402/paywall";
  * Network handler exported by @x402/paywall (its PaywallNetworkHandler)
  */
 interface PaywallNetworkHandler {
-  supports(requirement: PaymentRequirements): boolean;
+  supports(requirement: PaymentRequirementsV2): boolean;
   generateHtml(
-    requirement: PaymentRequirements,
-    paymentRequired: PaymentRequired,
+    requirement: PaymentRequirementsV2,
+    paymentRequired: PaymentRequiredV2,
     config: PaywallConfig,
   ): string;
 }
 
+type DefaultPaywallState =
+  | { status: "unloaded" }
+  | { status: "loading"; promise: Promise<void> }
+  | { status: "loaded"; handlers: PaywallNetworkHandler[] }
+  | { status: "unavailable" };
+
 /**
- * HTTP-enhanced x402 resource server
- * Provides framework-agnostic HTTP protocol handling
+ * HTTP-enhanced x402 resource server.
+ * Provides framework-agnostic HTTP protocol handling.
+ *
+ * Call {@link initialize} to transition from `"uninitialized"` to
+ * {@link InitializedHTTPResourceServer} before processing HTTP requests or
+ * settling payments.
  */
-export class x402HTTPResourceServer {
-  private ResourceServer: x402ResourceServer;
+export class x402HTTPResourceServer<TState extends ServerInitState = "uninitialized"> {
+  declare readonly [serverInitStateBrand]: TState;
+
+  private ResourceServer: x402ResourceServer<ServerInitState>;
   private compiledRoutes: CompiledRoute[] = [];
   private routesConfig: RoutesConfig;
   private paywallProvider?: PaywallProvider;
-  private defaultPaywallHandlers?: PaywallNetworkHandler[];
-  private defaultPaywallLoad?: Promise<void>;
+  private defaultPaywallState: DefaultPaywallState = { status: "unloaded" };
   private protectedRequestHooks: ProtectedRequestHook[] = [];
   private warnedMissingBeforeHandlerSettlement = false;
+  private _initialized = false;
 
   /**
    * Creates a new x402HTTPResourceServer instance.
@@ -438,7 +489,7 @@ export class x402HTTPResourceServer {
    * @throws RouteConfigurationError if a registered scheme does not support the
    *         declared paymentFlow / assetTransferMethod
    */
-  constructor(ResourceServer: x402ResourceServer, routes: RoutesConfig) {
+  constructor(ResourceServer: x402ResourceServer<ServerInitState>, routes: RoutesConfig) {
     this.ResourceServer = ResourceServer;
     this.routesConfig = routes;
 
@@ -470,10 +521,14 @@ export class x402HTTPResourceServer {
   /**
    * Get the underlying x402ResourceServer instance.
    *
-   * @returns The underlying x402ResourceServer instance
+   * @returns The underlying x402ResourceServer instance (narrowed to {@link InitializedResourceServer} once initialized)
    */
-  get server(): x402ResourceServer {
-    return this.ResourceServer;
+  get server(): TState extends "initialized"
+    ? InitializedResourceServer
+    : x402ResourceServer<ServerInitState> {
+    return this.ResourceServer as TState extends "initialized"
+      ? InitializedResourceServer
+      : x402ResourceServer<ServerInitState>;
   }
 
   /**
@@ -486,30 +541,47 @@ export class x402HTTPResourceServer {
   }
 
   /**
+   * Runtime type guard reporting whether {@link initialize} has succeeded.
+   *
+   * @returns True when this HTTP resource server has completed initialization
+   */
+  isInitialized(): this is InitializedHTTPResourceServer {
+    return this._initialized;
+  }
+
+  /**
    * Initialize the HTTP resource server.
    *
    * This method initializes the underlying resource server (fetching facilitator support)
    * and then validates that all route payment configurations have corresponding
    * registered schemes and facilitator support.
    *
+   * @returns This server narrowed to {@link InitializedHTTPResourceServer}
    * @throws RouteConfigurationError if any route's payment options don't have
    *         corresponding registered schemes or facilitator support
    *
    * @example
    * ```typescript
-   * const httpServer = new x402HTTPResourceServer(server, routes);
-   * await httpServer.initialize();
+   * const httpServer = await new x402HTTPResourceServer(server, routes).initialize();
    * ```
    */
-  async initialize(): Promise<void> {
+  async initialize(): Promise<InitializedHTTPResourceServer> {
     // First, initialize the underlying resource server (fetches facilitator support)
-    await this.ResourceServer.initialize();
+    const initializedServer = await this.ResourceServer.initialize();
 
     // Then validate route configuration
-    const errors = this.validateRouteConfiguration();
+    const errors = this.validateRouteConfiguration({
+      includeMissingScheme: true,
+      includeFacilitator: true,
+      initializedServer,
+    });
     if (errors.length > 0) {
       throw new RouteConfigurationError(errors);
     }
+
+    this.ResourceServer = initializedServer;
+    this._initialized = true;
+    return this as unknown as InitializedHTTPResourceServer;
   }
 
   /**
@@ -536,17 +608,20 @@ export class x402HTTPResourceServer {
   }
 
   /**
-   * Process HTTP request and return response instructions
-   * This is the main entry point for framework middleware
+   * Process HTTP request and return response instructions.
+   * This is the main entry point for framework middleware.
    *
+   * @param this - Initialized HTTP resource server instance
    * @param context - HTTP request context
    * @param paywallConfig - Optional paywall configuration
    * @returns Process result indicating next action for middleware
    */
   async processHTTPRequest(
+    this: InitializedHTTPResourceServer,
     context: HTTPRequestContext,
     paywallConfig?: PaywallConfig,
   ): Promise<HTTPProcessResult> {
+    const server = this.server;
     const method = context.method || context.adapter.getMethod();
     context = { ...context, method };
     const { adapter, path } = context;
@@ -595,19 +670,19 @@ export class x402HTTPResourceServer {
 
     // Build requirements from all payment options
     // (this method handles resolving dynamic functions internally)
-    let requirements = await this.ResourceServer.buildPaymentRequirementsFromOptions(
+    const requirements = await server.buildPaymentRequirementsFromOptions(
       paymentOptions,
       enrichedContext,
     );
 
     let extensions = routeConfig.extensions;
     if (extensions) {
-      extensions = this.ResourceServer.enrichExtensions(extensions, enrichedContext);
+      extensions = server.enrichExtensions(extensions, enrichedContext);
     }
 
     // createPaymentRequiredResponse already handles extension enrichment in the core layer
     const transportContext: HTTPTransportContext = { request: enrichedContext };
-    const paymentRequired = await this.ResourceServer.createPaymentRequiredResponse(
+    const paymentRequired = await server.createPaymentRequiredResponse(
       requirements,
       resourceInfo,
       !paymentPayload ? "Payment required" : undefined,
@@ -641,13 +716,13 @@ export class x402HTTPResourceServer {
 
     // Match requirements, resolve flow, then verify/settle per flow phases
     try {
-      const matchingRequirements = this.ResourceServer.findMatchingRequirements(
+      const matchingRequirements = server.findMatchingRequirements(
         paymentRequired.accepts,
         paymentPayload,
       );
 
       if (!matchingRequirements) {
-        const errorResponse = await this.ResourceServer.createPaymentRequiredResponse(
+        const errorResponse = await server.createPaymentRequiredResponse(
           requirements,
           resourceInfo,
           "No matching payment requirements",
@@ -660,12 +735,9 @@ export class x402HTTPResourceServer {
         };
       }
 
-      const extensionResult = this.ResourceServer.validateExtensions(
-        paymentRequired,
-        paymentPayload,
-      );
+      const extensionResult = server.validateExtensions(paymentRequired, paymentPayload);
       if (!extensionResult.valid) {
-        const errorResponse = await this.ResourceServer.createPaymentRequiredResponse(
+        const errorResponse = await server.createPaymentRequiredResponse(
           requirements,
           resourceInfo,
           extensionResult.invalidReason,
@@ -679,10 +751,9 @@ export class x402HTTPResourceServer {
         };
       }
 
-      const flow = this.ResourceServer.getPaymentFlow(paymentPayload, matchingRequirements);
-      const phases = resolvePaymentFlowPhases(flow);
+      const flow = server.getPaymentFlow(paymentPayload, matchingRequirements);
 
-      const verifyResult = await this.ResourceServer.verifyPayment(
+      const verifyResult = await server.verifyPayment(
         paymentPayload,
         matchingRequirements,
         extensions,
@@ -690,7 +761,7 @@ export class x402HTTPResourceServer {
       );
 
       if (!verifyResult.isValid) {
-        const errorResponse = await this.ResourceServer.createPaymentRequiredResponse(
+        const errorResponse = await server.createPaymentRequiredResponse(
           requirements,
           resourceInfo,
           verifyResult.invalidReason,
@@ -715,55 +786,82 @@ export class x402HTTPResourceServer {
         );
       }
 
-      let beforeHandlerSettlement: CompletedSettlement | undefined;
-
-      if (phases.settleBeforeHandler) {
-        const beforeSettleResult = await this.processSettlement(
-          paymentPayload,
-          matchingRequirements,
-          extensions,
-          transportContext,
-          undefined,
-          undefined,
-          "before-handler",
-        );
-        if (!beforeSettleResult.success) {
-          return { type: "payment-error", response: beforeSettleResult.response };
+      switch (flow) {
+        case "authorization": {
+          const cancellationDispatcher = server.createPaymentCancellationDispatcher(
+            paymentPayload,
+            matchingRequirements,
+            extensions,
+            transportContext,
+            [],
+          );
+          return {
+            type: "payment-verified",
+            paymentFlow: flow,
+            cancellationDispatcher,
+            paymentPayload,
+            paymentRequirements: matchingRequirements,
+            declaredExtensions: extensions,
+          };
         }
-        // Store SettleResponse only — omit SDK-only headers from CompletedSettlement.
-        const { result, requirements } = (({ headers: _, requirements, ...result }) => ({
-          result,
-          requirements,
-        }))(beforeSettleResult);
-        beforeHandlerSettlement = {
-          phase: "before-handler",
-          flow,
-          result,
-          requirements,
-        };
+        case "upfront":
+        case "escrow": {
+          const beforeSettleResult = await this.processSettlement(
+            paymentPayload,
+            matchingRequirements,
+            extensions,
+            transportContext,
+            undefined,
+            undefined,
+            "before-handler",
+          );
+          if (!beforeSettleResult.success) {
+            return { type: "payment-error", response: beforeSettleResult.response };
+          }
+          // Store SettleSuccessResponse only — omit SDK-only headers from CompletedBeforeHandlerSettlement.
+          const { result, settledRequirements } = (({
+            headers: _,
+            requirements: settledRequirements,
+            ...result
+          }) => ({
+            result,
+            settledRequirements,
+          }))(beforeSettleResult);
+          const beforeHandlerSettlement: CompletedBeforeHandlerSettlement = {
+            phase: "before-handler",
+            flow,
+            result,
+            requirements: settledRequirements,
+          };
+          const cancellationDispatcher = server.createPaymentCancellationDispatcher(
+            paymentPayload,
+            matchingRequirements,
+            extensions,
+            transportContext,
+            ["before-handler"],
+          );
+          return {
+            type: "payment-verified",
+            paymentFlow: flow,
+            cancellationDispatcher,
+            beforeHandlerSettlement,
+            paymentPayload,
+            paymentRequirements: matchingRequirements,
+            declaredExtensions: extensions,
+          };
+        }
+        /* v8 ignore start */
+        default: {
+          const _exhaustive: never = flow;
+          throw new Error(`[x402] Unsupported payment flow: ${String(_exhaustive)}`);
+        }
+        /* v8 ignore stop */
       }
-
-      const cancellationDispatcher = this.ResourceServer.createPaymentCancellationDispatcher(
-        paymentPayload,
-        matchingRequirements,
-        extensions,
-        transportContext,
-        beforeHandlerSettlement ? ["before-handler"] : [],
-      );
-
-      return {
-        type: "payment-verified",
-        cancellationDispatcher,
-        beforeHandlerSettlement,
-        paymentPayload,
-        paymentRequirements: matchingRequirements,
-        declaredExtensions: extensions,
-      };
     } catch (error) {
       if (error instanceof FacilitatorResponseError) {
         throw error;
       }
-      const errorResponse = await this.ResourceServer.createPaymentRequiredResponse(
+      const errorResponse = await server.createPaymentRequiredResponse(
         requirements,
         resourceInfo,
         error instanceof Error ? error.message : "Payment verification failed",
@@ -778,8 +876,9 @@ export class x402HTTPResourceServer {
   }
 
   /**
-   * Process settlement after successful response
+   * Process settlement after successful response.
    *
+   * @param this - Initialized HTTP resource server instance
    * @param paymentPayload - The verified payment payload
    * @param requirements - The matching payment requirements
    * @param declaredExtensions - Optional declared extensions (for per-key enrichment)
@@ -790,14 +889,16 @@ export class x402HTTPResourceServer {
    * @returns ProcessSettleResultResponse - SettleResponse with headers if success or errorReason if failure
    */
   async processSettlement(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    this: InitializedHTTPResourceServer,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions?: Record<string, unknown>,
     transportContext?: HTTPTransportContext,
     settlementOverrides?: SettlementOverrides,
     beforeHandlerSettlement?: CompletedSettlement,
     phase?: SettlePhase,
   ): Promise<ProcessSettleResultResponse> {
+    const server = this.server;
     if (transportContext?.request && !transportContext.request.method) {
       transportContext = {
         ...transportContext,
@@ -809,8 +910,7 @@ export class x402HTTPResourceServer {
     }
 
     const flow =
-      beforeHandlerSettlement?.flow ??
-      this.ResourceServer.getPaymentFlow(paymentPayload, requirements);
+      beforeHandlerSettlement?.flow ?? server.getPaymentFlow(paymentPayload, requirements);
     const phases = resolvePaymentFlowPhases(flow);
 
     // After-handler path for flows that do not settle again: echo before-handler settle or no-op.
@@ -818,7 +918,6 @@ export class x402HTTPResourceServer {
       if (beforeHandlerSettlement) {
         return {
           ...beforeHandlerSettlement.result,
-          success: true,
           headers: this.createSettlementHeaders(beforeHandlerSettlement.result),
           requirements: beforeHandlerSettlement.requirements,
         };
@@ -859,7 +958,7 @@ export class x402HTTPResourceServer {
         }
       }
 
-      const settleResponse = await this.ResourceServer.settlePayment(
+      const settleResponse = await server.settlePayment(
         paymentPayload,
         requirements,
         declaredExtensions,
@@ -870,9 +969,9 @@ export class x402HTTPResourceServer {
 
       if (!settleResponse.success) {
         const errorReason = settleResponse.errorReason || "Settlement failed";
-        const failure = {
+        const failure: Omit<ProcessSettleFailureResponse, "response"> = {
           ...settleResponse,
-          success: false as const,
+          success: false,
           errorReason,
           errorMessage: settleResponse.errorMessage || errorReason,
           headers: this.createSettlementHeaders(settleResponse),
@@ -883,7 +982,6 @@ export class x402HTTPResourceServer {
 
       return {
         ...settleResponse,
-        success: true,
         headers: this.createSettlementHeaders(settleResponse),
         requirements,
       };
@@ -893,7 +991,7 @@ export class x402HTTPResourceServer {
       }
       if (error instanceof SettleError) {
         const errorReason = error.errorReason || error.message;
-        const settleResponse: SettleResponse = {
+        const settleResponse: SettleFailureResponse = {
           success: false,
           errorReason,
           errorMessage: error.errorMessage || errorReason,
@@ -901,9 +999,8 @@ export class x402HTTPResourceServer {
           network: error.network,
           transaction: error.transaction,
         };
-        const failure = {
+        const failure: Omit<ProcessSettleFailureResponse, "response"> = {
           ...settleResponse,
-          success: false as const,
           errorReason,
           headers: this.createSettlementHeaders(settleResponse),
         };
@@ -911,16 +1008,15 @@ export class x402HTTPResourceServer {
         return { ...failure, response };
       }
       const errorReason = error instanceof Error ? error.message : "Settlement failed";
-      const settleResponse: SettleResponse = {
+      const settleResponse: SettleFailureResponse = {
         success: false,
         errorReason,
         errorMessage: errorReason,
         network: requirements.network as Network,
         transaction: "",
       };
-      const failure = {
+      const failure: Omit<ProcessSettleFailureResponse, "response"> = {
         ...settleResponse,
-        success: false as const,
         errorReason,
         headers: this.createSettlementHeaders(settleResponse),
       };
@@ -984,7 +1080,7 @@ export class x402HTTPResourceServer {
   createFailurePathSettlementHeaders(
     cancelSettlement: SettleResponse | void | undefined,
     beforeHandlerSettlement?: CompletedSettlement,
-    paymentPayload?: PaymentPayload,
+    paymentPayload?: PaymentPayloadV2,
     existingCacheControl?: string | null,
   ): Record<string, string> | undefined {
     const receipt = resolveFailurePathSettlement(
@@ -1003,22 +1099,25 @@ export class x402HTTPResourceServer {
 
   /**
    * Settle a verified payment that requested `skipHandler`, packaging the
-   * result as a `payment-error` HTTPProcessResult so framework adapters can
-   * write the response without invoking the route handler.
+   * result as a `payment-handled` (on success) or `payment-error` (on failure)
+   * HTTPProcessResult so framework adapters can write the response without
+   * invoking the route handler.
    *
-   * - On success: status 200 + PAYMENT-RESPONSE header + configured body.
-   * - On failure: the standard 402 settlement-failure response.
+   * - On success: `type: "payment-handled"`, status 200 + PAYMENT-RESPONSE header + configured body.
+   * - On failure: `type: "payment-error"`, the standard 402 settlement-failure response.
    *
+   * @param this - Initialized HTTP resource server instance
    * @param paymentPayload - Verified payment payload.
    * @param requirements - Matched payment requirements.
    * @param declaredExtensions - Optional declared extensions for the route.
    * @param transportContext - Optional HTTP transport context.
    * @param skipHandlerResponse - Optional content type + body to return on success.
-   * @returns A `payment-error` HTTPProcessResult carrying the final response.
+   * @returns A `payment-handled` or `payment-error` HTTPProcessResult carrying the final response.
    */
   private async processSkipHandlerSettlement(
-    paymentPayload: PaymentPayload,
-    requirements: PaymentRequirements,
+    this: InitializedHTTPResourceServer,
+    paymentPayload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     declaredExtensions: Record<string, unknown> | undefined,
     transportContext: HTTPTransportContext,
     skipHandlerResponse: SkipHandlerDirective | undefined,
@@ -1039,19 +1138,15 @@ export class x402HTTPResourceServer {
 
     const contentType = skipHandlerResponse?.contentType ?? "application/json";
     const body = skipHandlerResponse?.body ?? {};
+    const headers = {
+      "Content-Type": contentType,
+      ...settleResult.headers,
+      "Cache-Control": withPrivateCacheControl(null),
+    };
 
     return {
-      type: "payment-error",
-      response: {
-        status: 200,
-        headers: {
-          "Content-Type": contentType,
-          ...settleResult.headers,
-          "Cache-Control": withPrivateCacheControl(null),
-        },
-        body,
-        isHtml: contentType.includes("text/html"),
-      },
+      type: "payment-handled",
+      response: buildResponseInstructions(200, headers, contentType, body),
     };
   }
 
@@ -1082,17 +1177,13 @@ export class x402HTTPResourceServer {
 
     const contentType = customBody ? customBody.contentType : "application/json";
     const body = customBody ? customBody.body : {};
-
-    return {
-      status: 402,
-      headers: {
-        "Content-Type": contentType,
-        ...settlementHeaders,
-        "Cache-Control": PAYMENT_REQUIRED_CACHE_CONTROL,
-      },
-      body,
-      isHtml: contentType.includes("text/html"),
+    const headers = {
+      "Content-Type": contentType,
+      ...settlementHeaders,
+      "Cache-Control": PAYMENT_REQUIRED_CACHE_CONTROL,
     };
+
+    return buildResponseInstructions(402, headers, contentType, body);
   }
 
   /**
@@ -1136,10 +1227,15 @@ export class x402HTTPResourceServer {
    * @param options - Validation options
    * @param options.includeMissingScheme - When true (default), report unregistered schemes
    * @param options.includeFacilitator - When true (default), also check facilitator kinds
+   * @param options.initializedServer - Initialized resource server used when `includeFacilitator` is true
    * @returns Array of validation errors (empty if all routes are valid)
    */
   private validateRouteConfiguration(
-    options: { includeMissingScheme?: boolean; includeFacilitator?: boolean } = {},
+    options: {
+      includeMissingScheme?: boolean;
+      includeFacilitator?: boolean;
+      initializedServer?: InitializedResourceServer;
+    } = {},
   ): RouteValidationError[] {
     const includeMissingScheme = options.includeMissingScheme !== false;
     const includeFacilitator = options.includeFacilitator !== false;
@@ -1227,12 +1323,12 @@ export class x402HTTPResourceServer {
           });
         }
 
-        if (!includeFacilitator) {
+        if (!includeFacilitator || !options.initializedServer) {
           continue;
         }
 
         // Check 3: Does facilitator support this scheme/network combination?
-        const supportedKind = this.ResourceServer.getSupportedKind(
+        const supportedKind = options.initializedServer.getSupportedKind(
           x402Version,
           option.network,
           option.scheme,
@@ -1304,7 +1400,7 @@ export class x402HTTPResourceServer {
    * @param adapter - HTTP adapter
    * @returns Decoded payment payload or null
    */
-  private extractPayment(adapter: HTTPAdapter): PaymentPayload | null {
+  private extractPayment(adapter: HTTPAdapter): PaymentPayloadV2 | null {
     // Check v2 header first (PAYMENT-SIGNATURE)
     const header = adapter.getHeader("payment-signature") || adapter.getHeader("PAYMENT-SIGNATURE");
 
@@ -1342,7 +1438,7 @@ export class x402HTTPResourceServer {
    * @returns Response instructions
    */
   private createHTTPResponse(
-    paymentRequired: PaymentRequired,
+    paymentRequired: PaymentRequiredV2,
     isWebBrowser: boolean,
     paywallConfig?: PaywallConfig,
     customHtml?: string,
@@ -1392,7 +1488,7 @@ export class x402HTTPResourceServer {
    * @param paymentRequired - Payment required object
    * @returns Headers and body for the HTTP response
    */
-  private createHTTPPaymentRequiredResponse(paymentRequired: PaymentRequired): {
+  private createHTTPPaymentRequiredResponse(paymentRequired: PaymentRequiredV2): {
     headers: Record<string, string>;
   } {
     return {
@@ -1492,7 +1588,7 @@ export class x402HTTPResourceServer {
    * @returns HTML string
    */
   private generatePaywallHTML(
-    paymentRequired: PaymentRequired,
+    paymentRequired: PaymentRequiredV2,
     paywallConfig?: PaywallConfig,
     customHtml?: string,
   ): string {
@@ -1512,10 +1608,10 @@ export class x402HTTPResourceServer {
     // serve a page for an option it cannot show. The UIs also only register
     // the exact scheme clients. Anything else keeps the static page.
     const [requirement] = paymentRequired.accepts;
+    const handlers =
+      this.defaultPaywallState.status === "loaded" ? this.defaultPaywallState.handlers : undefined;
     const handler =
-      requirement?.scheme === "exact"
-        ? this.defaultPaywallHandlers?.find(h => h.supports(requirement))
-        : undefined;
+      requirement?.scheme === "exact" ? handlers?.find(h => h.supports(requirement)) : undefined;
     if (handler) {
       return handler.generateHtml(requirement, paymentRequired, paywallConfig ?? {});
     }
@@ -1530,15 +1626,65 @@ export class x402HTTPResourceServer {
    * @returns Promise that resolves once loading has been attempted
    */
   private loadDefaultPaywallHandlers(): Promise<void> {
-    if (!this.defaultPaywallLoad) {
-      this.defaultPaywallLoad = import(/* webpackIgnore: true */ PAYWALL_PACKAGE)
-        .then(({ evmPaywall, svmPaywall, avmPaywall }) => {
-          this.defaultPaywallHandlers = [evmPaywall, svmPaywall, avmPaywall];
-        })
-        .catch(() => {
-          // @x402/paywall not installed, fall back to basic HTML
-        });
+    switch (this.defaultPaywallState.status) {
+      case "loaded":
+      case "unavailable":
+        return Promise.resolve();
+      case "loading":
+        return this.defaultPaywallState.promise;
+      case "unloaded": {
+        const promise = import(/* webpackIgnore: true */ PAYWALL_PACKAGE)
+          .then(({ evmPaywall, svmPaywall, avmPaywall }) => {
+            this.defaultPaywallState = {
+              status: "loaded",
+              handlers: [evmPaywall, svmPaywall, avmPaywall],
+            };
+          })
+          .catch(() => {
+            // @x402/paywall not installed, fall back to basic HTML
+            this.defaultPaywallState = { status: "unavailable" };
+          });
+        this.defaultPaywallState = { status: "loading", promise };
+        return promise;
+      }
+      /* v8 ignore start */
+      default: {
+        const _exhaustive: never = this.defaultPaywallState;
+        return _exhaustive;
+      }
+      /* v8 ignore stop */
     }
-    return this.defaultPaywallLoad;
   }
+}
+
+/**
+ * Constructs a discriminated {@link HTTPResponseInstructions} enforcing that
+ * `isHtml: true` always carries a `string` body.
+ *
+ * @param status - HTTP status code
+ * @param headers - Response headers
+ * @param contentType - Content-Type header value
+ * @param body - Response body
+ * @returns Discriminated HTTP response instructions
+ */
+function buildResponseInstructions(
+  status: number,
+  headers: Record<string, string>,
+  contentType: string,
+  body: unknown,
+): HTTPResponseInstructions {
+  if (contentType.includes("text/html")) {
+    return {
+      status,
+      headers,
+      body: typeof body === "string" ? body : String(body),
+      isHtml: true,
+    };
+  }
+  return {
+    status,
+    headers,
+    body,
+    isHtml: false,
+  };
 }

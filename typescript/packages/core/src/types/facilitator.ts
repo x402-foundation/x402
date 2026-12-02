@@ -1,32 +1,48 @@
-import { PaymentPayload, PaymentRequirements } from "./payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "./payments";
 import { Network } from "./";
 
+/** Facilitator HTTP operations that can be timed out or authenticated. */
+export type FacilitatorOperation = "verify" | "settle" | "supported";
+
+/** Facilitator endpoint paths that accept per-path auth headers. */
+export type FacilitatorAuthPath = FacilitatorOperation | "bazaar";
+
 export type VerifyRequest = {
-  x402Version: number;
-  paymentPayload: PaymentPayload;
-  paymentRequirements: PaymentRequirements;
+  x402Version: 2;
+  paymentPayload: PaymentPayloadV2;
+  paymentRequirements: PaymentRequirementsV2;
 };
 
-export type VerifyResponse = {
-  isValid: boolean;
-  invalidReason?: string;
-  invalidMessage?: string;
+interface VerifyResponseBase {
   payer?: string;
   extensions?: Record<string, unknown>;
   extensionResponses?: Record<string, unknown>;
   extra?: Record<string, unknown>;
+}
+
+/** Successful verification response; error fields are forbidden at compile time. */
+export type VerifySuccessResponse = VerifyResponseBase & {
+  isValid: true;
+  invalidReason?: never;
+  invalidMessage?: never;
 };
+
+/** Rejected verification response. */
+export type VerifyFailureResponse = VerifyResponseBase & {
+  isValid: false;
+  invalidReason?: string;
+  invalidMessage?: string;
+};
+
+export type VerifyResponse = VerifySuccessResponse | VerifyFailureResponse;
 
 export type SettleRequest = {
-  x402Version: number;
-  paymentPayload: PaymentPayload;
-  paymentRequirements: PaymentRequirements;
+  x402Version: 2;
+  paymentPayload: PaymentPayloadV2;
+  paymentRequirements: PaymentRequirementsV2;
 };
 
-export type SettleResponse = {
-  success: boolean;
-  errorReason?: string;
-  errorMessage?: string;
+interface SettleResponseBase {
   payer?: string;
   transaction: string;
   network: Network;
@@ -35,7 +51,23 @@ export type SettleResponse = {
   extensions?: Record<string, unknown>;
   extensionResponses?: Record<string, unknown>;
   extra?: Record<string, unknown>;
+}
+
+/** Successful settlement response; error fields are forbidden at compile time. */
+export type SettleSuccessResponse = SettleResponseBase & {
+  success: true;
+  errorReason?: never;
+  errorMessage?: never;
 };
+
+/** Failed settlement response. */
+export type SettleFailureResponse = SettleResponseBase & {
+  success: false;
+  errorReason?: string;
+  errorMessage?: string;
+};
+
+export type SettleResponse = SettleSuccessResponse | SettleFailureResponse;
 
 export type SupportedKind = {
   x402Version: number;
@@ -63,9 +95,9 @@ export class VerifyError extends Error {
    * Creates a VerifyError from a failed verification response.
    *
    * @param statusCode - HTTP status code from the facilitator
-   * @param response - The verify response containing failure details
+   * @param response - The failed verify response containing failure details
    */
-  constructor(statusCode: number, response: VerifyResponse) {
+  constructor(statusCode: number, response: VerifyFailureResponse) {
     const reason = response.invalidReason || "unknown reason";
     const message = response.invalidMessage;
     super(message ? `${reason}: ${message}` : reason);
@@ -92,9 +124,9 @@ export class SettleError extends Error {
    * Creates a SettleError from a failed settlement response.
    *
    * @param statusCode - HTTP status code from the facilitator
-   * @param response - The settle response containing error details
+   * @param response - The failed settle response containing error details
    */
-  constructor(statusCode: number, response: SettleResponse) {
+  constructor(statusCode: number, response: SettleFailureResponse) {
     const reason = response.errorReason || "unknown reason";
     const message = response.errorMessage;
     super(message ? `${reason}: ${message}` : reason);
@@ -135,8 +167,8 @@ export class FacilitatorResponseError extends Error {
  * did not occur.
  */
 export class FacilitatorTimeoutError extends FacilitatorResponseError {
-  /** The facilitator operation that timed out ("verify", "settle", or "supported") */
-  readonly operation: string;
+  /** The facilitator operation that timed out ("verify", "settle", "supported", or "bazaar") */
+  readonly operation: FacilitatorAuthPath;
   /** The timeout that elapsed, in milliseconds */
   readonly timeoutMs: number;
 
@@ -146,7 +178,7 @@ export class FacilitatorTimeoutError extends FacilitatorResponseError {
    * @param operation - The facilitator operation that timed out
    * @param timeoutMs - The configured timeout in milliseconds
    */
-  constructor(operation: string, timeoutMs: number) {
+  constructor(operation: FacilitatorAuthPath, timeoutMs: number) {
     super(`Facilitator ${operation} request timed out after ${timeoutMs}ms`);
     this.name = "FacilitatorTimeoutError";
     this.operation = operation;

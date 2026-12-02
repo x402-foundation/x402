@@ -5,8 +5,8 @@ import {
   generateSigningMessageForTransaction,
 } from "@aptos-labs/ts-sdk";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -67,8 +67,8 @@ export class ExactAptosScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     try {
       const aptosPayload = payload.payload as ExactAptosPayload;
@@ -354,8 +354,8 @@ export class ExactAptosScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const aptosPayload = payload.payload as ExactAptosPayload;
 

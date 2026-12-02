@@ -1,4 +1,8 @@
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 import { findDefaultAsset } from "../../defaultAssets";
 import type { ClientKeetaSigner } from "../../signer";
 import type { ExactKeetaPayload } from "../../types";
@@ -26,9 +30,9 @@ export class ExactKeetaScheme implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     const amount = BigInt(paymentRequirements.amount);
     const recipient = KeetaNet.lib.Account.fromPublicKeyString(paymentRequirements.payTo);
 

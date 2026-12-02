@@ -1,6 +1,6 @@
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   FacilitatorContext,
   SettleResponse,
   VerifyResponse,
@@ -87,8 +87,8 @@ export interface UptoPermit2FacilitatorConfig {
  */
 export async function verifyUptoPermit2(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   permit2Payload: UptoPermit2Payload,
   context?: FacilitatorContext,
   options?: VerifyUptoPermit2Options,
@@ -372,8 +372,8 @@ export async function verifyUptoPermit2(
  */
 export async function settleUptoPermit2(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   permit2Payload: UptoPermit2Payload,
   context?: FacilitatorContext,
   store: PendingSettlementStore = new InMemoryPendingSettlementStore(),
@@ -430,7 +430,7 @@ export async function settleUptoPermit2(
   // what the client signed.  The actual settlement amount, which may be lower
   // than the authorized maximum, is validated separately in the guard below
   // (`settlementAmount > permitted.amount`).
-  const verifyRequirements: PaymentRequirements = {
+  const verifyRequirements: PaymentRequirementsV2 = {
     ...requirements,
     amount: permit2Payload.permit2Authorization.permitted.amount,
   };
@@ -563,7 +563,7 @@ export async function settleUptoPermit2(
  */
 async function settleUptoWithEIP2612(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   permit2Payload: UptoPermit2Payload,
   eip2612Info: Eip2612GasSponsoringInfo,
   settlementAmount: bigint,
@@ -618,7 +618,7 @@ async function settleUptoWithEIP2612(
  */
 async function settleUptoWithERC20Approval(
   extensionSigner: Erc20ApprovalGasSponsoringSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   permit2Payload: UptoPermit2Payload,
   erc20Info: { signedTransaction: string },
   settlementAmount: bigint,
@@ -677,7 +677,7 @@ async function settleUptoWithERC20Approval(
  */
 async function settleUptoDirect(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   permit2Payload: UptoPermit2Payload,
   settlementAmount: bigint,
   facilitatorAddress: `0x${string}`,

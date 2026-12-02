@@ -6,7 +6,7 @@ import {
   buildDelegateAction,
   encodeSignedDelegate,
 } from "@near-js/transactions";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   DEFAULT_FT_TRANSFER_GAS,
   EMPTY_CONTRACT_CODE_HASH,
@@ -115,8 +115,8 @@ export function tamperSignature(b64: string): string {
  * @returns Payment requirements.
  */
 export function makeRequirements(
-  overrides: Partial<PaymentRequirements> = {},
-): PaymentRequirements {
+  overrides: Partial<PaymentRequirementsV2> = {},
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: FIXTURE.network,
@@ -126,7 +126,7 @@ export function makeRequirements(
     maxTimeoutSeconds: FIXTURE.maxTimeoutSeconds,
     extra: {},
     ...overrides,
-  } as PaymentRequirements;
+  } as PaymentRequirementsV2;
 }
 
 /**
@@ -138,8 +138,8 @@ export function makeRequirements(
  */
 export function makePayload(
   signedDelegateAction: string,
-  requirements: PaymentRequirements,
-): PaymentPayload {
+  requirements: PaymentRequirementsV2,
+): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: requirements,

@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 import { ExactCantonScheme } from "../../src/exact/facilitator/scheme.js";
 import { encodeInlinePaymentPayload } from "../../src/inline-payload.js";
@@ -46,7 +46,7 @@ afterEach(() => vi.useRealTimers());
  * @param hash - The claimed prepared-transaction hash.
  * @returns The payment payload.
  */
-function payload(hash = HASH): PaymentPayload {
+function payload(hash = HASH): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "exact", network: NETWORK } as never,
@@ -60,7 +60,7 @@ function payload(hash = HASH): PaymentPayload {
   };
 }
 
-const reqs: PaymentRequirements = {
+const reqs: PaymentRequirementsV2 = {
   scheme: "exact",
   network: NETWORK,
   amount: "100000000",

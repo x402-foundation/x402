@@ -3,8 +3,8 @@ import { type Address } from "@solana/kit";
 import { fetchMint } from "@solana-program/token-2022";
 import type {
   PaymentPayloadContext,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeClientHooks,
   SchemeNetworkClient,
 } from "@x402/core/types";
@@ -147,7 +147,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
   private readonly pending = new Map<string, PendingChannel>();
   private readonly trust: ServerSignedTrustPolicy;
   /** Spend-cap context core passed for an accept, reused when falling back to its client-signed twin. */
-  private readonly creationContexts = new WeakMap<PaymentRequirements, PaymentPayloadContext>();
+  private readonly creationContexts = new WeakMap<PaymentRequirementsV2, PaymentPayloadContext>();
 
   constructor(
     private readonly signer: BatchClientSigner,
@@ -180,14 +180,14 @@ export class BatchSvmScheme implements SchemeNetworkClient {
    */
   readonly paymentPolicy = (
     _x402Version: number,
-    accepts: PaymentRequirements[],
-  ): PaymentRequirements[] => this.trust.filterAccepts(accepts);
+    accepts: PaymentRequirementsV2[],
+  ): PaymentRequirementsV2[] => this.trust.filterAccepts(accepts);
 
   async createPaymentPayload(
-    x402Version: number,
-    requirements: PaymentRequirements,
+    x402Version: 2,
+    requirements: PaymentRequirementsV2,
     context?: PaymentPayloadContext,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     if (context) this.creationContexts.set(requirements, context);
     // Fail closed before any channel work when the facilitator accepts no
     // transaction version this client can build (deposit, top-up, close).
@@ -407,10 +407,10 @@ export class BatchSvmScheme implements SchemeNetworkClient {
    * @param options - Whether to include a payer-signed `request_close`
    */
   async createRefundPayload(
-    x402Version: number,
-    requirements: PaymentRequirements,
+    x402Version: 2,
+    requirements: PaymentRequirementsV2,
     options?: RefundPayloadOptions,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     // Fail closed before any channel work when the facilitator accepts no
     // transaction version this client can build (deposit, top-up, close).
     const transactionVersion = resolveTransactionVersion(
@@ -465,8 +465,10 @@ export class BatchSvmScheme implements SchemeNetworkClient {
    */
   private async fallBackToClientSigned(
     ctx: Parameters<NonNullable<SchemeClientHooks["onPaymentCreationFailure"]>>[0],
-  ): Promise<void | { recovered: true; payload: PaymentPayload }> {
+  ): Promise<void | { recovered: true; payload: PaymentPayloadV2 }> {
     if (!(ctx.error instanceof UntrustedOperatorError)) return undefined;
+    if (ctx.paymentRequired.x402Version !== 2) return undefined;
+    if (!("amount" in ctx.selectedRequirements)) return undefined;
     const refused = ctx.selectedRequirements;
     if (!/^\d+$/.test(refused.amount)) return undefined;
     const fallback = ctx.paymentRequired.accepts.find(
@@ -501,7 +503,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
   }
 
   private resolveDepositAmount(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     requestAmount: bigint,
     needed: bigint,
     context: PaymentPayloadContext | undefined,
@@ -563,7 +565,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
    * @param terms.operator
    */
   private async discoverChannel(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     terms: ResolvedTerms,
   ): Promise<OpenChannel | undefined> {
     if (this.config.discoverChannels === false) return undefined;
@@ -730,12 +732,14 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     if (!pending) return false;
     this.pending.delete(pending.operationKey);
 
-    if (!ctx.settleResponse?.success) {
+    if (ctx.outcome !== "settled") {
       await this.restoreConfirmedChannel(pending);
       // A corrective 402 carries the base the server is actually charging
       // from. Adopting it — against this client's own signature — turns a
       // dead channel back into a usable one.
-      return ctx.paymentRequired ? this.adoptCorrectiveState(pending, ctx.paymentRequired) : false;
+      return ctx.outcome === "payment_required"
+        ? this.adoptCorrectiveState(pending, ctx.paymentRequired)
+        : false;
     }
 
     // The response is the server's report, not this client's accounting. The
@@ -841,7 +845,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
    */
   private async adoptCorrectiveState(
     pending: PendingChannel,
-    paymentRequired: { error?: string | undefined; accepts: PaymentRequirements[] },
+    paymentRequired: { error?: string | undefined; accepts: PaymentRequirementsV2[] },
   ): Promise<boolean> {
     if (paymentRequired.error !== BatchError.CUMULATIVE_AMOUNT_MISMATCH) return false;
     const accept = paymentRequired.accepts.find(
@@ -929,7 +933,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     };
   }
 
-  private findCachedChannelForRoute(requirements: PaymentRequirements): OpenChannel | undefined {
+  private findCachedChannelForRoute(requirements: PaymentRequirementsV2): OpenChannel | undefined {
     for (const channel of this.channels.values()) {
       const config = channel.tracker.channelConfig;
       if (config.receiver === requirements.payTo && config.token === requirements.asset) {
@@ -949,11 +953,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
    * @param cached
    */
   private async resolveRefundTerms(
-    probed: PaymentRequirements,
+    probed: PaymentRequirementsV2,
     cached?: OpenChannel,
   ): Promise<ResolvedTerms> {
     if (cached?.tracker.channelConfig.voucherSigner === "server") {
-      const clientProbed: PaymentRequirements = {
+      const clientProbed: PaymentRequirementsV2 = {
         ...probed,
         extra: {
           ...probed.extra,
@@ -972,10 +976,10 @@ export class BatchSvmScheme implements SchemeNetworkClient {
   }
 
   private async locateRefundChannel(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     cached?: OpenChannel,
   ): Promise<
-    | { existing: OpenChannel; lookupRequirements: PaymentRequirements; terms: ResolvedTerms }
+    | { existing: OpenChannel; lookupRequirements: PaymentRequirementsV2; terms: ResolvedTerms }
     | undefined
   > {
     let lookupRequirements = cached
@@ -1014,7 +1018,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
   }
 
   private async loadRefundChannel(
-    lookupRequirements: PaymentRequirements,
+    lookupRequirements: PaymentRequirementsV2,
     terms: ResolvedTerms,
     cached?: OpenChannel,
   ): Promise<OpenChannel | null> {
@@ -1028,9 +1032,9 @@ export class BatchSvmScheme implements SchemeNetworkClient {
   }
 
   private requirementsForRefund(
-    probed: PaymentRequirements,
+    probed: PaymentRequirementsV2,
     cached: OpenChannel,
-  ): PaymentRequirements {
+  ): PaymentRequirementsV2 {
     return alignRefundRequirements(probed, cached.tracker.channelConfig);
   }
 
@@ -1049,7 +1053,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
   }
 
   private channelKey(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     feePayer: string,
     withdrawDelay: number,
   ): string {
@@ -1065,7 +1069,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     ].join(":");
   }
 
-  private async resolveTerms(requirements: PaymentRequirements): Promise<ResolvedTerms> {
+  private async resolveTerms(requirements: PaymentRequirementsV2): Promise<ResolvedTerms> {
     const extra = requirements.extra;
     if (!extra) throw new Error("requirements.extra is required");
     if (extra.paymentFlow !== undefined && extra.paymentFlow !== "authorization") {

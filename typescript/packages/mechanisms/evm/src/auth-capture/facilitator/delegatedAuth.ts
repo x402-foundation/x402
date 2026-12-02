@@ -11,8 +11,8 @@
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
 } from "@x402/core/types";
 import { isAddressEqual } from "viem";
 import type { AuthCaptureFacilitatorConfig, AuthorizerSigner } from "../types";
@@ -25,8 +25,8 @@ export type DelegatedSettleContext = {
   paymentInfoHash: `0x${string}`;
   network: Network;
   payer: string;
-  payload: PaymentPayload;
-  requirements: PaymentRequirements;
+  payload: PaymentPayloadV2;
+  requirements: PaymentRequirementsV2;
   facilitatorContext?: FacilitatorContext;
 };
 

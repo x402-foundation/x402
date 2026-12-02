@@ -3,7 +3,7 @@
  */
 
 import { FacilitatorTimeoutError, HTTPFacilitatorClient, readLimitedText } from "@x402/core/http";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { WithExtensions } from "../types";
 
 /**
@@ -42,7 +42,7 @@ async function getDiscovery<T>(
     return JSON.parse(await readLimitedText(response, MAX_DISCOVERY_RESPONSE_BYTES)) as T;
   } catch (error) {
     if (signal.aborted) {
-      throw new FacilitatorTimeoutError(operation, client.timeoutMs);
+      throw new FacilitatorTimeoutError("bazaar", client.timeoutMs);
     }
     throw error;
   }
@@ -145,7 +145,7 @@ export interface DiscoveryResource {
   /** The x402 protocol version supported by this resource */
   x402Version: number;
   /** Array of accepted payment methods for this resource */
-  accepts: PaymentRequirements[];
+  accepts: PaymentRequirementsV2[];
   /** ISO 8601 timestamp of when the resource was last updated */
   lastUpdated: string;
   /** Human-readable description of the resource */

@@ -1,7 +1,7 @@
 import {
-  PaymentPayload,
+  PaymentPayloadV2,
   PaymentPayloadResult,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   FacilitatorContext,
   SettleResponse,
   VerifyResponse,
@@ -82,8 +82,8 @@ export type Permit2ProxyConfig = {
  */
 export async function verifyPermit2Allowance(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   payer: `0x${string}`,
   tokenAddress: `0x${string}`,
   context?: FacilitatorContext,
@@ -171,7 +171,7 @@ export async function verifyPermit2Allowance(
  */
 export function mapSettleError(
   error: unknown,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   payer: `0x${string}`,
 ): SettleResponse {
   let errorReason: string = ErrTransactionFailed;
@@ -592,8 +592,8 @@ export function splitEip2612Signature(signature: string): {
 export async function createPermit2PayloadForProxy(
   proxyAddress: `0x${string}`,
   signer: ClientEvmSigner,
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
 ): Promise<PaymentPayloadResult> {
   const now = Math.floor(Date.now() / 1000);
   const nonce = createPermit2Nonce();
@@ -642,7 +642,7 @@ export async function createPermit2PayloadForProxy(
 async function signPermit2Authorization(
   signer: ClientEvmSigner,
   permit2Authorization: Permit2Authorization & { from: `0x${string}` },
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): Promise<`0x${string}`> {
   const chainId = getEvmChainId(requirements.network);
 

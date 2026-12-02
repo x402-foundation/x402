@@ -6,7 +6,7 @@
 
 import type {
   Network,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
@@ -59,8 +59,8 @@ export const INVALID_PAYMENT_REQUIREMENTS = "invalid_payment_requirements";
  * @returns The failure reason, or undefined when the envelope matches
  */
 export function envelopeFailure(
-  accepted: PaymentRequirements,
-  requirements: PaymentRequirements,
+  accepted: PaymentRequirementsV2,
+  requirements: PaymentRequirementsV2,
 ): string | undefined {
   if (
     accepted.scheme !== BATCH_SETTLEMENT_SCHEME ||
@@ -68,7 +68,7 @@ export function envelopeFailure(
   ) {
     return "unsupported_scheme";
   }
-  const comparable = ({ extra, ...core }: PaymentRequirements) => {
+  const comparable = ({ extra, ...core }: PaymentRequirementsV2) => {
     const stable = { ...extra };
     for (const field of DYNAMIC_EXTRA_FIELDS) delete stable[field];
     return { ...core, extra: stable };
@@ -240,7 +240,7 @@ export function completeStates(
  * @returns The settle response
  */
 export function appliedFailure(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   message: string,
   batch: readonly { channelId: string }[],
   channels: readonly (Channel | undefined)[],

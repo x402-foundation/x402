@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ContractExecuteTransaction, ContractFunctionParameters } from "@hiero-ledger/sdk";
 import { ExactHederaScheme } from "../../src/exact/facilitator/scheme";
 import type { HederaFacilitatorConfig } from "../../src/exact/facilitator/config";
@@ -80,7 +80,7 @@ const EVM_ADDRESSES: Record<string, string> = {
  * @param overrides - Fields to replace
  * @returns Payment requirements
  */
-function createRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function createRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: TESTNET,
@@ -338,7 +338,7 @@ describe("transferExecutor verify: requirement rules", () => {
     ["a scheme other than exact", { scheme: "upto" }, ErrInvalidScheme],
   ])(
     "rejects %s with a standard code",
-    async (_, overrides: Partial<PaymentRequirements>, invalidReason) => {
+    async (_, overrides: Partial<PaymentRequirementsV2>, invalidReason) => {
       const signer = createSigner();
       const scheme = new ExactHederaScheme(signer, createConfig());
       const requirements = createRequirements(overrides);
@@ -456,7 +456,7 @@ describe("transferExecutor verify: requirement rules", () => {
     ["network", { network: "hedera:mainnet" as const }, ErrInvalidNetwork],
   ])(
     "rejects an accepted %s that differs from the requirements",
-    async (_, accepted: Partial<PaymentRequirements>, invalidReason) => {
+    async (_, accepted: Partial<PaymentRequirementsV2>, invalidReason) => {
       const scheme = new ExactHederaScheme(createSigner(), createConfig());
       const requirements = createRequirements();
       const payload = createPaymentPayload(

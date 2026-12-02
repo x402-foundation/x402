@@ -3,7 +3,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
 } from "@x402/core/types";
@@ -89,7 +89,7 @@ export class ExactKeetaScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -97,7 +97,7 @@ export class ExactKeetaScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void extensionKeys;
     void supportedKind;
 

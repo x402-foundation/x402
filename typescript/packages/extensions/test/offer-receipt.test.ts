@@ -663,7 +663,7 @@ describe("Attestation Helper", () => {
 
 describe("Client Utilities", () => {
   describe("extractOffersFromPaymentRequired", () => {
-    it("extracts offers from PaymentRequired extensions", async () => {
+    it("extracts offers from PaymentRequiredV2 extensions", async () => {
       const keyPair = await generateES256KKeyPair();
       const signer = await createES256KSigner(keyPair.privateKey, "did:web:example.com");
 

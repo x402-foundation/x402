@@ -6,7 +6,11 @@ import type {
   VerifyContext,
   VerifyResultContext,
 } from "@x402/core/server";
-import type { Network, PaymentRequirements, SchemePaymentRequiredContext } from "@x402/core/types";
+import type {
+  Network,
+  PaymentRequirementsV2,
+  SchemePaymentRequiredContext,
+} from "@x402/core/types";
 import { isBatchSettlementPayload, isBatchSettlementRefundPayload } from "../types";
 import type {
   BatchSettlementChannelStateExtra,
@@ -228,7 +232,7 @@ export async function handleManagedSettleFailure(
 export function handleManagedSettleOnCancel(
   scheme: BatchSettlementEvmScheme,
   ctx: VerifiedPaymentCanceledContext,
-): PaymentRequirements | void {
+): PaymentRequirementsV2 | void {
   if (
     ctx.reason !== "handler_failed" &&
     ctx.reason !== "handler_threw" &&

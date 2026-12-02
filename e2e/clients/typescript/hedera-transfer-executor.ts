@@ -8,7 +8,7 @@ import {
   type ClientHederaSigner,
   type PrivateKey,
 } from "@x402/hedera";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 type EnvLookup = (key: string) => string | undefined;
 
@@ -102,7 +102,7 @@ export async function signSignedOwnerAuthorization(params: {
   executor: string;
   payer: string;
   key: PrivateKey;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   mirrorNodeUrl?: string;
 }): Promise<string> {
   const { executor, payer, key, requirements } = params;

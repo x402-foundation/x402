@@ -15,8 +15,8 @@
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
 } from "@x402/core/types";
 
@@ -100,7 +100,7 @@ export interface SealDependencies {
   settlementCache: SettlementCache;
   resolveTerms(
     config: BatchChannelConfig,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     binding?: "requirements" | "payload",
   ): Promise<SealTerms>;
   /** One channel-row read, with history as the binding fallback. */
@@ -125,14 +125,14 @@ export interface SealDependencies {
     channel: Channel,
     config: BatchChannelConfig,
     terms: SealTerms,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     allowedStatuses: readonly ChannelStatus[],
   ): void;
   distributeInstruction(
     channelId: string,
     channel: Channel,
     terms: SealTerms,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<ServerInstruction>;
   submitRedemption(
     feePayer: string,
@@ -153,7 +153,7 @@ export interface SealDependencies {
   /** Read what the confirmed close transaction paid the receiver and returned to the payer. */
   attributeClose(
     signature: string,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     terms: SealTerms,
     payer: string,
   ): Promise<CloseAttribution>;
@@ -179,7 +179,7 @@ async function notifySealDistribution(
   deps: SealDependencies,
   key: string,
   response: SettleResponse,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   intent: CloseIntent,
 ): Promise<void> {
   if (!deps.onDistributionConfirmed) return;
@@ -213,7 +213,7 @@ async function completeSealDistribution(
   deps: SealDependencies,
   key: string,
   response: SettleResponse,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   intent: CloseIntent,
 ): Promise<SettleResponse> {
   // Share in-flight accounting across schemes using this store, as for sweeps.
@@ -285,9 +285,9 @@ export function assertRefundable(channel: Channel, channelId: string): void {
  */
 export async function settleSeal(
   deps: SealDependencies,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchSealPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   intent: CloseIntent,
   context?: FacilitatorContext,
 ): Promise<SettleResponse> {
@@ -438,7 +438,7 @@ interface CloseRun {
   key: string;
   network: Network;
   payer: string;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   terms: SealTerms;
 }
 
@@ -514,7 +514,7 @@ async function finishClose(
 export async function prepareRefund(
   deps: SealDependencies,
   payload: BatchRefundPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   limits: RefundLimits,
   context?: FacilitatorContext,
 ): Promise<PreparedRefund> {
@@ -587,7 +587,7 @@ export async function prepareRefund(
 export async function validateRefund(
   deps: SealDependencies,
   payload: BatchRefundPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   limits: RefundLimits,
   context?: FacilitatorContext,
 ): Promise<{ channel: Channel; channelId: string; terms: SealTerms }> {
@@ -615,9 +615,9 @@ export async function validateRefund(
  */
 export async function settleCooperativeRefund(
   deps: SealDependencies,
-  payment: PaymentPayload,
+  payment: PaymentPayloadV2,
   payload: BatchRefundPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   prepared: PreparedRefund,
   context?: FacilitatorContext,
 ): Promise<SettleResponse> {
@@ -690,7 +690,7 @@ async function verifyCloseVoucher(
 async function authenticateServer(
   deps: SealDependencies,
   payload: BatchSealPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   terms: SealTerms,
   channelId: string,
   cumulative: bigint,

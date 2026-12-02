@@ -1,4 +1,4 @@
-import { x402Facilitator } from "@x402/core/facilitator";
+import { NetworkInput, x402Facilitator } from "@x402/core/facilitator";
 import { Network } from "@x402/core/types";
 import { SettlementCache } from "../../settlement-cache";
 import { FacilitatorSvmSigner } from "../../signer";
@@ -19,7 +19,7 @@ export interface SvmFacilitatorConfig {
    * Networks to register (single network or array of networks)
    * Examples: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", ["solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"]
    */
-  networks: Network | Network[];
+  networks: NetworkInput;
 
   /**
    * Transaction message versions to accept and advertise, applied to both the
@@ -70,7 +70,7 @@ export function registerExactSvmScheme(
 
   // Register all V1 networks
   facilitator.registerV1(
-    NETWORKS as Network[],
+    NETWORKS as [Network, ...Network[]],
     new ExactSvmSchemeV1(config.signer, settlementCache, { transactionVersions }),
   );
 

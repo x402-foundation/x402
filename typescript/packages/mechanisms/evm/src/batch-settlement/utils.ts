@@ -1,5 +1,5 @@
 import { concat, getAddress, hashTypedData, isHex, padHex, slice, toHex } from "viem";
-import type { PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import type { PaymentRequirementsV2, VerifyResponse } from "@x402/core/types";
 import {
   BATCH_SETTLEMENT_ADDRESS,
   BATCH_SETTLEMENT_DOMAIN,
@@ -251,7 +251,7 @@ export async function verifyEoaVoucherSignature(
 export function validateChannelConfig(
   config: ChannelConfig,
   channelId: `0x${string}`,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): string | undefined {
   const computedId = computeChannelId(config, requirements.network);
   if (computedId.toLowerCase() !== channelId.toLowerCase()) {
@@ -301,7 +301,7 @@ export function validateChannelConfig(
  */
 export function evaluateVoucherAgainstCachedState(
   raw: BatchSettlementVoucherPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   channel: CachedChannelOnchain | undefined,
   now: number,
   ttlMs: number,

@@ -19,7 +19,7 @@ import {
 import { ExactSvmScheme } from "../../src/exact/facilitator/scheme";
 import { SOLANA_DEVNET_CAIP2 } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   buildExactPaymentTransaction,
   encodeSignedTransaction,
@@ -129,7 +129,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
    * @param feePayer - Fee payer advertised in requirements.extra
    * @returns Payment requirements targeting devnet USDC
    */
-  function requirementsFor(feePayer: Address): PaymentRequirements {
+  function requirementsFor(feePayer: Address): PaymentRequirementsV2 {
     return {
       scheme: "exact",
       network: SOLANA_DEVNET_CAIP2,
@@ -138,7 +138,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
       payTo: "PayToAddress11111111111111111111111111",
       maxTimeoutSeconds: 3600,
       extra: { feePayer },
-    } as PaymentRequirements;
+    } as PaymentRequirementsV2;
   }
 
   it("rejects a transaction requiring more signatures than configured", async () => {
@@ -156,7 +156,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
         x402Version: 2,
         accepted: requirements,
         payload: { transaction },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       requirements,
     );
 
@@ -177,7 +177,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
         x402Version: 2,
         accepted: requirements,
         payload: { transaction },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       requirements,
     );
 
@@ -201,7 +201,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
         x402Version: 2,
         accepted: requirements,
         payload: { transaction },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       requirements,
     );
 
@@ -223,7 +223,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
         x402Version: 2,
         accepted: requirements,
         payload: { transaction },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       requirements,
     );
 
@@ -260,7 +260,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
         x402Version: 2,
         accepted: requirements,
         payload: { transaction },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       requirements,
     );
 
@@ -283,7 +283,7 @@ describe("ExactSvmScheme maxRequiredSignatures", () => {
         x402Version: 2,
         accepted: requirements,
         payload: { transaction },
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       requirements,
     );
 

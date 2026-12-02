@@ -1,6 +1,6 @@
 import { generateKeyPairSigner } from "@solana/kit";
 import { fetchMint } from "@solana-program/token-2022";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BatchSvmScheme } from "../../src/batch-settlement/client/scheme";
@@ -58,7 +58,7 @@ beforeEach(() => {
   } as never);
 });
 
-function clientAccept(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function clientAccept(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: USDC_DEVNET_ADDRESS,
@@ -79,8 +79,8 @@ function clientAccept(overrides: Partial<PaymentRequirements> = {}): PaymentRequ
 function serverAccept(
   operatorAddress = operator.address,
   extra: Record<string, unknown> = {},
-  overrides: Partial<PaymentRequirements> = {},
-): PaymentRequirements {
+  overrides: Partial<PaymentRequirementsV2> = {},
+): PaymentRequirementsV2 {
   return clientAccept({
     ...overrides,
     extra: {
@@ -92,7 +92,7 @@ function serverAccept(
   });
 }
 
-function evmAccept(): PaymentRequirements {
+function evmAccept(): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
@@ -323,6 +323,7 @@ describe("server-signed channels on the client scheme", () => {
     const channelId = opened.payload.authorization!.channelId;
     const settle = async (payment: typeof opened, cumulative: bigint) =>
       client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: accept, ...payment },
         requirements: accept,
         settleResponse: {
@@ -363,6 +364,7 @@ describe("server-signed channels on the client scheme", () => {
     const channelId = opened.payload.authorization!.channelId;
     const settle = async (payment: typeof opened, cumulative: bigint) =>
       client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: accept, ...payment },
         requirements: accept,
         settleResponse: {
@@ -405,6 +407,7 @@ describe("server-signed channels on the client scheme", () => {
     const opened = await client.createPaymentPayload(2, accept);
     const channelId = opened.payload.authorization!.channelId;
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settled",
       paymentPayload: { accepted: accept, ...opened },
       requirements: accept,
       settleResponse: {
@@ -448,6 +451,7 @@ describe("server-signed channels on the client scheme", () => {
       const sign = async (cumulative: bigint) =>
         signVoucher(operator, { channelId, cumulativeAmount: cumulative, expiresAt: 0n });
       await client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: accept, ...opened },
         requirements: accept,
         settleResponse: {
@@ -466,9 +470,9 @@ describe("server-signed channels on the client scheme", () => {
       } as never);
       const next = await client.createPaymentPayload(2, accept);
       const recovered = await client.schemeHooks.onPaymentResponse!({
+        outcome: "payment_required",
         paymentPayload: { accepted: accept, ...next },
         requirements: accept,
-        settleResponse: { success: false, errorReason: BatchError.CUMULATIVE_AMOUNT_MISMATCH },
         paymentRequired: {
           error: BatchError.CUMULATIVE_AMOUNT_MISMATCH,
           accepts: [

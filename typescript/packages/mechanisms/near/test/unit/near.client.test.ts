@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { describe, expect, it, vi } from "vitest";
 import { ExactNearScheme } from "../../src/exact/client/scheme";
 import { makeRequirements } from "./fixtures/near.fixture";
@@ -25,7 +25,7 @@ describe("near client scheme", () => {
     const signer = { createSignedDelegateAction: vi.fn() };
     const scheme = new ExactNearScheme(signer);
     const requirements = makeRequirements({
-      network: "eip155:8453" as PaymentRequirements["network"],
+      network: "eip155:8453" as PaymentRequirementsV2["network"],
     });
 
     await expect(scheme.createPaymentPayload(2, requirements)).rejects.toThrow(

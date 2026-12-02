@@ -7,7 +7,11 @@
  * intent (verify-before-sign) — a malicious relay cannot get an unintended
  * transfer signed. The signed transaction then travels INLINE in the payload.
  */
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 import { assertPreparedTransferMatches } from "../../prepared-transfer.js";
 import { encodeInlinePaymentPayload } from "../../inline-payload.js";
 import { wireAmountToLedgerDecimal } from "../../amount.js";
@@ -38,9 +42,9 @@ export class ExactCantonScheme implements SchemeNetworkClient {
    * @returns The x402 payment payload carrying the payer-signed transfer inline.
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     const extra = (paymentRequirements.extra ?? {}) as {
       instrumentId?: { admin?: string; id?: string };
       feePayer?: string;
@@ -126,7 +130,7 @@ export class ExactCantonScheme implements SchemeNetworkClient {
  * @throws When `asset` names a different instrument.
  */
 function assertAssetNamesInstrument(
-  req: PaymentRequirements,
+  req: PaymentRequirementsV2,
   instrumentId: { admin: string; id: string },
 ): void {
   const { asset } = req;

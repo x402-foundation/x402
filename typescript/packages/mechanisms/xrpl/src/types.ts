@@ -1,5 +1,5 @@
 import type { Client, Payment, SubmittableTransaction } from "xrpl";
-import type { Network, PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2 } from "@x402/core/types";
 
 /**
  * XRPL CAIP-2 network identifier.
@@ -98,7 +98,7 @@ export type XrplClientOptions = {
    */
   preparePaymentTransaction?: (
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ) => Promise<Payment>;
   /**
    * Optional WebSocket endpoint map by x402 network id.

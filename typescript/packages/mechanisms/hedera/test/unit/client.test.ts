@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactHederaScheme } from "../../src/exact/client/scheme";
 
 describe("ExactHedera client scheme", () => {
@@ -9,7 +9,7 @@ describe("ExactHedera client scheme", () => {
       createPartiallySignedTransferTransaction: async () => "YmFzZTY0LXR4",
     };
     const scheme = new ExactHederaScheme(signer);
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "hedera:testnet",
       asset: "0.0.2001",
@@ -32,7 +32,7 @@ describe("ExactHedera client scheme", () => {
       createPartiallySignedTransferTransaction: async () => "YmFzZTY0LXR4",
     };
     const scheme = new ExactHederaScheme(signer);
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "hedera:testnet",
       asset: "0.0.2001",
@@ -63,7 +63,7 @@ describe("ExactHedera client scheme", () => {
       extra: {
         feePayer: "0.0.5001",
       },
-    } as unknown as PaymentRequirements;
+    } as unknown as PaymentRequirementsV2;
 
     await expect(scheme.createPaymentPayload(2, requirements)).rejects.toThrow(
       "Unsupported scheme",
@@ -86,7 +86,7 @@ describe("ExactHedera client scheme", () => {
       extra: {
         feePayer: "0.0.5001",
       },
-    } as unknown as PaymentRequirements;
+    } as unknown as PaymentRequirementsV2;
 
     await expect(scheme.createPaymentPayload(2, requirements)).rejects.toThrow(
       "Unsupported Hedera network",

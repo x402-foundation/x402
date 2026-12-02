@@ -974,7 +974,7 @@ describe("x402HTTPResourceServer", () => {
       }
     });
 
-    it("should include bazaar service metadata on PaymentRequired.resource", async () => {
+    it("should include bazaar service metadata on PaymentRequiredV2.resource", async () => {
       const routes = {
         "/api/weather": {
           accepts: {
@@ -1659,8 +1659,8 @@ describe("x402HTTPResourceServer", () => {
       expect(mockFacilitator.verifyCalls.length).toBe(1);
       expect(mockFacilitator.settleCalls.length).toBe(1);
 
-      expect(result.type).toBe("payment-error");
-      if (result.type === "payment-error") {
+      expect(result.type).toBe("payment-handled");
+      if (result.type === "payment-handled") {
         expect(result.response.status).toBe(200);
         expect(result.response.headers["PAYMENT-RESPONSE"]).toBeDefined();
         expect(result.response.headers["Cache-Control"]).toBe("private");

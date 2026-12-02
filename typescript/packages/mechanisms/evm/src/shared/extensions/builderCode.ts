@@ -1,8 +1,8 @@
 import type {
-  FacilitatorContext,
-  FacilitatorExtension,
   PaymentPayload,
   PaymentRequirements,
+  FacilitatorContext,
+  FacilitatorExtension,
 } from "@x402/core/types";
 import type { Hex } from "viem";
 

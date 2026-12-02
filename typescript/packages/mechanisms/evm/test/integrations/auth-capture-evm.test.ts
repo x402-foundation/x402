@@ -4,8 +4,8 @@ import { x402Facilitator } from "@x402/core/facilitator";
 import { x402ResourceServer, FacilitatorClient } from "@x402/core/server";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -49,8 +49,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Verification response from the wrapped facilitator.
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -61,8 +61,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Settlement response from the wrapped facilitator.
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -89,7 +89,7 @@ function buildAuthCaptureRequirements(
   amount: string,
   captureAuthorizer: `0x${string}`,
   overrides: Partial<AuthCaptureExtra> = {},
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   const now = Math.floor(Date.now() / 1000);
   // captureDeadline must stay >= now + maxTimeoutSeconds through verify+settle
   // (client preApprovalExpiry is now + maxTimeoutSeconds at payload creation).

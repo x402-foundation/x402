@@ -3,7 +3,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SupportedKind,
@@ -102,10 +102,10 @@ export class ExactXrplScheme implements SchemeNetworkServer {
    * @returns Enhanced payment requirements
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: SupportedKind,
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void supportedKind;
     void extensionKeys;
 

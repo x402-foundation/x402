@@ -6,7 +6,7 @@
  */
 
 import { config } from "dotenv";
-import { x402Client, x402HTTPClient, type PaymentRequired } from "@x402/fetch";
+import { x402Client, x402HTTPClient, type PaymentRequiredV2 } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { registerExactSvmScheme } from "@x402/svm/exact/client";
 import { privateKeyToAccount } from "viem/accounts";
@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   // =========================================================================
   // Step 2: Extract and decode signed offers from 402 response
   // =========================================================================
-  const paymentRequiredBody = (await initialResponse.json()) as PaymentRequired;
+  const paymentRequiredBody = (await initialResponse.json()) as PaymentRequiredV2;
   const getHeader = (name: string) => initialResponse.headers.get(name);
   const paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, paymentRequiredBody);
 

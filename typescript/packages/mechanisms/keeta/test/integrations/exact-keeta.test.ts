@@ -11,8 +11,8 @@ import {
 } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -103,15 +103,15 @@ class KeetaFacilitatorClient implements FacilitatorClient {
   constructor(private readonly facilitator: x402Facilitator) {}
 
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
 
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -129,7 +129,7 @@ function buildKeetaPaymentRequirements(
   asset: string,
   amount: string,
   network: Network = KEETA_TESTNET_CAIP2,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network,
@@ -457,8 +457,8 @@ describe("Keeta Integration Tests", () => {
       const { paymentPayload: verifiedPayload, paymentRequirements: verifiedRequirements } =
         httpProcessResult2 as {
           type: "payment-verified";
-          paymentPayload: PaymentPayload;
-          paymentRequirements: PaymentRequirements;
+          paymentPayload: PaymentPayloadV2;
+          paymentRequirements: PaymentRequirementsV2;
         };
 
       expect(verifiedPayload).toBeDefined();

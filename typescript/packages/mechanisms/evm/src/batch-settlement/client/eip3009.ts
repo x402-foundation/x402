@@ -1,4 +1,4 @@
-import { PaymentRequirements, PaymentPayloadResult } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadResult } from "@x402/core/types";
 import { getAddress } from "viem";
 import { ClientEvmSigner } from "../../signer";
 import { ChannelConfig, BatchSettlementDepositPayload } from "../types";
@@ -26,8 +26,8 @@ import { buildErc3009DepositNonce } from "../encoding";
  */
 export async function createBatchSettlementEIP3009DepositPayload(
   signer: ClientEvmSigner,
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
   channelConfig: ChannelConfig,
   depositAmount: string,
   maxClaimableAmount: string,

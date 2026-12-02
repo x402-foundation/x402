@@ -1,8 +1,9 @@
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   FacilitatorContext,
   SettleResponse,
+  VerifyFailureResponse,
   VerifyResponse,
 } from "@x402/core/types";
 import { InMemoryPendingSettlementStore, PendingSettlementStore } from "@x402/core/facilitator";
@@ -76,8 +77,8 @@ export interface EIP3009FacilitatorConfig {
  */
 export async function verifyEIP3009(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   eip3009Payload: ExactEIP3009Payload,
   options?: VerifyEIP3009Options,
   allowedFactories: string[] = [],
@@ -324,7 +325,7 @@ export async function verifyEIP3009(
     if (!ok) {
       const reverted = isContractRevert(simError);
       const mapped = reverted ? parseEip3009TransferError(simError) : undefined;
-      let response: VerifyResponse;
+      let response: VerifyFailureResponse;
       if (mapped && mapped !== Errors.ErrTransactionFailed) {
         response = { isValid: false, invalidReason: mapped, payer };
       } else if (reverted || !simError) {
@@ -352,7 +353,6 @@ export async function verifyEIP3009(
   return {
     response: {
       isValid: true,
-      invalidReason: undefined,
       payer,
     },
     classification,
@@ -387,7 +387,7 @@ async function awaitEIP3009Settlement(
   store: PendingSettlementStore,
   pendingKey: string,
   tx: `0x${string}`,
-  network: PaymentRequirements["network"],
+  network: PaymentRequirementsV2["network"],
   payer: string,
   asset: `0x${string}`,
   auth: { from: string; to: string; value: string },
@@ -440,8 +440,8 @@ async function awaitEIP3009Settlement(
  */
 export async function settleEIP3009(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   eip3009Payload: ExactEIP3009Payload,
   config: EIP3009FacilitatorConfig,
   context?: FacilitatorContext,

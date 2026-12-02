@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { UptoEvmScheme } from "../../../src/upto/facilitator/scheme";
 import { verifyUptoPermit2, settleUptoPermit2 } from "../../../src/upto/facilitator/permit2";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
-import { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { x402UptoPermit2ProxyAddress } from "../../../src/constants";
 import {
   ErrPermit2AmountMismatch,
@@ -65,16 +65,16 @@ function makePermit2Payload(overrides?: Partial<UptoPermit2Payload>): UptoPermit
 function makePayload(
   permit2?: UptoPermit2Payload,
   acceptedOverrides?: Record<string, unknown>,
-): PaymentPayload {
+): PaymentPayloadV2 {
   const p2 = permit2 ?? makePermit2Payload();
   return {
     x402Version: 2,
     accepted: { scheme: "upto", network: "eip155:8453", ...acceptedOverrides },
     payload: p2,
-  } as PaymentPayload;
+  } as PaymentPayloadV2;
 }
 
-function makeRequirements(overrides?: Partial<PaymentRequirements>): PaymentRequirements {
+function makeRequirements(overrides?: Partial<PaymentRequirementsV2>): PaymentRequirementsV2 {
   return {
     scheme: "upto",
     network: "eip155:8453",
@@ -172,7 +172,7 @@ const MALFORMED_UPTO_PAYLOADS: Array<[string, string[], unknown, string]> = [
   ],
 ];
 
-function makeMalformedUptoPayload(path: string[], value: unknown): PaymentPayload {
+function makeMalformedUptoPayload(path: string[], value: unknown): PaymentPayloadV2 {
   const payload = makePayload();
   const raw = structuredClone(payload.payload) as Record<string, unknown>;
   const target = path
@@ -389,7 +389,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
     });
 
     it("should reject non-Permit2 payload via scheme wrapper with invalid_upto_evm_payload", async () => {
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: { scheme: "upto", network: "eip155:8453" },
         payload: {
@@ -403,7 +403,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
           },
           signature: "0x",
         },
-      } as PaymentPayload;
+      } as PaymentPayloadV2;
 
       const result = await scheme.verify(payload, makeRequirements());
 
@@ -510,7 +510,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
     });
 
     it("should reject non-Permit2 payload via scheme wrapper with invalid_upto_evm_payload", async () => {
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         x402Version: 2,
         accepted: { scheme: "upto", network: "eip155:8453" },
         payload: {
@@ -524,7 +524,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
           },
           signature: "0x",
         },
-      } as PaymentPayload;
+      } as PaymentPayloadV2;
 
       const result = await scheme.settle(payload, makeRequirements());
 
@@ -881,7 +881,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
       };
     }
 
-    function makePayloadWithExtensions(extensions?: Record<string, unknown>): PaymentPayload {
+    function makePayloadWithExtensions(extensions?: Record<string, unknown>): PaymentPayloadV2 {
       const p2 = makePermit2Payload();
       return {
         x402Version: 2,
@@ -889,7 +889,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
         payload: p2,
         resource: { url: "https://test.com", description: "", mimeType: "" },
         ...(extensions ? { extensions } : {}),
-      } as PaymentPayload;
+      } as PaymentPayloadV2;
     }
 
     it("should call settleWithPermit when EIP-2612 extension is present", async () => {
@@ -957,7 +957,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
       `0x095ea7b3000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba3` +
       `ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`;
 
-    const erc20VerifyRequirements: PaymentRequirements = {
+    const erc20VerifyRequirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: "eip155:8453",
       amount: "1000000",
@@ -967,7 +967,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
       extra: { assetTransferMethod: "permit2", facilitatorAddress: FACILITATOR_ADDRESS },
     };
 
-    function makeErc20UptoPayload(extensions?: Record<string, unknown>): PaymentPayload {
+    function makeErc20UptoPayload(extensions?: Record<string, unknown>): PaymentPayloadV2 {
       const ts = Math.floor(Date.now() / 1000);
       return {
         x402Version: 2,
@@ -992,7 +992,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
         accepted: { scheme: "upto", network: "eip155:8453" },
         resource: { url: "https://test.com", description: "", mimeType: "" },
         ...(extensions ? { extensions } : {}),
-      } as PaymentPayload;
+      } as PaymentPayloadV2;
     }
 
     function makeValidErc20Extension() {
@@ -1116,7 +1116,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
       `0x095ea7b3000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba3` +
       `ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`;
 
-    const erc20SettleRequirements: PaymentRequirements = {
+    const erc20SettleRequirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: "eip155:8453",
       amount: "1000000",
@@ -1126,7 +1126,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
       extra: { assetTransferMethod: "permit2", facilitatorAddress: FACILITATOR_ADDRESS },
     };
 
-    function makeErc20UptoPayload(extensions?: Record<string, unknown>): PaymentPayload {
+    function makeErc20UptoPayload(extensions?: Record<string, unknown>): PaymentPayloadV2 {
       const ts = Math.floor(Date.now() / 1000);
       return {
         x402Version: 2,
@@ -1151,7 +1151,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
         accepted: { scheme: "upto", network: "eip155:8453" },
         resource: { url: "https://test.com", description: "", mimeType: "" },
         ...(extensions ? { extensions } : {}),
-      } as PaymentPayload;
+      } as PaymentPayloadV2;
     }
 
     function makeValidErc20Extension() {

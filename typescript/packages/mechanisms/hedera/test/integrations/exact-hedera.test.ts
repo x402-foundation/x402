@@ -10,8 +10,8 @@ import {
 } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -37,15 +37,15 @@ class HederaFacilitatorClient implements FacilitatorClient {
   constructor(private readonly facilitator: x402Facilitator) {}
 
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
 
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -129,7 +129,7 @@ describe("Hedera integration", () => {
   describe("x402Client / x402ResourceServer / x402Facilitator flow", () => {
     let client: x402Client;
     let server: x402ResourceServer;
-    let paymentRequirements: PaymentRequirements;
+    let paymentRequirements: PaymentRequirementsV2;
     let resource: { url: string; description: string; mimeType: string };
 
     beforeEach(async () => {
@@ -185,7 +185,7 @@ describe("Hedera integration", () => {
     });
 
     it("verifies and settles a USDC client payment end-to-end", async () => {
-      const usdcRequirements: PaymentRequirements = {
+      const usdcRequirements: PaymentRequirementsV2 = {
         ...paymentRequirements,
         asset: HEDERA_TESTNET_USDC,
         amount: "10000", // 0.01 USDC at 6 decimals
@@ -297,8 +297,8 @@ describe("Hedera integration", () => {
         paymentRequirements: verifiedPaymentRequirements,
       } = secondResult as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
       const settlementResult = await httpServer.processSettlement(
         verifiedPaymentPayload,

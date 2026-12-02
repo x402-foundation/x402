@@ -1,10 +1,5 @@
-import {
-  Network,
-  PaymentPayload,
-  PaymentRequirements,
-  SchemeNetworkClient,
-} from "@x402/core/types";
-import { PaymentRequirementsV1 } from "@x402/core/types/v1";
+import { SchemeNetworkClientV1 } from "@x402/core/types";
+import { PaymentPayloadV1, PaymentRequirementsV1 } from "@x402/core/types/v1";
 import { getAddress } from "viem";
 import { authorizationTypes } from "../../../constants";
 import { ClientEvmSigner } from "../../../signer";
@@ -16,7 +11,7 @@ import { EvmNetworkV1, getEvmChainIdV1 } from "../../../v1";
 /**
  * EVM client implementation for the Exact payment scheme (V1).
  */
-export class ExactEvmSchemeV1 implements SchemeNetworkClient {
+export class ExactEvmSchemeV1 implements SchemeNetworkClientV1 {
   readonly scheme = "exact";
   findDefaultAsset = findDefaultAsset;
 
@@ -35,26 +30,23 @@ export class ExactEvmSchemeV1 implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<
-    Pick<PaymentPayload, "x402Version" | "payload"> & { scheme: string; network: Network }
-  > {
-    const selectedV1 = paymentRequirements as unknown as PaymentRequirementsV1;
+    x402Version: 1,
+    paymentRequirements: PaymentRequirementsV1,
+  ): Promise<PaymentPayloadV1> {
     const nonce = createNonce();
     const now = Math.floor(Date.now() / 1000);
 
     const authorization: ExactEvmPayloadV1["authorization"] = {
       from: this.signer.address,
-      to: getAddress(selectedV1.payTo),
-      value: selectedV1.maxAmountRequired,
+      to: getAddress(paymentRequirements.payTo),
+      value: paymentRequirements.maxAmountRequired,
       validAfter: (now - 600).toString(), // 10 minutes before
-      validBefore: (now + selectedV1.maxTimeoutSeconds).toString(),
+      validBefore: (now + paymentRequirements.maxTimeoutSeconds).toString(),
       nonce,
     };
 
     // Sign the authorization
-    const signature = await this.signAuthorization(authorization, selectedV1);
+    const signature = await this.signAuthorization(authorization, paymentRequirements);
 
     const payload: ExactEvmPayloadV1 = {
       authorization,
@@ -63,8 +55,8 @@ export class ExactEvmSchemeV1 implements SchemeNetworkClient {
 
     return {
       x402Version,
-      scheme: selectedV1.scheme,
-      network: selectedV1.network,
+      scheme: paymentRequirements.scheme,
+      network: paymentRequirements.network,
       payload,
     };
   }

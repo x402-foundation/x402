@@ -33,8 +33,8 @@ import { ExactCantonScheme } from "@x402/canton/exact/facilitator";
 import { x402Facilitator } from "@x402/core/facilitator";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
@@ -602,7 +602,7 @@ const aptosSigner = aptosAccount
 const verifiedPayments = new Map<string, number>();
 const bazaarCatalog = new BazaarCatalog();
 
-function createPaymentHash(paymentPayload: PaymentPayload): string {
+function createPaymentHash(paymentPayload: PaymentPayloadV2): string {
   return crypto
     .createHash("sha256")
     .update(
@@ -613,12 +613,12 @@ function createPaymentHash(paymentPayload: PaymentPayload): string {
     .digest("hex");
 }
 
-function isBatchSettlementScheme(requirements: PaymentRequirements): boolean {
+function isBatchSettlementScheme(requirements: PaymentRequirementsV2): boolean {
   return requirements.scheme === "batch-settlement";
 }
 
 /** Flows that skip facilitator /verify; validity is established at settle instead. */
-function skipsVerifyBeforeSettle(requirements: PaymentRequirements): boolean {
+function skipsVerifyBeforeSettle(requirements: PaymentRequirementsV2): boolean {
   if (isBatchSettlementScheme(requirements)) {
     return true;
   }
@@ -633,7 +633,7 @@ function cleanupVerifiedPaymentTracking(paymentHash: string): void {
 // For batch-settlement payloads the action lives at payload.payload.type
 // (deposit / voucher) or payload.payload.settleAction (claimWithSignature /
 // settle / refundWithSignature). Used by onAfterSettle to detect deposits.
-function extractPayloadAction(paymentPayload: PaymentPayload): string {
+function extractPayloadAction(paymentPayload: PaymentPayloadV2): string {
   const inner = paymentPayload.payload as Record<string, unknown> | undefined;
   if (!inner || typeof inner !== "object") {
     return "n/a";
@@ -1115,8 +1115,8 @@ app.use(express.json());
 app.post("/verify", async (req, res) => {
   try {
     const { paymentPayload, paymentRequirements } = req.body as {
-      paymentPayload: PaymentPayload;
-      paymentRequirements: PaymentRequirements;
+      paymentPayload: PaymentPayloadV2;
+      paymentRequirements: PaymentRequirementsV2;
     };
 
     if (!paymentPayload || !paymentRequirements) {
@@ -1163,8 +1163,8 @@ app.post("/settle", async (req, res) => {
     // - Check verification timeout (onBeforeSettle)
     // - Clean up tracking (onAfterSettle / onSettleFailure)
     const response: SettleResponse = await facilitator.settle(
-      paymentPayload as PaymentPayload,
-      paymentRequirements as PaymentRequirements,
+      paymentPayload as PaymentPayloadV2,
+      paymentRequirements as PaymentRequirementsV2,
     );
 
     res.json(response);

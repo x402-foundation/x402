@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { DiscoveryResource } from "@x402/extensions/bazaar";
 
 export class BazaarCatalog {

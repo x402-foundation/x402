@@ -1,4 +1,4 @@
-import { SettleResponse, PaymentRequirements } from "@x402/core/types";
+import { SettleResponse, PaymentRequirementsV2 } from "@x402/core/types";
 import { getAddress, isAddressEqual, parseEventLogs } from "viem";
 import { FacilitatorEvmSigner } from "../../signer";
 import { BatchSettlementSettlePayload } from "../types";
@@ -41,7 +41,7 @@ const SETTLE_GAS_LIMIT = 120_000n;
 export async function executeSettle(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementSettlePayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   dataSuffix?: `0x${string}`,
 ): Promise<SettleResponse> {
   const network = requirements.network;

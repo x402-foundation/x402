@@ -12,8 +12,8 @@ import { x402Facilitator } from "@x402/core/facilitator";
 import { x402ResourceServer, FacilitatorClient } from "@x402/core/server";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -75,8 +75,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Verification response from the wrapped facilitator.
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -87,8 +87,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Settlement response from the wrapped facilitator.
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -113,7 +113,7 @@ function buildCustomEscrowRequirements(
   payTo: `0x${string}`,
   amount: string,
   captureAuthorizer: `0x${string}`,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   const now = Math.floor(Date.now() / 1000);
   // captureDeadline must stay >= now + maxTimeoutSeconds through verify+settle.
   const extra: AuthCaptureExtra = {
@@ -225,7 +225,7 @@ function buildPipeline(operators: readonly `0x${string}`[]): Pipeline {
 async function createCustomCollect(
   pipeline: Pipeline,
   operator: `0x${string}`,
-): Promise<{ accepted: PaymentRequirements; payload: PaymentPayload }> {
+): Promise<{ accepted: PaymentRequirementsV2; payload: PaymentPayloadV2 }> {
   const accepts = [buildCustomEscrowRequirements(pipeline.receiverAddress, "1000", operator)];
   const resource = {
     url: "https://example.com/api",

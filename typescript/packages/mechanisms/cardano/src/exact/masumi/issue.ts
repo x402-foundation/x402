@@ -1,6 +1,6 @@
 import { Address, COSE, PrivateKey } from "@evolution-sdk/evolution";
 import { addressFromSeed, keysFromSeed } from "@evolution-sdk/evolution/sdk/wallet/Derivation";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import {
   ASSET_TRANSFER_METHOD_MASUMI,
@@ -262,7 +262,7 @@ function randomHex(bytes: number): string {
  */
 export async function issueMasumiRequirements(
   input: IssueMasumiRequirementsInput,
-): Promise<PaymentRequirements> {
+): Promise<PaymentRequirementsV2> {
   if (!POSITIVE_CANONICAL_AMOUNT_REGEX.test(input.amount)) {
     throw new Error(`Masumi amount must be a positive canonical integer: ${input.amount}`);
   }
@@ -320,9 +320,9 @@ export async function issueMasumiRequirements(
     externalDisputeUnlockTime: input.externalDisputeUnlockTime,
   };
 
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
-    network: input.network as PaymentRequirements["network"],
+    network: input.network as PaymentRequirementsV2["network"],
     asset: input.asset,
     amount: input.amount,
     payTo,

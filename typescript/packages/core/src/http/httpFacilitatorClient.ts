@@ -1,7 +1,11 @@
-import { PaymentPayload, PaymentRequirements } from "../types/payments";
+import { PaymentPayloadV2, PaymentRequirementsV2 } from "../types/payments";
 import {
+  FacilitatorAuthPath,
+  FacilitatorOperation,
   VerifyResponse,
+  VerifyFailureResponse,
   SettleResponse,
+  SettleFailureResponse,
   SupportedResponse,
   VerifyError,
   SettleError,
@@ -53,12 +57,7 @@ export interface FacilitatorConfig {
    * }
    * ```
    */
-  createAuthHeaders?: () => Promise<{
-    verify?: Record<string, string>;
-    settle?: Record<string, string>;
-    supported?: Record<string, string>;
-    bazaar?: Record<string, string>;
-  }>;
+  createAuthHeaders?: () => Promise<Partial<Record<FacilitatorAuthPath, Record<string, string>>>>;
 }
 
 /**
@@ -74,8 +73,8 @@ export interface FacilitatorClient {
    * @returns Verification response
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse>;
 
   /**
@@ -86,8 +85,8 @@ export interface FacilitatorClient {
    * @returns Settlement response
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse>;
 
   /**
@@ -139,59 +138,79 @@ export function computeRetryDelay(retryAfter: string | null, attempt: number): n
   return Math.min(delay, MAX_RETRY_DELAY_MS);
 }
 
-const verifyResponseSchema: z.ZodType<VerifyResponse, unknown> = z.object({
-  isValid: z.boolean(),
-  invalidReason: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  invalidMessage: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  payer: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  extensions: z
-    .record(z.string(), z.unknown())
-    .nullish()
-    .transform(v => v ?? undefined),
-  extra: z
-    .record(z.string(), z.unknown())
-    .nullish()
-    .transform(v => v ?? undefined),
-});
+const nullableOptionalString = z
+  .string()
+  .nullish()
+  .transform(v => v ?? undefined);
 
-const settleResponseSchema: z.ZodType<SettleResponse, unknown> = z.object({
-  success: z.boolean(),
-  errorReason: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  errorMessage: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  payer: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  transaction: z.string(),
-  network: z.custom<SettleResponse["network"]>(value => typeof value === "string"),
-  amount: z
-    .string()
-    .nullish()
-    .transform(v => v ?? undefined),
-  extensions: z
-    .record(z.string(), z.unknown())
-    .nullish()
-    .transform(v => v ?? undefined),
-  extra: z
-    .record(z.string(), z.unknown())
-    .nullish()
-    .transform(v => v ?? undefined),
-});
+const nullableOptionalRecord = z
+  .record(z.string(), z.unknown())
+  .nullish()
+  .transform(v => v ?? undefined);
+
+const verifyResponseSchema: z.ZodType<VerifyResponse, unknown> = z
+  .discriminatedUnion("isValid", [
+    z.object({
+      isValid: z.literal(true),
+      invalidReason: z.null().optional(),
+      invalidMessage: z.null().optional(),
+      payer: nullableOptionalString,
+      extensions: nullableOptionalRecord,
+      extra: nullableOptionalRecord,
+    }),
+    z.object({
+      isValid: z.literal(false),
+      invalidReason: nullableOptionalString,
+      invalidMessage: nullableOptionalString,
+      payer: nullableOptionalString,
+      extensions: nullableOptionalRecord,
+      extra: nullableOptionalRecord,
+    }),
+  ])
+  .transform((parsed): VerifyResponse => {
+    if (parsed.isValid) {
+      const out = { ...parsed };
+      delete out.invalidReason;
+      delete out.invalidMessage;
+      return out as VerifyResponse;
+    }
+    return parsed;
+  });
+
+const settleResponseSchema: z.ZodType<SettleResponse, unknown> = z
+  .discriminatedUnion("success", [
+    z.object({
+      success: z.literal(true),
+      errorReason: z.null().optional(),
+      errorMessage: z.null().optional(),
+      payer: nullableOptionalString,
+      transaction: z.string(),
+      network: z.custom<SettleResponse["network"]>(value => typeof value === "string"),
+      amount: nullableOptionalString,
+      extensions: nullableOptionalRecord,
+      extra: nullableOptionalRecord,
+    }),
+    z.object({
+      success: z.literal(false),
+      errorReason: nullableOptionalString,
+      errorMessage: nullableOptionalString,
+      payer: nullableOptionalString,
+      transaction: z.string(),
+      network: z.custom<SettleResponse["network"]>(value => typeof value === "string"),
+      amount: nullableOptionalString,
+      extensions: nullableOptionalRecord,
+      extra: nullableOptionalRecord,
+    }),
+  ])
+  .transform((parsed): SettleResponse => {
+    if (parsed.success) {
+      const out = { ...parsed };
+      delete out.errorReason;
+      delete out.errorMessage;
+      return out as SettleResponse;
+    }
+    return parsed;
+  });
 
 const supportedKindSchema: z.ZodType<SupportedResponse["kinds"][number], unknown> = z.object({
   x402Version: z.number(),
@@ -395,8 +414,8 @@ export class HTTPFacilitatorClient implements FacilitatorClient {
    * @returns Verification response
    */
   async verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     let headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -431,8 +450,13 @@ export class HTTPFacilitatorClient implements FacilitatorClient {
           );
         }
 
-        if (typeof data === "object" && data !== null && "isValid" in data) {
-          throw new VerifyError(response.status, data as VerifyResponse);
+        if (
+          typeof data === "object" &&
+          data !== null &&
+          "isValid" in data &&
+          (data as { isValid: unknown }).isValid === false
+        ) {
+          throw new VerifyError(response.status, data as VerifyFailureResponse);
         }
 
         throw new Error(
@@ -453,8 +477,8 @@ export class HTTPFacilitatorClient implements FacilitatorClient {
    * @returns Settlement response
    */
   async settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     let headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -489,8 +513,13 @@ export class HTTPFacilitatorClient implements FacilitatorClient {
           );
         }
 
-        if (typeof data === "object" && data !== null && "success" in data) {
-          throw new SettleError(response.status, data as SettleResponse);
+        if (
+          typeof data === "object" &&
+          data !== null &&
+          "success" in data &&
+          (data as { success: unknown }).success === false
+        ) {
+          throw new SettleError(response.status, data as SettleFailureResponse);
         }
 
         throw new Error(
@@ -582,7 +611,7 @@ export class HTTPFacilitatorClient implements FacilitatorClient {
    * @param path - The path to create authentication headers for (e.g., "verify", "settle", "supported")
    * @returns An object containing the authentication headers for the specified path
    */
-  async createAuthHeaders(path: string): Promise<{
+  async createAuthHeaders(path: FacilitatorAuthPath): Promise<{
     headers: Record<string, string>;
   }> {
     if (!this._createAuthHeaders) {
@@ -632,7 +661,7 @@ export class HTTPFacilitatorClient implements FacilitatorClient {
    * @throws FacilitatorTimeoutError when the deadline elapses before completion
    */
   private async withRequestTimeout<T>(
-    operation: string,
+    operation: FacilitatorOperation,
     run: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const signal = AbortSignal.timeout(this.timeoutMs);

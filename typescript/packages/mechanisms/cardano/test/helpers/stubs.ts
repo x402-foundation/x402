@@ -14,7 +14,7 @@ import {
   PrivateKey,
   ScriptHash,
 } from "@evolution-sdk/evolution";
-import type { Network, PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2 } from "@x402/core/types";
 
 import {
   ASSET_TRANSFER_METHOD_MASUMI,
@@ -233,7 +233,7 @@ export function buildRequirements(
   amount: string,
   asset: string = LOVELACE_ASSET,
   extra: Record<string, unknown> = {},
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: NETWORK,

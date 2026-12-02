@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { errorMessage, parseTransferExecutorPayload } from "../../internal";
 import type { HederaContractExecuteResult } from "../../signer";
 import type { HederaTransactionRecord } from "../../types";
@@ -41,7 +41,7 @@ type FacilitatorAddresses = {
  */
 export type PendingTransferExecutorSettlement = {
   signer: TransferExecutorSigner;
-  requirements: PaymentRequirements;
+  requirements: PaymentRequirementsV2;
   call: PreparedExecuteTransfer;
   facilitator: FacilitatorAddresses;
   transaction: string;
@@ -92,8 +92,8 @@ type SettleFailure = (
  */
 export async function settleTransferExecutor(
   ctx: TransferExecutorSettleContext,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
 ): Promise<SettleResponse> {
   const { network } = requirements;
   const parsed = parseTransferExecutorPayload(payload.payload);
@@ -182,8 +182,8 @@ async function settleUnder(
  */
 async function settleHeld(
   ctx: TransferExecutorContext,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   renewHold?: () => void,
 ): Promise<SettleOutcome> {
   const { network } = requirements;
@@ -317,7 +317,7 @@ async function judgeSubmitted(
  * @returns Settlement response
  */
 function judgeRecord(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   call: PreparedExecuteTransfer,
   facilitator: FacilitatorAddresses,
   transaction: string,
@@ -373,7 +373,7 @@ async function resolveFacilitatorAddresses(
  * @param payer - Payer to report
  * @returns Builder taking the code, an optional detail and, once broadcast, the tx id
  */
-function failureFor(network: PaymentRequirements["network"], payer: string): SettleFailure {
+function failureFor(network: PaymentRequirementsV2["network"], payer: string): SettleFailure {
   return (errorReason, errorMessage, transaction = "") =>
     errorMessage === undefined
       ? { success: false, network, transaction, errorReason, payer }

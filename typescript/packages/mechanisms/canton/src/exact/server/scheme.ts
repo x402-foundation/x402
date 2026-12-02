@@ -9,7 +9,7 @@ import type {
   AssetAmount,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SupportedKind,
@@ -75,10 +75,10 @@ export class ExactCantonScheme implements SchemeNetworkServer {
    * @returns The enhanced requirements sent to clients.
    */
   async enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: SupportedKind,
     facilitatorExtensions: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     void facilitatorExtensions;
     const extra: Record<string, unknown> = {
       assetTransferMethod: CANTON_TRANSFER_METHOD,
@@ -106,7 +106,7 @@ export class ExactCantonScheme implements SchemeNetworkServer {
  * @param req - The payment requirements to check.
  * @throws When a structured `asset` disagrees with `extra.instrumentId`.
  */
-export function assertAssetInstrumentConsistency(req: PaymentRequirements): void {
+export function assertAssetInstrumentConsistency(req: PaymentRequirementsV2): void {
   const inst = (req.extra as { instrumentId?: { admin: string; id: string } }).instrumentId;
   if (!inst) return;
   if (!req.asset.includes("::")) return;

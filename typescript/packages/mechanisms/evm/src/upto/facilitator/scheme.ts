@@ -1,6 +1,6 @@
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   FacilitatorContext,
   SettleResponse,
@@ -87,8 +87,8 @@ export class UptoEvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to a verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
     _?: Record<string, unknown>,
   ): Promise<VerifyResponse> {
@@ -113,8 +113,8 @@ export class UptoEvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to a settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const parsed = readUptoPermit2Payload(payload);
@@ -146,7 +146,7 @@ export class UptoEvmScheme implements SchemeNetworkFacilitator {
  * @returns The parsed payload, or the invalid message and payer
  */
 function readUptoPermit2Payload(
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
 ): { payload: UptoPermit2Payload } | { message: string; payer?: string } {
   const rawPayload = payload.payload as Record<string, unknown>;
   if (!isUptoPermit2Payload(rawPayload)) {

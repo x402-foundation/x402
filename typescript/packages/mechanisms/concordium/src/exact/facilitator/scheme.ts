@@ -8,8 +8,8 @@ import {
 } from "@concordium/web-sdk";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -114,8 +114,8 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
    * @returns Verification result indicating validity and payer address
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     if (payload.accepted.scheme !== this.scheme || requirements.scheme !== this.scheme) {
       return this.invalid("unsupported_scheme", "");
@@ -288,8 +288,8 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
    * @returns Settlement result with transaction hash and network
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const concordiumPayload = payload.payload as unknown as ExactConcordiumPayloadV2;
     const network = payload.accepted.network as Network;
@@ -516,7 +516,7 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
    */
   private async checkAmount(
     payload: SignableV1TransactionPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     expectedAsset: string,
     decodedPayload: DecodedPayload,
     signer: FacilitatorConcordiumSigner,
@@ -578,7 +578,7 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
    */
   private async preflightLikelyToSucceed(
     tx: SignableV1Transaction,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     expectedAsset: string,
     accountInfo: unknown,
     sponsorSigner: FacilitatorConcordiumSigner,
@@ -805,7 +805,7 @@ function hasSenderSignature(tx: SignableV1Transaction): boolean {
  * @param requirements - The payment requirements
  * @returns The required amount as a string
  */
-function getRequiredAmount(requirements: PaymentRequirements): string {
+function getRequiredAmount(requirements: PaymentRequirementsV2): string {
   return requirements.amount;
 }
 

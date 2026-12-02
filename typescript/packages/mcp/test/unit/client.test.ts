@@ -13,7 +13,7 @@ import {
   MCP_PAYMENT_META_KEY,
   JSONRPC_PAYMENT_REQUIRED_CODE,
 } from "../../src/types";
-import type { PaymentPayload, PaymentRequired, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequiredV2, SettleResponse } from "@x402/core/types";
 import { x402Client } from "@x402/core/client";
 
 // ============================================================================
@@ -52,7 +52,7 @@ interface MockPaymentClient {
 // Test Fixtures
 // ============================================================================
 
-const mockPaymentRequired: PaymentRequired = {
+const mockPaymentRequired: PaymentRequiredV2 = {
   x402Version: 2,
   accepts: [
     {
@@ -73,7 +73,7 @@ const mockPaymentRequired: PaymentRequired = {
   },
 };
 
-const mockPaymentPayload: PaymentPayload = {
+const mockPaymentPayload: PaymentPayloadV2 = {
   x402Version: 2,
   accepted: mockPaymentRequired.accepts[0],
   payload: {
@@ -123,7 +123,7 @@ const mockPaymentRequiredV1 = {
  * @param paymentRequired - The payment required object
  * @returns MCP tool result with direct PaymentRequired in content
  */
-function createEmbeddedPaymentError(paymentRequired: PaymentRequired): {
+function createEmbeddedPaymentError(paymentRequired: PaymentRequiredV2): {
   content: Array<{ type: "text"; text: string }>;
   isError: true;
 } {
@@ -145,7 +145,7 @@ function createEmbeddedPaymentError(paymentRequired: PaymentRequired): {
  * @returns MCP tool result with structuredContent
  */
 function createStructuredContentDirectPaymentError(
-  paymentRequired: PaymentRequired | typeof mockPaymentRequiredV1,
+  paymentRequired: PaymentRequiredV2 | typeof mockPaymentRequiredV1,
 ): {
   content: Array<{ type: "text"; text: string }>;
   structuredContent: Record<string, unknown>;
@@ -165,7 +165,7 @@ function createStructuredContentDirectPaymentError(
  * @returns MCP tool result with content fallback
  */
 function createContentDirectPaymentError(
-  paymentRequired: PaymentRequired | typeof mockPaymentRequiredV1,
+  paymentRequired: PaymentRequiredV2 | typeof mockPaymentRequiredV1,
 ): {
   content: Array<{ type: "text"; text: string }>;
   isError: true;
@@ -613,6 +613,7 @@ describe("x402MCPClient", () => {
       await client.callTool("paid_tool");
 
       expect(mockPaymentClient.handlePaymentResponse).toHaveBeenCalledWith({
+        outcome: "settled",
         paymentPayload: mockPaymentPayload,
         requirements: mockPaymentPayload.accepted,
         settleResponse: mockSettleResponse,
@@ -622,7 +623,7 @@ describe("x402MCPClient", () => {
     it("should retry once with a fresh payload when core hook recovers", async () => {
       const beforeHook = vi.fn();
       client.onBeforePayment(beforeHook);
-      const correctivePaymentRequired: PaymentRequired = {
+      const correctivePaymentRequired: PaymentRequiredV2 = {
         ...mockPaymentRequired,
         accepts: [
           {
@@ -634,7 +635,7 @@ describe("x402MCPClient", () => {
           },
         ],
       };
-      const freshPayload: PaymentPayload = {
+      const freshPayload: PaymentPayloadV2 = {
         ...mockPaymentPayload,
         payload: { ...mockPaymentPayload.payload, signature: "0xfresh" },
       };
@@ -665,6 +666,7 @@ describe("x402MCPClient", () => {
       );
       expect(mockPaymentClient.handlePaymentResponse).toHaveBeenCalledTimes(2);
       expect(mockPaymentClient.handlePaymentResponse).toHaveBeenNthCalledWith(1, {
+        outcome: "payment_required",
         paymentPayload: mockPaymentPayload,
         requirements: mockPaymentPayload.accepted,
         paymentRequired: correctivePaymentRequired,
@@ -691,7 +693,7 @@ describe("x402MCPClient", () => {
     });
 
     it("should use a hook-provided payload for the corrective retry", async () => {
-      const hookPayment: PaymentPayload = {
+      const hookPayment: PaymentPayloadV2 = {
         ...mockPaymentPayload,
         payload: { ...mockPaymentPayload.payload, signature: "0xhook" },
       };
@@ -720,7 +722,7 @@ describe("x402MCPClient", () => {
     });
 
     it("should throw when a corrective auto-pay retry returns an invalid MCP result", async () => {
-      const correctivePaymentRequired: PaymentRequired = {
+      const correctivePaymentRequired: PaymentRequiredV2 = {
         ...mockPaymentRequired,
         accepts: [
           {
@@ -1006,7 +1008,7 @@ describe("x402MCPClient response format interoperability", () => {
   });
 
   describe("structuredContent formats", () => {
-    it("should parse structuredContent with direct PaymentRequired V2", async () => {
+    it("should parse structuredContent with direct PaymentRequiredV2 V2", async () => {
       mockMcpClient.callTool
         .mockResolvedValueOnce(createStructuredContentDirectPaymentError(mockPaymentRequired))
         .mockResolvedValueOnce({
@@ -1040,7 +1042,7 @@ describe("x402MCPClient response format interoperability", () => {
       mockMcpClient.callTool
         .mockResolvedValueOnce(
           createStructuredContentDirectPaymentError(
-            paymentRequiredWithNulls as unknown as PaymentRequired,
+            paymentRequiredWithNulls as unknown as PaymentRequiredV2,
           ),
         )
         .mockResolvedValueOnce({
@@ -1054,7 +1056,7 @@ describe("x402MCPClient response format interoperability", () => {
       expect(mockMcpClient.callTool).toHaveBeenCalledTimes(2);
     });
 
-    it("should parse structuredContent with direct PaymentRequired V1 (ethanniser/x402-mcp style)", async () => {
+    it("should parse structuredContent with direct PaymentRequiredV2 V1 (ethanniser/x402-mcp style)", async () => {
       mockMcpClient.callTool
         .mockResolvedValueOnce(createStructuredContentDirectPaymentError(mockPaymentRequiredV1))
         .mockResolvedValueOnce({
@@ -1070,7 +1072,7 @@ describe("x402MCPClient response format interoperability", () => {
   });
 
   describe("content fallback formats", () => {
-    it("should parse content with direct PaymentRequired V2", async () => {
+    it("should parse content with direct PaymentRequiredV2 V2", async () => {
       mockMcpClient.callTool
         .mockResolvedValueOnce(createContentDirectPaymentError(mockPaymentRequired))
         .mockResolvedValueOnce({
@@ -1084,7 +1086,7 @@ describe("x402MCPClient response format interoperability", () => {
       expect(mockPaymentClient.createPaymentPayload).toHaveBeenCalledWith(mockPaymentRequired);
     });
 
-    it("should parse content with direct PaymentRequired V1 (no wrapper)", async () => {
+    it("should parse content with direct PaymentRequiredV2 V1 (no wrapper)", async () => {
       mockMcpClient.callTool
         .mockResolvedValueOnce(createContentDirectPaymentError(mockPaymentRequiredV1))
         .mockResolvedValueOnce({
@@ -1285,7 +1287,7 @@ describe("x402MCPClient McpError(-32042) handling", () => {
   });
 
   describe("callTool with thrown -32042 errors", () => {
-    it("should handle -32042 with direct PaymentRequired in error.data", async () => {
+    it("should handle -32042 with direct PaymentRequiredV2 in error.data", async () => {
       mockMcpClient.callTool
         .mockRejectedValueOnce(
           createMcpError32042(mockPaymentRequired as unknown as Record<string, unknown>),
@@ -1304,7 +1306,7 @@ describe("x402MCPClient McpError(-32042) handling", () => {
       expect(mockPaymentClient.createPaymentPayload).toHaveBeenCalledWith(mockPaymentRequired);
     });
 
-    it("should handle -32042 with PaymentRequired namespaced under error.data.x402", async () => {
+    it("should handle -32042 with PaymentRequiredV2 namespaced under error.data.x402", async () => {
       const namespacedData = {
         challenges: [{ method: "tempo", intent: "charge" }],
         x402: mockPaymentRequired,
@@ -1331,14 +1333,14 @@ describe("x402MCPClient McpError(-32042) handling", () => {
       await expect(client.callTool("tool")).rejects.toThrow("Some other error");
     });
 
-    it("should re-throw -32042 errors without valid PaymentRequired data", async () => {
+    it("should re-throw -32042 errors without valid PaymentRequiredV2 data", async () => {
       const err = createMcpError32042({ unrelated: "data" });
       mockMcpClient.callTool.mockRejectedValueOnce(err);
 
       await expect(client.callTool("tool")).rejects.toBe(err);
     });
 
-    it("should handle thrown legacy 402 with PaymentRequired in error.data", async () => {
+    it("should handle thrown legacy 402 with PaymentRequiredV2 in error.data", async () => {
       const err = Object.assign(new Error("Payment required"), {
         code: MCP_PAYMENT_REQUIRED_CODE,
         data: mockPaymentRequired,
@@ -1523,7 +1525,7 @@ describe("x402MCPClient McpError(-32042) handling", () => {
      * @param maxTimeoutSeconds - Accept timeout hint
      * @returns PaymentRequired fixture
      */
-    function paymentRequiredWithTimeout(maxTimeoutSeconds: number): PaymentRequired {
+    function paymentRequiredWithTimeout(maxTimeoutSeconds: number): PaymentRequiredV2 {
       return {
         ...mockPaymentRequired,
         accepts: [{ ...mockPaymentRequired.accepts[0], maxTimeoutSeconds }],
@@ -1536,7 +1538,7 @@ describe("x402MCPClient McpError(-32042) handling", () => {
      * @param maxTimeoutSeconds - Accept timeout hint
      * @returns PaymentPayload fixture
      */
-    function payloadWithTimeout(maxTimeoutSeconds: number): PaymentPayload {
+    function payloadWithTimeout(maxTimeoutSeconds: number): PaymentPayloadV2 {
       return {
         ...mockPaymentPayload,
         accepted: { ...mockPaymentRequired.accepts[0], maxTimeoutSeconds },

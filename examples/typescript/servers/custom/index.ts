@@ -2,7 +2,7 @@ import { config } from "dotenv";
 import express, { Request, Response, NextFunction } from "express";
 import { x402ResourceServer, HTTPFacilitatorClient, ResourceConfig } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 config();
 
@@ -69,7 +69,7 @@ const routeConfigs: Record<string, RoutePaymentConfig> = {
 };
 
 // Cache for built payment requirements
-const routeRequirements: Record<string, PaymentRequirements> = {};
+const routeRequirements: Record<string, PaymentRequirementsV2> = {};
 
 /**
  * Custom payment middleware implementation

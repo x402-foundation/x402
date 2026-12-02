@@ -12,7 +12,11 @@ import {
   validateStellarDestinationAddress,
 } from "../../utils";
 import type { ClientStellarSigner } from "../../signer";
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 
 /**
  * Stellar client implementation for the Exact payment scheme.
@@ -41,9 +45,9 @@ export class ExactStellarScheme implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     try {
       this.validateCreateAndSignPaymentInput(paymentRequirements);
     } catch (error) {
@@ -123,7 +127,7 @@ export class ExactStellarScheme implements SchemeNetworkClient {
    * @param paymentRequirements - Payment requirements
    * @throws Error if validation fails
    */
-  private validateCreateAndSignPaymentInput(paymentRequirements: PaymentRequirements): void {
+  private validateCreateAndSignPaymentInput(paymentRequirements: PaymentRequirementsV2): void {
     const { scheme, network, payTo, asset, amount } = paymentRequirements;
     if (typeof amount !== "string" || !Number.isInteger(Number(amount)) || Number(amount) <= 0) {
       throw new Error(`Invalid amount: ${amount}. Amount must be a positive integer.`);

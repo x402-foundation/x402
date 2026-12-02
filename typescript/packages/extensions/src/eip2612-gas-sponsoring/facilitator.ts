@@ -5,7 +5,7 @@
  * payloads and validate it before calling settleWithPermit.
  */
 
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 import {
   EIP2612_GAS_SPONSORING,
   type Eip2612GasSponsoringInfo,
@@ -22,7 +22,7 @@ import {
  * @returns The EIP-2612 gas sponsoring info, or null if not present
  */
 export function extractEip2612GasSponsoringInfo(
-  paymentPayload: PaymentPayload,
+  paymentPayload: PaymentPayloadV2,
 ): Eip2612GasSponsoringInfo | null {
   if (!paymentPayload.extensions) {
     return null;

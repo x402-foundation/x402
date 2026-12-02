@@ -17,13 +17,7 @@ import {
   getCompiledTransactionMessageDecoder,
   type Address,
 } from "@solana/kit";
-import type {
-  PaymentPayload,
-  PaymentRequirements,
-  SchemeNetworkFacilitator,
-  SettleResponse,
-  VerifyResponse,
-} from "@x402/core/types";
+import type { SchemeNetworkFacilitatorV1, SettleResponse, VerifyResponse } from "@x402/core/types";
 import type { PaymentPayloadV1, PaymentRequirementsV1 } from "@x402/core/types/v1";
 import {
   LIGHTHOUSE_PROGRAM_ADDRESS,
@@ -78,7 +72,7 @@ export type ExactSvmSchemeV1Options = {
 /**
  * SVM facilitator implementation for the Exact payment scheme (V1).
  */
-export class ExactSvmSchemeV1 implements SchemeNetworkFacilitator {
+export class ExactSvmSchemeV1 implements SchemeNetworkFacilitatorV1 {
   readonly scheme = "exact";
   readonly caipFamily = "solana:*";
 
@@ -140,11 +134,11 @@ export class ExactSvmSchemeV1 implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
   ): Promise<VerifyResponse> {
-    const requirementsV1 = requirements as unknown as PaymentRequirementsV1;
-    const payloadV1 = payload as unknown as PaymentPayloadV1;
+    const requirementsV1 = requirements;
+    const payloadV1 = payload;
     const exactSvmPayload = payload.payload as ExactSvmPayloadV1;
 
     // Step 1: Validate Payment Requirements
@@ -503,7 +497,6 @@ export class ExactSvmSchemeV1 implements SchemeNetworkFacilitator {
 
     return {
       isValid: true,
-      invalidReason: undefined,
       payer,
     };
   }
@@ -517,10 +510,10 @@ export class ExactSvmSchemeV1 implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV1,
+    requirements: PaymentRequirementsV1,
   ): Promise<SettleResponse> {
-    const payloadV1 = payload as unknown as PaymentPayloadV1;
+    const payloadV1 = payload;
     const exactSvmPayload = payload.payload as ExactSvmPayloadV1;
 
     // Decode the transaction to compute the message hash used as the cache key.

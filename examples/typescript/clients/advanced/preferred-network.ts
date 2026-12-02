@@ -1,5 +1,5 @@
 import { privateKeyToAccount } from "viem/accounts";
-import { x402Client, type PaymentRequirements } from "@x402/fetch";
+import { x402Client, type PaymentRequirementsV2 } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { UptoEvmScheme } from "@x402/evm/upto/client";
 import { ExactSvmScheme } from "@x402/svm/exact/client";
@@ -49,8 +49,8 @@ export async function runPreferredNetworkExample(
    */
   const preferredNetworkSelector = (
     _x402Version: number,
-    options: PaymentRequirements[],
-  ): PaymentRequirements => {
+    options: PaymentRequirementsV2[],
+  ): PaymentRequirementsV2 => {
     console.log("📋 Mutually supported payment options (server offers + client supports):");
     options.forEach((opt, i) => {
       console.log(`   ${i + 1}. ${opt.network} (${opt.scheme})`);

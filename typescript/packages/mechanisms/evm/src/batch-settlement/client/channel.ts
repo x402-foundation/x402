@@ -1,5 +1,5 @@
 import { decodePaymentResponseHeader } from "@x402/core/http";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { getAddress } from "viem";
 import type { ClientEvmSigner } from "../../signer";
 import { batchSettlementABI } from "../abi";
@@ -41,7 +41,7 @@ export interface BatchSettlementClientDeps {
  */
 export function buildChannelConfig(
   deps: BatchSettlementClientDeps,
-  paymentRequirements: PaymentRequirements,
+  paymentRequirements: PaymentRequirementsV2,
 ): ChannelConfig {
   const extra = paymentRequirements.extra as
     | Partial<BatchSettlementPaymentRequirementsExtra>
@@ -124,7 +124,7 @@ export async function updateChannelFromSettle(
   }
   const requestAmount = BigInt(local.requestAmount);
   if (chargedAmount > requestAmount) {
-    throw new Error("settle response chargedAmount exceeds PaymentRequirements.amount");
+    throw new Error("settle response chargedAmount exceeds PaymentRequirementsV2.amount");
   }
 
   const key = local.channelId.toLowerCase();
@@ -243,7 +243,7 @@ export async function processPaymentResponse(
  */
 export async function recoverChannel(
   deps: BatchSettlementClientDeps,
-  paymentRequirements: PaymentRequirements,
+  paymentRequirements: PaymentRequirementsV2,
 ): Promise<BatchSettlementClientContext> {
   if (!deps.signer.readContract) {
     throw new Error("recoverChannel requires ClientEvmSigner.readContract");

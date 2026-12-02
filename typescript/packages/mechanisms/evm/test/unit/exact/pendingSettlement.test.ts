@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ExactEvmScheme } from "../../../src/exact/facilitator/scheme";
 import { ExactEvmScheme as ClientExactEvmScheme } from "../../../src/exact/client/scheme";
 import type { ClientEvmSigner, FacilitatorEvmSigner } from "../../../src/signer";
-import { PaymentRequirements, PaymentPayload, FacilitatorContext } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadV2, FacilitatorContext } from "@x402/core/types";
 import {
   InMemoryPendingSettlementStore,
   type PendingSettlementStore,
@@ -24,7 +24,7 @@ function rcWithSig(impl: unknown) {
   });
 }
 
-const REQUIREMENTS: PaymentRequirements = {
+const REQUIREMENTS: PaymentRequirementsV2 = {
   scheme: "exact",
   network: "eip155:84532",
   amount: "1000000",
@@ -34,7 +34,7 @@ const REQUIREMENTS: PaymentRequirements = {
   extra: { name: "USDC", version: "2" },
 };
 
-const PERMIT2_REQUIREMENTS: PaymentRequirements = {
+const PERMIT2_REQUIREMENTS: PaymentRequirementsV2 = {
   ...REQUIREMENTS,
   extra: { ...REQUIREMENTS.extra, assetTransferMethod: "permit2" },
 };
@@ -46,7 +46,7 @@ const PERMIT2_REQUIREMENTS: PaymentRequirements = {
  * @param signature - The signature to embed in the payload
  * @returns A full permit2 PaymentPayload
  */
-function buildPermit2Payload(signature: string): PaymentPayload {
+function buildPermit2Payload(signature: string): PaymentPayloadV2 {
   return {
     x402Version: 2,
     payload: {
@@ -108,7 +108,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
         pendingSettlementStore: store,
       });
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },
@@ -126,7 +126,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
         pendingSettlementStore: store,
       });
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },
@@ -150,7 +150,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
         pendingSettlementStore: store,
       });
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },
@@ -175,7 +175,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
         pendingSettlementStore: store,
       });
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },
@@ -200,7 +200,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
         pendingSettlementStore: store,
       });
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },
@@ -224,7 +224,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
         pendingSettlementStore: store,
       });
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },
@@ -316,7 +316,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
       const facilitator = new ExactEvmScheme(mockFacilitatorSigner, {
         pendingSettlementStore: store,
       });
-      const payload: PaymentPayload = {
+      const payload: PaymentPayloadV2 = {
         ...buildPermit2Payload("0xmocksignature"),
         extensions: {
           erc20ApprovalGasSponsoring: {
@@ -389,7 +389,7 @@ describe("ExactEvmScheme pending-settlement store integration", () => {
     it("uses a fresh in-memory store when none is provided, so settle still succeeds", async () => {
       const facilitator = new ExactEvmScheme(mockFacilitatorSigner);
       const paymentPayload = await client.createPaymentPayload(2, REQUIREMENTS);
-      const fullPayload: PaymentPayload = {
+      const fullPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         accepted: REQUIREMENTS,
         resource: { url: "", description: "", mimeType: "" },

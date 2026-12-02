@@ -8,7 +8,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
   SchemeServerHooks,
@@ -226,7 +226,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
    * @returns Enhanced `PaymentRequirements` with merged `extra` and resolved deadlines.
    */
   async enhancePaymentRequirements(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     supportedKind: {
       x402Version: number;
       scheme: string;
@@ -234,7 +234,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
       extra?: Record<string, unknown>;
     },
     _: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     const merged: Record<string, unknown> = {
       ...supportedKind.extra,
       ...requirements.extra,
@@ -352,7 +352,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
    * @param context - Cancellation context.
    * @returns Requirements to settle, or void when there is no hold to release.
    */
-  settleOnCancel(context: VerifiedPaymentCanceledContext): Promise<PaymentRequirements | void> {
+  settleOnCancel(context: VerifiedPaymentCanceledContext): Promise<PaymentRequirementsV2 | void> {
     return this.settlementHooks.settleOnCancel(context);
   }
 

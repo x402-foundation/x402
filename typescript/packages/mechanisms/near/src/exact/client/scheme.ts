@@ -1,4 +1,8 @@
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkClient,
+} from "@x402/core/types";
 import { isNearNetwork } from "../../constants";
 import { findDefaultAsset } from "../../defaultAssets";
 import type { ClientNearSigner } from "../../signer";
@@ -26,9 +30,9 @@ export class ExactNearScheme implements SchemeNetworkClient {
    * @returns Minimal payload result for x402 client assembly
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     if (paymentRequirements.scheme !== this.scheme) {
       throw new Error(`Unsupported scheme: ${paymentRequirements.scheme}`);
     }

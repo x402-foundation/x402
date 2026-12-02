@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactHederaScheme } from "../../src/exact/server/scheme";
 
 describe("ExactHedera server scheme", () => {
@@ -29,7 +29,7 @@ describe("ExactHedera server scheme", () => {
 
   it("enhances payment requirements with feePayer", async () => {
     const scheme = new ExactHederaScheme();
-    const base: PaymentRequirements = {
+    const base: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "hedera:testnet",
       asset: "0.0.2001",
@@ -65,7 +65,7 @@ describe("ExactHedera server scheme", () => {
 
   it("preserves existing extra when facilitator does not provide feePayer", async () => {
     const scheme = new ExactHederaScheme();
-    const base: PaymentRequirements = {
+    const base: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "hedera:testnet",
       asset: "0.0.2001",

@@ -1,5 +1,5 @@
 import { generateKeyPairSigner } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const channelMocks = vi.hoisted(() => ({
@@ -156,7 +156,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
       recipients: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     });
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: SOLANA_DEVNET_CAIP2,
       asset: USDC_DEVNET_ADDRESS,
@@ -183,7 +183,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
       openTransaction: open.transaction,
       validAfter: 0,
     };
-    const payload: PaymentPayload = {
+    const payload: PaymentPayloadV2 = {
       x402Version: 2,
       accepted: requirements,
       payload: uptoPayload as unknown as Record<string, unknown>,
@@ -720,8 +720,8 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
   describe("duplicate settlement cache", () => {
     async function settleWithAmount(
       facilitator: UptoSvmScheme,
-      payload: PaymentPayload,
-      requirements: PaymentRequirements,
+      payload: PaymentPayloadV2,
+      requirements: PaymentRequirementsV2,
       receiverAuthorizer: Awaited<ReturnType<typeof generateKeyPairSigner>>,
       uptoPayload: UptoSvmPayloadV2,
       amount: string,
@@ -918,7 +918,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
           recipients: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
           tokenProgram: TOKEN_PROGRAM_ADDRESS,
         });
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           scheme: "upto",
           network: SOLANA_DEVNET_CAIP2,
           asset: USDC_DEVNET_ADDRESS,
@@ -1018,7 +1018,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
           recipients: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
           tokenProgram: TOKEN_PROGRAM_ADDRESS,
         });
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           scheme: "upto",
           network: SOLANA_DEVNET_CAIP2,
           asset: USDC_DEVNET_ADDRESS,
@@ -1218,7 +1218,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
         recipients: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
         tokenProgram: TOKEN_PROGRAM_ADDRESS,
       });
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -1295,7 +1295,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
         recipients: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
         tokenProgram: TOKEN_PROGRAM_ADDRESS,
       });
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,

@@ -57,7 +57,7 @@ import type { FacilitatorEvmSigner } from "../../../src/signer";
 import type { Erc20ApprovalGasSponsoringSigner } from "../../../src/exact/extensions";
 import { ERC20_APPROVAL_GAS_SPONSORING_KEY } from "../../../src/exact/extensions";
 import { signVoucher } from "../../../src/batch-settlement/client/voucher";
-import type { FacilitatorContext, PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { FacilitatorContext, PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 
 const mockedMulticall = multicall as unknown as MockedFunction<typeof multicall>;
 const mockedResolvePermit2DepositBranch = resolvePermit2DepositBranch as unknown as MockedFunction<
@@ -106,7 +106,7 @@ function buildChannelConfig(overrides: Partial<ChannelConfig> = {}): ChannelConf
   };
 }
 
-function makeRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function makeRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "batch-settlement",
     network: NETWORK,
@@ -320,36 +320,36 @@ function buildSuccessfulRefundSigner(
   });
 }
 
-function envelopeVoucher(payload: BatchSettlementVoucherPayload): PaymentPayload {
+function envelopeVoucher(payload: BatchSettlementVoucherPayload): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "batch-settlement", network: NETWORK },
     payload: payload as unknown as Record<string, unknown>,
-  } as unknown as PaymentPayload;
+  } as unknown as PaymentPayloadV2;
 }
 
-function envelopeRefund(payload: BatchSettlementRefundPayload): PaymentPayload {
+function envelopeRefund(payload: BatchSettlementRefundPayload): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "batch-settlement", network: NETWORK },
     payload: payload as unknown as Record<string, unknown>,
-  } as unknown as PaymentPayload;
+  } as unknown as PaymentPayloadV2;
 }
 
-function envelopeDeposit(payload: BatchSettlementDepositPayload): PaymentPayload {
+function envelopeDeposit(payload: BatchSettlementDepositPayload): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "batch-settlement", network: NETWORK },
     payload: payload as unknown as Record<string, unknown>,
-  } as unknown as PaymentPayload;
+  } as unknown as PaymentPayloadV2;
 }
 
-function envelopeSettle(payload: Record<string, unknown>): PaymentPayload {
+function envelopeSettle(payload: Record<string, unknown>): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "batch-settlement", network: NETWORK },
     payload,
-  } as unknown as PaymentPayload;
+  } as unknown as PaymentPayloadV2;
 }
 
 beforeEach(() => {
@@ -396,7 +396,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verify routing", () => {
         x402Version: 2,
         accepted: { scheme: "exact", network: NETWORK },
         payload: { type: "voucher", channelConfig: config } as Record<string, unknown>,
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       makeRequirements(),
     );
     expect(result.isValid).toBe(false);
@@ -421,7 +421,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verify routing", () => {
         x402Version: 2,
         accepted: { scheme: "batch-settlement", network: "eip155:1" },
         payload: voucher as unknown as Record<string, unknown>,
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       makeRequirements(),
     );
     expect(result.isValid).toBe(false);
@@ -435,7 +435,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verify routing", () => {
         x402Version: 2,
         accepted: { scheme: "batch-settlement", network: NETWORK },
         payload: { foo: "bar" } as Record<string, unknown>,
-      } as unknown as PaymentPayload,
+      } as unknown as PaymentPayloadV2,
       makeRequirements(),
     );
     expect(result.isValid).toBe(false);
@@ -451,7 +451,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyVoucher", () => {
       config?: ChannelConfig;
       voucher?: Partial<BatchSettlementVoucherPayload["voucher"]>;
     } = {},
-  ): { payload: PaymentPayload; channelId: `0x${string}`; config: ChannelConfig } {
+  ): { payload: PaymentPayloadV2; channelId: `0x${string}`; config: ChannelConfig } {
     const config = overrides.config ?? buildChannelConfig();
     const channelId = computeChannelId(config);
     const voucher: BatchSettlementVoucherPayload = {
@@ -796,7 +796,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyDeposit", () => {
     overrides: Partial<BatchSettlementDepositPayload["deposit"]> = {},
     maxClaimableAmount = "1000",
   ): {
-    payload: PaymentPayload;
+    payload: PaymentPayloadV2;
     channelId: `0x${string}`;
   } {
     const config = buildChannelConfig();
@@ -996,7 +996,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyDeposit", () => {
     overrides: Partial<
       NonNullable<BatchSettlementDepositPayload["deposit"]["authorization"]["permit2Authorization"]>
     > = {},
-  ): { payload: PaymentPayload; channelId: `0x${string}` } {
+  ): { payload: PaymentPayloadV2; channelId: `0x${string}` } {
     const config = buildChannelConfig();
     const channelId = computeChannelId(config);
     const now = Math.floor(Date.now() / 1000);
@@ -1814,7 +1814,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
     config: ChannelConfig;
     channelId: `0x${string}`;
     dp: BatchSettlementDepositPayload;
-    reqs: PaymentRequirements;
+    reqs: PaymentRequirementsV2;
   } {
     const config = buildChannelConfig();
     const channelId = computeChannelId(config);
@@ -2558,7 +2558,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
       claims: [],
     });
 
-    const delegatedRequirements = (overrides: Partial<PaymentRequirements> = {}) => {
+    const delegatedRequirements = (overrides: Partial<PaymentRequirementsV2> = {}) => {
       const base = makeRequirements(overrides);
       return { ...base, extra: { ...base.extra, receiverAuthorizer: authorizer.address } };
     };
@@ -2736,7 +2736,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
 
     function refundPayload(
       overrides: Partial<BatchSettlementEnrichedRefundPayload> = {},
-    ): PaymentPayload {
+    ): PaymentPayloadV2 {
       const rp: BatchSettlementEnrichedRefundPayload = {
         type: "refund",
         channelConfig: config,

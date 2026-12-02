@@ -12,7 +12,11 @@ import {
   x402ResourceServer,
   x402HTTPResourceServer,
 } from "@x402/core/server";
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkServer } from "@x402/core/types";
+import type {
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  SchemeNetworkServer,
+} from "@x402/core/types";
 import {
   paymentProxy,
   paymentProxyFromConfig,
@@ -152,14 +156,14 @@ const mockPaymentPayload = {
   scheme: "exact",
   network: "eip155:84532",
   payload: { signature: "0xabc" },
-} as unknown as PaymentPayload;
+} as unknown as PaymentPayloadV2;
 
 const mockPaymentRequirements = {
   scheme: "exact",
   network: "eip155:84532",
   maxAmountRequired: "1000",
   payTo: "0x123",
-} as unknown as PaymentRequirements;
+} as unknown as PaymentRequirementsV2;
 
 type PaymentVerifiedResult = Extract<HTTPProcessResult, { type: "payment-verified" }>;
 type MockHTTPProcessResult =

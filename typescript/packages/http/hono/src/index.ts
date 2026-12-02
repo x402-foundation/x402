@@ -1,7 +1,9 @@
 import {
   HTTPRequestContext,
+  InitializedHTTPResourceServer,
   PaywallConfig,
   PaywallProvider,
+  ServerInitState,
   x402HTTPResourceServer,
   x402ResourceServer,
   RoutesConfig,
@@ -17,6 +19,7 @@ import {
 import { SchemeNetworkServer, Network } from "@x402/core/types";
 import { Context, MiddlewareHandler } from "hono";
 import { basePath } from "hono/route";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { HonoAdapter } from "./adapter";
 
 /**
@@ -124,16 +127,35 @@ function decodedRoutePath(c: Context): string {
  * ```
  */
 export function paymentMiddlewareFromHTTPServer(
-  httpServer: x402HTTPResourceServer,
+  httpServer: x402HTTPResourceServer<ServerInitState>,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: true,
+): MiddlewareHandler;
+export function paymentMiddlewareFromHTTPServer(
+  httpServer: InitializedHTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): MiddlewareHandler;
+/**
+ * Hono payment middleware for x402 protocol (direct HTTP server instance).
+ *
+ * @param httpServer - Pre-configured x402HTTPResourceServer instance
+ * @param paywallConfig - Optional configuration for the built-in paywall UI
+ * @param paywall - Optional custom paywall provider (overrides default)
+ * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ * @returns Hono middleware handler
+ */
+export function paymentMiddlewareFromHTTPServer(
+  httpServer: x402HTTPResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): MiddlewareHandler {
-  const { init: initializeHttpServer } = prepareHttpServer(
-    httpServer,
-    paywall,
-    syncFacilitatorOnStart,
-  );
+  const { init: initializeHttpServer } = syncFacilitatorOnStart
+    ? prepareHttpServer(httpServer, paywall, true)
+    : prepareHttpServer(httpServer as InitializedHTTPResourceServer, paywall, false);
 
   let bazaarPromise: Promise<void> | null = null;
   if (checkIfBazaarNeeded(httpServer.routes)) {
@@ -172,16 +194,15 @@ export function paymentMiddlewareFromHTTPServer(
     }
 
     // Only initialize when processing a protected route
-    if (syncFacilitatorOnStart) {
-      try {
-        await initializeHttpServer();
-      } catch (error) {
-        const facilitatorError = getFacilitatorResponseError(error);
-        if (facilitatorError) {
-          return facilitatorErrorResponse(c, facilitatorError);
-        }
-        return internalErrorResponse(c, error);
+    let readyServer: InitializedHTTPResourceServer;
+    try {
+      readyServer = await initializeHttpServer();
+    } catch (error) {
+      const facilitatorError = getFacilitatorResponseError(error);
+      if (facilitatorError) {
+        return facilitatorErrorResponse(c, facilitatorError);
       }
+      return internalErrorResponse(c, error);
     }
 
     // Await bazaar extension loading if needed
@@ -191,9 +212,9 @@ export function paymentMiddlewareFromHTTPServer(
     }
 
     // Process payment requirement check
-    let result: Awaited<ReturnType<x402HTTPResourceServer["processHTTPRequest"]>>;
+    let result: Awaited<ReturnType<InitializedHTTPResourceServer["processHTTPRequest"]>>;
     try {
-      result = await httpServer.processHTTPRequest(context, paywallConfig);
+      result = await readyServer.processHTTPRequest(context, paywallConfig);
     } catch (error) {
       if (error instanceof FacilitatorResponseError) {
         return facilitatorErrorResponse(c, error);
@@ -208,16 +229,17 @@ export function paymentMiddlewareFromHTTPServer(
         return next();
 
       case "payment-error":
-        // Payment required but not provided or invalid
+      case "payment-handled": {
+        // Payment required / invalid, or handled without invoking route handler
         const { response } = result;
         Object.entries(response.headers).forEach(([key, value]) => {
           c.header(key, value);
         });
         if (response.isHtml) {
-          return c.html(response.body as string, response.status as 402);
-        } else {
-          return c.json(response.body || {}, response.status as 402);
+          return c.html(response.body, response.status as ContentfulStatusCode);
         }
+        return c.json(response.body || {}, response.status as ContentfulStatusCode);
+      }
 
       case "payment-verified":
         // Payment is valid, need to wrap response for settlement
@@ -292,7 +314,7 @@ export function paymentMiddlewareFromHTTPServer(
             responseHeaders[key] = value;
           });
 
-          const settleResult = await httpServer.processSettlement(
+          const settleResult = await readyServer.processSettlement(
             paymentPayload,
             paymentRequirements,
             declaredExtensions,
@@ -341,6 +363,11 @@ export function paymentMiddlewareFromHTTPServer(
         // Restore the response (potentially modified with settlement headers)
         c.res = res;
         return;
+
+      default: {
+        const exhaustiveCheck: never = result;
+        throw new Error(`Unexpected HTTP process result: ${String(exhaustiveCheck)}`);
+      }
     }
   };
 }
@@ -371,7 +398,7 @@ export function paymentMiddlewareFromHTTPServer(
  */
 export function paymentMiddleware(
   routes: RoutesConfig,
-  server: x402ResourceServer,
+  server: x402ResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
@@ -379,12 +406,14 @@ export function paymentMiddleware(
   // Create the x402 HTTP server instance with the resource server
   const httpServer = new x402HTTPResourceServer(server, routes);
 
-  return paymentMiddlewareFromHTTPServer(
-    httpServer,
-    paywallConfig,
-    paywall,
-    syncFacilitatorOnStart,
-  );
+  return syncFacilitatorOnStart
+    ? paymentMiddlewareFromHTTPServer(httpServer, paywallConfig, paywall, true)
+    : paymentMiddlewareFromHTTPServer(
+        httpServer as unknown as InitializedHTTPResourceServer,
+        paywallConfig,
+        paywall,
+        false,
+      );
 }
 
 /**
@@ -437,9 +466,12 @@ export function paymentMiddlewareFromConfig(
 export { x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 
 export type {
+  PaymentPayload,
   PaymentRequired,
   PaymentRequirements,
-  PaymentPayload,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
+  PaymentPayloadV2,
   Network,
   SchemeNetworkServer,
 } from "@x402/core/types";

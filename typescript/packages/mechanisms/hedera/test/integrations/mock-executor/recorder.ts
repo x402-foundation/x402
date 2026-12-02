@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 
 // Relative to the package root, where the suites and `deploy.ts` are run from.
 const FIXTURE_DIR = join(process.cwd(), "test/fixtures/transferExecutor");
@@ -43,8 +43,8 @@ export type RecordedSubmit = { transactionId: string; receiptStatus?: string } |
  */
 export type RecordedOp = {
   op: "verify" | "settle";
-  payload: PaymentPayload;
-  requirements: PaymentRequirements;
+  payload: PaymentPayloadV2;
+  requirements: PaymentRequirementsV2;
   response: unknown;
   /** Set on a settle that reached submission. */
   submit?: RecordedSubmit;

@@ -10,8 +10,8 @@ import {
 } from "@x402/core/server";
 import {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -63,8 +63,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to verification response
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -77,8 +77,8 @@ class EvmFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to settlement response
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -106,7 +106,7 @@ function buildEvmPaymentRequirements(
   payTo: string,
   amount: string,
   network: Network = "eip155:84532",
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network,
@@ -370,8 +370,8 @@ describe("EVM Integration Tests", () => {
         paymentRequirements: verifiedPaymentRequirements,
       } = httpProcessResult2 as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
 
       expect(verifiedPaymentPayload).toBeDefined();

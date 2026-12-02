@@ -5,7 +5,7 @@
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { TOKEN_2022_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token-2022";
 import type { Address } from "@solana/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
   MAX_SPLITS,
@@ -72,7 +72,7 @@ export class SplitsError extends Error {
  * @param requirements - Payment requirements to inspect
  * @returns True when §5 applies
  */
-export function usesSplitTerms(requirements: PaymentRequirements): boolean {
+export function usesSplitTerms(requirements: PaymentRequirementsV2): boolean {
   const splits = requirements.extra?.splits;
   if (splits !== undefined && splits !== null && !(Array.isArray(splits) && splits.length === 0)) {
     return true;
@@ -106,7 +106,7 @@ function parseAmount(value: unknown, field: string): bigint {
  * @returns The payment legs
  * @throws SplitsError when the requirements violate §5.1 or §5.2
  */
-export function parsePaymentLegs(requirements: PaymentRequirements): PaymentLeg[] {
+export function parsePaymentLegs(requirements: PaymentRequirementsV2): PaymentLeg[] {
   if (!validateSvmAddress(requirements.payTo)) {
     throw new SplitsError(Errors.ErrSplitsInvalid, "payTo is not a valid address");
   }
@@ -269,7 +269,7 @@ export function verifyExpectedMemo(
     programAddress: { toString(): string };
     data?: ArrayLike<number>;
   }>,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): string | undefined {
   const expectedMemo = requirements.extra?.memo as string | undefined;
   if (!expectedMemo) return undefined;

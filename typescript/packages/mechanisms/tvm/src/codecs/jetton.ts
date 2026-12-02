@@ -1,10 +1,10 @@
 import { Address, beginCell, Cell } from "@ton/core";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ERR_EXACT_TVM_INVALID_JETTON_TRANSFER, JETTON_TRANSFER_OPCODE } from "../constants";
 import type { ParsedJettonTransfer } from "../types";
 import { decodeBase64Boc, makeZeroBitCell, normalizeAddress } from "./common";
 
-export function buildJettonTransferBody(requirements: PaymentRequirements): Cell {
+export function buildJettonTransferBody(requirements: PaymentRequirementsV2): Cell {
   return buildJettonTransferBodyFields({
     amount: BigInt(requirements.amount),
     payTo: requirements.payTo,

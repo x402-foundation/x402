@@ -10,7 +10,7 @@
  * the direct delivery to the merchant and the input holdings covering the amount.
  * No Scan or registry read is involved.
  */
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   assertDecodedTransferMatches,
   assertSynchronizerMatches,
@@ -110,8 +110,8 @@ export function classifyMismatch(message: string): CantonErrorCode {
  * @param nowMsOverride
  */
 export async function verifyInlineTransfer(
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   signer: FacilitatorCantonSigner,
   config: CantonSchemeConfig & { synchronizerId?: string; networks: readonly string[] },
   nowMsOverride?: number,
@@ -308,7 +308,7 @@ interface CheckedRequirements {
  * @returns The validated fields, or the failure reason.
  */
 function readRequirements(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   facilitatorParties: ReadonlySet<string>,
 ): CheckedRequirements | { reason: CantonErrorCode } {
   const extra = (requirements.extra ?? {}) as {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { AccountId, Client, TokenId, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
 import { ExactHederaScheme } from "../../src/exact/facilitator/scheme";
 import {
@@ -23,7 +23,7 @@ const ASSET = "0.0.6001";
 const AMOUNT = "1000";
 const EXECUTOR = "0.0.7000";
 
-const cryptoTransferRequirements: PaymentRequirements = {
+const cryptoTransferRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: TESTNET,
   asset: ASSET,
@@ -33,7 +33,7 @@ const cryptoTransferRequirements: PaymentRequirements = {
   extra: { feePayer: FEE_PAYER },
 };
 
-const transferExecutorRequirements: PaymentRequirements = {
+const transferExecutorRequirements: PaymentRequirementsV2 = {
   ...cryptoTransferRequirements,
   extra: {
     feePayer: FEE_PAYER,
@@ -89,8 +89,8 @@ async function createTransferTransactionBase64(): Promise<string> {
  * @returns Payment payload
  */
 async function createCryptoTransferPayload(
-  requirements: PaymentRequirements,
-): Promise<PaymentPayload> {
+  requirements: PaymentRequirementsV2,
+): Promise<PaymentPayloadV2> {
   return createPaymentPayload(requirements, {
     transaction: await createTransferTransactionBase64(),
   });
@@ -102,7 +102,7 @@ async function createCryptoTransferPayload(
  * @param method - Method value, possibly not a string
  * @returns Payment requirements
  */
-function withMethod(method: unknown): PaymentRequirements {
+function withMethod(method: unknown): PaymentRequirementsV2 {
   return {
     ...cryptoTransferRequirements,
     extra: { ...cryptoTransferRequirements.extra, assetTransferMethod: method },

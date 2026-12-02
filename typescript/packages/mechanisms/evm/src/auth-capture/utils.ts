@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { AuthCaptureDeployment } from "./constants";
 import type {
   AuthCaptureCollectPayload,
@@ -28,7 +28,7 @@ export function reconstructPaymentInfo(
   payer: `0x${string}`,
   preApprovalExpiry: number,
   salt: `0x${string}`,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   extra: AuthCaptureExtra,
   maxAmount: string = requirements.amount,
 ): PaymentInfoStruct {

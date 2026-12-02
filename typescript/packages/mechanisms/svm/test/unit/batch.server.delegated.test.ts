@@ -1,5 +1,5 @@
 import { generateKeyPairSigner } from "@solana/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { describe, expect, it } from "vitest";
 
 import { BatchSvmScheme } from "../../src/batch-settlement/server/scheme";
@@ -10,7 +10,7 @@ const NETWORK = SOLANA_DEVNET_CAIP2;
 const MINT = USDC_DEVNET_ADDRESS;
 const RECEIVER = USDC_MAINNET_ADDRESS;
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,

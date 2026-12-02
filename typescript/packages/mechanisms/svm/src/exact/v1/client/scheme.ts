@@ -14,13 +14,8 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
 } from "@solana/kit";
-import type {
-  Network,
-  PaymentPayload,
-  PaymentRequirements,
-  SchemeNetworkClient,
-} from "@x402/core/types";
-import type { PaymentRequirementsV1 } from "@x402/core/types/v1";
+import type { SchemeNetworkClientV1 } from "@x402/core/types";
+import type { PaymentPayloadV1, PaymentRequirementsV1 } from "@x402/core/types/v1";
 import {
   DEFAULT_COMPUTE_UNIT_LIMIT,
   DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
@@ -37,7 +32,7 @@ import { findDefaultAsset } from "../../../defaultAssets";
 /**
  * SVM client implementation for the Exact payment scheme (V1).
  */
-export class ExactSvmSchemeV1 implements SchemeNetworkClient {
+export class ExactSvmSchemeV1 implements SchemeNetworkClientV1 {
   readonly scheme = "exact";
   findDefaultAsset = findDefaultAsset;
   private readonly mintCache: MintMetadataCache = new Map();
@@ -62,12 +57,10 @@ export class ExactSvmSchemeV1 implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<
-    Pick<PaymentPayload, "x402Version" | "payload"> & { scheme: string; network: Network }
-  > {
-    const selectedV1 = paymentRequirements as unknown as PaymentRequirementsV1;
+    x402Version: 1,
+    paymentRequirements: PaymentRequirementsV1,
+  ): Promise<PaymentPayloadV1> {
+    const selectedV1 = paymentRequirements;
     const transactionVersion = resolveTransactionVersion(
       paymentRequirements.extra,
       this.config?.transactionVersions,

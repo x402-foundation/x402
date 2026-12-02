@@ -2891,14 +2891,12 @@ describe("x402ResourceServer", () => {
         amount: "1000000",
       });
 
-      const payload = buildPaymentPayload({
-        x402Version: 1,
-        accepted: buildPaymentRequirements({
-          scheme: "exact",
-          network: "eip155:8453" as Network,
-          amount: "9999999", // Different amount - should still match for v1
-        }),
-      });
+      const payload = {
+        x402Version: 1 as const,
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+        payload: { signature: "0xmock" },
+      };
 
       const result = server.findMatchingRequirements([req1], payload);
 

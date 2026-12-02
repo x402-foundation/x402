@@ -1,6 +1,6 @@
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
@@ -33,8 +33,8 @@ import { CRYPTO_TRANSFER_REQUIREMENT_CODES, validateExactRequirements } from "./
  */
 export async function verifyCryptoTransfer(
   signer: FacilitatorHederaSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   aliasPolicy: HederaAliasPolicy,
 ): Promise<VerifyResponse> {
   // Phase 1: requirements and accepted parity checks
@@ -178,8 +178,8 @@ export async function verifyCryptoTransfer(
  */
 export async function settleCryptoTransfer(
   signer: FacilitatorHederaSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   aliasPolicy: HederaAliasPolicy,
 ): Promise<SettleResponse> {
   const valid = await verifyCryptoTransfer(signer, payload, requirements, aliasPolicy);
@@ -234,7 +234,7 @@ export async function settleCryptoTransfer(
 function getAssetTransfers(
   tokenTransfers: Record<string, HederaTransferEntry[]>,
   hbarTransfers: HederaTransferEntry[],
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): HederaTransferEntry[] | null {
   if (isHbarAsset(requirements.asset)) {
     if (Object.keys(tokenTransfers).length > 0) {
@@ -356,8 +356,8 @@ function validateInspectedTransaction(inspected: unknown): string | null {
  */
 function validateRequirements(
   signer: FacilitatorHederaSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   aliasPolicy: HederaAliasPolicy,
 ): VerifyResponse | null {
   const exactValidation = validateExactRequirements(payload, requirements, {
@@ -395,7 +395,7 @@ function validateRequirements(
  */
 function validateTransferSemantics(
   inspected: InspectedHederaTransaction,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   feePayer: string,
 ): VerifyResponse | null {
   if (inspected.transactionIdAccountId !== feePayer) {
@@ -496,7 +496,7 @@ function validateTransferSemantics(
  */
 async function validatePayToPolicy(
   signer: FacilitatorHederaSigner,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   aliasPolicy: HederaAliasPolicy,
 ): Promise<VerifyResponse | null> {
   if (aliasPolicy === "allow") {

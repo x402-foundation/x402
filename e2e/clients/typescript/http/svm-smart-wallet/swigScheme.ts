@@ -26,7 +26,7 @@ import {
 } from "@solana/kit";
 import { fetchSwig, getSignInstructions, getSwigWalletAddress } from "@swig-wallet/kit";
 import { findDefaultAsset, parsePaymentLegs } from "@x402/svm";
-import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, SchemeNetworkClient } from "@x402/core/types";
 
 const DEVNET_RPC_URL = "https://api.devnet.solana.com";
 const MEMO_PROGRAM_ADDRESS = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" as Address;
@@ -66,8 +66,8 @@ export class ExactSwigSvmScheme implements SchemeNetworkClient {
    */
   async createPaymentPayload(
     x402Version: number,
-    paymentRequirements: PaymentRequirements,
-  ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<Pick<PaymentPayloadV2, "x402Version" | "payload">> {
     const rpc = createSolanaRpc(this.rpcUrl ?? DEVNET_RPC_URL);
     const mint = paymentRequirements.asset as Address;
     const amount = BigInt(paymentRequirements.amount);

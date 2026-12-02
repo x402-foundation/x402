@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { x402Facilitator } from "@x402/core/facilitator";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ErrUnsupportedAssetTransferMethod } from "../../src/exact/facilitator/errors";
 import { ExactHederaScheme } from "../../src/exact/facilitator/scheme";
 import type { FacilitatorHederaSigner } from "../../src/signer";
@@ -135,7 +135,7 @@ describe("x402Facilitator.getSupported with ExactHederaScheme", () => {
 });
 
 describe("x402Facilitator registered under hedera:*", () => {
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: TESTNET,
     asset: "0.0.0",

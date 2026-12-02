@@ -15,7 +15,7 @@ import {
   type Channel,
   type ChannelStorage,
 } from "../../../src/batch-settlement/storage/channel";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 const CHANNEL_ID = "0xabc1230000000000000000000000000000000000000000000000000000000001";
 
@@ -94,12 +94,12 @@ describe("voucherStore helpers — mode detection", () => {
     expect(isFacilitatorManaged({ extra: {} })).toBe(false);
     expect(isFacilitatorManaged({})).toBe(false);
     expect(
-      voucherStoreMode({ extra: { voucherManager: "facilitator" } } as PaymentRequirements),
+      voucherStoreMode({ extra: { voucherManager: "facilitator" } } as PaymentRequirementsV2),
     ).toBe("facilitator");
-    expect(voucherStoreMode({ extra: { voucherManager: "server" } } as PaymentRequirements)).toBe(
+    expect(voucherStoreMode({ extra: { voucherManager: "server" } } as PaymentRequirementsV2)).toBe(
       "self",
     );
-    expect(voucherStoreMode({ extra: {} } as PaymentRequirements)).toBe("self");
+    expect(voucherStoreMode({ extra: {} } as PaymentRequirementsV2)).toBe("self");
   });
 });
 

@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { NearAccessKeyView, NearAccountView, NearSettlementOutcome } from "./types";
 
 /**
@@ -6,7 +6,7 @@ import type { NearAccessKeyView, NearAccountView, NearSettlementOutcome } from "
  */
 export type NearSignedDelegateInput = {
   x402Version: number;
-  paymentRequirements: PaymentRequirements;
+  paymentRequirements: PaymentRequirementsV2;
 };
 
 /**

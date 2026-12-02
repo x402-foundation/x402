@@ -1,8 +1,8 @@
 import type {
   FacilitatorContext,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
@@ -79,8 +79,8 @@ import {
 export async function verifyLifecycle(
   signers: readonly FacilitatorEvmSigner[],
   config: AuthCaptureFacilitatorConfig | undefined,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureLifecyclePayload,
   context?: FacilitatorContext,
 ): Promise<VerifyResponse> {
@@ -260,8 +260,8 @@ async function signDelegatedLifecycle(args: {
   extra: NormalizedAuthCaptureExtra;
   chainId: number;
   paymentInfoHash: `0x${string}`;
-  payload: PaymentPayload;
-  requirements: PaymentRequirements;
+  payload: PaymentPayloadV2;
+  requirements: PaymentRequirementsV2;
   wirePayload: AuthCaptureLifecyclePayload;
   context?: FacilitatorContext;
 }): Promise<{ payload: SignedLifecyclePayload } | { failure: DelegatedLifecycleFailure }> {
@@ -419,8 +419,8 @@ async function awaitLifecycleSettlement(
 export async function settleLifecycle(
   signers: readonly FacilitatorEvmSigner[],
   config: AuthCaptureFacilitatorConfig | undefined,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureLifecyclePayload,
   store: PendingSettlementStore,
   context?: FacilitatorContext,
@@ -490,7 +490,7 @@ async function releaseTerminalBinding(
   signers: readonly FacilitatorEvmSigner[],
   delegated: DelegatedAuthorizer,
   extra: NormalizedAuthCaptureExtra,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   settled: SignedLifecyclePayload,
 ): Promise<void> {
   const chainId = getEvmChainId(requirements.network);
@@ -542,7 +542,7 @@ async function releaseTerminalBinding(
  */
 function lifecyclePendingKey(
   config: AuthCaptureFacilitatorConfig | undefined,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureLifecyclePayload,
 ): string | undefined {
   const parsed = parseAuthCaptureExtra(requirements.extra);
@@ -582,8 +582,8 @@ function lifecyclePendingKey(
 async function settleVerifiedLifecycle(
   signers: readonly FacilitatorEvmSigner[],
   config: AuthCaptureFacilitatorConfig | undefined,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   wirePayload: AuthCaptureLifecyclePayload,
   store: PendingSettlementStore,
   context?: FacilitatorContext,
@@ -817,7 +817,7 @@ async function settleVerifiedLifecycle(
  */
 function paymentInfoMatchesRequirements(
   paymentInfo: PaymentInfoStruct,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   extra: NormalizedAuthCaptureExtra,
 ): boolean {
   return (

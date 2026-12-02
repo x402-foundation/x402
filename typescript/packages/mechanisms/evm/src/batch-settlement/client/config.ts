@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { ClientEvmSigner } from "../../signer";
 import type { EvmSchemeOptions } from "../../shared/rpc";
 import type { ChannelConfig } from "../types";
@@ -25,7 +25,7 @@ export type BatchSettlementDepositStrategyResult = string | bigint | false | und
  * Information supplied before the client signs a deposit authorization.
  */
 export interface BatchSettlementDepositStrategyContext {
-  paymentRequirements: PaymentRequirements;
+  paymentRequirements: PaymentRequirementsV2;
   channelConfig: ChannelConfig;
   channelId: `0x${string}`;
   clientContext: BatchSettlementClientContext;

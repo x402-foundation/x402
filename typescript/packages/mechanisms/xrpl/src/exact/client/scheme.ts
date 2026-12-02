@@ -15,7 +15,7 @@ import type { ClientXrplSigner, XrplAssetTransferMethod, XrplClientOptions } fro
 import type {
   Network,
   PaymentPayloadResult,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
 } from "@x402/core/types";
 import { findDefaultAsset } from "../../defaultAssets";
@@ -47,8 +47,8 @@ export class ExactXrplScheme implements SchemeNetworkClient {
    * @returns Signed payment payload
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<PaymentPayloadResult> {
     this.validatePaymentRequirements(paymentRequirements);
     const method = getSelectedAssetTransferMethod(paymentRequirements);
@@ -77,7 +77,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
    * @returns Unsigned XRPL payment transaction
    */
   private async buildPaymentTransaction(
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     method: XrplAssetTransferMethod,
   ): Promise<Payment> {
     const networkId = parseXrplNetworkId(requirements.network);
@@ -179,7 +179,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
    */
   private async preparePaymentTransaction(
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     method: XrplAssetTransferMethod,
   ): Promise<Payment> {
     const preparedPayment = this.options.preparePaymentTransaction
@@ -199,7 +199,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
    */
   private async autofillPaymentTransaction(
     transaction: Payment,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<Payment> {
     const client = createXrplClient(requirements.network, this.options);
 
@@ -275,7 +275,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
    *
    * @param requirements - Payment requirements to validate
    */
-  private validatePaymentRequirements(requirements: PaymentRequirements): void {
+  private validatePaymentRequirements(requirements: PaymentRequirementsV2): void {
     if (requirements.scheme !== "exact") {
       throw new Error(`Unsupported scheme: ${requirements.scheme}`);
     }
@@ -327,7 +327,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
  * @returns Selected asset transfer method
  */
 function getSelectedAssetTransferMethod(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): XrplAssetTransferMethod {
   const method = requirements.extra?.assetTransferMethod;
   if (method === undefined) {

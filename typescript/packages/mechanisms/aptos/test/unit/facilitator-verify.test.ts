@@ -34,7 +34,7 @@ import {
   USDC_TESTNET_FA,
   APTOS_TESTNET_CAIP2,
 } from "../../src/constants";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import type { ExactAptosPayload } from "../../src/types";
 
 const TESTNET_CHAIN_ID = 2;
@@ -136,7 +136,7 @@ function buildEncodedTransaction(opts: {
   return encodeAptosPayload(simpleTx.bcsToBytes(), authenticator.bcsToBytes());
 }
 
-function buildPayload(encodedTx: string): PaymentPayload {
+function buildPayload(encodedTx: string): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "exact", network: APTOS_TESTNET_CAIP2 },
@@ -144,7 +144,7 @@ function buildPayload(encodedTx: string): PaymentPayload {
   };
 }
 
-function buildRequirements(feePayerAddress?: string): PaymentRequirements {
+function buildRequirements(feePayerAddress?: string): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: APTOS_TESTNET_CAIP2,

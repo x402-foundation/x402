@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { describe, it, expect, vi, beforeEach, type MockedFunction } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -219,7 +219,7 @@ describe("batch-settlement voucher signature form vs x402BatchSettlement (OZ ECD
       payTo: config.receiver,
       maxTimeoutSeconds: 3600,
       extra: { receiverAuthorizer: config.receiverAuthorizer, withdrawDelay: 900 },
-    } as PaymentRequirements;
+    } as PaymentRequirementsV2;
     const ok = await recoverFromSignature(
       { signer, storage, salt: config.salt },
       accept,

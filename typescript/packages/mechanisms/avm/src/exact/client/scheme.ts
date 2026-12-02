@@ -15,7 +15,7 @@ import {
 } from "@algorandfoundation/algokit-utils/transact";
 import { microAlgo } from "@algorandfoundation/algokit-utils/amount";
 import type {
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
   PaymentPayloadResult,
 } from "@x402/core/types";
@@ -63,8 +63,8 @@ export class ExactAvmScheme implements SchemeNetworkClient {
    * @returns Promise resolving to a payment payload result
    */
   async createPaymentPayload(
-    x402Version: number,
-    paymentRequirements: PaymentRequirements,
+    x402Version: 2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<PaymentPayloadResult> {
     const { amount, asset, payTo, network: rawNetwork, extra } = paymentRequirements;
     const network = normalizeAlgorandNetwork(rawNetwork);

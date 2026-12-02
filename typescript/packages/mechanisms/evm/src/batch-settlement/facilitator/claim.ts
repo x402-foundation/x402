@@ -1,4 +1,4 @@
-import { SettleResponse, PaymentRequirements } from "@x402/core/types";
+import { SettleResponse, PaymentRequirementsV2 } from "@x402/core/types";
 import { getAddress } from "viem";
 import { FacilitatorEvmSigner } from "../../signer";
 import type { AuthorizerSigner, BatchSettlementClaimPayload } from "../types";
@@ -47,7 +47,7 @@ export function buildVoucherClaimArgs(claims: BatchSettlementClaimPayload["claim
 export async function executeClaimWithSignature(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementClaimPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   authorizerSigner: AuthorizerSigner | undefined,
   dataSuffix?: `0x${string}`,
 ): Promise<SettleResponse> {

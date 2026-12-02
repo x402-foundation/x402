@@ -9,7 +9,7 @@
 import type {
   PaymentPayloadContext,
   PaymentPayloadResult,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SchemeNetworkClient,
 } from "@x402/core/types";
 import type { ClientEvmSigner } from "../../signer";
@@ -59,8 +59,8 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
    * @throws If `x402Version !== 2` or any required `extra` field is missing.
    */
   async createPaymentPayload(
-    x402Version: number,
-    requirements: PaymentRequirements,
+    x402Version: 2,
+    requirements: PaymentRequirementsV2,
     _?: PaymentPayloadContext,
   ): Promise<PaymentPayloadResult> {
     if (x402Version !== 2) {
@@ -100,7 +100,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
     }
     if (typeof requirements.maxTimeoutSeconds !== "number") {
       throw new Error(
-        `'maxTimeoutSeconds' is required in PaymentRequirements (used to derive preApprovalExpiry)`,
+        `'maxTimeoutSeconds' is required in PaymentRequirementsV2 (used to derive preApprovalExpiry)`,
       );
     }
 

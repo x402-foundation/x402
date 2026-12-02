@@ -1,6 +1,8 @@
 import {
+  InitializedHTTPResourceServer,
   PaywallConfig,
   PaywallProvider,
+  ServerInitState,
   x402ResourceServer,
   x402HTTPResourceServer,
   RoutesConfig,
@@ -33,7 +35,9 @@ export function setSettlementOverrides(res: NextResponse, overrides: SettlementO
   res.headers.set(SETTLEMENT_OVERRIDES_HEADER, JSON.stringify(overrides));
 }
 
-const prepareBazaar = (httpServer: x402HTTPResourceServer): Promise<void> | null => {
+const prepareBazaar = (
+  httpServer: x402HTTPResourceServer<ServerInitState>,
+): Promise<void> | null => {
   if (!checkIfBazaarNeeded(httpServer.routes)) {
     return null;
   }
@@ -90,12 +94,35 @@ export interface SchemeRegistration {
  * ```
  */
 export function paymentProxyFromHTTPServer(
-  httpServer: x402HTTPResourceServer,
+  httpServer: x402HTTPResourceServer<ServerInitState>,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: true,
+): (req: NextRequest) => Promise<NextResponse>;
+export function paymentProxyFromHTTPServer(
+  httpServer: InitializedHTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): (req: NextRequest) => Promise<NextResponse>;
+/**
+ * Next.js payment proxy for x402 protocol (direct HTTP server instance).
+ *
+ * @param httpServer - Pre-configured x402HTTPResourceServer instance
+ * @param paywallConfig - Optional configuration for the built-in paywall UI
+ * @param paywall - Optional custom paywall provider (overrides default)
+ * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ * @returns Next.js proxy handler
+ */
+export function paymentProxyFromHTTPServer(
+  httpServer: x402HTTPResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ) {
-  const { init } = prepareHttpServer(httpServer, paywall, syncFacilitatorOnStart);
+  const { init } = syncFacilitatorOnStart
+    ? prepareHttpServer(httpServer, paywall, true)
+    : prepareHttpServer(httpServer as InitializedHTTPResourceServer, paywall, false);
   let bazaarPromise = prepareBazaar(httpServer);
 
   return async (req: NextRequest) => {
@@ -106,8 +133,9 @@ export function paymentProxyFromHTTPServer(
       return NextResponse.next();
     }
 
+    let readyServer: InitializedHTTPResourceServer;
     try {
-      await init();
+      readyServer = await init();
     } catch (error) {
       const facilitatorError = getFacilitatorResponseError(error);
       if (facilitatorError) {
@@ -121,9 +149,9 @@ export function paymentProxyFromHTTPServer(
       bazaarPromise = null;
     }
 
-    let result: Awaited<ReturnType<x402HTTPResourceServer["processHTTPRequest"]>>;
+    let result: Awaited<ReturnType<InitializedHTTPResourceServer["processHTTPRequest"]>>;
     try {
-      result = await httpServer.processHTTPRequest(context, paywallConfig);
+      result = await readyServer.processHTTPRequest(context, paywallConfig);
     } catch (error) {
       if (error instanceof FacilitatorResponseError) {
         return createFacilitatorErrorResponse(error);
@@ -136,12 +164,13 @@ export function paymentProxyFromHTTPServer(
         return NextResponse.next();
 
       case "payment-error":
+      case "payment-handled":
         return handlePaymentError(result.response);
 
       case "payment-verified": {
         const nextResponse = NextResponse.next();
         return handleSettlement(
-          httpServer,
+          readyServer,
           nextResponse,
           result.paymentPayload,
           result.paymentRequirements,
@@ -150,6 +179,11 @@ export function paymentProxyFromHTTPServer(
           context,
           result.beforeHandlerSettlement,
         );
+      }
+
+      default: {
+        const exhaustiveCheck: never = result;
+        throw new Error(`Unexpected HTTP process result: ${String(exhaustiveCheck)}`);
       }
     }
   };
@@ -181,14 +215,21 @@ export function paymentProxyFromHTTPServer(
  */
 export function paymentProxy(
   routes: RoutesConfig,
-  server: x402ResourceServer,
+  server: x402ResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ) {
   const httpServer = new x402HTTPResourceServer(server, routes);
 
-  return paymentProxyFromHTTPServer(httpServer, paywallConfig, paywall, syncFacilitatorOnStart);
+  return syncFacilitatorOnStart
+    ? paymentProxyFromHTTPServer(httpServer, paywallConfig, paywall, true)
+    : paymentProxyFromHTTPServer(
+        httpServer as unknown as InitializedHTTPResourceServer,
+        paywallConfig,
+        paywall,
+        false,
+      );
 }
 
 /**
@@ -269,19 +310,46 @@ export function paymentProxyFromConfig(
  */
 export function withX402FromHTTPServer<T = unknown>(
   routeHandler: (request: NextRequest) => Promise<NextResponse<T>>,
-  httpServer: x402HTTPResourceServer,
+  httpServer: x402HTTPResourceServer<ServerInitState>,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: true,
+): (request: NextRequest) => Promise<NextResponse<T>>;
+export function withX402FromHTTPServer<T = unknown>(
+  routeHandler: (request: NextRequest) => Promise<NextResponse<T>>,
+  httpServer: InitializedHTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): (request: NextRequest) => Promise<NextResponse<T>>;
+/**
+ * Wraps a Next.js App Router API route handler with x402 payment protection (HTTP server instance).
+ *
+ * @param routeHandler - The API route handler function to wrap
+ * @param httpServer - Pre-configured x402HTTPResourceServer instance
+ * @param paywallConfig - Optional configuration for the built-in paywall UI
+ * @param paywall - Optional custom paywall provider (overrides default)
+ * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ * @returns A wrapped Next.js route handler
+ */
+export function withX402FromHTTPServer<T = unknown>(
+  routeHandler: (request: NextRequest) => Promise<NextResponse<T>>,
+  httpServer: x402HTTPResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): (request: NextRequest) => Promise<NextResponse<T>> {
-  const { init } = prepareHttpServer(httpServer, paywall, syncFacilitatorOnStart);
+  const { init } = syncFacilitatorOnStart
+    ? prepareHttpServer(httpServer, paywall, true)
+    : prepareHttpServer(httpServer as InitializedHTTPResourceServer, paywall, false);
   let bazaarPromise = prepareBazaar(httpServer);
 
   let warnedNoMatch = false;
 
   return async (request: NextRequest): Promise<NextResponse<T>> => {
+    let readyServer: InitializedHTTPResourceServer;
     try {
-      await init();
+      readyServer = await init();
     } catch (error) {
       const facilitatorError = getFacilitatorResponseError(error);
       if (facilitatorError) {
@@ -297,9 +365,9 @@ export function withX402FromHTTPServer<T = unknown>(
 
     const context = createRequestContext(request);
 
-    let result: Awaited<ReturnType<x402HTTPResourceServer["processHTTPRequest"]>>;
+    let result: Awaited<ReturnType<InitializedHTTPResourceServer["processHTTPRequest"]>>;
     try {
-      result = await httpServer.processHTTPRequest(context, paywallConfig);
+      result = await readyServer.processHTTPRequest(context, paywallConfig);
     } catch (error) {
       if (error instanceof FacilitatorResponseError) {
         return createFacilitatorErrorResponse(error) as NextResponse<T>;
@@ -329,6 +397,7 @@ export function withX402FromHTTPServer<T = unknown>(
         return routeHandler(request);
 
       case "payment-error":
+      case "payment-handled":
         return handlePaymentError(result.response) as NextResponse<T>;
 
       case "payment-verified": {
@@ -344,7 +413,7 @@ export function withX402FromHTTPServer<T = unknown>(
             throw error;
           }
           const response = createInternalErrorResponse(error);
-          const failureHeaders = httpServer.createFailurePathSettlementHeaders(
+          const failureHeaders = readyServer.createFailurePathSettlementHeaders(
             cancelSettlement,
             result.beforeHandlerSettlement,
             result.paymentPayload,
@@ -358,7 +427,7 @@ export function withX402FromHTTPServer<T = unknown>(
           return response as NextResponse<T>;
         }
         return handleSettlement(
-          httpServer,
+          readyServer,
           handlerResponse,
           result.paymentPayload,
           result.paymentRequirements,
@@ -367,6 +436,11 @@ export function withX402FromHTTPServer<T = unknown>(
           context,
           result.beforeHandlerSettlement,
         ) as Promise<NextResponse<T>>;
+      }
+
+      default: {
+        const exhaustiveCheck: never = result;
+        throw new Error(`Unexpected HTTP process result: ${String(exhaustiveCheck)}`);
       }
     }
   };
@@ -424,26 +498,31 @@ export function withX402FromHTTPServer<T = unknown>(
 export function withX402<T = unknown>(
   routeHandler: (request: NextRequest) => Promise<NextResponse<T>>,
   routes: RoutesConfig,
-  server: x402ResourceServer,
+  server: x402ResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): (request: NextRequest) => Promise<NextResponse<T>> {
   const httpServer = new x402HTTPResourceServer(server, routes);
 
-  return withX402FromHTTPServer(
-    routeHandler,
-    httpServer,
-    paywallConfig,
-    paywall,
-    syncFacilitatorOnStart,
-  );
+  return syncFacilitatorOnStart
+    ? withX402FromHTTPServer(routeHandler, httpServer, paywallConfig, paywall, true)
+    : withX402FromHTTPServer(
+        routeHandler,
+        httpServer as unknown as InitializedHTTPResourceServer,
+        paywallConfig,
+        paywall,
+        false,
+      );
 }
 
 export type {
+  PaymentPayload,
   PaymentRequired,
   PaymentRequirements,
-  PaymentPayload,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
+  PaymentPayloadV2,
   Network,
   SchemeNetworkServer,
 } from "@x402/core/types";

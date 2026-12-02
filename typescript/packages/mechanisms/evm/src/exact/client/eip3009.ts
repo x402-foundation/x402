@@ -1,4 +1,4 @@
-import { PaymentRequirements, PaymentPayloadResult } from "@x402/core/types";
+import { PaymentRequirementsV2, PaymentPayloadResult } from "@x402/core/types";
 import { getAddress } from "viem";
 import { authorizationTypes } from "../../constants";
 import { ClientEvmSigner } from "../../signer";
@@ -15,8 +15,8 @@ import { createNonce, getEvmChainId } from "../../utils";
  */
 export async function createEIP3009Payload(
   signer: ClientEvmSigner,
-  x402Version: number,
-  paymentRequirements: PaymentRequirements,
+  x402Version: 2,
+  paymentRequirements: PaymentRequirementsV2,
 ): Promise<PaymentPayloadResult> {
   const nonce = createNonce();
   const now = Math.floor(Date.now() / 1000);
@@ -54,7 +54,7 @@ export async function createEIP3009Payload(
 async function signEIP3009Authorization(
   signer: ClientEvmSigner,
   authorization: ExactEIP3009Payload["authorization"],
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
 ): Promise<`0x${string}`> {
   const chainId = getEvmChainId(requirements.network);
 

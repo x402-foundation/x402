@@ -1,4 +1,4 @@
-import type { PaymentPayload, PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, VerifyResponse } from "@x402/core/types";
 import {
   assertSupportedHederaNetwork,
   isEncodableHederaEntityId,
@@ -78,8 +78,8 @@ export const TRANSFER_EXECUTOR_REQUIREMENT_CODES: RequirementCodes = {
  * @returns The rejection, or null
  */
 export function validateExactRequirements(
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   options: {
     aliasPolicy: HederaAliasPolicy;
     checkFeePayerParity: boolean;

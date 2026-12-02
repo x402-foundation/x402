@@ -1,7 +1,7 @@
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import { address, generateKeyPairSigner, type Signature } from "@solana/kit";
 import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
-import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { signBatchVoucher } from "../../src/batch-settlement/client/channel";
@@ -54,7 +54,7 @@ beforeAll(async () => {
   };
 });
 
-function requirements(): PaymentRequirements {
+function requirements(): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,
@@ -130,9 +130,9 @@ type RecoveryInternals = {
   trackChannel: ReturnType<typeof vi.fn>;
   waitForChannelRead: ReturnType<typeof vi.fn>;
   settleRefund(
-    payment: PaymentPayload,
+    payment: PaymentPayloadV2,
     payload: BatchRefundPayload,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse>;
 };
 
@@ -178,8 +178,8 @@ async function claimPayload(amount = 1_000n): Promise<BatchClaimPayload> {
   };
 }
 
-function payment(payload: unknown): PaymentPayload {
-  return { accepted: requirements(), payload, x402Version: 2 } as PaymentPayload;
+function payment(payload: unknown): PaymentPayloadV2 {
+  return { accepted: requirements(), payload, x402Version: 2 } as PaymentPayloadV2;
 }
 
 describe("batch-settlement outcome recovery", () => {

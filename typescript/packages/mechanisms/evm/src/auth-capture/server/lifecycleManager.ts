@@ -1,4 +1,4 @@
-import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, SettleResponse } from "@x402/core/types";
 import type { FacilitatorClient } from "@x402/core/server";
 import { getEvmChainId } from "../../utils";
 import { AUTH_CAPTURE_SCHEME } from "../constants";
@@ -172,7 +172,7 @@ export class AuthCaptureLifecycleManager {
     payload: CapturePayload | VoidPayload | RefundPayload,
   ): Promise<SettleResponse> {
     const requirements = buildRequirements(record);
-    const paymentPayload: PaymentPayload = {
+    const paymentPayload: PaymentPayloadV2 = {
       x402Version: 2,
       accepted: requirements,
       payload: payload as unknown as Record<string, unknown>,
@@ -281,7 +281,7 @@ function extraFromRecord(record: AuthorizedPayment): NormalizedAuthCaptureExtra 
  * @param record - Stored payment.
  * @returns Requirements whose extra matches the original collect.
  */
-function buildRequirements(record: AuthorizedPayment): PaymentRequirements {
+function buildRequirements(record: AuthorizedPayment): PaymentRequirementsV2 {
   const { captureMode, ...extra } = extraFromRecord(record);
   return {
     scheme: AUTH_CAPTURE_SCHEME,

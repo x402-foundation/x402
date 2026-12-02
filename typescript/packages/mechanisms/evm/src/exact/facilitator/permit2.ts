@@ -1,6 +1,6 @@
 import {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   FacilitatorContext,
   SettleResponse,
   VerifyResponse,
@@ -86,8 +86,8 @@ export interface Permit2FacilitatorConfig {
  */
 export async function verifyPermit2(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   permit2Payload: ExactPermit2Payload,
   context?: FacilitatorContext,
   options?: VerifyPermit2Options,
@@ -349,8 +349,8 @@ export async function verifyPermit2(
  */
 export async function settlePermit2(
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
+  payload: PaymentPayloadV2,
+  requirements: PaymentRequirementsV2,
   permit2Payload: ExactPermit2Payload,
   context?: FacilitatorContext,
   config?: Permit2FacilitatorConfig,
@@ -481,7 +481,7 @@ export async function settlePermit2(
 async function settlePermit2WithEIP2612(
   config: Permit2ProxyConfig,
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   permit2Payload: ExactPermit2Payload,
   eip2612Info: Eip2612GasSponsoringInfo,
   dataSuffix?: `0x${string}`,
@@ -530,7 +530,7 @@ async function settlePermit2WithEIP2612(
 async function settlePermit2WithERC20Approval(
   config: Permit2ProxyConfig,
   extensionSigner: Erc20ApprovalGasSponsoringSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   permit2Payload: ExactPermit2Payload,
   erc20Info: { signedTransaction: string },
   dataSuffix?: `0x${string}`,
@@ -584,7 +584,7 @@ async function settlePermit2WithERC20Approval(
 async function settlePermit2Direct(
   config: Permit2ProxyConfig,
   signer: FacilitatorEvmSigner,
-  payload: PaymentPayload,
+  payload: PaymentPayloadV2,
   permit2Payload: ExactPermit2Payload,
   dataSuffix?: `0x${string}`,
 ): Promise<SettleResponse> {

@@ -113,7 +113,7 @@ vi.mock("casper-js-sdk", async importOriginal => {
 });
 
 import { KeyAlgorithm, PrivateKey, type Transaction } from "casper-js-sdk";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactCasperScheme as ClientExactCasperScheme } from "../../src/exact/client/scheme";
 import { ExactCasperScheme } from "../../src/exact/facilitator/scheme";
 import {
@@ -161,7 +161,7 @@ function createMockSigner(
   };
 }
 
-function buildRequirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function buildRequirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: testNetwork,
@@ -177,7 +177,7 @@ function buildRequirements(overrides: Partial<PaymentRequirements> = {}): Paymen
   };
 }
 
-function buildPaymentPayload(payload: ExactCasperPayload): PaymentPayload {
+function buildPaymentPayload(payload: ExactCasperPayload): PaymentPayloadV2 {
   const requirements = buildRequirements();
   return {
     x402Version: 2,
@@ -187,7 +187,7 @@ function buildPaymentPayload(payload: ExactCasperPayload): PaymentPayload {
 }
 
 async function createValidPayload(
-  requirements: PaymentRequirements = buildRequirements(),
+  requirements: PaymentRequirementsV2 = buildRequirements(),
   keyAlgorithm = KeyAlgorithm.ED25519,
 ): Promise<ExactCasperPayload> {
   const privateKey = PrivateKey.generate(keyAlgorithm);

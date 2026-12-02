@@ -2,7 +2,7 @@
  * Shared builders for the `transferExecutor` facilitator unit tests.
  */
 import { vi } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import type { FacilitatorHederaSigner, HederaTokenCustomFees } from "../../src/signer";
 import type { HederaTransactionRecordEntry, HederaTransferEntry } from "../../src/types";
 
@@ -14,9 +14,9 @@ import type { HederaTransactionRecordEntry, HederaTransferEntry } from "../../sr
  * @returns Payment payload
  */
 export function createPaymentPayload(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   payload: unknown,
-): PaymentPayload {
+): PaymentPayloadV2 {
   return {
     x402Version: 2,
     resource: { url: "https://example.com", description: "resource", mimeType: "application/json" },

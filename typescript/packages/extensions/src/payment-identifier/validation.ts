@@ -3,7 +3,7 @@
  */
 
 import Ajv from "ajv/dist/2020.js";
-import type { PaymentPayload } from "@x402/core/types";
+import type { PaymentPayloadV2 } from "@x402/core/types";
 import type { PaymentIdentifierExtension, PaymentIdentifierInfo } from "./types";
 import { PAYMENT_IDENTIFIER } from "./types";
 import { paymentIdentifierSchema } from "./schema";
@@ -171,7 +171,7 @@ export function validatePaymentIdentifier(extension: unknown): PaymentIdentifier
  * ```
  */
 export function extractPaymentIdentifier(
-  paymentPayload: PaymentPayload,
+  paymentPayload: PaymentPayloadV2,
   validate: boolean = true,
 ): string | null {
   if (!paymentPayload.extensions) {
@@ -220,7 +220,7 @@ export function extractPaymentIdentifier(
  * }
  * ```
  */
-export function extractAndValidatePaymentIdentifier(paymentPayload: PaymentPayload): {
+export function extractAndValidatePaymentIdentifier(paymentPayload: PaymentPayloadV2): {
   id: string | null;
   validation: PaymentIdentifierValidationResult;
 } {
@@ -250,7 +250,7 @@ export function extractAndValidatePaymentIdentifier(paymentPayload: PaymentPaylo
  * @param paymentPayload - The payment payload to check
  * @returns True if the extension is present
  */
-export function hasPaymentIdentifier(paymentPayload: PaymentPayload): boolean {
+export function hasPaymentIdentifier(paymentPayload: PaymentPayloadV2): boolean {
   return !!(paymentPayload.extensions && paymentPayload.extensions[PAYMENT_IDENTIFIER]);
 }
 
@@ -294,7 +294,7 @@ export function isPaymentIdentifierRequired(extension: unknown): boolean {
  * ```
  */
 export function validatePaymentIdentifierRequirement(
-  paymentPayload: PaymentPayload,
+  paymentPayload: PaymentPayloadV2,
   serverRequired: boolean,
 ): PaymentIdentifierValidationResult {
   if (!serverRequired) {

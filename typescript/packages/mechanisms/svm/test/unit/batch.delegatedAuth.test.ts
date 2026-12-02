@@ -1,5 +1,5 @@
 import { address, generateKeyPairSigner, type Signature } from "@solana/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { settlementAtaReader } from "./helpers/tokenAccount";
 
@@ -41,7 +41,7 @@ beforeAll(async () => {
   server = await generateKeyPairSigner();
 });
 
-function requirements(receiverAuthorizer = server.address): PaymentRequirements {
+function requirements(receiverAuthorizer = server.address): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,

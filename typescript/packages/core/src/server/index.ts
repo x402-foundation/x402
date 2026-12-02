@@ -4,6 +4,9 @@ export {
   isAfterSettleAborted,
 } from "./x402ResourceServer";
 export type {
+  ServerInitState,
+  InitializedResourceServer,
+  UninitializedResourceServer,
   ResourceConfig,
   PaymentRequiredContext,
   VerifyContext,
@@ -13,15 +16,21 @@ export type {
   SettleResultContext,
   SettleFailureContext,
   SettlePhase,
+  BeforeHandlerFlowName,
+  AfterHandlerFlowName,
   VerifiedPaymentCanceledContext,
   VerifiedPaymentCancellationReason,
   VerifiedPaymentCancelOptions,
   PaymentCancellationDispatcher,
+  CompletedBeforeHandlerSettlement,
   CompletedSettlement,
   SettlementOverrides,
   ExtensionValidationResult,
   SkipHandlerDirective,
+  ResourceVerifySuccessResponse,
+  ResourceVerifyResponse,
   ResourceVerifyRespone,
+  AfterSettleAbortedSettleResponse,
   BeforeVerifyHook,
   AfterVerifyHook,
   OnVerifyFailureHook,
@@ -30,9 +39,11 @@ export type {
   OnSettleFailureHook,
   OnVerifiedPaymentCanceledHook,
 } from "./x402ResourceServer";
+export { serverInitStateBrand, afterSettleAbortedBrand } from "./x402ResourceServer";
 export {
   SDK_DEFAULT_ASSET_TRANSFER_METHOD,
   PAYMENT_FLOWS,
+  definePaymentFlowConfig,
   resolvePaymentFlow,
   applyPaymentFlowWireExtra,
   resolvePaymentFlowPhases,
@@ -45,6 +56,7 @@ export type {
   SchemeEnrichSettlementResponseHook,
   PaymentFlowName,
   PaymentFlowPhases,
+  PaymentFlowPhasesByName,
   PaymentFlowConfig,
 } from "../types/mechanisms";
 
@@ -81,6 +93,8 @@ export {
   checkIfBazaarNeeded,
 } from "../http/x402HTTPResourceServer";
 export type {
+  InitializedHTTPResourceServer,
+  UninitializedHTTPResourceServer,
   HTTPRequestContext,
   HTTPTransportContext,
   HTTPResponseInstructions,
@@ -99,4 +113,5 @@ export type {
   ProcessSettleFailureResponse,
   RouteValidationError,
   ProtectedRequestHook,
+  ProtectedRequestHookResult,
 } from "../http/x402HTTPResourceServer";

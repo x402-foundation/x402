@@ -3,7 +3,7 @@ import type {
   MoneyParser,
   Network,
   PaymentFlowConfig,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   Price,
   SchemeNetworkServer,
 } from "@x402/core/types";
@@ -103,10 +103,10 @@ export class ExactNearScheme implements SchemeNetworkServer {
    * @returns Unchanged requirements
    */
   enhancePaymentRequirements(
-    paymentRequirements: PaymentRequirements,
+    paymentRequirements: PaymentRequirementsV2,
     supportedKind: SupportedKindLike,
     extensionKeys: string[],
-  ): Promise<PaymentRequirements> {
+  ): Promise<PaymentRequirementsV2> {
     // Mark unused parameters to satisfy the linter.
     void supportedKind;
     void extensionKeys;

@@ -1,4 +1,4 @@
-import { x402Facilitator } from "@x402/core/facilitator";
+import { NetworkInput, x402Facilitator } from "@x402/core/facilitator";
 import { Network } from "@x402/core/types";
 import { FacilitatorEvmSigner } from "../../signer";
 import { ExactEvmScheme } from "./scheme";
@@ -18,7 +18,7 @@ export interface EvmFacilitatorConfig {
    * Networks to register (single network or array of networks)
    * Examples: "eip155:84532", ["eip155:84532", "eip155:1"]
    */
-  networks: Network | Network[];
+  networks: NetworkInput;
 
   /**
    * Allowlist of factory contract addresses (hex strings, case-insensitive) that the facilitator
@@ -86,7 +86,7 @@ export function registerExactEvmScheme(
 
   // Register all V1 networks
   facilitator.registerV1(
-    NETWORKS as Network[],
+    NETWORKS as [Network, ...Network[]],
     new ExactEvmSchemeV1(config.signer, {
       eip6492AllowedFactories: config.eip6492AllowedFactories,
       simulateInSettle: config.simulateInSettle,

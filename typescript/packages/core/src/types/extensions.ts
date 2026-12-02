@@ -41,16 +41,16 @@ export interface ResourceServerExtensionHooks {
     context: VerifyContext,
   ) => Promise<
     | void
-    | { abort: true; reason: string; message?: string }
-    | { skip: true; result: VerifyResponse }
+    | { abort: true; reason: string; message?: string; skip?: never }
+    | { skip: true; result: VerifyResponse; abort?: never }
   >;
   onAfterVerify?: (
     declaration: unknown,
     context: VerifyResultContext,
   ) => Promise<
     | void
-    | { skipHandler: true; response?: SkipHandlerDirective }
-    | { abort: true; reason: string; message?: string }
+    | { skipHandler: true; response?: SkipHandlerDirective; abort?: never }
+    | { abort: true; reason: string; message?: string; skipHandler?: never }
   >;
   onVerifyFailure?: (
     declaration: unknown,
@@ -61,8 +61,8 @@ export interface ResourceServerExtensionHooks {
     context: SettleContext,
   ) => Promise<
     | void
-    | { abort: true; reason: string; message?: string }
-    | { skip: true; result: SettleResponse }
+    | { abort: true; reason: string; message?: string; skip?: never }
+    | { skip: true; result: SettleResponse; abort?: never }
   >;
   onAfterSettle?: (declaration: unknown, context: SettleResultContext) => Promise<void>;
   onSettleFailure?: (

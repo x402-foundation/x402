@@ -1,8 +1,10 @@
 import type { ServerResponse } from "http";
 import {
   HTTPRequestContext,
+  InitializedHTTPResourceServer,
   PaywallConfig,
   PaywallProvider,
+  ServerInitState,
   x402HTTPResourceServer,
   x402ResourceServer,
   RoutesConfig,
@@ -14,14 +16,14 @@ import {
   SettlementOverrides,
   checkIfBazaarNeeded,
   PaymentCancellationDispatcher,
-  CompletedSettlement,
+  CompletedBeforeHandlerSettlement,
   withPrivateCacheControl,
 } from "@x402/core/server";
 import {
   SchemeNetworkServer,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
 } from "@x402/core/types";
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { FastifyAdapter } from "./adapter";
@@ -40,10 +42,11 @@ export function setSettlementOverrides(reply: FastifyReply, overrides: Settlemen
 type ReplyHeaderSnapshot = ReturnType<FastifyReply["getHeaders"]>;
 
 interface X402PaymentContext {
+  httpServer: InitializedHTTPResourceServer;
   cancellationDispatcher: PaymentCancellationDispatcher;
-  beforeHandlerSettlement?: CompletedSettlement;
-  paymentPayload: PaymentPayload;
-  paymentRequirements: PaymentRequirements;
+  beforeHandlerSettlement?: CompletedBeforeHandlerSettlement;
+  paymentPayload: PaymentPayloadV2;
+  paymentRequirements: PaymentRequirementsV2;
   declaredExtensions?: Record<string, unknown>;
   requestContext: HTTPRequestContext;
   preHandlerHeaders: ReplyHeaderSnapshot;
@@ -305,7 +308,30 @@ export interface SchemeRegistration {
  */
 export function paymentMiddlewareFromHTTPServer(
   app: FastifyInstance,
-  httpServer: x402HTTPResourceServer,
+  httpServer: x402HTTPResourceServer<ServerInitState>,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: true,
+): void;
+export function paymentMiddlewareFromHTTPServer(
+  app: FastifyInstance,
+  httpServer: InitializedHTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): void;
+/**
+ * Registers x402 payment middleware on a Fastify instance using a pre-configured HTTP server.
+ *
+ * @param app - The Fastify instance
+ * @param httpServer - Pre-configured x402HTTPResourceServer instance
+ * @param paywallConfig - Optional configuration for the built-in paywall UI
+ * @param paywall - Optional custom paywall provider (overrides default)
+ * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ */
+export function paymentMiddlewareFromHTTPServer(
+  app: FastifyInstance,
+  httpServer: x402HTTPResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
@@ -313,11 +339,9 @@ export function paymentMiddlewareFromHTTPServer(
   app.decorateRequest("x402Context", undefined);
   app.decorateRequest("x402RawGuard", undefined);
 
-  const { init: initializeHttpServer } = prepareHttpServer(
-    httpServer,
-    paywall,
-    syncFacilitatorOnStart,
-  );
+  const { init: initializeHttpServer } = syncFacilitatorOnStart
+    ? prepareHttpServer(httpServer, paywall, true)
+    : prepareHttpServer(httpServer as InitializedHTTPResourceServer, paywall, false);
 
   let bazaarPromise: Promise<void> | null = null;
   if (checkIfBazaarNeeded(httpServer.routes)) {
@@ -362,16 +386,15 @@ export function paymentMiddlewareFromHTTPServer(
       return;
     }
 
-    if (syncFacilitatorOnStart) {
-      try {
-        await initializeHttpServer();
-      } catch (error) {
-        const facilitatorError = getFacilitatorResponseError(error);
-        if (facilitatorError) {
-          return sendFacilitatorError(reply, facilitatorError);
-        }
-        return sendInternalError(reply, error);
+    let readyServer: InitializedHTTPResourceServer;
+    try {
+      readyServer = await initializeHttpServer();
+    } catch (error) {
+      const facilitatorError = getFacilitatorResponseError(error);
+      if (facilitatorError) {
+        return sendFacilitatorError(reply, facilitatorError);
       }
+      return sendInternalError(reply, error);
     }
 
     if (bazaarPromise) {
@@ -379,9 +402,9 @@ export function paymentMiddlewareFromHTTPServer(
       bazaarPromise = null;
     }
 
-    let result: Awaited<ReturnType<x402HTTPResourceServer["processHTTPRequest"]>>;
+    let result: Awaited<ReturnType<InitializedHTTPResourceServer["processHTTPRequest"]>>;
     try {
-      result = await httpServer.processHTTPRequest(context, paywallConfig);
+      result = await readyServer.processHTTPRequest(context, paywallConfig);
     } catch (error) {
       if (error instanceof FacilitatorResponseError) {
         return sendFacilitatorError(reply, error);
@@ -393,7 +416,8 @@ export function paymentMiddlewareFromHTTPServer(
       case "no-payment-required":
         return;
 
-      case "payment-error": {
+      case "payment-error":
+      case "payment-handled": {
         const { response } = result;
         for (const [key, value] of Object.entries(response.headers)) {
           reply.header(key, value);
@@ -413,6 +437,7 @@ export function paymentMiddlewareFromHTTPServer(
           }
         }
         request.x402Context = {
+          httpServer: readyServer,
           cancellationDispatcher: result.cancellationDispatcher,
           beforeHandlerSettlement: result.beforeHandlerSettlement,
           paymentPayload: result.paymentPayload,
@@ -423,6 +448,11 @@ export function paymentMiddlewareFromHTTPServer(
         };
         request.x402RawGuard = guardReplyRaw(reply);
         return;
+      }
+
+      default: {
+        const exhaustiveCheck: never = result;
+        throw new Error(`Unexpected HTTP process result: ${String(exhaustiveCheck)}`);
       }
     }
   });
@@ -499,7 +529,7 @@ export function paymentMiddlewareFromHTTPServer(
         }
       }
 
-      const settleResult = await httpServer.processSettlement(
+      const settleResult = await x402Context.httpServer.processSettlement(
         x402Context.paymentPayload,
         x402Context.paymentRequirements,
         x402Context.declaredExtensions,
@@ -591,14 +621,24 @@ export function paymentMiddlewareFromHTTPServer(
 export function paymentMiddleware(
   app: FastifyInstance,
   routes: RoutesConfig,
-  server: x402ResourceServer,
+  server: x402ResourceServer<ServerInitState>,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): void {
   const httpServer = new x402HTTPResourceServer(server, routes);
 
-  paymentMiddlewareFromHTTPServer(app, httpServer, paywallConfig, paywall, syncFacilitatorOnStart);
+  if (syncFacilitatorOnStart) {
+    paymentMiddlewareFromHTTPServer(app, httpServer, paywallConfig, paywall, true);
+  } else {
+    paymentMiddlewareFromHTTPServer(
+      app,
+      httpServer as unknown as InitializedHTTPResourceServer,
+      paywallConfig,
+      paywall,
+      false,
+    );
+  }
 }
 
 /**
@@ -651,9 +691,12 @@ export function paymentMiddlewareFromConfig(
 export { x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 
 export type {
+  PaymentPayload,
   PaymentRequired,
   PaymentRequirements,
-  PaymentPayload,
+  PaymentRequiredV2,
+  PaymentRequirementsV2,
+  PaymentPayloadV2,
   Network,
   SchemeNetworkServer,
 } from "@x402/core/types";

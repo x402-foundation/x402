@@ -1,6 +1,6 @@
 import { generateKeyPairSigner } from "@solana/kit";
 import { fetchMint } from "@solana-program/token-2022";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BatchChannelTracker } from "../../src/batch-settlement/client/channel";
@@ -57,7 +57,7 @@ beforeEach(() => {
   } as never);
 });
 
-function requirements(overrides: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function requirements(overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     amount: "1000",
     asset: MINT,
@@ -88,9 +88,9 @@ function memoryStorage() {
 type ClientInternals = {
   channels: Map<string, { tracker: BatchChannelTracker; deposit: bigint }>;
   pending: Map<string, unknown>;
-  channelKey(requirements: PaymentRequirements, feePayer: string, withdrawDelay: number): string;
-  resolveTerms(requirements: PaymentRequirements): Promise<unknown>;
-  discoverChannel(requirements: PaymentRequirements, terms: unknown): Promise<unknown>;
+  channelKey(requirements: PaymentRequirementsV2, feePayer: string, withdrawDelay: number): string;
+  resolveTerms(requirements: PaymentRequirementsV2): Promise<unknown>;
+  discoverChannel(requirements: PaymentRequirementsV2, terms: unknown): Promise<unknown>;
   loadChannel(key: string): Promise<unknown>;
 };
 
@@ -136,6 +136,7 @@ describe("batch client lifecycle", () => {
         });
       }
       await client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: serverRequirements, ...opened },
         requirements: serverRequirements,
         settleResponse: {
@@ -186,6 +187,7 @@ describe("batch client lifecycle", () => {
       };
 
       await client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: serverRequirements, ...first },
         requirements: serverRequirements,
         settleResponse: await response(400n, 500n, 900n),
@@ -197,6 +199,7 @@ describe("batch client lifecycle", () => {
       }
       expect(third.payload.authorization.requestId).not.toBe(first.payload.authorization.requestId);
       await client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: serverRequirements, ...third },
         requirements: serverRequirements,
         settleResponse: await response(900n, 300n, 1_200n),
@@ -225,6 +228,7 @@ describe("batch client lifecycle", () => {
     );
 
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settled",
       paymentPayload: { accepted: requirements(), ...opened },
       requirements: requirements(),
       settleResponse: {
@@ -247,6 +251,7 @@ describe("batch client lifecycle", () => {
       voucher: { maxClaimableAmount: "2000" },
     });
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settled",
       paymentPayload: { accepted: requirements(), ...next },
       requirements: requirements(),
       settleResponse: {
@@ -265,6 +270,7 @@ describe("batch client lifecycle", () => {
     const invalidResponse = await client.createPaymentPayload(2, requirements());
     await expect(
       client.schemeHooks.onPaymentResponse!({
+        outcome: "settled",
         paymentPayload: { accepted: requirements(), ...invalidResponse },
         requirements: requirements(),
         settleResponse: { extra: { chargedAmount: "bad" }, success: true },
@@ -283,6 +289,7 @@ describe("batch client lifecycle", () => {
     });
     const opened = await client.createPaymentPayload(2, requirements());
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settled",
       paymentPayload: { accepted: requirements(), ...opened },
       requirements: requirements(),
       settleResponse: {
@@ -297,6 +304,7 @@ describe("batch client lifecycle", () => {
 
     const next = await client.createPaymentPayload(2, requirements());
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settled",
       paymentPayload: { accepted: requirements(), ...next },
       requirements: requirements(),
       settleResponse: { extra: { chargedAmount: "1000", commitmentId: "" }, success: true },
@@ -334,6 +342,7 @@ describe("batch client lifecycle", () => {
       voucher: { maxClaimableAmount: "2000" },
     });
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settled",
       paymentPayload: { accepted: requirements(), ...topUp },
       requirements: requirements(),
       settleResponse: {
@@ -529,6 +538,7 @@ describe("batch client lifecycle", () => {
     });
     const payment = await client.createPaymentPayload(2, requirements());
     await client.schemeHooks.onPaymentResponse!({
+      outcome: "settle_failed",
       paymentPayload: { accepted: requirements(), ...payment },
       requirements: requirements(),
       settleResponse: { success: false },
@@ -566,10 +576,10 @@ describe("batch client lifecycle", () => {
       const payment = await client.createPaymentPayload(2, requirements());
       await expect(
         client.schemeHooks.onPaymentResponse!({
+          outcome: "payment_required",
           paymentPayload: { accepted: requirements(), ...payment },
           paymentRequired: { ...paymentRequired, x402Version: 2 },
           requirements: requirements(),
-          settleResponse: { success: false },
         } as never),
       ).resolves.toBeUndefined();
     }
@@ -625,7 +635,7 @@ describe("batch client lifecycle", () => {
 
   it("validates client terms and configuration boundaries", async () => {
     const client = new BatchSvmScheme(payer);
-    const resolve = (value: PaymentRequirements) => internals(client).resolveTerms(value);
+    const resolve = (value: PaymentRequirementsV2) => internals(client).resolveTerms(value);
     await expect(resolve(requirements())).resolves.toMatchObject({
       feePayer: feePayer.address,
       tokenProgram: TOKEN_PROGRAM_ADDRESS,

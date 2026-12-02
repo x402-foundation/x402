@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { InMemoryCardanoSettlementStore } from "../../src/settlementStore";
 import { InMemoryMasumiTermsStorage, type MasumiTerms } from "../../src/exact/masumi/storage";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
-const requirements = (overrides: Partial<PaymentRequirements> = {}): PaymentRequirements =>
+const requirements = (overrides: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 =>
   ({
     scheme: "exact",
     network: "cardano:preprod",
@@ -14,7 +14,7 @@ const requirements = (overrides: Partial<PaymentRequirements> = {}): PaymentRequ
     maxTimeoutSeconds: 600,
     extra: { assetTransferMethod: "masumi" },
     ...overrides,
-  }) as PaymentRequirements;
+  }) as PaymentRequirementsV2;
 
 const terms = (overrides: Partial<MasumiTerms> = {}): MasumiTerms => ({
   termsDigest: "digest-a",

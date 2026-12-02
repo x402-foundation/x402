@@ -22,8 +22,8 @@ import { x402Facilitator } from "@x402/core/facilitator";
 import { type FacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import type {
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   SupportedResponse,
   VerifyResponse,
@@ -75,8 +75,8 @@ class XrplFacilitatorClient implements FacilitatorClient {
    * @returns Verification response
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -89,8 +89,8 @@ class XrplFacilitatorClient implements FacilitatorClient {
    * @returns Settlement response
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -144,7 +144,7 @@ describeLive("XRPL exact live settlement", () => {
 
     const before = await getXrpBalanceDrops(payTo!);
 
-    const accepts: PaymentRequirements[] = [
+    const accepts: PaymentRequirementsV2[] = [
       {
         scheme: "exact",
         network,
@@ -153,7 +153,7 @@ describeLive("XRPL exact live settlement", () => {
         amount,
         maxTimeoutSeconds: 120,
         extra: { areFeesSponsored: false, invoiceId },
-      } as PaymentRequirements,
+      } as PaymentRequirementsV2,
     ];
     const resource = {
       url: "https://example.com/weather",

@@ -1,4 +1,4 @@
-import { PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import { PaymentRequirementsV2, VerifyResponse } from "@x402/core/types";
 import { FacilitatorEvmSigner } from "../../signer";
 import {
   BatchSettlementRefundPayload,
@@ -54,7 +54,7 @@ async function readChannelStateCovering(
 export async function verifyVoucher(
   signer: FacilitatorEvmSigner,
   payload: BatchSettlementVoucherPayload | BatchSettlementRefundPayload,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   channelConfig: ChannelConfig,
 ): Promise<VerifyResponse> {
   const { voucher } = payload;

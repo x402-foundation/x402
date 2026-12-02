@@ -6,7 +6,7 @@ import { ExactSvmScheme } from "../../src/exact";
 import { registerExactSvmScheme } from "../../src/exact/client/register";
 import { NETWORKS } from "../../src/v1";
 import type { ClientSvmSigner } from "../../src/signer";
-import type { Network, PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentRequirementsV2 } from "@x402/core/types";
 import { MAX_MEMO_BYTES, SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
 import { getCachedMintMetadata } from "../../src/mint-cache";
@@ -21,12 +21,14 @@ vi.mock("@solana-program/token-2022", async importOriginal => {
 });
 
 type ClientInternals = {
-  registeredClientSchemes: Map<number, Map<string, Map<string, unknown>>>;
+  registeredClientSchemesV1: Map<string, Map<string, unknown>>;
+  registeredClientSchemesV2: Map<string, Map<string, unknown>>;
 };
 
 function getRegisteredNetworks(client: x402Client, version: number): string[] {
   const internals = client as unknown as ClientInternals;
-  const byNetwork = internals.registeredClientSchemes.get(version);
+  const byNetwork =
+    version === 1 ? internals.registeredClientSchemesV1 : internals.registeredClientSchemesV2;
   return byNetwork ? [...byNetwork.keys()] : [];
 }
 
@@ -92,7 +94,7 @@ describe("ExactSvmScheme", () => {
     it("should create V2 payment payload", async () => {
       const client = new ExactSvmScheme(mockSigner);
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -116,7 +118,7 @@ describe("ExactSvmScheme", () => {
     it("should throw if feePayer is missing from requirements", () => {
       const client = new ExactSvmScheme(mockSigner);
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -135,10 +137,10 @@ describe("ExactSvmScheme", () => {
       const client = new ExactSvmScheme(mockSigner);
 
       // Verify the client accepts PaymentRequirements (v2) with amount field
-      type V2Requirements = PaymentRequirements & { amount: string };
-      const hasAmountField = (req: PaymentRequirements): req is V2Requirements => "amount" in req;
+      type V2Requirements = PaymentRequirementsV2 & { amount: string };
+      const hasAmountField = (req: PaymentRequirementsV2): req is V2Requirements => "amount" in req;
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: SOLANA_DEVNET_CAIP2,
         asset: USDC_DEVNET_ADDRESS,
@@ -347,7 +349,7 @@ describe("registerExactSvmScheme", () => {
 
   it("registers caller-supplied policies", () => {
     const client = new x402Client();
-    const policy = vi.fn((version: number, requirements: PaymentRequirements[]) => requirements);
+    const policy = vi.fn((version: number, requirements: PaymentRequirementsV2[]) => requirements);
     registerExactSvmScheme(client, { signer: mockSigner, policies: [policy] });
 
     const internals = client as unknown as { policies: Array<(...args: never[]) => unknown> };

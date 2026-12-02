@@ -7,8 +7,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { x402MCPClient, x402MCPServer } from "../../src";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
   VerifyResponse,
   SupportedResponse,
@@ -25,7 +25,7 @@ const TEST_RECIPIENT = "0x1234567890123456789012345678901234567890";
 const TEST_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"; // USDC on Base Sepolia
 const TEST_PRICE = "1000"; // 0.001 USDC
 
-const mockPaymentRequirements: PaymentRequirements = {
+const mockPaymentRequirements: PaymentRequirementsV2 = {
   scheme: "exact",
   network: TEST_NETWORK,
   amount: TEST_PRICE,
@@ -35,7 +35,7 @@ const mockPaymentRequirements: PaymentRequirements = {
   extra: { name: "USDC", version: "2" },
 };
 
-const mockPaymentPayload: PaymentPayload = {
+const mockPaymentPayload: PaymentPayloadV2 = {
   x402Version: 2,
   payload: {
     signature: "0xmocksignature",

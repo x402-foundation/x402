@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { x402Client } from "@x402/core/client";
-import { Network, PaymentRequirements } from "@x402/core/types";
+import { Network, PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactEvmScheme } from "../../../src/exact/client/scheme";
 import { registerExactEvmScheme } from "../../../src/exact/client/register";
 import { NETWORKS } from "../../../src/v1";
@@ -14,12 +14,14 @@ import { isPermit2Payload, isEIP3009Payload } from "../../../src/types";
 import { _resetSponsoringWarnings } from "../../../src/shared/extensions/gasSponsoring";
 
 type ClientInternals = {
-  registeredClientSchemes: Map<number, Map<string, Map<string, unknown>>>;
+  registeredClientSchemesV1: Map<string, Map<string, unknown>>;
+  registeredClientSchemesV2: Map<string, Map<string, unknown>>;
 };
 
 function getRegisteredNetworks(client: x402Client, version: number): string[] {
   const internals = client as unknown as ClientInternals;
-  const byNetwork = internals.registeredClientSchemes.get(version);
+  const byNetwork =
+    version === 1 ? internals.registeredClientSchemesV1 : internals.registeredClientSchemesV2;
   return byNetwork ? [...byNetwork.keys()] : [];
 }
 
@@ -46,7 +48,7 @@ describe("ExactEvmScheme (Client)", () => {
 
   describe("createPaymentPayload", () => {
     it("should create payment payload with EIP-3009 authorization", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -68,7 +70,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should generate valid nonce", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -89,7 +91,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should set validAfter to 0", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -105,7 +107,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should set validBefore based on maxTimeoutSeconds", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -126,7 +128,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should use signer's address as from", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -144,7 +146,7 @@ describe("ExactEvmScheme (Client)", () => {
     it("should use requirements.payTo as to", async () => {
       const payToAddress = "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb0";
 
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -160,7 +162,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should use requirements.amount as value", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "2500000", // 2.5 USDC
@@ -176,7 +178,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should call signTypedData on signer", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -194,7 +196,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should handle different networks", async () => {
-      const ethereumRequirements: PaymentRequirements = {
+      const ethereumRequirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:1", // Ethereum mainnet
         amount: "1000000",
@@ -211,7 +213,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should reject EIP-3009 payload creation when EIP-712 domain fields are missing", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -228,7 +230,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should pass correct EIP-712 domain to signTypedData", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -250,7 +252,7 @@ describe("ExactEvmScheme (Client)", () => {
 
     describe("with assetTransferMethod", () => {
       it("should default to EIP-3009 when assetTransferMethod is not set", async () => {
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           scheme: "exact",
           network: "eip155:8453",
           amount: "1000000",
@@ -268,7 +270,7 @@ describe("ExactEvmScheme (Client)", () => {
       });
 
       it("should use EIP-3009 when assetTransferMethod is eip3009", async () => {
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           scheme: "exact",
           network: "eip155:8453",
           amount: "1000000",
@@ -285,7 +287,7 @@ describe("ExactEvmScheme (Client)", () => {
       });
 
       it("should use Permit2 when assetTransferMethod is permit2", async () => {
-        const requirements: PaymentRequirements = {
+        const requirements: PaymentRequirementsV2 = {
           scheme: "exact",
           network: "eip155:8453",
           amount: "1000000",
@@ -306,7 +308,7 @@ describe("ExactEvmScheme (Client)", () => {
 
   describe("createPaymentPayload with Permit2", () => {
     it("should create Permit2 payload with correct structure", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -327,7 +329,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should set spender to x402ExactPermit2ProxyAddress", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -345,7 +347,7 @@ describe("ExactEvmScheme (Client)", () => {
 
     it("should set witness.to to payTo address", async () => {
       const payToAddress = "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb0";
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -364,7 +366,7 @@ describe("ExactEvmScheme (Client)", () => {
     });
 
     it("should use Permit2 EIP-712 domain for signing", async () => {
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -589,7 +591,7 @@ describe("Permit2 Approval Flow", () => {
 
     it("should complete full flow: check allowance -> approve -> create payload", async () => {
       const tokenAddress = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as `0x${string}`;
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -625,7 +627,7 @@ describe("Permit2 Approval Flow", () => {
 
     it("should skip approval and directly create payload when already approved", async () => {
       const tokenAddress = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as `0x${string}`;
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "exact",
         network: "eip155:8453",
         amount: "1000000",
@@ -651,7 +653,7 @@ describe("Permit2 Approval Flow", () => {
   });
 
   describe("EIP-2612 Gas Sponsoring (Scheme-level)", () => {
-    const permit2Requirements: PaymentRequirements = {
+    const permit2Requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000",
@@ -768,7 +770,7 @@ describe("Permit2 Approval Flow", () => {
         readContract: vi.fn().mockResolvedValue(BigInt(0)),
       };
       const scheme = new ExactEvmScheme(signer);
-      const eip3009Requirements: PaymentRequirements = {
+      const eip3009Requirements: PaymentRequirementsV2 = {
         ...permit2Requirements,
         extra: {
           name: "USDC",
@@ -787,7 +789,7 @@ describe("Permit2 Approval Flow", () => {
   });
 
   describe("ERC-20 Approval Gas Sponsoring (Scheme-level)", () => {
-    const erc20Requirements: PaymentRequirements = {
+    const erc20Requirements: PaymentRequirementsV2 = {
       scheme: "exact",
       network: "eip155:84532",
       amount: "1000",
@@ -915,7 +917,7 @@ describe("Permit2 Approval Flow", () => {
     });
 
     it("should use EIP-2612 over ERC-20 approval when token has EIP-2612 support", async () => {
-      const eip2612CompatibleRequirements: PaymentRequirements = {
+      const eip2612CompatibleRequirements: PaymentRequirementsV2 = {
         ...erc20Requirements,
         extra: {
           assetTransferMethod: "permit2",

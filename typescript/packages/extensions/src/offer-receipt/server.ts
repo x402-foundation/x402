@@ -13,7 +13,7 @@ import type {
   PaymentRequiredContext,
   SettleResultContext,
 } from "@x402/core/types";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import type { HTTPTransportContext } from "@x402/core/http";
 import {
   OFFER_RECEIPT,
@@ -117,7 +117,7 @@ const RECEIPT_SCHEMA = {
  * @returns The offer input object
  */
 function requirementsToOfferInput(
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   acceptIndex: number,
   offerValiditySeconds?: number,
 ): OfferInput {

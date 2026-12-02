@@ -3,8 +3,14 @@ import {
   decodePaymentResponseHeader,
   encodePaymentSignatureHeader,
 } from ".";
-import { SettleResponse } from "../types";
-import { PaymentPayload, PaymentRequired } from "../types/payments";
+import { SettleFailureResponse, SettleResponse, SettleSuccessResponse } from "../types";
+import {
+  PaymentPayload,
+  PaymentRequired,
+  PaymentPayloadV2,
+  PaymentRequiredV2,
+} from "../types/payments";
+import type { PaymentPayloadV1, PaymentRequiredV1 } from "../types/v1";
 import { x402Client, type PaymentResponseContext } from "../client/x402Client";
 
 /**
@@ -100,10 +106,14 @@ export class x402HTTPClient {
         return {
           "X-PAYMENT": encodePaymentSignatureHeader(paymentPayload),
         };
-      default:
+      /* v8 ignore start */
+      default: {
+        const _exhaustive: never = paymentPayload;
         throw new Error(
-          `Unsupported x402 version: ${(paymentPayload as PaymentPayload).x402Version}`,
+          `Unsupported x402 version: ${String((_exhaustive as { x402Version: unknown }).x402Version)}`,
         );
+      }
+      /* v8 ignore stop */
     }
   }
 
@@ -112,7 +122,7 @@ export class x402HTTPClient {
    *
    * @param getHeader - Function to retrieve header value by name (case-insensitive)
    * @param body - Optional response body for v1 compatibility
-   * @returns The payment required object
+   * @returns The payment required object (V1 or V2)
    */
   getPaymentRequiredResponse(
     getHeader: (name: string) => string | null | undefined,
@@ -129,9 +139,9 @@ export class x402HTTPClient {
       body &&
       body instanceof Object &&
       "x402Version" in body &&
-      (body as PaymentRequired).x402Version === 1
+      (body as { x402Version: unknown }).x402Version === 1
     ) {
-      return body as PaymentRequired;
+      return body as PaymentRequiredV1;
     }
 
     throw new Error("Invalid payment required response");
@@ -159,6 +169,27 @@ export class x402HTTPClient {
     throw new Error("Payment response header not found");
   }
 
+  /**
+   * Creates a V2 payment payload for the given V2 payment requirements.
+   *
+   * @param paymentRequired - The V2 payment required response from the server
+   * @returns Promise resolving to the V2 payment payload
+   */
+  createPaymentPayload(paymentRequired: PaymentRequiredV2): Promise<PaymentPayloadV2>;
+  /**
+   * Creates a V1 payment payload for the given V1 payment requirements.
+   *
+   * @param paymentRequired - The V1 payment required response from the server
+   * @returns Promise resolving to the V1 payment payload
+   */
+  createPaymentPayload(paymentRequired: PaymentRequiredV1): Promise<PaymentPayloadV1>;
+  /**
+   * Creates a payment payload matching the protocol version of the PaymentRequired response.
+   *
+   * @param paymentRequired - The payment required response from the server (V1 or V2)
+   * @returns Promise resolving to the payment payload
+   */
+  createPaymentPayload(paymentRequired: PaymentRequired): Promise<PaymentPayload>;
   /**
    * Creates a payment payload for the given payment requirements.
    * Delegates to the underlying x402Client.
@@ -197,26 +228,52 @@ export class x402HTTPClient {
       return { recovered: false, settleResponse };
     }
 
-    let paymentRequired: PaymentRequired | undefined;
-    if (!settleResponse && status === 402) {
-      try {
-        paymentRequired = this.getPaymentRequiredResponse(getHeader);
-      } catch {
-        /* no header */
-      }
-    }
-
     const requirements = paymentPayload.accepted;
     if (!requirements) {
       throw new Error("Invalid x402 v2 payment payload: missing `accepted`");
     }
 
-    const ctx: PaymentResponseContext = {
-      paymentPayload,
-      requirements,
-      ...(settleResponse ? { settleResponse } : {}),
-      ...(paymentRequired ? { paymentRequired } : {}),
-    };
+    let ctx: PaymentResponseContext;
+    if (settleResponse) {
+      ctx = settleResponse.success
+        ? {
+            outcome: "settled",
+            paymentPayload,
+            requirements,
+            settleResponse,
+          }
+        : {
+            outcome: "settle_failed",
+            paymentPayload,
+            requirements,
+            settleResponse,
+          };
+    } else {
+      let paymentRequired: PaymentRequiredV2 | undefined;
+      if (status === 402) {
+        try {
+          const decoded = this.getPaymentRequiredResponse(getHeader);
+          if (decoded.x402Version === 2) {
+            paymentRequired = decoded;
+          }
+        } catch {
+          /* no header */
+        }
+      }
+
+      ctx = paymentRequired
+        ? {
+            outcome: "payment_required",
+            paymentPayload,
+            requirements,
+            paymentRequired,
+          }
+        : {
+            outcome: "no_payment_header",
+            paymentPayload,
+            requirements,
+          };
+    }
 
     const result = await this.client.handlePaymentResponse(ctx);
     return { recovered: result?.recovered === true, settleResponse };
@@ -242,28 +299,24 @@ export class x402HTTPClient {
   }): HTTPResourceResponse {
     const { status, getHeader, body } = args;
 
-    let header: SettleResponse | PaymentRequired | undefined;
     try {
-      header = this.getPaymentSettleResponse(getHeader);
+      const settle = this.getPaymentSettleResponse(getHeader);
+      if (settle.success) {
+        return { status, paymentStatus: "settled", body, header: settle };
+      }
+      return { status, paymentStatus: "settle_failed", body, header: settle };
     } catch {
       if (status === 402) {
         try {
-          header = this.getPaymentRequiredResponse(getHeader, body);
+          const paymentRequired = this.getPaymentRequiredResponse(getHeader, body);
+          return { status, paymentStatus: "payment_required", body, header: paymentRequired };
         } catch {
           /* no payment header */
         }
       }
     }
 
-    let paymentStatus: HTTPPaymentStatus = "none";
-    if (header && !("success" in header)) {
-      paymentStatus = "payment_required";
-    }
-    if (header && "success" in header) {
-      paymentStatus = header.success ? "settled" : "settle_failed";
-    }
-
-    return { status, paymentStatus, body, header };
+    return { status, paymentStatus: "none", body };
   }
 
   /**
@@ -290,6 +343,7 @@ export class x402HTTPClient {
    */
   private getPaymentRequiredHooks(paymentRequired: PaymentRequired): PaymentRequiredHook[] {
     const hooks = [...this.paymentRequiredHooks];
+    if (paymentRequired.x402Version !== 2) return hooks;
     const declaredExtensions = paymentRequired.extensions;
     if (!declaredExtensions) return hooks;
 
@@ -305,22 +359,33 @@ export class x402HTTPClient {
   }
 }
 
-/**
- * Parsed result of an HTTP request to an x402 resource.
- */
-export type HTTPResourceResponse = {
+interface HTTPResourceResponseBase {
   /** HTTP status code. */
   status: number;
-  /** x402 payment outcome. */
-  paymentStatus: HTTPPaymentStatus;
   /** Parsed response body. */
   body: unknown;
-  /**
-   * Decoded x402 payment header, if present:
-   * - SettleResponse  (from PAYMENT-RESPONSE / X-PAYMENT-RESPONSE)
-   * - PaymentRequired (from PAYMENT-REQUIRED; its `error` carries the server reason)
-   */
-  header?: SettleResponse | PaymentRequired;
-};
+}
 
-export type HTTPPaymentStatus = "settled" | "settle_failed" | "payment_required" | "none";
+/**
+ * Discriminated parsed result of an HTTP request to an x402 resource.
+ * Narrowing on `paymentStatus` statically narrows `header`.
+ */
+export type HTTPResourceResponse =
+  | (HTTPResourceResponseBase & {
+      paymentStatus: "settled";
+      header: SettleSuccessResponse;
+    })
+  | (HTTPResourceResponseBase & {
+      paymentStatus: "settle_failed";
+      header: SettleFailureResponse;
+    })
+  | (HTTPResourceResponseBase & {
+      paymentStatus: "payment_required";
+      header: PaymentRequired;
+    })
+  | (HTTPResourceResponseBase & {
+      paymentStatus: "none";
+      header?: undefined;
+    });
+
+export type HTTPPaymentStatus = HTTPResourceResponse["paymentStatus"];

@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   classifyMismatch,
   isInlineCarriage,
@@ -41,7 +41,7 @@ function nowFor(b64: string): number {
   return Number(prep / 1000n) + 1000;
 }
 
-function inlinePayload(rawB64: string): PaymentPayload {
+function inlinePayload(rawB64: string): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: { scheme: "exact", network: NETWORK } as never,
@@ -65,7 +65,7 @@ function stubSigner(over: Partial<FacilitatorCantonSigner> = {}): FacilitatorCan
   };
 }
 
-function ccReqs(over: Partial<PaymentRequirements> = {}): PaymentRequirements {
+function ccReqs(over: Partial<PaymentRequirementsV2> = {}): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network: NETWORK,
@@ -202,7 +202,7 @@ describe("verifyInlineTransfer — USDCx (CIP-56 registry)", () => {
     "Bridge-Operator::1220c8448890a70e65f6906bd48d797ee6551f094e9e6a53e329fd5b2b549334f13f";
   const NOW_MS = 1787383310000;
 
-  const usdcxReqs = (): PaymentRequirements => ({
+  const usdcxReqs = (): PaymentRequirementsV2 => ({
     scheme: "exact",
     network: NETWORK,
     amount: "10000000", // 0.001 USDCx atomic
@@ -269,7 +269,7 @@ describe("verifyInlineTransfer — requirements gates", () => {
   const OTHER_SYNC = "global-domain::1220" + "00".repeat(32);
 
   async function run(
-    reqs: PaymentRequirements,
+    reqs: PaymentRequirementsV2,
     config: { synchronizerId?: string } = {},
   ): Promise<Awaited<ReturnType<typeof verifyInlineTransfer>>> {
     const now = nowFor(CC_RAW);
@@ -327,8 +327,8 @@ describe("verifyInlineTransfer — requirements gates", () => {
 
 describe("verifyInlineTransfer — scheme and network", () => {
   async function run(
-    payload: PaymentPayload,
-    reqs: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    reqs: PaymentRequirementsV2,
     config: { networks: readonly string[] } = SERVED,
   ) {
     return verifyInlineTransfer(payload, reqs, stubSigner(), config, nowFor(CC_RAW));
@@ -369,8 +369,8 @@ describe("verifyInlineTransfer — payload, deadline and merchant policy", () =>
     .signatories.find(p => p.startsWith("Cantex-validator-1::"))!;
   const run = (
     over: {
-      payload?: PaymentPayload;
-      reqs?: PaymentRequirements;
+      payload?: PaymentPayloadV2;
+      reqs?: PaymentRequirementsV2;
       signer?: FacilitatorCantonSigner;
     } = {},
     config: Record<string, unknown> = {},

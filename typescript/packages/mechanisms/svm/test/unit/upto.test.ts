@@ -22,7 +22,7 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import { fetchMint } from "@solana-program/token-2022";
-import type { PaymentPayload, PaymentRequirements, SupportedKind } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2, SupportedKind } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("@solana-program/token-2022", async importOriginal => {
@@ -294,7 +294,7 @@ describe("upto SVM scheme", () => {
         payTo: PAY_TO,
         maxTimeoutSeconds: 300,
         extra: { custom: "value" },
-      } as PaymentRequirements;
+      } as PaymentRequirementsV2;
 
       const result = await server.enhancePaymentRequirements(
         requirements,
@@ -327,7 +327,7 @@ describe("upto SVM scheme", () => {
           payTo: PAY_TO,
           maxTimeoutSeconds: 300,
           extra: {},
-        } as PaymentRequirements,
+        } as PaymentRequirementsV2,
         {
           x402Version: 2,
           scheme: "upto",
@@ -549,7 +549,7 @@ describe("upto SVM scheme", () => {
         receiverAuthorizer: advertisedAuthorizer,
       },
     };
-    const requirements: PaymentRequirements = {
+    const requirements: PaymentRequirementsV2 = {
       scheme: "upto",
       network: SOLANA_DEVNET_CAIP2,
       asset: MINT,
@@ -2808,7 +2808,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -2856,7 +2856,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -2894,7 +2894,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -2927,7 +2927,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -2957,7 +2957,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -2987,7 +2987,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer, { rpcUrl: "https://custom-rpc.example" });
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -3017,7 +3017,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -3047,7 +3047,7 @@ describe("upto SVM scheme", () => {
       const feePayer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
       const client = new UptoClientScheme(payer);
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,
@@ -3392,7 +3392,9 @@ describe("upto SVM scheme", () => {
       };
     });
 
-    const requirements = (overrides: Partial<PaymentRequirements> = {}): PaymentRequirements => ({
+    const requirements = (
+      overrides: Partial<PaymentRequirementsV2> = {},
+    ): PaymentRequirementsV2 => ({
       scheme: "upto",
       network: SOLANA_DEVNET_CAIP2,
       asset: MINT,
@@ -3409,7 +3411,7 @@ describe("upto SVM scheme", () => {
       ...overrides,
     });
 
-    const wrap = (payload: UptoSvmPayloadV2, req: PaymentRequirements): PaymentPayload => ({
+    const wrap = (payload: UptoSvmPayloadV2, req: PaymentRequirementsV2): PaymentPayloadV2 => ({
       x402Version: 2,
       accepted: req,
       payload: payload as unknown as Record<string, unknown>,
@@ -3738,7 +3740,7 @@ describe("upto SVM scheme", () => {
         openTransaction: open.transaction,
         validAfter: 0,
       };
-      const requirements: PaymentRequirements = {
+      const requirements: PaymentRequirementsV2 = {
         scheme: "upto",
         network: SOLANA_DEVNET_CAIP2,
         asset: MINT,

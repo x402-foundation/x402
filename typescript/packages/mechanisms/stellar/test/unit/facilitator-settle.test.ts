@@ -17,7 +17,7 @@ import { ExactStellarScheme } from "../../src/exact/facilitator/scheme";
 import { createEd25519Signer } from "../../src/signer";
 import * as stellarUtils from "../../src/utils";
 import type { FacilitatorStellarSigner } from "../../src/signer";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 
 function mockVerifySuccess(minResourceFee = "100") {
   return {
@@ -58,7 +58,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
   const TRANSACTION_RECIPIENT = "GCHEI4PQEFJOA27MNZRPQNLGURS6KASW76X5UZCUZIXCOJLKXYCXOR2W";
   const ASSET = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 
-  const validRequirements: PaymentRequirements = {
+  const validRequirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: STELLAR_TESTNET_CAIP2,
     amount: "10000", // Extracted from transaction XDR
@@ -74,7 +74,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
   const facilitatorSigner2 = createEd25519Signer(FACILITATOR_SECRET_2, STELLAR_TESTNET_CAIP2);
 
   let facilitatorSigners: FacilitatorStellarSigner[];
-  let validPayload: PaymentPayload;
+  let validPayload: PaymentPayloadV2;
   let facilitator: ExactStellarScheme;
   let mockSignedTxXdr: string;
   let mockServer: rpc.Server;
@@ -463,7 +463,7 @@ describe("ExactStellarScheme - Settle with feeBumpSigner", () => {
   const TRANSACTION_RECIPIENT = "GCHEI4PQEFJOA27MNZRPQNLGURS6KASW76X5UZCUZIXCOJLKXYCXOR2W";
   const ASSET = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 
-  const validRequirements: PaymentRequirements = {
+  const validRequirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: STELLAR_TESTNET_CAIP2,
     amount: "10000",
@@ -479,7 +479,7 @@ describe("ExactStellarScheme - Settle with feeBumpSigner", () => {
   const facilitatorSigner2 = createEd25519Signer(FACILITATOR_SECRET_2, STELLAR_TESTNET_CAIP2);
   const feeBumpSigner = createEd25519Signer(FEE_BUMP_SECRET, STELLAR_TESTNET_CAIP2);
 
-  let validPayload: PaymentPayload;
+  let validPayload: PaymentPayloadV2;
   let mockSignedTxXdr: string;
   let mockServer: rpc.Server;
 

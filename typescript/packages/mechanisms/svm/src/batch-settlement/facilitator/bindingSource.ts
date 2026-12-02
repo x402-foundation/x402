@@ -4,7 +4,7 @@ import { getPaymentChannelsTreasuryOwner } from "../../payment-channels/onchain"
 import type {
   FacilitatorContext,
   Network,
-  PaymentRequirements,
+  PaymentRequirementsV2,
   SettleResponse,
 } from "@x402/core/types";
 
@@ -44,7 +44,7 @@ export interface BatchSvmFacilitatorConfig {
    */
   onDistributionConfirmed?: (
     response: SettleResponse,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ) => Promise<void>;
   /**
    * Shared channel storage: lifecycle index, receiver-authorizer binding, and
@@ -256,7 +256,7 @@ export async function delegatedIdentityForOpen(
   receiverAuthorizer: string,
   channelId: string,
   payer: string,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   context?: FacilitatorContext,
 ): Promise<string | undefined> {
   if (!delegated || receiverAuthorizer !== delegated.receiverAuthorizer) return undefined;

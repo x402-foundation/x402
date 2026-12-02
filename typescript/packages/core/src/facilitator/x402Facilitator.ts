@@ -1,40 +1,73 @@
 import { x402Version } from "..";
-import { SettleResponse, VerifyResponse } from "../types/facilitator";
+import {
+  SettleResponse,
+  SupportedKind,
+  SupportedResponse,
+  VerifyResponse,
+} from "../types/facilitator";
 import { FacilitatorExtension } from "../types/extensions";
-import { SchemeNetworkFacilitator, FacilitatorContext } from "../types/mechanisms";
-import { PaymentPayload, PaymentRequirements } from "../types/payments";
+import {
+  SchemeNetworkFacilitator,
+  SchemeNetworkFacilitatorV1,
+  FacilitatorContext,
+} from "../types/mechanisms";
+import {
+  PaymentPayload,
+  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
+  X402Version,
+} from "../types/payments";
+import type { PaymentPayloadV1, PaymentRequirementsV1 } from "../types/v1";
 import { Network } from "../types";
 import { networkMatchesPattern, type SchemeData } from "../utils";
 
+/** One network, or a tuple of one or more networks. */
+export type NetworkInput = Network | readonly [Network, ...Network[]];
+
 /**
- * Facilitator Hook Context Interfaces
+ * Facilitator Hook Context Types
  */
 
-export interface FacilitatorVerifyContext {
-  paymentPayload: PaymentPayload;
-  requirements: PaymentRequirements;
-}
+export type FacilitatorVerifyContext =
+  | {
+      x402Version: 2;
+      paymentPayload: PaymentPayloadV2;
+      requirements: PaymentRequirementsV2;
+    }
+  | {
+      x402Version: 1;
+      paymentPayload: PaymentPayloadV1;
+      requirements: PaymentRequirementsV1;
+    };
 
-export interface FacilitatorVerifyResultContext extends FacilitatorVerifyContext {
+export type FacilitatorVerifyResultContext = FacilitatorVerifyContext & {
   result: VerifyResponse;
-}
+};
 
-export interface FacilitatorVerifyFailureContext extends FacilitatorVerifyContext {
+export type FacilitatorVerifyFailureContext = FacilitatorVerifyContext & {
   error: Error;
-}
+};
 
-export interface FacilitatorSettleContext {
-  paymentPayload: PaymentPayload;
-  requirements: PaymentRequirements;
-}
+export type FacilitatorSettleContext =
+  | {
+      x402Version: 2;
+      paymentPayload: PaymentPayloadV2;
+      requirements: PaymentRequirementsV2;
+    }
+  | {
+      x402Version: 1;
+      paymentPayload: PaymentPayloadV1;
+      requirements: PaymentRequirementsV1;
+    };
 
-export interface FacilitatorSettleResultContext extends FacilitatorSettleContext {
+export type FacilitatorSettleResultContext = FacilitatorSettleContext & {
   result: SettleResponse;
-}
+};
 
-export interface FacilitatorSettleFailureContext extends FacilitatorSettleContext {
+export type FacilitatorSettleFailureContext = FacilitatorSettleContext & {
   error: Error;
-}
+};
 
 /**
  * Facilitator Hook Type Definitions
@@ -65,10 +98,8 @@ export type FacilitatorOnSettleFailureHook = (
  * Manages payment scheme registration, verification, and settlement.
  */
 export class x402Facilitator {
-  private readonly registeredFacilitatorSchemes: Map<
-    number,
-    SchemeData<SchemeNetworkFacilitator>[] // Array to support multiple facilitators per version
-  > = new Map();
+  private readonly registeredFacilitatorSchemesV2: SchemeData<SchemeNetworkFacilitator>[] = [];
+  private readonly registeredFacilitatorSchemesV1: SchemeData<SchemeNetworkFacilitatorV1>[] = [];
   private readonly extensions: Map<string, FacilitatorExtension> = new Map();
 
   private beforeVerifyHooks: FacilitatorBeforeVerifyHook[] = [];
@@ -82,29 +113,28 @@ export class x402Facilitator {
    * Registers a scheme facilitator for the current x402 version.
    * Networks are stored and used for getSupported() - no need to specify them later.
    *
-   * @param networks - Single network or array of networks this facilitator supports
+   * @param networks - Single network or non-empty array of networks this facilitator supports
    * @param facilitator - The scheme network facilitator to register
    * @returns The x402Facilitator instance for chaining
    */
-  register(networks: Network | Network[], facilitator: SchemeNetworkFacilitator): x402Facilitator {
-    const networksArray = Array.isArray(networks) ? networks : [networks];
-    return this._registerScheme(x402Version, networksArray, facilitator);
+  register(networks: NetworkInput, facilitator: SchemeNetworkFacilitator): x402Facilitator {
+    const networksArray = this.normalizeNetworks(networks);
+    this._registerScheme(this.registeredFacilitatorSchemesV2, networksArray, facilitator);
+    return this;
   }
 
   /**
    * Registers a scheme facilitator for x402 version 1.
    * Networks are stored and used for getSupported() - no need to specify them later.
    *
-   * @param networks - Single network or array of networks this facilitator supports
-   * @param facilitator - The scheme network facilitator to register
+   * @param networks - Single network or non-empty array of networks this facilitator supports
+   * @param facilitator - The V1 scheme network facilitator to register
    * @returns The x402Facilitator instance for chaining
    */
-  registerV1(
-    networks: Network | Network[],
-    facilitator: SchemeNetworkFacilitator,
-  ): x402Facilitator {
-    const networksArray = Array.isArray(networks) ? networks : [networks];
-    return this._registerScheme(1, networksArray, facilitator);
+  registerV1(networks: NetworkInput, facilitator: SchemeNetworkFacilitatorV1): x402Facilitator {
+    const networksArray = this.normalizeNetworks(networks);
+    this._registerScheme(this.registeredFacilitatorSchemesV1, networksArray, facilitator);
+    return this;
   }
 
   /**
@@ -216,25 +246,14 @@ export class x402Facilitator {
    *
    * @returns Supported response with kinds as array (with version in each element), extensions, and signers
    */
-  getSupported(): {
-    kinds: Array<{
-      x402Version: number;
-      scheme: string;
-      network: string;
-      extra?: Record<string, unknown>;
-    }>;
-    extensions: string[];
-    signers: Record<string, string[]>;
-  } {
-    const kinds: Array<{
-      x402Version: number;
-      scheme: string;
-      network: string;
-      extra?: Record<string, unknown>;
-    }> = [];
+  getSupported(): SupportedResponse {
+    const kinds: SupportedKind[] = [];
     const signersByFamily: Record<string, Set<string>> = {};
 
-    for (const [version, schemeDataArray] of this.registeredFacilitatorSchemes) {
+    const collectVersion = (
+      version: X402Version,
+      schemeDataArray: readonly SchemeData<SchemeNetworkFacilitator | SchemeNetworkFacilitatorV1>[],
+    ): void => {
       for (const schemeData of schemeDataArray) {
         const { facilitator, networks } = schemeData;
         const scheme = facilitator.scheme;
@@ -255,7 +274,10 @@ export class x402Facilitator {
           facilitator.getSigners(network).forEach(signer => signersByFamily[family].add(signer));
         }
       }
-    }
+    };
+
+    collectVersion(x402Version, this.registeredFacilitatorSchemesV2);
+    collectVersion(1, this.registeredFacilitatorSchemesV1);
 
     const signers: Record<string, string[]> = {};
     for (const [family, signerSet] of Object.entries(signersByFamily)) {
@@ -270,7 +292,29 @@ export class x402Facilitator {
   }
 
   /**
-   * Verifies a payment payload against requirements.
+   * Verifies a V2 payment payload against V2 requirements.
+   *
+   * @param paymentPayload - The V2 payment payload to verify
+   * @param paymentRequirements - The V2 payment requirements to verify against
+   * @returns Promise resolving to the verification response
+   */
+  verify(
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<VerifyResponse>;
+  /**
+   * Verifies a V1 payment payload against V1 requirements.
+   *
+   * @param paymentPayload - The V1 payment payload to verify
+   * @param paymentRequirements - The V1 payment requirements to verify against
+   * @returns Promise resolving to the verification response
+   */
+  verify(
+    paymentPayload: PaymentPayloadV1,
+    paymentRequirements: PaymentRequirementsV1,
+  ): Promise<VerifyResponse>;
+  /**
+   * Verifies a payment payload against matching-version requirements.
    *
    * @param paymentPayload - The payment payload to verify
    * @param paymentRequirements - The payment requirements to verify against
@@ -280,10 +324,7 @@ export class x402Facilitator {
     paymentPayload: PaymentPayload,
     paymentRequirements: PaymentRequirements,
   ): Promise<VerifyResponse> {
-    const context: FacilitatorVerifyContext = {
-      paymentPayload,
-      requirements: paymentRequirements,
-    };
+    const context = this.buildVersionedContext(paymentPayload, paymentRequirements);
 
     // This is a gate phase, so a throwing hook is deliberately not isolated:
     // verification fails closed instead of skipping the check.
@@ -299,16 +340,44 @@ export class x402Facilitator {
     }
 
     try {
-      const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
-        paymentPayload.x402Version,
-        paymentRequirements,
-      );
       const facilitatorContext = this.buildFacilitatorContext();
-      const verifyResult = await schemeNetworkFacilitator.verify(
-        paymentPayload,
-        paymentRequirements,
-        facilitatorContext,
-      );
+      let verifyResult: VerifyResponse;
+      switch (context.x402Version) {
+        case 2: {
+          const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
+            this.registeredFacilitatorSchemesV2,
+            2,
+            context.requirements,
+          );
+          verifyResult = await schemeNetworkFacilitator.verify(
+            context.paymentPayload,
+            context.requirements,
+            facilitatorContext,
+          );
+          break;
+        }
+        case 1: {
+          const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
+            this.registeredFacilitatorSchemesV1,
+            1,
+            context.requirements,
+          );
+          verifyResult = await schemeNetworkFacilitator.verify(
+            context.paymentPayload,
+            context.requirements,
+            facilitatorContext,
+          );
+          break;
+        }
+        /* v8 ignore start */
+        default: {
+          const _exhaustive: never = context;
+          throw new Error(
+            `Unsupported x402 version: ${String((_exhaustive as { x402Version: unknown }).x402Version)}`,
+          );
+        }
+        /* v8 ignore stop */
+      }
 
       const resultContext: FacilitatorVerifyResultContext = {
         ...context,
@@ -346,7 +415,29 @@ export class x402Facilitator {
   }
 
   /**
-   * Settles a payment based on the payload and requirements.
+   * Settles a V2 payment based on the payload and requirements.
+   *
+   * @param paymentPayload - The V2 payment payload to settle
+   * @param paymentRequirements - The V2 payment requirements for settlement
+   * @returns Promise resolving to the settlement response
+   */
+  settle(
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
+  ): Promise<SettleResponse>;
+  /**
+   * Settles a V1 payment based on the payload and requirements.
+   *
+   * @param paymentPayload - The V1 payment payload to settle
+   * @param paymentRequirements - The V1 payment requirements for settlement
+   * @returns Promise resolving to the settlement response
+   */
+  settle(
+    paymentPayload: PaymentPayloadV1,
+    paymentRequirements: PaymentRequirementsV1,
+  ): Promise<SettleResponse>;
+  /**
+   * Settles a payment based on the payload and matching-version requirements.
    *
    * @param paymentPayload - The payment payload to settle
    * @param paymentRequirements - The payment requirements for settlement
@@ -357,10 +448,7 @@ export class x402Facilitator {
     paymentPayload: PaymentPayload,
     paymentRequirements: PaymentRequirements,
   ): Promise<SettleResponse> {
-    const context: FacilitatorSettleContext = {
-      paymentPayload,
-      requirements: paymentRequirements,
-    };
+    const context = this.buildVersionedContext(paymentPayload, paymentRequirements);
 
     for (const hook of this.beforeSettleHooks) {
       const result = await hook(context);
@@ -376,16 +464,44 @@ export class x402Facilitator {
     }
 
     try {
-      const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
-        paymentPayload.x402Version,
-        paymentRequirements,
-      );
       const facilitatorContext = this.buildFacilitatorContext();
-      const settleResult = await schemeNetworkFacilitator.settle(
-        paymentPayload,
-        paymentRequirements,
-        facilitatorContext,
-      );
+      let settleResult: SettleResponse;
+      switch (context.x402Version) {
+        case 2: {
+          const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
+            this.registeredFacilitatorSchemesV2,
+            2,
+            context.requirements,
+          );
+          settleResult = await schemeNetworkFacilitator.settle(
+            context.paymentPayload,
+            context.requirements,
+            facilitatorContext,
+          );
+          break;
+        }
+        case 1: {
+          const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
+            this.registeredFacilitatorSchemesV1,
+            1,
+            context.requirements,
+          );
+          settleResult = await schemeNetworkFacilitator.settle(
+            context.paymentPayload,
+            context.requirements,
+            facilitatorContext,
+          );
+          break;
+        }
+        /* v8 ignore start */
+        default: {
+          const _exhaustive: never = context;
+          throw new Error(
+            `Unsupported x402 version: ${String((_exhaustive as { x402Version: unknown }).x402Version)}`,
+          );
+        }
+        /* v8 ignore stop */
+      }
 
       const resultContext: FacilitatorSettleResultContext = {
         ...context,
@@ -426,20 +542,56 @@ export class x402Facilitator {
   }
 
   /**
+   * Pairs a payload and requirements into a version-correlated hook context.
+   *
+   * @param paymentPayload - Payment payload (V1 or V2)
+   * @param paymentRequirements - Requirements matching the payload version
+   * @returns Correlated context union
+   */
+  private buildVersionedContext(
+    paymentPayload: PaymentPayload,
+    paymentRequirements: PaymentRequirements,
+  ): FacilitatorVerifyContext {
+    switch (paymentPayload.x402Version) {
+      case 2:
+        return {
+          x402Version: 2,
+          paymentPayload,
+          requirements: paymentRequirements as PaymentRequirementsV2,
+        };
+      case 1:
+        return {
+          x402Version: 1,
+          paymentPayload,
+          requirements: paymentRequirements as PaymentRequirementsV1,
+        };
+      default: {
+        const _exhaustive: never = paymentPayload;
+        throw new Error(
+          `No facilitator registered for x402 version: ${String((_exhaustive as { x402Version: unknown }).x402Version)}`,
+        );
+      }
+    }
+  }
+
+  /**
    * Returns the first facilitator for this version whose scheme matches and whose
    * network is listed or matches that registration's pattern.
    *
-   * @param x402Version - Payment payload version
+   * @param schemeDataArray - Registered schemes for this protocol version
+   * @param version - Payment payload version
    * @param requirements - Scheme and network to match
    * @returns The registered facilitator
    */
-  private resolveSchemeNetworkFacilitator(
-    x402Version: PaymentPayload["x402Version"],
-    requirements: PaymentRequirements,
-  ): SchemeNetworkFacilitator {
-    const schemeDataArray = this.registeredFacilitatorSchemes.get(x402Version);
-    if (!schemeDataArray) {
-      throw new Error(`No facilitator registered for x402 version: ${x402Version}`);
+  private resolveSchemeNetworkFacilitator<
+    TFacilitator extends SchemeNetworkFacilitator | SchemeNetworkFacilitatorV1,
+  >(
+    schemeDataArray: readonly SchemeData<TFacilitator>[],
+    version: X402Version,
+    requirements: Pick<PaymentRequirements, "scheme" | "network">,
+  ): TFacilitator {
+    if (schemeDataArray.length === 0) {
+      throw new Error(`No facilitator registered for x402 version: ${version}`);
     }
 
     for (const schemeData of schemeDataArray) {
@@ -457,6 +609,20 @@ export class x402Facilitator {
     throw new Error(
       `No facilitator registered for scheme: ${requirements.scheme} and network: ${requirements.network}`,
     );
+  }
+
+  /**
+   * Normalizes single or non-empty array network input and guards against empty runtime arrays.
+   *
+   * @param networks - Single network or non-empty tuple of networks
+   * @returns Non-empty tuple of networks
+   */
+  private normalizeNetworks(networks: NetworkInput): readonly [Network, ...Network[]] {
+    const arr = Array.isArray(networks) ? networks : [networks];
+    if (arr.length === 0) {
+      throw new Error("At least one network must be provided when registering a facilitator");
+    }
+    return arr as [Network, ...Network[]];
   }
 
   /**
@@ -490,21 +656,17 @@ export class x402Facilitator {
   /**
    * Internal method to register a scheme facilitator.
    *
-   * @param x402Version - The x402 protocol version
-   * @param networks - Array of concrete networks this facilitator supports
+   * @param schemeDataArray - Target versioned storage array
+   * @param networks - Non-empty array of concrete networks this facilitator supports
    * @param facilitator - The scheme network facilitator to register
-   * @returns The x402Facilitator instance for chaining
    */
-  private _registerScheme(
-    x402Version: number,
-    networks: Network[],
-    facilitator: SchemeNetworkFacilitator,
-  ): x402Facilitator {
-    if (!this.registeredFacilitatorSchemes.has(x402Version)) {
-      this.registeredFacilitatorSchemes.set(x402Version, []);
-    }
-    const schemeDataArray = this.registeredFacilitatorSchemes.get(x402Version)!;
-
+  private _registerScheme<
+    TFacilitator extends SchemeNetworkFacilitator | SchemeNetworkFacilitatorV1,
+  >(
+    schemeDataArray: SchemeData<TFacilitator>[],
+    networks: readonly [Network, ...Network[]],
+    facilitator: TFacilitator,
+  ): void {
     // One SchemeData entry per CAIP-2 namespace present in `networks`, not
     // one entry for the whole (possibly mixed-namespace) list: a single
     // `pattern` can only ever be a wildcard for ONE namespace at a time
@@ -520,7 +682,7 @@ export class x402Facilitator {
     // resolveSchemeNetworkFacilitator, before pattern matching) stays
     // correct, and getSupported() no longer walks the same network once
     // per namespace entry and advertises duplicate kinds for it.
-    const networksByNamespace = new Map<string, Network[]>();
+    const networksByNamespace = new Map<string, [Network, ...Network[]]>();
     for (const network of networks) {
       const namespace = network.split(":")[0];
       const existing = networksByNamespace.get(namespace);
@@ -538,20 +700,17 @@ export class x402Facilitator {
         pattern: this.derivePattern(namespaceNetworks),
       });
     }
-
-    return this;
   }
 
   /**
-   * Derives a wildcard pattern from an array of networks.
+   * Derives a wildcard pattern from a non-empty array of networks.
    * If all networks share the same namespace, returns wildcard pattern.
    * Otherwise returns the first network for exact matching.
    *
-   * @param networks - Array of networks
+   * @param networks - Non-empty array of networks
    * @returns Derived pattern for matching
    */
-  private derivePattern(networks: Network[]): Network {
-    if (networks.length === 0) return "" as Network;
+  private derivePattern(networks: readonly [Network, ...Network[]]): Network {
     if (networks.length === 1) return networks[0];
 
     const namespaces = networks.map(n => n.split(":")[0]);

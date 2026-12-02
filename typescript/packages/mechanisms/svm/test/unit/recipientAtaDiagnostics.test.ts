@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { generateKeyPairSigner, type Address } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { findAssociatedTokenPda, TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactSvmScheme } from "../../src/exact/facilitator/scheme";
 import type { FacilitatorAccountInfo, FacilitatorSvmSigner } from "../../src/signer";
 import { SOLANA_DEVNET_CAIP2 } from "../../src/constants";
@@ -17,8 +17,8 @@ describe.each([
   ["SPL Token", TOKEN_PROGRAM_ADDRESS],
   ["Token-2022", TOKEN_2022_PROGRAM_ADDRESS],
 ] as const)("recipient ATA diagnostics (%s)", (_label, tokenProgram) => {
-  let payload: PaymentPayload;
-  let requirements: PaymentRequirements;
+  let payload: PaymentPayloadV2;
+  let requirements: PaymentRequirementsV2;
   let destination: Address;
   let payerAddress: Address;
   let feePayerAddress: Address;

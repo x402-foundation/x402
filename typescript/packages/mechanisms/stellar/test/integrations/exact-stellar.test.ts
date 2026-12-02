@@ -11,8 +11,8 @@ import {
 import {
   AssetAmount,
   Network,
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   VerifyResponse,
   SettleResponse,
   SupportedResponse,
@@ -109,8 +109,8 @@ class StellarFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to verification response
    */
   verify(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     return this.facilitator.verify(paymentPayload, paymentRequirements);
   }
@@ -123,8 +123,8 @@ class StellarFacilitatorClient implements FacilitatorClient {
    * @returns Promise resolving to settlement response
    */
   settle(
-    paymentPayload: PaymentPayload,
-    paymentRequirements: PaymentRequirements,
+    paymentPayload: PaymentPayloadV2,
+    paymentRequirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     return this.facilitator.settle(paymentPayload, paymentRequirements);
   }
@@ -152,7 +152,7 @@ function buildStellarPaymentRequirements(
   payTo: string,
   amount: string,
   network: Network = STELLAR_TESTNET_CAIP2,
-): PaymentRequirements {
+): PaymentRequirementsV2 {
   return {
     scheme: "exact",
     network,
@@ -303,7 +303,7 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
       const paymentRequired = await server.createPaymentRequiredResponse(accepts, resource);
 
       // Client - responds with PaymentPayload response
-      let paymentPayload: PaymentPayload;
+      let paymentPayload: PaymentPayloadV2;
       try {
         paymentPayload = await client.createPaymentPayload(paymentRequired);
       } catch (error) {
@@ -380,7 +380,7 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
      */
     async function createLivePayload(
       amount = "1000",
-    ): Promise<{ paymentPayload: PaymentPayload; accepted: PaymentRequirements }> {
+    ): Promise<{ paymentPayload: PaymentPayloadV2; accepted: PaymentRequirementsV2 }> {
       const accepts = [buildStellarPaymentRequirements(RESOURCE_SERVER_ADDRESS, amount)];
       const paymentRequired = await server.createPaymentRequiredResponse(accepts, {
         url: "https://company.co",
@@ -388,7 +388,7 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
         mimeType: "application/json",
       });
 
-      let paymentPayload: PaymentPayload;
+      let paymentPayload: PaymentPayloadV2;
       try {
         paymentPayload = await client.createPaymentPayload(paymentRequired);
       } catch (error) {
@@ -471,7 +471,7 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
         StellarNetworks.TESTNET,
       );
 
-      const v2Payload: PaymentPayload = {
+      const v2Payload: PaymentPayloadV2 = {
         ...paymentPayload,
         payload: { transaction: replaceAuthEntries(transaction, [v2Signed]) },
       };
@@ -535,7 +535,7 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
         rootInvocation: v1Signed.rootInvocation,
       });
 
-      const tamperedPayload: PaymentPayload = {
+      const tamperedPayload: PaymentPayloadV2 = {
         ...paymentPayload,
         payload: { transaction: replaceAuthEntries(transaction, [relabelledEntry]) },
       };
@@ -624,7 +624,7 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
         name => initial402Response.headers[name],
         initial402Response.body,
       );
-      let paymentPayload: PaymentPayload;
+      let paymentPayload: PaymentPayloadV2;
       try {
         paymentPayload = await client.createPaymentPayload(paymentRequired);
       } catch (error) {
@@ -659,8 +659,8 @@ describe.skipIf(missingEnvVars)("Stellar Integration Tests", () => {
         paymentRequirements: verifiedPaymentRequirements,
       } = httpProcessResult2 as {
         type: "payment-verified";
-        paymentPayload: PaymentPayload;
-        paymentRequirements: PaymentRequirements;
+        paymentPayload: PaymentPayloadV2;
+        paymentRequirements: PaymentRequirementsV2;
       };
 
       expect(verifiedPaymentPayload).toBeDefined();

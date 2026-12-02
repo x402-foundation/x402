@@ -1,5 +1,5 @@
 import { generateKeyPairSigner } from "@solana/kit";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayloadV2, PaymentRequirementsV2 } from "@x402/core/types";
 import {
   InMemoryPendingSettlementStore,
   type PendingSettlementStore,
@@ -88,7 +88,7 @@ async function buildFixture(config: ConstructorParameters<typeof UptoSvmScheme>[
     recipients: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
     tokenProgram: TOKEN_PROGRAM_ADDRESS,
   });
-  const requirements: PaymentRequirements = {
+  const requirements: PaymentRequirementsV2 = {
     scheme: "upto",
     network: SOLANA_DEVNET_CAIP2,
     asset: USDC_DEVNET_ADDRESS,
@@ -115,7 +115,7 @@ async function buildFixture(config: ConstructorParameters<typeof UptoSvmScheme>[
     openTransaction: open.transaction,
     validAfter: 0,
   };
-  const payload: PaymentPayload = {
+  const payload: PaymentPayloadV2 = {
     x402Version: 2,
     accepted: requirements,
     payload: uptoPayload as unknown as Record<string, unknown>,
@@ -149,7 +149,7 @@ async function buildFixture(config: ConstructorParameters<typeof UptoSvmScheme>[
  * transaction's message hash (not just channelId), so a differently-shaped
  * retry can't reconcile against a stale signature.
  */
-function depositKeyFor(requirements: PaymentRequirements, uptoPayload: UptoSvmPayloadV2): string {
+function depositKeyFor(requirements: PaymentRequirementsV2, uptoPayload: UptoSvmPayloadV2): string {
   return `upto:deposit:${requirements.network}:${transactionMessageHash(
     decodeTransactionFromPayload({ transaction: uptoPayload.openTransaction }),
   )}`;

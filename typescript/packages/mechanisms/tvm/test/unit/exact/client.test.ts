@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { beginCell, Cell } from "@ton/core";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 import { ExactTvmScheme } from "../../../src/exact/client/scheme";
 import type { ClientTvmSigner } from "../../../src/signer";
 import {
@@ -38,7 +38,7 @@ describe("ExactTvmScheme (Client)", () => {
   let client: ExactTvmScheme;
   let mockSigner: ClientTvmSigner;
 
-  const mockRequirements: PaymentRequirements = {
+  const mockRequirements: PaymentRequirementsV2 = {
     scheme: "exact",
     network: TVM_MAINNET,
     amount: "10000",

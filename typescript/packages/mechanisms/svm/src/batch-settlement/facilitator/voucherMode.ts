@@ -1,4 +1,4 @@
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirementsV2 } from "@x402/core/types";
 
 import { parseU64 } from "../../payment-channels/open";
 import { verifyBatchAuthorization } from "../authorization";
@@ -54,7 +54,7 @@ export async function assertServerModeRefundProof(
 export async function assertServerModeProof(
   payload: Extract<BatchPayload, { type: "authorization" | "deposit" }>,
   channelId: string,
-  requirements: PaymentRequirements,
+  requirements: PaymentRequirementsV2,
   proofBound: ProofAmountBound = "exact",
 ): Promise<void> {
   const authorization = payload.authorization;

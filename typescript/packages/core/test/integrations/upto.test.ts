@@ -14,7 +14,7 @@ import {
   CashSchemeNetworkFacilitator,
   CashSchemeNetworkServer,
 } from "../mocks";
-import { Network, PaymentPayload, PaymentRequirements } from "../../src/types";
+import { Network, PaymentPayloadV2, PaymentRequirementsV2 } from "../../src/types";
 import { SettlementOverrides } from "../../src/server/x402ResourceServer";
 import { SETTLEMENT_OVERRIDES_HEADER } from "../../src/http/x402HTTPResourceServer";
 
@@ -217,8 +217,8 @@ describe("Upto Integration Tests", () => {
       const { paymentPayload: verifiedPayload, paymentRequirements: verifiedRequirements } =
         verified as {
           type: "payment-verified";
-          paymentPayload: PaymentPayload;
-          paymentRequirements: PaymentRequirements;
+          paymentPayload: PaymentPayloadV2;
+          paymentRequirements: PaymentRequirementsV2;
         };
 
       // Settle with partial override
@@ -260,8 +260,8 @@ describe("Upto Integration Tests", () => {
       const { paymentPayload: verifiedPayload, paymentRequirements: verifiedRequirements } =
         verified as {
           type: "payment-verified";
-          paymentPayload: PaymentPayload;
-          paymentRequirements: PaymentRequirements;
+          paymentPayload: PaymentPayloadV2;
+          paymentRequirements: PaymentRequirementsV2;
         };
 
       // Pass overrides via transport context responseHeaders (simulating middleware extraction)
@@ -302,8 +302,8 @@ describe("Upto Integration Tests", () => {
       const { paymentPayload: verifiedPayload, paymentRequirements: verifiedRequirements } =
         verified as {
           type: "payment-verified";
-          paymentPayload: PaymentPayload;
-          paymentRequirements: PaymentRequirements;
+          paymentPayload: PaymentPayloadV2;
+          paymentRequirements: PaymentRequirementsV2;
         };
 
       // Both explicit and header overrides — explicit wins

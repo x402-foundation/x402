@@ -16,8 +16,8 @@ import {
   type Transaction,
 } from "@solana/kit";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SchemeNetworkFacilitator,
   SettleResponse,
   VerifyResponse,
@@ -439,8 +439,8 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to verification response
    */
   async verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResponse> {
     const { response } = await this._verify(payload, requirements);
     return response;
@@ -455,8 +455,8 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    * @returns Promise resolving to settlement response
    */
   async settle(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<SettleResponse> {
     const exactSvmPayload = payload.payload as ExactSvmPayloadV2;
 
@@ -769,9 +769,9 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
     txKey: string,
     cachedSignature: string,
     payer: string,
-    network: PaymentRequirements["network"],
+    network: PaymentRequirementsV2["network"],
     isSmartWalletSettlement: boolean,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     transaction?: Transaction,
   ): Promise<SettleResponse> {
     try {
@@ -864,7 +864,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    */
   private async hasStaticTransferLayout(
     transaction: Transaction,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
   ): Promise<boolean> {
     const compiled = compiledMessageDecoder.decode(transaction.messageBytes);
     const lookups = "addressTableLookups" in compiled ? compiled.addressTableLookups : [];
@@ -930,7 +930,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    * @returns The legs, or undefined when the requirements carry no split terms
    * @throws SplitsError when the terms are invalid or exceed the capabilities
    */
-  private splitLegs(requirements: PaymentRequirements): PaymentLeg[] | undefined {
+  private splitLegs(requirements: PaymentRequirementsV2): PaymentLeg[] | undefined {
     if (!usesSplitTerms(requirements)) return undefined;
     const legs = parsePaymentLegs(requirements);
     assertWithinCapabilities(legs, {
@@ -952,8 +952,8 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    * @returns Verify response plus the path that succeeded (null on failure)
    */
   private async _verify(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
+    payload: PaymentPayloadV2,
+    requirements: PaymentRequirementsV2,
   ): Promise<VerifyResult> {
     const exactSvmPayload = payload.payload as ExactSvmPayloadV2;
 
@@ -1319,7 +1319,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
     compiled: ReturnType<typeof compiledMessageDecoder.decode>,
     decompiled: ReturnType<typeof decompileTransactionMessage>,
     exactSvmPayload: ExactSvmPayloadV2,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     signerAddresses: string[],
   ): Promise<VerifyResponse> {
     const instructions = decompiled.instructions ?? [];
@@ -1542,7 +1542,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
     compiled: ReturnType<typeof compiledMessageDecoder.decode>,
     decompiled: ReturnType<typeof decompileTransactionMessage>,
     exactSvmPayload: ExactSvmPayloadV2,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     signerAddresses: string[],
     legs: readonly PaymentLeg[],
   ): Promise<VerifyResponse> {
@@ -1581,7 +1581,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
   private async verifyStaticSplitLayout(
     compiled: ReturnType<typeof compiledMessageDecoder.decode>,
     decompiled: ReturnType<typeof decompileTransactionMessage>,
-    requirements: PaymentRequirements,
+    requirements: PaymentRequirementsV2,
     signerAddresses: string[],
     legs: readonly PaymentLeg[],
   ): Promise<VerifyResponse> {

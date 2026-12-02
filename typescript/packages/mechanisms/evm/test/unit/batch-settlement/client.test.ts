@@ -42,10 +42,10 @@ import {
 import type { BatchSettlementDepositPolicy } from "../../../src/batch-settlement/client/config";
 import type { ClientEvmSigner } from "../../../src/signer";
 import type {
-  PaymentPayload,
-  PaymentRequirements,
+  PaymentPayloadV2,
+  PaymentRequirementsV2,
   SettleResponse,
-  PaymentRequired,
+  PaymentRequiredV2,
 } from "@x402/core/types";
 import * as Errors from "../../../src/batch-settlement/errors";
 
@@ -85,7 +85,7 @@ function buildSignerWithRead(
   return { ...base, readContract };
 }
 
-function makeRequirements(overrides?: Partial<PaymentRequirements>): PaymentRequirements {
+function makeRequirements(overrides?: Partial<PaymentRequirementsV2>): PaymentRequirementsV2 {
   return {
     scheme: "batch-settlement",
     network: NETWORK,
@@ -103,7 +103,7 @@ function makeRequirements(overrides?: Partial<PaymentRequirements>): PaymentRequ
   };
 }
 
-function makePaymentPayload(payload: Record<string, unknown>): PaymentPayload {
+function makePaymentPayload(payload: Record<string, unknown>): PaymentPayloadV2 {
   return {
     x402Version: 2,
     accepted: makeRequirements(),
@@ -1513,7 +1513,7 @@ describe("processCorrectivePaymentRequired", () => {
   function makeAccept(
     channelState: Record<string, unknown>,
     voucherState: Record<string, unknown>,
-  ): PaymentRequirements {
+  ): PaymentRequirementsV2 {
     return makeRequirements({
       extra: { ...makeRequirements().extra, channelState, voucherState },
     });
@@ -1527,7 +1527,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: "some_other_error",
       accepts: [makeRequirements()],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     expect(ok).toBe(false);
   });
 
@@ -1539,7 +1539,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountMismatch,
       accepts: [{ ...makeRequirements(), scheme: "exact" }],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     expect(ok).toBe(false);
   });
 
@@ -1552,7 +1552,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountMismatch,
       accepts: [makeRequirements()],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
 
     expect(ok).toBe(true);
     const id = computeChannelId(buildChannelConfig(makeDeps({ signer }), makeRequirements()));
@@ -1585,7 +1585,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountMismatch,
       accepts: [accept],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
 
     expect(ok).toBe(true);
     const ctx = await storage.get(channelId.toLowerCase());
@@ -1619,7 +1619,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountMismatch,
       accepts: [accept],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     expect(ok).toBe(false);
   });
 
@@ -1641,7 +1641,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountMismatch,
       accepts: [accept],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     expect(ok).toBe(false);
   });
 
@@ -1668,7 +1668,7 @@ describe("processCorrectivePaymentRequired", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountMismatch,
       accepts: [accept],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     expect(ok).toBe(false);
   });
 
@@ -1684,7 +1684,7 @@ describe("processCorrectivePaymentRequired", () => {
         x402Version: 2,
         error: Errors.ErrCumulativeAmountMismatch,
         accepts: [makeRequirements()],
-      } as unknown as PaymentRequired,
+      } as unknown as PaymentRequiredV2,
     } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
 
     expect(result).toEqual({ recovered: true });
@@ -1694,7 +1694,7 @@ describe("processCorrectivePaymentRequired", () => {
 describe("BatchSettlementEvmScheme — refund()", () => {
   const REFUND_URL = "https://example.test/protected";
 
-  function buildRefundRequirements(): PaymentRequirements {
+  function buildRefundRequirements(): PaymentRequirementsV2 {
     return makeRequirements({
       extra: {
         name: "USDC",
@@ -1721,7 +1721,7 @@ describe("BatchSettlementEvmScheme — refund()", () => {
     const header = encodePaymentRequiredHeader({
       x402Version: 2,
       accepts: [reqs],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     return new Response(null, { status: 402, headers: { "PAYMENT-REQUIRED": header } });
   }
 
@@ -1858,7 +1858,7 @@ describe("BatchSettlementEvmScheme — refund()", () => {
       x402Version: 2,
       error: Errors.ErrCumulativeAmountBelowClaimed,
       accepts: [buildRefundRequirements()],
-    } as PaymentRequired);
+    } as PaymentRequiredV2);
 
     const fetchImpl = makeFetch([
       async () => probe402Response(),
@@ -1949,7 +1949,7 @@ describe("BatchSettlementEvmScheme — refund()", () => {
       x402Version: 2,
       error: Errors.ErrRefundNoBalance,
       accepts: [buildRefundRequirements()],
-    } as PaymentRequired);
+    } as PaymentRequiredV2);
 
     const refundCall = vi.fn(async () => {
       return new Response(null, { status: 402, headers: { "PAYMENT-REQUIRED": requiredHeader } });
@@ -1995,7 +1995,7 @@ describe("BatchSettlementEvmScheme — refund()", () => {
     const header = encodePaymentRequiredHeader({
       x402Version: 2,
       accepts: [reqs],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     const fetchImpl = makeFetch([
       async () => new Response(null, { status: 402, headers: { "PAYMENT-REQUIRED": header } }),
     ]);
@@ -2021,7 +2021,7 @@ describe("BatchSettlementEvmScheme — refund()", () => {
     const header = encodePaymentRequiredHeader({
       x402Version: 2,
       accepts: [{ ...buildRefundRequirements(), scheme: "exact" }],
-    } as unknown as PaymentRequired);
+    } as unknown as PaymentRequiredV2);
     const fetchImpl = makeFetch([
       async () => new Response(null, { status: 402, headers: { "PAYMENT-REQUIRED": header } }),
     ]);
