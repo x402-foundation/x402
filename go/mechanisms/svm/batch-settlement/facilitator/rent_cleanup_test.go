@@ -325,6 +325,24 @@ func TestBatchSvmRentCleanupManagerCleanup(t *testing.T) {
 		}
 	})
 
+	t.Run("createRentCleanupManager forwards the scheme's compute unit price", func(t *testing.T) {
+		h := newHarness(t)
+		price := uint64(10_000)
+		scheme := NewBatchSvmScheme(context.Background(), h.signer, &Config{
+			ChannelStorage:                h.storage,
+			ComputeUnitPriceMicroLamports: &price,
+		})
+		h.manager = scheme.CreateRentCleanupManager(svm.SolanaDevnetCAIP2)
+		h.seed(channelSeed{status: generated.ChannelStatus_Distributed, openSlot: openSlot, expiresAt: farFuture})
+		require.NoError(t, h.manager.Cleanup(context.Background(), CleanupOptions{MaxTxsPerSigner: 1}))
+		sent := h.signer.sentTransactions()
+		require.Len(t, sent, 1)
+		wantFee, err := svm.PriorityFeeLamports(computeLimit(t, sent[0]), price)
+		require.NoError(t, err)
+		require.NotNil(t, sent[0].Message.TransactionConfig.PriorityFee)
+		assert.Equal(t, wantFee, *sent[0].Message.TransactionConfig.PriorityFee)
+	})
+
 	t.Run("respects maxReclaimsPerTx and maxTxsPerSigner for reclaim batching", func(t *testing.T) {
 		h := newHarness(t)
 		for i := 0; i < 3; i++ {
