@@ -28,9 +28,13 @@ export interface SchemaValidationResult {
   errors: ErrorObject[] | null | undefined;
 }
 
+type SchemaEnv = ValidateFunction["schemaEnv"];
+
 interface CacheEntry {
   validate: ValidateFunction;
   size: number;
+  /** Every schema environment Ajv compiled into a function for this schema. */
+  compiled: SchemaEnv[];
 }
 
 /** Keyed by the schema's JSON text; Map insertion order serves as least-recently-used order. */
@@ -42,8 +46,8 @@ let cachedChars = 0;
  *
  * @param value - The value to count
  * @returns The number of values, or -1 if the value contains anything other than strings,
- * finite numbers other than -0, booleans, null, arrays without holes and objects with
- * `Object.prototype` whose own properties are all enumerable
+ * finite numbers other than -0, booleans, null, arrays without holes or named properties, and
+ * objects with `Object.prototype` whose own properties are all enumerable
  */
 function countJsonValues(value: unknown): number {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
@@ -58,8 +62,12 @@ function countJsonValues(value: unknown): number {
   }
   let children: unknown[];
   if (Array.isArray(value)) {
-    // Iterating reads a hole as undefined, so sparse arrays are rejected below.
-    if (Object.getPrototypeOf(value) !== Array.prototype) {
+    // Own properties must be exactly the indices plus `length`: no holes, and no named
+    // properties, which JSON.stringify drops but a `$ref` pointer can reach.
+    if (
+      Object.getPrototypeOf(value) !== Array.prototype ||
+      Object.getOwnPropertyNames(value).length !== value.length + 1
+    ) {
       return -1;
     }
     children = value;
@@ -124,12 +132,12 @@ function cacheKey(schema: AnySchema): { key: string; size: number } | undefined 
  * the cache. Compile errors are thrown to the caller and not cached.
  *
  * @param schema - The JSON Schema to compile
- * @returns A validator for the schema
+ * @returns A validator for the schema, and its cache entry if it is cached
  */
-function getValidator(schema: AnySchema): ValidateFunction {
+function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: CacheEntry } {
   const cacheable = cacheKey(schema);
   if (cacheable === undefined || cacheable.size > MAX_CACHED_CHARS) {
-    return new Ajv(AJV_OPTIONS).compile(schema);
+    return { validate: new Ajv(AJV_OPTIONS).compile(schema) };
   }
   const { key } = cacheable;
 
@@ -137,19 +145,24 @@ function getValidator(schema: AnySchema): ValidateFunction {
   if (cached) {
     validatorCache.delete(key);
     validatorCache.set(key, cached);
-    return cached.validate;
+    return { validate: cached.validate, entry: cached };
   }
 
   // Ajv inlines a `$ref` target at every use, so the generated code, and the memory the
   // validator retains, can be far larger than the schema. Count the code generated for the
   // schema and its subschemas, but not for the meta-schema, which the validator does not retain.
+  // Record each compiled environment, so state Ajv keeps between calls can be reset.
   let size = cacheable.size;
+  const compiled: SchemaEnv[] = [];
   const ajv = new Ajv({
     ...AJV_OPTIONS,
     code: {
       process: (code, env) => {
         if (!env?.root.meta) {
           size += code.length;
+          if (env) {
+            compiled.push(env);
+          }
         }
         return code;
       },
@@ -157,67 +170,65 @@ function getValidator(schema: AnySchema): ValidateFunction {
   });
   const validate = ajv.compile(JSON.parse(key));
   if (size > MAX_CACHED_CHARS) {
-    return validate;
+    return { validate };
   }
 
-  validatorCache.set(key, { validate, size });
+  const entry = { validate, size, compiled };
+  validatorCache.set(key, entry);
   cachedChars += size;
   while (validatorCache.size > MAX_CACHED_VALIDATORS || cachedChars > MAX_CACHED_CHARS) {
     const [oldestKey, oldest] = validatorCache.entries().next().value as [string, CacheEntry];
     validatorCache.delete(oldestKey);
     cachedChars -= oldest.size;
   }
-  return validate;
+  return { validate, entry };
 }
 
 /**
- * Clears the errors Ajv keeps from the last call on a validator and on each function it compiled
- * for a `$ref` target, which a cached validator would otherwise retain.
+ * Resets the state Ajv keeps from the last call on each function compiled for a cached schema:
+ * its errors, and the data property names and item counts it records for `unevaluated*`
+ * keywords. Ajv resets the latter to undefined itself at the start of the next call.
  *
- * @param validate - The validator
+ * @param entry - The cache entry
  */
-function clearErrors(validate: ValidateFunction): void {
-  validate.errors = null;
-  const SchemaEnv = validate.schemaEnv.constructor;
-  const seen = new Set<object>();
-  const visit = (env: ValidateFunction["schemaEnv"]): void => {
-    if (seen.has(env)) {
-      return;
+function resetCallState(entry: CacheEntry): void {
+  for (const env of entry.compiled) {
+    const validate = env.validate;
+    if (!validate) {
+      continue;
     }
-    seen.add(env);
-    if (env.validate) {
-      env.validate.errors = null;
+    validate.errors = null;
+    const evaluated = validate.evaluated;
+    if (evaluated?.dynamicProps) {
+      evaluated.props = undefined;
     }
-    // A `$ref` target is stored here as a compiled environment, or as its schema if inlined.
-    for (const ref of Object.values(env.root.refs)) {
-      if (ref instanceof SchemaEnv) {
-        visit(ref as ValidateFunction["schemaEnv"]);
-      }
+    if (evaluated?.dynamicItems) {
+      evaluated.items = undefined;
     }
-  };
-  visit(validate.schemaEnv);
+  }
 }
 
 /**
  * Validates data against a JSON Schema with Ajv (`strict: false`, `allErrors: true`), reusing a
  * cached validator for a schema with the same JSON text.
  *
- * Ajv keeps the last call's errors on the validator and on each function it compiled for a
- * `$ref` target, so they are returned to the caller and then cleared.
+ * Ajv keeps the last call's errors and some data-derived state on each compiled function, which a
+ * cached validator would retain, so the errors are returned to the caller and that state is reset.
  *
  * @param schema - The JSON Schema
  * @param data - The data to validate
  * @returns Whether the data is valid, and Ajv's errors if not
  */
 export function validateWithSchema(schema: AnySchema, data: unknown): SchemaValidationResult {
-  const validate = getValidator(schema);
+  const { validate, entry } = getValidator(schema);
   try {
-    // A schema with `$async: true` returns a promise here, which callers treat as valid, as
-    // they did before the cache.
+    // A schema with `$async: true` returns a promise here, which callers treat as valid.
     const valid = validate(data) as boolean;
     return { valid, errors: validate.errors };
   } finally {
-    clearErrors(validate);
+    if (entry) {
+      resetCallState(entry);
+    }
   }
 }
 

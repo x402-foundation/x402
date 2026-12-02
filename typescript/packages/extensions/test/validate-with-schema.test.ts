@@ -175,8 +175,11 @@ describe("validateWithSchema", () => {
     class Box {
       v = 1;
     }
+    /** An array subclass, which Ajv's deep equality also compares by constructor. */
+    class List extends Array<number> {}
     const holey = ["x"];
     holey.length = 2;
+    const named = Object.assign([], { foo: { type: "string" } });
     const objectCases: [string, () => Record<string, unknown>, unknown][] = [
       [
         "null-prototype object under const",
@@ -194,6 +197,12 @@ describe("validateWithSchema", () => {
         { v: 1 },
       ],
       ["sparse array under enum", () => ({ $comment: uniqueComment(), enum: holey }), null],
+      ["array subclass under const", () => ({ $comment: uniqueComment(), const: List.of(1) }), [1]],
+      [
+        "named array property reached by $ref",
+        () => ({ $comment: uniqueComment(), x: named, $ref: "#/x/foo" }),
+        1,
+      ],
     ];
 
     it.each(objectCases)(
@@ -224,33 +233,48 @@ describe("validateWithSchema", () => {
     );
   });
 
-  it("clears the errors a cached validator and its $ref targets keep after validation", () => {
-    const compile = vi.spyOn(Ajv.prototype, "compile");
-    // Ajv compiles a `$ref` target that itself contains a `$ref` into a separate function, which
-    // keeps its own errors. The first `anyOf` branch fails inside a valid validation.
+  it("resets the state every compiled function keeps from the last call", () => {
+    // Collect every function Ajv compiles for the schema, independently of the helper.
+    const compiled: ValidateFunction["schemaEnv"][] = [];
+    const compile = Ajv.prototype.compile;
+    vi.spyOn(Ajv.prototype, "compile").mockImplementation(function (this: Ajv, ...args) {
+      const process = this.opts.code.process;
+      this.opts.code.process = (code, env) => {
+        if (env && !env.root.meta) {
+          compiled.push(env);
+        }
+        return process ? process(code, env) : code;
+      };
+      return compile.apply(this, args);
+    } as typeof compile);
+    // `outer` holds `$ref`s, so it is compiled into its own function, as is the non-root
+    // `$dynamicAnchor` subschema, which is not stored among the root's refs. Each fails inside
+    // a valid validation. `patternProperties` makes Ajv record the data's property names.
     const schema = {
       $comment: uniqueComment(),
       $defs: {
         outer: { allOf: [{ $ref: "#/$defs/inner" }, { $ref: "#/$defs/inner" }] },
         inner: { type: "string", minLength: 2 },
       },
-      anyOf: [{ $ref: "#/$defs/outer" }, { type: "number" }],
+      anyOf: [
+        { $dynamicAnchor: "a", $ref: "#/$defs/outer" },
+        { $dynamicRef: "#a" },
+        { type: "object", patternProperties: { "": true } },
+      ],
     };
 
-    const result = validateWithSchema(schema, "a");
-    expect(result.valid).toBe(false);
-    expect(result.errors?.length).toBeGreaterThan(0);
-    expect(validateWithSchema(schema, 1).valid).toBe(true);
+    const invalid = validateWithSchema(schema, "a");
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors?.length).toBeGreaterThan(0);
+    expect(validateWithSchema(schema, { k1: 1, k2: 2 }).valid).toBe(true);
 
-    const cached = compile.mock.results[0].value as ValidateFunction;
-    const refTargets = Object.values(cached.schemaEnv.root.refs).flatMap(ref =>
-      typeof (ref as { validate?: unknown }).validate === "function"
-        ? [(ref as { validate: ValidateFunction }).validate]
-        : [],
-    );
-    expect(refTargets.length).toBeGreaterThan(0);
-    for (const validate of [cached, ...refTargets]) {
-      expect(validate.errors).toBeNull();
+    expect(compiled.length).toBeGreaterThanOrEqual(3);
+    expect(compiled.some(env => env.validate?.evaluated?.dynamicProps)).toBe(true);
+    for (const env of compiled) {
+      expect(env.validate?.errors).toBeNull();
+      if (env.validate?.evaluated?.dynamicProps) {
+        expect(env.validate.evaluated.props).toBeUndefined();
+      }
     }
   });
 
