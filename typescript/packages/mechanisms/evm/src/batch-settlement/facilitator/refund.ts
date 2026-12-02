@@ -1,4 +1,8 @@
-import { SettleResponse, PaymentRequirements } from "@x402/core/types";
+import { Network, SettleResponse, PaymentRequirements } from "@x402/core/types";
+import {
+  InMemoryPendingSettlementStore,
+  type PendingSettlementStore,
+} from "@x402/core/facilitator";
 import { encodeFunctionData, getAddress, isAddressEqual, type Log } from "viem";
 import { FacilitatorEvmSigner } from "../../signer";
 import type {
@@ -12,13 +16,18 @@ import { computeChannelId } from "../utils";
 import { signClaimBatch, signRefund } from "../authorizerSigner";
 import * as Errors from "../errors";
 import { truncateErrorMessage } from "../../utils";
-import { waitAndReturnSettleResponse } from "../../shared/settleReceipt";
+import {
+  waitAndReturnSettleResponse,
+  withPendingSettlementStore,
+} from "../../shared/settleReceipt";
+import { ErrSettlementPending } from "../../exact/facilitator/errors";
 import { buildVoucherClaimArgs } from "./claim";
 import {
   findChannelEvents,
   type OnchainChannelState,
   readChannelState,
   receiptLogsUnavailableResponse,
+  toChannelStateExtra,
   toContractChannelConfig,
   validateChannelConfig,
 } from "./utils";
@@ -163,6 +172,104 @@ function deriveRefundState(
 }
 
 /**
+ * Keys a refund in the `PendingSettlementStore`. Every refund consumes the channel's refund
+ * nonce, so channel and nonce identify one refund whatever amount a retry recomputes.
+ *
+ * @param channelId - Channel being refunded.
+ * @param refundNonce - Refund nonce the refund consumes.
+ * @returns The pending-settlement store key.
+ */
+function refundSettlementCacheKey(channelId: `0x${string}`, refundNonce: string): string {
+  return `batch-settlement-refund:${channelId.toLowerCase()}:${refundNonce}`;
+}
+
+/**
+ * Builds the terminal failure for a confirmed refund with no positive `Refunded` event.
+ *
+ * @param tx - The confirmed transaction hash.
+ * @param network - Network the transaction was broadcast to.
+ * @param payer - The payer address.
+ * @returns Failed settle response with reason {@link Errors.ErrRefundedEventMismatch}.
+ */
+function missingRefundedEventResponse(
+  tx: `0x${string}`,
+  network: Network,
+  payer: string,
+): SettleResponse {
+  return {
+    success: false,
+    errorReason: Errors.ErrRefundedEventMismatch,
+    errorMessage:
+      "refund receipt missing Refunded event with positive amount (possible no-op early return)",
+    transaction: tx,
+    network,
+    payer,
+  };
+}
+
+/**
+ * Resolves a refund an earlier attempt broadcast but could not confirm. The entry stays while
+ * the refund is `settlement_pending`, so a concurrent retry waits on the same transaction
+ * instead of broadcasting another. The earlier pre-state is gone, so the refund stays pending
+ * until a read shows the consumed refund nonce advanced.
+ *
+ * @param signer - Facilitator signer used for the receipt wait and channel-state read.
+ * @param payload - Refund payload being retried.
+ * @param network - Network the transaction was broadcast to.
+ * @param channelId - Channel being refunded.
+ * @param tx - Transaction hash the earlier attempt recorded.
+ * @param store - Pending-settlement store holding the entry.
+ * @param refundKey - The key this refund is recorded under.
+ * @returns A {@link SettleResponse} reconciled against the recorded transaction.
+ */
+async function reconcilePendingRefund(
+  signer: FacilitatorEvmSigner,
+  payload: BatchSettlementEnrichedRefundPayload,
+  network: Network,
+  channelId: `0x${string}`,
+  tx: `0x${string}`,
+  store: PendingSettlementStore,
+  refundKey: string,
+): Promise<SettleResponse> {
+  const payer = payload.channelConfig.payer;
+  const result = await waitAndReturnSettleResponse(signer, tx, network, payer, {
+    failedStatusReason: Errors.ErrRefundTransactionFailed,
+    revertedReason: Errors.ErrTransactionReverted,
+    onSuccess: async receipt => {
+      if (receipt.logs === undefined) {
+        return receiptLogsUnavailableResponse(tx, network, payer);
+      }
+      const refundedAmount =
+        findChannelEvents(receipt.logs, "Refunded", channelId)[0]?.args.amount ?? 0n;
+      if (refundedAmount <= 0n) {
+        return missingRefundedEventResponse(tx, network, payer);
+      }
+      // A throw here, including a failed read, is reported as settlement_pending.
+      const state = await readChannelState(signer, channelId);
+      if (state.refundNonce <= BigInt(payload.refundNonce)) {
+        throw new Error("refund confirmed but the channel state is not visible yet");
+      }
+      return {
+        success: true,
+        transaction: tx,
+        network,
+        payer,
+        amount: refundedAmount.toString(),
+        extra: { channelState: toChannelStateExtra(channelId, state) },
+      };
+    },
+  });
+  if (result.errorReason !== ErrSettlementPending) {
+    try {
+      await store.delete(refundKey);
+    } catch {
+      // Best-effort: a stale entry lingers until TTL expiry.
+    }
+  }
+  return result;
+}
+
+/**
  * Executes a cooperative refund via `refundWithSignature`.
  *
  * If `payload.claims` is non-empty, the claim and refund are batched atomically via
@@ -176,6 +283,9 @@ function deriveRefundState(
  * @param dataSuffix - Optional hex suffix appended to the refund transaction.
  * @param delegatedRefund - When `true`, sign a refund that carries no `refundAuthorizerSignature`
  *   with `authorizerSigner`. Only safe when `/settle` callers are authenticated out of band.
+ * @param store - Pending-settlement store. A refund whose receipt wait times out is recorded
+ *   under its channel and refund nonce, and a retry of that refund waits on the recorded
+ *   transaction instead of broadcasting again.
  * @returns A {@link SettleResponse} with the transaction hash on success.
  */
 export async function executeRefundWithSignature(
@@ -185,11 +295,35 @@ export async function executeRefundWithSignature(
   authorizerSigner: AuthorizerSigner | undefined,
   dataSuffix?: `0x${string}`,
   delegatedRefund = false,
+  store: PendingSettlementStore = new InMemoryPendingSettlementStore(),
 ): Promise<SettleResponse> {
   const network = requirements.network;
 
   try {
     const channelId = computeChannelId(payload.channelConfig, network);
+    const refundKey = refundSettlementCacheKey(channelId, payload.refundNonce);
+
+    // Looked up before any signing or chain access. A store error fails closed, so a retry that
+    // cannot see a recorded broadcast never sends another.
+    let cachedTx: string | undefined;
+    try {
+      cachedTx = await store.get(refundKey);
+    } catch (e) {
+      throw new Error(
+        `failed to read pending refund store: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    if (cachedTx) {
+      return await reconcilePendingRefund(
+        signer,
+        payload,
+        network,
+        channelId,
+        cachedTx as `0x${string}`,
+        store,
+        refundKey,
+      );
+    }
 
     let refundSig = payload.refundAuthorizerSignature;
     if (!refundSig) {
@@ -354,56 +488,56 @@ export async function executeRefundWithSignature(
       });
     }
 
-    return await waitAndReturnSettleResponse(signer, tx, network, payload.channelConfig.payer, {
-      failedStatusReason: Errors.ErrRefundTransactionFailed,
-      revertedReason: Errors.ErrTransactionReverted,
-      onSuccess: async receipt => {
-        if (receipt.logs === undefined) {
-          return receiptLogsUnavailableResponse(tx, network, payload.channelConfig.payer);
-        }
-        const refundedAmount =
-          findChannelEvents(receipt.logs, "Refunded", channelId)[0]?.args.amount ?? 0n;
-        if (refundedAmount <= 0n) {
-          return {
-            success: false,
-            errorReason: Errors.ErrRefundedEventMismatch,
-            errorMessage:
-              "refund receipt missing Refunded event with positive amount (possible no-op early return)",
-            transaction: tx,
-            network,
-            payer: payload.channelConfig.payer,
-          };
-        }
+    return await withPendingSettlementStore(
+      store,
+      refundKey,
+      () =>
+        waitAndReturnSettleResponse(signer, tx, network, payload.channelConfig.payer, {
+          failedStatusReason: Errors.ErrRefundTransactionFailed,
+          revertedReason: Errors.ErrTransactionReverted,
+          onSuccess: async receipt => {
+            if (receipt.logs === undefined) {
+              return receiptLogsUnavailableResponse(tx, network, payload.channelConfig.payer);
+            }
+            const refundedAmount =
+              findChannelEvents(receipt.logs, "Refunded", channelId)[0]?.args.amount ?? 0n;
+            if (refundedAmount <= 0n) {
+              return missingRefundedEventResponse(tx, network, payload.channelConfig.payer);
+            }
 
-        const claimed = findChannelEvents(receipt.logs, "Claimed", channelId);
-        const postState = deriveRefundState(
-          preState,
-          receipt.logs,
-          channelId,
-          refundedAmount,
-          claimed[claimed.length - 1]?.args.newTotalClaimed,
-          BigInt(payload.refundNonce),
-          payload.channelConfig.withdrawDelay,
-        );
-
-        return {
-          success: true,
-          transaction: tx,
-          network,
-          payer: payload.channelConfig.payer,
-          amount: refundedAmount.toString(),
-          extra: {
-            channelState: {
+            const claimed = findChannelEvents(receipt.logs, "Claimed", channelId);
+            const postState = deriveRefundState(
+              preState,
+              receipt.logs,
               channelId,
-              totalClaimed: postState.totalClaimed.toString(),
-              withdrawRequestedAt: postState.withdrawRequestedAt,
-              refundNonce: postState.refundNonce.toString(),
-              ...(postState.balance !== undefined ? { balance: postState.balance.toString() } : {}),
-            },
+              refundedAmount,
+              claimed[claimed.length - 1]?.args.newTotalClaimed,
+              BigInt(payload.refundNonce),
+              payload.channelConfig.withdrawDelay,
+            );
+
+            return {
+              success: true,
+              transaction: tx,
+              network,
+              payer: payload.channelConfig.payer,
+              amount: refundedAmount.toString(),
+              extra: {
+                channelState: {
+                  channelId,
+                  totalClaimed: postState.totalClaimed.toString(),
+                  withdrawRequestedAt: postState.withdrawRequestedAt,
+                  refundNonce: postState.refundNonce.toString(),
+                  ...(postState.balance !== undefined
+                    ? { balance: postState.balance.toString() }
+                    : {}),
+                },
+              },
+            };
           },
-        };
-      },
-    });
+        }),
+      Errors.ErrRefundTransactionFailed,
+    );
   } catch (e) {
     return {
       success: false,

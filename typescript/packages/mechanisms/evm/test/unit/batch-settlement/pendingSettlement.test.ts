@@ -19,6 +19,7 @@ import type {
   ChannelConfig,
   AuthorizerSigner,
   BatchSettlementDepositPayload,
+  BatchSettlementEnrichedRefundPayload,
 } from "../../../src/batch-settlement/types";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
@@ -427,5 +428,160 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
 
     expect(result.success).toBe(true);
+  });
+});
+
+describe("BatchSettlementEvmScheme refund pending-settlement store integration", () => {
+  const authorizer = buildAuthorizerSigner();
+  const config = buildChannelConfig({ receiverAuthorizer: authorizer.address });
+  const channelId = computeChannelId(config);
+  const refundKey = (nonce: string) =>
+    `batch-settlement-refund:${channelId.toLowerCase()}:${nonce}`;
+  let store: PendingSettlementStore;
+
+  beforeEach(() => {
+    mockedMulticall.mockReset();
+    store = new InMemoryPendingSettlementStore();
+  });
+
+  function channelRead(refundNonce: bigint) {
+    return [
+      { status: "success", result: [10_000n, 0n] },
+      { status: "success", result: [0n, 0n] },
+      { status: "success", result: refundNonce },
+    ];
+  }
+
+  function refundedReceipt(amount: bigint) {
+    const log = {
+      address: BATCH_SETTLEMENT_ADDRESS,
+      topics: encodeEventTopics({
+        abi: batchSettlementABI,
+        eventName: "Refunded",
+        args: { channelId, sender: FACILITATOR_ADDRESS },
+      }),
+      data: encodeAbiParameters([{ type: "uint128" }], [amount]),
+    } as Log;
+    return { status: "success", logs: [log] };
+  }
+
+  function refundPayload(
+    overrides: Partial<BatchSettlementEnrichedRefundPayload> = {},
+  ): BatchSettlementEnrichedRefundPayload {
+    return {
+      type: "refund",
+      channelConfig: config,
+      voucher: { channelId, maxClaimableAmount: "0", signature: "0xdead" },
+      amount: "9000",
+      refundNonce: "0",
+      refundAuthorizerSignature: "0xserversig",
+      claims: [],
+      ...overrides,
+    };
+  }
+
+  function settleRefund(signer: FacilitatorEvmSigner, payload = refundPayload()) {
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer, {
+      pendingSettlementStore: store,
+    });
+    return scheme.settle(
+      {
+        x402Version: 2,
+        accepted: { scheme: "batch-settlement", network: NETWORK },
+        payload: payload as unknown as Record<string, unknown>,
+      } as unknown as PaymentPayload,
+      makeRequirements(),
+    );
+  }
+
+  it("records the transaction on a receipt timeout, and a retry waits on it instead of broadcasting", async () => {
+    mockedMulticall.mockResolvedValueOnce(channelRead(0n)).mockResolvedValueOnce(channelRead(1n));
+    const signer = buildSigner({
+      waitForTransactionReceipt: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("rpc: timeout"))
+        .mockResolvedValue(refundedReceipt(9000n)),
+    });
+
+    const first = await settleRefund(signer);
+    expect(first.errorReason).toBe(ErrSettlementPending);
+    expect(await store.get(refundKey("0"))).toBe(MOCK_TX_HASH);
+
+    // The retry recomputes a different amount: the event amount wins.
+    const retry = await settleRefund(signer, refundPayload({ amount: "5000" }));
+
+    expect(retry.success).toBe(true);
+    expect(retry.transaction).toBe(MOCK_TX_HASH);
+    expect(retry.amount).toBe("9000");
+    expect(retry.extra).toEqual({
+      channelState: {
+        channelId,
+        balance: "10000",
+        totalClaimed: "0",
+        withdrawRequestedAt: 0,
+        refundNonce: "1",
+      },
+    });
+    expect(signer.writeContract).toHaveBeenCalledTimes(1);
+    expect(signer.readContract).toHaveBeenCalledTimes(1);
+    expect(mockedMulticall).toHaveBeenCalledTimes(2);
+    expect(await store.get(refundKey("0"))).toBeUndefined();
+  });
+
+  it.each([
+    ["the receipt wait times out", () => new Error("rpc: timeout"), 1n],
+    ["the refund nonce has not advanced", undefined, 0n],
+  ])("keeps the entry untouched while %s", async (_name, waitError, nonce) => {
+    mockedMulticall.mockResolvedValue(channelRead(nonce));
+    const signer = buildSigner({
+      waitForTransactionReceipt: waitError
+        ? vi.fn().mockRejectedValue(waitError())
+        : vi.fn().mockResolvedValue(refundedReceipt(9000n)),
+    });
+    await store.set(refundKey("0"), MOCK_TX_HASH);
+    const set = vi.spyOn(store, "set");
+
+    const result = await settleRefund(signer);
+
+    expect(result.success).toBe(false);
+    expect(result.errorReason).toBe(ErrSettlementPending);
+    expect(result.transaction).toBe(MOCK_TX_HASH);
+    expect(set).not.toHaveBeenCalled();
+    expect(await store.get(refundKey("0"))).toBe(MOCK_TX_HASH);
+    expect(signer.writeContract).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["reverts", { status: "reverted", logs: [] }, Errors.ErrTransactionReverted],
+    ["has no Refunded event", { status: "success", logs: [] }, Errors.ErrRefundedEventMismatch],
+    ["has no receipt logs", { status: "success" }, Errors.ErrReceiptLogsUnavailable],
+  ])(
+    "is terminal and clears the entry when the recorded refund %s",
+    async (_name, receipt, reason) => {
+      const signer = buildSigner({ waitForTransactionReceipt: vi.fn().mockResolvedValue(receipt) });
+      await store.set(refundKey("0"), MOCK_TX_HASH);
+
+      const result = await settleRefund(signer);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(reason);
+      expect(signer.writeContract).not.toHaveBeenCalled();
+      expect(await store.get(refundKey("0"))).toBeUndefined();
+    },
+  );
+
+  it("fails closed without touching the chain when the store read fails", async () => {
+    const signer = buildSigner();
+    vi.spyOn(store, "get").mockRejectedValue(new Error("redis down"));
+
+    const result = await settleRefund(signer);
+
+    expect(result.success).toBe(false);
+    expect(result.errorReason).toBe(Errors.ErrRefundTransactionFailed);
+    expect(result.errorMessage).toBe("failed to read pending refund store: redis down");
+    expect(mockedMulticall).not.toHaveBeenCalled();
+    expect(signer.readContract).not.toHaveBeenCalled();
+    expect(signer.writeContract).not.toHaveBeenCalled();
+    expect(signer.waitForTransactionReceipt).not.toHaveBeenCalled();
   });
 });
