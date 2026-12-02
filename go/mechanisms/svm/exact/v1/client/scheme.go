@@ -197,7 +197,7 @@ func (c *ExactSvmSchemeV1) CreatePaymentPayload(
 		recentBlockhash,
 		[]solana.Instruction{transferIx, memoIx},
 		svm.DefaultComputeUnitLimit,
-		svm.DefaultComputeUnitPriceMicrolamports,
+		c.config.ClientComputeUnitPrice(),
 	)
 	if err != nil {
 		return types.PaymentPayloadV1{}, fmt.Errorf(ErrFailedToCreateTransaction+": %w", err)

@@ -216,7 +216,7 @@ func (c *ExactSvmScheme) CreatePaymentPayload(
 		recentBlockhash,
 		instructions,
 		computeUnitLimit,
-		svm.DefaultComputeUnitPriceMicrolamports,
+		c.config.ClientComputeUnitPrice(),
 	)
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToCreateTransaction+": %w", err)

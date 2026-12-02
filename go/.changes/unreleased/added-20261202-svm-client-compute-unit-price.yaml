@@ -1,0 +1,3 @@
+kind: added
+body: 'SVM clients take a compute-unit price: `svm.ClientConfig.ComputeUnitPriceMicroLamports` for the exact (v1 and v2) payment and the upto channel open, and `BatchSvmClientConfig.ComputeUnitPriceMicroLamports` for the batch-settlement open and top_up (request_close carries no price). Nil keeps `svm.DefaultComputeUnitPriceMicrolamports`; 0 omits the price. Unchanged on the wire; the facilitator still rejects a price above its `MaxPriorityFeeMicroLamports`.'
+time: 2026-12-02T18:00:00Z

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/binary"
 	"testing"
 
 	solana "github.com/gagliardetto/solana-go"
@@ -52,6 +53,79 @@ func requireNoComputeBudgetInstruction(t *testing.T, tx *solana.Transaction) {
 	}
 	require.NotNil(t, tx.Message.TransactionConfig.ComputeUnitLimit)
 	require.NotNil(t, tx.Message.TransactionConfig.LoadedAccountsDataSizeLimit)
+}
+
+// computeUnitPrice is the price of a client-built transaction: the
+// SetComputeUnitPrice argument on version 0, or the message-config priority fee
+// converted back on version 1.
+func computeUnitPrice(t *testing.T, tx *solana.Transaction) (uint64, bool) {
+	t.Helper()
+	if tx.Message.GetVersion() == solana.MessageVersionV1 {
+		require.NotNil(t, tx.Message.TransactionConfig.ComputeUnitLimit)
+		if tx.Message.TransactionConfig.PriorityFee == nil {
+			return 0, false
+		}
+		return *tx.Message.TransactionConfig.PriorityFee, true
+	}
+	for _, ix := range tx.Message.Instructions {
+		program, err := tx.Message.Program(ix.ProgramIDIndex)
+		require.NoError(t, err)
+		if program.Equals(solana.ComputeBudget) && len(ix.Data) == 9 && ix.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
+			return binary.LittleEndian.Uint64(ix.Data[1:9]), true
+		}
+	}
+	return 0, false
+}
+
+func TestBatchClientPricesOpenAndTopUpFromConfig(t *testing.T) {
+	both := map[string]any{svm.ExtraTransactionVersions: []any{float64(0), float64(1)}}
+	price := uint64(10_000)
+	zero := uint64(0)
+	for _, test := range []struct {
+		name   string
+		client []int
+		price  *uint64
+	}{
+		{name: "v1 configured", price: &price},
+		{name: "v0 configured", client: []int{0}, price: &price},
+		{name: "v1 zero omits the price", price: &zero},
+		{name: "v0 zero omits the price", client: []int{0}, price: &zero},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t)
+			config := &BatchSvmClientConfig{DepositAmount: uint64(3000), TransactionVersions: test.client, ComputeUnitPriceMicroLamports: test.price}
+
+			opener := h.scheme(t, config)
+			opened := mustCreate(t, opener, h.requirements("", both), x402.PaymentPayloadContext{})
+			open := decodeVersion(t, nestedString(t, opened.Payload, "deposit", "transaction"))
+
+			scheme := h.scheme(t, config)
+			req := h.requirements("", both)
+			key := scheme.channelKey(req, h.feePayer.String(), 900)
+			scheme.channels[key] = openChannel{
+				deposit: 1000,
+				tracker: NewBatchChannelTracker(svm.USDCMainnetAddress, h.clientConfig(), h.payer, 1000),
+			}
+			topUp := mustCreate(t, scheme, req, x402.PaymentPayloadContext{})
+			topUpTx := decodeVersion(t, nestedString(t, topUp.Payload, "deposit", "transaction"))
+
+			for name, tx := range map[string]*solana.Transaction{"open": open, "top_up": topUpTx} {
+				got, found := computeUnitPrice(t, tx)
+				if *test.price == 0 {
+					require.False(t, found, name)
+					continue
+				}
+				require.True(t, found, name)
+				if tx.Message.GetVersion() == solana.MessageVersionV1 {
+					want, err := svm.PriorityFeeLamports(*tx.Message.TransactionConfig.ComputeUnitLimit, *test.price)
+					require.NoError(t, err)
+					require.Equal(t, want, got, name)
+				} else {
+					require.Equal(t, *test.price, got, name)
+				}
+			}
+		})
+	}
 }
 
 func TestBatchClientBuildsTheNegotiatedTransactionVersion(t *testing.T) {
