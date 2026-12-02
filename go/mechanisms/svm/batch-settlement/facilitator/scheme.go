@@ -93,6 +93,13 @@ type Config struct {
 	// for a network without transaction v1 (SIMD-0385), lowers the advertised
 	// maxClaimChannels and maxSettleChannels to 4.
 	FacilitatorTransactionVersion *int
+	// ComputeUnitPriceMicroLamports is the compute-unit price of the claim,
+	// settle, seal, refund, and rent-cleanup transactions the facilitator
+	// builds itself: the SetComputeUnitPrice instruction on version 0, the
+	// total priority fee on version 1. A value of 0 omits it. Unset defaults to
+	// svm.DefaultComputeUnitPriceMicrolamports. It does not bound the price on
+	// client-built transactions; MaxPriorityFeeMicroLamports does.
+	ComputeUnitPriceMicroLamports *uint64
 }
 
 type schemeHooks struct {
@@ -274,7 +281,11 @@ func (f *BatchSvmScheme) maxSettleChannels() int {
 // instruction plus 25,000, never below the single-channel default and capped
 // at the runtime maximum.
 func (f *BatchSvmScheme) redemptionOptions(instructions []solana.Instruction, onPrepared func(string, string) error) paymentchannels.SubmitSettleOptions {
-	opts := paymentchannels.SubmitSettleOptions{OnPrepared: onPrepared, FacilitatorTransactionVersion: f.facilitatorTransactionVersion}
+	opts := paymentchannels.SubmitSettleOptions{
+		OnPrepared:                    onPrepared,
+		FacilitatorTransactionVersion: f.facilitatorTransactionVersion,
+		ComputeUnitPriceMicroLamports: f.config.ComputeUnitPriceMicroLamports,
+	}
 	if f.buildsTransactionV0() {
 		return opts
 	}
@@ -327,6 +338,7 @@ func (f *BatchSvmScheme) CreateRentCleanupManager(network x402.Network) *BatchSv
 		Storage:                       f.channelStorage,
 		FacilitatorTransactionVersion: &f.facilitatorTransactionVersion,
 		TreasuryOwner:                 f.config.PaymentChannelsTreasuryOwner,
+		ComputeUnitPriceMicroLamports: f.config.ComputeUnitPriceMicroLamports,
 	})
 }
 

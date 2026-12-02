@@ -1,0 +1,3 @@
+kind: added
+body: 'SVM batch-settlement facilitator `Config.ComputeUnitPriceMicroLamports` sets the compute-unit price of the claim, settle, seal, and rent-cleanup transactions the facilitator builds itself, as the upto facilitator does: `SetComputeUnitPrice` on version 0, the total priority fee on version 1, and `CreateRentCleanupManager` inherits it. 0 omits the price; unset keeps `svm.DefaultComputeUnitPriceMicrolamports`. Unchanged on the wire; client-built transactions are still bounded by `MaxPriorityFeeMicroLamports`.'
+time: 2026-12-02T17:30:00Z
