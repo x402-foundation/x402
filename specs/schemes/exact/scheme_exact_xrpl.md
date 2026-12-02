@@ -413,31 +413,34 @@ The facilitator MUST reject transactions with:
 - Both `Amount` and `DeliverMax` present.
 - Neither `Amount` nor `DeliverMax` present.
 - A `Signers` field (of any length, including an empty array) that the facilitator does not verify per §10.1. A facilitator that has not implemented multisig verification MUST reject `Signers` rather than return a `valid` result.
+- An empty `SigningPubKey` with no `Signers` field (§10).
+- A single-signed `SigningPubKey` that is not authorized for `tx_json.Account` at the validated ledger (§10).
+- A `Signer` object that omits `Account`, `SigningPubKey`, or `TxnSignature` (§10.1).
 
 ### 10. Signature Validation
 
 - `/verify` MUST validate the signature offline.
 - `/settle` MUST handle signature-related failures and report them appropriately.
 
-The signing path is selected the way `rippled` selects it, by `tx_json.SigningPubKey`. A non-empty `SigningPubKey` is a single-signed transaction and MUST NOT carry a `Signers` field. An empty `SigningPubKey` is a multi-signed transaction and MUST carry `Signers`; an empty `SigningPubKey` without `Signers` is invalid.
+The signing path is selected the way `rippled` selects it, by `tx_json.SigningPubKey`. A non-empty `SigningPubKey` is a single-signed transaction and MUST NOT carry a `Signers` field. An empty `SigningPubKey` is a multi-signed transaction and MUST carry `Signers`; an empty `SigningPubKey` without `Signers` is invalid and MUST be rejected as `invalid_exact_xrpl_payload_signers_missing`.
 
-For a single-signed transaction, the facilitator validates `tx_json.TxnSignature` over `encodeForSigning(tx_json)` with `tx_json.SigningPubKey`. It MUST also confirm that `SigningPubKey` is authorized for `tx_json.Account` at the validated ledger: the key is the account's `RegularKey`, or its master key unless `lsfDisableMaster` is set. Simulation (§11) runs with the signature fields removed, so it cannot detect `tefBAD_AUTH` or `tefMASTER_DISABLED`.
+For a single-signed transaction, the facilitator validates `tx_json.TxnSignature` over `encodeForSigning(tx_json)` with `tx_json.SigningPubKey`. It MUST also confirm that `SigningPubKey` is authorized for `tx_json.Account` at the validated ledger: the key is the account's `RegularKey`, or its master key unless `lsfDisableMaster` is set. Simulation (§11) runs with the signature fields removed, so it cannot detect `tefBAD_AUTH` or `tefMASTER_DISABLED`. A transaction that fails this authorization check MUST be rejected as `invalid_exact_xrpl_payload_signer_not_authorized`.
 
 A payer MAY instead be a multi-signing account, in which case §10.1 applies.
 
 #### 10.1 Multisig Validation (SignerList)
 
-A payer MAY be a multi-signing account. In that case the decoded transaction carries a `Signers` array and an empty top-level `SigningPubKey`. Whenever `tx_json.Signers` is present, the facilitator MUST apply the checks below in addition to every other check in this section. The signatures are verified offline. Signer authority and quorum are read from the payer's `SignerList` at the same validated ledger used in §7 (Expiry and Account Sequencing).
+A payer MAY be a multi-signing account. In that case the decoded transaction carries a `Signers` array and an empty top-level `SigningPubKey`. Whenever `tx_json.Signers` is present, the facilitator MUST apply the checks below in addition to every other check in this section, and MUST apply them in this order: cheap offline structural checks first (steps 1–2), then a single read of the payer's `SignerList` (step 3), then signature verification against that list (step 4), then signer-account authorization reads, quorum, and fee (steps 4–6). The signatures are verified offline. Signer authority and quorum are read from the payer's `SignerList` at the same validated ledger used in §7 (Expiry and Account Sequencing).
 
 1. **Empty transaction key, no transaction signature.** `tx_json.SigningPubKey` MUST be the empty string `""`, and `tx_json.TxnSignature` MUST be absent. A transaction that carries `Signers` with a non-empty `SigningPubKey` or a top-level `TxnSignature` is malformed and MUST be rejected; `rippled` refuses a transaction that is both single- and multi-signed.
-2. **Account and SignerList.** `tx_json.Account` MUST exist at the validated ledger and MUST have a `SignerList` with a positive `SignerQuorum`; otherwise verification MUST fail.
-3. **Per-signer verification**, matching `rippled`'s `checkMultiSign`. Construct the multi-signing payload: the transaction with `SigningPubKey` set to `""` and the `Signers` and `TxnSignature` fields removed. `Signers` MUST contain 1–32 entries, sorted by account ID ascending, with no duplicate accounts, and MUST NOT include the payer account itself. Each `Signer` object MUST contain exactly `Account`, `SigningPubKey` and `TxnSignature`. The sort key is the 160-bit `AccountID` that each `Signer.Account` decodes to, compared as an unsigned big-endian number, not the base58 `r…` address string: the two orders differ for most pairs of accounts, and `rippled` rejects a `Signers` array that is not in `AccountID` order. For each `Signers[i].Signer`:
-   - its `Account` MUST be a `SignerEntry` on the payer's `SignerList`; otherwise verification MUST fail;
-   - its `TxnSignature` MUST verify over `encodeForMultisigning(payload, Signer.Account)` using the entry's `SigningPubKey` — a canonical public key with a fully-canonical signature;
-   - the `SigningPubKey` MUST be authorized for `Signer.Account`. The signer's account **need not exist** on the ledger: if it does not exist, the `SigningPubKey` MUST derive to `Signer.Account` (its implicit master key); if it exists, the key MUST be its `RegularKey`, or its master key unless `lsfDisableMaster` is set. Unlike `checkSingleSign` (post `fixMasterKeyAsRegularKey`), `checkMultiSign` does not treat a `RegularKey` equal to the account as a master-key substitute: a signer's own master key is refused when that account has `lsfDisableMaster`.
-4. **Quorum.** Sum `SignerEntry.SignerWeight` over the distinct, verified signers. The total MUST be greater than or equal to the account's `SignerQuorum`; otherwise verification MUST fail. The facilitator MUST sum weights against the quorum rather than count signatures, so a set of valid but insufficient signatures is rejected.
-
-5. **Fee.** A multi-signed transaction costs the base fee × (1 + the number of `Signers` entries). When simulating it (§11), the facilitator MUST keep `Signers` with each `Signer.TxnSignature` set to the empty string, so that `rippled` prices the transaction as multi-signed. Removing `Signers` prices it as single-signed, and an underpaid fee then passes `/verify` and fails at submission with `telINSUF_FEE_P`. Without simulation, the facilitator MUST check `Fee` ≥ base fee × (1 + `Signers` length).
+2. **Signers array shape.** `Signers` MUST contain 1–32 entries, sorted by account ID ascending, with no duplicate accounts, and MUST NOT include the payer account itself. Each `Signer` object MUST contain exactly `Account`, `SigningPubKey` and `TxnSignature`. The sort key is the 160-bit `AccountID` that each `Signer.Account` decodes to, compared as an unsigned big-endian number, not the base58 `r…` address string: the two orders differ for most pairs of accounts, and `rippled` rejects a `Signers` array that is not in `AccountID` order.
+3. **Account and SignerList.** `tx_json.Account` MUST exist at the validated ledger and MUST have a `SignerList` with a positive `SignerQuorum`; otherwise verification MUST fail. This is the first ledger read. The facilitator MUST NOT read any signer's account until step 4's authorization check. If the `SignerWeight` of the `SignerEntry`s matching the `Signers` array cannot meet `SignerQuorum`, verification MUST fail before any signature is checked.
+4. **Per-signer verification**, matching `rippled`'s `checkMultiSign`. Construct the multi-signing payload: the transaction with `SigningPubKey` set to `""` and the `Signers` and `TxnSignature` fields removed. For each `Signers[i].Signer`:
+   - its `Account` MUST be a `SignerEntry` on the payer's `SignerList` (already read in step 3); otherwise verification MUST fail;
+   - its `TxnSignature` MUST verify over `encodeForMultisigning(payload, Signer.Account)` using `Signer.SigningPubKey` — a canonical public key with a fully-canonical signature;
+   - the `SigningPubKey` MUST be authorized for `Signer.Account`. The signer's account **need not exist** on the ledger: if it does not exist, the `SigningPubKey` MUST derive to `Signer.Account` (its implicit master key); if it exists, the key MUST be its `RegularKey`, or its master key unless `lsfDisableMaster` is set. Unlike `checkSingleSign` (post `fixMasterKeyAsRegularKey`), `checkMultiSign` does not treat a `RegularKey` equal to the account as a master-key substitute: a signer's own master key is refused when that account has `lsfDisableMaster`. Signer-account reads for this authorization check MUST use the same pinned validated ledger index as step 3, and MUST run only for signers that passed membership and signature verification.
+5. **Quorum.** Sum `SignerEntry.SignerWeight` over the distinct, verified signers. The total MUST be greater than or equal to the account's `SignerQuorum`; otherwise verification MUST fail. The facilitator MUST sum weights against the quorum rather than count signatures, so a set of valid but insufficient signatures is rejected.
+6. **Fee.** Let *base fee* be the current open-ledger, load-scaled fee for a single-signed `Payment`, in drops, at verification time: `drops.open_ledger_fee` from `rippled`'s `fee` command, or the equivalent unloaded `base_fee` × the current load factor from `server_info`. It is not the unloaded network base (typically 10 drops). A multi-signed transaction costs that base fee × (1 + the number of `Signers` entries). The facilitator MUST require `tx_json.Fee` ≥ that amount. When simulating the transaction (§11), the facilitator MUST keep `Signers` with each `Signer.TxnSignature` set to the empty string, so that `rippled` prices the transaction as multi-signed and applies this same floor; a successful simulation satisfies the floor. Removing `Signers` prices it as single-signed, and an underpaid fee then passes `/verify` and fails at submission with `telINSUF_FEE_P`. Without simulation, the facilitator MUST check `Fee` ≥ base fee × (1 + `Signers` length) using the definition of base fee above.
 
 `simulate` (§11) is complementary, not a substitute. With `Signers` kept and the signatures blanked, simulation checks the fee, the `SignerList`, the signers' keys and the quorum, but not the signatures, so the offline signature verification above remains REQUIRED. The `PaymentPayload` is unchanged: `payload.signedTxBlob` already carries `Signers` and the empty top-level `SigningPubKey`.
 
@@ -458,16 +461,18 @@ A payer MAY be a multi-signing account. In that case the decoded transaction car
 }
 ```
 
-The signer accounts (`rAgent…`, `rCoSigner…`) need not be funded or exist on the ledger; each `SigningPubKey` deriving to its `Signer.Account` is sufficient (step 3).
+The signer accounts (`rAgent…`, `rCoSigner…`) need not be funded or exist on the ledger; each `SigningPubKey` deriving to its `Signer.Account` is sufficient (step 4).
 
 Rejection identifiers (proposed; they follow the `invalid_exact_xrpl_payload_*` form the reference facilitator uses for its other rejections):
 
-- `invalid_exact_xrpl_payload_multisig_signers_malformed`: the top-level `SigningPubKey` is not empty or a top-level `TxnSignature` is present; or `Signers` is empty, has more than 32 entries, is not sorted by account ID, contains the same account twice, or includes the payer account; or a `Signer` object holds a field other than `Account`, `SigningPubKey` and `TxnSignature` (steps 1 and 3). These mirror `rippled`'s array checks.
-- `invalid_exact_xrpl_payload_multisig_account_not_found`: the payer account does not exist at the validated ledger (step 2).
-- `invalid_exact_xrpl_payload_multisig_signer_not_authorized`: the payer has no `SignerList`, a signer is not on it, or a signer's key is not authorized for its account (steps 2–3).
-- `invalid_exact_xrpl_payload_multisig_signature_invalid`: a `Signer`'s `TxnSignature` does not verify (step 3).
-- `invalid_exact_xrpl_payload_multisig_quorum_not_met`: the summed `SignerWeight` of the verified signers is below `SignerQuorum` (step 4).
-- `invalid_exact_xrpl_payload_multisig_fee_insufficient`: `Fee` is below base fee × (1 + `Signers` length) (step 5).
+- `invalid_exact_xrpl_payload_signers_missing`: `SigningPubKey` is empty and `Signers` is absent (§10).
+- `invalid_exact_xrpl_payload_signer_not_authorized`: a single-signed `SigningPubKey` is not the account's `RegularKey`, and is not its master key or the master key is disabled (`lsfDisableMaster`) (§10). Distinct from `invalid_exact_xrpl_payload_multisig_signer_not_authorized`.
+- `invalid_exact_xrpl_payload_multisig_signers_malformed`: the top-level `SigningPubKey` is not empty or a top-level `TxnSignature` is present; or `Signers` is empty, has more than 32 entries, is not sorted by account ID, contains the same account twice, or includes the payer account; or a `Signer` object holds anything other than, or omits any of, `Account`, `SigningPubKey` and `TxnSignature` (steps 1 and 2). These mirror `rippled`'s array checks.
+- `invalid_exact_xrpl_payload_multisig_account_not_found`: the payer account does not exist at the validated ledger (step 3).
+- `invalid_exact_xrpl_payload_multisig_signer_not_authorized`: the payer has no `SignerList`, a signer is not on it, or a signer's key is not authorized for its account (steps 3–4).
+- `invalid_exact_xrpl_payload_multisig_signature_invalid`: a `Signer`'s `TxnSignature` does not verify (step 4).
+- `invalid_exact_xrpl_payload_multisig_quorum_not_met`: the summed `SignerWeight` of the verified signers is below `SignerQuorum` (step 5).
+- `invalid_exact_xrpl_payload_multisig_fee_insufficient`: `Fee` is below the current open-ledger (load-scaled) base fee × (1 + `Signers` length) (step 6).
 
 A facilitator that does not implement this section rejects `Signers` per §9; the reference facilitator already uses `invalid_exact_xrpl_payload_multisig_not_supported` for that.
 
@@ -578,11 +583,11 @@ Multisig authorization is read from the payer's `SignerList` at a validated ledg
 
 ### Multisig Verification Cost
 
-`/verify` is unauthenticated, and a 32-signer transaction can require 33 account reads. To bound the work an attacker can force, a facilitator SHOULD:
+`/verify` is unauthenticated, and a 32-signer transaction can require 33 account reads. The check order in §10.1 is required so that work is not spent on a malformed or unauthorized payload. A facilitator MUST:
 
-- run the offline checks (array shape, sort order, every signature) before any ledger read;
-- read the payer's `SignerList` and check membership and quorum before reading any signer's account;
-- read the payer and its signers at one pinned validated ledger index, not `"validated"` on each request.
+- run the offline structural checks (steps 1–2: empty `SigningPubKey`, no top-level `TxnSignature`, array shape, sort order, no duplicates, exactly the three `Signer` fields) before any ledger read;
+- read the payer's `SignerList` once (step 3) and check membership and whether claimed weights can meet quorum, before verifying signatures and before reading any signer's account;
+- verify signatures (step 4) against that `SignerList`, then read signer accounts only for remaining signers, at the same pinned validated ledger index used in step 3, not `"validated"` on each request.
 
 ## References
 
