@@ -552,6 +552,36 @@ func TestSettleCustomCollect(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("an Arc payment in another token rejects a facilitator debit", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", facAsset)
+		arm(run)
+		run.debitSubmitter(1)
+		run.setReceiptGas(&gasUsed, price)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a payer debit off by one is rejected inside the gas-token fee", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		write := run.signer.afterWrite
+		run.signer.afterWrite = func(function string) {
+			write(function)
+			key := strings.ToLower(run.pre.payer)
+			run.signer.balances[key].Sub(run.signer.balances[key], big.NewInt(1))
+		}
+		run.debitSubmitter(arcGasFeeUnits)
+		run.setReceiptGas(&gasUsed, price)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
 }
 
 func (r *customRun) debitSubmitter(units int64) {

@@ -248,6 +248,7 @@ func (out *collectOutcome) checkState(after *customSnapshot) *outcomeViolation {
 	return nil
 }
 
+// checkTransition requires the authorize or charge state and the expected balance deltas, allowing the submitter a gas-token fee.
 func (f *AuthCaptureEvmScheme) checkTransition(out *collectOutcome, expected map[string]*big.Int, before, after *customSnapshot, receipt *evm.TransactionReceipt) *outcomeViolation {
 	if v := out.checkState(after); v != nil {
 		return v
