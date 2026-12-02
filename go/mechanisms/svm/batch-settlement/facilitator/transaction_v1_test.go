@@ -176,8 +176,7 @@ func TestBatchRedemptionsTransactionV1(t *testing.T) {
 			for _, instruction := range tx.Message.Instructions {
 				program, err := tx.Message.Program(instruction.ProgramIDIndex)
 				require.NoError(t, err)
-				// SetComputeUnitPrice: discriminator 3, then u64 microlamports.
-				if program.Equals(solana.ComputeBudget) && len(instruction.Data) == 9 && instruction.Data[0] == 3 {
+				if program.Equals(solana.ComputeBudget) && len(instruction.Data) == 9 && instruction.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
 					return binary.LittleEndian.Uint64(instruction.Data[1:]), true
 				}
 			}
