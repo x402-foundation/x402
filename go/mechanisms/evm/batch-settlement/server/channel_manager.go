@@ -703,6 +703,7 @@ func (m *BatchSettlementChannelManager) claimBisecting(
 	results *[]ClaimResult,
 	batchErrors *[]error,
 ) {
+	claimStartedAt := time.Now().UnixMilli()
 	res, err := m.submitClaim(ctx, batch)
 	if err == nil {
 		*results = append(*results, *res)
@@ -726,7 +727,7 @@ func (m *BatchSettlementChannelManager) claimBisecting(
 		return
 	}
 	*batchErrors = append(*batchErrors, err)
-	if syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response); syncErr != nil {
+	if syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response, claimStartedAt); syncErr != nil {
 		*batchErrors = append(*batchErrors, syncErr)
 	}
 }
@@ -735,6 +736,7 @@ func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 	ctx context.Context,
 	claim batchsettlement.BatchSettlementVoucherClaim,
 	resp *x402.SettleResponse,
+	claimStartedAt int64,
 ) error {
 	state, err := parseSettleChannelState(resp.Extra)
 	if err != nil || state == nil || !state.balanceSet || !state.claimedSet {
@@ -744,17 +746,17 @@ func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 	if err != nil {
 		return err
 	}
-	now := time.Now().UnixMilli()
 	_, err = m.scheme.GetStorage().UpdateChannel(ctx, channelId, func(current *ChannelSession) *ChannelSession {
 		if current == nil {
 			return current
 		}
-		if state.nonceSet && state.refundNonce.Cmp(big.NewInt(int64(current.RefundNonce))) < 0 {
+		if (state.nonceSet && state.refundNonce.Cmp(big.NewInt(int64(current.RefundNonce))) < 0) ||
+			current.OnchainSyncedAt > claimStartedAt {
 			return current
 		}
 		next := current.Clone()
 		applySettleChannelState(next, state, true)
-		next.OnchainSyncedAt = now
+		next.OnchainSyncedAt = claimStartedAt
 		return next
 	})
 	return err

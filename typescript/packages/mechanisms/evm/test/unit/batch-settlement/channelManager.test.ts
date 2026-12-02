@@ -464,6 +464,63 @@ describe("independent claim batches", () => {
     });
   });
 
+  it("ignores a stale failed-claim snapshot when a newer onchain sync landed while claim was in flight", async () => {
+    const { manager, facilitator, storage } = setup;
+    const cfg = buildChannelConfig("06");
+    const session = buildSession({
+      channelConfig: cfg,
+      network: NETWORK,
+      chargedCumulativeAmount: "200",
+      signedMaxClaimable: "200",
+      balance: "200",
+      totalClaimed: "0",
+      refundNonce: 0,
+      withdrawRequestedAt: 0,
+    });
+    await storeChannel(storage, session);
+    const isTarget = (claim: { voucher: { channel: ChannelConfig } }) =>
+      claim.voucher.channel.salt === cfg.salt;
+    let concurrentSyncAt = 0;
+    facilitator.settle.mockImplementation(async (payload, reqs) => {
+      const claims = (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] })
+        .claims;
+      if (!claims.some(isTarget)) {
+        return { success: true, transaction: "0xtx", network: reqs.network };
+      }
+      if (claims.length === 1) {
+        concurrentSyncAt = Date.now() + 10_000;
+        await storage.updateChannel(session.channelId, current =>
+          current ? { ...current, balance: "500", onchainSyncedAt: concurrentSyncAt } : current,
+        );
+      }
+      return {
+        success: false,
+        errorReason: Errors.ErrClaimSimulationFailed,
+        transaction: "",
+        network: reqs.network,
+        ...(claims.length === 1
+          ? {
+              extra: {
+                channelState: {
+                  channelId: session.channelId,
+                  balance: "50",
+                  totalClaimed: "0",
+                  withdrawRequestedAt: 0,
+                  refundNonce: "0",
+                },
+              },
+            }
+          : {}),
+      };
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+    expect(await storage.get(session.channelId)).toMatchObject({
+      balance: "500",
+      onchainSyncedAt: concurrentSyncAt,
+    });
+  });
+
   it("does not split a batch that fails for a reason other than simulation", async () => {
     const { manager, facilitator } = setup;
     facilitator.settle.mockResolvedValueOnce({

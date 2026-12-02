@@ -317,6 +317,62 @@ func TestClaim_SyncUnclaimableChannelIgnoresStaleRefundNonce(t *testing.T) {
 	}
 }
 
+func TestClaim_SyncUnclaimableChannelIgnoresStaleOnchainSyncedAt(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	cfg := batchsettlement.ChannelConfig{
+		Payer:              "0xabc1000000000000000000000000000000000001",
+		PayerAuthorizer:    "0xabc1000000000000000000000000000000000001",
+		Receiver:           "0xabc2000000000000000000000000000000000002",
+		ReceiverAuthorizer: "0xabc3000000000000000000000000000000000003",
+		Token:              "0xabc4000000000000000000000000000000000004",
+		WithdrawDelay:      900,
+		Salt:               "0x0000000000000000000000000000000000000000000000000000000000000006",
+	}
+	channelId, err := batchsettlement.ComputeChannelId(cfg, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := sampleSession(channelId, "200")
+	sess.ChannelConfig = cfg
+	sess.SignedMaxClaimable = "200"
+	sess.Balance = "200"
+	sess.TotalClaimed = "0"
+	sess.RefundNonce = 0
+	seedSession(t, s, channelId, sess)
+
+	var concurrentSyncAt int64
+	f := &fakeFacilitator{settleFn: func(_ map[string]interface{}) *x402.SettleResponse {
+		// Simulate a concurrent deposit completing while the claim RPC is in flight.
+		concurrentSyncAt = time.Now().UnixMilli() + 10_000
+		_, _ = s.GetStorage().UpdateChannel(context.Background(), channelId, func(cur *ChannelSession) *ChannelSession {
+			next := cur.Clone()
+			next.Balance = "500"
+			next.OnchainSyncedAt = concurrentSyncAt
+			return next
+		})
+		return &x402.SettleResponse{
+			Success:     false,
+			ErrorReason: facilitator.ErrClaimSimulationFailed,
+			Extra: map[string]interface{}{"channelState": map[string]interface{}{
+				"channelId":           channelId,
+				"balance":             "50",
+				"totalClaimed":        "0",
+				"withdrawRequestedAt": 0,
+				"refundNonce":         "0",
+			}},
+		}
+	}}
+	m := newManagerOn(s, f, network)
+	if _, err := m.Claim(context.Background(), nil); err == nil {
+		t.Fatal("expected claim error")
+	}
+	got, _ := s.GetSession(channelId)
+	if got == nil || got.Balance != "500" || got.OnchainSyncedAt != concurrentSyncAt {
+		t.Fatalf("stale failed-claim snapshot overwrote concurrent deposit: %+v", got)
+	}
+}
+
 func TestClaim_BatchesAcrossMaxClaimsPerBatch(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	for _, id := range []string{testChA, testChB, testChC} {

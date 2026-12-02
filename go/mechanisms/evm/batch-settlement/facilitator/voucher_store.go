@@ -408,6 +408,7 @@ func settleManagedVoucher(
 		ExpectedCharged: expectedCharged,
 		Voucher:         raw.Voucher,
 		ResolveSnapshot: mirror.snapshot,
+		GuardBalance:    true,
 		Map: func(channel *FacilitatorChannel) *FacilitatorChannel {
 			return incrementChargeCount(channel, requirements.Network)
 		},
@@ -420,6 +421,9 @@ func settleManagedVoucher(
 	}
 	if outcome.Status == storage.CommitCapExceeded {
 		return failSettle(requirements, ErrChargeExceedsSignedCumulative), nil
+	}
+	if outcome.Status == storage.CommitBalanceExceeded {
+		return failSettle(requirements, ErrMaxClaimableExceedsBal), nil
 	}
 	if outcome.Status == storage.CommitWatermarkMismatch {
 		return failSettle(requirements, ErrCumulativeAmountMismatch), nil

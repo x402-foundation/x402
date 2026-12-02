@@ -65,6 +65,7 @@ func (m *FacilitatorChannelManager) prepareClaimBatch(
 	if len(filtered) == 0 {
 		return nil, nil
 	}
+	readStartedAt := time.Now().UnixMilli()
 	views, err := m.readClaimChannels(ctx, network, filtered)
 	if err != nil {
 		return nil, err
@@ -109,7 +110,7 @@ func (m *FacilitatorChannelManager) prepareClaimBatch(
 			if err := m.applyPreflightSettleDelta(ctx, network, channelID, claim.Voucher.Channel.Receiver, claim.Voucher.Channel.Token, view.totalClaimed, lookup); err != nil {
 				return nil, err
 			}
-			if err := m.syncClaimMirror(ctx, channelID, nil, view.totalClaimed, 0, false); err != nil {
+			if err := m.syncClaimMirror(ctx, channelID, nil, view.totalClaimed, 0, nil, readStartedAt, false); err != nil {
 				if errors.Is(err, errChannelConflict) {
 					conflicts++
 					continue
@@ -123,7 +124,7 @@ func (m *FacilitatorChannelManager) prepareClaimBatch(
 			if err := m.applyPreflightSettleDelta(ctx, network, channelID, claim.Voucher.Channel.Receiver, claim.Voucher.Channel.Token, view.totalClaimed, lookup); err != nil {
 				return nil, err
 			}
-			if err := m.syncClaimMirror(ctx, channelID, view.balance, view.totalClaimed, view.withdrawAt, true); err != nil {
+			if err := m.syncClaimMirror(ctx, channelID, view.balance, view.totalClaimed, view.withdrawAt, nil, readStartedAt, true); err != nil {
 				if errors.Is(err, errChannelConflict) {
 					conflicts++
 					continue
@@ -442,24 +443,27 @@ func (m *FacilitatorChannelManager) submitClaimLeaf(
 }
 
 func (m *FacilitatorChannelManager) resyncFailedClaim(ctx context.Context, channelID string) error {
+	readStartedAt := time.Now().UnixMilli()
 	state, err := ReadChannelState(ctx, m.signer, channelID)
 	if err != nil {
 		return err
 	}
-	return m.syncClaimMirror(ctx, channelID, state.Balance, state.TotalClaimed, state.WithdrawRequestedAt, true)
+	return m.syncClaimMirror(ctx, channelID, state.Balance, state.TotalClaimed, state.WithdrawRequestedAt, state.RefundNonce, readStartedAt, true)
 }
 
 // syncClaimMirror writes onchain mirror fields. TotalClaimed only moves forward.
-// full also overwrites Balance, WithdrawRequestedAt, and OnchainSyncedAt.
+// full also overwrites Balance, WithdrawRequestedAt, and OnchainSyncedAt unless a newer
+// onchain sync or refund nonce has already landed.
 func (m *FacilitatorChannelManager) syncClaimMirror(
 	ctx context.Context,
 	channelID string,
 	balance *big.Int,
 	totalClaimed *big.Int,
 	withdrawAt int,
+	refundNonce *big.Int,
+	readStartedAt int64,
 	full bool,
 ) error {
-	now := time.Now().UnixMilli()
 	return updateChannelStrict(ctx, m.storage, channelID, func(current *FacilitatorChannel) *FacilitatorChannel {
 		if current == nil {
 			return current
@@ -473,18 +477,29 @@ func (m *FacilitatorChannelManager) syncClaimMirror(
 				changed = true
 			}
 		}
-		if full && balance != nil && next.Balance != balance.String() {
-			next.Balance = balance.String()
-			changed = true
-		}
-		if full && next.WithdrawRequestedAt != withdrawAt {
-			next.WithdrawRequestedAt = withdrawAt
-			changed = true
+		staleFull := (refundNonce != nil && refundNonce.Cmp(big.NewInt(int64(current.RefundNonce))) < 0) ||
+			current.OnchainSyncedAt > readStartedAt
+		if full && !staleFull {
+			if balance != nil && next.Balance != balance.String() {
+				next.Balance = balance.String()
+				changed = true
+			}
+			if next.WithdrawRequestedAt != withdrawAt {
+				next.WithdrawRequestedAt = withdrawAt
+				changed = true
+			}
+			if refundNonce != nil && refundNonce.IsInt64() && int(refundNonce.Int64()) > next.RefundNonce {
+				next.RefundNonce = int(refundNonce.Int64())
+				changed = true
+			}
+			if readStartedAt > next.OnchainSyncedAt {
+				next.OnchainSyncedAt = readStartedAt
+				changed = true
+			}
 		}
 		if !changed {
 			return current
 		}
-		next.OnchainSyncedAt = now
 		return next
 	})
 }

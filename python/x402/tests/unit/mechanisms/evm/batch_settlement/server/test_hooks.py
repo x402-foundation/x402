@@ -700,7 +700,9 @@ class TestHandleAfterVerifyPendingWithdrawal:
         scheme = _scheme()
         payload = _voucher_payload("1000")
         requirements = _requirements(amount="1000")
-        handle_before_verify(scheme, VerifyContext(payment_payload=payload, requirements=requirements))
+        handle_before_verify(
+            scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+        )
         rc = scheme.read_request_context(payload)
         assert rc is not None and rc.verify_started_at is not None
         verify_started_at = rc.verify_started_at - 5_000

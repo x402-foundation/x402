@@ -3005,6 +3005,28 @@ func TestSettleManagedVoucher_HeldPendingWithdrawalFailsClosedOnReadError(t *tes
 	}
 }
 
+func TestSettleManagedVoucher_HeldStaleBalanceShortfallRejected(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: 1}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, store, "0xpending", voucher)
+
+	// Onchain balance fell below the new charge (e.g. withdrawal already finalized, so withdrawAt=0).
+	signer := newManagedSigner(t, &managedRPC{balance: big.NewInt(1500), totalClaimed: big.NewInt(0)})
+	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrMaxClaimableExceedsBal {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrMaxClaimableExceedsBal)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.ChargedCumulativeAmount != "1000" {
+		t.Fatalf("stored %+v, want charge rejected when onchain balance is insufficient", got)
+	}
+}
+
 func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *testing.T) {
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()

@@ -307,6 +307,7 @@ class BatchSettlementChannelManager:
         results: list[ClaimResult],
         errors: list[BaseException],
     ) -> None:
+        claim_started_at = now_ms()
         try:
             result = await self._submit_claim(batch)
             results.append(result)
@@ -323,7 +324,11 @@ class BatchSettlementChannelManager:
                 errors.append(err)
                 try:
                     sync_unclaimable_channel(
-                        self._scheme.get_storage(), batch[0], err.response, self._network
+                        self._scheme.get_storage(),
+                        batch[0],
+                        err.response,
+                        self._network,
+                        claim_started_at=claim_started_at,
                     )
                 except Exception as sync_err:
                     errors.append(sync_err)

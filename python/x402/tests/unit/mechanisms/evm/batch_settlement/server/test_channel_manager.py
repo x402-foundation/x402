@@ -697,6 +697,119 @@ class TestClaimSplitsUnclaimableChannel:
         assert stored.refund_nonce == 2
         assert stored.withdraw_requested_at == 0
 
+    def test_sync_unclaimable_channel_ignores_newer_onchain_synced_at(self):
+        ch = _channel(_channel_config("0a"), charged="200", balance="200")
+        ch.total_claimed = "0"
+        ch.refund_nonce = 0
+        ch.withdraw_requested_at = 0
+
+        concurrent_sync_at = int(time.time() * 1000) + 10_000
+
+        class _ConcurrentDepositFac(_FakeFacilitator):
+            def __init__(self) -> None:
+                super().__init__()
+                self.storage = None
+
+            def settle(self, payload, requirements):
+                self.storage.update_channel(
+                    ch.channel_id,
+                    lambda cur: (
+                        None
+                        if cur is None
+                        else _with_balance_and_sync(cur, "500", concurrent_sync_at)
+                    ),
+                )
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_CLAIM_SIMULATION_FAILED,
+                    transaction="",
+                    network=NETWORK,
+                    extra={
+                        "channelState": {
+                            "channelId": ch.channel_id,
+                            "balance": "50",
+                            "totalClaimed": "0",
+                            "withdrawRequestedAt": 0,
+                            "refundNonce": "0",
+                        }
+                    },
+                )
+
+        def _with_balance_and_sync(cur: Channel, balance: str, synced_at: int) -> Channel:
+            nxt = cur.copy()
+            nxt.balance = balance
+            nxt.onchain_synced_at = synced_at
+            return nxt
+
+        fac = _ConcurrentDepositFac()
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=fac)
+        fac.storage = scheme.get_storage()
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+
+        stored = scheme.get_storage().get(ch.channel_id)
+        assert stored is not None
+        assert stored.balance == "500"
+        assert stored.onchain_synced_at == concurrent_sync_at
+
+    def test_sync_unclaimable_channel_accepts_partial_channel_state(self):
+        ch = _channel(_channel_config("0b"), charged="200", balance="200")
+        ch.total_claimed = "0"
+        ch.refund_nonce = 3
+        ch.withdraw_requested_at = 777
+
+        class _PartialStateFac(_FakeFacilitator):
+            def settle(self, payload, requirements):
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_CLAIM_SIMULATION_FAILED,
+                    transaction="",
+                    network=NETWORK,
+                    extra={
+                        "channelState": {
+                            "channelId": ch.channel_id,
+                            "balance": "120",
+                            "totalClaimed": "50",
+                        }
+                    },
+                )
+
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=_PartialStateFac())
+        with pytest.raises(BatchClaimError) as exc:
+            cm.claim()
+
+        assert len(exc.value.errors) == 1
+        stored = scheme.get_storage().get(ch.channel_id)
+        assert stored is not None
+        assert stored.balance == "120"
+        assert stored.total_claimed == "50"
+        assert stored.refund_nonce == 3
+        assert stored.withdraw_requested_at == 777
+
+    def test_sync_unclaimable_channel_rejects_non_dict_channel_state(self):
+        ch = _channel(_channel_config("0c"), charged="200", balance="200")
+        ch.total_claimed = "0"
+
+        class _MalformedStateFac(_FakeFacilitator):
+            def settle(self, payload, requirements):
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_CLAIM_SIMULATION_FAILED,
+                    transaction="",
+                    network=NETWORK,
+                    extra={"channelState": "bad"},
+                )
+
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=_MalformedStateFac())
+        with pytest.raises(BatchClaimError) as exc:
+            cm.claim()
+
+        assert len(exc.value.errors) == 2
+        assert isinstance(exc.value.errors[1], ValueError)
+        stored = scheme.get_storage().get(ch.channel_id)
+        assert stored is not None
+        assert stored.balance == "200"
+
     def test_next_run_claims_resynced_channel_up_to_onchain_balance(self):
         good1, bad, good2 = _unclaimable_fixture()
         fac = _UnclaimableFacilitator(bad)

@@ -675,6 +675,7 @@ export class BatchSettlementChannelManager {
     results: ClaimResult[],
     errors: unknown[],
   ): Promise<void> {
+    const claimStartedAt = Date.now();
     try {
       const result = await this.submitClaim(batch);
       results.push(result);
@@ -697,7 +698,7 @@ export class BatchSettlementChannelManager {
       }
       errors.push(error);
       try {
-        await this.syncUnclaimableChannel(batch[0], error.response);
+        await this.syncUnclaimableChannel(batch[0], error.response, claimStartedAt);
       } catch (syncError) {
         errors.push(syncError);
       }
@@ -710,10 +711,12 @@ export class BatchSettlementChannelManager {
    *
    * @param claim - The claim that failed simulation.
    * @param response - Facilitator response carrying `extra.channelState`.
+   * @param claimStartedAt - Timestamp captured before the claim was submitted.
    */
   private async syncUnclaimableChannel(
     claim: BatchSettlementVoucherClaim,
     response: SettleResponse,
+    claimStartedAt: number,
   ): Promise<void> {
     const snapshot = parseRefundSettlementSnapshot(response.extra);
     const balance = snapshot?.balance;
@@ -721,12 +724,14 @@ export class BatchSettlementChannelManager {
       return;
     }
     const channelId = computeChannelId(claim.voucher.channel, this.network);
-    const now = Date.now();
     await this.scheme.getStorage().updateChannel(channelId, current => {
       if (!current) {
         return current;
       }
-      if (snapshot.refundNonce !== undefined && snapshot.refundNonce < current.refundNonce) {
+      if (
+        (snapshot.refundNonce !== undefined && snapshot.refundNonce < current.refundNonce) ||
+        (current.onchainSyncedAt ?? 0) > claimStartedAt
+      ) {
         return current;
       }
       return {
@@ -735,7 +740,7 @@ export class BatchSettlementChannelManager {
         totalClaimed: maxTotalClaimed(current.totalClaimed, snapshot.totalClaimed),
         withdrawRequestedAt: snapshot.withdrawRequestedAt ?? current.withdrawRequestedAt,
         refundNonce: maxSafeCount(current.refundNonce, snapshot.refundNonce),
-        onchainSyncedAt: now,
+        onchainSyncedAt: claimStartedAt,
       };
     });
   }

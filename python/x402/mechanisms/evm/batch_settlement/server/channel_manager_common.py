@@ -18,7 +18,7 @@ from ..errors import ERR_CLAIM_SIMULATION_FAILED
 from ..types import VoucherClaim
 from ..utils import channel_id_binding_error, compute_channel_id
 from .storage import Channel, ChannelStorage
-from .utils import parse_refund_settlement_snapshot, read_channel_state_extra
+from .utils import read_channel_state_extra
 
 if TYPE_CHECKING:
     from .scheme import BatchSettlementEvmScheme
@@ -197,29 +197,69 @@ def is_claim_simulation_failure(error: BaseException) -> TypeGuard[ClaimRejected
     )
 
 
+def _parse_optional_uint_string(channel_state: dict[str, Any], key: str) -> str | None:
+    if key not in channel_state or channel_state[key] is None:
+        return None
+    value = channel_state[key]
+    if isinstance(value, str) and (
+        value == "0" or (value.isascii() and value.isdigit() and not value.startswith("0"))
+    ):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return str(value)
+    raise ValueError(f"invalid channelState.{key}")
+
+
+def _parse_optional_uint_number(channel_state: dict[str, Any], key: str) -> int | None:
+    raw = _parse_optional_uint_string(channel_state, key)
+    return int(raw) if raw is not None else None
+
+
 def sync_unclaimable_channel(
-    storage: ChannelStorage, claim: VoucherClaim, response: SettleResponse, network: str
+    storage: ChannelStorage,
+    claim: VoucherClaim,
+    response: SettleResponse,
+    network: str,
+    *,
+    claim_started_at: int | None = None,
 ) -> None:
     """Write the onchain state returned with a failed single-claim simulation onto the row.
 
     Claim selection then caps or skips the row on later runs.
     """
-    if read_channel_state_extra(response.extra) is None:
+    if (
+        isinstance(response.extra, dict)
+        and "channelState" in response.extra
+        and response.extra["channelState"] is not None
+        and not isinstance(response.extra["channelState"], dict)
+    ):
+        raise ValueError("invalid channelState")
+    channel_state = read_channel_state_extra(response.extra)
+    if channel_state is None:
         return
-    snapshot = parse_refund_settlement_snapshot(response.extra)
-    now = now_ms()
+    balance = _parse_optional_uint_string(channel_state, "balance")
+    total_claimed = _parse_optional_uint_string(channel_state, "totalClaimed")
+    if balance is None or total_claimed is None:
+        return
+    withdraw_requested_at = _parse_optional_uint_number(channel_state, "withdrawRequestedAt")
+    refund_nonce = _parse_optional_uint_number(channel_state, "refundNonce")
+    synced_at = claim_started_at if claim_started_at is not None else now_ms()
 
     def update(current: Channel | None) -> Channel | None:
         if current is None:
             return current
-        if snapshot.refund_nonce < current.refund_nonce:
+        if (refund_nonce is not None and refund_nonce < current.refund_nonce) or (
+            current.onchain_synced_at is not None and current.onchain_synced_at > synced_at
+        ):
             return current
         next_ch = current.copy()
-        next_ch.balance = snapshot.balance
-        next_ch.total_claimed = str(max(int(current.total_claimed), int(snapshot.total_claimed)))
-        next_ch.withdraw_requested_at = snapshot.withdraw_requested_at
-        next_ch.refund_nonce = max(current.refund_nonce, snapshot.refund_nonce)
-        next_ch.onchain_synced_at = now
+        next_ch.balance = balance
+        next_ch.total_claimed = str(max(int(current.total_claimed), int(total_claimed)))
+        if withdraw_requested_at is not None:
+            next_ch.withdraw_requested_at = withdraw_requested_at
+        if refund_nonce is not None:
+            next_ch.refund_nonce = max(current.refund_nonce, refund_nonce)
+        next_ch.onchain_synced_at = synced_at
         return next_ch
 
     storage.update_channel(compute_channel_id(claim.channel, network), update)

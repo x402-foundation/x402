@@ -518,8 +518,7 @@ export async function handleSettleFailure(
   const { result } = ctx;
   if (result && !result.success && result.errorReason === Errors.ErrWithdrawalPending) {
     const cs = result.extra?.channelState;
-    const channelState =
-      cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
+    const channelState = cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
     await mirrorWithdrawRequestedAt(
       scheme,
       ctx.paymentPayload,
