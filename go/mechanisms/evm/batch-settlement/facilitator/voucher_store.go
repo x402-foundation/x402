@@ -211,7 +211,7 @@ func VerifyManaged(
 		return verifyResponseFromErr(verifyErr, payer), nil
 	}
 	if !verified.IsValid {
-		mirrorWithdrawalPending(ctx, deps, channelId, verified)
+		mirrorWithdrawalPending(ctx, deps, channelId, verified.InvalidReason, verified.Extra)
 		return verified, nil
 	}
 
@@ -486,6 +486,8 @@ func settleManagedDeposit(
 		return nil, err
 	}
 	if !settled.Success {
+		channelState, _ := settled.Extra["channelState"].(map[string]interface{})
+		mirrorWithdrawalPending(ctx, deps, channelId, settled.ErrorReason, channelState)
 		return settled, nil
 	}
 
@@ -1068,7 +1070,7 @@ func verifiedVoucherMirror(
 		return voucherMirror{}, invalidReasonOr(err, ErrVoucherSignatureInvalid)
 	}
 	if !verified.IsValid {
-		mirrorWithdrawalPending(ctx, deps, raw.Voucher.ChannelId, verified)
+		mirrorWithdrawalPending(ctx, deps, raw.Voucher.ChannelId, verified.InvalidReason, verified.Extra)
 		reason := verified.InvalidReason
 		if reason == "" {
 			reason = ErrVoucherSignatureInvalid
@@ -1082,11 +1084,11 @@ func verifiedVoucherMirror(
 	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, ""
 }
 
-func mirrorWithdrawalPending(ctx context.Context, deps VoucherStoreDeps, channelId string, verified *x402.VerifyResponse) {
-	if verified.InvalidReason != ErrWithdrawalPending {
+func mirrorWithdrawalPending(ctx context.Context, deps VoucherStoreDeps, channelId, reason string, channelState map[string]interface{}) {
+	if reason != ErrWithdrawalPending {
 		return
 	}
-	at := optionalUintNumber(verified.Extra["withdrawRequestedAt"])
+	at := optionalUintNumber(channelState["withdrawRequestedAt"])
 	if at == nil {
 		return
 	}

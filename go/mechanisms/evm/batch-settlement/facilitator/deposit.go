@@ -574,6 +574,16 @@ func SettleDeposit(
 		return nil, 0, x402.NewSettleError(ErrInvalidDepositPayload, config.Payer, network, "", verifyErr.Error())
 	}
 	if invalid != nil {
+		if invalid.InvalidReason == ErrWithdrawalPending {
+			return &x402.SettleResponse{
+				Success:      false,
+				ErrorReason:  ErrWithdrawalPending,
+				ErrorMessage: invalid.InvalidMessage,
+				Payer:        config.Payer,
+				Network:      network,
+				Extra:        map[string]interface{}{"channelState": invalid.Extra},
+			}, 0, nil
+		}
 		reason := ErrInvalidDepositPayload
 		if invalid.InvalidReason != "" {
 			reason = invalid.InvalidReason

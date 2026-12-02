@@ -296,7 +296,7 @@ The server must serialize request processing per channel and must not update vou
    - For refund payloads, check that `payload.voucher.maxClaimableAmount == chargedCumulativeAmount` and skip the resource handler after facilitator verification.
    - Always call facilitator `/verify` for `deposit` and `refund` payloads, as well as `voucher` payloads with EIP-1271 vouchers.
    - A plain EOA-authorized `voucher` may be verified locally when the server's mirrored onchain state is fresh. 
-   - On `invalid_batch_settlement_evm_withdrawal_pending`, mirror `withdrawRequestedAt` from the verify `extra` so outstanding vouchers are claimed before the withdrawal can finalize.
+   - For `voucher` and `deposit` payloads, reject with `invalid_batch_settlement_evm_withdrawal_pending` if `withdrawRequestedAt` is non-zero, and mirror `withdrawRequestedAt` so outstanding vouchers are claimed before the withdrawal can finalize.
 2. **Execute**: Run the resource handler
 3. **On success** — commit state:
    - `chargedCumulativeAmount += actualPrice` (where `actualPrice <= PaymentRequirements.amount`)
@@ -502,6 +502,8 @@ Example facilitator response for a claim:
 
 `amount` is empty because claim only updates accounting; no funds move.
 
+When a claim with a single entry fails with `invalid_batch_settlement_evm_claim_simulation_failed`, the facilitator MUST include `extra.channelState` (`channelId`, `balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) read from chain. A self-managed server splits a failing batch until a single claim isolates the unclaimable channel, adopts that snapshot for the channel, and caps later claims at `balance`.
+
 Example facilitator response for a settle:
 
 ```json
@@ -625,7 +627,7 @@ A facilitator must enforce:
 11. **Signed refunds**: the refund nonce must equal the onchain `refundNonce` at the time of submission; the EIP-712 `Refund` digest (`Refund(bytes32 channelId,uint256 nonce,uint128 amount)`) must bind the same `amount` submitted in the transaction. The contract increments the nonce before computing the capped transfer amount, so the nonce advances even when no tokens move.
 12. **Managed watermark** (`extra.voucherManager === "facilitator"`): `maxClaimableAmount` must equal `chargedCumulativeAmount + paymentRequirements.amount`. For refund payloads, `maxClaimableAmount` must equal `chargedCumulativeAmount`. On mismatch, return `invalid_batch_settlement_evm_cumulative_amount_mismatch` with `extra.channelState` and `extra.voucherState`.
 13. **Refund authorizer bind** (facilitator-managed mode): whenever `extra.refundAuthorizer` is present, the address unpacked from `channelConfig.salt` must equal it. Managed `/verify` (including deposit) MUST reject a 402 that omits `extra.refundAuthorizer` when the facilitator does not honor caller-identity refunds (`delegatedRefund` is not `true`), because neither consent path would be available.
-14. **No pending withdrawal** (voucher and deposit): onchain `withdrawRequestedAt` must be 0, otherwise return `invalid_batch_settlement_evm_withdrawal_pending` with the channel snapshot in `extra`. Neither a claim nor a deposit clears a pending withdrawal, so a payer could otherwise `finalizeWithdraw` escrow that later vouchers or deposits were charged against. Refund payloads are exempt, since a cooperative refund reduces or cancels the pending withdrawal. A cached fast path MUST NOT admit a payload while the mirrored `withdrawRequestedAt` is non-zero.
+14. **No pending withdrawal** (voucher and deposit): onchain `withdrawRequestedAt` must be 0, otherwise return `invalid_batch_settlement_evm_withdrawal_pending` with the channel snapshot in the `/verify` `extra` or the `/settle` `extra.channelState`. Neither a claim nor a deposit clears a pending withdrawal, so a payer could otherwise `finalizeWithdraw` escrow that later vouchers or deposits were charged against. Refund payloads are exempt, since a cooperative refund reduces or cancels the pending withdrawal. A cached fast path MUST NOT admit a payload while the mirrored `withdrawRequestedAt` is non-zero.
 
 The facilitator must return the channel snapshot (`balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) in every `/verify` response `extra` field. A successful `/settle` response carries the same snapshot under `extra.channelState`. Two success paths omit fields: a deposit reconcile whose follow-up channel read fails omits `totalClaimed`, `withdrawRequestedAt`, and `refundNonce` (it still includes `channelId` and `balance` from `Deposited.newBalance`), and a refund whose balance would be negative omits `balance`. A refund omits balance when the pre-read showed a pending withdrawal or is older than half the channel's withdrawDelay, unless the receipt has a same-receipt Deposited or ChannelClosed event. A server keeps its stored value for an omitted field, including when the `channelState` object itself is absent. A present field that is not a canonical non-negative integer (`"0"` or a digit string with no leading zeros, or a non-negative safe integer) is `invalid_batch_settlement_evm_refund_payload`. In facilitator-managed mode those objects MUST also include `chargedCumulativeAmount`. If `withdrawRequestedAt` is non-zero, outstanding vouchers should be claimed promptly before the withdraw delay elapses.
 

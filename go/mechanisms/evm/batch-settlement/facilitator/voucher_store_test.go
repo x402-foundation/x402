@@ -2964,14 +2964,17 @@ func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *
 	auth := managedAuthorizer()
 	cfg := managedIdentityConfig(auth.addr)
 	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
 	withdrawAt := int64(pendingWithdrawAt)
 	signer := depositSignerWithWithdrawAt(t, &withdrawAt)
 	deps := managedDeps(t, store, store, auth, signer)
 
-	_, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
-	var se *x402.SettleError
-	if !errors.As(err, &se) || se.ErrorReason != ErrWithdrawalPending {
-		t.Fatalf("err = %v, want %s", err, ErrWithdrawalPending)
+	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrWithdrawalPending)
+	}
+	if state, _ := resp.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] == nil {
+		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt", resp.Extra)
 	}
 	if signer.writeCalls != 0 {
 		t.Fatalf("writes = %v, want no broadcast", signer.writeFns)
@@ -2979,7 +2982,8 @@ func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *
 	if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
 		t.Fatal("rejected deposit must not bind the channel")
 	}
-	if got, _ := store.Get(context.Background(), channelId); got != nil {
-		t.Fatalf("rejected deposit must not commit a row, got %+v", got)
+	got, _ := store.Get(context.Background(), channelId)
+	if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "1000" || got.ChargeCount != 0 {
+		t.Fatalf("stored %+v, want the charge rejected and withdrawRequestedAt mirrored", got)
 	}
 }
