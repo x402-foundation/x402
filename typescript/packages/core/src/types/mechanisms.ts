@@ -40,6 +40,8 @@ export type MoneyParser = (
 /**
  * Result of createPaymentPayload - the core payload fields.
  * Contains the x402 version, scheme-specific payload data, and optional extension data.
+ * `accepted` is intentionally omitted: the caller already has the payment requirements,
+ * and `x402Client.createPaymentPayload()` attaches them when assembling the full payload.
  * Schemes may return extensions (e.g., EIP-2612 gas sponsoring) that get merged
  * with server-declared extensions in the final PaymentPayload.
  */
@@ -94,6 +96,19 @@ export interface SchemeNetworkClient {
   /** Optional reverse lookup for USD spend caps. Not the same as `getAssetDecimals`. */
   findDefaultAsset?: FindDefaultAsset;
 
+  /**
+   * Creates the mechanism-specific part of a payment payload.
+   *
+   * Use `x402Client.createPaymentPayload()` for a complete V2 `PaymentPayload`,
+   * including `accepted`, resource information, and merged and enriched extensions.
+   * Direct callers must assemble the full payload, including
+   * `accepted: paymentRequirements`, before facilitator verification or settlement.
+   *
+   * @param x402Version - The protocol version
+   * @param paymentRequirements - The selected payment requirements
+   * @param context - Optional payment creation context
+   * @returns The mechanism-generated payload fields
+   */
   createPaymentPayload(
     x402Version: number,
     paymentRequirements: PaymentRequirements,
