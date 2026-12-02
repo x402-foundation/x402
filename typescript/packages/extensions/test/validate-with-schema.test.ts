@@ -5,6 +5,7 @@ import {
   getValidatorCacheStats,
   JSON_VALUE_CHARS,
   MAX_CACHED_CHARS,
+  REGEXP_SOURCE_CHARS,
   MAX_CACHED_VALIDATORS,
   validateWithSchema,
 } from "../src/shared/validateWithSchema";
@@ -306,6 +307,21 @@ describe("validateWithSchema", () => {
 
     const added = getValidatorCacheStats().chars - before.chars;
     const counted = JSON.stringify(schema).length + 3 * JSON_VALUE_CHARS;
+    expect(added).toBeGreaterThan(counted);
+    expect(added).toBeLessThan(counted + 10_000);
+  });
+
+  it("counts the regular expressions a schema compiles, but not the meta-schema's", () => {
+    const pattern = "^\\p{L}+$";
+    const schema = { $comment: uniqueComment(), patternProperties: { [pattern]: true } };
+    const before = getValidatorCacheStats();
+    expect(before.entries).toBeLessThan(MAX_CACHED_VALIDATORS);
+
+    validateWithSchema(schema, { é: 1 });
+
+    const added = getValidatorCacheStats().chars - before.chars;
+    const counted =
+      JSON.stringify(schema).length + 4 * JSON_VALUE_CHARS + pattern.length * REGEXP_SOURCE_CHARS;
     expect(added).toBeGreaterThan(counted);
     expect(added).toBeLessThan(counted + 10_000);
   });

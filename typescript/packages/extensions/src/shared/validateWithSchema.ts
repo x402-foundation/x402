@@ -9,7 +9,8 @@ export const MAX_CACHED_VALIDATORS = 256;
 /**
  * Bound on the summed size of cached entries. An entry's size is its schema's JSON text length,
  * plus JSON_VALUE_CHARS for each value in the schema, plus the length of the code Ajv generated
- * for it. A cached entry retains about three bytes per counted character (four for text outside
+ * for it, plus REGEXP_SOURCE_CHARS for each character of its regular expressions. A cached entry
+ * retains about three bytes per counted character (four for text outside
  * Latin-1), plus a fixed overhead of about 20 KiB for its Ajv instance's compiled functions.
  */
 export const MAX_CACHED_CHARS = 8 * 1024 * 1024;
@@ -20,6 +21,13 @@ export const MAX_CACHED_CHARS = 8 * 1024 * 1024;
  * about 64 bytes in that copy, against 3 characters of JSON text.
  */
 export const JSON_VALUE_CHARS = 32;
+
+/**
+ * Characters charged for each character of a regular expression's source in a cached schema
+ * (`pattern`, `patternProperties`). V8 keeps compiled code for a regular expression once it has
+ * run, up to about 1.7 KB per source character for Unicode property escapes such as `\p{L}`.
+ */
+export const REGEXP_SOURCE_CHARS = 1024;
 
 /** The result of validating data against a JSON Schema. */
 export interface SchemaValidationResult {
@@ -154,18 +162,30 @@ function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: 
   // schema and its subschemas, but not for the meta-schema, which is compiled for every instance.
   // Record every environment the instance compiles, so state Ajv keeps between calls can be
   // reset. That includes meta-schemas, whose functions run when a schema references one.
+  // Regular expressions are built while a function's code is generated, so their charge is
+  // held until that function's code is processed, and dropped for meta-schema functions.
   let size = cacheable.size;
+  let regExpChars = 0;
   const compiled: SchemaEnv[] = [];
+  const regExp = Object.assign(
+    (source: string, flags: string) => {
+      regExpChars += source.length * REGEXP_SOURCE_CHARS;
+      return new RegExp(source, flags);
+    },
+    { code: "new RegExp" },
+  );
   const ajv = new Ajv({
     ...AJV_OPTIONS,
     code: {
+      regExp,
       process: (code, env) => {
         if (env) {
           compiled.push(env);
         }
         if (!env?.root.meta) {
-          size += code.length;
+          size += code.length + regExpChars;
         }
+        regExpChars = 0;
         return code;
       },
     },
@@ -224,7 +244,6 @@ function resetCallState(entry: CacheEntry): void {
 export function validateWithSchema(schema: AnySchema, data: unknown): SchemaValidationResult {
   const { validate, entry } = getValidator(schema);
   try {
-    // A schema with `$async: true` returns a promise here; it is passed through unchanged.
     const valid = validate(data) as boolean;
     return { valid, errors: validate.errors };
   } finally {
