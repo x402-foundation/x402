@@ -68,7 +68,7 @@ func TestBuildClientTransaction(t *testing.T) {
 		require.NotNil(t, atCeiling)
 
 		_, err = BuildClientTransaction(version, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, MaxComputeUnitPriceMicrolamports+1)
-		require.ErrorContains(t, err, "compute unit price must be in", "version %d", version)
+		require.ErrorContains(t, err, "computeUnitPriceMicroLamports must be in", "version %d", version)
 	}
 }
 

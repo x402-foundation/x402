@@ -195,7 +195,7 @@ func BuildClientTransaction(
 ) (*solana.Transaction, error) {
 	if priceMicroLamports > MaxComputeUnitPriceMicrolamports {
 		return nil, fmt.Errorf(
-			"compute unit price must be in [0, %d] microlamports, received %d",
+			"computeUnitPriceMicroLamports must be in [0, %d], received %d",
 			MaxComputeUnitPriceMicrolamports, priceMicroLamports,
 		)
 	}
