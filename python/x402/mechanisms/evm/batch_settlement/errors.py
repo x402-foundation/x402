@@ -27,6 +27,8 @@ ERR_CUMULATIVE_AMOUNT_MISMATCH = "invalid_batch_settlement_evm_cumulative_amount
 
 ERR_INSUFFICIENT_BALANCE = "invalid_batch_settlement_evm_insufficient_balance"
 
+ERR_WITHDRAWAL_PENDING = "invalid_batch_settlement_evm_withdrawal_pending"
+
 ERR_DEPOSIT_PAYLOAD = "invalid_batch_settlement_evm_deposit_payload"
 ERR_DEPOSIT_SIMULATION_FAILED = "invalid_batch_settlement_evm_deposit_simulation_failed"
 ERR_DEPOSIT_BELOW_MIN_DEPOSIT = "invalid_batch_settlement_evm_deposit_below_min_deposit"

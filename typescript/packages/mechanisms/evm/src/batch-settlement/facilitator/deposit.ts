@@ -34,6 +34,7 @@ import {
   validateChannelConfig,
   verifyBatchSettlementVoucherTypedData,
 } from "./utils";
+import { withdrawalPendingResponse } from "./voucher";
 import {
   buildEip3009DepositCollectorData,
   getEip3009DepositCollectorAddress,
@@ -315,6 +316,16 @@ async function verifySharedDepositState(
   const [, wdInitiatedAt] = wdRes.result as [bigint, bigint];
   const refundNonceVal = rnRes.result as bigint;
   const depositAmount = BigInt(deposit.amount);
+  const preState: ChannelState = {
+    balance: chBalance,
+    totalClaimed: chTotalClaimed,
+    withdrawRequestedAt: Number(wdInitiatedAt),
+    refundNonce: refundNonceVal,
+  };
+
+  if (preState.withdrawRequestedAt !== 0) {
+    return { ok: false, response: withdrawalPendingResponse(voucher.channelId, payer, preState) };
+  }
 
   if (payerBalance < depositAmount) {
     return {
@@ -346,12 +357,7 @@ async function verifySharedDepositState(
     chainId,
     depositAmount,
     payer,
-    preState: {
-      balance: chBalance,
-      totalClaimed: chTotalClaimed,
-      withdrawRequestedAt: Number(wdInitiatedAt),
-      refundNonce: refundNonceVal,
-    },
+    preState,
   };
 }
 
@@ -541,6 +547,9 @@ export async function settleDeposit(
       transaction: "",
       network: requirements.network,
       payer: verified.payer,
+      ...(reason === Errors.ErrWithdrawalPending
+        ? { extra: { channelState: verified.extra } }
+        : {}),
     };
   }
 

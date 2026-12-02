@@ -169,14 +169,17 @@ export function paymentResponseExtra(extra: {
 }
 
 /**
- * Whether a refund landed after the snapshot was read.
+ * Whether a refund or an onchain resync landed after the snapshot was read.
  *
  * @param snapshot - Escrow snapshot captured at verify.
  * @param stored - Channel record currently in storage.
- * @returns True when the stored refund nonce is ahead of the snapshot.
+ * @returns True when the stored refund nonce or onchain sync time is ahead of the snapshot.
  */
-function snapshotPredatesRefund(snapshot: Channel, stored: Channel): boolean {
-  return snapshot.refundNonce < stored.refundNonce;
+function snapshotStale(snapshot: Channel, stored: Channel): boolean {
+  return (
+    snapshot.refundNonce < stored.refundNonce ||
+    (!!snapshot.onchainSyncedAt && (stored.onchainSyncedAt ?? 0) > snapshot.onchainSyncedAt)
+  );
 }
 
 /**
@@ -222,7 +225,7 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
     }
 
     const mirror =
-      !input.localVerify && resolvedSnapshot && !snapshotPredatesRefund(resolvedSnapshot, base)
+      !input.localVerify && resolvedSnapshot && !snapshotStale(resolvedSnapshot, base)
         ? resolvedSnapshot
         : undefined;
     const balance = mirror ? mirror.balance : base.balance;

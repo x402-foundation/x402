@@ -1,0 +1,1 @@
+Batch-settlement self-managed claims no longer stall on one unclaimable channel: a batch that fails simulation is split to isolate it, its row is resynced from the `extra.channelState` the facilitator now returns, and later claims are capped at the channel balance.

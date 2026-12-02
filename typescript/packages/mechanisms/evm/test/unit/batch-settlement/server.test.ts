@@ -1678,6 +1678,101 @@ describe("BatchSettlementEvmScheme — two-phase reservation (security)", () => 
     expect(JSON.stringify(await storage.get(channelId))).toBe(before);
   });
 
+  describe("pending withdrawal", () => {
+    const pendingWithdrawAt = 1_700_000_000;
+    const pendingExtra = {
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: pendingWithdrawAt,
+      refundNonce: "0",
+    };
+
+    async function seedStored(channelId: string, config: ChannelConfig): Promise<void> {
+      await storeChannel(storage, channelId, {
+        channelId,
+        channelConfig: config,
+        chargedCumulativeAmount: "1000",
+        signedMaxClaimable: "1000",
+        signature: "0xabcd",
+        balance: "10000",
+        totalClaimed: "0",
+        withdrawRequestedAt: 0,
+        refundNonce: 0,
+        lastRequestTimestamp: 7,
+      });
+    }
+
+    it.each([
+      [
+        "voucher rejected by the facilitator",
+        "voucher",
+        { isValid: false, invalidReason: Errors.ErrWithdrawalPending, extra: pendingExtra },
+        false,
+      ],
+      [
+        "voucher admitted by the facilitator",
+        "voucher",
+        { isValid: true, payer: PAYER, extra: pendingExtra },
+        true,
+      ],
+      [
+        "deposit admitted by the facilitator",
+        "deposit",
+        { isValid: true, payer: PAYER, extra: pendingExtra },
+        true,
+      ],
+    ] as const)(
+      "%s mirrors withdrawRequestedAt and releases the lock",
+      async (_name, kind, result, wantAbort) => {
+        const config = buildChannelConfig();
+        const channelId = computeChannelId(config);
+        await seedStored(channelId, config);
+        const payload =
+          kind === "voucher"
+            ? await buildSignedVoucherPayload(channelId, "2000", config)
+            : buildDepositPayload(channelId, config, "10000", "2000");
+        const requirements = makeRequirements({ amount: "1000" });
+        expect(await runBeforeVerify(server, payload, requirements)).toBeUndefined();
+
+        const directive = await server.schemeHooks.onAfterVerify!({
+          paymentPayload: payload,
+          requirements,
+          result: result as VerifyResponse,
+        } as never);
+
+        if (wantAbort) {
+          expect(directive).toMatchObject({ abort: true, reason: Errors.ErrWithdrawalPending });
+        } else {
+          expect(directive).toBeUndefined();
+        }
+        expect(await storage.get(channelId)).toMatchObject({
+          withdrawRequestedAt: pendingWithdrawAt,
+          chargedCumulativeAmount: "1000",
+        });
+        expect(await storage.isHeld(channelId)).toBe(false);
+      },
+    );
+
+    it("still admits a refund while a withdrawal is pending", async () => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      const payload = buildRefundPayload(channelId, "0", config);
+      const requirements = makeRequirements({ amount: "0" });
+      await runBeforeVerify(server, payload, requirements);
+
+      const directive = await server.schemeHooks.onAfterVerify!({
+        paymentPayload: payload,
+        requirements,
+        result: { isValid: true, payer: PAYER, extra: pendingExtra } as VerifyResponse,
+      } as never);
+
+      expect(directive).toMatchObject({ skipHandler: true });
+      expect(server.readRequestContext(payload)?.channelSnapshot?.withdrawRequestedAt).toBe(
+        pendingWithdrawAt,
+      );
+    });
+  });
+
   it("clears a committed reservation when a later extension aborts verification", async () => {
     const config = buildChannelConfig();
     const channelId = computeChannelId(config);

@@ -311,6 +311,39 @@ describe("voucherStore helpers — commitVoucherCharge", () => {
       refundNonce: 1,
     });
   });
+
+  it("rejects a charge when an onchain resync landed after the snapshot was taken", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () =>
+      baseChannel({ balance: "2001", totalClaimed: "2000", onchainSyncedAt: 200 }),
+    );
+    const result = await commitVoucherCharge(storage, CHANNEL_ID, {
+      increment: 500n,
+      signedCap: 3000n,
+      voucher: { maxClaimableAmount: "2500", signature: "0xbbb" },
+      snapshot: baseChannel({ balance: "10000", onchainSyncedAt: 100 }),
+    });
+    expect(result).toEqual({ status: "balance_exceeded", charged: "2500" });
+    expect(await storage.get(CHANNEL_ID)).toMatchObject({
+      chargedCumulativeAmount: "2000",
+      balance: "2001",
+    });
+  });
+
+  it("adopts a snapshot newer than the stored onchain sync", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () =>
+      baseChannel({ balance: "2400", onchainSyncedAt: 100 }),
+    );
+    const result = await commitVoucherCharge(storage, CHANNEL_ID, {
+      increment: 500n,
+      signedCap: 3000n,
+      voucher: { maxClaimableAmount: "2500", signature: "0xbbb" },
+      snapshot: baseChannel({ balance: "10000", onchainSyncedAt: 200 }),
+    });
+    expect(result.status).toBe("committed");
+    expect(await storage.get(CHANNEL_ID)).toMatchObject({ balance: "10000" });
+  });
 });
 
 describe("voucherStore helpers — response extras", () => {

@@ -18,6 +18,7 @@ try:
         ERR_MISSING_CHANNEL,
         ERR_VERIFICATION_STATE_UNAVAILABLE,
         ERR_VOUCHER_STORE_UNAVAILABLE,
+        ERR_WITHDRAWAL_PENDING,
     )
     from x402.mechanisms.evm.batch_settlement.server.scheme import (
         BatchSettlementEvmScheme,
@@ -35,6 +36,7 @@ try:
         PendingRequest,
     )
     from x402.mechanisms.evm.batch_settlement.server.verify import (
+        _is_onchain_state_fresh,
         handle_after_verify,
         handle_before_verify,
         handle_enrich_payment_required_response,
@@ -54,6 +56,7 @@ try:
         AbortResult,
         SettleContext,
         SettleResultContext,
+        SkipHandlerResult,
         SkipSettleResult,
         VerifyContext,
         VerifyResultContext,
@@ -87,11 +90,12 @@ def _voucher_payload(
     max_claimable: str = "100",
     *,
     channel_id: str | None = None,
+    payload_type: str = "voucher",
 ) -> PaymentPayload:
     return PaymentPayload(
         x402_version=2,
         payload={
-            "type": "voucher",
+            "type": payload_type,
             "channelConfig": _channel_config().to_dict(),
             "voucher": {
                 "channelId": channel_id or _channel_id(),
@@ -518,6 +522,112 @@ class TestHandleAfterVerify:
         )
         assert isinstance(out, AbortResult)
         assert out.reason == ERR_VERIFICATION_STATE_UNAVAILABLE
+
+
+_PENDING_WITHDRAW_AT = 1_700_000_000
+
+
+def _pending_withdrawal_extra() -> dict:
+    return {
+        "balance": "900",
+        "totalClaimed": "100",
+        "withdrawRequestedAt": _PENDING_WITHDRAW_AT,
+        "refundNonce": "0",
+    }
+
+
+class TestHandleAfterVerifyPendingWithdrawal:
+    @pytest.mark.parametrize(
+        ("payload", "result", "want_abort"),
+        [
+            pytest.param(
+                lambda: _voucher_payload(max_claimable="200"),
+                VerifyResponse(
+                    is_valid=False,
+                    invalid_reason=ERR_WITHDRAWAL_PENDING,
+                    extra=_pending_withdrawal_extra(),
+                ),
+                False,
+                id="voucher rejected by facilitator",
+            ),
+            pytest.param(
+                lambda: _voucher_payload(max_claimable="200"),
+                VerifyResponse(is_valid=True, payer="0xpayer", extra=_pending_withdrawal_extra()),
+                True,
+                id="voucher admitted by facilitator",
+            ),
+            pytest.param(
+                lambda: _deposit_payload("500", "200"),
+                VerifyResponse(is_valid=True, payer="0xpayer", extra=_pending_withdrawal_extra()),
+                True,
+                id="deposit admitted by facilitator",
+            ),
+        ],
+    )
+    def test_mirrors_withdraw_requested_at_without_reserving(self, payload, result, want_abort):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = payload()
+        requirements = _requirements(amount="100")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(payment_payload=payload, requirements=requirements, result=result),
+        )
+
+        if want_abort:
+            assert isinstance(out, AbortResult)
+            assert out.reason == ERR_WITHDRAWAL_PENDING
+        else:
+            assert out is None
+            assert scheme.take_request_context(payload) is None
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.charged_cumulative_amount == "100"
+        assert ch.pending_request is None
+
+    def test_refund_is_still_admitted(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = _voucher_payload("100", payload_type="refund")
+        requirements = _requirements(amount="0")
+        handle_before_verify(
+            scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+        )
+
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=VerifyResponse(
+                    is_valid=True, payer="0xpayer", extra=_pending_withdrawal_extra()
+                ),
+            ),
+        )
+
+        assert isinstance(out, SkipHandlerResult)
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.pending_request is not None
+
+    def test_cached_state_with_pending_withdrawal_is_never_fresh(self):
+        now = int(time.time() * 1000)
+        ch = Channel(
+            channel_id=_channel_id(),
+            channel_config=_channel_config(),
+            onchain_synced_at=now,
+        )
+        assert _is_onchain_state_fresh(ch, 60_000, now)
+        assert not _is_onchain_state_fresh(ch, 0, now)
+        ch.withdraw_requested_at = _PENDING_WITHDRAW_AT
+        assert not _is_onchain_state_fresh(ch, 60_000, now)
 
 
 class TestHandleVerifyFailure:

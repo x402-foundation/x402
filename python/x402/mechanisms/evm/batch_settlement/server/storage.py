@@ -187,6 +187,24 @@ class InMemoryChannelStorage:
                 return ChannelUpdateResult(channel=next_ch.copy(), status="updated")
 
 
+def raise_withdraw_requested_at(storage: ChannelStorage, channel_id: str, at: int) -> None:
+    """Raise an existing row's ``withdraw_requested_at`` to ``at``.
+
+    A missing row, a non-positive ``at``, or an equal or later stored value is left unchanged.
+    """
+    if at <= 0:
+        return
+
+    def update(current: Channel | None) -> Channel | None:
+        if current is None or current.withdraw_requested_at >= at:
+            return current
+        next_ch = current.copy()
+        next_ch.withdraw_requested_at = at
+        return next_ch
+
+    storage.update_channel(channel_id, update)
+
+
 __all__ = [
     "Channel",
     "ChannelStorage",
@@ -194,4 +212,5 @@ __all__ = [
     "ChannelUpdateResult",
     "InMemoryChannelStorage",
     "PendingRequest",
+    "raise_withdraw_requested_at",
 ]

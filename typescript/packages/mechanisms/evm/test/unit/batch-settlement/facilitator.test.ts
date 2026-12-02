@@ -484,6 +484,38 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyVoucher", () => {
     expect(result.extra?.totalClaimed).toBe("0");
   });
 
+  it("rejects a voucher with WithdrawalPending and the channel snapshot while a withdrawal is pending", async () => {
+    const signer = buildSigner();
+    mockedMulticall.mockResolvedValue(channelRead(10000n, 0n, 1_700_000_000n));
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer);
+    const { payload, channelId } = makeVoucherPayload();
+
+    const result = await scheme.verify(payload, makeRequirements());
+    expect(result).toMatchObject({
+      isValid: false,
+      invalidReason: Errors.ErrWithdrawalPending,
+      payer: PAYER,
+      extra: { channelId, balance: "10000", withdrawRequestedAt: 1_700_000_000 },
+    });
+  });
+
+  it("still verifies a refund while a withdrawal is pending", async () => {
+    const signer = buildSigner();
+    mockedMulticall.mockResolvedValue(channelRead(10000n, 1000n, 1_700_000_000n));
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer);
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    const payload = envelopeRefund({
+      type: "refund",
+      channelConfig: config,
+      voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdead" },
+    });
+
+    const result = await scheme.verify(payload, makeRequirements({ amount: "0" }));
+    expect(result.isValid).toBe(true);
+    expect(result.extra?.withdrawRequestedAt).toBe(1_700_000_000);
+  });
+
   it("returns InvalidVoucherSignature when isValidSignature returns failure", async () => {
     const signer = buildSigner({
       readContract: vi.fn().mockImplementation(async (args: { functionName: string }) => {
@@ -584,10 +616,10 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyVoucher", () => {
     }
   }
 
-  function channelRead(balance: bigint, totalClaimed = 0n) {
+  function channelRead(balance: bigint, totalClaimed = 0n, withdrawRequestedAt = 0n) {
     return [
       { status: "success" as const, result: [balance, totalClaimed] },
-      { status: "success" as const, result: [0n, 0n] },
+      { status: "success" as const, result: [0n, withdrawRequestedAt] },
       { status: "success" as const, result: 0n },
     ];
   }
@@ -841,6 +873,25 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyDeposit", () => {
     expect(result.isValid).toBe(true);
     expect(result.payer).toBe(PAYER);
     expect(result.extra?.channelId).toBe(channelId);
+  });
+
+  it("rejects a deposit with WithdrawalPending and the channel snapshot while a withdrawal is pending", async () => {
+    const signer = buildSigner();
+    mockedMulticall.mockResolvedValue([
+      { status: "success", result: [500n, 0n] },
+      { status: "success", result: 1_000_000n },
+      { status: "success", result: [500n, 1_700_000_000n] },
+      { status: "success", result: 0n },
+    ]);
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer);
+    const { payload, channelId } = buildDeposit();
+
+    const result = await scheme.verify(payload, makeRequirements());
+    expect(result).toMatchObject({
+      isValid: false,
+      invalidReason: Errors.ErrWithdrawalPending,
+      extra: { channelId, balance: "500", withdrawRequestedAt: 1_700_000_000 },
+    });
   });
 
   it("returns CumulativeAmountBelowClaimed when the voucher advances totalClaimed by less than the price", async () => {
@@ -1605,6 +1656,26 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
     );
   });
 
+  it("fails a deposit settle with WithdrawalPending and extra.channelState before broadcasting", async () => {
+    const { channelId, dp } = buildEip3009Deposit();
+    const signer = buildSigner();
+    mockedMulticall.mockResolvedValueOnce([
+      { status: "success", result: [500n, 0n] },
+      { status: "success", result: 1_000_000n },
+      { status: "success", result: [500n, 1_700_000_000n] },
+      { status: "success", result: 0n },
+    ]);
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer);
+
+    const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
+    expect(result).toMatchObject({
+      success: false,
+      errorReason: Errors.ErrWithdrawalPending,
+      extra: { channelState: { channelId, withdrawRequestedAt: 1_700_000_000 } },
+    });
+    expect(signer.writeContract).not.toHaveBeenCalled();
+  });
+
   it("takes the balance from Deposited and the other fields from the verify snapshot, with no read after the receipt", async () => {
     const { channelId, dp } = buildEip3009Deposit();
     const depositedNewBalance = "12345";
@@ -1616,7 +1687,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
     mockedMulticall.mockResolvedValueOnce([
       { status: "success", result: [500n, 200n] },
       { status: "success", result: 1_000_000n },
-      { status: "success", result: [100n, 1234n] },
+      { status: "success", result: [0n, 0n] },
       { status: "success", result: 3n },
     ]);
     const scheme = new BatchSettlementEvmScheme(signer, authorizer);
@@ -1629,7 +1700,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
         channelId,
         balance: depositedNewBalance,
         totalClaimed: "200",
-        withdrawRequestedAt: 1234,
+        withdrawRequestedAt: 0,
         refundNonce: "3",
       },
     });
@@ -1648,7 +1719,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — settle routing", () => {
     mockedMulticall.mockResolvedValueOnce([
       { status: "success", result: [500n, 200n] },
       { status: "success", result: 1_000_000n },
-      { status: "success", result: [100n, 1234n] },
+      { status: "success", result: [0n, 0n] },
       { status: "success", result: 3n },
     ]);
     const scheme = new BatchSettlementEvmScheme(signer, authorizer);

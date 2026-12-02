@@ -142,6 +142,29 @@ export function isChannelLockStorage(value: object): value is ChannelLockStorage
 }
 
 /**
+ * Raises an existing row's `withdrawRequestedAt` to `at`.
+ * A missing row, a non-positive `at`, or an equal or later stored value is left unchanged.
+ *
+ * @param storage - Channel store.
+ * @param channelId - Channel to update.
+ * @param at - Onchain `withdrawRequestedAt` to mirror.
+ */
+export async function raiseWithdrawRequestedAt<T extends Channel>(
+  storage: ChannelStorage<T>,
+  channelId: string,
+  at: number,
+): Promise<void> {
+  if (at <= 0) {
+    return;
+  }
+  await storage.updateChannel(channelId, current =>
+    !current || current.withdrawRequestedAt >= at
+      ? current
+      : { ...current, withdrawRequestedAt: at },
+  );
+}
+
+/**
  * Returns a shallow copy of a channel record.
  *
  * @param record - Stored channel record.

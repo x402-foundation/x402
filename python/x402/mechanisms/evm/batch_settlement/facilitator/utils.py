@@ -47,6 +47,16 @@ from ..utils import (
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 
 
+def to_channel_state_extra(channel_id: str, state: ChannelState) -> dict[str, Any]:
+    return {
+        "channelId": channel_id,
+        "balance": str(state.balance),
+        "totalClaimed": str(state.total_claimed),
+        "withdrawRequestedAt": state.withdraw_requested_at,
+        "refundNonce": str(state.refund_nonce),
+    }
+
+
 def to_contract_channel_config(config: ChannelConfig) -> tuple:
     """Normalize a ChannelConfig into the checksummed-address tuple expected by the contract."""
     return (
@@ -251,6 +261,7 @@ def _unpack_pair(value: Any) -> tuple[int, int]:
 
 __all__ = [
     "ZERO_ADDRESS",
+    "to_channel_state_extra",
     "to_contract_channel_config",
     "channel_ids_equal",
     "erc3009_authorization_time_invalid_reason",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -17,6 +18,7 @@ from ..errors import (
     ERR_DEPOSIT_BELOW_MIN_DEPOSIT,
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_VERIFICATION_STATE_UNAVAILABLE,
+    ERR_WITHDRAWAL_PENDING,
 )
 from ..facilitator.utils import validate_channel_config, verify_batch_settlement_voucher_typed_data
 from ..types import (
@@ -25,12 +27,12 @@ from ..types import (
     is_voucher_payload,
 )
 from ..utils import channel_id_binding_error, normalize_channel_id
-from .storage import Channel, PendingRequest
+from .storage import Channel, PendingRequest, raise_withdraw_requested_at
 from .utils import read_extra_number, read_extra_string
 
 if TYPE_CHECKING:
     from .....interfaces import SchemePaymentRequiredContext
-    from .....schemas import PaymentRequirements
+    from .....schemas import PaymentPayload, PaymentRequirements
     from .....schemas.hooks import (
         AbortResult,
         SkipHandlerResult,
@@ -40,6 +42,8 @@ if TYPE_CHECKING:
         VerifyResultContext,
     )
     from .scheme import BatchSettlementEvmScheme
+
+_logger = logging.getLogger(__name__)
 
 # Framework cleanup hooks clear pending reservations for normal failures.
 # This bounded TTL releases channels when cleanup cannot run or complete.
@@ -123,6 +127,10 @@ def _build_provisional_channel(
 
 
 def _is_onchain_state_fresh(channel: Channel, ttl_ms: int, now_ms: int) -> bool:
+    # A pending withdrawal is never fresh: finalizeWithdraw can lower the balance once
+    # withdrawDelay elapses, which may be before the ttl does.
+    if ttl_ms <= 0 or channel.withdraw_requested_at != 0:
+        return False
     return channel.onchain_synced_at is not None and now_ms - channel.onchain_synced_at <= ttl_ms
 
 
@@ -295,7 +303,16 @@ def handle_after_verify(
     requirements = ctx.requirements
     result = ctx.result
 
-    if not result.is_valid or not result.payer:
+    if not result.is_valid:
+        if result.invalid_reason == ERR_WITHDRAWAL_PENDING:
+            _mirror_withdraw_requested_at(
+                scheme,
+                payment_payload,
+                read_extra_number(result.extra, "withdrawRequestedAt", 0),
+            )
+        scheme.clear_pending_request(payment_payload)
+        return None
+    if not result.payer:
         return None
 
     raw = payment_payload.payload
@@ -328,6 +345,12 @@ def handle_after_verify(
     request_context = scheme.read_request_context(payment_payload)
     if request_context is None or not request_context.pending_id:
         return _verification_state_unavailable()
+    if not is_refund_voucher and withdraw_requested_at != 0:
+        _mirror_withdraw_requested_at(scheme, payment_payload, withdraw_requested_at)
+        return AbortResult(
+            reason=ERR_WITHDRAWAL_PENDING,
+            message="Channel has a pending withdrawal",
+        )
     pending_id = request_context.pending_id
     local_verify = request_context.local_verify
 
@@ -412,6 +435,21 @@ def handle_after_verify(
         )
 
     return None
+
+
+def _mirror_withdraw_requested_at(
+    scheme: BatchSettlementEvmScheme, payment_payload: PaymentPayload, at: int
+) -> None:
+    request_context = scheme.read_request_context(payment_payload)
+    channel_id = request_context.channel_id if request_context else None
+    if not channel_id:
+        return
+    try:
+        raise_withdraw_requested_at(scheme.get_storage(), channel_id, at)
+    except Exception as e:
+        _logger.warning(
+            "batch-settlement: mirror pending withdrawal for channel %s failed: %s", channel_id, e
+        )
 
 
 def handle_verify_failure(scheme: BatchSettlementEvmScheme, ctx: VerifyFailureContext) -> None:
