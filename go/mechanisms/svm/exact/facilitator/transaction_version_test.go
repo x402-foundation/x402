@@ -3,6 +3,7 @@ package facilitator
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -246,6 +247,7 @@ func TestExactSvmScheme_VerifyRejectsVersion1Violations(t *testing.T) {
 	cuLimit, err := computebudget.NewSetComputeUnitLimitInstructionBuilder().SetUnits(20_000).ValidateAndBuild()
 	require.NoError(t, err)
 	maxComputeUnits := uint32(10_000)
+	aboveSpecCap := uint64(svm.MaxComputeUnitPriceMicrolamports) * 2
 	// 5 lamports per CU at 20,000 CU is exactly the default Path 1 cap.
 	atCap := uint64(svm.MaxComputeUnitPriceMicrolamports) * uint64(svm.DefaultComputeUnitLimit) / 1_000_000
 
@@ -271,6 +273,12 @@ func TestExactSvmScheme_VerifyRejectsVersion1Violations(t *testing.T) {
 		},
 		{name: "heap size requested", config: v1ExactConfig().WithHeapSize(64 * 1024), reason: ErrTransactionV1HeapSize},
 		{name: "priorityFee one lamport over the cap", config: v1ExactConfig().WithPriorityFee(atCap + 1), reason: ErrComputePriceInstructionTooHigh},
+		{
+			name:   "priorityFee over the spec maximum under an operator cap above it",
+			config: v1ExactConfig().WithPriorityFee(atCap + 1),
+			cfg:    &Config{MaxPriorityFeeMicroLamports: &aboveSpecCap},
+			reason: ErrComputePriceInstructionTooHigh,
+		},
 		{name: "priorityFee near u64 max cannot wrap", config: v1ExactConfig().WithPriorityFee(math.MaxUint64), reason: ErrComputePriceInstructionTooHigh},
 		{
 			name:   "unknown optional instruction",
@@ -380,5 +388,73 @@ func TestExactSvmScheme_VerifyEnforcesTheSizeLimitOfTheMessageVersion(t *testing
 		require.True(t, errors.As(err, &verifyErr), "version %d, %d bytes: %v", test.version, test.size, err)
 		assert.Equal(t, ErrTransactionSizeExceeded, verifyErr.InvalidReason)
 		assert.Zero(t, signer.simulateCalls)
+	}
+}
+
+func TestExactSvmScheme_VerifyAcceptsAZeroComputeUnitPriceFromTheClientBuilder(t *testing.T) {
+	for _, version := range []solana.MessageVersion{solana.MessageVersionV0, solana.MessageVersionV1} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			f := buildExactFixture(t)
+			owner := f.ownerKey.PublicKey()
+			sourceATA, _, err := solana.FindAssociatedTokenAddress(owner, f.mint)
+			require.NoError(t, err)
+			transferIx, err := token.NewTransferCheckedInstructionBuilder().
+				SetAmount(1000).
+				SetDecimals(6).
+				SetSourceAccount(sourceATA).
+				SetMintAccount(f.mint).
+				SetDestinationAccount(f.destATA).
+				SetOwnerAccount(owner).
+				ValidateAndBuild()
+			require.NoError(t, err)
+
+			tx, err := svm.BuildClientTransactionWithPriceInstruction(
+				version, f.facilitatorAddr, f.tx.Message.RecentBlockhash,
+				[]solana.Instruction{transferIx, memoInstruction("nonce")},
+				svm.DefaultComputeUnitLimit, 0,
+			)
+			require.NoError(t, err)
+			signTransaction(t, tx, f.ownerKey)
+			encoded, err := svm.EncodeTransaction(tx)
+			require.NoError(t, err)
+			f.payload.Payload = (&svm.ExactSvmPayload{Transaction: encoded}).ToMap()
+
+			resp, _, err := verifyFixture(t, f)
+			require.NoError(t, err)
+			assert.True(t, resp.IsValid)
+		})
+	}
+}
+
+func TestExactSvmScheme_VerifyClampsAnOperatorPriceCapToTheSpecMaximum(t *testing.T) {
+	aboveSpecCap := uint64(svm.MaxComputeUnitPriceMicrolamports) * 2
+	for _, test := range []struct {
+		name  string
+		price uint64
+		valid bool
+	}{
+		{name: "at the spec maximum", price: svm.MaxComputeUnitPriceMicrolamports, valid: true},
+		{name: "above the spec maximum", price: svm.MaxComputeUnitPriceMicrolamports + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := buildExactFixture(t)
+			price := f.tx.Message.Instructions[1].Data
+			require.Equal(t, byte(3), price[0])
+			binary.LittleEndian.PutUint64(price[1:9], test.price)
+			signTransaction(t, f.tx, f.ownerKey)
+			encoded, err := svm.EncodeTransaction(f.tx)
+			require.NoError(t, err)
+			f.payload.Payload = (&svm.ExactSvmPayload{Transaction: encoded}).ToMap()
+
+			resp, _, err := verifyFixture(t, f, &Config{MaxPriorityFeeMicroLamports: &aboveSpecCap})
+			if test.valid {
+				require.NoError(t, err)
+				assert.True(t, resp.IsValid)
+				return
+			}
+			var ve *x402.VerifyError
+			require.True(t, errors.As(err, &ve), "%v", err)
+			assert.Equal(t, ErrComputePriceInstructionTooHigh, ve.InvalidReason)
+		})
 	}
 }

@@ -193,6 +193,33 @@ func BuildClientTransaction(
 	computeUnitLimit uint32,
 	priceMicroLamports uint64,
 ) (*solana.Transaction, error) {
+	return buildClientTransaction(version, feePayer, blockhash, instructions, computeUnitLimit, priceMicroLamports, false)
+}
+
+// BuildClientTransactionWithPriceInstruction is BuildClientTransaction for
+// verifiers that require a SetComputeUnitPrice instruction in version 0 (the
+// exact scheme): a zero price is emitted as SetComputeUnitPrice(0) rather than
+// omitted.
+func BuildClientTransactionWithPriceInstruction(
+	version solana.MessageVersion,
+	feePayer solana.PublicKey,
+	blockhash solana.Hash,
+	instructions []solana.Instruction,
+	computeUnitLimit uint32,
+	priceMicroLamports uint64,
+) (*solana.Transaction, error) {
+	return buildClientTransaction(version, feePayer, blockhash, instructions, computeUnitLimit, priceMicroLamports, true)
+}
+
+func buildClientTransaction(
+	version solana.MessageVersion,
+	feePayer solana.PublicKey,
+	blockhash solana.Hash,
+	instructions []solana.Instruction,
+	computeUnitLimit uint32,
+	priceMicroLamports uint64,
+	alwaysSetPrice bool,
+) (*solana.Transaction, error) {
 	if priceMicroLamports > MaxComputeUnitPriceMicrolamports {
 		return nil, fmt.Errorf(
 			"computeUnitPriceMicroLamports must be in [0, %d], received %d",
@@ -222,13 +249,12 @@ func BuildClientTransaction(
 			}
 			budget = append(budget, limitIx)
 		}
-		if priceMicroLamports > 0 {
-			priceIx, err := computebudget.NewSetComputeUnitPriceInstructionBuilder().
+		if priceMicroLamports > 0 || alwaysSetPrice {
+			// Build, not ValidateAndBuild: the builder's validation reads a zero
+			// price as unset.
+			priceIx := computebudget.NewSetComputeUnitPriceInstructionBuilder().
 				SetMicroLamports(priceMicroLamports).
-				ValidateAndBuild()
-			if err != nil {
-				return nil, fmt.Errorf("failed to build compute price instruction: %w", err)
-			}
+				Build()
 			budget = append(budget, priceIx)
 		}
 		return solana.NewTransaction(

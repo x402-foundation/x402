@@ -37,6 +37,14 @@ func TestBuildClientTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, v0NoBudget.Message.Instructions, 1, "zero values omit both ComputeBudget instructions")
 
+	v0ZeroPrice, err := BuildClientTransactionWithPriceInstruction(solana.MessageVersionV0, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, 0)
+	require.NoError(t, err)
+	require.Len(t, v0ZeroPrice.Message.Instructions, 3, "SetComputeUnitLimit + SetComputeUnitPrice(0) + memo")
+	priceData := v0ZeroPrice.Message.Instructions[1].Data
+	require.Len(t, priceData, 9)
+	assert.Equal(t, byte(3), priceData[0])
+	assert.Equal(t, make([]byte, 8), []byte(priceData[1:]))
+
 	v1, err := BuildClientTransaction(solana.MessageVersionV1, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, 1)
 	require.NoError(t, err)
 	assert.Equal(t, solana.MessageVersionV1, v1.Message.GetVersion())

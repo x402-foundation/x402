@@ -1,0 +1,3 @@
+kind: fixed
+body: 'The SVM exact facilitator clamps `Config.MaxPriorityFeeMicroLamports` to the spec maximum (`svm.MaxComputeUnitPriceMicrolamports`, 5,000,000) on the static path, so a configured cap above it no longer admits a compute-unit price or version-1 priority fee over the spec limit.'
+time: 2026-12-02T19:10:00Z

@@ -554,10 +554,9 @@ func TestComputeBudgetUsesTheConfiguredComputeUnitPrice(t *testing.T) {
 		name      string
 		price     *uint64
 		wantPrice uint64
-		wantIx    bool
 	}{
-		{name: "configured price", price: &price, wantPrice: price, wantIx: true},
-		{name: "zero omits the price instruction", price: &zero},
+		{name: "configured price", price: &price, wantPrice: price},
+		{name: "zero keeps the price instruction, which the exact verifier requires", price: &zero},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -575,7 +574,7 @@ func TestComputeBudgetUsesTheConfiguredComputeUnitPrice(t *testing.T) {
 					got, found = binary.LittleEndian.Uint64(ix.Data[1:9]), true
 				}
 			}
-			assert.Equal(t, test.wantIx, found)
+			assert.True(t, found)
 			assert.Equal(t, test.wantPrice, got)
 		})
 	}

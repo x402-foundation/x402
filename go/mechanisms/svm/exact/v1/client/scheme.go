@@ -191,7 +191,7 @@ func (c *ExactSvmSchemeV1) CreatePaymentPayload(
 	// Build the highest message version shared with extra.transactionVersions
 	// (version 0 when absent). Version 0 carries the compute budget as
 	// ComputeBudget instructions; version 1 carries it in the message config.
-	tx, err := svm.BuildClientTransaction(
+	tx, err := svm.BuildClientTransactionWithPriceInstruction(
 		version,
 		feePayer,
 		recentBlockhash,
