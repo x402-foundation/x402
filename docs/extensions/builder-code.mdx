@@ -299,19 +299,19 @@ Client                         Resource Server                Facilitator
   |                                  |                              |
   |<-- 402 PaymentRequired ----------|                              |
   |    extensions.builder-code:      |                              |
-  |      { a: "bc_my_app" }         |                              |
+  |      { info: { a: "bc_my_app" } }|                              |
   |                                  |                              |
   | (sign payment, echo a, attach s) |                              |
   |                                  |                              |
   |--- GET /weather + payment ------>|                              |
   |    extensions.builder-code:      |                              |
-  |      { a: "bc_my_app",          |                              |
-  |        s: ["bc_my_client"] }    |                              |
+  |      { info: { a: "bc_my_app",   |                              |
+  |        s: ["bc_my_client"] } }   |                              |
   |                                  |                              |
   |                                  |--- settle ------------------>|
   |                                  |    extensions.builder-code:  |
-  |                                  |      { a: "bc_my_app",      |
-  |                                  |        s: ["bc_my_client"] }|
+  |                                  |    { info: { a: "bc_my_app", |
+  |                                  |      s: ["bc_my_client"] } } |
   |                                  |                              |
   |                                  |    Facilitator adds w,       |
   |                                  |    encodes CBOR suffix,      |
@@ -412,7 +412,7 @@ facilitator.registerExtension(
 );
 ```
 
-Reads `a` and `s` from the payment payload at settlement time, adds `w`, appends its own `serviceCode` to `s` (deduped), includes `m` when the settling mechanism supplies settlement metadata, and encodes the ERC-8021 CBOR suffix. On v1 payloads, `a` is omitted from the suffix (the resource-server echo gate that validates `a` does not run on v1).
+Reads `a` and `s` from `extensions["builder-code"].info` at settlement time, adds `w`, appends its own `serviceCode` to `s` (deduped), includes `m` when the settling mechanism supplies settlement metadata, and encodes the ERC-8021 CBOR suffix. On v1 payloads, `a` is omitted from the suffix (the resource-server echo gate that validates `a` does not run on v1).
 
 The `m` field is written exclusively by the facilitator at settlement — it never appears in `PaymentRequired` or `PaymentPayload`, and the facilitator ignores any `m` found in a client payload. Keys inside `m` must start with `x402` and are defined by the scheme spec that emits them.
 

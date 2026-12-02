@@ -62,6 +62,15 @@ func signV1Tx(t *testing.T, tx *solana.Transaction, key solana.PrivateKey) {
 
 func buildV1Fixture(t *testing.T) (types.PaymentPayloadV1, types.PaymentRequirementsV1, solana.PublicKey, *solana.Transaction, solana.PrivateKey) {
 	t.Helper()
+	return buildV1FixtureWith(t, nil)
+}
+
+// buildV1FixtureWith is buildV1Fixture with `after` instructions, built from
+// the fee payer and token owner addresses, appended after TransferChecked.
+func buildV1FixtureWith(
+	t *testing.T, after func(feePayer, owner solana.PublicKey) []solana.Instruction,
+) (types.PaymentPayloadV1, types.PaymentRequirementsV1, solana.PublicKey, *solana.Transaction, solana.PrivateKey) {
+	t.Helper()
 	facilitatorAddr := solana.NewWallet().PublicKey()
 	ownerWallet := solana.NewWallet()
 	owner := ownerWallet.PublicKey()
@@ -86,9 +95,14 @@ func buildV1Fixture(t *testing.T) (types.PaymentPayloadV1, types.PaymentRequirem
 
 	blockhash, err := solana.HashFromBase58("5Tx8F3jgSHx21CbtjwmdaKPLM5tWmreWAnPrbqHomSJF")
 	require.NoError(t, err)
-	tx, err := solana.NewTransactionBuilder().
-		AddInstruction(cuLimit).AddInstruction(cuPrice).AddInstruction(transferIx).
-		SetRecentBlockHash(blockhash).SetFeePayer(facilitatorAddr).Build()
+	builder := solana.NewTransactionBuilder().
+		AddInstruction(cuLimit).AddInstruction(cuPrice).AddInstruction(transferIx)
+	if after != nil {
+		for _, ix := range after(facilitatorAddr, owner) {
+			builder = builder.AddInstruction(ix)
+		}
+	}
+	tx, err := builder.SetRecentBlockHash(blockhash).SetFeePayer(facilitatorAddr).Build()
 	require.NoError(t, err)
 	signV1Tx(t, tx, ownerWallet.PrivateKey)
 
@@ -124,6 +138,82 @@ func TestExactSvmSchemeV1_VerifyNeverSigns(t *testing.T) {
 	assert.True(t, resp.IsValid)
 	assert.Equal(t, 0, signer.signCalls)
 	assert.Equal(t, 1, signer.simulateCalls)
+}
+
+func TestExactSvmSchemeV1_VerifyIsolatesFeePayer(t *testing.T) {
+	lighthouse := solana.MustPublicKeyFromBase58(svm.LighthouseProgramAddress)
+	lamportsAssertion := func(account solana.PublicKey) solana.Instruction {
+		return solana.NewInstruction(lighthouse,
+			solana.AccountMetaSlice{solana.NewAccountMeta(account, false, false)},
+			[]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4})
+	}
+	tests := []struct {
+		name          string
+		after         func(feePayer, owner solana.PublicKey) []solana.Instruction
+		transferExtra bool // list the fee payer as an extra TransferChecked account
+		wantValid     bool
+	}{
+		{
+			name: "Lighthouse MemoryWrite with the fee payer as rent payer",
+			after: func(feePayer, _ solana.PublicKey) []solana.Instruction {
+				return []solana.Instruction{solana.NewInstruction(lighthouse, solana.AccountMetaSlice{
+					solana.NewAccountMeta(lighthouse, false, false),
+					solana.NewAccountMeta(solana.SystemProgramID, false, false),
+					solana.NewAccountMeta(feePayer, true, true),
+					solana.NewAccountMeta(solana.NewWallet().PublicKey(), true, false),
+					solana.NewAccountMeta(solana.NewWallet().PublicKey(), false, false),
+				}, []byte{0})}
+			},
+		},
+		{
+			name: "Lighthouse assertion naming the fee payer",
+			after: func(feePayer, _ solana.PublicKey) []solana.Instruction {
+				return []solana.Instruction{lamportsAssertion(feePayer)}
+			},
+		},
+		{
+			name: "Memo listing the fee payer",
+			after: func(feePayer, _ solana.PublicKey) []solana.Instruction {
+				return []solana.Instruction{solana.NewInstruction(
+					solana.MustPublicKeyFromBase58(svm.MemoProgramAddress),
+					solana.AccountMetaSlice{solana.NewAccountMeta(feePayer, false, true)},
+					[]byte("nonce"),
+				)}
+			},
+		},
+		{name: "TransferChecked with the fee payer as an extra account", transferExtra: true},
+		{
+			name: "Lighthouse assertion naming the buyer", wantValid: true,
+			after: func(_, owner solana.PublicKey) []solana.Instruction {
+				return []solana.Instruction{lamportsAssertion(owner)}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload, requirements, facilitatorAddr, tx, ownerKey := buildV1FixtureWith(t, tt.after)
+			if tt.transferExtra {
+				require.True(t, tx.Message.AccountKeys[0].Equals(facilitatorAddr))
+				tx.Message.Instructions[2].Accounts = append(tx.Message.Instructions[2].Accounts, 0)
+				signV1Tx(t, tx, ownerKey)
+				encoded, err := svm.EncodeTransaction(tx)
+				require.NoError(t, err)
+				payload.Payload = (&svm.ExactSvmPayload{Transaction: encoded}).ToMap()
+			}
+			signer := &mockV1Signer{addresses: []solana.PublicKey{facilitatorAddr}}
+			resp, err := NewExactSvmSchemeV1(signer).Verify(context.Background(), payload, requirements, nil)
+			if tt.wantValid {
+				require.NoError(t, err)
+				assert.True(t, resp.IsValid)
+				assert.Equal(t, 1, signer.simulateCalls)
+				return
+			}
+			var ve *x402.VerifyError
+			require.True(t, errors.As(err, &ve))
+			assert.Equal(t, ErrFeePayerTransferringFunds, ve.InvalidReason)
+			assert.Equal(t, 0, signer.simulateCalls)
+		})
+	}
 }
 
 func TestExactSvmSchemeV1_LookupTableRejected(t *testing.T) {
