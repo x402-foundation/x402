@@ -61,6 +61,15 @@ func TestBuildClientTransaction(t *testing.T) {
 
 	_, err = BuildClientTransaction(solana.MessageVersionLegacy, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, 1)
 	require.ErrorContains(t, err, ErrUnsupportedTransactionVersion, "clients never build legacy")
+
+	for _, version := range []solana.MessageVersion{solana.MessageVersionV0, solana.MessageVersionV1} {
+		atCeiling, err := BuildClientTransaction(version, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, MaxComputeUnitPriceMicrolamports)
+		require.NoError(t, err)
+		require.NotNil(t, atCeiling)
+
+		_, err = BuildClientTransaction(version, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, MaxComputeUnitPriceMicrolamports+1)
+		require.ErrorContains(t, err, "compute unit price must be in", "version %d", version)
+	}
 }
 
 func TestPriorityFeeLamports(t *testing.T) {

@@ -183,7 +183,9 @@ func TransactionV1ConfigFor(computeUnitLimit uint32, priceMicroLamports uint64) 
 // BuildClientTransaction builds an unsigned client transaction of the given
 // message version. Version 0 prepends SetComputeUnitLimit and
 // SetComputeUnitPrice (each omitted when zero); version 1 carries the same
-// budget in its TransactionConfig and contains no ComputeBudget instruction.
+// budget in its TransactionConfig and contains no ComputeBudget instruction. A
+// price above MaxComputeUnitPriceMicrolamports is rejected, as no facilitator
+// can accept it.
 func BuildClientTransaction(
 	version solana.MessageVersion,
 	feePayer solana.PublicKey,
@@ -192,6 +194,12 @@ func BuildClientTransaction(
 	computeUnitLimit uint32,
 	priceMicroLamports uint64,
 ) (*solana.Transaction, error) {
+	if priceMicroLamports > MaxComputeUnitPriceMicrolamports {
+		return nil, fmt.Errorf(
+			"compute unit price must be in [0, %d] microlamports, received %d",
+			MaxComputeUnitPriceMicrolamports, priceMicroLamports,
+		)
+	}
 	switch version {
 	case solana.MessageVersionV1:
 		config, err := TransactionV1ConfigFor(computeUnitLimit, priceMicroLamports)
