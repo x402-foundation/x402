@@ -36,6 +36,7 @@ import {
   verifyERC3009Signature,
   verifyPermit2Signature,
 } from "../nonce";
+import { NATIVE_GAS_TOKENS } from "../../defaultAssets";
 import { appendDataSuffix, resolveDataSuffix } from "../../shared/extensions";
 import {
   waitAndReturnSettleResponse,
@@ -528,7 +529,7 @@ async function awaitCollectSettlement(
           }
           return undefined;
         },
-        onSuccess: async () => {
+        onSuccess: async receipt => {
           const { state, readFailed } = await readPaymentStateForBalances(
             submitter,
             paymentInfoHash,
@@ -577,6 +578,12 @@ async function awaitCollectSettlement(
                 functionName,
                 settleAmount,
                 fee,
+                gasTokenBalanceDropAllowance(
+                  network,
+                  paymentInfo.token,
+                  receipt.gasUsed,
+                  receipt.effectiveGasPrice,
+                ),
               )
             ) {
               return {
@@ -1412,6 +1419,44 @@ async function readCollectBalanceSnapshot(
 }
 
 /**
+ * Whether `network` pays gas in a mapped ERC-20.
+ *
+ * @param network - CAIP-2 network id.
+ * @returns True when {@link NATIVE_GAS_TOKENS} has an entry.
+ */
+function isGasTokenNetwork(network: string): network is keyof typeof NATIVE_GAS_TOKENS {
+  return Object.prototype.hasOwnProperty.call(NATIVE_GAS_TOKENS, network);
+}
+
+/**
+ * Atomic units the facilitator may lose when the payment token is that network's gas token.
+ * The receipt fee is 18-decimal wei and `balanceOf` is 6 decimals, so the allowance is
+ * `ceil(gasUsed * effectiveGasPrice / 10^12)`. Any other token, or a receipt missing either
+ * gas field, allows no drop.
+ *
+ * @param network - CAIP-2 network of the payment.
+ * @param token - Payment token.
+ * @param gasUsed - Gas used by the confirmed transaction.
+ * @param effectiveGasPrice - Effective price per gas from the receipt.
+ * @returns Maximum facilitator balance drop, in token atomic units.
+ */
+function gasTokenBalanceDropAllowance(
+  network: string,
+  token: `0x${string}`,
+  gasUsed: bigint | undefined,
+  effectiveGasPrice: bigint | undefined,
+): bigint {
+  if (!isGasTokenNetwork(network) || gasUsed === undefined || effectiveGasPrice === undefined) {
+    return 0n;
+  }
+  if (!isAddressEqual(token, NATIVE_GAS_TOKENS[network])) {
+    return 0n;
+  }
+  const weiPerAtomicUnit = 10n ** 12n;
+  return (gasUsed * effectiveGasPrice + weiPerAtomicUnit - 1n) / weiPerAtomicUnit;
+}
+
+/**
  * Check actual payment-token balance changes against the simulated collect invariants.
  *
  * @param before - Balances immediately before submission.
@@ -1419,6 +1464,8 @@ async function readCollectBalanceSnapshot(
  * @param functionName - Collect operation.
  * @param amount - Settled amount.
  * @param fee - Submitted fee for charge (`feeBps` or `feeAmount` per deployment).
+ * @param maxFacilitatorDrop - Atomic units the facilitator may lose. Zero except for a
+ *   confirmed gas-token fee.
  * @returns True when all expected deltas match.
  */
 function hasExpectedCollectBalanceChanges(
@@ -1427,8 +1474,12 @@ function hasExpectedCollectBalanceChanges(
   functionName: "authorize" | "charge",
   amount: bigint,
   fee: SubmittedFee,
+  maxFacilitatorDrop = 0n,
 ): boolean {
-  if (after.facilitator < before.facilitator || after.payer !== before.payer - amount) {
+  if (
+    after.facilitator < before.facilitator - maxFacilitatorDrop ||
+    after.payer !== before.payer - amount
+  ) {
     return false;
   }
   if (functionName === "authorize") {
