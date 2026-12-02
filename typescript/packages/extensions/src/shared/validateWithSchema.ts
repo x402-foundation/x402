@@ -9,7 +9,8 @@ export const MAX_CACHED_VALIDATORS = 256;
 /**
  * Bound on the summed size of cached entries. An entry's size is its schema's JSON text length,
  * plus JSON_VALUE_CHARS for each value in the schema, plus the length of the code Ajv generated
- * for it. A cached entry retains up to about three bytes per counted character.
+ * for it. A cached entry retains about three bytes per counted character (four for text outside
+ * Latin-1), plus a fixed overhead of about 20 KiB for its Ajv instance's compiled functions.
  */
 export const MAX_CACHED_CHARS = 8 * 1024 * 1024;
 
@@ -33,7 +34,7 @@ type SchemaEnv = ValidateFunction["schemaEnv"];
 interface CacheEntry {
   validate: ValidateFunction;
   size: number;
-  /** Every schema environment Ajv compiled into a function for this schema. */
+  /** Every schema environment this entry's Ajv instance compiled, meta-schemas included. */
   compiled: SchemaEnv[];
 }
 
@@ -150,19 +151,20 @@ function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: 
 
   // Ajv inlines a `$ref` target at every use, so the generated code, and the memory the
   // validator retains, can be far larger than the schema. Count the code generated for the
-  // schema and its subschemas, but not for the meta-schema, which the validator does not retain.
-  // Record each compiled environment, so state Ajv keeps between calls can be reset.
+  // schema and its subschemas, but not for the meta-schema, which is compiled for every instance.
+  // Record every environment the instance compiles, so state Ajv keeps between calls can be
+  // reset. That includes meta-schemas, whose functions run when a schema references one.
   let size = cacheable.size;
   const compiled: SchemaEnv[] = [];
   const ajv = new Ajv({
     ...AJV_OPTIONS,
     code: {
       process: (code, env) => {
+        if (env) {
+          compiled.push(env);
+        }
         if (!env?.root.meta) {
           size += code.length;
-          if (env) {
-            compiled.push(env);
-          }
         }
         return code;
       },
@@ -185,7 +187,7 @@ function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: 
 }
 
 /**
- * Resets the state Ajv keeps from the last call on each function compiled for a cached schema:
+ * Resets the state Ajv keeps from the last call on each function a cached entry's instance compiled:
  * its errors, and the data property names and item counts it records for `unevaluated*`
  * keywords. Ajv resets the latter to undefined itself at the start of the next call.
  *
@@ -222,7 +224,7 @@ function resetCallState(entry: CacheEntry): void {
 export function validateWithSchema(schema: AnySchema, data: unknown): SchemaValidationResult {
   const { validate, entry } = getValidator(schema);
   try {
-    // A schema with `$async: true` returns a promise here, which callers treat as valid.
+    // A schema with `$async: true` returns a promise here; it is passed through unchanged.
     const valid = validate(data) as boolean;
     return { valid, errors: validate.errors };
   } finally {

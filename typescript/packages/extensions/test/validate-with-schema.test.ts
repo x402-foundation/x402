@@ -233,14 +233,17 @@ describe("validateWithSchema", () => {
     );
   });
 
-  it("resets the state every compiled function keeps from the last call", () => {
-    // Collect every function Ajv compiles for the schema, independently of the helper.
+  it.each([
+    ["for $ref targets, $dynamicAnchor subschemas and evaluated properties", false],
+    ["for meta-schema functions reached by $ref", true],
+  ])("resets the state every compiled function keeps from the last call: %s", (_, metaRef) => {
+    // Collect every function the Ajv instance compiles, independently of the helper.
     const compiled: ValidateFunction["schemaEnv"][] = [];
     const compile = Ajv.prototype.compile;
     vi.spyOn(Ajv.prototype, "compile").mockImplementation(function (this: Ajv, ...args) {
       const process = this.opts.code.process;
       this.opts.code.process = (code, env) => {
-        if (env && !env.root.meta) {
+        if (env) {
           compiled.push(env);
         }
         return process ? process(code, env) : code;
@@ -250,26 +253,40 @@ describe("validateWithSchema", () => {
     // `outer` holds `$ref`s, so it is compiled into its own function, as is the non-root
     // `$dynamicAnchor` subschema, which is not stored among the root's refs. Each fails inside
     // a valid validation. `patternProperties` makes Ajv record the data's property names.
-    const schema = {
-      $comment: uniqueComment(),
-      $defs: {
-        outer: { allOf: [{ $ref: "#/$defs/inner" }, { $ref: "#/$defs/inner" }] },
-        inner: { type: "string", minLength: 2 },
-      },
-      anyOf: [
-        { $dynamicAnchor: "a", $ref: "#/$defs/outer" },
-        { $dynamicRef: "#a" },
-        { type: "object", patternProperties: { "": true } },
-      ],
-    };
+    // A `$ref` to the draft 2020-12 meta-schema runs the instance's meta-schema functions.
+    const schema = metaRef
+      ? { $comment: uniqueComment(), $ref: "https://json-schema.org/draft/2020-12/schema" }
+      : {
+          $comment: uniqueComment(),
+          $defs: {
+            outer: { allOf: [{ $ref: "#/$defs/inner" }, { $ref: "#/$defs/inner" }] },
+            inner: { type: "string", minLength: 2 },
+          },
+          anyOf: [
+            { $dynamicAnchor: "a", $ref: "#/$defs/outer" },
+            { $dynamicRef: "#a" },
+            { type: "object", patternProperties: { "": true } },
+          ],
+        };
 
-    const invalid = validateWithSchema(schema, "a");
-    expect(invalid.valid).toBe(false);
-    expect(invalid.errors?.length).toBeGreaterThan(0);
-    expect(validateWithSchema(schema, { k1: 1, k2: 2 }).valid).toBe(true);
+    // The meta-schema functions keep errors only after an invalid call, so it runs last there.
+    const validate = (data: unknown, valid: boolean) => {
+      const result = validateWithSchema(schema, data);
+      expect(result.valid).toBe(valid);
+      expect((result.errors?.length ?? 0) > 0).toBe(!valid);
+    };
+    if (metaRef) {
+      validate({ k1: 1, k2: 2 }, true);
+      validate({ properties: { a: { type: 1 } } }, false);
+    } else {
+      validate("a", false);
+      validate({ k1: 1, k2: 2 }, true);
+    }
 
     expect(compiled.length).toBeGreaterThanOrEqual(3);
-    expect(compiled.some(env => env.validate?.evaluated?.dynamicProps)).toBe(true);
+    expect(
+      compiled.some(env => (metaRef ? env.root.meta : env.validate?.evaluated?.dynamicProps)),
+    ).toBe(true);
     for (const env of compiled) {
       expect(env.validate?.errors).toBeNull();
       if (env.validate?.evaluated?.dynamicProps) {
