@@ -403,13 +403,7 @@ def handle_after_verify(
             )
         )
         next_withdraw_requested_at = (
-            current.withdraw_requested_at
-            if keep_current_onchain
-            else (
-                max(current.withdraw_requested_at, withdraw_requested_at)
-                if current is not None
-                else withdraw_requested_at
-            )
+            current.withdraw_requested_at if keep_current_onchain else withdraw_requested_at
         )
         next_refund_nonce = (
             current.refund_nonce

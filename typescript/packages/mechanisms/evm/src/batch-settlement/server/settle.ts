@@ -1,4 +1,4 @@
-import type { SettleResponse } from "@x402/core/types";
+import { SettleError, type SettleResponse } from "@x402/core/types";
 import { AfterSettleAbortError } from "@x402/core/server";
 import type { SettleContext, SettleFailureContext, SettleResultContext } from "@x402/core/server";
 import { signClaimBatch, signRefund } from "../authorizerSigner";
@@ -429,7 +429,9 @@ export async function handleAfterSettle(
     if (hold === "other") {
       throw new AfterSettleAbortError(Errors.ErrChannelBusy);
     }
-    const recovered = scheme.readRequestContext(paymentPayload)?.channelSnapshot;
+    const requestContext = scheme.readRequestContext(paymentPayload);
+    const recovered = requestContext?.channelSnapshot;
+    const verifyStartedAt = requestContext?.verifyStartedAt;
     let missingRow = false;
     let abortReason: string | undefined;
     let abortMessage: string | undefined;
@@ -446,6 +448,13 @@ export async function handleAfterSettle(
         ).toString();
         const reportedCounters =
           snapshot?.totalClaimed !== undefined && snapshot?.withdrawRequestedAt !== undefined;
+        const stale =
+          (snapshot?.refundNonce !== undefined && snapshot.refundNonce < existing.refundNonce) ||
+          (verifyStartedAt !== undefined && (existing.onchainSyncedAt ?? 0) > verifyStartedAt);
+        const withdrawRequestedAt =
+          snapshot?.withdrawRequestedAt !== undefined && !stale
+            ? snapshot.withdrawRequestedAt
+            : maxSafeCount(existing.withdrawRequestedAt, snapshot?.withdrawRequestedAt);
         return {
           channelId,
           channelConfig: config,
@@ -455,13 +464,10 @@ export async function handleAfterSettle(
           signature: raw.voucher.signature,
           balance: snapshot?.balance ?? existing.balance,
           totalClaimed: maxTotalClaimed(existing.totalClaimed, snapshot?.totalClaimed),
-          withdrawRequestedAt: maxSafeCount(
-            existing.withdrawRequestedAt,
-            snapshot?.withdrawRequestedAt,
-          ),
+          withdrawRequestedAt,
           refundNonce: maxSafeCount(existing.refundNonce, snapshot?.refundNonce),
-          // An omitted counter was not refreshed by this deposit.
-          onchainSyncedAt: reportedCounters ? now : existing.onchainSyncedAt,
+          // An omitted counter or stale snapshot does not refresh the sync timestamp.
+          onchainSyncedAt: reportedCounters && !stale ? now : existing.onchainSyncedAt,
           lastRequestTimestamp: now,
         };
       });
@@ -515,9 +521,17 @@ export async function handleSettleFailure(
   scheme: BatchSettlementEvmScheme,
   ctx: SettleFailureContext,
 ): Promise<void> {
-  const { result } = ctx;
-  if (result && !result.success && result.errorReason === Errors.ErrWithdrawalPending) {
-    const cs = result.extra?.channelState;
+  let errorReason: string | undefined;
+  let extra: Record<string, unknown> | undefined;
+  if (ctx.result && !ctx.result.success) {
+    errorReason = ctx.result.errorReason;
+    extra = ctx.result.extra as Record<string, unknown> | undefined;
+  } else if (ctx.error instanceof SettleError) {
+    errorReason = ctx.error.errorReason;
+    extra = ctx.error.extra;
+  }
+  if (errorReason === Errors.ErrWithdrawalPending) {
+    const cs = extra?.channelState;
     const channelState = cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
     await mirrorWithdrawRequestedAt(
       scheme,

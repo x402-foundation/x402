@@ -279,9 +279,12 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 		if mirror {
 			snap := resolved.Base()
 			ub.Balance = snap.Balance
-			// Deposit snapshots mirror escrow. Claimed, refund nonce, and withdraw request only move forward.
+			// Claimed and refund nonce only move forward. A non-stale onchain read
+			// can clear WithdrawRequestedAt back to 0 (e.g. after finalizeWithdraw).
 			ub.TotalClaimed = MaxUint256String(ub.TotalClaimed, snap.TotalClaimed)
-			if snap.WithdrawRequestedAt > ub.WithdrawRequestedAt {
+			if !snapshotStale(snap, base.Base()) {
+				ub.WithdrawRequestedAt = snap.WithdrawRequestedAt
+			} else if snap.WithdrawRequestedAt > ub.WithdrawRequestedAt {
 				ub.WithdrawRequestedAt = snap.WithdrawRequestedAt
 			}
 			if snap.RefundNonce > ub.RefundNonce {

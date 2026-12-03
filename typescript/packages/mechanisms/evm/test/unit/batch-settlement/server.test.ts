@@ -3,6 +3,7 @@ import { BatchSettlementEvmScheme } from "../../../src/batch-settlement/server/s
 import { BatchSettlementChannelManager } from "../../../src/batch-settlement/server/channelManager";
 import {
   InMemoryChannelStorage,
+  raiseWithdrawRequestedAt,
   type Channel,
   type ChannelLockStorage,
   type ChannelStorage,
@@ -16,12 +17,13 @@ import type {
   BatchSettlementDepositPayload,
   BatchSettlementRefundPayload,
 } from "../../../src/batch-settlement/types";
-import type {
-  Network,
-  PaymentRequirements,
-  PaymentPayload,
-  VerifyResponse,
-  SettleResponse,
+import {
+  SettleError,
+  type Network,
+  type PaymentRequirements,
+  type PaymentPayload,
+  type VerifyResponse,
+  type SettleResponse,
 } from "@x402/core/types";
 import {
   x402ResourceServer,
@@ -1782,6 +1784,104 @@ describe("BatchSettlementEvmScheme — two-phase reservation (security)", () => 
         chargedCumulativeAmount: "1000",
       });
       expect(await storage.isHeld(channelId)).toBe(false);
+    });
+
+    it("mirrors withdrawRequestedAt from a SettleError when result is absent", async () => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      await seedStored(channelId, config);
+      const payload = buildDepositPayload(channelId, config, "10000", "2000");
+      const requirements = makeRequirements({ amount: "1000" });
+      expect(await runBeforeVerify(server, payload, requirements)).toBeUndefined();
+
+      await server.schemeHooks.onSettleFailure!({
+        paymentPayload: payload,
+        requirements,
+        error: new SettleError(400, {
+          success: false,
+          errorReason: Errors.ErrWithdrawalPending,
+          transaction: "",
+          network: NETWORK,
+          extra: { channelState: pendingExtra },
+        }),
+      } as never);
+
+      const stored = await storage.get(channelId);
+      expect(stored?.withdrawRequestedAt).toBe(pendingWithdrawAt);
+      expect(stored?.onchainSyncedAt).toBeGreaterThan(0);
+      expect(await storage.isHeld(channelId)).toBe(false);
+    });
+
+    it("clears withdrawRequestedAt on a fresh verify after finalizeWithdraw and ignores stale verifies", async () => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      await storage.updateChannel(channelId, () => ({
+        channelId,
+        channelConfig: config,
+        network: NETWORK,
+        chargedCumulativeAmount: "1000",
+        signedMaxClaimable: "1000",
+        signature: "0xsig",
+        balance: "10000",
+        totalClaimed: "1000",
+        withdrawRequestedAt: pendingWithdrawAt,
+        refundNonce: 0,
+        onchainSyncedAt: Date.now() - 10_000,
+        lastRequestTimestamp: 0,
+      }));
+      const requirements = makeRequirements({ amount: "1000" });
+      const payload = await buildSignedVoucherPayload(channelId, "2000", config);
+      expect(await runBeforeVerify(server, payload, requirements)).toBeUndefined();
+      expect(
+        await server.schemeHooks.onAfterVerify!({
+          paymentPayload: payload,
+          requirements,
+          result: {
+            isValid: true,
+            payer: PAYER,
+            extra: {
+              channelId,
+              balance: "10000",
+              totalClaimed: "1000",
+              withdrawRequestedAt: 0,
+              refundNonce: "0",
+            },
+          } as VerifyResponse,
+        }),
+      ).toBeUndefined();
+      expect(
+        await server.schemeHooks.onBeforeSettle!({ paymentPayload: payload, requirements }),
+      ).toMatchObject({ skip: true });
+      expect((await storage.get(channelId))?.withdrawRequestedAt).toBe(0);
+
+      // Expire cache so the second verify goes remote, mirror a new pending withdrawal
+      // while it is in flight, and confirm the stale verify does not clear it.
+      await storage.updateChannel(channelId, ch => (ch ? { ...ch, onchainSyncedAt: 1 } : ch));
+      const payload2 = await buildSignedVoucherPayload(channelId, "3000", config);
+      expect(await runBeforeVerify(server, payload2, requirements)).toBeUndefined();
+      await new Promise(resolve => setTimeout(resolve, 2));
+      await raiseWithdrawRequestedAt(storage, channelId, pendingWithdrawAt + 10);
+      expect(
+        await server.schemeHooks.onAfterVerify!({
+          paymentPayload: payload2,
+          requirements,
+          result: {
+            isValid: true,
+            payer: PAYER,
+            extra: {
+              channelId,
+              balance: "10000",
+              totalClaimed: "1000",
+              withdrawRequestedAt: 0,
+              refundNonce: "0",
+            },
+          } as VerifyResponse,
+        }),
+      ).toBeUndefined();
+      expect(
+        await server.schemeHooks.onBeforeSettle!({ paymentPayload: payload2, requirements }),
+      ).toMatchObject({ skip: true });
+      expect((await storage.get(channelId))?.withdrawRequestedAt).toBe(pendingWithdrawAt + 10);
     });
 
     it("does not clobber a resync that landed while remote verify was in flight", async () => {
@@ -3818,6 +3918,51 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
 
     const channel = await storage.get(channelId);
     expect(channel?.withdrawRequestedAt).toBe(77);
+    expect(channel?.balance).toBe("11000");
+    expect(channel?.refundNonce).toBe(5);
+  });
+
+  it("clears withdrawRequestedAt when a fresh post-deposit snapshot reports 0", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "1000",
+      totalClaimed: "400",
+      withdrawRequestedAt: 77,
+      refundNonce: 5,
+      onchainSyncedAt: 1000,
+      lastRequestTimestamp: 0,
+    });
+    const payload = buildDepositPayload(channelId, config, "10000", "1000");
+    server.mergeRequestContext(payload, { verifyStartedAt: 2000 });
+
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: payload,
+      requirements: makeRequirements({ amount: "1000" }),
+      result: {
+        success: true,
+        transaction: "0xtx",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "11000",
+            totalClaimed: "400",
+            withdrawRequestedAt: 0,
+            refundNonce: "5",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+
+    const channel = await storage.get(channelId);
+    expect(channel?.withdrawRequestedAt).toBe(0);
     expect(channel?.balance).toBe("11000");
     expect(channel?.refundNonce).toBe(5);
   });

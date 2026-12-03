@@ -872,8 +872,20 @@ func (s *BatchSettlementEvmScheme) OnSettleFailureHook() x402.OnSettleFailureHoo
 		if s.configuredMode == VoucherStoreModeFacilitator {
 			return handleManagedSettleFailure(s, ctx)
 		}
-		if ctx.Result != nil && !ctx.Result.Success && ctx.Result.ErrorReason == batchsettlement.ErrWithdrawalPending {
-			if cs, _ := ctx.Result.Extra["channelState"].(map[string]interface{}); cs != nil {
+		var reason string
+		var extra map[string]interface{}
+		if ctx.Result != nil && !ctx.Result.Success {
+			reason = ctx.Result.ErrorReason
+			extra = ctx.Result.Extra
+		} else {
+			var settleErr *x402.SettleError
+			if errors.As(ctx.Error, &settleErr) {
+				reason = settleErr.ErrorReason
+				extra = settleErr.Extra
+			}
+		}
+		if reason == batchsettlement.ErrWithdrawalPending {
+			if cs, _ := extra["channelState"].(map[string]interface{}); cs != nil {
 				s.mirrorWithdrawRequestedAt(ctx.Ctx, ctx.Payload, "OnSettleFailure", mapIntField(cs, "withdrawRequestedAt", 0))
 			}
 		}
@@ -1140,8 +1152,10 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			return x402.NewAfterSettleAbort(batchsettlement.ErrChannelBusy, "")
 		}
 		var recovered *ChannelSession
+		var verifyStartedAt int64
 		if rc != nil {
 			recovered = rc.ChannelSnapshot
+			verifyStartedAt = rc.VerifyStartedAt
 		}
 
 		missingRow := false
@@ -1164,12 +1178,16 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			next.SignedMaxClaimable = dp.Voucher.MaxClaimableAmount
 			next.Signature = dp.Voucher.Signature
 			stampNetwork(&next, ctx.Requirements.GetNetwork())
+			stale := cs != nil && ((cs.nonceSet && cs.refundNonce.Cmp(big.NewInt(int64(existing.RefundNonce))) < 0) ||
+				(verifyStartedAt != 0 && existing.OnchainSyncedAt > verifyStartedAt))
 			if cs != nil {
-				applySettleChannelState(&next, cs, false)
+				applySettleChannelState(&next, cs, !stale)
 			}
-			next.OnchainSyncedAt = 0
-			if cs != nil && cs.claimedSet && cs.withdrawSet {
-				next.OnchainSyncedAt = now
+			if !stale {
+				next.OnchainSyncedAt = 0
+				if cs != nil && cs.claimedSet && cs.withdrawSet {
+					next.OnchainSyncedAt = now
+				}
 			}
 			next.LastRequestTimestamp = now
 			return &next

@@ -243,7 +243,7 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
               BigInt(mirror.totalClaimed) > BigInt(base.totalClaimed)
                 ? mirror.totalClaimed
                 : base.totalClaimed,
-            withdrawRequestedAt: Math.max(base.withdrawRequestedAt, mirror.withdrawRequestedAt),
+            withdrawRequestedAt: mirror.withdrawRequestedAt,
             refundNonce: mirror.refundNonce,
             onchainSyncedAt:
               mirror.onchainSyncedAt !== undefined

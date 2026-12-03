@@ -259,21 +259,38 @@ describe("voucherStore helpers — commitVoucherCharge", () => {
     }
   });
 
-  it("does not move totalClaimed or withdrawRequestedAt backwards from a snapshot", async () => {
+  it("does not move totalClaimed backwards and clears withdrawRequestedAt on a fresh snapshot", async () => {
     const storage = new InMemoryChannelStorage();
     await storage.updateChannel(CHANNEL_ID, () =>
-      baseChannel({ totalClaimed: "9", withdrawRequestedAt: 2 }),
+      baseChannel({ totalClaimed: "9", withdrawRequestedAt: 2, onchainSyncedAt: 1000 }),
     );
     const result = await commitVoucherCharge(storage, CHANNEL_ID, {
       increment: 500n,
       signedCap: 5000n,
       voucher: { maxClaimableAmount: "5000", signature: "0xbbb" },
-      snapshot: baseChannel({ totalClaimed: "0", withdrawRequestedAt: 0 }),
+      snapshot: baseChannel({ totalClaimed: "0", withdrawRequestedAt: 0, onchainSyncedAt: 2000 }),
     });
     expect(result.status).toBe("committed");
     if (result.status === "committed") {
       expect(result.current.totalClaimed).toBe("9");
-      expect(result.current.withdrawRequestedAt).toBe(2);
+      expect(result.current.withdrawRequestedAt).toBe(0);
+    }
+  });
+
+  it("keeps withdrawRequestedAt when the verify snapshot is older than a mirrored withdrawal", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () =>
+      baseChannel({ totalClaimed: "9", withdrawRequestedAt: 77, onchainSyncedAt: 2000 }),
+    );
+    const result = await commitVoucherCharge(storage, CHANNEL_ID, {
+      increment: 500n,
+      signedCap: 5000n,
+      voucher: { maxClaimableAmount: "5000", signature: "0xbbb" },
+      snapshot: baseChannel({ totalClaimed: "0", withdrawRequestedAt: 0, onchainSyncedAt: 1000 }),
+    });
+    expect(result.status).toBe("committed");
+    if (result.status === "committed") {
+      expect(result.current.withdrawRequestedAt).toBe(77);
     }
   });
 

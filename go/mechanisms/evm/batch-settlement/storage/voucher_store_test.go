@@ -616,21 +616,24 @@ func TestCommitVoucherCharge_DoesNotLowerTotalClaimed(t *testing.T) {
 
 func TestCommitVoucherCharge_KeepsHigherRefundNonceAndWithdrawRequestedAt(t *testing.T) {
 	cases := []struct {
-		name         string
-		snapNonce    int
-		snapWithdraw int
-		wantNonce    int
-		wantWithdraw int
+		name           string
+		storedSyncedAt int64
+		snapNonce      int
+		snapWithdraw   int
+		snapSyncedAt   int64
+		wantNonce      int
+		wantWithdraw   int
 	}{
-		{name: "pre-read zeros keep the stored pair", snapNonce: 0, snapWithdraw: 0, wantNonce: 5, wantWithdraw: 77},
-		{name: "higher nonce and lower withdraw request", snapNonce: 9, snapWithdraw: 1, wantNonce: 9, wantWithdraw: 77},
+		{name: "stale nonce zeros keep the stored pair", snapNonce: 0, snapWithdraw: 0, wantNonce: 5, wantWithdraw: 77},
+		{name: "fresh snapshot clears finalized withdrawal", snapNonce: 5, snapWithdraw: 0, snapSyncedAt: 2000, storedSyncedAt: 1000, wantNonce: 5, wantWithdraw: 0},
+		{name: "stale sync timestamp keeps mirrored withdrawal", snapNonce: 5, snapWithdraw: 0, snapSyncedAt: 1000, storedSyncedAt: 2000, wantNonce: 5, wantWithdraw: 77},
 		{name: "lower nonce and higher withdraw request", snapNonce: 1, snapWithdraw: 90, wantNonce: 5, wantWithdraw: 90},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := NewInMemoryChannelStorage[*Channel]()
 			if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel {
-				return voucherBaseChannel(&Channel{Balance: "1", RefundNonce: 5, WithdrawRequestedAt: 77})
+				return voucherBaseChannel(&Channel{Balance: "1", RefundNonce: 5, WithdrawRequestedAt: 77, OnchainSyncedAt: tc.storedSyncedAt})
 			}); err != nil {
 				t.Fatalf("seed: %v", err)
 			}
@@ -638,7 +641,7 @@ func TestCommitVoucherCharge_KeepsHigherRefundNonceAndWithdrawRequestedAt(t *tes
 				Increment: big.NewInt(100),
 				SignedCap: big.NewInt(5000),
 				Voucher:   batchsettlement.BatchSettlementVoucherFields{MaxClaimableAmount: "5000", Signature: "0xbbb"},
-				Snapshot:  voucherBaseChannel(&Channel{Balance: "10000", RefundNonce: tc.snapNonce, WithdrawRequestedAt: tc.snapWithdraw}),
+				Snapshot:  voucherBaseChannel(&Channel{Balance: "10000", RefundNonce: tc.snapNonce, WithdrawRequestedAt: tc.snapWithdraw, OnchainSyncedAt: tc.snapSyncedAt}),
 			})
 			if err != nil {
 				t.Fatalf("CommitVoucherCharge: %v", err)
