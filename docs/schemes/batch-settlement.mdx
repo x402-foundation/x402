@@ -672,6 +672,10 @@ Choose claim, settle, and refund intervals based on throughput and gas cost:
 
 Set `withdrawDelay` greater than your claim cadence plus an operational safety margin.
 
+#### Withdraw-pending channels are always claimed
+
+When a payer initiates a timed withdrawal, the channel manager always includes that channel's outstanding vouchers in the next claim pass — even if `idleSecs` would normally skip it (the channel is still active) or `selectClaimChannels` omits it. This ensures a voucher that already paid for delivered service lands onchain before `finalizeWithdraw` drains the escrow. You do not need to handle this case in a custom `selectClaimChannels` selector.
+
 ### Examples
 
 * [TypeScript client](https://github.com/x402-foundation/x402/tree/main/examples/typescript/clients/batch-settlement)
