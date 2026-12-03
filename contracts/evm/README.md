@@ -4,76 +4,70 @@ Smart contracts for the x402 payment protocol on EVM chains.
 
 ## Overview
 
-These contracts enable trustless, gasless x402 payments. The Permit2 proxies cover generic ERC-20s through [Permit2](https://github.com/Uniswap/permit2). `x402UptoERC3009Proxy` covers tokens that can authorize a transfer with one signature, such as USDC.
+These contracts enable trustless, gasless x402 payments on EVM chains. Payment **proxies** settle
+individual payments through [Permit2](https://github.com/Uniswap/permit2) or ERC-3009. **Batch
+settlement** escrow channels for multi-claim flows with deposit collectors feeding the core contract.
 
 ### `x402ExactPermit2Proxy`
-Transfers the **exact** permitted amount (similar to EIP-3009's `transferWithAuthorization`). The facilitator cannot choose a different amount—it's always the full permitted amount.
+Transfers the **exact** permitted amount—the facilitator cannot choose a different amount.
 
 ### `x402UptoPermit2Proxy`
-Allows the facilitator to transfer **up to** the permitted amount. Useful for scenarios where the actual amount is determined at settlement time.
+Allows the facilitator to transfer **up to** the permitted amount at settlement time.
 
 ### `x402UptoERC3009Proxy`
-Allows ERC-3009 tokens to use **up to** pricing without a Permit2 approval. It receives the signed
-maximum with `receiveWithAuthorization`, pays the actual amount, and refunds the remainder
-atomically. The proxy supports both the smart-wallet-compatible `bytes signature` overload and the
-normative `v, r, s` overload used by standards-only and older token implementations.
+Settles **up to** a signed ERC-3009 maximum without Permit2 (e.g. USDC).
 
-The Permit2 contracts:
-- Use the **witness pattern** to cryptographically bind payment destinations
-- Prevent facilitators from redirecting funds
-- Support both standard Permit2 and EIP-2612 flows
-- Deploy to the **same address on all EVM chains** via CREATE2
+### `x402BatchSettlement`
+Escrows channel balances while receivers claim against payer-signed vouchers.
 
-The ERC-3009 proxy binds its payment destination and selected settler through a typed nonce
-commitment and also deploys deterministically via CREATE2.
+### `ERC3009DepositCollector`
+Deposits ERC-3009 tokens into `x402BatchSettlement` for a channel.
+
+### `Permit2DepositCollector`
+Deposits via Permit2 into `x402BatchSettlement` for a channel.
+
+All contracts deploy to the same CREATE2 address on each supported EVM chain (see
+[Canonical Addresses](#canonical-addresses)).
 
 ## Canonical Addresses
+
+All contracts below use CREATE2 vanity addresses under the `0x4020…` prefix and deploy to the
+same address on each supported EVM chain (when deployed).
 
 | Contract | Address |
 |----------|---------|
 | x402ExactPermit2Proxy | `0x402085c248EeA27D92E8b30b2C58ed07f9E20001` |
 | x402UptoPermit2Proxy | `0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002` |
-| x402UptoERC3009Proxy | `0x40203Fa50150e6ec970DE91F3330e82cDF640006` (pre-audit) |
-
-**Batch settlement (CREATE2 vanity `0x4020…`)**
-
-| Contract | Address |
-|----------|---------|
 | x402BatchSettlement | `0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003` |
 | ERC3009DepositCollector | `0x4020806089470a89826cB9fB1f4059150b550004` |
 | Permit2DepositCollector | `0x4020425FAf3B746C082C2f942b4E5159887B0005` |
-
-**Implementer notes:** [x402-batch-settlement-implementers.md](docs/x402-batch-settlement-implementers.md) — on-chain vs off-chain entitlement, timed withdrawal vs `claim`, deposits, EIP-712, and deployment constraints.
-
-> Re-mine collectors (`cargo run --release -- batch-stack`) whenever `ERC3009DepositCollector` / `Permit2DepositCollector` bytecode changes; salts live in `script/DeployBatchSettlement.s.sol`.
+| x402UptoERC3009Proxy | `0x4020ddd34dA855d0f7C1ab62f92C304015840006` |
 
 ### Current Deployments
 
-| Chain | Exact | Upto |
-|-------|-------|------|
-| Base Mainnet | [Deployed](https://basescan.org/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Deployed](https://basescan.org/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) |
-| Base Sepolia | [Deployed](https://sepolia.basescan.org/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Legacy\*](https://sepolia.basescan.org/address/0x402039b3d6E6BEC5A02c2C9fd937ac17A6940002) |
-| Arc Mainnet | — | [Deployed](https://explorer.arc.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) |
-| Arc Testnet | [Deployed](https://explorer.testnet.arc.io/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Deployed](https://explorer.testnet.arc.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) |
+#### Mainnets
 
-**Batch settlement deployments**
+| Chain | Exact (Permit2) | Upto | Batch Settlement |
+|-------|-----------------|------|------------------|
+| Base | [Deployed](https://basescan.org/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://basescan.org/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://basescan.org/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://basescan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://basescan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://basescan.org/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Arbitrum | [Deployed](https://arbiscan.io/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://arbiscan.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://arbiscan.io/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://arbiscan.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://arbiscan.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://arbiscan.io/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| World Chain | [Deployed](https://worldscan.org/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://worldscan.org/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://worldscan.org/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://worldscan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://worldscan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://worldscan.org/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Polygon | [Deployed](https://polygonscan.com/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://polygonscan.com/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://polygonscan.com/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://polygonscan.com/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://polygonscan.com/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://polygonscan.com/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Monad | [Deployed](https://monadscan.com/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://monadscan.com/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://monadscan.com/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://monadscan.com/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://monadscan.com/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://monadscan.com/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Optimism | [Deployed](https://optimistic.etherscan.io/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://optimistic.etherscan.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) | [Deployed](https://optimistic.etherscan.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://optimistic.etherscan.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://optimistic.etherscan.io/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Avalanche | [Deployed](https://snowscan.xyz/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://snowscan.xyz/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) | [Deployed](https://snowscan.xyz/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://snowscan.xyz/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://snowscan.xyz/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Celo | [Deployed](https://celoscan.io/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://celoscan.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) | [Deployed](https://celoscan.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://celoscan.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://celoscan.io/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Linea | — | — | [Deployed](https://lineascan.build/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://lineascan.build/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://lineascan.build/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Unichain | [Deployed](https://uniscan.xyz/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | — | [Deployed](https://uniscan.xyz/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://uniscan.xyz/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://uniscan.xyz/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Arc | — | [Permit2](https://explorer.arc.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) | [Deployed](https://explorer.arc.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://explorer.arc.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://explorer.arc.io/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
 
-| Chain | x402BatchSettlement | ERC3009DepositCollector | Permit2DepositCollector |
-|-------|---------------------|------------------------|------------------------|
-| Base Mainnet | [Deployed](https://basescan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://basescan.org/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://basescan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Arbitrum Mainnet | [Deployed](https://arbiscan.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://arbiscan.io/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://arbiscan.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| World Chain | [Deployed](https://worldscan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://worldscan.org/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://worldscan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| World Chain Sepolia | [Deployed](https://sepolia.worldscan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://sepolia.worldscan.org/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://sepolia.worldscan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Polygon Mainnet | [Deployed](https://polygonscan.com/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) · [Sourcify](https://sourcify.dev/#/lookup/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://polygonscan.com/address/0x4020806089470a89826cB9fB1f4059150b550004) · [Sourcify](https://sourcify.dev/#/lookup/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://polygonscan.com/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) · [Sourcify](https://sourcify.dev/#/lookup/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Optimism Mainnet | [Deployed](https://optimistic.etherscan.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://optimistic.etherscan.io/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://optimistic.etherscan.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Avalanche Mainnet | [Deployed](https://snowscan.xyz/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://snowscan.xyz/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://snowscan.xyz/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Celo Mainnet | [Deployed](https://celoscan.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://celoscan.io/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://celoscan.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Linea Mainnet | [Deployed](https://lineascan.build/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://lineascan.build/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://lineascan.build/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Unichain Mainnet | [Deployed](https://uniscan.xyz/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://uniscan.xyz/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://uniscan.xyz/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
-| Monad Mainnet | [Deployed](https://monadscan.com/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) | [Deployed](https://monadscan.com/address/0x4020806089470a89826cB9fB1f4059150b550004) | [Deployed](https://monadscan.com/address/0x4020425FAf3B746C082C2f942b4E5159887B0005) |
+#### Testnets
 
-> \*Older testnet deployments may use prior vanity salts; the canonical **Upto** address for
-> CREATE2 deployments from this tree is `0x4020A4f3…C240002` (see `forge script script/ComputeAddress.s.sol`).
+| Chain | Exact (Permit2) | Upto | Batch Settlement |
+|-------|-----------------|------|------------------|
+| Base Sepolia | [Deployed](https://sepolia.basescan.org/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://sepolia.basescan.org/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://sepolia.basescan.org/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://sepolia.basescan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://sepolia.basescan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://sepolia.basescan.org/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| World Chain Sepolia | [Deployed](https://sepolia.worldscan.org/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://sepolia.worldscan.org/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002), [ERC3009](https://sepolia.worldscan.org/address/0x4020ddd34dA855d0f7C1ab62f92C304015840006) | [Deployed](https://sepolia.worldscan.org/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://sepolia.worldscan.org/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://sepolia.worldscan.org/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
+| Arc Testnet | [Deployed](https://explorer.testnet.arc.io/address/0x402085c248EeA27D92E8b30b2C58ed07f9E20001) | [Permit2](https://explorer.testnet.arc.io/address/0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002) | [Deployed](https://explorer.testnet.arc.io/address/0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003) (Collectors [Permit2](https://explorer.testnet.arc.io/address/0x4020425FAf3B746C082C2f942b4E5159887B0005), [ERC3009](https://explorer.testnet.arc.io/address/0x4020806089470a89826cB9fB1f4059150b550004)) |
 
 ## Prerequisites
 
@@ -93,16 +87,19 @@ No special build environment, private key, or permission is required—only gas 
 
 ### How it works
 
-Both contracts are deployed via [Arachnid's deterministic CREATE2 deployer](https://github.com/Arachnid/deterministic-deployment-proxy)
+All contracts are deployed via [Arachnid's deterministic CREATE2 deployer](https://github.com/Arachnid/deterministic-deployment-proxy)
 (`0x4e59b44847b379578588920cA78FbF26c0B4956C`), which exists at the same address on
 virtually every EVM chain. The CREATE2 address depends only on the deployer, a salt,
 and `keccak256(initCode)`—not on who sends the transaction.
 
 | Contract | Bytecode source | Why |
 |----------|----------------|-----|
-| **Exact** | Pre-built initCode in `script/data/exact-proxy-initcode.hex` | The original build included Solidity CBOR metadata (an IPFS hash that varies per build environment). The committed hex file is the exact initCode from the original deployment, ensuring the same address everywhere. |
-| **Upto** | Compiled from source (`forge build`) | Built with `cbor_metadata = false` so the bytecode is identical on every machine at the same git commit. |
-| **Upto ERC-3009** | Compiled from source (`forge build`) | Has no constructor arguments and uses the same deterministic build settings. |
+| **Exact (Permit2)** | Pre-built initCode in `script/data/exact-proxy-initcode.hex` | The original build included Solidity CBOR metadata (an IPFS hash that varies per build environment). The committed hex file is the exact initCode from the original deployment, ensuring the same address everywhere. |
+| **Upto (Permit2)** | Compiled from source (`forge build`) | Built with `cbor_metadata = false` so the bytecode is identical on every machine at the same git commit. Constructor encodes the canonical Permit2 address. |
+| **Upto (ERC-3009)** | Compiled from source (`forge build`) | Has no constructor arguments and uses the same deterministic build settings (`cbor_metadata = false`). |
+| **Batch settlement** (`x402BatchSettlement`) | Compiled from source (`forge build`) | No constructor arguments; same deterministic build as the Upto proxies. |
+| **ERC-3009 deposit collector** | Compiled from source (`forge build`) | `initCode` is `creationCode` plus the batch contract address (immutable constructor arg). Salt is mined with the batch vanity target (`batch-stack`). |
+| **Permit2 deposit collector** | Compiled from source (`forge build`) | `initCode` includes batch settlement and Permit2 addresses. Salt is mined with `batch-stack` after the batch address is fixed. |
 
 ### Step-by-step
 
@@ -118,9 +115,9 @@ and `keccak256(initCode)`—not on who sends the transaction.
    forge script script/ComputeAddress.s.sol
    ```
    You should see:
-   - Exact → `0x402085c248EeA27D92E8b30b2C58ed07f9E20001`
-   - Upto  → `0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002`
-   - Upto ERC-3009 → `0x40203Fa50150e6ec970DE91F3330e82cDF640006`
+   - Exact (Permit2) → `0x402085c248EeA27D92E8b30b2C58ed07f9E20001`
+   - Upto (Permit2) → `0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002`
+   - Upto (ERC-3009) → `0x4020ddd34dA855d0f7C1ab62f92C304015840006`
 
 3. **Check prerequisites on the target chain**
    - [Permit2](https://github.com/Uniswap/permit2) must be deployed at `0x000000000022D473030F116dDEE9F6B43aC78BA3` when deploying either Permit2 proxy

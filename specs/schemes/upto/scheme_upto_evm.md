@@ -529,8 +529,9 @@ The Canonical Permit2 contract address can be found at [https://docs.uniswap.org
 ### Reference Implementation: `x402UptoERC3009Proxy`
 
 The EIP-3009 path uses `x402UptoERC3009Proxy` at
-`0x40203Fa50150e6ec970DE91F3330e82cDF640006`. The pre-audit contract is
-deterministically deployable at this address with CREATE2 on supported EVM chains.
+`0x4020ddd34dA855d0f7C1ab62f92C304015840006`. The contract is deterministically
+deployable at this address with CREATE2 on supported EVM chains (`forge build` at the
+same git commit yields identical init/runtime bytecode; see `contracts/evm/foundry.toml`).
 
 ### Reference Implementation: `x402UptoPermit2Proxy`
 

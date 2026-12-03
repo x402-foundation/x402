@@ -20,9 +20,9 @@ contract DeployX402ProxiesTest is Test {
 
     address constant EXPECTED_EXACT_ADDRESS = 0x402085c248EeA27D92E8b30b2C58ed07f9E20001;
     address constant EXPECTED_UPTO_ADDRESS = 0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002;
-    address constant EXPECTED_UPTO_ERC3009_ADDRESS = 0x40203Fa50150e6ec970DE91F3330e82cDF640006;
+    address constant EXPECTED_UPTO_ERC3009_ADDRESS = 0x4020ddd34dA855d0f7C1ab62f92C304015840006;
     bytes32 constant EXPECTED_UPTO_ERC3009_RUNTIME_HASH =
-        0xf73db9eae81b2748946c6fe2530da2ba8f933d1a08357bd43760c7d9b102feb9;
+        0x24a410533bb75c12a6f2d9062eb733d3edd3f52b3e5620cf89e783dd3af29cb5;
 
     /// @dev Bytecode of Arachnid's deterministic CREATE2 deployer, same on every EVM chain.
     bytes constant CREATE2_DEPLOYER_CODE =

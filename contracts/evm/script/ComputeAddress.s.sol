@@ -48,14 +48,14 @@ contract ComputeAddress is Script {
     bytes32 constant DEFAULT_UPTO_SALT = 0x000000000000000000000000000000000000000000000000b000000001db633d;
 
     /// @notice Default salt for x402UptoERC3009Proxy
-    /// @dev Vanity mined for address 0x40203Fa50150e6ec970DE91F3330e82cDF640006
-    bytes32 constant DEFAULT_UPTO_ERC3009_SALT = 0x00000000000000000000000000000000000000000000000038000000202ec4a9;
+    /// @dev Vanity mined for address 0x4020ddd34dA855d0f7C1ab62f92C304015840006
+    bytes32 constant DEFAULT_UPTO_ERC3009_SALT = 0x00000000000000000000000000000000000000000000000080000000107b139b;
 
     /// @notice Canonical x402UptoERC3009Proxy address.
-    address constant UPTO_ERC3009_ADDRESS = 0x40203Fa50150e6ec970DE91F3330e82cDF640006;
+    address constant UPTO_ERC3009_ADDRESS = 0x4020ddd34dA855d0f7C1ab62f92C304015840006;
 
     /// @notice Expected x402UptoERC3009Proxy creation bytecode hash.
-    bytes32 constant UPTO_ERC3009_INIT_CODE_HASH = 0xf58e989274e849865b38511b1420136fc8ee69e89ddf67bc95290fb91bf382a3;
+    bytes32 constant UPTO_ERC3009_INIT_CODE_HASH = 0x67e9be896442100f53169be97953ce811ce19bce9a97ac088d4d91580892e9b7;
 
     /// @notice Expected initCodeHash for x402ExactPermit2Proxy (pre-built, includes CBOR metadata)
     bytes32 constant EXACT_INIT_CODE_HASH = 0xe774d1d5a07218946ab54efe010b300481478b86861bb17d69c98a57f68a604c;
