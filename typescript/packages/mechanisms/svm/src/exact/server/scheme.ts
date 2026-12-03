@@ -10,6 +10,12 @@ import type {
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
 import { createRpcClient } from "../../utils";
+import {
+  assertWithinCapabilities,
+  getSplitCapabilities,
+  parsePaymentLegs,
+  usesSplitTerms,
+} from "../splits";
 
 /** Options for the server-side {@link ExactSvmScheme}. */
 export interface ExactSvmServerOptions {
@@ -134,6 +140,22 @@ export class ExactSvmScheme implements SchemeNetworkServer {
       // The facilitator provides its address as the fee payer for transaction fees.
       feePayer: supportedKind.extra?.feePayer,
     };
+    // Forward the facilitator's accepted transaction message versions so the
+    // client can build one it will sign. Absent means version 0 only.
+    if (supportedKind.extra && "transactionVersions" in supportedKind.extra) {
+      const versions = supportedKind.extra.transactionVersions;
+      extra.transactionVersions = Array.isArray(versions) ? [...versions] : versions;
+    }
+
+    // A server MUST NOT issue splits the selected facilitator does not
+    // advertise (§5.5), so a misconfigured route fails here rather than as a
+    // verify rejection after the client has signed.
+    if (usesSplitTerms(paymentRequirements)) {
+      assertWithinCapabilities(
+        parsePaymentLegs(paymentRequirements),
+        getSplitCapabilities(supportedKind.extra),
+      );
+    }
 
     // When an RPC is configured, embed a fresh blockhash in the challenge so
     // the client can build its transaction without its own RPC round-trip and

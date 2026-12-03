@@ -6,6 +6,7 @@ Contains shared logic for client implementations.
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import re
 from collections.abc import Awaitable, Callable, Generator
@@ -35,11 +36,10 @@ from .schemas import (
     RecoveredResponseResult,
     ResourceInfo,
     SchemeNotFoundError,
-    find_schemes_by_network,
     matches_network_pattern,
 )
 from .schemas.extensions import ClientExtension
-from .schemas.helpers import convert_to_token_amount, parse_money
+from .schemas.helpers import convert_to_token_amount, find_by_network_and_scheme, parse_money
 from .server_base import _ADDITIVE_LIST_INFO_FIELDS
 
 # ============================================================================
@@ -310,7 +310,10 @@ OnPaymentResponseHook = Callable[
 SyncOnPaymentResponseHook = Callable[[PaymentResponseContext], RecoveredResponseResult | None]
 
 # Hook command type for generator-based implementation
-HookPhase = Literal["before", "after", "failure"]
+# "create" is not a user hook: it carries the scheme's create_payment_payload
+# call, so each runner decides how to execute it (inline for the sync client,
+# in a worker thread for the async client).
+HookPhase = Literal["before", "after", "failure", "create"]
 HookCommand = tuple[HookPhase, Any, Any]  # (phase, hook, context)
 
 
@@ -480,8 +483,7 @@ class x402ClientBase:
         # Filter to supported schemes
         supported = []
         for req in requirements:
-            schemes = find_schemes_by_network(self._schemes, req.network)
-            if schemes and req.scheme in schemes:
+            if find_by_network_and_scheme(self._schemes, req.scheme, req.network) is not None:
                 supported.append(req)
 
         if not supported:
@@ -523,8 +525,7 @@ class x402ClientBase:
         # Filter to supported schemes
         supported = []
         for req in requirements:
-            schemes = find_schemes_by_network(self._schemes_v1, req.network)
-            if schemes and req.scheme in schemes:
+            if find_by_network_and_scheme(self._schemes_v1, req.scheme, req.network) is not None:
                 supported.append(req)
 
         if not supported:
@@ -560,10 +561,9 @@ class x402ClientBase:
             return requirement.get_amount()
 
         def scheme_for(requirement: RequirementsView) -> Any:
-            schemes = find_schemes_by_network(client_schemes_by_network, requirement.network)
-            if schemes is None:
-                return None
-            return schemes.get(requirement.scheme)
+            return find_by_network_and_scheme(
+                client_schemes_by_network, requirement.scheme, requirement.network
+            )
 
         def default_asset_for(requirement: RequirementsView) -> dict[str, Any] | None:
             scheme = scheme_for(requirement)
@@ -767,7 +767,8 @@ class x402ClientBase:
     ) -> Generator[HookCommand, Any, PaymentPayload]:
         """Core V2 payment creation logic as generator.
 
-        Yields (phase, hook, context) tuples for hook execution.
+        Yields (phase, hook, context) tuples for hook execution. The scheme's
+        ``create_payment_payload`` call is yielded as a ``"create"`` command.
         """
         # 1. Select requirements
         selected = self._select_requirements_v2(payment_required.accepts)
@@ -795,11 +796,9 @@ class x402ClientBase:
 
         try:
             # 4. Find scheme client
-            schemes = find_schemes_by_network(self._schemes, selected.network)
-            if schemes is None or selected.scheme not in schemes:
+            client = find_by_network_and_scheme(self._schemes, selected.scheme, selected.network)
+            if client is None:
                 raise SchemeNotFoundError(selected.scheme, selected.network)
-
-            client = schemes[selected.scheme]
 
             # 5. Create inner payload (pass extensions + spend cap when the scheme
             # accepts them).
@@ -821,10 +820,11 @@ class x402ClientBase:
                 kwargs["context"] = payload_context
             if "extensions" in sig.parameters:
                 kwargs["extensions"] = server_extensions
-            if kwargs:
-                inner_payload = client.create_payment_payload(selected, **kwargs)
-            else:
-                inner_payload = client.create_payment_payload(selected)
+            inner_payload = yield (
+                "create",
+                functools.partial(client.create_payment_payload, **kwargs),
+                selected,
+            )
 
             # 5b. Extract scheme-generated extensions (e.g. gas sponsoring) and
             # deep-merge them onto the server's declared extensions. This keeps
@@ -888,7 +888,8 @@ class x402ClientBase:
     ) -> Generator[HookCommand, Any, PaymentPayloadV1]:
         """Core V1 payment creation logic as generator.
 
-        Yields (phase, hook, context) tuples for hook execution.
+        Yields (phase, hook, context) tuples for hook execution. The scheme's
+        ``create_payment_payload`` call is yielded as a ``"create"`` command.
         """
         # 1. Select requirements
         selected = self._select_requirements_v1(payment_required.accepts)
@@ -916,14 +917,12 @@ class x402ClientBase:
 
         try:
             # 4. Find scheme client
-            schemes = find_schemes_by_network(self._schemes_v1, selected.network)
-            if schemes is None or selected.scheme not in schemes:
+            client = find_by_network_and_scheme(self._schemes_v1, selected.scheme, selected.network)
+            if client is None:
                 raise SchemeNotFoundError(selected.scheme, selected.network)
 
-            client = schemes[selected.scheme]
-
             # 5. Create inner payload
-            inner_payload = client.create_payment_payload(selected)
+            inner_payload = yield ("create", client.create_payment_payload, selected)
 
             # 6. Wrap into full PaymentPayloadV1
             payload = PaymentPayloadV1(

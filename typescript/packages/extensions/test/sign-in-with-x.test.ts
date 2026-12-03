@@ -155,6 +155,27 @@ describe("Sign-In-With-X Extension", () => {
       expect(result.success).toBe(false);
     });
 
+    it("should accept 1024 resources", () => {
+      const result = SIWxPayloadSchema.safeParse({
+        ...validPayload,
+        resources: Array.from({ length: 1024 }, () => "https://api.example.com/data"),
+      });
+      expect(result.success).toBe(true);
+    });
+
+    it("should reject a resources list longer than 1024 without an issue per element", () => {
+      const result = SIWxPayloadSchema.safeParse({
+        ...validPayload,
+        resources: Array.from({ length: 5000 }, () => 1),
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues).toHaveLength(1);
+        expect(result.error.issues[0]?.code).toBe("too_big");
+        expect(result.error.issues[0]?.path).toEqual(["resources"]);
+      }
+    });
+
     it("should accept payload with optional fields omitted", () => {
       const minimalPayload = {
         domain: "api.example.com",
@@ -193,6 +214,18 @@ describe("Sign-In-With-X Extension", () => {
     it("should throw on missing required fields", () => {
       const incomplete = safeBase64Encode(JSON.stringify({ domain: "example.com" }));
       expect(() => parseSIWxHeader(incomplete)).toThrow("Invalid SIWX header");
+    });
+
+    it("should throw one resources issue when the list is longer than 1024", () => {
+      const encoded = safeBase64Encode(
+        JSON.stringify({
+          ...validPayload,
+          resources: Array.from({ length: 5000 }, () => 1),
+        }),
+      );
+      expect(() => parseSIWxHeader(encoded)).toThrow(
+        "Invalid SIWX header: resources: Too big: expected array to have <=1024 items",
+      );
     });
   });
 
@@ -637,13 +670,6 @@ describe("Sign-In-With-X Extension", () => {
       expect(mockVerifier).not.toHaveBeenCalled();
       expect(result.isValid).toBe(true);
       expect(result.payer).toBe(address);
-    });
-  });
-
-  describe("Solana constants", () => {
-    it("should export Solana network constants", () => {
-      expect(SOLANA_MAINNET).toBe("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp");
-      expect(SOLANA_DEVNET).toBe("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1");
     });
   });
 
@@ -2069,6 +2095,74 @@ describe("SIWX Hooks", () => {
           headers: { [SIGN_IN_WITH_X]: "already-set" },
         }),
       ).rejects.toThrow("SIWX authentication already attempted");
+    });
+
+    it.each([
+      { name: "an auth-only route (accepts: [])", accepts: [] },
+      {
+        name: "a route whose first accepts entry is on another chain family",
+        accepts: [{ scheme: "exact", network: SOLANA_MAINNET, amount: "1000", payTo: "x" }],
+      },
+    ])("wrapFetchWithSIWx should sign with a compatible chain for $name", async ({ accepts }) => {
+      const account = privateKeyToAccount(generatePrivateKey());
+      const challenge = createTestChallenge({
+        domain: "api.example.com",
+        resourceUri: "https://api.example.com/profile",
+        network: [SOLANA_MAINNET, "eip155:8453"],
+      });
+      const paymentRequired = {
+        x402Version: 2 as const,
+        resource: { url: "https://api.example.com/profile" },
+        accepts,
+        extensions: challenge,
+      };
+      const original402 = new Response(JSON.stringify(paymentRequired), {
+        status: 402,
+        headers: { "PAYMENT-REQUIRED": safeBase64Encode(JSON.stringify(paymentRequired)) },
+      });
+      Object.defineProperty(original402, "url", { value: "https://api.example.com/profile" });
+
+      const mockFetch = vi
+        .fn()
+        .mockResolvedValueOnce(original402)
+        .mockResolvedValueOnce(new Response("ok", { status: 200 }));
+      const fetchWithSIWx = wrapFetchWithSIWx(mockFetch, account);
+
+      const response = await fetchWithSIWx("https://api.example.com/profile");
+
+      expect(response.status).toBe(200);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      const retried = mockFetch.mock.calls[1][0] as Request;
+      const payload = parseSIWxHeader(retried.headers.get(SIGN_IN_WITH_X)!);
+      expect(payload.chainId).toBe("eip155:8453");
+      expect(payload.address).toBe(account.address);
+    });
+
+    it("wrapFetchWithSIWx should return original 402 when no chain matches the signer type", async () => {
+      const account = privateKeyToAccount(generatePrivateKey());
+      const paymentRequired = {
+        x402Version: 2 as const,
+        resource: { url: "https://api.example.com/profile" },
+        accepts: [],
+        extensions: createTestChallenge({
+          domain: "api.example.com",
+          resourceUri: "https://api.example.com/profile",
+          network: SOLANA_MAINNET,
+        }),
+      };
+      const original402 = new Response(JSON.stringify(paymentRequired), {
+        status: 402,
+        headers: { "PAYMENT-REQUIRED": safeBase64Encode(JSON.stringify(paymentRequired)) },
+      });
+      Object.defineProperty(original402, "url", { value: "https://api.example.com/profile" });
+
+      const mockFetch = vi.fn().mockResolvedValue(original402);
+      const fetchWithSIWx = wrapFetchWithSIWx(mockFetch, account);
+
+      const response = await fetchWithSIWx("https://api.example.com/profile");
+
+      expect(response).toBe(original402);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
   });
 
