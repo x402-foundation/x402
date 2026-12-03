@@ -506,6 +506,16 @@ describe("processPriceToAtomicAmount", () => {
     });
   });
 
+  it.each([
+    ["$2.01", "2010000"],
+    [4.1, "4100000"],
+    ["0.0157", "15700"],
+    ["$1.005", "1005000"],
+  ])("should return an integer atomic amount for %s", (price, expected) => {
+    const result = processPriceToAtomicAmount(price, "base-sepolia");
+    expect(result).toMatchObject({ maxAmountRequired: expected });
+  });
+
   it("should handle token amount object", () => {
     const tokenAmount = {
       amount: "1000000",
