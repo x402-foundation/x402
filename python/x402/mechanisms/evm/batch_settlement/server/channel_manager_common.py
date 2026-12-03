@@ -161,7 +161,7 @@ def get_claimable_vouchers_from_channels(
     for c in channels:
         if int(c.charged_cumulative_amount) <= int(c.total_claimed):
             continue
-        if idle_secs is not None:
+        if idle_secs is not None and c.withdraw_requested_at <= 0:
             idle_ms = now - c.last_request_timestamp
             if idle_ms < idle_secs * 1000:
                 continue
