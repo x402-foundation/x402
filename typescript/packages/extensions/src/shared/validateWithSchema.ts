@@ -3,17 +3,22 @@ import type { AnySchema, ErrorObject, ValidateFunction } from "ajv/dist/2020.js"
 
 const AJV_OPTIONS = { strict: false, allErrors: true };
 
-/** Schemas can be client-controlled, so the cache is bounded by entry count and total size. */
-export const MAX_CACHED_VALIDATORS = 256;
+/**
+ * Schemas can be client-controlled, so the cache is bounded by entry count and total size. V8
+ * optimizes validators that are called often, which costs memory per entry and per counted
+ * character that a fresh compile per call never reaches, so both bounds stay small.
+ */
+export const MAX_CACHED_VALIDATORS = 64;
 
 /**
  * Bound on the summed size of cached entries. An entry's size is its schema's JSON text length,
  * plus JSON_VALUE_CHARS for each value in the schema, plus the length of the code Ajv generated
  * for it, plus REGEXP_SOURCE_CHARS for each character of its regular expressions. A cached entry
- * retains about three bytes per counted character (four for text outside
- * Latin-1), plus a fixed overhead of about 20 KiB for its Ajv instance's compiled functions.
+ * retains about three bytes per counted character (four for text outside Latin-1), plus a fixed
+ * overhead of about 20 KiB for its Ajv instance's compiled functions, and more once optimized.
+ * A typical Bazaar discovery schema counts about 14,000 characters.
  */
-export const MAX_CACHED_CHARS = 8 * 1024 * 1024;
+export const MAX_CACHED_CHARS = 2 * 1024 * 1024;
 
 /**
  * Characters charged for each JSON value (object, array, string, number, boolean or null) in a
@@ -208,8 +213,9 @@ function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: 
 
 /**
  * Resets the state Ajv keeps from the last call on each function a cached entry's instance compiled:
- * its errors, and the data property names and item counts it records for `unevaluated*`
- * keywords. Ajv resets the latter to undefined itself at the start of the next call.
+ * its errors, and the data property names it records for `unevaluatedProperties`. Ajv resets the
+ * latter to undefined itself at the start of the next call. The item count it records for
+ * `unevaluatedItems` is a number, so it is left alone.
  *
  * @param entry - The cache entry
  */
@@ -223,9 +229,6 @@ function resetCallState(entry: CacheEntry): void {
     const evaluated = validate.evaluated;
     if (evaluated?.dynamicProps) {
       evaluated.props = undefined;
-    }
-    if (evaluated?.dynamicItems) {
-      evaluated.items = undefined;
     }
   }
 }
