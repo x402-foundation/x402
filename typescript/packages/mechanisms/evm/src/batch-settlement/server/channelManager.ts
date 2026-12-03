@@ -651,8 +651,10 @@ export class BatchSettlementChannelManager {
       idleSecs?: number;
     },
   ): Promise<ClaimResult[]> {
+    const runStartedAt = Date.now();
+    const targets = channels.filter(channel => !this.isQuarantined(channel));
     const allClaims = this.getClaimableVouchersFromChannels(
-      channels.filter(channel => !this.isQuarantined(channel)),
+      targets,
       opts.idleSecs !== undefined ? { idleSecs: opts.idleSecs } : undefined,
     );
 
@@ -660,16 +662,82 @@ export class BatchSettlementChannelManager {
       return [];
     }
 
+    const capped = this.balanceCappedChannelIds(targets);
     const results: ClaimResult[] = [];
     const errors: unknown[] = [];
     for (let i = 0; i < allClaims.length; i += opts.maxClaimsPerBatch) {
       await this.claimBisecting(allClaims.slice(i, i + opts.maxClaimsPerBatch), results, errors);
     }
+    await this.probeCappedChannels(capped, runStartedAt, opts.maxClaimsPerBatch, results, errors);
 
     if (errors.length > 0) {
       throw new BatchClaimError(errors, results);
     }
     return results;
+  }
+
+  /**
+   * Returns the ids of channels whose claim is capped at the stored balance because it is
+   * below the charged amount.
+   *
+   * @param channels - Channels considered for this claim run.
+   * @returns Ids of balance-capped channels.
+   */
+  private balanceCappedChannelIds(channels: Channel[]): string[] {
+    return this.filterInNetwork(channels)
+      .filter(channel => {
+        const claimed = BigInt(channel.totalClaimed);
+        const balance = BigInt(channel.balance);
+        return claimed < balance && balance < BigInt(channel.chargedCumulativeAmount);
+      })
+      .map(channel => channel.channelId);
+  }
+
+  /**
+   * Re-checks rows whose claim was capped at a cached balance. A capped claim that succeeds
+   * leaves the row with `balance == totalClaimed`, which claim selection skips, even if the
+   * onchain balance rose since the snapshot (for example after a top-up this process never
+   * saw). Each such row gets one uncapped claim, submitted in batches. If the contract rejects
+   * it, the failure is expected and only resyncs the row from chain, so the row stays skipped
+   * until its balance changes. A rejected probe is not reported as a claim error.
+   *
+   * @param channelIds - Channels whose claim was capped at the stored balance.
+   * @param runStartedAt - Start of this claim run; rows refreshed after it are left alone.
+   * @param maxClaimsPerBatch - Max probe claims per facilitator `claim` batch.
+   * @param results - Collects successful batch results.
+   * @param errors - Collects batch failures.
+   */
+  private async probeCappedChannels(
+    channelIds: string[],
+    runStartedAt: number,
+    maxClaimsPerBatch: number,
+    results: ClaimResult[],
+    errors: unknown[],
+  ): Promise<void> {
+    const probes: BatchSettlementVoucherClaim[] = [];
+    for (const channelId of channelIds) {
+      try {
+        const row = await this.scheme.getStorage().get(channelId);
+        if (
+          !row ||
+          (row.onchainSyncedAt ?? 0) > runStartedAt ||
+          BigInt(row.chargedCumulativeAmount) <= BigInt(row.totalClaimed) ||
+          BigInt(row.balance) > BigInt(row.totalClaimed)
+        ) {
+          continue;
+        }
+        probes.push({
+          voucher: { channel: row.channelConfig, maxClaimableAmount: row.signedMaxClaimable },
+          signature: row.signature as `0x${string}`,
+          totalClaimed: row.chargedCumulativeAmount,
+        });
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    for (let i = 0; i < probes.length; i += maxClaimsPerBatch) {
+      await this.claimBisecting(probes.slice(i, i + maxClaimsPerBatch), results, errors, true);
+    }
   }
 
   /**
@@ -680,11 +748,14 @@ export class BatchSettlementChannelManager {
    * @param batch - Voucher claims to submit together.
    * @param results - Collects successful batch results.
    * @param errors - Collects batch failures.
+   * @param probe - When true, a single claim rejected at simulation only resyncs its row: it is
+   *   neither reported nor retried, because the claim was a speculative uncapped attempt.
    */
   private async claimBisecting(
     batch: BatchSettlementVoucherClaim[],
     results: ClaimResult[],
     errors: unknown[],
+    probe = false,
   ): Promise<void> {
     const claimStartedAt = Date.now();
     try {
@@ -703,8 +774,16 @@ export class BatchSettlementChannelManager {
       }
       if (batch.length > 1) {
         const mid = Math.floor(batch.length / 2);
-        await this.claimBisecting(batch.slice(0, mid), results, errors);
-        await this.claimBisecting(batch.slice(mid), results, errors);
+        await this.claimBisecting(batch.slice(0, mid), results, errors, probe);
+        await this.claimBisecting(batch.slice(mid), results, errors, probe);
+        return;
+      }
+      if (probe) {
+        try {
+          await this.syncUnclaimableChannel(batch[0], error.response, claimStartedAt);
+        } catch (syncError) {
+          errors.push(syncError);
+        }
         return;
       }
       errors.push(error);

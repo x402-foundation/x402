@@ -1899,3 +1899,89 @@ func TestClaim_NeverQuarantinesWithdrawPendingRow(t *testing.T) {
 		}
 	}
 }
+
+// chainFacilitator accepts a claim up to onchainBalance and rejects a larger one at simulation,
+// returning the onchain state for single-claim rejections. It records accepted totals for salt.
+func chainFacilitator(salt, channelId string, onchainBalance int64) (*fakeFacilitator, *[]string) {
+	var accepted []string
+	f := &fakeFacilitator{}
+	f.settleFn = func(payload map[string]interface{}) *x402.SettleResponse {
+		entries := claimEntries(payload)
+		for _, e := range entries {
+			if e[0] != salt {
+				continue
+			}
+			total, _ := new(big.Int).SetString(e[1], 10)
+			if total.Cmp(big.NewInt(onchainBalance)) <= 0 {
+				accepted = append(accepted, e[1])
+				return &x402.SettleResponse{Success: true, Transaction: "0xcapped"}
+			}
+			resp := &x402.SettleResponse{Success: false, ErrorReason: facilitator.ErrClaimSimulationFailed}
+			if len(entries) == 1 {
+				resp.Extra = map[string]interface{}{"channelState": map[string]interface{}{
+					"channelId":           channelId,
+					"balance":             big.NewInt(onchainBalance).String(),
+					"totalClaimed":        "250",
+					"withdrawRequestedAt": 0,
+					"refundNonce":         "0",
+				}}
+			}
+			return resp
+		}
+		return &x402.SettleResponse{Success: true, Transaction: "0xtx"}
+	}
+	return f, &accepted
+}
+
+func TestClaim_ClaimsTheRestWhenOnchainBalanceRoseAfterTheSnapshot(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	// Stored balance 250 is stale: the onchain balance is 1000 after a top-up this process never saw.
+	capped, salt := seedClaimRow(t, s, network, "0a", "300", "250", "200")
+	f, accepted := chainFacilitator(salt, capped, 1000)
+	m := newManagerOn(s, f, network)
+
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if got := strings.Join(*accepted, ","); got != "250,300" {
+		t.Fatalf("accepted totals = %q, want 250,300", got)
+	}
+	row, _ := s.GetSession(capped)
+	if row == nil || row.TotalClaimed != "300" || row.Balance != "300" || row.ChargedCumulativeAmount != "300" {
+		t.Fatalf("row after claim: %+v", row)
+	}
+	calls := f.settleCalls
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if f.settleCalls != calls {
+		t.Fatalf("second claim submitted %d batches, want 0", f.settleCalls-calls)
+	}
+}
+
+func TestClaim_RejectedProbeResyncsQuietly(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	capped, salt := seedClaimRow(t, s, network, "0a", "300", "250", "200")
+	f, accepted := chainFacilitator(salt, capped, 250)
+	m := newManagerOn(s, f, network)
+
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("a rejected probe must not fail the run: %v", err)
+	}
+	if got := strings.Join(*accepted, ","); got != "250" {
+		t.Fatalf("accepted totals = %q, want 250", got)
+	}
+	row, _ := s.GetSession(capped)
+	if row == nil || row.TotalClaimed != "250" || row.Balance != "250" || row.OnchainSyncedAt == 0 {
+		t.Fatalf("row not resynced after the probe: %+v", row)
+	}
+	calls := f.settleCalls
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if f.settleCalls != calls {
+		t.Fatalf("second claim submitted %d batches, want 0", f.settleCalls-calls)
+	}
+}

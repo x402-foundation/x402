@@ -92,6 +92,11 @@ func ApplyClaimedTotals[T ChannelRecord[T]](ctx context.Context, store ChannelSt
 			}
 			next := current.Clone()
 			next.Base().TotalClaimed = claimedAmount.String()
+			// The contract accepted the claim, so the onchain balance is at least this large.
+			// A stale-low snapshot must not keep the row below its own claimed total.
+			if balance, ok := ParseUint256(current.Base().Balance); ok && balance.Cmp(claimedAmount) < 0 {
+				next.Base().Balance = claimedAmount.String()
+			}
 			return next
 		}); err != nil {
 			return err

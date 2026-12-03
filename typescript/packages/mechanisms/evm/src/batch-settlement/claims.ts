@@ -80,9 +80,13 @@ export async function applyClaimedTotals<T extends Channel = Channel>(
       if (!current || claimedAmount <= BigInt(current.totalClaimed)) {
         return current;
       }
+      // The contract accepted the claim, so the onchain balance is at least this large.
+      // A stale-low snapshot must not keep the row below its own claimed total.
+      const balance = BigInt(current.balance);
       return {
         ...current,
         totalClaimed: claimedAmount.toString(),
+        ...(balance < claimedAmount ? { balance: claimedAmount.toString() } : {}),
       };
     });
   }

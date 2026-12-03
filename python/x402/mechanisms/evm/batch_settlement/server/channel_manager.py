@@ -25,8 +25,10 @@ from .channel_manager_common import (
     RefundChannelSelector,
     RefundResult,
     SettleResult,
+    balance_capped_channel_ids,
     build_claim_payment_payload,
     build_payment_requirements,
+    build_probe_claims,
     build_refund_claims,
     build_refund_payment_payload,
     build_settle_payment_payload,
@@ -294,15 +296,21 @@ class BatchSettlementChannelManager:
         max_claims_per_batch: int,
         idle_secs: int | None,
     ) -> list[ClaimResult]:
-        all_claims = get_claimable_vouchers_from_channels(
-            self._quarantine.filter(channels), idle_secs
-        )
+        run_started_at = now_ms()
+        targets = self._quarantine.filter(channels)
+        all_claims = get_claimable_vouchers_from_channels(targets, idle_secs)
         if not all_claims:
             return []
+        capped = balance_capped_channel_ids(targets)
         results: list[ClaimResult] = []
         errors: list[BaseException] = []
         for i in range(0, len(all_claims), max_claims_per_batch):
             await self._claim_bisecting(all_claims[i : i + max_claims_per_batch], results, errors)
+        probes = build_probe_claims(self._scheme.get_storage(), capped, run_started_at)
+        for i in range(0, len(probes), max_claims_per_batch):
+            await self._claim_bisecting(
+                probes[i : i + max_claims_per_batch], results, errors, probe=True
+            )
         if errors:
             raise BatchClaimError(errors, results)
         return results
@@ -312,7 +320,13 @@ class BatchSettlementChannelManager:
         batch: list[VoucherClaim],
         results: list[ClaimResult],
         errors: list[BaseException],
+        probe: bool = False,
     ) -> None:
+        """Submit a batch, splitting it when simulation fails.
+
+        With `probe`, a single claim rejected at simulation only resyncs its row. It is neither
+        reported nor retried, because the claim was a speculative uncapped attempt.
+        """
         claim_started_at = now_ms()
         try:
             result = await self._submit_claim(batch)
@@ -324,10 +338,11 @@ class BatchSettlementChannelManager:
                 errors.append(err)
             elif len(batch) > 1:
                 mid = len(batch) // 2
-                await self._claim_bisecting(batch[:mid], results, errors)
-                await self._claim_bisecting(batch[mid:], results, errors)
+                await self._claim_bisecting(batch[:mid], results, errors, probe)
+                await self._claim_bisecting(batch[mid:], results, errors, probe)
             else:
-                errors.append(err)
+                if not probe:
+                    errors.append(err)
                 try:
                     sync = sync_unclaimable_channel(
                         self._scheme.get_storage(),
@@ -338,7 +353,10 @@ class BatchSettlementChannelManager:
                     )
                 except Exception as sync_err:
                     errors.append(sync_err)
-                    self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                    if not probe:
+                        self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                    return
+                if probe:
                     return
                 if sync.unavailable:
                     self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
@@ -454,6 +472,8 @@ class BatchSettlementChannelManager:
                     return current
                 next_ch = current.copy()
                 next_ch.total_claimed = str(_claimed)
+                if int(current.balance) < _claimed:
+                    next_ch.balance = str(_claimed)
                 return next_ch
 
             storage.update_channel(channel_id, update)

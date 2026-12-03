@@ -685,10 +685,13 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 	maxClaimsPerBatch int,
 	idleSecs int,
 ) ([]ClaimResult, error) {
-	all := m.collectClaimsFromChannels(m.claimableAfterQuarantine(channels), idleSecs)
+	runStartedAt := time.Now().UnixMilli()
+	targets := m.claimableAfterQuarantine(channels)
+	all := m.collectClaimsFromChannels(targets, idleSecs)
 	if len(all) == 0 {
 		return nil, nil
 	}
+	capped := m.balanceCappedChannelIds(targets)
 	results := make([]ClaimResult, 0)
 	var batchErrors []error
 	for i := 0; i < len(all); i += maxClaimsPerBatch {
@@ -696,10 +699,13 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 		if end > len(all) {
 			end = len(all)
 		}
-		m.claimBisecting(ctx, all[i:end], &results, &batchErrors)
+		m.claimBisecting(ctx, all[i:end], &results, &batchErrors, false)
 		if ctx.Err() != nil {
 			break
 		}
+	}
+	if ctx.Err() == nil {
+		m.probeCappedChannels(ctx, capped, runStartedAt, maxClaimsPerBatch, &results, &batchErrors)
 	}
 	if len(results) > 0 {
 		m.mu.Lock()
@@ -709,11 +715,71 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 	return results, errors.Join(batchErrors...)
 }
 
+// balanceCappedChannelIds returns the ids of channels whose claim is capped at the stored
+// balance because it is below the charged amount.
+func (m *BatchSettlementChannelManager) balanceCappedChannelIds(channels []*ChannelSession) []string {
+	var ids []string
+	for _, c := range m.filterInNetwork(channels) {
+		claimed := bigOrZero(c.TotalClaimed)
+		balance := bigOrZero(c.Balance)
+		if claimed.Cmp(balance) < 0 && balance.Cmp(bigOrZero(c.ChargedCumulativeAmount)) < 0 {
+			ids = append(ids, c.ChannelId)
+		}
+	}
+	return ids
+}
+
+// probeCappedChannels re-checks rows whose claim was capped at a cached balance. A capped claim
+// that succeeds leaves the row with balance == totalClaimed, which claim selection skips, even
+// if the onchain balance rose since the snapshot (for example after a top-up this process never
+// saw). Each such row gets one uncapped claim, submitted in batches. If the contract rejects it,
+// the failure is expected and only resyncs the row from chain, so the row stays skipped until
+// its balance changes. A rejected probe is not reported as a claim error.
+func (m *BatchSettlementChannelManager) probeCappedChannels(
+	ctx context.Context,
+	channelIds []string,
+	runStartedAt int64,
+	maxClaimsPerBatch int,
+	results *[]ClaimResult,
+	batchErrors *[]error,
+) {
+	var probes []batchsettlement.BatchSettlementVoucherClaim
+	for _, channelId := range channelIds {
+		row, err := m.scheme.GetStorage().Get(ctx, channelId)
+		if err != nil {
+			*batchErrors = append(*batchErrors, err)
+			continue
+		}
+		if row == nil || row.OnchainSyncedAt > runStartedAt {
+			continue
+		}
+		claimed := bigOrZero(row.TotalClaimed)
+		if bigOrZero(row.ChargedCumulativeAmount).Cmp(claimed) <= 0 || bigOrZero(row.Balance).Cmp(claimed) > 0 {
+			continue
+		}
+		probes = append(probes, SelectClaimableVouchers([]*ChannelSession{row}, &SelectClaimableOptions{Now: time.Now().UnixMilli()})...)
+	}
+	for i := 0; i < len(probes); i += maxClaimsPerBatch {
+		end := i + maxClaimsPerBatch
+		if end > len(probes) {
+			end = len(probes)
+		}
+		m.claimBisecting(ctx, probes[i:end], results, batchErrors, true)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// claimBisecting submits a batch and splits it when simulation fails. With probe set, a single
+// claim rejected at simulation only resyncs its row: it is neither reported nor retried, because
+// the claim was a speculative uncapped attempt.
 func (m *BatchSettlementChannelManager) claimBisecting(
 	ctx context.Context,
 	batch []batchsettlement.BatchSettlementVoucherClaim,
 	results *[]ClaimResult,
 	batchErrors *[]error,
+	probe bool,
 ) {
 	claimStartedAt := time.Now().UnixMilli()
 	res, err := m.submitClaim(ctx, batch)
@@ -731,11 +797,17 @@ func (m *BatchSettlementChannelManager) claimBisecting(
 	}
 	if len(batch) > 1 {
 		mid := len(batch) / 2
-		m.claimBisecting(ctx, batch[:mid], results, batchErrors)
+		m.claimBisecting(ctx, batch[:mid], results, batchErrors, probe)
 		if ctx.Err() != nil {
 			return
 		}
-		m.claimBisecting(ctx, batch[mid:], results, batchErrors)
+		m.claimBisecting(ctx, batch[mid:], results, batchErrors, probe)
+		return
+	}
+	if probe {
+		if _, _, syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response, claimStartedAt); syncErr != nil {
+			*batchErrors = append(*batchErrors, syncErr)
+		}
 		return
 	}
 	*batchErrors = append(*batchErrors, err)

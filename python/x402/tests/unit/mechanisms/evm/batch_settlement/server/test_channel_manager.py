@@ -1653,3 +1653,129 @@ class TestAsyncPartialClaimBatches:
         assert len(errors) == 1
         assert claims == []
         assert cm._last_claim_time == 0
+
+
+class _ChainResponder:
+    """Accepts a claim up to `onchain_balance`; a larger single claim fails with onchain state."""
+
+    def __init__(self, channel: Channel, onchain_balance: int) -> None:
+        self._payer = channel.channel_config.payer.lower()
+        self._id = channel.channel_id
+        self._onchain_balance = onchain_balance
+        self.accepted: list[str] = []
+        self.calls = 0
+
+    def respond(self, payload: PaymentPayload) -> SettleResponse:
+        self.calls += 1
+        claims = payload.payload["claims"]
+        mine = next(
+            (c for c in claims if c["voucher"]["channel"]["payer"].lower() == self._payer), None
+        )
+        if mine is None or int(mine["totalClaimed"]) <= self._onchain_balance:
+            if mine is not None:
+                self.accepted.append(mine["totalClaimed"])
+            return SettleResponse(success=True, transaction="0xclaim", network=NETWORK)
+        extra = None
+        if len(claims) == 1:
+            extra = {
+                "channelState": {
+                    "channelId": self._id,
+                    "balance": str(self._onchain_balance),
+                    "totalClaimed": "250",
+                    "withdrawRequestedAt": 0,
+                    "refundNonce": "0",
+                }
+            }
+        return SettleResponse(
+            success=False,
+            error_reason=ERR_CLAIM_SIMULATION_FAILED,
+            transaction="",
+            network=NETWORK,
+            extra=extra,
+        )
+
+
+class _ChainFacilitator(_FakeFacilitator):
+    def __init__(self, channel: Channel, onchain_balance: int) -> None:
+        super().__init__()
+        self.responder = _ChainResponder(channel, onchain_balance)
+
+    def settle(self, payload: PaymentPayload, requirements: PaymentRequirements) -> SettleResponse:
+        self.calls.append((payload, requirements))
+        return self.responder.respond(payload)
+
+
+class _ChainAsyncFacilitator(_FakeAsyncFacilitator):
+    def __init__(self, channel: Channel, onchain_balance: int) -> None:
+        super().__init__()
+        self.responder = _ChainResponder(channel, onchain_balance)
+
+    async def settle(
+        self, payload: PaymentPayload, requirements: PaymentRequirements
+    ) -> SettleResponse:
+        self.calls.append((payload, requirements))
+        return self.responder.respond(payload)
+
+
+def _stale_low_balance_channel() -> Channel:
+    # Stored balance 250 is a stale snapshot; 200 is already claimed and 300 is charged.
+    return _channel(_channel_config("0a"), balance="250", charged="300", claimed="200")
+
+
+class TestClaimRowCappedAtStaleBalance:
+    def test_claims_the_rest_when_onchain_balance_rose(self):
+        ch = _stale_low_balance_channel()
+        fac = _ChainFacilitator(ch, 1000)
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=fac)
+
+        cm.claim()
+
+        assert fac.responder.accepted == ["250", "300"]
+        row = scheme.get_storage().get(ch.channel_id)
+        assert (row.total_claimed, row.balance, row.charged_cumulative_amount) == (
+            "300",
+            "300",
+            "300",
+        )
+        calls = fac.responder.calls
+        assert cm.claim() == []
+        assert fac.responder.calls == calls
+
+    def test_rejected_probe_resyncs_quietly(self):
+        ch = _stale_low_balance_channel()
+        fac = _ChainFacilitator(ch, 250)
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=fac)
+
+        cm.claim()
+
+        assert fac.responder.accepted == ["250"]
+        row = scheme.get_storage().get(ch.channel_id)
+        assert (row.total_claimed, row.balance) == ("250", "250")
+        assert row.onchain_synced_at is not None
+        calls = fac.responder.calls
+        assert cm.claim() == []
+        assert fac.responder.calls == calls
+
+    @pytest.mark.asyncio
+    async def test_async_claims_the_rest_when_onchain_balance_rose(self):
+        ch = _stale_low_balance_channel()
+        fac = _ChainAsyncFacilitator(ch, 1000)
+        cm, scheme, _ = _make_async_manager(seed_channels=[ch], facilitator=fac)
+
+        await cm.claim()
+
+        assert fac.responder.accepted == ["250", "300"]
+        row = scheme.get_storage().get(ch.channel_id)
+        assert (row.total_claimed, row.balance) == ("300", "300")
+
+    @pytest.mark.asyncio
+    async def test_async_rejected_probe_resyncs_quietly(self):
+        ch = _stale_low_balance_channel()
+        fac = _ChainAsyncFacilitator(ch, 250)
+        cm, scheme, _ = _make_async_manager(seed_channels=[ch], facilitator=fac)
+
+        await cm.claim()
+
+        assert fac.responder.accepted == ["250"]
+        row = scheme.get_storage().get(ch.channel_id)
+        assert (row.total_claimed, row.balance) == ("250", "250")

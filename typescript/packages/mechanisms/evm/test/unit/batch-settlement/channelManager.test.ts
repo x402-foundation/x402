@@ -593,6 +593,98 @@ describe("independent claim batches", () => {
     ).toHaveLength(2);
   });
 
+  describe("row capped at a stale-low cached balance", () => {
+    const cfg = buildChannelConfig("0a");
+    let capped: Channel;
+
+    beforeEach(async () => {
+      capped = buildSession({
+        channelConfig: cfg,
+        network: NETWORK,
+        chargedCumulativeAmount: "300",
+        signedMaxClaimable: "300",
+        balance: "250",
+        totalClaimed: "200",
+      });
+      await storeChannel(setup.storage, capped);
+    });
+
+    const useChain = (onchainBalance: bigint) => {
+      const claimed: string[] = [];
+      setup.facilitator.settle.mockImplementation(async (payload, reqs) => {
+        const entries = (
+          payload.payload as {
+            claims: { totalClaimed: string; voucher: { channel: ChannelConfig } }[];
+          }
+        ).claims;
+        const target = entries.find(c => c.voucher.channel.salt === cfg.salt);
+        if (!target) {
+          return { success: true, transaction: "0xtx", network: reqs.network };
+        }
+        if (BigInt(target.totalClaimed) <= onchainBalance) {
+          claimed.push(target.totalClaimed);
+          return { success: true, transaction: "0xtx-capped", network: reqs.network };
+        }
+        return {
+          success: false,
+          errorReason: Errors.ErrClaimSimulationFailed,
+          transaction: "",
+          network: reqs.network,
+          ...(entries.length === 1
+            ? {
+                extra: {
+                  channelState: {
+                    channelId: capped.channelId,
+                    balance: onchainBalance.toString(),
+                    totalClaimed: "250",
+                    withdrawRequestedAt: 0,
+                    refundNonce: "0",
+                  },
+                },
+              }
+            : {}),
+        };
+      });
+      return claimed;
+    };
+
+    it("claims the rest when the onchain balance rose after the snapshot", async () => {
+      const claimed = useChain(1000n);
+
+      const results = await setup.manager.claim();
+
+      expect(claimed).toEqual(["250", "300"]);
+      expect(results.map(r => r.transaction)).toEqual(
+        expect.arrayContaining(["0xtx-capped", "0xtx-capped"]),
+      );
+      expect(await setup.storage.get(capped.channelId)).toMatchObject({
+        totalClaimed: "300",
+        balance: "300",
+        chargedCumulativeAmount: "300",
+      });
+      setup.facilitator.settle.mockClear();
+      expect(await setup.manager.claim()).toEqual([]);
+      expect(setup.facilitator.settle).not.toHaveBeenCalled();
+    });
+
+    it("resyncs quietly when the onchain balance really is that low", async () => {
+      const claimed = useChain(250n);
+
+      const results = await setup.manager.claim();
+
+      expect(claimed).toEqual(["250"]);
+      expect(results.length).toBeGreaterThan(0);
+      expect(await setup.storage.get(capped.channelId)).toMatchObject({
+        totalClaimed: "250",
+        balance: "250",
+        chargedCumulativeAmount: "300",
+      });
+      setup.facilitator.settle.mockClear();
+      expect(await setup.manager.claim()).toEqual([]);
+      expect(setup.facilitator.settle).not.toHaveBeenCalled();
+    });
+  });
+
   describe("quarantine when no onchain state is returned", () => {
     const poisonedConfig = buildChannelConfig("09");
     let poisonedId: string;
@@ -909,6 +1001,7 @@ describe("BatchSettlementChannelManager — claim()", () => {
           channelConfig: config,
           channelId: computeChannelId(config),
           chargedCumulativeAmount: String(1000 * (i + 1)),
+          balance: "1000000",
           totalClaimed: "0",
         }),
       );

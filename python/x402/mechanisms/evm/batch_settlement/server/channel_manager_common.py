@@ -184,6 +184,45 @@ def get_claimable_vouchers_from_channels(
     return out
 
 
+def balance_capped_channel_ids(channels: list[Channel]) -> list[str]:
+    """Ids of rows whose claim is capped at the stored balance because it is below the charge."""
+    return [
+        c.channel_id
+        for c in channels
+        if int(c.total_claimed) < int(c.balance) < int(c.charged_cumulative_amount)
+    ]
+
+
+def build_probe_claims(
+    storage: ChannelStorage, channel_ids: list[str], run_started_at: int
+) -> list[VoucherClaim]:
+    """Uncapped claims for rows that were capped at a cached balance earlier in this run.
+
+    A capped claim that succeeds leaves balance == total_claimed, which claim selection skips,
+    even if the onchain balance rose since the snapshot (for example after a top-up this process
+    never saw). Rows resynced from chain during the run are left alone.
+    """
+    out: list[VoucherClaim] = []
+    for channel_id in channel_ids:
+        row = storage.get(channel_id)
+        if row is None:
+            continue
+        if row.onchain_synced_at is not None and row.onchain_synced_at > run_started_at:
+            continue
+        claimed = int(row.total_claimed)
+        if int(row.charged_cumulative_amount) <= claimed or int(row.balance) > claimed:
+            continue
+        out.append(
+            VoucherClaim(
+                channel=row.channel_config,
+                max_claimable_amount=row.signed_max_claimable,
+                signature=row.signature,
+                total_claimed=row.charged_cumulative_amount,
+            )
+        )
+    return out
+
+
 class ClaimRejectedError(RuntimeError):
     """A claim batch the facilitator rejected, with the response that rejected it."""
 
