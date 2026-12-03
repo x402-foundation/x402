@@ -204,6 +204,23 @@ describe("validateWithSchema", () => {
         () => ({ $comment: uniqueComment(), x: named, $ref: "#/x/foo" }),
         1,
       ],
+      [
+        "$id that would end a comment in generated code",
+        () => ({ $comment: uniqueComment(), $id: "urn:example:a*/b", type: "string" }),
+        1,
+      ],
+      [
+        "nested $id that would end a comment in generated code",
+        // The target holds a `$ref`, so Ajv compiles it as its own function instead of inlining it.
+        () => ({
+          $comment: uniqueComment(),
+          $defs: {
+            x: { $id: "urn:example:c*/d", type: ["string", "array"], items: { $ref: "#" } },
+          },
+          $ref: "urn:example:c*/d",
+        }),
+        1,
+      ],
     ];
 
     it.each(objectCases)(

@@ -62,7 +62,8 @@ let cachedChars = 0;
  * @returns The number of values, or -1 if the value contains anything other than strings,
  * finite numbers other than -0, booleans, null, arrays with `Array.prototype` and without holes
  * or named properties, and objects with `Object.prototype`, whose own properties are all
- * enumerable data properties (no getters)
+ * enumerable data properties (no getters), or if it contains an `$id` that is not a string or
+ * contains `*` followed by `/`
  */
 function countJsonValues(value: unknown): number {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
@@ -98,6 +99,16 @@ function countJsonValues(value: unknown): number {
     // descriptor has no value, which counts as undefined.
     const descriptor = Object.getOwnPropertyDescriptor(value, name);
     if (!descriptor?.enumerable) {
+      return -1;
+    }
+    // With the `code.process` option the cache sets, Ajv writes each compiled schema's `$id` into
+    // a `/* */` comment in the generated code, so an `$id` that could end that comment early
+    // must not be compiled with that option.
+    if (
+      !isArray &&
+      name === "$id" &&
+      (typeof descriptor.value !== "string" || descriptor.value.includes("*/"))
+    ) {
       return -1;
     }
     const childCount = countJsonValues(descriptor.value);
