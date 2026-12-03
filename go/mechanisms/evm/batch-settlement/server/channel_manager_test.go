@@ -760,6 +760,87 @@ func TestGetClaimableVouchers_FiltersByIdle(t *testing.T) {
 	}
 }
 
+func TestClaim_ClaimsWithdrawPendingChannelsEvenWhenNotIdle(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	pending := boundSession(t, networkBase, 1, true)
+	pending.ChargedCumulativeAmount = "5000"
+	pending.TotalClaimed = "0"
+	pending.WithdrawRequestedAt = int(time.Now().Unix())
+	pending.LastRequestTimestamp = time.Now().UnixMilli()
+	seedSession(t, s, pending.ChannelId, pending)
+
+	f := &fakeFacilitator{}
+	m := newManagerOn(s, f, networkBase)
+	got, err := m.GetClaimableVouchers(&GetClaimableVouchersOpts{IdleSecs: 60})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	results, err := m.Claim(context.Background(), &ClaimOptions{IdleSecs: 60})
+	if err != nil || len(results) != 1 || results[0].Vouchers != 1 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	if f.settleCalls != 1 {
+		t.Fatalf("settleCalls = %d", f.settleCalls)
+	}
+	requireTotalClaimed(t, s, pending.ChannelId, "5000")
+}
+
+func TestClaim_ClaimsWithdrawPendingChannelsTheSelectorDrops(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	pending := boundSession(t, networkBase, 1, true)
+	pending.ChargedCumulativeAmount = "5000"
+	pending.TotalClaimed = "0"
+	pending.WithdrawRequestedAt = int(time.Now().Unix())
+	skipped := boundSession(t, networkBase, 2, true)
+	skipped.ChargedCumulativeAmount = "7000"
+	skipped.TotalClaimed = "0"
+	seedSession(t, s, pending.ChannelId, pending)
+	seedSession(t, s, skipped.ChannelId, skipped)
+
+	f := &fakeFacilitator{}
+	m := newManagerOn(s, f, networkBase)
+	results, err := m.Claim(context.Background(), &ClaimOptions{
+		SelectClaimChannels: func([]*ChannelSession, AutoSettlementContext) ([]*ChannelSession, error) {
+			return nil, nil
+		},
+	})
+	if err != nil || len(results) != 1 || results[0].Vouchers != 1 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	requireTotalClaimed(t, s, pending.ChannelId, "5000")
+	requireTotalClaimed(t, s, skipped.ChannelId, "0")
+}
+
+func TestClaim_ClaimsWithdrawPendingChannelsFirst(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	pending := boundSession(t, networkBase, 1, true)
+	pending.ChargedCumulativeAmount = "5000"
+	pending.TotalClaimed = "0"
+	pending.WithdrawRequestedAt = int(time.Now().Unix())
+	selected := boundSession(t, networkBase, 2, true)
+	selected.ChargedCumulativeAmount = "7000"
+	selected.TotalClaimed = "0"
+	seedSession(t, s, pending.ChannelId, pending)
+	seedSession(t, s, selected.ChannelId, selected)
+
+	f := &fakeFacilitator{}
+	m := newManagerOn(s, f, networkBase)
+	results, err := m.Claim(context.Background(), &ClaimOptions{
+		MaxClaimsPerBatch: 1,
+		SelectClaimChannels: func(channels []*ChannelSession, _ AutoSettlementContext) ([]*ChannelSession, error) {
+			return []*ChannelSession{selected}, nil
+		},
+	})
+	if err != nil || len(results) != 2 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	firstBatch := f.settlePayloads[0]["claims"].([]interface{})
+	firstVoucher := firstBatch[0].(map[string]interface{})["totalClaimed"]
+	if firstVoucher != "5000" {
+		t.Fatalf("first batch claimed %v, want the withdraw-pending channel", firstVoucher)
+	}
+}
+
 func TestGetWithdrawalPendingSessions(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	a := sampleSession(testChA, "10")
