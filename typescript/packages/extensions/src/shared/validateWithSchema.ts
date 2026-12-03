@@ -60,8 +60,9 @@ let cachedChars = 0;
  *
  * @param value - The value to count
  * @returns The number of values, or -1 if the value contains anything other than strings,
- * finite numbers other than -0, booleans, null, arrays without holes or named properties, and
- * objects with `Object.prototype` whose own properties are all enumerable
+ * finite numbers other than -0, booleans, null, arrays with `Array.prototype` and without holes
+ * or named properties, and objects with `Object.prototype`, whose own properties are all
+ * enumerable data properties (no getters)
  */
 function countJsonValues(value: unknown): number {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
@@ -74,34 +75,32 @@ function countJsonValues(value: unknown): number {
   if (typeof value !== "object") {
     return -1;
   }
-  let children: unknown[];
-  if (Array.isArray(value)) {
-    // Own properties must be exactly the indices plus `length`: no holes, and no named
-    // properties, which JSON.stringify drops but a `$ref` pointer can reach.
-    if (
-      Object.getPrototypeOf(value) !== Array.prototype ||
-      Object.getOwnPropertyNames(value).length !== value.length + 1
-    ) {
-      return -1;
-    }
-    children = value;
-  } else {
-    // Ajv compares object values by constructor, and the parsed copy's objects have
-    // Object.prototype, so objects with any other prototype (including null) are not cached.
-    if (Object.getPrototypeOf(value) !== Object.prototype) {
-      return -1;
-    }
-    // Ajv reads non-enumerable keywords and JSON.stringify calls a non-enumerable toJSON, but
-    // neither appears in Object.keys, so such objects cannot be keyed by their JSON text.
-    const keys = Object.keys(value);
-    if (keys.length !== Object.getOwnPropertyNames(value).length) {
-      return -1;
-    }
-    children = keys.map(key => (value as Record<string, unknown>)[key]);
+  // Ajv compares object values by constructor, and the parsed copy's objects and arrays have the
+  // default prototypes, so values with any other prototype (including null) are not cached.
+  const isArray = Array.isArray(value);
+  if (Object.getPrototypeOf(value) !== (isArray ? Array.prototype : Object.prototype)) {
+    return -1;
+  }
+  // An array's own properties must be exactly its indices plus `length`: no holes, and no named
+  // properties, which JSON.stringify drops but a `$ref` pointer can reach.
+  const names = Object.getOwnPropertyNames(value);
+  if (isArray && names.length !== value.length + 1) {
+    return -1;
   }
   let count = 1;
-  for (const child of children) {
-    const childCount = countJsonValues(child);
+  for (const name of names) {
+    if (isArray && name === "length") {
+      continue;
+    }
+    // Ajv reads non-enumerable keywords and JSON.stringify calls a non-enumerable toJSON, but
+    // JSON.stringify skips them. The value is read from the property's descriptor, so a getter,
+    // which can return a different value each time Ajv reads it, is never called: its
+    // descriptor has no value, which counts as undefined.
+    const descriptor = Object.getOwnPropertyDescriptor(value, name);
+    if (!descriptor?.enumerable) {
+      return -1;
+    }
+    const childCount = countJsonValues(descriptor.value);
     if (childCount < 0) {
       return -1;
     }
@@ -142,8 +141,8 @@ function cacheKey(schema: AnySchema): { key: string; size: number } | undefined 
  * reads some keyword values (such as an object `const`) from the schema object at validation
  * time, so a caller mutating its schema later must not change a cached validator.
  *
- * Schemas that are not plain JSON, or larger than the cache's size bound, are compiled without
- * the cache. Compile errors are thrown to the caller and not cached.
+ * Schemas that are not plain JSON, asynchronous (`$async`), or larger than the cache's size bound
+ * are compiled without the cache. Compile errors are thrown to the caller and not cached.
  *
  * @param schema - The JSON Schema to compile
  * @returns A validator for the schema, and its cache entry if it is cached
@@ -196,7 +195,10 @@ function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: 
     },
   });
   const validate = ajv.compile(JSON.parse(key));
-  if (size > MAX_CACHED_CHARS) {
+  // An asynchronous validator keeps running after the call returns its promise, so the state it
+  // sets on its functions cannot be reset after the call. Only a `$async` root can reference
+  // asynchronous schemas, so this finds every one.
+  if (size > MAX_CACHED_CHARS || compiled.some(env => env.$async)) {
     return { validate };
   }
 

@@ -399,6 +399,40 @@ describe("validateWithSchema", () => {
     expect(compile.mock.calls[0][0]).toBe(schema);
   });
 
+  it("compiles schemas with getters on every call, from the caller's object", () => {
+    const compile = vi.spyOn(Ajv.prototype, "compile");
+    let ref = "#/$defs/x";
+    const schema = {
+      $comment: uniqueComment(),
+      $defs: { x: { type: "object" } },
+      get $ref() {
+        return ref;
+      },
+    };
+
+    expect(validateWithSchema(schema, {}).valid).toBe(true);
+    ref = "#/$defs/missing";
+    expect(() => validateWithSchema(schema, {})).toThrow(/can't resolve reference/);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(compile.mock.calls[0][0]).toBe(schema);
+  });
+
+  it("leaves asynchronous schemas out of the cache", async () => {
+    // An asynchronous validator keeps running after the call returns, so it would set state on
+    // a cached validator after that state was reset.
+    const compile = vi.spyOn(Ajv.prototype, "compile");
+    const schema = { $comment: uniqueComment(), $async: true, patternProperties: { "": true } };
+    const before = getValidatorCacheStats();
+
+    for (let i = 0; i < 2; i++) {
+      const { valid } = validateWithSchema(schema, { k: 1 });
+      await expect(valid as unknown as Promise<unknown>).resolves.toEqual({ k: 1 });
+    }
+
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(getValidatorCacheStats()).toEqual(before);
+  });
+
   it("keeps numbers that JSON text cannot represent out of the cache", () => {
     const compile = vi.spyOn(Ajv.prototype, "compile");
     // JSON.parse reads 1e999 as Infinity, which JSON.stringify writes as null.
