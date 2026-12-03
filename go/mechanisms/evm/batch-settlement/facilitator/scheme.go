@@ -379,7 +379,7 @@ func (f *BatchSettlementEvmScheme) Settle(
 				if releaseErr != nil {
 					return nil, releaseErr
 				}
-				return settled, nil
+				return f.withFailedClaimState(ctx, settled, claimPayload.Claims, requirements.Network), nil
 			}
 			if afterErr := afterClaim(ctx, f.voucherStore.storage, claimPayload.Claims, requirements.Network, f.voucherStore.settleTargetStorage, nil, begun, claimed); afterErr != nil || releaseErr != nil {
 				f.log().Error("batch-settlement: claim landed but attested bookkeeping failed", "error", errors.Join(afterErr, releaseErr), "network", requirements.Network)
@@ -395,7 +395,7 @@ func (f *BatchSettlementEvmScheme) Settle(
 		if err != nil {
 			return nil, err
 		}
-		return settled, nil
+		return f.withFailedClaimState(ctx, settled, claimPayload.Claims, requirements.Network), nil
 	}
 
 	if batchsettlement.IsEnrichedRefundPayload(data) {

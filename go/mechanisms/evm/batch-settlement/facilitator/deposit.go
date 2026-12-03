@@ -327,6 +327,9 @@ func verifyDepositState(
 		return nil, nil, x402.NewVerifyError(ErrChannelStateReadFailed, config.Payer,
 			fmt.Sprintf("failed to read channel state: %s", err))
 	}
+	if state.WithdrawRequestedAt != 0 {
+		return nil, withdrawalPendingResponse(channelId, config.Payer, state), nil
+	}
 
 	// Validate maxClaimableAmount <= balance + deposit
 	maxClaimable, ok := new(big.Int).SetString(payload.Voucher.MaxClaimableAmount, 10)
@@ -571,6 +574,16 @@ func SettleDeposit(
 		return nil, 0, x402.NewSettleError(ErrInvalidDepositPayload, config.Payer, network, "", verifyErr.Error())
 	}
 	if invalid != nil {
+		if invalid.InvalidReason == ErrWithdrawalPending {
+			return &x402.SettleResponse{
+				Success:      false,
+				ErrorReason:  ErrWithdrawalPending,
+				ErrorMessage: invalid.InvalidMessage,
+				Payer:        config.Payer,
+				Network:      network,
+				Extra:        map[string]interface{}{"channelState": invalid.Extra},
+			}, 0, nil
+		}
 		reason := ErrInvalidDepositPayload
 		if invalid.InvalidReason != "" {
 			reason = invalid.InvalidReason

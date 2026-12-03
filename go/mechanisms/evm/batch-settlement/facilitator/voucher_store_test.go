@@ -2835,3 +2835,284 @@ func TestSettleManaged_RefundDoesNotLowerConcurrentTotalClaimed(t *testing.T) {
 		t.Fatalf("totalClaimed = %s, want 4000 kept", got.TotalClaimed)
 	}
 }
+
+const pendingWithdrawAt = 1_700_000_000
+
+func depositSignerWithWithdrawAt(t *testing.T, withdrawAt *int64) *fakeFacilitatorSigner {
+	t.Helper()
+	signer := depositSignerWithBalances(t, 500, 1500)
+	read := signer.readContract
+	signer.readContract = func(functionName string, args ...interface{}) (interface{}, error) {
+		if functionName == evm.FunctionTryAggregate {
+			return multicallChannelStateResult(t, big.NewInt(500), big.NewInt(0), *withdrawAt, big.NewInt(0)), nil
+		}
+		return read(functionName, args...)
+	}
+	return signer
+}
+
+func TestVerifyManaged_PendingWithdrawalRejectsMirrorsAndRecovers(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	cases := []struct {
+		name    string
+		charged string
+		payload func(t *testing.T) types.PaymentPayload
+		signer  func(t *testing.T, withdrawAt *int64) *fakeFacilitatorSigner
+	}{
+		{
+			name:    "voucher",
+			charged: "1000",
+			payload: func(*testing.T) types.PaymentPayload {
+				return voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), "")
+			},
+			signer: func(t *testing.T, withdrawAt *int64) *fakeFacilitatorSigner {
+				rpc := &managedRPC{}
+				signer := newManagedSigner(t, rpc)
+				read := signer.readContract
+				signer.readContract = func(functionName string, args ...interface{}) (interface{}, error) {
+					rpc.withdrawAt = *withdrawAt
+					return read(functionName, args...)
+				}
+				return signer
+			},
+		},
+		{
+			name:    "deposit",
+			charged: "0",
+			payload: func(t *testing.T) types.PaymentPayload { return signedManagedDeposit(t, cfg, channelId) },
+			signer:  depositSignerWithWithdrawAt,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+			seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+				ChargedCumulativeAmount: tc.charged, Balance: "500", ChargeCount: 2,
+			}))
+			withdrawAt := int64(pendingWithdrawAt)
+			signer := tc.signer(t, &withdrawAt)
+			deps := managedDeps(t, store, store, auth, signer)
+
+			resp, err := VerifyManaged(context.Background(), deps, tc.payload(t), managedRequirements(auth.addr), nil)
+			if err != nil || resp.IsValid || resp.InvalidReason != ErrWithdrawalPending || pendingIdFrom(resp) != "" {
+				t.Fatalf("got %+v %v", resp, err)
+			}
+			if at, _ := extraNumber(resp.Extra["withdrawRequestedAt"]); at != pendingWithdrawAt {
+				t.Fatalf("extra = %+v, want the channel snapshot", resp.Extra)
+			}
+			got, _ := store.Get(context.Background(), channelId)
+			if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != tc.charged || got.ChargeCount != 2 {
+				t.Fatalf("stored %+v, want only withdrawRequestedAt mirrored", got)
+			}
+			if held, _ := store.IsHeld(context.Background(), channelId, ""); held {
+				t.Fatal("admission lock must be released")
+			}
+			if signer.writeCalls != 0 {
+				t.Fatalf("writes = %v, want none", signer.writeFns)
+			}
+
+			withdrawAt = 0
+			resp, err = VerifyManaged(context.Background(), deps, tc.payload(t), managedRequirements(auth.addr), nil)
+			if err != nil || !resp.IsValid {
+				t.Fatalf("after the withdrawal cleared: got %+v %v", resp, err)
+			}
+		})
+	}
+}
+
+func TestVerifyManaged_RefundAllowedWithPendingWithdrawal(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+	reqs := managedRequirements(auth.addr)
+	reqs.Amount = "0"
+
+	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt})),
+		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "", "", ""), reqs, nil)
+	if err != nil || !resp.IsValid {
+		t.Fatalf("got %+v %v", resp, err)
+	}
+	if at, _ := extraNumber(resp.Extra["withdrawRequestedAt"]); at != pendingWithdrawAt {
+		t.Fatalf("extra = %+v", resp.Extra)
+	}
+}
+
+func TestSettleManagedVoucher_UnheldRejectsPendingWithdrawal(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+
+	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt})),
+		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
+		t.Fatalf("got %+v %v", resp, err)
+	}
+	if state, _ := resp.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] != pendingWithdrawAt {
+		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt=%d", resp.Extra, pendingWithdrawAt)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "1000" {
+		t.Fatalf("stored %+v, want the charge rejected and withdrawRequestedAt mirrored", got)
+	}
+}
+
+func TestSettleManagedVoucher_HeldStaleMirrorRejectsPendingWithdrawal(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: 1}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, store, "0xpending", voucher)
+
+	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt})),
+		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
+		t.Fatalf("got %+v %v", resp, err)
+	}
+	if state, _ := resp.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] != pendingWithdrawAt {
+		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt=%d", resp.Extra, pendingWithdrawAt)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "1000" {
+		t.Fatalf("stored %+v, want the charge rejected and withdrawRequestedAt mirrored", got)
+	}
+}
+
+func TestSettleManagedVoucher_HeldPendingWithdrawalFailsClosedOnReadError(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{WithdrawRequestedAt: pendingWithdrawAt}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, store, "0xpending", voucher)
+
+	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true})),
+		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrRpcReadFailed {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrRpcReadFailed)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.ChargedCumulativeAmount != "1000" || got.WithdrawRequestedAt != pendingWithdrawAt {
+		t.Fatalf("stored %+v, want charge rejected and pending withdrawal kept", got)
+	}
+}
+
+func TestSettleManagedVoucher_HeldStaleBalanceShortfallRejected(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: 1}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, store, "0xpending", voucher)
+
+	// Onchain balance fell below the new charge (e.g. withdrawal already finalized, so withdrawAt=0).
+	signer := newManagedSigner(t, &managedRPC{balance: big.NewInt(1500), totalClaimed: big.NewInt(0)})
+	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrMaxClaimableExceedsBal {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrMaxClaimableExceedsBal)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.ChargedCumulativeAmount != "1000" {
+		t.Fatalf("stored %+v, want charge rejected when onchain balance is insufficient", got)
+	}
+}
+
+func TestSettleManagedVoucher_HeldFreshInsufficientCachedBalanceRefreshesOnchain(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+		Balance:                 "1500",
+		ChargedCumulativeAmount: "1000",
+		OnchainSyncedAt:         time.Now().UnixMilli() - 1_000,
+	}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	rpc := &managedRPC{balance: big.NewInt(10_000), totalClaimed: big.NewInt(0)}
+	deps := managedDeps(t, store, store, auth, newManagedSigner(t, rpc))
+	reqs := managedRequirements(auth.addr)
+
+	verified, err := VerifyManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, ""), reqs, nil)
+	if err != nil || verified == nil || !verified.IsValid {
+		t.Fatalf("verify got %+v %v", verified, err)
+	}
+	if verified.Extra["balance"] != "10000" {
+		t.Fatalf("verify balance = %v, want 10000", verified.Extra["balance"])
+	}
+	pendingId, _ := verified.Extra["pendingId"].(string)
+	if pendingId == "" {
+		t.Fatalf("verify missing pendingId: %+v", verified.Extra)
+	}
+
+	resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, pendingId), reqs, nil, nil)
+	if err != nil || resp == nil || !resp.Success {
+		t.Fatalf("settle got %+v %v, want success", resp, err)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got == nil || got.ChargedCumulativeAmount != "2000" || got.Balance != "10000" {
+		t.Fatalf("stored %+v, want charged=2000 balance=10000", got)
+	}
+}
+
+func TestSettleManagedVoucher_HeldFreshInsufficientCachedBalanceRpcFailureReturnsRpcError(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+		Balance:                 "1500",
+		ChargedCumulativeAmount: "1000",
+		OnchainSyncedAt:         time.Now().UnixMilli() - 1_000,
+	}))
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, store, "0xpending", voucher)
+
+	deps := managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true}))
+	resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrRpcReadFailed {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrRpcReadFailed)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got == nil || got.ChargedCumulativeAmount != "1000" || got.Balance != "1500" {
+		t.Fatalf("stored %+v, want unchanged row on rpc failure", got)
+	}
+}
+
+func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedIdentityConfig(auth.addr)
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+	withdrawAt := int64(pendingWithdrawAt)
+	signer := depositSignerWithWithdrawAt(t, &withdrawAt)
+	deps := managedDeps(t, store, store, auth, signer)
+
+	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrWithdrawalPending)
+	}
+	if state, _ := resp.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] == nil {
+		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt", resp.Extra)
+	}
+	if signer.writeCalls != 0 {
+		t.Fatalf("writes = %v, want no broadcast", signer.writeFns)
+	}
+	if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
+		t.Fatal("rejected deposit must not bind the channel")
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "1000" || got.ChargeCount != 0 {
+		t.Fatalf("stored %+v, want the charge rejected and withdrawRequestedAt mirrored", got)
+	}
+}

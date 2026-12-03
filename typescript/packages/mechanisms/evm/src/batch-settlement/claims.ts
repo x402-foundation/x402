@@ -12,10 +12,12 @@ export type SelectClaimableVouchersOptions = {
  * Collects vouchers that are eligible for onchain claiming.
  *
  * A voucher is claimable when its `chargedCumulativeAmount` exceeds what has
- * already been claimed onchain. An optional idle filter skips sessions that
- * received a request within the last `idleSecs` seconds, except channels with a
- * pending timed withdrawal: those vouchers must land before `finalizeWithdraw`
- * or they become unclaimable. Input order is preserved.
+ * already been claimed onchain and the channel still holds unclaimed balance.
+ * The claim is capped at the stored balance, since the contract rejects a claim
+ * above it. An optional idle filter skips sessions that received a request
+ * within the last `idleSecs` seconds, except channels with a pending timed
+ * withdrawal: those vouchers must land before `finalizeWithdraw` or they become
+ * unclaimable. Input order is preserved.
  *
  * @param channels - Channel records to inspect.
  * @param opts - Optional wall-clock and idle filter.
@@ -29,7 +31,10 @@ export function selectClaimableVouchers(
   const claims: BatchSettlementVoucherClaim[] = [];
 
   for (const c of channels) {
-    if (BigInt(c.chargedCumulativeAmount) <= BigInt(c.totalClaimed)) {
+    const charged = BigInt(c.chargedCumulativeAmount);
+    const claimed = BigInt(c.totalClaimed);
+    const balance = BigInt(c.balance);
+    if (charged <= claimed || balance <= claimed) {
       continue;
     }
     if (opts?.idleSecs !== undefined && !(c.withdrawRequestedAt > 0)) {
@@ -44,7 +49,7 @@ export function selectClaimableVouchers(
         maxClaimableAmount: c.signedMaxClaimable,
       },
       signature: c.signature as `0x${string}`,
-      totalClaimed: c.chargedCumulativeAmount,
+      totalClaimed: (charged < balance ? charged : balance).toString(),
     });
   }
 
@@ -75,9 +80,13 @@ export async function applyClaimedTotals<T extends Channel = Channel>(
       if (!current || claimedAmount <= BigInt(current.totalClaimed)) {
         return current;
       }
+      // The contract accepted the claim, so the onchain balance is at least this large.
+      // A stale-low snapshot must not keep the row below its own claimed total.
+      const balance = BigInt(current.balance);
       return {
         ...current,
         totalClaimed: claimedAmount.toString(),
+        ...(balance < claimedAmount ? { balance: claimedAmount.toString() } : {}),
       };
     });
   }

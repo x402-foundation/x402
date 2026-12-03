@@ -1468,7 +1468,9 @@ func settleResponseToError(result *SettleResponse) error {
 	if reason == "" {
 		reason = "Settlement failed"
 	}
-	return NewSettleError(reason, result.Payer, result.Network, result.Transaction, result.ErrorMessage)
+	settleErr := NewSettleError(reason, result.Payer, result.Network, result.Transaction, result.ErrorMessage)
+	settleErr.Extra = result.Extra
+	return settleErr
 }
 
 // applyAfterSettleAbort flips an onchain successful settle to success:false
@@ -1686,7 +1688,11 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	// as settled. Route it through onSettleFailure like a thrown error so
 	// hooks get a chance to recover, matching the Python SDK.
 	if settleResult != nil && !settleResult.Success {
-		failureCtx := SettleFailureContext{SettleContext: hookCtx, Error: settleResponseToError(settleResult)}
+		failureCtx := SettleFailureContext{
+			SettleContext: hookCtx,
+			Error:         settleResponseToError(settleResult),
+			Result:        settleResult,
+		}
 		for _, lh := range settleFailureHooks {
 			result, _ := lh.Hook(failureCtx)
 			if result != nil && result.Recovered {

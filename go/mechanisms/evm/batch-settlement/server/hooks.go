@@ -66,6 +66,14 @@ func verificationStateUnavailable() *x402.BeforeHookResult {
 	}
 }
 
+func withdrawalPendingAbortAfter() *x402.AfterVerifyResult {
+	return &x402.AfterVerifyResult{
+		Abort:   true,
+		Reason:  batchsettlement.ErrWithdrawalPending,
+		Message: "Channel has a pending withdrawal",
+	}
+}
+
 func verificationStateUnavailableAfter() *x402.AfterVerifyResult {
 	return &x402.AfterVerifyResult{
 		Abort:   true,
@@ -353,7 +361,10 @@ func handleBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyContext) (*x
 		}
 	}
 
-	s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{ChannelSnapshot: channelSnapshot})
+	s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{
+		ChannelSnapshot: channelSnapshot,
+		VerifyStartedAt: now,
+	})
 
 	if batchsettlement.IsVoucherPayload(payload) {
 		localResult := s.evaluateVoucherAgainstCachedState(ctx.Requirements, payload, channelSnapshot, now)
@@ -394,7 +405,13 @@ func (s *BatchSettlementEvmScheme) evaluateVoucherAgainstCachedState(
 	// Skip the local fast path when the cached onchain fields for this
 	// channel are stale (or never synced) or a withdrawal is pending — the
 	// dispatcher will fall back to the remote facilitator verify.
-	if channel.OnchainSyncedAt == 0 || now-channel.OnchainSyncedAt > s.GetOnchainStateTtlMs() || channel.WithdrawRequestedAt != 0 {
+	if !batchsettlement.IsOnchainStateFresh(batchsettlement.CachedChannelOnchain{
+		Balance:             channel.Balance,
+		TotalClaimed:        channel.TotalClaimed,
+		WithdrawRequestedAt: channel.WithdrawRequestedAt,
+		RefundNonce:         channel.RefundNonce,
+		OnchainSyncedAt:     channel.OnchainSyncedAt,
+	}, s.GetOnchainStateTtlMs(), now) {
 		return nil
 	}
 
@@ -528,6 +545,9 @@ func voucherStoreModeMismatchAbortAfter() *x402.AfterVerifyResult {
 
 func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext) (*x402.AfterVerifyResult, error) {
 	if ctx.Result != nil && !ctx.Result.IsValid {
+		if ctx.Result.InvalidReason == batchsettlement.ErrWithdrawalPending {
+			s.mirrorWithdrawRequestedAt(ctx.Ctx, ctx.Payload, "AfterVerify", mapIntField(ctx.Result.Extra, "withdrawRequestedAt", 0))
+		}
 		// A structured facilitator rejection does not run OnVerifyFailure, so release the BeforeVerify admission lock here.
 		return nil, s.ClearPendingRequest(ctx.Payload)
 	}
@@ -594,6 +614,13 @@ func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext
 	}
 	withdrawRequestedAt := mapIntField(ex, "withdrawRequestedAt", 0)
 	refundNonce := mapIntField(ex, "refundNonce", 0)
+	if !isRefundVoucher && withdrawRequestedAt != 0 {
+		s.mirrorWithdrawRequestedAt(ctx.Ctx, ctx.Payload, "AfterVerify", withdrawRequestedAt)
+		if err := s.ClearPendingRequest(ctx.Payload); err != nil {
+			return nil, err
+		}
+		return withdrawalPendingAbortAfter(), nil
+	}
 
 	// With no local record the baseline is the facilitator-verified onchain
 	// totalClaimed, never a value derived from the payer-signed voucher.
@@ -632,6 +659,8 @@ func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext
 	onchainSyncedAt := now
 	if localVerify && prior != nil {
 		onchainSyncedAt = prior.OnchainSyncedAt
+	} else if !localVerify && rc.VerifyStartedAt != 0 {
+		onchainSyncedAt = rc.VerifyStartedAt
 	}
 
 	channelSnapshot := &ChannelSession{
@@ -655,6 +684,16 @@ func handleAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResultContext
 		return SkipHandlerForRefund(normalizedId), nil
 	}
 	return nil, nil
+}
+
+func (s *BatchSettlementEvmScheme) mirrorWithdrawRequestedAt(ctx context.Context, payload x402.PaymentPayloadView, hook string, at int) {
+	rc := s.ReadRequestContext(payload)
+	if rc == nil || rc.ChannelId == "" {
+		return
+	}
+	if err := storage.RaiseWithdrawRequestedAt(ctx, s.storage, rc.ChannelId, at); err != nil {
+		log.Printf("[batched] %s: mirror pending withdrawal for channel %s failed: %v", hook, rc.ChannelId, err)
+	}
 }
 
 // OnVerifyFailureHook releases a reservation when facilitator verification fails.
@@ -740,6 +779,7 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 		RecoverFromSnapshot: &recoverFromSnapshot,
 		Now:                 now,
 		LocalVerify:         localVerify,
+		GuardBalance:        true,
 	})
 	if err != nil {
 		return nil, err
@@ -751,12 +791,13 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 		}
 		if hold == admissionSelf {
 			outcome, err = storage.CommitVoucherCharge(ctx.Ctx, s.GetStorage(), channelId, storage.CommitVoucherChargeInput[*ChannelSession]{
-				Increment:   increment,
-				SignedCap:   signedCap,
-				Voucher:     voucher,
-				Snapshot:    snapshot,
-				Now:         now,
-				LocalVerify: localVerify,
+				Increment:    increment,
+				SignedCap:    signedCap,
+				Voucher:      voucher,
+				Snapshot:     snapshot,
+				Now:          now,
+				LocalVerify:  localVerify,
+				GuardBalance: true,
 			})
 			if err != nil {
 				return nil, err
@@ -778,6 +819,12 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 			Abort:   true,
 			Reason:  batchsettlement.ErrChargeExceedsSignedCumulative,
 			Message: fmt.Sprintf("Charged %s exceeds signed max %s", outcome.Charged, signedCap.String()),
+		}, nil
+	case storage.CommitBalanceExceeded:
+		return &x402.BeforeHookResult{
+			Abort:   true,
+			Reason:  batchsettlement.ErrCumulativeExceedsBalance,
+			Message: fmt.Sprintf("Charged %s exceeds channel balance", outcome.Charged),
 		}, nil
 	case storage.CommitWatermarkMismatch:
 		return &x402.BeforeHookResult{
@@ -824,6 +871,23 @@ func (s *BatchSettlementEvmScheme) OnSettleFailureHook() x402.OnSettleFailureHoo
 		}
 		if s.configuredMode == VoucherStoreModeFacilitator {
 			return handleManagedSettleFailure(s, ctx)
+		}
+		var reason string
+		var extra map[string]interface{}
+		if ctx.Result != nil && !ctx.Result.Success {
+			reason = ctx.Result.ErrorReason
+			extra = ctx.Result.Extra
+		} else {
+			var settleErr *x402.SettleError
+			if errors.As(ctx.Error, &settleErr) {
+				reason = settleErr.ErrorReason
+				extra = settleErr.Extra
+			}
+		}
+		if reason == batchsettlement.ErrWithdrawalPending {
+			if cs, _ := extra["channelState"].(map[string]interface{}); cs != nil {
+				s.mirrorWithdrawRequestedAt(ctx.Ctx, ctx.Payload, "OnSettleFailure", mapIntField(cs, "withdrawRequestedAt", 0))
+			}
 		}
 		return nil, s.ClearPendingRequest(ctx.Payload)
 	}
@@ -1088,8 +1152,10 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			return x402.NewAfterSettleAbort(batchsettlement.ErrChannelBusy, "")
 		}
 		var recovered *ChannelSession
+		var verifyStartedAt int64
 		if rc != nil {
 			recovered = rc.ChannelSnapshot
+			verifyStartedAt = rc.VerifyStartedAt
 		}
 
 		missingRow := false
@@ -1112,12 +1178,16 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			next.SignedMaxClaimable = dp.Voucher.MaxClaimableAmount
 			next.Signature = dp.Voucher.Signature
 			stampNetwork(&next, ctx.Requirements.GetNetwork())
+			stale := cs != nil && ((cs.nonceSet && cs.refundNonce.Cmp(big.NewInt(int64(existing.RefundNonce))) < 0) ||
+				(verifyStartedAt != 0 && existing.OnchainSyncedAt > verifyStartedAt))
 			if cs != nil {
-				applySettleChannelState(&next, cs, false)
+				applySettleChannelState(&next, cs, !stale)
 			}
-			next.OnchainSyncedAt = 0
-			if cs != nil && cs.claimedSet && cs.withdrawSet {
-				next.OnchainSyncedAt = now
+			if !stale {
+				next.OnchainSyncedAt = 0
+				if cs != nil && cs.claimedSet && cs.withdrawSet {
+					next.OnchainSyncedAt = now
+				}
 			}
 			next.LastRequestTimestamp = now
 			return &next

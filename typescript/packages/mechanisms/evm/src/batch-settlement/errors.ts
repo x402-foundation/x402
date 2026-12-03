@@ -8,6 +8,7 @@ export const ErrCumulativeExceedsBalance =
 export const ErrCumulativeAmountBelowClaimed =
   "invalid_batch_settlement_evm_cumulative_below_claimed";
 export const ErrInsufficientBalance = "invalid_batch_settlement_evm_insufficient_balance";
+export const ErrWithdrawalPending = "invalid_batch_settlement_evm_withdrawal_pending";
 export const ErrDepositTransactionFailed =
   "invalid_batch_settlement_evm_deposit_transaction_failed";
 export const ErrClaimTransactionFailed = "invalid_batch_settlement_evm_claim_transaction_failed";
