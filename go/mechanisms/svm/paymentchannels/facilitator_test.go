@@ -268,7 +268,9 @@ func TestAssertComputeUnitPriceWithinCap(t *testing.T) {
 		cap     *uint64
 		wantErr bool
 	}{
-		{name: "unset price is not checked", cap: u(0)},
+		{name: "unset price under the default", cap: u(svm.DefaultComputeUnitPriceMicrolamports)},
+		{name: "unset price with no cap"},
+		{name: "unset price is checked as the default", cap: u(0), wantErr: true},
 		{name: "price at the cap", price: u(2_000), cap: u(2_000)},
 		{name: "price above the cap", price: u(2_001), cap: u(2_000), wantErr: true},
 		{name: "zero price under any cap", price: u(0), cap: u(0)},

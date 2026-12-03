@@ -97,8 +97,8 @@ type Config struct {
 	// settle, seal, refund, and rent-cleanup transactions the facilitator
 	// builds itself: the SetComputeUnitPrice instruction on version 0, the
 	// total priority fee on version 1. A value of 0 omits it. Unset defaults to
-	// svm.DefaultComputeUnitPriceMicrolamports. A value above
-	// MaxPriorityFeeMicroLamports panics at construction.
+	// svm.DefaultComputeUnitPriceMicrolamports. A value (the default when
+	// unset) above MaxPriorityFeeMicroLamports panics at construction.
 	ComputeUnitPriceMicroLamports *uint64
 }
 

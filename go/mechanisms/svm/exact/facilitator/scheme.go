@@ -170,11 +170,10 @@ func (f *ExactSvmScheme) maxComputeUnits() uint32 {
 }
 
 // maxPriorityFeeMicroLamports is the static-path compute unit price ceiling:
-// the configured MaxPriorityFeeMicroLamports clamped to the spec maximum, or
-// the spec maximum.
+// the configured MaxPriorityFeeMicroLamports, or the spec maximum.
 func (f *ExactSvmScheme) maxPriorityFeeMicroLamports() uint64 {
 	if f.config.MaxPriorityFeeMicroLamports != nil {
-		return min(*f.config.MaxPriorityFeeMicroLamports, svm.MaxComputeUnitPriceMicrolamports)
+		return *f.config.MaxPriorityFeeMicroLamports
 	}
 	return svm.MaxComputeUnitPriceMicrolamports
 }

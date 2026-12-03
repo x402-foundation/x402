@@ -80,7 +80,7 @@ type Config struct {
 	// ComputeUnitPriceMicroLamports is converted to v1's total priority fee for
 	// facilitator-submitted settlement transactions. A value of 0 omits the
 	// config field. Unset defaults to svm.DefaultComputeUnitPriceMicrolamports.
-	// A value above MaxPriorityFeeMicroLamports panics at construction.
+	// A value (the default when unset) above MaxPriorityFeeMicroLamports panics at construction.
 	ComputeUnitPriceMicroLamports *uint64
 
 	// SettleComputeUnitLimit is the inline v1 compute limit for

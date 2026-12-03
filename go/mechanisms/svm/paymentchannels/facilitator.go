@@ -420,17 +420,19 @@ type SubmitSettleOptions struct {
 
 // AssertComputeUnitPriceWithinCap rejects a facilitator's own compute-unit
 // price above its MaxPriorityFeeMicroLamports, or above the spec ceiling when
-// that is unset. An unset price takes the default and is not checked.
+// that is unset. An unset price is checked as
+// svm.DefaultComputeUnitPriceMicrolamports, so a cap of 0 rejects it.
 func AssertComputeUnitPriceWithinCap(price, maxPriorityFee *uint64) error {
-	if price == nil {
-		return nil
+	effective := uint64(svm.DefaultComputeUnitPriceMicrolamports)
+	if price != nil {
+		effective = *price
 	}
 	ceiling := MaxComputeUnitPriceMicroLamports
 	if maxPriorityFee != nil && *maxPriorityFee < ceiling {
 		ceiling = *maxPriorityFee
 	}
-	if *price > ceiling {
-		return fmt.Errorf("computeUnitPriceMicroLamports must be at most %d, received %d", ceiling, *price)
+	if effective > ceiling {
+		return fmt.Errorf("computeUnitPriceMicroLamports must be at most %d, received %d", ceiling, effective)
 	}
 	return nil
 }
