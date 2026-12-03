@@ -11,8 +11,16 @@ This scheme supports native **EIP-3009** authorization for compatible tokens and
 | **EIP-3009**        | Tokens with native `receiveWithAuthorization`, such as USDC. | Pulls the signed maximum into `x402UptoERC3009Proxy`, pays actual, and refunds unused. |
 | **Permit2**         | All ERC-20 tokens.                                          | Uses `x402UptoPermit2Proxy` to transfer only the actual amount.                        |
 
-For backward compatibility, an omitted `assetTransferMethod` means `permit2`. Servers offering the
-EIP-3009 path MUST publish `assetTransferMethod: "eip3009"` explicitly.
+`extra.assetTransferMethod` is optional for `permit2`: an omitted value means `"permit2"`, which keeps
+existing integrations backward compatible. It is required for the EIP-3009 path: servers MUST
+publish `assetTransferMethod: "eip3009"`, and clients MUST echo it in `accepted.extra`.
+
+A facilitator MUST reject an unknown or unimplemented `assetTransferMethod` with
+`invalid_upto_evm_unsupported_asset_transfer_method`. It MUST NOT fall back to another method.
+
+Both methods use the `authorization` payment flow ([core spec §6.1](../../x402-specification-v2.md#61-asset-transfer-methods-and-payment-flow-models)):
+the client signs before the resource executes, and settlement happens afterwards. `extra.paymentFlow`
+MAY be omitted or set to `"authorization"`.
 
 ---
 
@@ -61,12 +69,18 @@ to the token and transfer funds to the proxy without executing the payment and r
         "assetTransferMethod": "eip3009",
         "name": "USDC",
         "version": "2",
-        "settlerAddress": "0xSettlerAddress"
+        "facilitatorAddress": "0x4f1d5c3a8e2b7f9061d3e5a7c9b2f4e6a8d0c1b3"
       }
     }
   ]
 }
 ```
+
+`extra` MUST contain `assetTransferMethod: "eip3009"`, the token's EIP-712 domain `name` and
+`version`, and `facilitatorAddress`. `facilitatorAddress` is the only address that can settle the
+payment. The facilitator advertises it in the `extra` field of its `/supported` response, as on the
+Permit2 path. A server that settles directly uses an address it controls. The address MUST remain
+able to submit transactions until `authorization.validBefore`.
 
 The payload contains:
 
@@ -75,25 +89,43 @@ The payload contains:
   encoding. ERC-6492 envelopes, undeployed counterfactual wallets, and 64-byte EIP-2098 EOA
   signatures are not supported;
 - `authorization`: the standard EIP-3009 authorization;
-- `paymentInfo`: the recipient, selected settler, and random salt committed through the nonce.
+- `salt`: a fresh random 32-byte value committed through the nonce.
+
+**Example PaymentPayload (Client Request):**
 
 ```json
 {
+  "x402Version": 2,
+  "resource": {
+    "url": "https://api.example.com/llm/generate",
+    "description": "LLM text generation endpoint",
+    "mimeType": "application/json"
+  },
+  "accepted": {
+    "scheme": "upto",
+    "network": "eip155:84532",
+    "amount": "5000000",
+    "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+    "maxTimeoutSeconds": 300,
+    "extra": {
+      "assetTransferMethod": "eip3009",
+      "name": "USDC",
+      "version": "2",
+      "facilitatorAddress": "0x4f1d5c3a8e2b7f9061d3e5a7c9b2f4e6a8d0c1b3"
+    }
+  },
   "payload": {
     "signature": "0x...",
     "authorization": {
       "from": "0x857b06519E91e3A54538791bDbb0E22373e36b66",
-      "to": "<x402UptoERC3009Proxy>",
+      "to": "0x4020ddd34dA855d0f7C1ab62f92C304015840006",
       "value": "5000000",
       "validAfter": "1740672089",
       "validBefore": "1740672154",
       "nonce": "0x..."
     },
-    "paymentInfo": {
-      "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
-      "settler": "0xSettlerAddress",
-      "salt": "0x..."
-    }
+    "salt": "0x9b2d6c1e4f7a0835d2c6e9f1a4b7c0d3e6f9a2b5c8d1e4f7a0b3c6d9e2f5a8b1"
   }
 }
 ```
@@ -102,13 +134,10 @@ The authorization fields have the standard EIP-3009 meaning, with these addition
 
 - `authorization.to` MUST equal the canonical `x402UptoERC3009Proxy`.
 - `authorization.value` MUST equal the maximum `PaymentRequirements.amount`.
-- `paymentInfo.payTo` MUST equal `PaymentRequirements.payTo`.
-- `paymentInfo.settler` MUST equal `extra.settlerAddress`.
-- `paymentInfo.salt` MUST be a fresh random 32-byte value.
-- `authorization.validBefore - authorization.validAfter` MUST NOT exceed
-  `PaymentRequirements.maxTimeoutSeconds`. Clients and facilitators MAY account for bounded clock
-  skew when choosing and validating these timestamps, but MUST NOT extend the signed validity
-  window.
+- `salt` MUST be a fresh random 32-byte value.
+- `authorization.validAfter` and `authorization.validBefore` follow the same client conventions as
+  the Permit2 path: clients MAY set `validAfter` slightly in the past to tolerate clock skew, and
+  SHOULD set `validBefore` to the signing time plus `maxTimeoutSeconds`.
 - `authorization.nonce` MUST equal:
 
 ```text
@@ -121,40 +150,45 @@ authorization.nonce = keccak256(
     NONCE_TYPEHASH,
     chainId,
     PaymentRequirements.asset,
-    paymentInfo.payTo,
-    paymentInfo.settler,
-    paymentInfo.salt
+    PaymentRequirements.payTo,
+    PaymentRequirements.extra.facilitatorAddress,
+    payload.salt
   )
 )
 ```
 
-The nonce is a hash commitment. EIP-3009 has no witness or arbitrary-data field, so the client sends
-the commitment preimage in `paymentInfo` and the proxy recomputes it onchain. The commitment binds
-the chain, token, recipient, and settler. `authorization.to` separately binds the proxy. This does
-not rely on optional EIP-712 domain fields to prevent cross-token or cross-chain use.
+The nonce is a hash commitment. EIP-3009 has no witness or arbitrary-data field, so the nonce
+commits to the chain, token, recipient, and facilitator. All of those except `salt` are already in
+`PaymentRequirements`, so the payload carries only `salt`. `authorization.to` separately binds the
+proxy. This does not rely on optional EIP-712 domain fields to prevent cross-token or cross-chain
+use.
 
-`extra.settlerAddress` selects one address for each payment. A server settling directly uses an
-address it controls. A server delegating settlement uses an address advertised by its facilitator.
-The selected address MUST remain available until `authorization.validBefore`.
+The contract names the bound facilitator `settler`. The facilitator builds the contract's
+`PaymentInfo` argument as `{ payTo: requirements.payTo, settler: requirements.extra.facilitatorAddress, salt: payload.salt }`,
+and the proxy recomputes the nonce from it onchain.
 
 ### Phase 2: Verification Logic
 
-The verifier MUST:
+The verifier MUST execute these checks in order:
 
-1. validate the payload shape. Reject an ERC-6492 envelope or an undeployed payer. When the payer
-   has no code, require a 65-byte `r || s || v` signature and reject a 64-byte EIP-2098 signature.
-   A deployed contract wallet MAY use arbitrary signature bytes accepted by its ERC-1271
-   implementation;
-2. validate the EIP-712 `ReceiveWithAuthorization` signature;
-3. verify the network and EIP-712 token domain from `extra.name` and `extra.version`;
-4. verify `authorization.to`, `authorization.value`, `paymentInfo.payTo`, and
-   `paymentInfo.settler` against the requirements;
-5. recompute the nonce commitment from the network chain ID, requirements asset, and `paymentInfo`;
-6. verify `authorization.validAfter < now < authorization.validBefore`, that the validity window
-   does not exceed `maxTimeoutSeconds`, and that the authorization is unused. Both ERC-3009 bounds
-   are exclusive;
+1. validate the payload shape and that `accepted.extra.assetTransferMethod` is `"eip3009"`. Reject
+   an ERC-6492 envelope or an undeployed payer. When the payer has no code, require a 65-byte
+   `r || s || v` signature and reject a 64-byte EIP-2098 signature. A deployed contract wallet MAY
+   use arbitrary signature bytes accepted by its ERC-1271 implementation;
+2. verify that `extra.facilitatorAddress` is one of the facilitator's own submitter addresses.
+   Otherwise `/verify` would pass and `/settle` would fail after the server delivered work. Reject
+   with `invalid_upto_evm_eip3009_facilitator_mismatch`;
+3. verify the network, and that `authorization.to` equals the canonical `x402UptoERC3009Proxy` and
+   `authorization.value` equals `PaymentRequirements.amount`;
+4. recompute the nonce commitment from the network chain ID, `PaymentRequirements.asset`,
+   `PaymentRequirements.payTo`, `extra.facilitatorAddress`, and `payload.salt`, and require it to
+   equal `authorization.nonce`. Reject with `invalid_upto_evm_eip3009_nonce_mismatch`;
+5. validate the EIP-712 `ReceiveWithAuthorization` signature against the token domain built from
+   `extra.name`, `extra.version`, the chain ID, and `PaymentRequirements.asset`;
+6. verify `authorization.validAfter < now < authorization.validBefore` and that the authorization is
+   unused. Both ERC-3009 bounds are exclusive, which differs from the inclusive Permit2 bounds;
 7. verify the client balance covers the full signed maximum; and
-8. simulate `x402UptoERC3009Proxy.settle` from the selected settler with `amount` equal to
+8. simulate `x402UptoERC3009Proxy.settle` from `extra.facilitatorAddress` with `amount` equal to
    `authorization.value`.
 
 Step 8 checks that the signed maximum can be pulled and paid in full. It does not execute the refund
@@ -167,37 +201,63 @@ not sufficient for a later partial settlement. Phase 3 requires that simulation 
 ### Phase 3: Settlement Logic
 
 At settlement, `PaymentRequirements.amount` carries the actual amount selected by the resource
-server. If that amount is zero, no transaction is submitted and the authorization remains unconsumed.
-The authorization remains usable by the bound settler until `authorization.validBefore`, unless the
-token supports and the payer calls `cancelAuthorization`. The onchain contract rejects zero-amount
-settlement.
+server. `/settle` is stateless and its `paymentRequirements` are untrusted, so the facilitator MUST
+NOT rely on an earlier `/verify` result.
 
-When the amount is non-zero, the settler MUST:
+The facilitator MUST first repeat Phase 2 steps 1–6 with two settle-time differences:
 
-1. re-verify the signature against `authorization.value`, not the settle-time amount;
-2. require `0 < PaymentRequirements.amount <= authorization.value`;
-3. simulate `x402UptoERC3009Proxy.settle` with `PaymentRequirements.amount` before broadcast. A
+- verify the signature over the signed `authorization.value`, not the settle-time
+  `PaymentRequirements.amount`; and
+- instead of requiring `authorization.value == PaymentRequirements.amount`, require
+  `PaymentRequirements.amount <= authorization.value`. Reject a larger amount with
+  `invalid_upto_evm_payload_settlement_exceeds_amount`.
+
+**Zero settlement.** When `PaymentRequirements.amount` is `0`, the facilitator MUST still complete
+Phase 2 steps 1–5, which validate the payload, facilitator binding, nonce, and signature. It skips
+the time-window, unused-authorization, and balance checks, because no funds move. On success it
+submits no transaction and returns `success: true`, `transaction: ""`, and `amount: "0"`. The
+onchain contract rejects zero-amount settlement. The authorization remains unconsumed and usable by
+the bound facilitator until `authorization.validBefore`, unless the token supports and the payer
+calls `cancelAuthorization`.
+
+**Nonzero settlement.** When the amount is greater than zero, the facilitator MUST also:
+
+1. re-check the client balance covers `authorization.value`;
+2. simulate `x402UptoERC3009Proxy.settle` with `PaymentRequirements.amount` before broadcast. A
    verify-time simulation of the full maximum never refunds, so it cannot show that the unused
    amount can be transferred back to `authorization.from`. This simulation is required whenever the
-   transaction will be broadcast, including when the charge equals the signed maximum; and
-4. call:
+   transaction will be broadcast, including when the charge equals the signed maximum;
+3. send the following call from `extra.facilitatorAddress`:
 
 ```solidity
 x402UptoERC3009Proxy.settle(
     requirements.asset,
     requirements.amount,
     authorization,
-    paymentInfo,
+    PaymentInfo({
+        payTo: requirements.payTo,
+        settler: requirements.extra.facilitatorAddress,
+        salt: payload.salt
+    }),
     signature
 );
 ```
 
-The transaction MUST be sent by `paymentInfo.settler`. The proxy receives the full
-`authorization.value`, transfers `requirements.amount` to `paymentInfo.payTo`, and refunds
-`authorization.value - requirements.amount` to `authorization.from`. Each of those three token
-movements must deliver the exact amount. Any failure reverts the entire transaction, including
-token receipt and nonce consumption. A successful settlement emits `Settled` with the token, payer,
-recipient, nonce, actual amount, and refund.
+4. wait for onchain confirmation, and return `success: true` only after the receipt shows the
+   transaction succeeded. A reverted transaction MUST return `success: false` with
+   `invalid_transaction_state`.
+
+If the transaction broadcasts but its confirmation cannot be established (for example, a node or
+RPC error or a timeout while waiting for the receipt), the facilitator MAY return
+`settlement_pending` (see [§9 Error Handling](../../x402-specification-v2.md#9-error-handling))
+with the broadcast transaction hash in `transaction`. The caller can then reconcile onchain before
+retrying.
+
+The proxy receives the full `authorization.value`, transfers `requirements.amount` to
+`requirements.payTo`, and refunds `authorization.value - requirements.amount` to
+`authorization.from`. Each of those three token movements must deliver the exact amount. Any failure
+reverts the entire transaction, including token receipt and nonce consumption. A successful
+settlement emits `Settled` with the token, payer, recipient, nonce, actual amount, and refund.
 
 ### Token Compatibility
 
@@ -348,29 +408,40 @@ The `payload` field must contain:
 
 The verifier must execute these checks in order:
 
-1.  **Verify** `payload.signature` is valid and recovers to the `permit2Authorization.from`.
+1.  **Verify** `permit2Authorization.spender` equals the canonical `x402UptoPermit2Proxy`. Reject
+    with `invalid_permit2_spender`.
+
+2.  **Verify** `permit2Authorization.witness.to` equals `payTo`, compared as addresses
+    (case-insensitive). Reject with `invalid_permit2_recipient_mismatch`.
+
+3.  **Verify** `permit2Authorization.witness.facilitator` is one of the facilitator's own submitter
+    addresses. The proxy reverts when `msg.sender` is not `witness.facilitator`, so without this check
+    `/verify` passes and the failure appears only at settlement, after the resource has been
+    delivered. Reject with `upto_facilitator_mismatch`.
+
+4.  **Verify** `payload.signature` is valid and recovers to the `permit2Authorization.from`.
 
     - Note that `extra` must be converted to its ABI encoded version.
 
-2.  **Verify** that the `client` has enabled the Permit2 approval.
+5.  **Verify** that the `client` has enabled the Permit2 approval.
 
     - if ERC20.allowance(from, Permit2_Address) < amount:
       - Check for **Sponsored ERC20 Approval** (Extension): Refers to [`erc20ApprovalGasSponsoring`](../../extensions/erc20_gas_sponsoring.md).
       - Check for **EIP2612 Permit** (Extension): Refers to [`eip2612GasSponsoring`](../../extensions/eip2612_gas_sponsoring.md).
       - **If neither exists:** Return `412 Precondition Failed` (Error Code: `PERMIT2_ALLOWANCE_REQUIRED`). This signals the client that a one-time Direct Approval transaction is required before retrying.
 
-3.  **Verify** the `client` has sufficient balance of the `asset` to cover `amount`.
+6.  **Verify** the `client` has sufficient balance of the `asset` to cover `amount`.
 
-4.  **Verify** the `permit2Authorization.permitted.amount` equals the `amount` from requirements.
+7.  **Verify** the `permit2Authorization.permitted.amount` equals the `amount` from requirements.
 
     > **Note**: This check applies at **verification** time, where `requirements.amount` represents the authorized maximum. At **settlement** time, `requirements.amount` carries the actual settlement amount, which may be less than `permitted.amount`. See [Phase 4 — Settle-Time Verification](#settle-time-verification) for the required handling.
 
-5.  **Verify** `witness.validAfter <= now <= deadline`. The Permit2 lower bound and signature
+8.  **Verify** `witness.validAfter <= now <= deadline`. The Permit2 lower bound and signature
     deadline are both inclusive.
 
-6.  **Verify** the Token and Network match the requirement.
+9.  **Verify** the Token and Network match the requirement.
 
-7.  **Simulation:**
+10. **Simulation:**
 
     - _Standard:_ Simulate `x402UptoPermit2Proxy.settle` with the full `amount` (worst case).
     - _With "Sponsored ERC20 Approval" (Extension):_ Simulate batch `transfer` -> `approve` -> `settle`.
@@ -400,7 +471,7 @@ The facilitator MUST handle this case as follows:
 
 3.  **Execute the on-chain transfer for `paymentRequirements.amount`** — The `x402UptoPermit2Proxy.settle` call uses the actual settlement amount, not the ceiling.
 
-> **Conformance note**: A facilitator that enforces `paymentRequirements.amount === permit2Authorization.permitted.amount` at settle time will reject all partial settlements, breaking the core `upto` value proposition. The Phase 3 step 4 equality check (`permitted.amount === requirements.amount`) applies only to the `/verify` endpoint, where `requirements.amount` carries the ceiling.
+> **Conformance note**: A facilitator that enforces `paymentRequirements.amount === permit2Authorization.permitted.amount` at settle time will reject all partial settlements, breaking the core `upto` value proposition. The Phase 3 step 7 equality check (`permitted.amount === requirements.amount`) applies only to the `/verify` endpoint, where `requirements.amount` carries the ceiling.
 
 **Example settle request wire shape** (partial settlement):
 
@@ -473,12 +544,15 @@ The `upto` scheme uses the following `PaymentRequirements` schema:
 | `asset`             | `string` | Required | Token contract address                                                        |
 | `payTo`             | `string` | Required | Recipient wallet address                                                      |
 | `maxTimeoutSeconds` | `number` | Required | Maximum time allowed for payment completion                                   |
-| `extra`             | `object` | Required | Method-specific fields, including `assetTransferMethod` and settlement authority |
+| `extra`             | `object` | Required | Method-specific fields, including `facilitatorAddress`                         |
 
-For `eip3009`, `extra` MUST contain `assetTransferMethod: "eip3009"`, token-domain `name` and
-`version`, and `settlerAddress`. For `permit2`, `extra` MUST contain
-`assetTransferMethod: "permit2"` and `facilitatorAddress`; `name` and `version` are required when
-the EIP-2612 gas-sponsoring extension is used.
+Both methods require `extra.facilitatorAddress`.
+
+- **`eip3009`**: `extra` MUST contain `assetTransferMethod: "eip3009"` and the token-domain `name`
+  and `version`.
+- **`permit2`**: `assetTransferMethod` is optional and defaults to `"permit2"` when omitted. `name`
+  and `version` are required when the EIP-2612 gas-sponsoring extension is used.
+- **`paymentFlow`**: MAY be omitted or set to `"authorization"` for either method.
 
 > **Note**: In the `upto` scheme, the `amount` field of `PaymentRequirements` is phase-dependent for server-to-facilitator communication:
 >
@@ -513,8 +587,9 @@ The `upto` scheme uses the standard x402 error codes defined in the [x402 specif
 The `upto` scheme defines these additional error codes:
 
 - **`invalid_upto_evm_payload_settlement_exceeds_amount`**: Attempted to settle for more than the authorized `amount`
-- **`invalid_upto_evm_eip3009_nonce_mismatch`**: EIP-3009 nonce does not commit to the supplied payment information
-- **`invalid_upto_evm_eip3009_settler_mismatch`**: Bound settler does not match the requirements or facilitator submitter
+- **`invalid_upto_evm_unsupported_asset_transfer_method`**: `extra.assetTransferMethod` is unknown or not implemented by the facilitator
+- **`invalid_upto_evm_eip3009_nonce_mismatch`**: EIP-3009 nonce does not commit to the requirements' `payTo`, `facilitatorAddress`, and the payload `salt`
+- **`invalid_upto_evm_eip3009_facilitator_mismatch`**: `extra.facilitatorAddress` is not one of the facilitator's own submitter addresses
 - **`invalid_upto_evm_eip3009_erc6492_unsupported`**: EIP-3009 signature is an unsupported ERC-6492 envelope
 - **`invalid_upto_evm_eip3009_compact_signature_unsupported`**: EIP-3009 EOA signature uses the unsupported 64-byte EIP-2098 representation
 
@@ -550,9 +625,9 @@ The `upto` scheme uses its own `x402UptoPermit2Proxy` contract (deployed at `0x4
 4. **Time Constraints**: Authorizations have explicit validity bounds to limit their lifetime and reduce exposure.
 
 5. **Zero Settlement**: A zero-charge EIP-3009 outcome sends no transaction and leaves the
-   authorization usable until `validBefore`, unless the payer cancels it through a token-supported
-   `cancelAuthorization` path. Clients and facilitators must bound that validity window using
-   `maxTimeoutSeconds`.
+   authorization usable by the bound facilitator until `validBefore`, unless the payer cancels it
+   through a token-supported `cancelAuthorization` path. Clients bound that exposure by setting
+   `validBefore` to the signing time plus `maxTimeoutSeconds`.
 
 6. **EIP-3009 Full-Balance Requirement**: EIP-3009 settlement temporarily pulls the maximum and
    refunds the unused amount. The client must retain the full maximum until settlement, and both
@@ -564,23 +639,25 @@ The `upto` scheme uses its own `x402UptoPermit2Proxy` contract (deployed at `0x4
    immediately should prefer the Permit2 path, which transfers only the actual charge.
 
 7. **Bound Settlement Authority**: The EIP-3009 path is not an arbitrary-relayer design. Only the
-   address committed as `paymentInfo.settler` may select the actual charge. That address has the
-   same ability as the Permit2 facilitator to charge any amount up to the signed maximum.
+   `extra.facilitatorAddress` committed through the nonce may select the actual charge. That address
+   has the same ability as the Permit2 facilitator to charge any amount up to the signed maximum.
 
 8. **Signing-Surface Disclosure**: The standard EIP-3009 typed-data message displays the proxy
-   address and opaque nonce, not `paymentInfo.payTo` or `paymentInfo.settler`. A client or wallet
-   that receives `paymentInfo` MUST recompute the nonce before displaying or relying on those values.
+   address and opaque nonce, not the committed `payTo` or `facilitatorAddress`. A client or wallet
+   MUST recompute the nonce from the requirements and `salt` before displaying or relying on those
+   values.
 
 9. **Token Caller Check**: A token that does not require the
    `receiveWithAuthorization` caller to equal `authorization.to` can have an authorization consumed
    outside the proxy, leaving tokens locked there. Facilitators must enforce the compatibility check
    above before supporting an asset.
 
-10. **Delivery-Before-Settlement Risk**: Verification does not reserve the payer's balance or
-    authorization. Before settlement, a payer can move funds, cancel the authorization, or consume
-    its nonce, causing settlement to revert after the server delivered work. Servers should bound
-    unpaid exposure, recheck the full-maximum balance and authorization state immediately before
-    expensive work, and settle promptly. These checks narrow but do not eliminate the race.
+10. **Delivery-Before-Settlement Risk**: Both EVM methods use the `authorization` payment flow, so
+    verification does not reserve the payer's balance, allowance, or authorization. Before
+    settlement, a payer can move funds, revoke the Permit2 allowance, cancel the EIP-3009
+    authorization, or consume its nonce, causing settlement to revert after the server delivered
+    work. Servers should bound unpaid exposure, recheck balance and authorization state immediately
+    before expensive work, and settle promptly. These checks narrow but do not eliminate the race.
 
 11. **Signature Format Limits**: ERC-6492 envelopes, undeployed counterfactual wallets, and 64-byte
     EIP-2098 EOA signatures are unsupported. Verifiers must reject them before serving work.
