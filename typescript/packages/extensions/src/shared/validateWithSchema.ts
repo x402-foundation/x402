@@ -62,7 +62,8 @@ let cachedChars = 0;
  * @returns The number of values, or -1 if the value contains anything other than strings,
  * finite numbers other than -0, booleans, null, arrays with `Array.prototype` and without holes
  * or named properties, and objects with `Object.prototype`, whose own properties are all
- * enumerable data properties (no getters), or if it contains an object with its own
+ * enumerable data properties (no getters) and no symbol-keyed properties, or if it contains an
+ * object with its own
  * `constructor`, `valueOf` or `toString` property, or an `$id` that is not a string or contains
  * `*` followed by `/`
  */
@@ -81,6 +82,11 @@ function countJsonValues(value: unknown): number {
   // default prototypes, so values with any other prototype (including null) are not cached.
   const isArray = Array.isArray(value);
   if (Object.getPrototypeOf(value) !== (isArray ? Array.prototype : Object.prototype)) {
+    return -1;
+  }
+  // JSON.stringify drops symbol-keyed properties, but Ajv can use some, such as an array's own
+  // Symbol.iterator when it loops over a large `enum`.
+  if (Object.getOwnPropertySymbols(value).length > 0) {
     return -1;
   }
   // An array's own properties must be exactly its indices plus `length`: no holes, and no named
@@ -167,7 +173,15 @@ function cacheKey(schema: AnySchema): { key: string; size: number } | undefined 
  */
 function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: CacheEntry } {
   const cacheable = cacheKey(schema);
-  if (cacheable === undefined || cacheable.size > MAX_CACHED_CHARS) {
+  // An asynchronous validator keeps running after the call returns its promise, reading the
+  // schema and setting state on its functions after the call, so it is compiled from the
+  // caller's object as before. Ajv rejects `$async` anywhere but at the root of a compiled schema
+  // that is itself asynchronous, so checking the root finds every one.
+  if (
+    cacheable === undefined ||
+    cacheable.size > MAX_CACHED_CHARS ||
+    (typeof schema === "object" && (schema as { $async?: unknown }).$async)
+  ) {
     return { validate: new Ajv(AJV_OPTIONS).compile(schema) };
   }
   const { key } = cacheable;
@@ -213,10 +227,7 @@ function getValidator(schema: AnySchema): { validate: ValidateFunction; entry?: 
     },
   });
   const validate = ajv.compile(JSON.parse(key));
-  // An asynchronous validator keeps running after the call returns its promise, so the state it
-  // sets on its functions cannot be reset after the call. Only a `$async` root can reference
-  // asynchronous schemas, so this finds every one.
-  if (size > MAX_CACHED_CHARS || compiled.some(env => env.$async)) {
+  if (size > MAX_CACHED_CHARS) {
     return { validate };
   }
 

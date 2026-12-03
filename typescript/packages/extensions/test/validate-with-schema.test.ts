@@ -182,6 +182,15 @@ describe("validateWithSchema", () => {
     holey.length = 2;
     const named = Object.assign([], { foo: { type: "string" } });
     const holeAndName = Object.assign(Array(1), { foo: 1 });
+    // Ajv loops over an `enum` of more than 200 values with for...of, which uses this iterator.
+    const iterated = Object.assign(
+      Array.from({ length: 201 }, (_, i) => i),
+      {
+        [Symbol.iterator]: function* () {
+          yield "iterated";
+        },
+      },
+    );
     // Data that is the schema's own `const` or `enum` value, whose own properties make a copy
     // compare differently from the same object.
     const sharedConstructor = { required: false, constructor: {} };
@@ -214,6 +223,11 @@ describe("validateWithSchema", () => {
         "array with a hole and a named property under const",
         () => ({ $comment: uniqueComment(), const: holeAndName }),
         [null],
+      ],
+      [
+        "enum array with its own Symbol.iterator",
+        () => ({ $comment: uniqueComment(), enum: iterated }),
+        "iterated",
       ],
       [
         "data that is the const value, with an object-valued constructor",
@@ -460,9 +474,9 @@ describe("validateWithSchema", () => {
     expect(compile.mock.calls[0][0]).toBe(schema);
   });
 
-  it("leaves asynchronous schemas out of the cache", async () => {
+  it("compiles asynchronous schemas on every call, from the caller's object", async () => {
     // An asynchronous validator keeps running after the call returns, so it would set state on
-    // a cached validator after that state was reset.
+    // a cached validator after that state was reset, and read a copy of the schema.
     const compile = vi.spyOn(Ajv.prototype, "compile");
     const schema = { $comment: uniqueComment(), $async: true, patternProperties: { "": true } };
     const before = getValidatorCacheStats();
@@ -473,6 +487,7 @@ describe("validateWithSchema", () => {
     }
 
     expect(compile).toHaveBeenCalledTimes(2);
+    expect(compile.mock.calls[0][0]).toBe(schema);
     expect(getValidatorCacheStats()).toEqual(before);
   });
 
