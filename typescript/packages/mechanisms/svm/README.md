@@ -126,7 +126,6 @@ const signer = toClientSvmSigner(keypair);
 
 const client = new x402Client();
 registerExactSvmScheme(client, { signer });
-// Ready to use with both V1 and V2!
 ```
 
 ## Version Differences
