@@ -175,24 +175,28 @@ The `payload` field must contain:
 
 The verifier must execute these checks in order:
 
-1.  **Verify** `payload.signature` is valid and recovers to the `permit2Authorization.from`.
+1.  **Verify** `permit2Authorization.spender` MUST equal the `x402ExactPermit2Proxy` address, compared case-insensitively. Reject a mismatch with `invalid_permit2_spender`.
 
-2.  **Verify** that the `client` has enabled the Permit2 approval.
+2.  **Verify** `permit2Authorization.witness.to` MUST equal `payTo`, compared case-insensitively as addresses. Reject a mismatch with `invalid_permit2_recipient_mismatch`.
+
+3.  **Verify** `payload.signature` is valid and recovers to the `permit2Authorization.from`.
+
+4.  **Verify** that the `client` has enabled the Permit2 approval.
 
     - if ERC20.allowance(from, Permit2_Address) < amount:
       - Check for **Sponsored ERC20 Approval** (Extension): Refers to [`erc20ApprovalGasSponsoring`](../../extensions/erc20_gas_sponsoring.md).
       - Check for **EIP2612 Permit** (Extension): Refers to [`eip2612GasSponsoring`](../../extensions/eip2612_gas_sponsoring.md).
       - **If neither exists:** Return `412 Precondition Failed` (Error Code: `PERMIT2_ALLOWANCE_REQUIRED`). This signals the client that a one-time Direct Approval transaction is required before retrying.
 
-3.  **Verify** the `client` has sufficient balance of the `asset`.
+5.  **Verify** the `client` has sufficient balance of the `asset`.
 
-4.  **Verify** the `permit2Authorization.amount` covers the payment.
+6.  **Verify** the `permit2Authorization.amount` covers the payment.
 
-5.  **Verify** the `deadline` (not expired) and `witness.validAfter` (active).
+7.  **Verify** the `deadline` (not expired) and `witness.validAfter` (active).
 
-6.  **Verify** the Token and Network match the requirement.
+8.  **Verify** the Token and Network match the requirement.
 
-7.  **Simulation (Recommended):**
+9.  **Simulation (Recommended):**
 
     Simulation is recommended but implementations may defer to re-verify-before-settle.
 

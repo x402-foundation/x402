@@ -141,28 +141,34 @@ The `payload` field must contain:
 
 The verifier must execute these checks in order:
 
-1.  **Verify** `payload.signature` is valid and recovers to the `permit2Authorization.from`.
+1.  **Verify** `permit2Authorization.spender` MUST equal the `x402UptoPermit2Proxy` address, compared case-insensitively. Reject a mismatch with `invalid_permit2_spender`.
+
+2.  **Verify** `permit2Authorization.witness.to` MUST equal `payTo`, compared case-insensitively as addresses. Reject a mismatch with `invalid_permit2_recipient_mismatch`.
+
+3.  **Verify** `permit2Authorization.witness.facilitator` MUST be one of the facilitator's own addresses, compared case-insensitively. Reject a mismatch with `upto_facilitator_mismatch`.
+
+4.  **Verify** `payload.signature` is valid and recovers to the `permit2Authorization.from`.
 
     - Note that `extra` must be converted to its ABI encoded version.
 
-2.  **Verify** that the `client` has enabled the Permit2 approval.
+5.  **Verify** that the `client` has enabled the Permit2 approval.
 
     - if ERC20.allowance(from, Permit2_Address) < amount:
       - Check for **Sponsored ERC20 Approval** (Extension): Refers to [`erc20ApprovalGasSponsoring`](../../extensions/erc20_gas_sponsoring.md).
       - Check for **EIP2612 Permit** (Extension): Refers to [`eip2612GasSponsoring`](../../extensions/eip2612_gas_sponsoring.md).
       - **If neither exists:** Return `412 Precondition Failed` (Error Code: `PERMIT2_ALLOWANCE_REQUIRED`). This signals the client that a one-time Direct Approval transaction is required before retrying.
 
-3.  **Verify** the `client` has sufficient balance of the `asset` to cover `amount`.
+6.  **Verify** the `client` has sufficient balance of the `asset` to cover `amount`.
 
-4.  **Verify** the `permit2Authorization.permitted.amount` equals the `amount` from requirements.
+7.  **Verify** the `permit2Authorization.permitted.amount` equals the `amount` from requirements.
 
     > **Note**: This check applies at **verification** time, where `requirements.amount` represents the authorized maximum. At **settlement** time, `requirements.amount` carries the actual settlement amount, which may be less than `permitted.amount`. See [Phase 4 — Settle-Time Verification](#settle-time-verification) for the required handling.
 
-5.  **Verify** the `deadline` (not expired) and `witness.validAfter` (active).
+8.  **Verify** the `deadline` (not expired) and `witness.validAfter` (active).
 
-6.  **Verify** the Token and Network match the requirement.
+9.  **Verify** the Token and Network match the requirement.
 
-7.  **Simulation:**
+10. **Simulation:**
 
     - _Standard:_ Simulate `x402Permit2Proxy.settle` with the full `amount` (worst case).
     - _With "Sponsored ERC20 Approval" (Extension):_ Simulate batch `transfer` -> `approve` -> `settle`.
@@ -192,7 +198,7 @@ The facilitator MUST handle this case as follows:
 
 3.  **Execute the on-chain transfer for `paymentRequirements.amount`** — The `x402UptoPermit2Proxy.settle` call uses the actual settlement amount, not the ceiling.
 
-> **Conformance note**: A facilitator that enforces `paymentRequirements.amount === permit2Authorization.permitted.amount` at settle time will reject all partial settlements, breaking the core `upto` value proposition. The Phase 3 step 4 equality check (`permitted.amount === requirements.amount`) applies only to the `/verify` endpoint, where `requirements.amount` carries the ceiling.
+> **Conformance note**: A facilitator that enforces `paymentRequirements.amount === permit2Authorization.permitted.amount` at settle time will reject all partial settlements, breaking the core `upto` value proposition. The Phase 3 step 7 equality check (`permitted.amount === requirements.amount`) applies only to the `/verify` endpoint, where `requirements.amount` carries the ceiling.
 
 **Example settle request wire shape** (partial settlement):
 
