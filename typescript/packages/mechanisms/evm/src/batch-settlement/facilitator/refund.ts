@@ -172,18 +172,6 @@ function deriveRefundState(
 }
 
 /**
- * Keys a refund in the `PendingSettlementStore`. Every refund consumes the channel's refund
- * nonce, so channel and nonce identify one refund whatever amount a retry recomputes.
- *
- * @param channelId - Channel being refunded.
- * @param refundNonce - Refund nonce the refund consumes.
- * @returns The pending-settlement store key.
- */
-function refundSettlementCacheKey(channelId: `0x${string}`, refundNonce: string): string {
-  return `batch-settlement-refund:${channelId.toLowerCase()}:${refundNonce}`;
-}
-
-/**
  * Builds the terminal failure for a confirmed refund with no positive `Refunded` event.
  *
  * @param tx - The confirmed transaction hash.
@@ -301,7 +289,8 @@ export async function executeRefundWithSignature(
 
   try {
     const channelId = computeChannelId(payload.channelConfig, network);
-    const refundKey = refundSettlementCacheKey(channelId, payload.refundNonce);
+    // Channel id and refund nonce identify the refund; a retry may recompute the amount.
+    const refundKey = `batch-settlement-refund:${channelId.toLowerCase()}:${payload.refundNonce}`;
 
     // Looked up before any signing or chain access. A store error fails closed, so a retry that
     // cannot see a recorded broadcast never sends another.
