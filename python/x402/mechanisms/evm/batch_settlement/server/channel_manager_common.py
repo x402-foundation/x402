@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 from .....schemas import (
     PaymentPayload,
     PaymentRequirements,
+    SettleError,
     SettleResponse,
 )
 from .....server_base import FacilitatorClient, FacilitatorClientSync
@@ -188,6 +189,26 @@ class ClaimRejectedError(RuntimeError):
     def __init__(self, response: SettleResponse) -> None:
         super().__init__(format_facilitator_failure("Claim", response))
         self.response = response
+
+
+def normalize_settle_error(
+    error: SettleError,
+    default_network: str,
+) -> ClaimRejectedError | None:
+    """Convert a structured SettleError into ClaimRejectedError for bisection/resync."""
+    if not error.error_reason:
+        return None
+    return ClaimRejectedError(
+        SettleResponse(
+            success=False,
+            error_reason=error.error_reason,
+            error_message=error.error_message,
+            payer=error.payer,
+            transaction=error.transaction or "",
+            network=error.network or default_network,
+            extra=error.extra,
+        )
+    )
 
 
 def is_claim_simulation_failure(error: BaseException) -> TypeGuard[ClaimRejectedError]:
@@ -387,6 +408,7 @@ __all__ = [
     "has_live_pending_request",
     "has_refundable_balance",
     "is_claim_simulation_failure",
+    "normalize_settle_error",
     "now_ms",
     "sync_unclaimable_channel",
 ]

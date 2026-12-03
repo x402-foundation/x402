@@ -40,6 +40,7 @@ try:
     from x402.schemas import (
         PaymentPayload,
         PaymentRequirements,
+        SettleError,
         SettleResponse,
         SupportedResponse,
         VerifyResponse,
@@ -822,6 +823,75 @@ class TestClaimSplitsUnclaimableChannel:
         assert [r.vouchers for r in results] == [1]
         assert scheme.get_storage().get(bad.channel_id).total_claimed == BAD_ONCHAIN_BALANCE
         assert cm.get_claimable_vouchers() == []
+
+    def test_bisects_and_resyncs_on_settle_error_with_channel_state(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        responder = _UnclaimableResponder(bad)
+
+        class _SettleErrorFacilitator(_FakeFacilitator):
+            def settle(
+                self, payload: PaymentPayload, requirements: PaymentRequirements
+            ) -> SettleResponse:
+                self.calls.append((payload, requirements))
+                resp = responder.respond(payload)
+                if not resp.success:
+                    raise SettleError(
+                        resp.error_reason or "",
+                        message=resp.error_message,
+                        transaction=resp.transaction,
+                        network=resp.network,
+                        extra=resp.extra,
+                    )
+                return resp
+
+        fac = _SettleErrorFacilitator()
+        cm, scheme, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+
+        with pytest.raises(BatchClaimError) as exc:
+            cm.claim()
+
+        assert len(exc.value.errors) == 1
+        assert [r.vouchers for r in exc.value.results] == [1, 1]
+        assert scheme.get_storage().get(good1.channel_id).total_claimed == good1.charged_cumulative_amount
+        assert scheme.get_storage().get(good2.channel_id).total_claimed == good2.charged_cumulative_amount
+        stored_bad = scheme.get_storage().get(bad.channel_id)
+        assert stored_bad is not None
+        assert stored_bad.balance == BAD_ONCHAIN_BALANCE
+
+    @pytest.mark.asyncio
+    async def test_async_bisects_and_resyncs_on_settle_error_with_channel_state(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        responder = _UnclaimableResponder(bad)
+
+        class _SettleErrorAsyncFacilitator(_FakeAsyncFacilitator):
+            async def settle(
+                self, payload: PaymentPayload, requirements: PaymentRequirements
+            ) -> SettleResponse:
+                self.calls.append((payload, requirements))
+                resp = responder.respond(payload)
+                if not resp.success:
+                    raise SettleError(
+                        resp.error_reason or "",
+                        message=resp.error_message,
+                        transaction=resp.transaction,
+                        network=resp.network,
+                        extra=resp.extra,
+                    )
+                return resp
+
+        fac = _SettleErrorAsyncFacilitator()
+        cm, scheme, _ = _make_async_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+
+        with pytest.raises(BatchClaimError) as exc:
+            await cm.claim()
+
+        assert len(exc.value.errors) == 1
+        assert [r.vouchers for r in exc.value.results] == [1, 1]
+        assert scheme.get_storage().get(good1.channel_id).total_claimed == good1.charged_cumulative_amount
+        assert scheme.get_storage().get(good2.channel_id).total_claimed == good2.charged_cumulative_amount
+        stored_bad = scheme.get_storage().get(bad.channel_id)
+        assert stored_bad is not None
+        assert stored_bad.balance == BAD_ONCHAIN_BALANCE
 
     def test_non_simulation_failure_does_not_split(self):
         channels = list(_unclaimable_fixture())

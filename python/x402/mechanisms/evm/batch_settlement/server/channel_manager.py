@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable
 from typing import Any
 
+from .....schemas import SettleError
 from ..authorizer_signer import sign_claim_batch, sign_refund
 from ..types import VoucherClaim
 from ..utils import compute_channel_id
@@ -35,6 +36,7 @@ from .channel_manager_common import (
     has_live_pending_request,
     has_refundable_balance,
     is_claim_simulation_failure,
+    normalize_settle_error,
     now_ms,
     sync_unclaimable_channel,
 )
@@ -394,7 +396,13 @@ class BatchSettlementChannelManager:
         payment_payload = build_claim_payment_payload(
             claims, requirements, claim_authorizer_signature
         )
-        response = await self._facilitator.settle(payment_payload, requirements)
+        try:
+            response = await self._facilitator.settle(payment_payload, requirements)
+        except SettleError as err:
+            normalized = normalize_settle_error(err, self._network)
+            if normalized is not None:
+                raise normalized from err
+            raise
         if not response.success:
             raise ClaimRejectedError(response)
         return ClaimResult(vouchers=len(claims), transaction=response.transaction)

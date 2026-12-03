@@ -1032,8 +1032,8 @@ func (m voucherMirror) snapshot(current *FacilitatorChannel) *FacilitatorChannel
 	return m.channel
 }
 
-// heldVoucherMirror reads chain state unless the stored row is fresh.
-// A failed read leaves an existing row's escrow and fails a missing row.
+// heldVoucherMirror reads chain state unless the stored row is fresh and covers signedCap.
+// A failed read leaves an existing sufficient row's escrow and fails otherwise.
 func heldVoucherMirror(
 	ctx context.Context,
 	deps VoucherStoreDeps,
@@ -1051,13 +1051,19 @@ func heldVoucherMirror(
 			ErrRpcReadFailed, "", x402.Network(requirements.Network), "", getErr.Error(),
 		)
 	}
-	if stored != nil && batchsettlement.IsOnchainStateFresh(*cachedOnchain(stored), onchainStateTtlMs(deps), time.Now().UnixMilli()) {
+	balanceCovers := false
+	if stored != nil && signedCap != nil {
+		if cmp, ok := storage.Uint256Cmp(stored.Balance, signedCap.String()); ok && cmp >= 0 {
+			balanceCovers = true
+		}
+	}
+	if stored != nil && balanceCovers && batchsettlement.IsOnchainStateFresh(*cachedOnchain(stored), onchainStateTtlMs(deps), time.Now().UnixMilli()) {
 		return voucherMirror{}, "", nil, nil
 	}
 	readAt := time.Now().UnixMilli()
 	state, err := readChannelStateCovering(ctx, deps.Signer, channelId, signedCap)
 	if err != nil {
-		if stored != nil && stored.WithdrawRequestedAt == 0 {
+		if stored != nil && stored.WithdrawRequestedAt == 0 && balanceCovers {
 			return voucherMirror{}, "", nil, nil
 		}
 		return voucherMirror{}, "", nil, x402.NewSettleError(

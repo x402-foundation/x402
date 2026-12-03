@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
+	x402http "github.com/x402-foundation/x402/go/v2/http"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/facilitator"
 )
@@ -74,7 +77,7 @@ func newManager(s *BatchSettlementEvmScheme, f *fakeFacilitator) *BatchSettlemen
 	return newManagerOn(s, f, "eip155:8453")
 }
 
-func newManagerOn(s *BatchSettlementEvmScheme, f *fakeFacilitator, network x402.Network) *BatchSettlementChannelManager {
+func newManagerOn(s *BatchSettlementEvmScheme, f x402.FacilitatorClient, network x402.Network) *BatchSettlementChannelManager {
 	return NewBatchSettlementChannelManager(ChannelManagerConfig{
 		Scheme:      s,
 		Facilitator: f,
@@ -267,6 +270,110 @@ func TestClaim_SplitsSimulationFailureAndResyncsUnclaimableChannel(t *testing.T)
 	}
 	if f.settleCalls != calls {
 		t.Fatalf("second claim submitted %d batches, want 0", f.settleCalls-calls)
+	}
+}
+
+func TestClaim_BisectsAndResyncsOnHTTP400SettleError(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	seed := func(salt, charged, balance, claimed string) string {
+		cfg := batchsettlement.ChannelConfig{
+			Payer:              "0xabc1000000000000000000000000000000000001",
+			PayerAuthorizer:    "0xabc1000000000000000000000000000000000001",
+			Receiver:           "0xabc2000000000000000000000000000000000002",
+			ReceiverAuthorizer: "0xabc3000000000000000000000000000000000003",
+			Token:              "0xabc4000000000000000000000000000000000004",
+			WithdrawDelay:      900,
+			Salt:               "0x00000000000000000000000000000000000000000000000000000000000000" + salt,
+		}
+		channelId, err := batchsettlement.ComputeChannelId(cfg, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess := sampleSession(channelId, charged)
+		sess.ChannelConfig = cfg
+		sess.SignedMaxClaimable = charged
+		sess.Balance = balance
+		sess.TotalClaimed = claimed
+		seedSession(t, s, channelId, sess)
+		return channelId
+	}
+	honest := seed("11", "1000", "1000", "0")
+	poisoned := seed("12", "160000", "1000000", "110000")
+	poisonedSalt := "0x0000000000000000000000000000000000000000000000000000000000000012"
+
+	var settleCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		settleCalls++
+		var body struct {
+			PaymentPayload struct {
+				Payload map[string]interface{} `json:"payload"`
+			} `json:"paymentPayload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		claims, _ := body.PaymentPayload.Payload["claims"].([]interface{})
+		hasPoisoned := false
+		for _, raw := range claims {
+			claim, _ := raw.(map[string]interface{})
+			voucher, _ := claim["voucher"].(map[string]interface{})
+			channel, _ := voucher["channel"].(map[string]interface{})
+			if channel["salt"] == poisonedSalt {
+				hasPoisoned = true
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if hasPoisoned {
+			resp := x402.SettleResponse{
+				Success:     false,
+				ErrorReason: facilitator.ErrClaimSimulationFailed,
+				Network:     x402.Network(network),
+				Transaction: "",
+			}
+			if len(claims) == 1 {
+				resp.Extra = map[string]interface{}{"channelState": map[string]interface{}{
+					"channelId":           poisoned,
+					"balance":             "110000",
+					"totalClaimed":        "110000",
+					"withdrawRequestedAt": 0,
+					"refundNonce":         "0",
+				}}
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(x402.SettleResponse{
+			Success:     true,
+			Transaction: "0xtx-honest",
+			Network:     x402.Network(network),
+		})
+	}))
+	defer srv.Close()
+
+	client := x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{URL: srv.URL})
+	m := newManagerOn(s, client, network)
+
+	results, err := m.Claim(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), facilitator.ErrClaimSimulationFailed) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(results) != 1 || results[0].Vouchers != 1 || results[0].Transaction != "0xtx-honest" {
+		t.Fatalf("results = %+v", results)
+	}
+	if settleCalls != 3 {
+		t.Fatalf("settleCalls = %d, want 3 (batch + 2 bisected singles)", settleCalls)
+	}
+	if got, _ := s.GetSession(honest); got == nil || got.TotalClaimed != "1000" {
+		t.Fatalf("honest channel not claimed: %+v", got)
+	}
+	if got, _ := s.GetSession(poisoned); got == nil || got.Balance != "110000" || got.TotalClaimed != "110000" || got.OnchainSyncedAt == 0 {
+		t.Fatalf("poisoned row not resynced: %+v", got)
 	}
 }
 

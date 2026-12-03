@@ -780,6 +780,20 @@ func (m *BatchSettlementChannelManager) submitClaim(ctx context.Context, claims 
 	}
 	resp, err := m.facilitatorSettle(ctx, claim.ToMap())
 	if err != nil {
+		var settleErr *x402.SettleError
+		if errors.As(err, &settleErr) && settleErr.ErrorReason != "" {
+			return nil, &claimRejectedError{
+				response: &x402.SettleResponse{
+					Success:      false,
+					ErrorReason:  settleErr.ErrorReason,
+					ErrorMessage: settleErr.ErrorMessage,
+					Payer:        settleErr.Payer,
+					Transaction:  settleErr.Transaction,
+					Network:      settleErr.Network,
+					Extra:        settleErr.Extra,
+				},
+			}
+		}
 		return nil, err
 	}
 	if !resp.Success {

@@ -1,8 +1,9 @@
-import type {
-  Network,
-  PaymentPayload,
-  PaymentRequirements,
-  SettleResponse,
+import {
+  SettleError,
+  type Network,
+  type PaymentPayload,
+  type PaymentRequirements,
+  type SettleResponse,
 } from "@x402/core/types";
 import type { FacilitatorClient } from "@x402/core/server";
 import type { BatchSettlementVoucherClaim } from "../types";
@@ -907,10 +908,23 @@ export class BatchSettlementChannelManager {
       },
     };
 
-    const response: SettleResponse = await this.facilitator.settle(
-      paymentPayload,
-      this.buildPaymentRequirements(),
-    );
+    let response: SettleResponse;
+    try {
+      response = await this.facilitator.settle(paymentPayload, this.buildPaymentRequirements());
+    } catch (error) {
+      if (error instanceof SettleError && error.errorReason) {
+        throw new ClaimRejectedError({
+          success: false,
+          errorReason: error.errorReason,
+          errorMessage: error.errorMessage,
+          payer: error.payer,
+          transaction: error.transaction ?? "",
+          network: error.network ?? this.network,
+          extra: error.extra,
+        });
+      }
+      throw error;
+    }
 
     if (!response.success) {
       throw new ClaimRejectedError(response);

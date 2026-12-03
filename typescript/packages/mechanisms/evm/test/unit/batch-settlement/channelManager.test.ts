@@ -18,13 +18,14 @@ import { EVM_NETWORK_CHAIN_ID_MAP } from "../../../src/constants";
 import type { ChannelConfig, AuthorizerSigner } from "../../../src/batch-settlement/types";
 import * as Errors from "../../../src/batch-settlement/errors";
 import type { FacilitatorClient } from "@x402/core/server";
-import type {
-  Network,
-  PaymentPayload,
-  PaymentRequirements,
-  SettleResponse,
-  VerifyResponse,
-  SupportedResponse,
+import {
+  SettleError,
+  type Network,
+  type PaymentPayload,
+  type PaymentRequirements,
+  type SettleResponse,
+  type VerifyResponse,
+  type SupportedResponse,
 } from "@x402/core/types";
 
 const RECEIVER = "0x9876543210987654321098765432109876543210" as `0x${string}`;
@@ -411,6 +412,65 @@ describe("independent claim batches", () => {
     facilitator.settle.mockClear();
     expect(await manager.claim()).toEqual([]);
     expect(facilitator.settle).not.toHaveBeenCalled();
+  });
+
+  it("bisects and resyncs when facilitator throws HTTP 400 SettleError with channelState", async () => {
+    const { manager, facilitator, storage } = setup;
+    const poisoned = buildSession({
+      channelConfig: buildChannelConfig("12"),
+      network: NETWORK,
+      chargedCumulativeAmount: "160000",
+      signedMaxClaimable: "160000",
+      balance: "1000000",
+      totalClaimed: "110000",
+    });
+    await storeChannel(storage, poisoned);
+
+    facilitator.settle.mockImplementation(async (payload, reqs) => {
+      const claims = (
+        payload.payload as { claims: Array<{ voucher: { channel: ChannelConfig } }> }
+      ).claims;
+      const containsPoisoned = claims.some(
+        c => c.voucher.channel.salt === poisoned.channelConfig.salt,
+      );
+      if (!containsPoisoned) {
+        return { success: true, transaction: "0xtx-honest", network: reqs.network };
+      }
+      throw new SettleError(400, {
+        success: false,
+        errorReason: Errors.ErrClaimSimulationFailed,
+        errorMessage: "ClaimExceedsBalance()",
+        transaction: "",
+        network: reqs.network,
+        ...(claims.length === 1
+          ? {
+              extra: {
+                channelState: {
+                  channelId: poisoned.channelId,
+                  balance: "110000",
+                  totalClaimed: "110000",
+                  withdrawRequestedAt: 0,
+                  refundNonce: "0",
+                },
+              },
+            }
+          : {}),
+      });
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({
+      name: "BatchClaimError",
+      errors: [expect.objectContaining({ message: expect.stringContaining("claim_simulation") })],
+      results: [{ vouchers: 1 }, { vouchers: 1 }],
+    });
+    for (const channel of channels) {
+      expect((await storage.get(channel.channelId))?.totalClaimed).toBe("1000");
+    }
+    expect(await storage.get(poisoned.channelId)).toMatchObject({
+      balance: "110000",
+      totalClaimed: "110000",
+      chargedCumulativeAmount: "160000",
+    });
   });
 
   it("ignores a stale failed-claim snapshot whose refundNonce is behind storage", async () => {
