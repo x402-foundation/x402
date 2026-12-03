@@ -41,7 +41,9 @@ type AutoSettlementContext struct {
 // ClaimChannelSelector picks the channel set the manager should consider for
 // claiming on each pass. Returning a subset of `channels` is the supported way
 // to express custom claim policy (e.g. only channels with non-trivial pending
-// amounts).
+// amounts). Channels with a pending timed withdrawal are always claimed, even
+// when the selector drops them: their outstanding vouchers must land before the
+// withdraw delay elapses or the delivered service goes unpaid.
 type ClaimChannelSelector func(channels []*ChannelSession, ctx AutoSettlementContext) ([]*ChannelSession, error)
 
 // ShouldSettleFunc decides whether a settle pass should fire for this tick.
@@ -57,7 +59,8 @@ type ClaimOptions struct {
 	// Defaults to 100.
 	MaxClaimsPerBatch int
 	// IdleSecs filters out channels that received a request within the last
-	// `IdleSecs` seconds. Zero means "no idle filter".
+	// `IdleSecs` seconds, except channels with a pending timed withdrawal.
+	// Zero means "no idle filter".
 	IdleSecs int
 	// SelectClaimChannels narrows the channel set considered for claiming.
 	SelectClaimChannels ClaimChannelSelector
@@ -609,7 +612,20 @@ func (m *BatchSettlementChannelManager) selectClaimTargets(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("selectClaimChannels: %w", err)
 	}
-	return out, nil
+	selected := make(map[string]struct{}, len(out))
+	for _, c := range out {
+		if c != nil {
+			selected[strings.ToLower(c.ChannelId)] = struct{}{}
+		}
+	}
+	withdrawPending := make([]*ChannelSession, 0)
+	for _, c := range channels {
+		if _, ok := selected[strings.ToLower(c.ChannelId)]; ok || c.WithdrawRequestedAt <= 0 {
+			continue
+		}
+		withdrawPending = append(withdrawPending, c)
+	}
+	return append(withdrawPending, out...), nil
 }
 
 // inNetwork reports whether a session is bound to this manager's network.

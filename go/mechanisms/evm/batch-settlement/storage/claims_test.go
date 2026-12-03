@@ -99,6 +99,17 @@ func TestSelectClaimableVouchers_SkipsInsideIdleWindow(t *testing.T) {
 	}
 }
 
+func TestSelectClaimableVouchers_IgnoresIdleWindowForPendingWithdrawal(t *testing.T) {
+	now := time.Now().UnixMilli()
+	pending := claimsBaseChannel(&Channel{LastRequestTimestamp: now - 1_000})
+	pending.WithdrawRequestedAt = 999
+	idleSecs := 60
+	got := SelectClaimableVouchers([]*Channel{pending}, &SelectClaimableOptions{Now: now, IdleSecs: &idleSecs})
+	if len(got) != 1 {
+		t.Fatalf("got %d claims, want 1", len(got))
+	}
+}
+
 func TestSelectClaimableVouchers_SkipsCorruptWatermarks(t *testing.T) {
 	corruptCharged := claimsBaseChannel(&Channel{ChargedCumulativeAmount: "not-a-number", TotalClaimed: "0"})
 	if got := SelectClaimableVouchers([]*Channel{corruptCharged}, nil); len(got) != 0 {
