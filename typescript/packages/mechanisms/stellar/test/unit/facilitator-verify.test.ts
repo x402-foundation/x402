@@ -49,6 +49,7 @@ function createMockContractEvent({
   fnName = "transfer",
   contractId,
   toMuxedId,
+  data: dataOverride,
 }: {
   from: string;
   to: string;
@@ -56,6 +57,7 @@ function createMockContractEvent({
   fnName?: string;
   contractId?: xdr.ContractId | null;
   toMuxedId?: bigint;
+  data?: xdr.ScVal;
 }): xdr.DiagnosticEvent {
   // symbol for the function name
   const transferSymbol = xdr.ScVal.scvSymbol(fnName);
@@ -83,7 +85,8 @@ function createMockContractEvent({
 
   // CAP-67: a transfer to a muxed address emits { amount, to_muxed_id }
   const data =
-    toMuxedId === undefined
+    dataOverride ??
+    (toMuxedId === undefined
       ? amountScVal
       : xdr.ScVal.scvMap([
           new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("amount"), val: amountScVal }),
@@ -91,7 +94,7 @@ function createMockContractEvent({
             key: xdr.ScVal.scvSymbol("to_muxed_id"),
             val: xdr.ScVal.scvU64(xdr.Uint64.fromString(toMuxedId.toString())),
           }),
-        ]);
+        ]));
 
   const contractEventV0 = new xdr.ContractEventV0({
     topics: [transferSymbol, fromScAddress, toScAddress],
@@ -1163,15 +1166,15 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
 
       describe("muxed payTo (CAP-67)", () => {
         const MUXED_ID = BigInt(42);
-        const muxedPayTo = new MuxedAccount(
-          new Account(TRANSACTION_RECIPIENT, "0"),
-          MUXED_ID.toString(),
-        ).accountId();
 
-        async function buildMuxedPayment(): Promise<{
+        async function buildMuxedPayment(muxedId: bigint = MUXED_ID): Promise<{
           payload: PaymentPayload;
           requirements: PaymentRequirements;
         }> {
+          const muxedPayTo = new MuxedAccount(
+            new Account(TRANSACTION_RECIPIENT, "0"),
+            muxedId.toString(),
+          ).accountId();
           const args = baseInvokeContractArgs.args;
           const invokeArgs = new xdr.InvokeContractArgs({
             contractAddress: baseInvokeContractArgs.contractAddress,
@@ -1210,17 +1213,21 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
           };
         }
 
-        function mockTransferEvent(toMuxedId: bigint | undefined): void {
+        function mockTransferEvent(
+          toMuxedId: bigint | undefined,
+          { to = TRANSACTION_RECIPIENT, data }: { to?: string; data?: xdr.ScVal } = {},
+        ): void {
           vi.mocked(mockServer.simulateTransaction).mockResolvedValueOnce({
             id: "test",
             latestLedger: 123,
             events: [
               createMockContractEvent({
                 from: CLIENT_PUBLIC,
-                to: TRANSACTION_RECIPIENT, // CAP-67: the base account, not the M... address
+                to, // CAP-67: the base account, not the M... address
                 amount: BigInt(10000),
                 contractId: expectedAssetHash(),
                 toMuxedId,
+                data,
               }),
             ],
             _parsed: true,
@@ -1246,6 +1253,58 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
           const result = await facilitator.verify(payload, requirements);
           expect(result.isValid).toBe(false);
           expect(result.invalidReason).toBe("invalid_exact_stellar_payload_event_wrong_to");
+        });
+
+        const amountScVal = (): xdr.ScVal => nativeToScVal(BigInt(10000), { type: "i128" });
+
+        it("should reject a string to_muxed_id (a memo) for a muxed payTo", async () => {
+          const { payload, requirements } = await buildMuxedPayment();
+          mockTransferEvent(undefined, {
+            data: xdr.ScVal.scvMap([
+              new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("amount"), val: amountScVal() }),
+              new xdr.ScMapEntry({
+                key: xdr.ScVal.scvSymbol("to_muxed_id"),
+                val: xdr.ScVal.scvString("42"), // ❌ same digits, but a memo, not a u64 id
+              }),
+            ]),
+          });
+
+          const result = await facilitator.verify(payload, requirements);
+          expect(result.isValid).toBe(false);
+          expect(result.invalidReason).toBe("invalid_exact_stellar_payload_event_wrong_to");
+        });
+
+        it("should reject the right muxed id on a different base account", async () => {
+          const { payload, requirements } = await buildMuxedPayment();
+          mockTransferEvent(MUXED_ID, { to: Keypair.random().publicKey() }); // ❌ other base G...
+
+          const result = await facilitator.verify(payload, requirements);
+          expect(result.isValid).toBe(false);
+          expect(result.invalidReason).toBe("invalid_exact_stellar_payload_event_wrong_to");
+        });
+
+        it("should reject a map without amount as malformed", async () => {
+          const { payload, requirements } = await buildMuxedPayment();
+          mockTransferEvent(undefined, {
+            data: xdr.ScVal.scvMap([
+              new xdr.ScMapEntry({
+                key: xdr.ScVal.scvSymbol("to_muxed_id"),
+                val: xdr.ScVal.scvU64(xdr.Uint64.fromString(MUXED_ID.toString())),
+              }),
+            ]),
+          });
+
+          const result = await facilitator.verify(payload, requirements);
+          expect(result.isValid).toBe(false);
+          expect(result.invalidReason).toBe("invalid_exact_stellar_payload_event_malformed");
+        });
+
+        it("should accept muxed id 0", async () => {
+          const { payload, requirements } = await buildMuxedPayment(BigInt(0));
+          mockTransferEvent(BigInt(0));
+
+          const result = await facilitator.verify(payload, requirements);
+          expect(result).toEqual(validVerifyResponse(CLIENT_PUBLIC));
         });
 
         it("should reject a muxed event when payTo is not muxed", async () => {

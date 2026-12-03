@@ -664,6 +664,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       to: string;
       amount: bigint;
       toMuxedId?: string;
+      toMemo: boolean;
     }> = [];
 
     // Parse events into
@@ -722,9 +723,15 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
         // Extract from, to, and amount
         const from = scValToNative(topics[1]) as string;
         const to = scValToNative(topics[2]) as string;
-        const { amount, toMuxedId } = parseTransferEventData(body.data);
+        const data = parseTransferEventData(body.data);
+        if (!data) {
+          return invalidVerifyResponse(
+            "invalid_exact_stellar_payload_event_malformed",
+            fromAddress,
+          );
+        }
 
-        transferEvents.push({ from, to, amount, toMuxedId });
+        transferEvents.push({ from, to, ...data });
       } catch (error: unknown) {
         if (error instanceof Error) {
           console.error("Error parsing diagnostic event:", error.message);
@@ -751,7 +758,11 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       return invalidVerifyResponse("invalid_exact_stellar_payload_event_wrong_from", fromAddress);
     }
     const expectedTo = splitMuxedAddress(toAddress);
-    if (transferEvent.to !== expectedTo.base || transferEvent.toMuxedId !== expectedTo.muxedId) {
+    if (
+      transferEvent.to !== expectedTo.base ||
+      transferEvent.toMuxedId !== expectedTo.muxedId ||
+      transferEvent.toMemo
+    ) {
       return invalidVerifyResponse("invalid_exact_stellar_payload_event_wrong_to", fromAddress);
     }
     if (transferEvent.amount !== expectedAmount) {
@@ -850,20 +861,64 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
 /**
  * Reads the data of a SEP-41 transfer event: a bare i128 amount, or the CAP-67
- * map `{ amount, to_muxed_id }` emitted for a transfer to a muxed address.
+ * map `{ amount, to_muxed_id }`. The map shape is checked entry by entry, so a
+ * missing or mistyped field is reported as malformed instead of being cast.
+ *
+ * CAP-67 allows three types for `to_muxed_id`: u64 for a muxed destination,
+ * and string or bytes for a classic transaction memo. Only a u64 is a muxed id;
+ * a memo is flagged so it can never satisfy an M... payTo.
  *
  * @param data - The event data
- * @returns The amount, and the muxed id when present
+ * @returns The amount, the muxed id when it is a u64, and whether a memo was
+ * present; or undefined when the data is not a valid transfer payload
  */
-function parseTransferEventData(data: xdr.ScVal): { amount: bigint; toMuxedId?: string } {
-  if (data.type === "scvMap") {
-    const fields = scValToNative(data) as { amount?: bigint; to_muxed_id?: bigint };
-    return {
-      amount: fields.amount as bigint,
-      toMuxedId: fields.to_muxed_id === undefined ? undefined : String(fields.to_muxed_id),
-    };
+function parseTransferEventData(
+  data: xdr.ScVal,
+): { amount: bigint; toMuxedId?: string; toMemo: boolean } | undefined {
+  if (data.type === "scvI128") {
+    return { amount: scValToNative(data) as bigint, toMemo: false };
   }
-  return { amount: scValToNative(data) as bigint };
+  if (data.type !== "scvMap") {
+    return undefined;
+  }
+
+  let amount: bigint | undefined;
+  let toMuxedId: string | undefined;
+  let toMemo = false;
+  for (const entry of data.map ?? []) {
+    const key = entry.key;
+    if (key.type !== "scvSymbol") {
+      return undefined;
+    }
+    const value = entry.val;
+    switch (key.sym.toString()) {
+      case "amount":
+        if (amount !== undefined || value.type !== "scvI128") {
+          return undefined;
+        }
+        amount = scValToNative(value) as bigint;
+        break;
+      case "to_muxed_id":
+        if (toMuxedId !== undefined || toMemo) {
+          return undefined;
+        }
+        if (value.type === "scvU64") {
+          toMuxedId = value.u64.toString();
+        } else if (value.type === "scvString" || value.type === "scvBytes") {
+          toMemo = true;
+        } else {
+          return undefined;
+        }
+        break;
+      default:
+        return undefined;
+    }
+  }
+
+  if (amount === undefined) {
+    return undefined;
+  }
+  return { amount, toMuxedId, toMemo };
 }
 
 /**
