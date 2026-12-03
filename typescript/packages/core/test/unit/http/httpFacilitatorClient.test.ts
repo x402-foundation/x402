@@ -118,9 +118,7 @@ describe("HTTPFacilitatorClient", () => {
 
     const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
 
-    const error = await client
-      .settle(paymentPayload, paymentRequirements)
-      .catch(caught => caught);
+    const error = await client.settle(paymentPayload, paymentRequirements).catch(caught => caught);
     expect(error).toBeInstanceOf(SettleError);
     expect((error as SettleError).extra).toEqual({ channelState });
   });

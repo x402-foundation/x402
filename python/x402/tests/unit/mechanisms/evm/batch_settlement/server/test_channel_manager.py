@@ -261,7 +261,7 @@ class TestSyncClaim:
         assert results[0].vouchers == 1
 
     def test_claims_withdraw_pending_channels_even_when_not_idle(self):
-        pending = _channel(_channel_config(), charged="5000")
+        pending = _channel(_channel_config(), balance="10000", charged="5000")
         pending.withdraw_requested_at = int(time.time())
         cm, scheme, fac = _make_sync_manager(seed_channels=[pending])
 
@@ -272,9 +272,9 @@ class TestSyncClaim:
         assert scheme.get_storage().get(pending.channel_id).total_claimed == "5000"
 
     def test_claims_withdraw_pending_channels_the_selector_drops(self):
-        pending = _channel(_channel_config("01"), charged="5000")
+        pending = _channel(_channel_config("01"), balance="10000", charged="5000")
         pending.withdraw_requested_at = int(time.time())
-        skipped = _channel(_channel_config("02"), charged="7000")
+        skipped = _channel(_channel_config("02"), balance="10000", charged="7000")
         cm, scheme, _ = _make_sync_manager(seed_channels=[pending, skipped])
 
         results = cm.claim(ClaimOptions(select_claim_channels=lambda _channels, _ctx: []))
@@ -284,8 +284,8 @@ class TestSyncClaim:
         assert scheme.get_storage().get(skipped.channel_id).total_claimed == "0"
 
     def test_withdraw_pending_channels_the_selector_drops_are_claimed_first(self):
-        selected = _channel(_channel_config("01"), charged="7000")
-        pending = _channel(_channel_config("02"), charged="5000")
+        selected = _channel(_channel_config("01"), balance="10000", charged="7000")
+        pending = _channel(_channel_config("02"), balance="10000", charged="5000")
         pending.withdraw_requested_at = int(time.time())
         cm, _, fac = _make_sync_manager(seed_channels=[selected, pending])
 
@@ -500,7 +500,7 @@ class TestAsyncClaim:
 
     @pytest.mark.asyncio
     async def test_claims_withdraw_pending_channels_even_when_not_idle(self):
-        pending = _channel(_channel_config(), charged="5000")
+        pending = _channel(_channel_config(), balance="10000", charged="5000")
         pending.withdraw_requested_at = int(time.time())
         cm, scheme, fac = _make_async_manager(seed_channels=[pending])
 
@@ -512,9 +512,9 @@ class TestAsyncClaim:
 
     @pytest.mark.asyncio
     async def test_claims_withdraw_pending_channels_the_selector_drops(self):
-        pending = _channel(_channel_config("01"), charged="5000")
+        pending = _channel(_channel_config("01"), balance="10000", charged="5000")
         pending.withdraw_requested_at = int(time.time())
-        skipped = _channel(_channel_config("02"), charged="7000")
+        skipped = _channel(_channel_config("02"), balance="10000", charged="7000")
         cm, scheme, _ = _make_async_manager(seed_channels=[pending, skipped])
 
         results = await cm.claim(ClaimOptions(select_claim_channels=lambda _channels, _ctx: []))
@@ -525,8 +525,8 @@ class TestAsyncClaim:
 
     @pytest.mark.asyncio
     async def test_withdraw_pending_channels_the_selector_drops_are_claimed_first(self):
-        selected = _channel(_channel_config("01"), charged="7000")
-        pending = _channel(_channel_config("02"), charged="5000")
+        selected = _channel(_channel_config("01"), balance="10000", charged="7000")
+        pending = _channel(_channel_config("02"), balance="10000", charged="5000")
         pending.withdraw_requested_at = int(time.time())
         cm, _, fac = _make_async_manager(seed_channels=[selected, pending])
 

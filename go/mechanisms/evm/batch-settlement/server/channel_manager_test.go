@@ -1124,6 +1124,7 @@ func TestClaim_ClaimsWithdrawPendingChannelsFirst(t *testing.T) {
 	selected := boundSession(t, networkBase, 2, true)
 	selected.ChargedCumulativeAmount = "7000"
 	selected.TotalClaimed = "0"
+	selected.Balance = "10000"
 	seedSession(t, s, pending.ChannelId, pending)
 	seedSession(t, s, selected.ChannelId, selected)
 
