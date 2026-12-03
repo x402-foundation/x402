@@ -181,6 +181,11 @@ describe("validateWithSchema", () => {
     const holey = ["x"];
     holey.length = 2;
     const named = Object.assign([], { foo: { type: "string" } });
+    // Data that is the schema's own `const` or `enum` value, whose own properties make a copy
+    // compare differently from the same object.
+    const sharedConstructor = { required: false, constructor: {} };
+    const sharedValueOf = { valueOf: 1 };
+    const sharedToString = { nested: { toString: "x" } };
     const objectCases: [string, () => Record<string, unknown>, unknown][] = [
       [
         "null-prototype object under const",
@@ -203,6 +208,21 @@ describe("validateWithSchema", () => {
         "named array property reached by $ref",
         () => ({ $comment: uniqueComment(), x: named, $ref: "#/x/foo" }),
         1,
+      ],
+      [
+        "data that is the const value, with an object-valued constructor",
+        () => ({ $comment: uniqueComment(), const: sharedConstructor }),
+        sharedConstructor,
+      ],
+      [
+        "data that is an enum value, with its own valueOf",
+        () => ({ $comment: uniqueComment(), enum: [sharedValueOf] }),
+        sharedValueOf,
+      ],
+      [
+        "data that is the const value, with a nested own toString",
+        () => ({ $comment: uniqueComment(), const: sharedToString }),
+        sharedToString,
       ],
       [
         "$id that would end a comment in generated code",

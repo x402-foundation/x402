@@ -62,8 +62,9 @@ let cachedChars = 0;
  * @returns The number of values, or -1 if the value contains anything other than strings,
  * finite numbers other than -0, booleans, null, arrays with `Array.prototype` and without holes
  * or named properties, and objects with `Object.prototype`, whose own properties are all
- * enumerable data properties (no getters), or if it contains an `$id` that is not a string or
- * contains `*` followed by `/`
+ * enumerable data properties (no getters), or if it contains an object with its own
+ * `constructor`, `valueOf` or `toString` property, or an `$id` that is not a string or contains
+ * `*` followed by `/`
  */
 function countJsonValues(value: unknown): number {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
@@ -99,6 +100,13 @@ function countJsonValues(value: unknown): number {
     // descriptor has no value, which counts as undefined.
     const descriptor = Object.getOwnPropertyDescriptor(value, name);
     if (!descriptor?.enumerable) {
+      return -1;
+    }
+    // Ajv compares `const` and `enum` values with fast-deep-equal, which returns true at once for
+    // the same object but reads these properties when comparing a copy: an object-valued
+    // `constructor` makes the copy unequal, and calling a `valueOf` or `toString` throws. Data
+    // that shares objects with the schema would then validate differently against the copy.
+    if (!isArray && (name === "constructor" || name === "valueOf" || name === "toString")) {
       return -1;
     }
     // With the `code.process` option the cache sets, Ajv writes each compiled schema's `$id` into
