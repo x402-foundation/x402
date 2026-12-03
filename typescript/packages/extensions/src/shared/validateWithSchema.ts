@@ -84,16 +84,16 @@ function countJsonValues(value: unknown): number {
     return -1;
   }
   // An array's own properties must be exactly its indices plus `length`: no holes, and no named
-  // properties, which JSON.stringify drops but a `$ref` pointer can reach.
+  // properties, which JSON.stringify drops but a `$ref` pointer can reach. Each index is read
+  // below, so a hole fails there even when a named property makes up the count.
   const names = Object.getOwnPropertyNames(value);
   if (isArray && names.length !== value.length + 1) {
     return -1;
   }
   let count = 1;
-  for (const name of names) {
-    if (isArray && name === "length") {
-      continue;
-    }
+  const length = isArray ? value.length : names.length;
+  for (let i = 0; i < length; i++) {
+    const name = isArray ? String(i) : names[i];
     // Ajv reads non-enumerable keywords and JSON.stringify calls a non-enumerable toJSON, but
     // JSON.stringify skips them. The value is read from the property's descriptor, so a getter,
     // which can return a different value each time Ajv reads it, is never called: its
@@ -106,14 +106,13 @@ function countJsonValues(value: unknown): number {
     // the same object but reads these properties when comparing a copy: an object-valued
     // `constructor` makes the copy unequal, and calling a `valueOf` or `toString` throws. Data
     // that shares objects with the schema would then validate differently against the copy.
-    if (!isArray && (name === "constructor" || name === "valueOf" || name === "toString")) {
+    if (name === "constructor" || name === "valueOf" || name === "toString") {
       return -1;
     }
     // With the `code.process` option the cache sets, Ajv writes each compiled schema's `$id` into
     // a `/* */` comment in the generated code, so an `$id` that could end that comment early
     // must not be compiled with that option.
     if (
-      !isArray &&
       name === "$id" &&
       (typeof descriptor.value !== "string" || descriptor.value.includes("*/"))
     ) {

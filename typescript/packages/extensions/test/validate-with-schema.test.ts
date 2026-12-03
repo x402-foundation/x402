@@ -181,6 +181,7 @@ describe("validateWithSchema", () => {
     const holey = ["x"];
     holey.length = 2;
     const named = Object.assign([], { foo: { type: "string" } });
+    const holeAndName = Object.assign(Array(1), { foo: 1 });
     // Data that is the schema's own `const` or `enum` value, whose own properties make a copy
     // compare differently from the same object.
     const sharedConstructor = { required: false, constructor: {} };
@@ -208,6 +209,11 @@ describe("validateWithSchema", () => {
         "named array property reached by $ref",
         () => ({ $comment: uniqueComment(), x: named, $ref: "#/x/foo" }),
         1,
+      ],
+      [
+        "array with a hole and a named property under const",
+        () => ({ $comment: uniqueComment(), const: holeAndName }),
+        [null],
       ],
       [
         "data that is the const value, with an object-valued constructor",
