@@ -1,0 +1,55 @@
+name: Check payout manifest verifier
+
+on:
+  pull_request:
+    paths:
+      - "scripts/payout-manifest-verifier/**"
+      - "go/.golangci.yml"
+      - ".github/workflows/check_payout_manifest_verifier.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: scripts/payout-manifest-verifier
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/payout-manifest-verifier/go.mod
+          cache-dependency-path: scripts/payout-manifest-verifier/go.sum
+      - name: Download and verify dependencies
+        run: |
+          go mod download
+          go mod verify
+      - name: Check formatting and static analysis
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "$files"
+            exit 1
+          fi
+          go vet ./...
+          go build ./...
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config ../../go/.golangci.yml ./...
+      - name: Test conformance, source mutations, and race safety
+        run: |
+          go test -race -coverprofile=coverage.out ./...
+          go tool cover -func coverage.out | awk '$1 == "total:" { if (($3 + 0) <= 80) exit 1 }'
+          go test -tags=purego ./...
+          go run .
+      - name: Fuzz parser and state handling
+        if: runner.os == 'Linux'
+        run: |
+          go test ./internal/manifest -run '^$' -fuzz '^FuzzStrictJSON$' -fuzztime=30s
+          go test ./internal/manifest -run '^$' -fuzz '^FuzzVerifyDoesNotTrustUnauthenticatedState$' -fuzztime=30s

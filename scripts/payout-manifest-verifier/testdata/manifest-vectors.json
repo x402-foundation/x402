@@ -1,0 +1,1295 @@
+{
+  "name": "x402 signed payout manifest: test vectors",
+  "version": 1,
+  "schema_version": 2,
+  "release": "1.2.0",
+  "generated_by": "research/x402-manifiesto-payto/vectors/generar.mjs (deterministic; regenerate and cmp)",
+  "signing_input": "UTF-8(\"x402-payto-manifest:v1\\n\") || JCS(manifest without \"sig\")",
+  "notes": [
+    "TEST KEYS ONLY. Seeds are SHA-256 of the labels below and are public on purpose.",
+    "ML-DSA-65 signatures use the deterministic variant (FIPS 204 hedged=false, empty context).",
+    "manifest_text is the exact body served at /.well-known/x402-payto-manifest.json (null = 404).",
+    "dns maps a TXT owner name to its records, each already joined from its character strings. A name not in the map has no TXT records.",
+    "client.highest_seen is the highest sequence this client has verified for the origin; client.pinned_floor is a floor obtained independently of the origin (config, witness, out of band).",
+    "schema_version 2: every expected result asserts two fields that must not be flattened. binding = the #4524 outcome for the payTo binding, in #4524 vocabulary (verified | mismatch | malformed | absent | unchecked). rollback = checked | not-checked-cold-floor | refused | not-checked, with rollback_reason. outcome, reason and freshness are kept from schema_version 1.",
+    "not-checked-cold-floor is reachable only after the signature verified. A missing or invalid key record is rollback not-checked (no-key-record), never min=0.",
+    "A vector whose input has `steps` runs each step in order from input.client, carrying client state: highest_seen = max(highest_seen, sequence) after a step whose rollback is checked or not-checked-cold-floor. expected.steps[i] holds each step result plus client_after; the top-level expected fields repeat the last step.",
+    "input.payout_proof_4524 (optional) is the #4524 outcome the client obtained for the plain payout proof. When the manifest outcome is not-checked (no valid key record, unsupported alg or version), the manifest adds nothing and binding is that #4524 outcome; without the field it is unchecked. Never refused: an unverifiable record does not count against the payTo (open question 1, resolved in x402-foundation/x402#4564).",
+    "rollback-v5-cold-no-floor and rollback-v5-warm-no-floor: case proposed by vina (via zambodotdev, Colony thread), ruled in x402-foundation/x402#4564."
+  ],
+  "keys": [
+    {
+      "name": "ed25519/A",
+      "alg": "Ed25519",
+      "seed_label": "x402-payto-manifest/test-vectors/v1/ed25519/A",
+      "seed_hex": "797ed1c91593915e03b432444f836c8d7b559c77f6ab56d30f20bc4a11c15313",
+      "public_key_b64url": "31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4",
+      "public_key_sha256": "d6cb2b412948e55f12d2d1adfd7c6df2831765e51bc75349584788439454e00a"
+    },
+    {
+      "name": "ed25519/B",
+      "alg": "Ed25519",
+      "seed_label": "x402-payto-manifest/test-vectors/v1/ed25519/B",
+      "seed_hex": "3ca077e0eed16e07990d712ec4bf9b92bcc30805ae93bffb8b07c7633a13acca",
+      "public_key_b64url": "3l495ynkNrLN1sH1sPk2CfWQ0uXs7QlwdcxjWKbpnNg",
+      "public_key_sha256": "dcaf6647917bdde62218c671f5ee766fc211d4391389dff5af9a1f1ca22da96a"
+    },
+    {
+      "name": "ml-dsa-65/C",
+      "alg": "ML-DSA-65",
+      "seed_label": "x402-payto-manifest/test-vectors/v1/ml-dsa-65/C",
+      "seed_hex": "f41a5bc0b797335356a8a444e5c0bbd6adc0bd033c567609ceda681d7e509d6a",
+      "public_key_b64url": "uWazd3JKZ8yJgtGGzy00AscCscYBfg4qL4DiCmgu2t_yomcaB_o9U-Pw5qSqFXyBMdZPiLkKp2SZSUfrD8G3CS0-g7P7HFetWJokL7wkJ9vBhT7ke97nEEW-se381GutRTx6nv8Xiw-4XsTvvDQULfItnLxVdpfIjj6VeHM9ngVWE15udDVOAPGWn0I_-wtckG6mFWb_u6Ca9qXBN1qmFpMNt1MkCbvUyWgxdy7TQW3hwyXwWbr_KKrgs4pyEmwQ_fq9tLSfvjSQFCQajRiwEPWUwQhgnLGAzot6aHLXz4bJkZGPDxVfZ15X5P6ley4nkt18b69P1_xHREh9HOd4eLXybbEPlxfBs3yeOniKzvFy0gEudDwLKKaInKdq5NhDt17y6oA3UXaiBLEY79lBi7E7OpbXRxMudXLOLfohH0qAFxazu_Azqw7zJWBZfIQrBo4ZASQkp-6z7BtO5G9fFMBbCVvJe3O9qSjnVKXmJtJcTndPhLMkjNkrGL8253-KAt6p6wTT-G9Li20iAeM6XTy-_CWuFOoAQW6t2C0Nmxbxsktd3RfnpsfGT8kCVOujIbE2WoMy0A1yuqwd9Oc_CeThViIcY6XBuQ9OzR-B3cOIdArWTk0pZd1sMv6ZZWuPnvDvICUgz8U6llTp5Es-87qNtQGheRi2MrMjpvrDGno91VmW_AUpiUwKFwH0wJKtzaAUSG2bVvFEmnYrDGb8uQ4KuNGdLmtozOheLnmyxeYpWKwVNvXln98o5u_QTwbAfNIdIVXFaq130QA-FpQYOKfS9Z3-q2u3uWhMBZ6VWeV9wejo-Q2P-t4XOI7tCjzwn1enOiabD9zL-fefX4U0MXqfR2u8DW_5f5xFcRaRdbGKUrJ_Hu8Sc6joSHCLshqV5qLL1sgQX8emMsR9Hw-LLww5Y0_VpXpvwN5zjdPX-H4Lrv3cNdNQh4vQNkY6uoBwL-GcIXsciczp-zJJ_BvUgeCD9AZ2dAMhLwXxZir518B89uYW9bNbCJtjBLWeZr6aVFZ83PUkssZDh2_N4Kq0ARHKL9l-OAUClLiB4I8EwC-KG5rAjladiF2HFVXrxnLuIPwn8MYKjwFnJi2RSrzKlaju_UTvk_0QeptWIRjWdavS5iQcxp4YRoTGs7HxuPpj5zpIVugkr0SaUlC7XA6gGhAZ52-5rSLjAysMzma9ESDQS9PDO03ejdfaLPkjRVHd1L-Qm9APzEyXX5tP3WjYVlUpgTYrBws27G3_pMxofGJ1cyoGPPI0zxS88nzdPuLyOb1z-P9h3fA7L6xgNXMJxTO3aJr1D5XoHDjcffu2BH77xfPa6h4WobzKSed1D4UH9Y5ToXC2qcJkODzgCaplV2Lp9iotSKveJ7yISSUezp-G-hrfw0Zpp3mvN25cliTBB5Y_vVuLkwtwB5D0WVxkA_5wiOgPXSHxNmC343-Vm47OAirCV5hy0_XLYILzWYD_dt3xizsWik77Gsv3d6kTIB_BANs4ErV3CVL9ziA4Q-qby1Ynkcu6yrOBzfY-6wzk2w7U9gjLKBzjpIeeJurUx_U7DWFXl5IFJyPbcNr07A0TD9ZlS8iMNlI_0UNIq97oEgzgssiLACd4w9t7RzXsMtpB5pMjO7qGr9MpSEVfU5_tXBKnTDnKp8iLeRw7cLm3MpGYwtpOGG9CZ7wr7ATJrjA5S2A8Te3lyUbRZEdZ6k6M8w9DeyJxF6kmly6aXCIXDr4GDi3u3Oqn-tWNuQHZjsYwEag3dAeZQzzHYE2Q9tixjIC3lutfGl6YtmniPL1sptc2j4Zgr-ibUZhNKXuCMTJ2aVoLI7xdKaY-rEr2fha1Px5qIvQqq4Y8H6UZ53tvXJowNz_HF0vT_iOKI_Pt2WnJVDilE8oS_kFqvd57XOwOXq9ACCOmWvJeaD5lgGHGZFCo_4wLiqxboyNWP6BKIYAi4prI7lDhh-lownfiEQrTktaN6YHBZ1g4aPr7H5WRKwrs69d7jNCbUv0XnsBJtHn3moAD60dHTx8NKogloC6Z8mbsr9YWHTwTTtGDz5_LEpDsWYVnyPK1Ztt24PCOkBhe7_5igdNy7S0eW14MHVbu_tKFsilbMHsKrQsJrlWCp1QVEDVll5pWAjRrKKU_Os0CruYqA7SWqX8Rg1fu-MKQ4NaL_xFiuXmzXyZOGyNfSw56yS1yY6x9ulc8xLJmKEPoQM1BD6IV44M0SoqjxSkedlVeUXKxoOlTUJHiGh9VX6S8l37DgLu5cQ4vjBeo6UeePC_R7u45L-lrdVXZihU-E9Oc-1dDD9oM2lhAyaJFhviJ83l9KI0-CRzBVFhp_A1qqy8rPnK2v5eCX1Efpv5GVlqmSc4rA0TxFceax91vnHmM-n_T__D8oFZzawhEWMmj3AAYIG0XUKdYLJDDCFoGUvOxybtmd6eUHN1Nxtmen3IscAb-eIyn66e2o30ZtrJhzE1-fXIvSsMs98Jw-xjWfY1BntaheydEpTlEjLaYm7rKeNIYbG_X5VzRndrrZLt8AdS60tYu4I2Kb4w4I7UmqLWw3iQijPUS6xId0gwTVsgFdp2xtjVEKu9h8G4Bpqb7RKWEhLSBbSoUgSbanfc",
+      "public_key_sha256": "4a90ea3bb10afc9f9c236343671c9533b8bc57ef94bb9e407c8d148ba52e5123"
+    },
+    {
+      "name": "ml-dsa-65/D",
+      "alg": "ML-DSA-65",
+      "seed_label": "x402-payto-manifest/test-vectors/v1/ml-dsa-65/D",
+      "seed_hex": "ee8bb91f4be641a8f44c9b1705471d1a8775510f7adb9516d2b9ae1da88ccd7f",
+      "public_key_b64url": "9o4FuJ3fvgmNdzaMYlUECxk6uvsv43T5rKPqEWJP-vHdSr2UqPf3DLYIEERcrhzuggWIkiV2p56Ex8RAI-P78d4Q0ynHxfeEN_CJPdlcc2fyB7gy2jYF27Tm-60KY7XksMmJ-zNmDTRbnoBuDlR67xPNnsAZaD6d4DKnDgdnsRa-yJCz91ZvYWyMLWT5aGddf8py8rUvaLsIvPuAFYBqUxeAh6h2Qw1SlX7t1az0k8AYJn4vUiSCtOAYLp3CuNtya660h-KBP5AmoyS5ywzkZueskQO1y58wjhI8pmO3ZOOv0S6uTU6vu7viFfeOtTV6o2GjpunO9wbHtyhJBXpivSeRkNiK2NyYRD4zUFW3mc9oTgqNKUBiNNT1brNXgW91ai_0F8m0nqppTUC5rKDjC5SKXGPohXA1qIiMCfB2z2s0Ex_dIOORgZELrFg-UmOycWvWxll0Q7M7a_-dGLjeMIhmkjuLOdCa6cN2wLbjZ8hfw9fj2AZGhfF-N9bdZWPIpqUSMMyBQNSj0xG-m32SgB7Mz6TcvfEcnOZPqOFwnK0tiQ5HXNPzpT2dhTzE5J3agBgVTZdnAUi_wK-iLqCJ8wkmRtB8HyaaoTK1-rQznRRcUx1_uVdRUcp2851vR1CWozmgV5Z154BJo7WISR0Dvz-MPsh2kvbn3i6LFCmsljPNjDXXvy-VvGmsZd2qrBBMYSXcaieawKzu50Eo9Ma5Y0vRNgzGClVB670sfVe1aGIDP7QVEKNOJg7qktFmbFiF9j4mN4hMudEJ0z7AxxONiEzI6H5N6vsyh021n1kPjlTdq7j71l2rmandr0PxTrsL0sTiTqJXXvaVPMKSiC9n98L_S4FIIj2Iu7V6VkWAkk05lIrHJKkr5nwKMjXzcSeYudWQqc8pnT7BoKPa3hSf0VePsU04qEdAMgN-bqwbj7RYE2eDgjJcnLrZH74VfPGH8THst2T_l74vmpGQ5_D9kZaLmYYNPhoOWUp0PEMUEqsKqUosQIjq7kSd771FTaIPKwrEHtPwY4gDjw-Tz46lETFehnh7FAZRPM_SRInvSrCId0mW0PdIvlMLgTo6wj6IXBd4S1rjmRFIupC2VM6GiRySJy4EebwkRP96man-5PXTSXi0cZvf3bqORGbedannzFOkRKCK3nF7uV1BzgR-dhhz9lGY18qB-Mqjx1EDXY_MDk53MeKE6irmi9FOu3fbB6pQX9-wAHYLDWouhO5XHbTyeVhRBArNRCkycsEn1HANMVeyiuKP1W6t9qhjSSunssyAkmVLUeXtfcaLPwzKCKNdDwHbDf4wCk0Kse1DQlMy5VpweUU1wkWeTlObElS7AluKx_CDFDB9zMMY2QkBVcICxJyYg2FEXHBK1N86bJvzz9tPd277ybyP0t4RO8go472sY3egrtBOwnpPL9CxyViW2ZKg8WD1brqtmwdOyBTIKtX-ubxxgYCJyBdAtEQ5M7KksUCaCCY8SnB2jXeSAkKG62ql131oo6tIhq1NnauoQtB3zjI5WvbD4UvrcMaWqeQrg3wv4mr6TWpC9CiIK9LWyXPzXnBjc4gtwT3WG-NzpR39tTHq6GUvrQCFv7JedqUC9EBA3zbSEJJE5IooF30Ea-fCFoUq2AGkwgH8XFm8f16wFXXx6UUyrwqx4WU8POHTH0s4NHreNt-QuzRkhYkvWV44aS9WMJMUyoQr5WRb7qvL5ax6p0FdiRrBDvlzaSKW-_epqLYWOlYcWIleuFLnOsvcjZIUCDeJuN0YGtXvXOy4biHWaf6vcVBaoGrNGRgrSylsgptNofms-plNOdecjjYc8LIpWz7rWI__kRw4DB0xHlfNh8q8-0GOWOpzAjFTKOd8eYdhIVaZ7mDqAnhDmZo_BV-S6ehsm4YCDN_rr5xD08bRbacxOcIzKhKdM89j2ui1eB-PewZ3730kX-W6jBKeONj0-f8wMFnL5jLLduSXvJFJN61X0V6sK_LJNiHm3CGduG0lCep9EiaTihJaxrrJAoh97PgulyKCxj7gLndPh_59yffLrNvOAXU7AmTXDx9yA8J204AcXV5FSnYb1dZZ3LrRMjsJB7aISdF7c0mBjrbe23iljNA7lzSC3g4dYT9gFRygrl2EqTV83mv4_7JT_8uDXOl6XBWJ8m3ohSnQ-7EwlbMYGcEQhNENeoP5I-CXhuF3xd5M2IMDLGUCfYkbvIlKBe6hhrXUUJ2S6I9dvLPD2arWigewwAXWq_rHBe7AOeli07BjCV2gQdOXFntCBZ2Z6mGeSSF3ba3yQHkZv0n77HQdgWmzmm8iaq5Ez0jfBnbtbRXm5JGy-UQNoJoHWfOg55Y0S9u1R5n24nbz3DzZ9fUbhC-ffzG2AUoZeQgYT-T-SoQU8kjBv5E-OzlxuFz5MVa68tyOcmE_qlIh70NHmbZXoNImXaRcMdqPhdmkbEmwCxIGtpvbOHdrcUnu2SsQeWvDW6jZSjaT5hAme-A_s0Y0ECyOrGs4ug7kcwTzJL7bZ1y-9vzbdOubW0AjHMYFVOZBwNhrIAff6kHdmhys8NglRRIwvoocM1s_h_Y67T7mnK0X307GjcTSsKwEaRbsskvgq14vaik",
+      "public_key_sha256": "09ad3571181cd8fe023e6f372894d7f2e61fcafe9f618f08a48f1b5860fbc392"
+    }
+  ],
+  "vectors": [
+    {
+      "id": "valid-v7-warm",
+      "description": "Valid v7, payTo listed, client has already seen v7.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "valid-v7-warm-advance",
+      "description": "Valid v7 to a client that had seen v6: sequence moved forward.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=6"
+          ]
+        },
+        "client": {
+          "highest_seen": 6,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "valid-v7-pinned",
+      "description": "Valid v7 to a cold client with an independent pinned floor of 7.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": 7
+        }
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "pinned",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "valid-v7-cold-dns-floor",
+      "description": "Valid v7 to a cold client whose only floor is the DNS min. Binding verified, rollback not checked.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked-cold-floor",
+        "reason": null,
+        "freshness": "dns-only",
+        "binding": "verified",
+        "rollback": "not-checked-cold-floor",
+        "rollback_reason": "no-independent-floor"
+      }
+    },
+    {
+      "id": "rollback-v5-warm",
+      "description": "Restored v5 (lists the retired address) to a WARM client that has seen v7. The attacker also lowered DNS min to 5; highest-seen still refuses.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=5"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-rollback",
+        "reason": "below-highest-seen",
+        "freshness": null,
+        "binding": "mismatch",
+        "rollback": "refused",
+        "rollback_reason": "below-highest-seen"
+      }
+    },
+    {
+      "id": "rollback-v5-cold-min-lowered",
+      "description": "Same restored v5 to a COLD client, DNS min lowered to 5 by an attacker who can write the TXT. Nothing independent says v7 exists: not checked, not refused.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=5"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked-cold-floor",
+        "reason": null,
+        "freshness": "dns-only",
+        "binding": "verified",
+        "rollback": "not-checked-cold-floor",
+        "rollback_reason": "no-independent-floor"
+      }
+    },
+    {
+      "id": "rollback-v5-cold-pinned",
+      "description": "Restored v5 to a cold client with an independent pinned floor of 7 (DNS min lowered to 5): refused.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=5"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": 7
+        }
+      },
+      "expected": {
+        "outcome": "refused-rollback",
+        "reason": "below-pinned-floor",
+        "freshness": null,
+        "binding": "mismatch",
+        "rollback": "refused",
+        "rollback_reason": "below-pinned-floor"
+      }
+    },
+    {
+      "id": "rollback-v5-cold-web-only",
+      "description": "Restored v5 served from .well-known by an attacker who controls only the web server; DNS min is still 7: refused.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-rollback",
+        "reason": "below-dns-min",
+        "freshness": null,
+        "binding": "mismatch",
+        "rollback": "refused",
+        "rollback_reason": "below-dns-min"
+      }
+    },
+    {
+      "id": "tampered-entry",
+      "description": "One hex character of the listed address changed after signing.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d30\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-signature",
+        "reason": "bad-signature",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "signature-not-verified"
+      }
+    },
+    {
+      "id": "wrong-key",
+      "description": "Manifest re-signed with another Ed25519 key; DNS publishes the seller key.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-18T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":8,\"sig\":\"Dvmf6woa42MpMOK4NdHux4LoVWY2lC88HoHPKBK5de8A8gb0rJKb0JGdbyZV_7hInC4FLkaS33pn--wHg-MUCg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-signature",
+        "reason": "bad-signature",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "signature-not-verified"
+      }
+    },
+    {
+      "id": "origin-mismatch",
+      "description": "Validly signed manifest for another origin served on this host.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://pay.example.net\",\"sequence\":7,\"sig\":\"3DrnvZlrFvzaZT92O837U1B74W0vllnjYKFSXn_bokCnxp02jtEd3fIrrg1jUEoLHNkZkLGQyNGbzCrp_FUwCw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-origin",
+        "reason": "origin-mismatch",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "origin-not-verified"
+      }
+    },
+    {
+      "id": "kid-outside-origin",
+      "description": "kid points to a key record under a domain the attacker controls.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-19T00:00:00Z\",\"kid\":\"s1._x402key.example.net\",\"origin\":\"https://api.example.com\",\"sequence\":9,\"sig\":\"XtcTH3UeB3y38usAjTX2aQDj5-iqz9DxOaRLc9416UIsbbodkD6F4s4lXhmPPEm-JibY-tvZhEDIWgn47-M9Ag\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ],
+          "s1._x402key.example.net": [
+            "v=x402key1; alg=Ed25519; k=3l495ynkNrLN1sH1sPk2CfWQ0uXs7QlwdcxjWKbpnNg; use=payto"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-origin",
+        "reason": "kid-outside-origin",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "origin-not-verified"
+      }
+    },
+    {
+      "id": "no-key-record",
+      "description": "kid names a selector with no TXT record.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s2._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"AnoyERqtxLafvnfrVoGe-vSiVC9u1jUTwXWTJMXPbv2Mgj_UtcnL7ndtaqUm5VMlxQjFGB52X6hOr917Ec8YDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "no-key-record",
+        "freshness": null,
+        "binding": "unchecked",
+        "rollback": "not-checked",
+        "rollback_reason": "no-key-record"
+      }
+    },
+    {
+      "id": "alg-mismatch",
+      "description": "Manifest says Ed25519 but the key record at kid declares ML-DSA-65.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"pq1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"d5LmmeURDnYRTX9pv0eh44fq4bK9bjq74aMMCsRnfWWowOBijjmVZvB1oihWL8KgApmAUCK0DX8kmZyClEd7CA\",\"v\":1}",
+        "dns": {
+          "pq1._x402key.api.example.com": [
+            "v=x402key1; alg=ML-DSA-65; h=sha256:4a90ea3bb10afc9f9c236343671c9533b8bc57ef94bb9e407c8d148ba52e5123; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-signature",
+        "reason": "alg-mismatch",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "signature-not-verified"
+      }
+    },
+    {
+      "id": "complete-absent-excluded",
+      "description": "complete=true and payTo is not listed for the network.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x123336e4bdc81c0d8897ba91a6d0a92a74d49b06",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "excluded",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "mismatch",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "complete-absent-excluded-cold",
+      "description": "complete=true, payTo not listed, cold client: excluded is safe without an independent floor (a rollback can deny, not redirect).",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x123336e4bdc81c0d8897ba91a6d0a92a74d49b06",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "excluded",
+        "reason": null,
+        "freshness": "dns-only",
+        "binding": "mismatch",
+        "rollback": "not-checked-cold-floor",
+        "rollback_reason": "no-independent-floor"
+      }
+    },
+    {
+      "id": "incomplete-absent-not-listed",
+      "description": "complete=false and payTo is not listed: no conclusion from the manifest.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x123336e4bdc81c0d8897ba91a6d0a92a74d49b06",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":false,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"5vQFrZdW9Q8GGzcVf4Fl4FROuZgIFLEGUxrlkjY5nWptqtxRpp7nKc05y_v3ysoLIxwpGgwsHAc6A6Zo-mrCBA\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-listed",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "absent",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "network-mismatch",
+      "description": "payTo is listed for Base but the 402 quotes it on Ethereum mainnet; matching is per network.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:1",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "excluded",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "mismatch",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "lookalike-3-3",
+      "description": "Manifest lists 0x9dd36bfbea038fd61c29eeece683a4714a349b06; the 402 quotes 0x9dd336e4bdc81c0d8897ba91a6d0a92a74d49b06 (same first 3 and last 5 hex). Full-length comparison: not matched.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x9dd336e4bdc81c0d8897ba91a6d0a92a74d49b06",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x9dd36bfbea038fd61c29eeece683a4714a349b06\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"YmfgcQQhD6iRPbklg_fvvghJ12oKknM0LpR6C8j6eSuKuYqXMOBzxM15ygvmFO9dVRbAWZfzwbGY7gJoPlLiDg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "excluded",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "mismatch",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "lookalike-present-real",
+      "description": "Control for the look-alike case: the real address matches (case-insensitive hex).",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x9DD36BFBEA038FD61C29EEECE683A4714A349B06",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x9dd36bfbea038fd61c29eeece683a4714a349b06\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"YmfgcQQhD6iRPbklg_fvvghJ12oKknM0LpR6C8j6eSuKuYqXMOBzxM15ygvmFO9dVRbAWZfzwbGY7gJoPlLiDg\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "zero-width-payto",
+      "description": "payTo with a zero-width space inside: never matches a listed address.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0​b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "excluded",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "mismatch",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "duplicate-key",
+      "description": "Duplicate \"sequence\" member. Parsers that keep the first or the last would disagree.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sequence\":5,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "duplicate-key",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "duplicate-key-in-entry",
+      "description": "Duplicate \"address\" inside an entry.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "duplicate-key",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "non-canonical-encoding",
+      "description": "Served pretty-printed, keys reversed, with \\u and \\/ escapes. The signature covers the JCS form, so a verifier that canonicalizes accepts it.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\n  \"v\": 1,\n  \"sig\": \"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\n  \"sequence\": 7,\n  \"origin\": \"\\u0068ttps:\\/\\/api.example.com\",\n  \"kid\": \"s1._x402key.api.example.com\",\n  \"issued_at\": \"2026-11-17T00:00:00Z\",\n  \"entries\": [\n    {\n      \"network\": \"eip155:8453\",\n      \"asset\": \"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\n      \"address\": \"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\"\n    },\n    {\n      \"network\": \"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\",\n      \"address\": \"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\"\n    }\n  ],\n  \"complete\": true,\n  \"alg\": \"Ed\\u00325519\"\n}\n",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "number-with-fraction",
+      "description": "\"sequence\":7.0. Same value in JavaScript, a float in Python: numbers with a fraction or exponent are refused.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7.0,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "schema",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "number-with-exponent",
+      "description": "\"sequence\":7e0 is refused for the same reason.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7e0,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "schema",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "sequence-too-large",
+      "description": "sequence above 2^53-1 cannot round-trip through every JSON parser.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":9007199254740993,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "schema",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "lone-surrogate",
+      "description": "A lone UTF-16 surrogate escape in a string: not I-JSON, cannot be canonicalized.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"note\":\"\\ud800\",\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "invalid-json",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "not-json",
+      "description": "Served body is not JSON (a soft-404 HTML page).",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "<!doctype html><title>Not found</title>",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-malformed",
+        "reason": "invalid-json",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "malformed"
+      }
+    },
+    {
+      "id": "absent",
+      "description": "No manifest served: fall back to the #4524 record.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": null,
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "absent",
+        "reason": null,
+        "freshness": null,
+        "binding": "absent",
+        "rollback": "not-checked",
+        "rollback_reason": "no-manifest"
+      }
+    },
+    {
+      "id": "mldsa65-valid",
+      "description": "ML-DSA-65 manifest; DNS carries h=sha256 of the key, the key rides in \"pub\".",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"ML-DSA-65\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"pq1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"pub\":\"uWazd3JKZ8yJgtGGzy00AscCscYBfg4qL4DiCmgu2t_yomcaB_o9U-Pw5qSqFXyBMdZPiLkKp2SZSUfrD8G3CS0-g7P7HFetWJokL7wkJ9vBhT7ke97nEEW-se381GutRTx6nv8Xiw-4XsTvvDQULfItnLxVdpfIjj6VeHM9ngVWE15udDVOAPGWn0I_-wtckG6mFWb_u6Ca9qXBN1qmFpMNt1MkCbvUyWgxdy7TQW3hwyXwWbr_KKrgs4pyEmwQ_fq9tLSfvjSQFCQajRiwEPWUwQhgnLGAzot6aHLXz4bJkZGPDxVfZ15X5P6ley4nkt18b69P1_xHREh9HOd4eLXybbEPlxfBs3yeOniKzvFy0gEudDwLKKaInKdq5NhDt17y6oA3UXaiBLEY79lBi7E7OpbXRxMudXLOLfohH0qAFxazu_Azqw7zJWBZfIQrBo4ZASQkp-6z7BtO5G9fFMBbCVvJe3O9qSjnVKXmJtJcTndPhLMkjNkrGL8253-KAt6p6wTT-G9Li20iAeM6XTy-_CWuFOoAQW6t2C0Nmxbxsktd3RfnpsfGT8kCVOujIbE2WoMy0A1yuqwd9Oc_CeThViIcY6XBuQ9OzR-B3cOIdArWTk0pZd1sMv6ZZWuPnvDvICUgz8U6llTp5Es-87qNtQGheRi2MrMjpvrDGno91VmW_AUpiUwKFwH0wJKtzaAUSG2bVvFEmnYrDGb8uQ4KuNGdLmtozOheLnmyxeYpWKwVNvXln98o5u_QTwbAfNIdIVXFaq130QA-FpQYOKfS9Z3-q2u3uWhMBZ6VWeV9wejo-Q2P-t4XOI7tCjzwn1enOiabD9zL-fefX4U0MXqfR2u8DW_5f5xFcRaRdbGKUrJ_Hu8Sc6joSHCLshqV5qLL1sgQX8emMsR9Hw-LLww5Y0_VpXpvwN5zjdPX-H4Lrv3cNdNQh4vQNkY6uoBwL-GcIXsciczp-zJJ_BvUgeCD9AZ2dAMhLwXxZir518B89uYW9bNbCJtjBLWeZr6aVFZ83PUkssZDh2_N4Kq0ARHKL9l-OAUClLiB4I8EwC-KG5rAjladiF2HFVXrxnLuIPwn8MYKjwFnJi2RSrzKlaju_UTvk_0QeptWIRjWdavS5iQcxp4YRoTGs7HxuPpj5zpIVugkr0SaUlC7XA6gGhAZ52-5rSLjAysMzma9ESDQS9PDO03ejdfaLPkjRVHd1L-Qm9APzEyXX5tP3WjYVlUpgTYrBws27G3_pMxofGJ1cyoGPPI0zxS88nzdPuLyOb1z-P9h3fA7L6xgNXMJxTO3aJr1D5XoHDjcffu2BH77xfPa6h4WobzKSed1D4UH9Y5ToXC2qcJkODzgCaplV2Lp9iotSKveJ7yISSUezp-G-hrfw0Zpp3mvN25cliTBB5Y_vVuLkwtwB5D0WVxkA_5wiOgPXSHxNmC343-Vm47OAirCV5hy0_XLYILzWYD_dt3xizsWik77Gsv3d6kTIB_BANs4ErV3CVL9ziA4Q-qby1Ynkcu6yrOBzfY-6wzk2w7U9gjLKBzjpIeeJurUx_U7DWFXl5IFJyPbcNr07A0TD9ZlS8iMNlI_0UNIq97oEgzgssiLACd4w9t7RzXsMtpB5pMjO7qGr9MpSEVfU5_tXBKnTDnKp8iLeRw7cLm3MpGYwtpOGG9CZ7wr7ATJrjA5S2A8Te3lyUbRZEdZ6k6M8w9DeyJxF6kmly6aXCIXDr4GDi3u3Oqn-tWNuQHZjsYwEag3dAeZQzzHYE2Q9tixjIC3lutfGl6YtmniPL1sptc2j4Zgr-ibUZhNKXuCMTJ2aVoLI7xdKaY-rEr2fha1Px5qIvQqq4Y8H6UZ53tvXJowNz_HF0vT_iOKI_Pt2WnJVDilE8oS_kFqvd57XOwOXq9ACCOmWvJeaD5lgGHGZFCo_4wLiqxboyNWP6BKIYAi4prI7lDhh-lownfiEQrTktaN6YHBZ1g4aPr7H5WRKwrs69d7jNCbUv0XnsBJtHn3moAD60dHTx8NKogloC6Z8mbsr9YWHTwTTtGDz5_LEpDsWYVnyPK1Ztt24PCOkBhe7_5igdNy7S0eW14MHVbu_tKFsilbMHsKrQsJrlWCp1QVEDVll5pWAjRrKKU_Os0CruYqA7SWqX8Rg1fu-MKQ4NaL_xFiuXmzXyZOGyNfSw56yS1yY6x9ulc8xLJmKEPoQM1BD6IV44M0SoqjxSkedlVeUXKxoOlTUJHiGh9VX6S8l37DgLu5cQ4vjBeo6UeePC_R7u45L-lrdVXZihU-E9Oc-1dDD9oM2lhAyaJFhviJ83l9KI0-CRzBVFhp_A1qqy8rPnK2v5eCX1Efpv5GVlqmSc4rA0TxFceax91vnHmM-n_T__D8oFZzawhEWMmj3AAYIG0XUKdYLJDDCFoGUvOxybtmd6eUHN1Nxtmen3IscAb-eIyn66e2o30ZtrJhzE1-fXIvSsMs98Jw-xjWfY1BntaheydEpTlEjLaYm7rKeNIYbG_X5VzRndrrZLt8AdS60tYu4I2Kb4w4I7UmqLWw3iQijPUS6xId0gwTVsgFdp2xtjVEKu9h8G4Bpqb7RKWEhLSBbSoUgSbanfc\",\"sequence\":7,\"sig\":\"QN1o3WL6gaHfYPXy2MMOV_vgSXqBw87X2WM9g0SIHDaIHur6o0YZa3yeCEU__WXxcLQyVP1fJUbD3Wq3LpOmtH_6bi9vX4LDZMdV3vK4zoGjq0PQLrt6Tfx5aiaFxtZrDNqbK1BtgXD4UMgJJ-SeN1bWbEYGZ6TZHSLE4vLYXAZXbzYcdbG1a8BJKN3DNsBCd--NO77dmEEChHgHPX1V12f2lKGLDJxKZaPZpV36wg5BiBMUuwBVWltrd1sia1hidDHFRLsypQxS-FfI0K_a-7U2DxszzGfmbfy2uegxh_XDgY2H83tXt4Yz1jt0uWQ4dSHoAHnQgLpHmz_v8SEQVD1xchQ4hHxKFmrE0o0ECv-a-Cmq0tK8JtdXV4DzuDa2KvVx4Mz8ehOH7-TLZZcej1eD6Z_uIn0KZV8iuRDgm0fPk71SLKswxaQrPHhCMcgYSPwAKc9PlClAGnyGA-59F9PdUjrdu9EZKZAdRmlMQ23y-Hn_yStYKiKK_yM0F6n9lkBdGe9Y9CiIktxVqxj7ORtduZLtblM1Hpx1BPceEmUArm4W5Ytz74DobU8otm-4HgqStGx-zNXI4tBaMOG9EA2cvipYJSR1MsmIlEgbiyabtv1ST4YR-KltNNGfZdHiA34rdFrUDitWiuycUWRf2BYpCbjXs-epn3ifpuYMMeNqtZ4lv9t6RL1SgZX4JxcgRQGTZTowp9Q46_Cc2iQXYpDcpPhZ2M_GhDagpk8GdYa2-aYLWIvc1SHQqBOP5zkQAE8Q6n0No0x-Jwmm4xJt9E6F6GlGIj7SfcJ50q16REAuPo1SGas0FfgNc7xcIbJYMvhvvIMAkbqPEZW1hhRbSp9nBjYhajGe8YvBpNBN6HkRIQgPFbpuvqWrMMQJHbD9dGptJT69_ySSfTjqtAM-mRduJ6FjKLWJmB9yGDr2vrLDy0ZngwqpfFVW9f-qvVI9KOIQVQGAo65LfWF5z5Bh8vjefh8zIyMRMWQ7IAVtgxxXdVjpsI4YXtQim_-of920qzBcrjMBwJVAx5T5JncNRaOcKoI6hBJ-t-1t7u1_yVvQWylC1F_KcEHgtlDIUwyOIGUibs694MytBM1PoQISPx5qypu_Kwpjf9HnqGa4HaEORbWcy5f3AkG6pDuYTu7LI5kx49NfJtli0QNrNq6uVb82wfgmEU1ht_xUAO2_BrG5_tm1GE_6IPszpTb6fEEohMCqCNutKt9kQKEZYeI_xOxWroKqcdZjN7yBkdP8rFi91pQOmr7UqLhJP1B_zrEaVaIdhN6QisuZPJO9CArPjYmXIniZRCIDFshENNt-4VqO14Jcg36W2BwUhDq8TPHph82_ZBYE6sIYC6o9_Nq4G7UmpnuR6XvlzNWDB67xNcOFsLPLLwkWfSAuyLl6M4rvD5Nf7bHJu88LaUfuZm7-mf3oUvqID8vqrPqmg8Ud02GWHpFPWUPRVrPHJzIOU6MfQQuvM1GRGzot8hrT4Y66NI2PCuYpb0_LkrVA7wTbWG9sqikfnGea-K4nvjKNVRKMlOXmZurYEg6Y_22whO581HotTvyxdZFNk_eHhP2PhbI5YsNSHIz8ncKP-ewp_3leDP4fQ9ZOEJJQIVu8OAO7flZ-NGZgr2M0EAO5UTk04ns65VzXwJG9oai5kTs7Ejm4KS6YwxWlezQ3jcXnD4x2YbrXphgJhHR0eWOVApQiZUISCnKprE5u0nzuJ2KIR_q3KMjk6gX4mcgG1TD5h-aZjBNppjaCVrE5TZ1XHTifqYxPV2Nygjcwg0PMTkov71SMF5fS14o9Q5WUptQFVomWY9EJU6yEAkvsFmnivp08e0Hp45ztBuQZ5-2xEIAH-s1fQVRTIlXYLHdSQuqJBePjXF_EmZa2n3w2_33yXtiV8r3qVAvNfR0PdqKiiMZBZfWijoNaQv-6wq4fZKHfWiNAFfoWevf_uy87WOMtHxVFyawbKda500bwepcTqAMGadlRig3Uf02MI068oUuqsgz1pq6IDyjmfniN9elzH2xhi1GAp5ucR8ctuFesjTdS2prFfBgXFD9BSgjM__zzr0slmqPe8zeiY3psUm0QwHy6UXr22VwJuySKTAXQ5wZG3ymic7NKKXdQHLYxsjO9dI2T6Kh216CF0aiuGHDVcoWmT0yHwmYwI0eO6Uip0a58nqGo8mgHKYXdAs3Fpr40CspagSyEI8DF9m9r_nPh2LInf5BcyqHU9WLc6lizkeFeR6c3PCTqdOI87Wkb5fP145TIbxKbKknHbqZC6qzA1KWKBCKsKVgLQ-aeIZYRtIr78Yfkmx0DKsHaRVJOIBoHp-kGCfX3lwvDYTvPYlIYsbDgqJIxMK3eSytJnSPvcyBdn95MmupiuI6J5RUZDNUYnKQSgk7MRYPqv_gjrkonoLSai1aQ1Oc35c9ksI-ZOkdvjnkGMLTp9Sc2JVRMjklObim3KvaJPOcDFgKJyHfp_3z8dllfPgoifJKvthpR_e15w4rGWSUIyDKF4XmZXJH18b4Qum7miguUUd6SaT1JtervHBwHxONzcuxe9zCSljpnbpDuQiUPxs5aHXndfrogVJOkryJIapiAZdez68hpG9TgArReYdYFZGvScJcP2oAyvNc83BDVqejZ7lTP0S8XFQzDoYNdrZay9OObOFxDkGNhw1ieXK_8ozzH7TqZ_OCn0HZNU93X8PdRKyw33jf2Jv0ZCjeNKkrNlwmgX6oPVgCBPzilk6PDx8jZ5ge2QPxNAxzjbAWdlUCgxkrqEt80eSMOzYDLYbTyXQe9kksknbgoyffcPGLly0oCy20xOn1rY870HGHX00JeWl7qWwW9swE0Uc2TFPe-89XhvlAM_dFd5KLlHwbtsfHb00Des60GHUp1m-iFKCCHmyABokK_FpBz9hpg9Cpeh_KHMGqhVjPt659G6AF_WfleH7-7H-SKqMxV046vI8nx5xvql8zdgVq1EwJzOtUhkAPYeTPIe59ak3usr4feK88S_9fiADB97z7w7aWSEpPpmgJJmuiocc5CoOP5m3FoVvNQBS31_IJop_YDNt_aptxURkVcZ_0jmpoiY3pSD_ySiHaezjTtIXIgwZJ7sORINlIZ6n0QyrrJn4rZOpzK7gkCBhQO9t2z_UXW-L7XqVVn-Cvq2jyP-0N9NrC1zCdbv8QA5a68TZuhekF8dxOAzMS2o1caBZ1VvPgK0PK8qHLzxA17y7UEXk_Y7TWnfS_7biFOiCmzF_R0sFUZ5d3IN7jvqDuCCoN4sAz2BaBmed7KFOTouTlU8rOW76_E6-JnNEt8YIl1RYbFMMfsg_ub2v7yGwDTwsm9E84QaUI2M6hroYIPf1-cMIkQMCrUJqpsir8MgI3whno7iq6jCuMRM2w_yeWA1iR-oB5exb8pQmsTH62SIKn5C6OMm6HQGYyQZFkonHUsu4MXujafFfubr_aInnqFzIYu90bUl_WVg8iRgXljgXnn0W255yW19NQce9YMbRHmjm8S3JW5OjtjcFSQliRKwujnxQTp2Ch5lQf90O8epAixit__Dfg7Xu0u8MxCCK6RnyddM82H5JeTvyakv0mnJshk68834CVKA28vchdX4bTDxcm7uF8EO-Bq8tcLwSUPDOBtmI_glkHW9xZ8jJrEgTz1fb9mYtwwIFslgr3HQzK0dhkJMA3ZjlaJEBiHjwXqwkuDTUwvT2718gDC7UaBA6LjAFZ6TyARUL6zE7NBXVgiwuY9omd8-xNHRxHu7zQ_X-BB75h0PeWMlbxcxfWHIai2uOrvTQDhWVX-oUKfnfM90JKObBTQlnZqkSDImgbOSFzUPP9UUU5nrGJzCTihyqR6R5QyOFL24hR9RHw62-xj03coOwEBuUsplJGyang1B_XEOxD2WiO-hQCdwaP2QoKI2PsME7KTyL5cTK50QsI0Lo-xYUrYBn8_KIi8Ivb4mfxkOH9whkByYSsGAYy9Fx7alUrJHm0wxh1DvL9iQcFmpBZtwEUXNzm6vLsve8Ig13Bpp3xkz8irxaAm2CKC7uKI8AA7yJLqhsfPVc735lpgDAig_16nvQ6RnyTLgbMOUrewJqUpstkuiXKP5ZWv-lTDaoYiGSP_9xvIra9RjSCV5DQkgOfoq4LSmfc5PeC0MtAGmT8hibZ_WAUBwrzfsXKy4Patqx7_S4tvhJwNjRZSH-mSqdrDLzLR_eirTnbG-8qwNb5eZoFkap-Qe0qPtauDgo7LLm9KhaRHy-EXNQ9zcqft6BWTv4JY3EyTU3xyf_gwKHGfqKGc4hAy6bjxL5FBNcrIrCL0ZDByx2p44tKvCpK4kr1hFxXNMzrU_zAM24FPX6wAJykzR1tt1-ExPmOswtgtbAIrUVrD3-Lk6Rs3UVp5grzsGj1ETFODs7sAAAAAAAAAAAAAAAAACQ8RGiIq\",\"v\":1}",
+        "dns": {
+          "pq1._x402key.api.example.com": [
+            "v=x402key1; alg=ML-DSA-65; h=sha256:4a90ea3bb10afc9f9c236343671c9533b8bc57ef94bb9e407c8d148ba52e5123; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null
+      }
+    },
+    {
+      "id": "mldsa65-key-hash-mismatch",
+      "description": "Attacker swaps \"pub\" for its own ML-DSA-65 key and re-signs; the DNS hash does not match.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"ML-DSA-65\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-18T00:00:00Z\",\"kid\":\"pq1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"pub\":\"9o4FuJ3fvgmNdzaMYlUECxk6uvsv43T5rKPqEWJP-vHdSr2UqPf3DLYIEERcrhzuggWIkiV2p56Ex8RAI-P78d4Q0ynHxfeEN_CJPdlcc2fyB7gy2jYF27Tm-60KY7XksMmJ-zNmDTRbnoBuDlR67xPNnsAZaD6d4DKnDgdnsRa-yJCz91ZvYWyMLWT5aGddf8py8rUvaLsIvPuAFYBqUxeAh6h2Qw1SlX7t1az0k8AYJn4vUiSCtOAYLp3CuNtya660h-KBP5AmoyS5ywzkZueskQO1y58wjhI8pmO3ZOOv0S6uTU6vu7viFfeOtTV6o2GjpunO9wbHtyhJBXpivSeRkNiK2NyYRD4zUFW3mc9oTgqNKUBiNNT1brNXgW91ai_0F8m0nqppTUC5rKDjC5SKXGPohXA1qIiMCfB2z2s0Ex_dIOORgZELrFg-UmOycWvWxll0Q7M7a_-dGLjeMIhmkjuLOdCa6cN2wLbjZ8hfw9fj2AZGhfF-N9bdZWPIpqUSMMyBQNSj0xG-m32SgB7Mz6TcvfEcnOZPqOFwnK0tiQ5HXNPzpT2dhTzE5J3agBgVTZdnAUi_wK-iLqCJ8wkmRtB8HyaaoTK1-rQznRRcUx1_uVdRUcp2851vR1CWozmgV5Z154BJo7WISR0Dvz-MPsh2kvbn3i6LFCmsljPNjDXXvy-VvGmsZd2qrBBMYSXcaieawKzu50Eo9Ma5Y0vRNgzGClVB670sfVe1aGIDP7QVEKNOJg7qktFmbFiF9j4mN4hMudEJ0z7AxxONiEzI6H5N6vsyh021n1kPjlTdq7j71l2rmandr0PxTrsL0sTiTqJXXvaVPMKSiC9n98L_S4FIIj2Iu7V6VkWAkk05lIrHJKkr5nwKMjXzcSeYudWQqc8pnT7BoKPa3hSf0VePsU04qEdAMgN-bqwbj7RYE2eDgjJcnLrZH74VfPGH8THst2T_l74vmpGQ5_D9kZaLmYYNPhoOWUp0PEMUEqsKqUosQIjq7kSd771FTaIPKwrEHtPwY4gDjw-Tz46lETFehnh7FAZRPM_SRInvSrCId0mW0PdIvlMLgTo6wj6IXBd4S1rjmRFIupC2VM6GiRySJy4EebwkRP96man-5PXTSXi0cZvf3bqORGbedannzFOkRKCK3nF7uV1BzgR-dhhz9lGY18qB-Mqjx1EDXY_MDk53MeKE6irmi9FOu3fbB6pQX9-wAHYLDWouhO5XHbTyeVhRBArNRCkycsEn1HANMVeyiuKP1W6t9qhjSSunssyAkmVLUeXtfcaLPwzKCKNdDwHbDf4wCk0Kse1DQlMy5VpweUU1wkWeTlObElS7AluKx_CDFDB9zMMY2QkBVcICxJyYg2FEXHBK1N86bJvzz9tPd277ybyP0t4RO8go472sY3egrtBOwnpPL9CxyViW2ZKg8WD1brqtmwdOyBTIKtX-ubxxgYCJyBdAtEQ5M7KksUCaCCY8SnB2jXeSAkKG62ql131oo6tIhq1NnauoQtB3zjI5WvbD4UvrcMaWqeQrg3wv4mr6TWpC9CiIK9LWyXPzXnBjc4gtwT3WG-NzpR39tTHq6GUvrQCFv7JedqUC9EBA3zbSEJJE5IooF30Ea-fCFoUq2AGkwgH8XFm8f16wFXXx6UUyrwqx4WU8POHTH0s4NHreNt-QuzRkhYkvWV44aS9WMJMUyoQr5WRb7qvL5ax6p0FdiRrBDvlzaSKW-_epqLYWOlYcWIleuFLnOsvcjZIUCDeJuN0YGtXvXOy4biHWaf6vcVBaoGrNGRgrSylsgptNofms-plNOdecjjYc8LIpWz7rWI__kRw4DB0xHlfNh8q8-0GOWOpzAjFTKOd8eYdhIVaZ7mDqAnhDmZo_BV-S6ehsm4YCDN_rr5xD08bRbacxOcIzKhKdM89j2ui1eB-PewZ3730kX-W6jBKeONj0-f8wMFnL5jLLduSXvJFJN61X0V6sK_LJNiHm3CGduG0lCep9EiaTihJaxrrJAoh97PgulyKCxj7gLndPh_59yffLrNvOAXU7AmTXDx9yA8J204AcXV5FSnYb1dZZ3LrRMjsJB7aISdF7c0mBjrbe23iljNA7lzSC3g4dYT9gFRygrl2EqTV83mv4_7JT_8uDXOl6XBWJ8m3ohSnQ-7EwlbMYGcEQhNENeoP5I-CXhuF3xd5M2IMDLGUCfYkbvIlKBe6hhrXUUJ2S6I9dvLPD2arWigewwAXWq_rHBe7AOeli07BjCV2gQdOXFntCBZ2Z6mGeSSF3ba3yQHkZv0n77HQdgWmzmm8iaq5Ez0jfBnbtbRXm5JGy-UQNoJoHWfOg55Y0S9u1R5n24nbz3DzZ9fUbhC-ffzG2AUoZeQgYT-T-SoQU8kjBv5E-OzlxuFz5MVa68tyOcmE_qlIh70NHmbZXoNImXaRcMdqPhdmkbEmwCxIGtpvbOHdrcUnu2SsQeWvDW6jZSjaT5hAme-A_s0Y0ECyOrGs4ug7kcwTzJL7bZ1y-9vzbdOubW0AjHMYFVOZBwNhrIAff6kHdmhys8NglRRIwvoocM1s_h_Y67T7mnK0X307GjcTSsKwEaRbsskvgq14vaik\",\"sequence\":8,\"sig\":\"w2dt0-YO5ZGWCGa1jc3IgvMPIv8A6JP4w5_zBhfu7LI6IT5KRdZTvudLSfY3PxMNanpGqtJv2cCn0efFMtYPkCb8Oph2uMQtlCVPZAKznp4Ku2PiAiXVmfEoJ6GvUOiv3GXjVYd9S97Y4YWWWP1p6AWVnfrmaoeVeUj1gzYu0Wxqm2PFJn0OhRQjjKsFw6JmTSp6IfFwG_1p_lmWtWVZ1sQilAsFywQQnQz2Jww-0KkNJ87Tfxt1Tg-AefqharTMxNimH_OvUDW_wTMTAhMXXV4YN-afxF2YRAkHVbiT674sa0Vu04ZN1PDNQHoy1lJvwWOqZuoKVxGjKPOOiJhFCEJe68E5KXB6o7oMByKWwUgARLkxzdkcw_4SUlLNPnfWdKobLGOOtt-sggE6-WKcja8ep6f_p_AqYyF8V1-RtteK_v0LlCl7BD6t4peWpVU2qSXXSAYW-HmrBjFWaYfPN1nbqgx70qhg1waCGgs4QcvacPoY5AefoB9ojyJAOAxxMMqgGFRL-aMiW62fJg49XvyiliqWRzuwAc7Ybu6wbQGOR7Nu2eq47wVVvQ5JgztkTafveIeRmCY5E8HrcyJ5s4Duo1iiCuPG4S56CSGzOo5WgXPwOg9FeIUkQwFm3gB5nK3D1jT3k7HyXjflYdxLRv63eR4YUB1YBIyiz6ZWIwtmjEYOsmOdxikHJETV5tMVz0X4QpimOPh6FR80H8eoO670kWNggHnZccm_xqzLESHeqyU8ogo9dcoDhIlTErAQRFyfbQ8YTVnMsSDhaFfYZZs_n87wpIS6q3Nz1FO6--AlDnsy781PZPmpjzxZ4epY5aZTjfALdV_nZ79b3d-NhHVS26ywRJjU33NJtBP11ohgmm-m8ramTFXqQY2QxsnlerEPWd6WqV9ylOQx3PdRZIYV9zazs01GdYXrf0F-IpYHAxc4LHVe7M5O8fmHmViRcNNtkYZu885_F2wETyAvRKkyZp7Z-C1svjz2iSdtNImq_IJVbP9Yjo-1Dxl5qGSvQEDX74dAzI8liOMDyN-ZW5tSz-R1zVYSBHq-UxrN07xRZHH5QqJeNAF6Zlb7SofuFGhnEXS3b-FeetLjj5ugoDb7pL3iWSFjglVoOPpQF2Cm1cvkaD1rH4-nQK-PUUhboLnihaMZ3hBSgRiK92ZsGEBXm9weSJ48e7KS2Ywx1hQLfqq_LSudsaJw_vI615H0-IoHJmSEXuB34JOfcEtf8kUDzPEH_HfPKrDQoy-sayui2Vm0QFvVFTBzjcurT9NKFXMBvxzRpC9-kfQQSuo0DPkLK6PyUpt5fuG9brU9_MlQOwLs4QnI664EqjDJ9X41fReI5Kj_ptgDkcAnzxtF2HK3rPOeST_BArsIxQqUbqZPoTos0etpvJA1iNuHvl4LEUbK7FWybwlvYXnfh6hGwn8kkvX0C5HN-XM0Gkq5wwSJ154ftnw3UmU74ddXYyicNlmjUUho6hJttSXkojvPFCRFt592mxLBvFmqRVd9mSV95oZD3TDfQVs14xgsgOHg7f7xBubv1bGZRyNhbZQGS4ymyRN512JuoKsIaCuNIodP6wbfvF8HPGIuzAoD4DM-GOCGc2qKiwYqgNcVg5xoE5VaPt3nLZVCkjXdKL3v6YdErdqjGycoH4bYWzGrGAxQFTYzIhQ8HVm1KuEJj_ySd9OLw0VSvvveCZVi8IbDweDo7gZS6LfKrzSHu5sUhENvujOPCdXojbagAIUn22RaTEeb3RE8y62rjW9g3mvcNEDb-h3fIm_hs45e1TECiSxbPueA1dVKm9miH7w4W1mvGcCMbQFd7ted3v3FIoLOIKOM5PzXlT5D2jpud0VNPgCyxyK9Wk3gaP-BzLe5sDCROxg0EMG8EHzwRVe44Pg5pofd1oxwJW04QkOQso-C_MSH4PrwBrhCj2s-HLQqOQgOgBtfIn2zRSwl_dGsCmvA6dTGhd_MOIVDBnF1y2ExAesGlLmH8MZG1DNwXSf8Y4i1Kh6vBKJEMNWna8pMy8ZCGf7pDJ_eY5KlXVqcJg8ifyWeTD34EuMyVH3WxUjX7noN7Kkmrw2G1Usx544PnaJz6HpGg8T_aqPFC6srEwKQeDpb-11rijc-B_B4XxhcXF6XqOC1esHlG9p_3-O_6LXscD7G0EvpkO0JHon7z5IPwRI4GchQQRCzuGeRq0dmWD9qVR4zW8gFArrIpN-FdwFAJpCcttc5RGCKmybJOHVKkiiEzR8Ywyf0mZn3x6o6JdyaXD7fZZVpL2S8W-ZVyU-tN7bDzgDPX5a0DjbmsvOEDPblpFNVs_zOjXaTfD4q2lueUH1ukekBU5_mq8juiM2gBSND1zG5VGyK29oC4yj2QKfVxrRge8DQSCTA_UoADMx6aypC04z4Xgh4NWsLPM2UWAG8r1ODYqcRMCrN7ab11DKZTYzhJpzFn9DAvclRxda6MFWctk8Myp2sGqMaBs90IUiIMaNpkfukjh8CfVqpDKVIEcg-6T8WyE8FlldE72uZRLL5HkeEHEQ8FjteGE0He7BCDnF_lp0ewfbSs0O4KCTbednaOleLjLLIT9XcjKeXHGZnhMvDPZsQgU_eRkGBBepRMxelXc9adA0h018zLtrkFDeEdx7I5F8zzwXIrxGtJDYIgvaNbQ6ERjNbsYTdw1cudlDK-6q6G0NYhu0I0As2ikKb6FL3A_fD6L1zn9loO33_ThnUnMFho0qAl1N4RSB7KgBWePE-Zo9O0ZWOI7_OUImDZ62T-PqrWdQY-IV7IVyZ_ad3ZuKBmq7nf2QnYIa2pfOE1u14aAFWU0q_0OrwBgKcb7J1YbJEHu2LGQWy-l1_Y56zFgcwEuyENMF-RoXPKu2ZB4jk8VWyccWLYyHJiXtdHE0CCe2xdYjArejfe7dUYrH5uOJIx0ygO-SUDjdtugCXx38lSwsNTAc1g6ET0t7WkXa1NljQTyA4XHju7baVJ8Px9zwNKjLjMRZCLUrODh53Jw-uqBZnrDlKDbhbgPXvDHPU7UTeeBqS6IORTVNpp_E0bTzqRTkETGkXfFb1N9myF_ZWa5dWiTiP_TZPF-FzzfPQVhQJxR-QMboscUCpGAPZ2Xep3Nz-hE1RetBO9aLO_x1Uh6AgWCIRoY7ZKKPAZ74oiZKcUasYCqeza_ziTmRoNitAU7PV5qaPUSt2XG5RsjYve7tLmyKIRSmswk2AwraGkBzcwFgUwUNm1HFriCdcSjD-EAc28nCCNv8iVAihaDncywNAZxGen4AHxMKGFRov2G9eVmFKTpWuzgu5d0Zad_HuZwnrVgiIfOQumaiNMaeBCoLf7NmtlttTv-wMnmM3iJTRUA4faeF5kXhxaAZAQni0dBtk6BhtAhTMcviVUb3js7-CjoAdU2VriEuq4hyayUG5FRH8Npw5EwN6TdPCIqKOb_24uNDUdwg8v5TPaZAzTvzv8sgOp0c4PFkeJulgJGWzF0bkNi3fiMnaqiBngc1EhCY0hNJWLinPCE75FOEcrEYQi-sTT1IRY5r6FDPwBu4iGCFTsSVVkhXzOLIq9u3aXEpzcA04LuXBqAHz2h_nhUFA6VrPjWkqJDM9B4_Y8TgmFl7IJ9QHe7fwl1gftwavWJm37ARhaEBC_vD76labbmmqodQ3au1D-C248ecCxrfdsC3LlNTMn3bdGLscppQAMmN0pP7EGQle3pAaL4xEZMLNQT4ah6l7zHL5B9OfwMjRnIsuarWc221w2usaVDBKgmh4qD1EYaMn7Poh9A40pXXdEY9SmHeLrAb1sZR7UqQbQuYnrV3T90byRZxDOlDI-3kX0V0vlRPGkC7Dm6eZHdsFgPIosshAti7Pchb-olqJnKiuq4d4OGvZGW5f3NAYp9Ch4DRpms-zyMCQtExa81GSTlbN8fwm8xKNhDXqADvYxB573qxTLMDmbS9n6oZeLOiSM8eEf2LUSyj72S2hFoMyVf907OqKG9P1lir5WHgpH9gPLn6AMzfQ8LHoqu7yy5sdrusEubzArdeQKvCfKNQPdOdjPXzg4xaqsDc9YMbhEdwZwGS2HKf7npxcv47lTwC9akS-w7S8zBfm35qsEgqX6RMat_TMgXS-n0kl-hPVlAQoRiaYJmmjOpq9oCOx_y-uPzb3ny-T7puSxn_aUsTtBET2XD0M7MZzizaR5WzCAedIzCmVwIaEBw3ivxPa2DbR6Rumj3yfUEyO4pWY3ELuEQkbPN_gBeSlZhqrPpG4gyrzyL4yLS13fuwjNyIGW8LUGOyGn-gN-ZS_JCIUivL1udNqlfQOheIGddQPDgRdwOzIEtGXRXGBg17raYMYuMHvhANJ8VUOK4WsxbbB4fUKERY7dYyzudLrB1FXcuwJOnDFxxUof5elqsfo8gAAAAAAAAAAAAAAAAAAAAAABQkTGB0m\",\"v\":1}",
+        "dns": {
+          "pq1._x402key.api.example.com": [
+            "v=x402key1; alg=ML-DSA-65; h=sha256:4a90ea3bb10afc9f9c236343671c9533b8bc57ef94bb9e407c8d148ba52e5123; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-signature",
+        "reason": "key-hash-mismatch",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "signature-not-verified"
+      }
+    },
+    {
+      "id": "mldsa65-tampered",
+      "description": "ML-DSA-65 manifest with the complete flag flipped after signing.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"ML-DSA-65\",\"complete\":false,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"pq1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"pub\":\"uWazd3JKZ8yJgtGGzy00AscCscYBfg4qL4DiCmgu2t_yomcaB_o9U-Pw5qSqFXyBMdZPiLkKp2SZSUfrD8G3CS0-g7P7HFetWJokL7wkJ9vBhT7ke97nEEW-se381GutRTx6nv8Xiw-4XsTvvDQULfItnLxVdpfIjj6VeHM9ngVWE15udDVOAPGWn0I_-wtckG6mFWb_u6Ca9qXBN1qmFpMNt1MkCbvUyWgxdy7TQW3hwyXwWbr_KKrgs4pyEmwQ_fq9tLSfvjSQFCQajRiwEPWUwQhgnLGAzot6aHLXz4bJkZGPDxVfZ15X5P6ley4nkt18b69P1_xHREh9HOd4eLXybbEPlxfBs3yeOniKzvFy0gEudDwLKKaInKdq5NhDt17y6oA3UXaiBLEY79lBi7E7OpbXRxMudXLOLfohH0qAFxazu_Azqw7zJWBZfIQrBo4ZASQkp-6z7BtO5G9fFMBbCVvJe3O9qSjnVKXmJtJcTndPhLMkjNkrGL8253-KAt6p6wTT-G9Li20iAeM6XTy-_CWuFOoAQW6t2C0Nmxbxsktd3RfnpsfGT8kCVOujIbE2WoMy0A1yuqwd9Oc_CeThViIcY6XBuQ9OzR-B3cOIdArWTk0pZd1sMv6ZZWuPnvDvICUgz8U6llTp5Es-87qNtQGheRi2MrMjpvrDGno91VmW_AUpiUwKFwH0wJKtzaAUSG2bVvFEmnYrDGb8uQ4KuNGdLmtozOheLnmyxeYpWKwVNvXln98o5u_QTwbAfNIdIVXFaq130QA-FpQYOKfS9Z3-q2u3uWhMBZ6VWeV9wejo-Q2P-t4XOI7tCjzwn1enOiabD9zL-fefX4U0MXqfR2u8DW_5f5xFcRaRdbGKUrJ_Hu8Sc6joSHCLshqV5qLL1sgQX8emMsR9Hw-LLww5Y0_VpXpvwN5zjdPX-H4Lrv3cNdNQh4vQNkY6uoBwL-GcIXsciczp-zJJ_BvUgeCD9AZ2dAMhLwXxZir518B89uYW9bNbCJtjBLWeZr6aVFZ83PUkssZDh2_N4Kq0ARHKL9l-OAUClLiB4I8EwC-KG5rAjladiF2HFVXrxnLuIPwn8MYKjwFnJi2RSrzKlaju_UTvk_0QeptWIRjWdavS5iQcxp4YRoTGs7HxuPpj5zpIVugkr0SaUlC7XA6gGhAZ52-5rSLjAysMzma9ESDQS9PDO03ejdfaLPkjRVHd1L-Qm9APzEyXX5tP3WjYVlUpgTYrBws27G3_pMxofGJ1cyoGPPI0zxS88nzdPuLyOb1z-P9h3fA7L6xgNXMJxTO3aJr1D5XoHDjcffu2BH77xfPa6h4WobzKSed1D4UH9Y5ToXC2qcJkODzgCaplV2Lp9iotSKveJ7yISSUezp-G-hrfw0Zpp3mvN25cliTBB5Y_vVuLkwtwB5D0WVxkA_5wiOgPXSHxNmC343-Vm47OAirCV5hy0_XLYILzWYD_dt3xizsWik77Gsv3d6kTIB_BANs4ErV3CVL9ziA4Q-qby1Ynkcu6yrOBzfY-6wzk2w7U9gjLKBzjpIeeJurUx_U7DWFXl5IFJyPbcNr07A0TD9ZlS8iMNlI_0UNIq97oEgzgssiLACd4w9t7RzXsMtpB5pMjO7qGr9MpSEVfU5_tXBKnTDnKp8iLeRw7cLm3MpGYwtpOGG9CZ7wr7ATJrjA5S2A8Te3lyUbRZEdZ6k6M8w9DeyJxF6kmly6aXCIXDr4GDi3u3Oqn-tWNuQHZjsYwEag3dAeZQzzHYE2Q9tixjIC3lutfGl6YtmniPL1sptc2j4Zgr-ibUZhNKXuCMTJ2aVoLI7xdKaY-rEr2fha1Px5qIvQqq4Y8H6UZ53tvXJowNz_HF0vT_iOKI_Pt2WnJVDilE8oS_kFqvd57XOwOXq9ACCOmWvJeaD5lgGHGZFCo_4wLiqxboyNWP6BKIYAi4prI7lDhh-lownfiEQrTktaN6YHBZ1g4aPr7H5WRKwrs69d7jNCbUv0XnsBJtHn3moAD60dHTx8NKogloC6Z8mbsr9YWHTwTTtGDz5_LEpDsWYVnyPK1Ztt24PCOkBhe7_5igdNy7S0eW14MHVbu_tKFsilbMHsKrQsJrlWCp1QVEDVll5pWAjRrKKU_Os0CruYqA7SWqX8Rg1fu-MKQ4NaL_xFiuXmzXyZOGyNfSw56yS1yY6x9ulc8xLJmKEPoQM1BD6IV44M0SoqjxSkedlVeUXKxoOlTUJHiGh9VX6S8l37DgLu5cQ4vjBeo6UeePC_R7u45L-lrdVXZihU-E9Oc-1dDD9oM2lhAyaJFhviJ83l9KI0-CRzBVFhp_A1qqy8rPnK2v5eCX1Efpv5GVlqmSc4rA0TxFceax91vnHmM-n_T__D8oFZzawhEWMmj3AAYIG0XUKdYLJDDCFoGUvOxybtmd6eUHN1Nxtmen3IscAb-eIyn66e2o30ZtrJhzE1-fXIvSsMs98Jw-xjWfY1BntaheydEpTlEjLaYm7rKeNIYbG_X5VzRndrrZLt8AdS60tYu4I2Kb4w4I7UmqLWw3iQijPUS6xId0gwTVsgFdp2xtjVEKu9h8G4Bpqb7RKWEhLSBbSoUgSbanfc\",\"sequence\":7,\"sig\":\"QN1o3WL6gaHfYPXy2MMOV_vgSXqBw87X2WM9g0SIHDaIHur6o0YZa3yeCEU__WXxcLQyVP1fJUbD3Wq3LpOmtH_6bi9vX4LDZMdV3vK4zoGjq0PQLrt6Tfx5aiaFxtZrDNqbK1BtgXD4UMgJJ-SeN1bWbEYGZ6TZHSLE4vLYXAZXbzYcdbG1a8BJKN3DNsBCd--NO77dmEEChHgHPX1V12f2lKGLDJxKZaPZpV36wg5BiBMUuwBVWltrd1sia1hidDHFRLsypQxS-FfI0K_a-7U2DxszzGfmbfy2uegxh_XDgY2H83tXt4Yz1jt0uWQ4dSHoAHnQgLpHmz_v8SEQVD1xchQ4hHxKFmrE0o0ECv-a-Cmq0tK8JtdXV4DzuDa2KvVx4Mz8ehOH7-TLZZcej1eD6Z_uIn0KZV8iuRDgm0fPk71SLKswxaQrPHhCMcgYSPwAKc9PlClAGnyGA-59F9PdUjrdu9EZKZAdRmlMQ23y-Hn_yStYKiKK_yM0F6n9lkBdGe9Y9CiIktxVqxj7ORtduZLtblM1Hpx1BPceEmUArm4W5Ytz74DobU8otm-4HgqStGx-zNXI4tBaMOG9EA2cvipYJSR1MsmIlEgbiyabtv1ST4YR-KltNNGfZdHiA34rdFrUDitWiuycUWRf2BYpCbjXs-epn3ifpuYMMeNqtZ4lv9t6RL1SgZX4JxcgRQGTZTowp9Q46_Cc2iQXYpDcpPhZ2M_GhDagpk8GdYa2-aYLWIvc1SHQqBOP5zkQAE8Q6n0No0x-Jwmm4xJt9E6F6GlGIj7SfcJ50q16REAuPo1SGas0FfgNc7xcIbJYMvhvvIMAkbqPEZW1hhRbSp9nBjYhajGe8YvBpNBN6HkRIQgPFbpuvqWrMMQJHbD9dGptJT69_ySSfTjqtAM-mRduJ6FjKLWJmB9yGDr2vrLDy0ZngwqpfFVW9f-qvVI9KOIQVQGAo65LfWF5z5Bh8vjefh8zIyMRMWQ7IAVtgxxXdVjpsI4YXtQim_-of920qzBcrjMBwJVAx5T5JncNRaOcKoI6hBJ-t-1t7u1_yVvQWylC1F_KcEHgtlDIUwyOIGUibs694MytBM1PoQISPx5qypu_Kwpjf9HnqGa4HaEORbWcy5f3AkG6pDuYTu7LI5kx49NfJtli0QNrNq6uVb82wfgmEU1ht_xUAO2_BrG5_tm1GE_6IPszpTb6fEEohMCqCNutKt9kQKEZYeI_xOxWroKqcdZjN7yBkdP8rFi91pQOmr7UqLhJP1B_zrEaVaIdhN6QisuZPJO9CArPjYmXIniZRCIDFshENNt-4VqO14Jcg36W2BwUhDq8TPHph82_ZBYE6sIYC6o9_Nq4G7UmpnuR6XvlzNWDB67xNcOFsLPLLwkWfSAuyLl6M4rvD5Nf7bHJu88LaUfuZm7-mf3oUvqID8vqrPqmg8Ud02GWHpFPWUPRVrPHJzIOU6MfQQuvM1GRGzot8hrT4Y66NI2PCuYpb0_LkrVA7wTbWG9sqikfnGea-K4nvjKNVRKMlOXmZurYEg6Y_22whO581HotTvyxdZFNk_eHhP2PhbI5YsNSHIz8ncKP-ewp_3leDP4fQ9ZOEJJQIVu8OAO7flZ-NGZgr2M0EAO5UTk04ns65VzXwJG9oai5kTs7Ejm4KS6YwxWlezQ3jcXnD4x2YbrXphgJhHR0eWOVApQiZUISCnKprE5u0nzuJ2KIR_q3KMjk6gX4mcgG1TD5h-aZjBNppjaCVrE5TZ1XHTifqYxPV2Nygjcwg0PMTkov71SMF5fS14o9Q5WUptQFVomWY9EJU6yEAkvsFmnivp08e0Hp45ztBuQZ5-2xEIAH-s1fQVRTIlXYLHdSQuqJBePjXF_EmZa2n3w2_33yXtiV8r3qVAvNfR0PdqKiiMZBZfWijoNaQv-6wq4fZKHfWiNAFfoWevf_uy87WOMtHxVFyawbKda500bwepcTqAMGadlRig3Uf02MI068oUuqsgz1pq6IDyjmfniN9elzH2xhi1GAp5ucR8ctuFesjTdS2prFfBgXFD9BSgjM__zzr0slmqPe8zeiY3psUm0QwHy6UXr22VwJuySKTAXQ5wZG3ymic7NKKXdQHLYxsjO9dI2T6Kh216CF0aiuGHDVcoWmT0yHwmYwI0eO6Uip0a58nqGo8mgHKYXdAs3Fpr40CspagSyEI8DF9m9r_nPh2LInf5BcyqHU9WLc6lizkeFeR6c3PCTqdOI87Wkb5fP145TIbxKbKknHbqZC6qzA1KWKBCKsKVgLQ-aeIZYRtIr78Yfkmx0DKsHaRVJOIBoHp-kGCfX3lwvDYTvPYlIYsbDgqJIxMK3eSytJnSPvcyBdn95MmupiuI6J5RUZDNUYnKQSgk7MRYPqv_gjrkonoLSai1aQ1Oc35c9ksI-ZOkdvjnkGMLTp9Sc2JVRMjklObim3KvaJPOcDFgKJyHfp_3z8dllfPgoifJKvthpR_e15w4rGWSUIyDKF4XmZXJH18b4Qum7miguUUd6SaT1JtervHBwHxONzcuxe9zCSljpnbpDuQiUPxs5aHXndfrogVJOkryJIapiAZdez68hpG9TgArReYdYFZGvScJcP2oAyvNc83BDVqejZ7lTP0S8XFQzDoYNdrZay9OObOFxDkGNhw1ieXK_8ozzH7TqZ_OCn0HZNU93X8PdRKyw33jf2Jv0ZCjeNKkrNlwmgX6oPVgCBPzilk6PDx8jZ5ge2QPxNAxzjbAWdlUCgxkrqEt80eSMOzYDLYbTyXQe9kksknbgoyffcPGLly0oCy20xOn1rY870HGHX00JeWl7qWwW9swE0Uc2TFPe-89XhvlAM_dFd5KLlHwbtsfHb00Des60GHUp1m-iFKCCHmyABokK_FpBz9hpg9Cpeh_KHMGqhVjPt659G6AF_WfleH7-7H-SKqMxV046vI8nx5xvql8zdgVq1EwJzOtUhkAPYeTPIe59ak3usr4feK88S_9fiADB97z7w7aWSEpPpmgJJmuiocc5CoOP5m3FoVvNQBS31_IJop_YDNt_aptxURkVcZ_0jmpoiY3pSD_ySiHaezjTtIXIgwZJ7sORINlIZ6n0QyrrJn4rZOpzK7gkCBhQO9t2z_UXW-L7XqVVn-Cvq2jyP-0N9NrC1zCdbv8QA5a68TZuhekF8dxOAzMS2o1caBZ1VvPgK0PK8qHLzxA17y7UEXk_Y7TWnfS_7biFOiCmzF_R0sFUZ5d3IN7jvqDuCCoN4sAz2BaBmed7KFOTouTlU8rOW76_E6-JnNEt8YIl1RYbFMMfsg_ub2v7yGwDTwsm9E84QaUI2M6hroYIPf1-cMIkQMCrUJqpsir8MgI3whno7iq6jCuMRM2w_yeWA1iR-oB5exb8pQmsTH62SIKn5C6OMm6HQGYyQZFkonHUsu4MXujafFfubr_aInnqFzIYu90bUl_WVg8iRgXljgXnn0W255yW19NQce9YMbRHmjm8S3JW5OjtjcFSQliRKwujnxQTp2Ch5lQf90O8epAixit__Dfg7Xu0u8MxCCK6RnyddM82H5JeTvyakv0mnJshk68834CVKA28vchdX4bTDxcm7uF8EO-Bq8tcLwSUPDOBtmI_glkHW9xZ8jJrEgTz1fb9mYtwwIFslgr3HQzK0dhkJMA3ZjlaJEBiHjwXqwkuDTUwvT2718gDC7UaBA6LjAFZ6TyARUL6zE7NBXVgiwuY9omd8-xNHRxHu7zQ_X-BB75h0PeWMlbxcxfWHIai2uOrvTQDhWVX-oUKfnfM90JKObBTQlnZqkSDImgbOSFzUPP9UUU5nrGJzCTihyqR6R5QyOFL24hR9RHw62-xj03coOwEBuUsplJGyang1B_XEOxD2WiO-hQCdwaP2QoKI2PsME7KTyL5cTK50QsI0Lo-xYUrYBn8_KIi8Ivb4mfxkOH9whkByYSsGAYy9Fx7alUrJHm0wxh1DvL9iQcFmpBZtwEUXNzm6vLsve8Ig13Bpp3xkz8irxaAm2CKC7uKI8AA7yJLqhsfPVc735lpgDAig_16nvQ6RnyTLgbMOUrewJqUpstkuiXKP5ZWv-lTDaoYiGSP_9xvIra9RjSCV5DQkgOfoq4LSmfc5PeC0MtAGmT8hibZ_WAUBwrzfsXKy4Patqx7_S4tvhJwNjRZSH-mSqdrDLzLR_eirTnbG-8qwNb5eZoFkap-Qe0qPtauDgo7LLm9KhaRHy-EXNQ9zcqft6BWTv4JY3EyTU3xyf_gwKHGfqKGc4hAy6bjxL5FBNcrIrCL0ZDByx2p44tKvCpK4kr1hFxXNMzrU_zAM24FPX6wAJykzR1tt1-ExPmOswtgtbAIrUVrD3-Lk6Rs3UVp5grzsGj1ETFODs7sAAAAAAAAAAAAAAAAACQ8RGiIq\",\"v\":1}",
+        "dns": {
+          "pq1._x402key.api.example.com": [
+            "v=x402key1; alg=ML-DSA-65; h=sha256:4a90ea3bb10afc9f9c236343671c9533b8bc57ef94bb9e407c8d148ba52e5123; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "refused-signature",
+        "reason": "bad-signature",
+        "freshness": null,
+        "binding": "malformed",
+        "rollback": "not-checked",
+        "rollback_reason": "signature-not-verified"
+      }
+    },
+    {
+      "id": "unknown-alg",
+      "description": "alg the client does not implement: not checked (never refused, never verified).",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Falcon-512\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Falcon-512; h=sha256:0000000000000000000000000000000000000000000000000000000000000000; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "unsupported-alg",
+        "freshness": null,
+        "binding": "unchecked",
+        "rollback": "not-checked",
+        "rollback_reason": "unsupported-alg"
+      }
+    },
+    {
+      "id": "unknown-version",
+      "description": "v=2: a format this client does not know.",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":2}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "unsupported-version",
+        "freshness": null,
+        "binding": "unchecked",
+        "rollback": "not-checked",
+        "rollback_reason": "unsupported-version"
+      }
+    },
+    {
+      "id": "rollback-v5-cold-no-floor",
+      "description": "Restored v5 (lists the retired address) to a COLD client, and the key record at kid has been deleted. Step 6 stops: no key, so no signature was verified and no floor exists. A missing record is not min=0; reporting not-checked-cold-floor here would claim a verified signature that never happened.",
+      "credit": "vina (via zambodotdev, Colony thread)",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+        "dns": {},
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "no-key-record",
+        "freshness": null,
+        "binding": "unchecked",
+        "rollback": "not-checked",
+        "rollback_reason": "no-key-record"
+      }
+    },
+    {
+      "id": "rollback-v5-warm-no-floor",
+      "description": "The same strip against a WARM client that has seen v7. Still not-checked / no-key-record: the signature cannot be checked, so the manifest's own sequence cannot be trusted to refuse it either, and the payTo is never reported as verified.",
+      "credit": "vina (via zambodotdev, Colony thread)",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+        "dns": {},
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        }
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "no-key-record",
+        "freshness": null,
+        "binding": "unchecked",
+        "rollback": "not-checked",
+        "rollback_reason": "no-key-record"
+      }
+    },
+    {
+      "id": "rollback-cold-then-warm",
+      "description": "Cold client fetches v7 (DNS min 7): not-checked-cold-floor, and it records highest_seen=7. The attacker then restores v5 and lowers DNS min to 5: refused-rollback below-highest-seen. A third fetch of v7 is verified [warm]. Cold is a one-time state, and the refusal comes from the state the first, unverified-floor fetch left behind.",
+      "input": {
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        },
+        "steps": [
+          {
+            "request": {
+              "resource": "https://api.example.com/v1/forecast",
+              "network": "eip155:8453",
+              "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+              "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+            },
+            "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+            "dns": {
+              "s1._x402key.api.example.com": [
+                "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+              ]
+            }
+          },
+          {
+            "request": {
+              "resource": "https://api.example.com/v1/forecast",
+              "network": "eip155:8453",
+              "payTo": "0x06668efe31b96082b7604e0e4b870e05f8076fca",
+              "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+            },
+            "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x06668efe31b96082b7604e0e4b870e05f8076fca\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-15T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":5,\"sig\":\"CaPoSlgrSpKlVrQXiAZ7-Cc3jXkUtvNHzVrCLcgyhrBta_64zrAdwe82Pbz6QJkUqb35sx_IFOjX9fPJuP6iDg\",\"v\":1}",
+            "dns": {
+              "s1._x402key.api.example.com": [
+                "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=5"
+              ]
+            }
+          },
+          {
+            "request": {
+              "resource": "https://api.example.com/v1/forecast",
+              "network": "eip155:8453",
+              "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+              "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+            },
+            "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+            "dns": {
+              "s1._x402key.api.example.com": [
+                "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "outcome": "verified",
+        "reason": null,
+        "freshness": "warm",
+        "binding": "verified",
+        "rollback": "checked",
+        "rollback_reason": null,
+        "steps": [
+          {
+            "outcome": "not-checked-cold-floor",
+            "reason": null,
+            "freshness": "dns-only",
+            "binding": "verified",
+            "rollback": "not-checked-cold-floor",
+            "rollback_reason": "no-independent-floor",
+            "client_after": {
+              "highest_seen": 7,
+              "pinned_floor": null
+            }
+          },
+          {
+            "outcome": "refused-rollback",
+            "reason": "below-highest-seen",
+            "freshness": null,
+            "binding": "mismatch",
+            "rollback": "refused",
+            "rollback_reason": "below-highest-seen",
+            "client_after": {
+              "highest_seen": 7,
+              "pinned_floor": null
+            }
+          },
+          {
+            "outcome": "verified",
+            "reason": null,
+            "freshness": "warm",
+            "binding": "verified",
+            "rollback": "checked",
+            "rollback_reason": null,
+            "client_after": {
+              "highest_seen": 7,
+              "pinned_floor": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "stripped-record-with-valid-4524-proof",
+      "description": "The manifest key record at kid has been deleted, and a valid #4524 DNS proof lists the same payTo. An unverifiable key record does not count against the payTo: rollback not-checked (no-key-record), never refused, and binding follows #4524 (verified). A record that verifies and whose manifest refuses would still be a refusal.",
+      "credit": "zambodotdev and vina (via zambodotdev, Colony thread); ruled in x402-foundation/x402#4564",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "_x402-payto.api.example.com": [
+            "v=x402payto1; a=0x523528dbadea045ab0b2f9b6f21a70150fc40d34; d=2026-11-17"
+          ]
+        },
+        "client": {
+          "highest_seen": null,
+          "pinned_floor": null
+        },
+        "payout_proof_4524": "verified"
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "no-key-record",
+        "freshness": null,
+        "binding": "verified",
+        "rollback": "not-checked",
+        "rollback_reason": "no-key-record"
+      }
+    }
+  ]
+}
