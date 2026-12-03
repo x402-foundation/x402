@@ -259,8 +259,14 @@ class BatchSettlementChannelManagerSync:
         if opts is None or opts.select_claim_channels is None:
             return channels
         ctx = self._build_auto_settlement_context(now_ms())
-        selected = opts.select_claim_channels(channels, ctx)
-        return filter_in_network(selected, self._network)
+        selected = filter_in_network(opts.select_claim_channels(channels, ctx), self._network)
+        selected_ids = {c.channel_id.lower() for c in selected}
+        withdraw_pending = [
+            c
+            for c in channels
+            if c.withdraw_requested_at > 0 and c.channel_id.lower() not in selected_ids
+        ]
+        return [*withdraw_pending, *selected]
 
     def _claim_from_channels(
         self,
