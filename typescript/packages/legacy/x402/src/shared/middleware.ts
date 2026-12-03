@@ -190,7 +190,7 @@ export function processPriceToAtomicAmount(
     }
     const parsedUsdAmount = parsedAmount.data;
     asset = getDefaultAsset(network);
-    maxAmountRequired = (parsedUsdAmount * 10 ** asset.decimals).toString();
+    maxAmountRequired = Math.round(parsedUsdAmount * 10 ** asset.decimals).toString();
   } else {
     // Token amount in atomic units
     maxAmountRequired = price.amount;
