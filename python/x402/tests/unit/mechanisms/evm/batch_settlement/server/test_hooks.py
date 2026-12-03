@@ -775,19 +775,21 @@ class TestHandleAfterVerifyPendingWithdrawal:
         scheme.get_storage().update_channel(
             _channel_id(),
             lambda ch: (
-                setattr(
-                    ch := ch.copy(),
-                    "pending_request",
-                    PendingRequest(
-                        pending_id="p-fresh",
-                        signed_max_claimable="500",
-                        expires_at=int(time.time() * 1000) + 60_000,
-                    ),
+                (
+                    setattr(
+                        ch := ch.copy(),
+                        "pending_request",
+                        PendingRequest(
+                            pending_id="p-fresh",
+                            signed_max_claimable="500",
+                            expires_at=int(time.time() * 1000) + 60_000,
+                        ),
+                    )
+                    or ch
                 )
-                or ch
-            )
-            if ch is not None
-            else None,
+                if ch is not None
+                else None
+            ),
         )
         handle_after_settle(
             scheme,
@@ -837,19 +839,21 @@ class TestHandleAfterVerifyPendingWithdrawal:
         scheme2.get_storage().update_channel(
             _channel_id(),
             lambda ch: (
-                setattr(
-                    ch := ch.copy(),
-                    "pending_request",
-                    PendingRequest(
-                        pending_id="p-stale",
-                        signed_max_claimable="500",
-                        expires_at=int(time.time() * 1000) + 60_000,
-                    ),
+                (
+                    setattr(
+                        ch := ch.copy(),
+                        "pending_request",
+                        PendingRequest(
+                            pending_id="p-stale",
+                            signed_max_claimable="500",
+                            expires_at=int(time.time() * 1000) + 60_000,
+                        ),
+                    )
+                    or ch
                 )
-                or ch
-            )
-            if ch is not None
-            else None,
+                if ch is not None
+                else None
+            ),
         )
         handle_after_settle(
             scheme2,

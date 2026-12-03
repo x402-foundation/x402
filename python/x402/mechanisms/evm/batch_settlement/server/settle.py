@@ -341,7 +341,9 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
                 else None
             )
             reported_withdraw = (
-                read_extra_number(channel_state, "withdrawRequestedAt", current.withdraw_requested_at)
+                read_extra_number(
+                    channel_state, "withdrawRequestedAt", current.withdraw_requested_at
+                )
                 if has_withdraw
                 else None
             )
