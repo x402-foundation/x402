@@ -1,1 +1,2 @@
+*.go text eol=lf
 testdata/manifest-vectors.json -text
