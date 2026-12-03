@@ -40,7 +40,9 @@ _x402-payto.example.com.  300  IN  TXT  "v=x402payto1; a=0x1234567890AbcdEF12345
   unquoted strings before parsing or comparing answers.
 - A domain MAY publish several records, one per address (per network, or old and new during a rotation).
 - A record on `example.com` covers its subdomains. Clients SHOULD look up the resource's host and each parent,
-  stopping before the registrable suffix.
+  stopping before the registrable suffix, computed from the full Public Suffix List (ICANN and private
+  sections). A hand-maintained list fails open: it misses suffixes and reads records on a parent the seller
+  doesn't control.
 - Clients MUST NOT read records on a shared-hosting parent (the private section of the Public Suffix List, for
   example `workers.dev`, `vercel.app`, `onrender.com`): one tenant's record says nothing about another's.
 - `_x402-payto.<domain>` MAY be a CNAME, for sellers whose zone someone else runs: they point that one label at
@@ -110,13 +112,17 @@ treat its absence as anything.
 
 Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
 
-1. Collect the proofs for `H` (DNS, and the well-known file only if no DNS proof exists).
+1. Collect the proofs for `H` (DNS, and the well-known file only if no DNS proof exists). "No DNS proof" means
+   every name looked up gave a clean answer with no `x402payto1` record (NOERROR with no matching record, or
+   NXDOMAIN). Any inconclusive lookup (SERVFAIL, REFUSED, a timeout, an unparseable answer, a dangling CNAME) is
+   `unchecked` and MUST NOT trigger the file fallback. Compare `0x` addresses case-insensitively (all 40 hex
+   digits) and other addresses as exact strings.
 2. Report exactly one outcome:
 
 | Outcome | When | Client action |
 |---|---|---|
-| `verified` | A proof lists `P` | Pay. MAY show the level and `Issued` date |
-| `mismatch` | Proofs exist and `P` isn't in them, after a live re-check (step 3) | SHOULD NOT pay without explicit confirmation |
+| `verified` | A proof lists `P`, and no hold applies (see Rotation and the hold for new addresses) | Pay. MAY show the level and `Issued` date |
+| `mismatch` | Proofs exist and `P` isn't in them, after a live re-check (step 3); or, for a verifier that keeps history, `P` is listed but still inside the hold (reported with `held`) | SHOULD NOT pay without explicit confirmation |
 | `malformed` | An `x402payto1` record or file exists but can't be parsed or names another domain | Decide as if `absent`; MAY report to the seller |
 | `absent` | No proof published | Normal policy. MUST NOT be treated as `mismatch` |
 | `unchecked` | The check didn't run or couldn't finish | Normal policy. MUST NOT be reported as `absent` or `verified` |
@@ -157,8 +163,10 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   compromise gives no warning to lower it first.
 - Verifiers that keep history (a monitor, or a client with persistent state) SHOULD remember the addresses a
   domain has proven, trust on first use, and hold a newly listed address for a period before it counts (for
-  example 72 hours), treating quotes of it as `mismatch` meanwhile and alerting anyone
-  watching the seller. A planned rotation never hits the hold.
+  example 72 hours), reporting quotes of it as `mismatch` with `held` meanwhile and alerting anyone
+  watching the seller. A planned rotation never hits the hold. A client without history can't apply the hold
+  and reports `verified` for the same address: the answers differ because one verifier knows more, and a
+  stateless client gets the hold by checking against a monitor that keeps history.
 - A domain's first proof SHOULD be held the same way when it names an address the endpoint wasn't already
   quoting, since a hijacker could swap the address and publish a "first" proof in one move.
 
