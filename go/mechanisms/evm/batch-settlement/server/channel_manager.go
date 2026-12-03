@@ -139,6 +139,7 @@ type BatchSettlementChannelManager struct {
 	pendingSettle    bool
 	pendingJobs      map[autoJob]struct{}
 	pendingJobsCh    chan struct{}
+	quarantined      map[string]claimQuarantine
 }
 
 // NewBatchSettlementChannelManager creates a new channel manager.
@@ -664,6 +665,17 @@ func (m *BatchSettlementChannelManager) collectClaimsFromChannels(channels []*Ch
 	return SelectClaimableVouchers(m.filterInNetwork(channels), opts)
 }
 
+// claimableAfterQuarantine drops channels currently quarantined from claim runs.
+func (m *BatchSettlementChannelManager) claimableAfterQuarantine(channels []*ChannelSession) []*ChannelSession {
+	out := make([]*ChannelSession, 0, len(channels))
+	for _, c := range channels {
+		if c == nil || !m.isQuarantined(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // claimFromChannels submits claim batches independently. A failed batch leaves
 // its sessions unclaimed for the next pass and does not block later batches;
 // the returned results cover the batches that succeeded.
@@ -673,7 +685,7 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 	maxClaimsPerBatch int,
 	idleSecs int,
 ) ([]ClaimResult, error) {
-	all := m.collectClaimsFromChannels(channels, idleSecs)
+	all := m.collectClaimsFromChannels(m.claimableAfterQuarantine(channels), idleSecs)
 	if len(all) == 0 {
 		return nil, nil
 	}
@@ -727,26 +739,62 @@ func (m *BatchSettlementChannelManager) claimBisecting(
 		return
 	}
 	*batchErrors = append(*batchErrors, err)
-	if syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response, claimStartedAt); syncErr != nil {
+	synced, unavailable, syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response, claimStartedAt)
+	if syncErr != nil {
 		*batchErrors = append(*batchErrors, syncErr)
+	}
+	if unavailable {
+		m.quarantineChannel(ctx, batch[0])
+		return
+	}
+	if synced != nil {
+		m.retryCappedClaim(ctx, synced, results, batchErrors)
 	}
 }
 
+// retryCappedClaim submits the part of a resynced row that is still claimable
+// after its claim failed simulation, capped at the onchain balance. It runs
+// once per failed claim and is not resynced or retried again if it fails.
+func (m *BatchSettlementChannelManager) retryCappedClaim(
+	ctx context.Context,
+	channel *ChannelSession,
+	results *[]ClaimResult,
+	batchErrors *[]error,
+) {
+	claims := m.collectClaimsFromChannels([]*ChannelSession{channel}, 0)
+	if len(claims) == 0 {
+		return
+	}
+	res, err := m.submitClaim(ctx, claims)
+	if err != nil {
+		*batchErrors = append(*batchErrors, err)
+		return
+	}
+	*results = append(*results, *res)
+	if err := m.updateClaimedSessions(ctx, claims); err != nil {
+		log.Printf("[batched] post-claim storage update failed: %v", err)
+	}
+}
+
+// syncUnclaimableChannel writes the onchain state returned with a failed
+// single-claim simulation onto the stored row. It returns the resynced row, or
+// unavailable=true when the response carried no usable state to resync from.
 func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 	ctx context.Context,
 	claim batchsettlement.BatchSettlementVoucherClaim,
 	resp *x402.SettleResponse,
 	claimStartedAt int64,
-) error {
+) (synced *ChannelSession, unavailable bool, err error) {
 	state, err := parseSettleChannelState(resp.Extra)
 	if err != nil || state == nil || !state.balanceSet || !state.claimedSet {
-		return err
+		return nil, true, err
 	}
 	channelId, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, string(m.network))
 	if err != nil {
-		return err
+		return nil, false, err
 	}
-	_, err = m.scheme.GetStorage().UpdateChannel(ctx, channelId, func(current *ChannelSession) *ChannelSession {
+	applied := false
+	result, err := m.scheme.GetStorage().UpdateChannel(ctx, channelId, func(current *ChannelSession) *ChannelSession {
 		if current == nil {
 			return current
 		}
@@ -757,9 +805,70 @@ func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 		next := current.Clone()
 		applySettleChannelState(next, state, true)
 		next.OnchainSyncedAt = claimStartedAt
+		applied = true
 		return next
 	})
-	return err
+	if err != nil {
+		return nil, false, err
+	}
+	if applied && result != nil {
+		synced = result.Channel
+	}
+	return synced, false, nil
+}
+
+// quarantineChannel skips a channel in claim runs for a while after its claim
+// failed with no onchain state to resync from. The entry lapses on expiry or
+// when the row changes. Rows with a pending withdrawal are never quarantined.
+func (m *BatchSettlementChannelManager) quarantineChannel(ctx context.Context, claim batchsettlement.BatchSettlementVoucherClaim) {
+	channelId, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, string(m.network))
+	if err != nil {
+		return
+	}
+	row, err := m.scheme.GetStorage().Get(ctx, channelId)
+	if err != nil || row == nil || row.WithdrawRequestedAt != 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.quarantined == nil {
+		m.quarantined = make(map[string]claimQuarantine)
+	}
+	m.quarantined[strings.ToLower(channelId)] = claimQuarantine{
+		until:                   time.Now().Add(claimQuarantineDuration),
+		chargedCumulativeAmount: row.ChargedCumulativeAmount,
+		onchainSyncedAt:         row.OnchainSyncedAt,
+	}
+}
+
+// isQuarantined reports whether claim runs skip the channel, clearing lapsed
+// or outdated entries.
+func (m *BatchSettlementChannelManager) isQuarantined(c *ChannelSession) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := strings.ToLower(c.ChannelId)
+	entry, ok := m.quarantined[key]
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(entry.until) ||
+		c.WithdrawRequestedAt != 0 ||
+		c.ChargedCumulativeAmount != entry.chargedCumulativeAmount ||
+		c.OnchainSyncedAt != entry.onchainSyncedAt {
+		delete(m.quarantined, key)
+		return false
+	}
+	return true
+}
+
+// claimQuarantineDuration is how long a row is skipped after its claim failed
+// with no onchain state to resync from.
+const claimQuarantineDuration = 5 * time.Minute
+
+type claimQuarantine struct {
+	until                   time.Time
+	chargedCumulativeAmount string
+	onchainSyncedAt         int64
 }
 
 type claimRejectedError struct {

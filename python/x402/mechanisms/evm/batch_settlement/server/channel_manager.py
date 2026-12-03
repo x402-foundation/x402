@@ -19,6 +19,7 @@ from .channel_manager_common import (
     ChannelManagerConfig,
     ClaimChannelSelector,
     ClaimOptions,
+    ClaimQuarantine,
     ClaimRejectedError,
     ClaimResult,
     RefundChannelSelector,
@@ -62,6 +63,7 @@ class BatchSettlementChannelManager:
         self._pending_jobs: set[AutoJob] = set()
         self._draining_jobs = False
         self._auto_settle_config = AutoSettlementConfig()
+        self._quarantine = ClaimQuarantine()
 
     async def claim(self, opts: ClaimOptions | None = None) -> list[ClaimResult]:
         targets = await self._select_claim_targets(opts)
@@ -292,7 +294,9 @@ class BatchSettlementChannelManager:
         max_claims_per_batch: int,
         idle_secs: int | None,
     ) -> list[ClaimResult]:
-        all_claims = get_claimable_vouchers_from_channels(channels, idle_secs)
+        all_claims = get_claimable_vouchers_from_channels(
+            self._quarantine.filter(channels), idle_secs
+        )
         if not all_claims:
             return []
         results: list[ClaimResult] = []
@@ -325,7 +329,7 @@ class BatchSettlementChannelManager:
             else:
                 errors.append(err)
                 try:
-                    sync_unclaimable_channel(
+                    sync = sync_unclaimable_channel(
                         self._scheme.get_storage(),
                         batch[0],
                         err.response,
@@ -334,6 +338,33 @@ class BatchSettlementChannelManager:
                     )
                 except Exception as sync_err:
                     errors.append(sync_err)
+                    self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                    return
+                if sync.unavailable:
+                    self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                elif sync.channel is not None:
+                    await self._retry_capped_claim(sync.channel, results, errors)
+
+    async def _retry_capped_claim(
+        self,
+        channel: Channel,
+        results: list[ClaimResult],
+        errors: list[BaseException],
+    ) -> None:
+        """Submit the part of a resynced row that is still claimable, capped at the balance.
+
+        Runs once per failed claim and is not resynced or retried again if it fails.
+        """
+        claims = get_claimable_vouchers_from_channels([channel], None)
+        if not claims:
+            return
+        try:
+            results.append(await self._submit_claim(claims))
+        except Exception as err:
+            errors.append(err)
+            return
+        self._pending_settle = True
+        self._update_claimed_sessions(claims)
 
     async def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
         now = now_ms()

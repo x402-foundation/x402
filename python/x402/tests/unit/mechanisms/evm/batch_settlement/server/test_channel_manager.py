@@ -639,7 +639,8 @@ def _assert_split_and_resynced(
     bad: Channel,
     good2: Channel,
 ) -> None:
-    assert sum(r.vouchers for r in error.results) == 2
+    # Two honest claims plus the retry of the bad row, capped at its onchain balance.
+    assert sum(r.vouchers for r in error.results) == 3
     assert len(error.errors) == 1
     assert isinstance(error.errors[0], ClaimRejectedError)
 
@@ -648,7 +649,8 @@ def _assert_split_and_resynced(
     assert storage.get(good2.channel_id).total_claimed == "300"
     synced = storage.get(bad.channel_id)
     assert synced.balance == BAD_ONCHAIN_BALANCE
-    assert synced.total_claimed == "0"
+    assert synced.total_claimed == BAD_ONCHAIN_BALANCE
+    assert synced.charged_cumulative_amount == "500"
     assert synced.onchain_synced_at is not None
 
 
@@ -662,7 +664,7 @@ class TestClaimSplitsUnclaimableChannel:
             cm.claim()
 
         _assert_split_and_resynced(exc_info.value, scheme, good1, bad, good2)
-        assert fac.responder.batch_sizes == [3, 1, 2, 1, 1]
+        assert fac.responder.batch_sizes == [3, 1, 2, 1, 1, 1]
 
     def test_sync_unclaimable_channel_ignores_stale_refund_nonce(self):
         ch = _channel(_channel_config("09"), charged="200", balance="200")
@@ -779,7 +781,8 @@ class TestClaimSplitsUnclaimableChannel:
         with pytest.raises(BatchClaimError) as exc:
             cm.claim()
 
-        assert len(exc.value.errors) == 1
+        # The original claim fails, and so does the single capped retry.
+        assert len(exc.value.errors) == 2
         stored = scheme.get_storage().get(ch.channel_id)
         assert stored is not None
         assert stored.balance == "120"
@@ -811,17 +814,17 @@ class TestClaimSplitsUnclaimableChannel:
         assert stored is not None
         assert stored.balance == "200"
 
-    def test_next_run_claims_resynced_channel_up_to_onchain_balance(self):
+    def test_same_run_claims_resynced_channel_up_to_onchain_balance(self):
         good1, bad, good2 = _unclaimable_fixture()
         fac = _UnclaimableFacilitator(bad)
         cm, scheme, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
         with pytest.raises(BatchClaimError):
             cm.claim()
 
-        results = cm.claim()
-
-        assert [r.vouchers for r in results] == [1]
         assert scheme.get_storage().get(bad.channel_id).total_claimed == BAD_ONCHAIN_BALANCE
+        calls = len(fac.calls)
+        assert cm.claim() == []
+        assert len(fac.calls) == calls
         assert cm.get_claimable_vouchers() == []
 
     def test_bisects_and_resyncs_on_settle_error_with_channel_state(self):
@@ -851,9 +854,15 @@ class TestClaimSplitsUnclaimableChannel:
             cm.claim()
 
         assert len(exc.value.errors) == 1
-        assert [r.vouchers for r in exc.value.results] == [1, 1]
-        assert scheme.get_storage().get(good1.channel_id).total_claimed == good1.charged_cumulative_amount
-        assert scheme.get_storage().get(good2.channel_id).total_claimed == good2.charged_cumulative_amount
+        assert [r.vouchers for r in exc.value.results] == [1, 1, 1]
+        assert (
+            scheme.get_storage().get(good1.channel_id).total_claimed
+            == good1.charged_cumulative_amount
+        )
+        assert (
+            scheme.get_storage().get(good2.channel_id).total_claimed
+            == good2.charged_cumulative_amount
+        )
         stored_bad = scheme.get_storage().get(bad.channel_id)
         assert stored_bad is not None
         assert stored_bad.balance == BAD_ONCHAIN_BALANCE
@@ -886,9 +895,15 @@ class TestClaimSplitsUnclaimableChannel:
             await cm.claim()
 
         assert len(exc.value.errors) == 1
-        assert [r.vouchers for r in exc.value.results] == [1, 1]
-        assert scheme.get_storage().get(good1.channel_id).total_claimed == good1.charged_cumulative_amount
-        assert scheme.get_storage().get(good2.channel_id).total_claimed == good2.charged_cumulative_amount
+        assert [r.vouchers for r in exc.value.results] == [1, 1, 1]
+        assert (
+            scheme.get_storage().get(good1.channel_id).total_claimed
+            == good1.charged_cumulative_amount
+        )
+        assert (
+            scheme.get_storage().get(good2.channel_id).total_claimed
+            == good2.charged_cumulative_amount
+        )
         stored_bad = scheme.get_storage().get(bad.channel_id)
         assert stored_bad is not None
         assert stored_bad.balance == BAD_ONCHAIN_BALANCE
@@ -915,6 +930,161 @@ class TestClaimSplitsUnclaimableChannel:
         assert [(c.channel.payer, c.total_claimed) for c in claims] == [
             (capped.channel_config.payer, "200")
         ]
+
+
+class _StubbornFacilitator(_FakeFacilitator):
+    """Fails every claim that contains `bad`, optionally returning its onchain state."""
+
+    def __init__(self, bad: Channel, *, with_state: bool) -> None:
+        super().__init__()
+        self._bad_payer = bad.channel_config.payer.lower()
+        self._bad_id = bad.channel_id
+        self._with_state = with_state
+
+    def bad_calls(self) -> int:
+        return sum(
+            1
+            for payload, _ in self.calls
+            if any(
+                c["voucher"]["channel"]["payer"].lower() == self._bad_payer
+                for c in payload.payload["claims"]
+            )
+        )
+
+    def settle(self, payload: PaymentPayload, requirements: PaymentRequirements) -> SettleResponse:
+        self.calls.append((payload, requirements))
+        claims = payload.payload["claims"]
+        if not any(c["voucher"]["channel"]["payer"].lower() == self._bad_payer for c in claims):
+            return SettleResponse(success=True, transaction="0xclaim", network=NETWORK)
+        extra = None
+        if self._with_state and len(claims) == 1:
+            extra = {
+                "channelState": {
+                    "channelId": self._bad_id,
+                    "balance": BAD_ONCHAIN_BALANCE,
+                    "totalClaimed": "0",
+                    "withdrawRequestedAt": 0,
+                    "refundNonce": "0",
+                }
+            }
+        return SettleResponse(
+            success=False,
+            error_reason=ERR_CLAIM_SIMULATION_FAILED,
+            transaction="",
+            network=NETWORK,
+            extra=extra,
+        )
+
+
+class TestClaimRetryAndQuarantine:
+    def test_failed_capped_claim_is_not_retried(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        fac = _StubbornFacilitator(bad, with_state=True)
+        cm, _, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+
+        with pytest.raises(BatchClaimError) as exc:
+            cm.claim()
+
+        # Original claim fails, then exactly one capped retry fails.
+        assert len(exc.value.errors) == 2
+        assert fac.bad_calls() == 4
+
+    def test_row_with_no_resync_state_is_quarantined(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        fac = _StubbornFacilitator(bad, with_state=False)
+        cm, scheme, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        first = fac.bad_calls()
+        assert first > 0
+        assert scheme.get_storage().get(good1.channel_id).total_claimed == "100"
+
+        assert cm.claim() == []
+        assert fac.bad_calls() == first
+
+    def test_new_charge_lifts_the_quarantine(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        fac = _StubbornFacilitator(bad, with_state=False)
+        cm, scheme, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        first = fac.bad_calls()
+
+        def charge(current: Channel | None) -> Channel | None:
+            nxt = current.copy()
+            nxt.charged_cumulative_amount = "600"
+            nxt.signed_max_claimable = "600"
+            return nxt
+
+        scheme.get_storage().update_channel(bad.channel_id, charge)
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        assert fac.bad_calls() > first
+
+    def test_expired_quarantine_releases_the_row(self, monkeypatch):
+        from x402.mechanisms.evm.batch_settlement.server import channel_manager_common as common
+
+        good1, bad, good2 = _unclaimable_fixture()
+        fac = _StubbornFacilitator(bad, with_state=False)
+        cm, _, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        first = fac.bad_calls()
+
+        real_now = common.now_ms()
+        monkeypatch.setattr(common, "now_ms", lambda: real_now + common.CLAIM_QUARANTINE_MS + 1)
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        assert fac.bad_calls() > first
+
+    def test_withdraw_pending_row_is_never_quarantined(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        bad.withdraw_requested_at = 1
+        fac = _StubbornFacilitator(bad, with_state=False)
+        cm, _, _ = _make_sync_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        first = fac.bad_calls()
+
+        with pytest.raises(BatchClaimError):
+            cm.claim()
+        assert fac.bad_calls() > first
+
+    @pytest.mark.asyncio
+    async def test_async_retries_capped_claim_and_quarantines(self):
+        good1, bad, good2 = _unclaimable_fixture()
+        fac = _UnclaimableAsyncFacilitator(bad)
+        cm, scheme, _ = _make_async_manager(seed_channels=[good1, bad, good2], facilitator=fac)
+        with pytest.raises(BatchClaimError) as exc:
+            await cm.claim()
+        assert sum(r.vouchers for r in exc.value.results) == 3
+        assert scheme.get_storage().get(bad.channel_id).total_claimed == BAD_ONCHAIN_BALANCE
+
+        class _NoStateAsync(_FakeAsyncFacilitator):
+            async def settle(
+                self, payload: PaymentPayload, requirements: PaymentRequirements
+            ) -> SettleResponse:
+                self.calls.append((payload, requirements))
+                if any(
+                    c["voucher"]["channel"]["payer"].lower() == bad.channel_config.payer.lower()
+                    for c in payload.payload["claims"]
+                ):
+                    return SettleResponse(
+                        success=False,
+                        error_reason=ERR_CLAIM_SIMULATION_FAILED,
+                        transaction="",
+                        network=NETWORK,
+                    )
+                return SettleResponse(success=True, transaction="0xclaim", network=NETWORK)
+
+        quiet = _NoStateAsync()
+        cm2, _, _ = _make_async_manager(seed_channels=[good1, bad, good2], facilitator=quiet)
+        with pytest.raises(BatchClaimError):
+            await cm2.claim()
+        calls = len(quiet.calls)
+        assert await cm2.claim() == []
+        assert len(quiet.calls) == calls
 
 
 class TestAsyncSettle:

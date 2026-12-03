@@ -427,9 +427,8 @@ describe("independent claim batches", () => {
     await storeChannel(storage, poisoned);
 
     facilitator.settle.mockImplementation(async (payload, reqs) => {
-      const claims = (
-        payload.payload as { claims: Array<{ voucher: { channel: ChannelConfig } }> }
-      ).claims;
+      const claims = (payload.payload as { claims: Array<{ voucher: { channel: ChannelConfig } }> })
+        .claims;
       const containsPoisoned = claims.some(
         c => c.voucher.channel.salt === poisoned.channelConfig.salt,
       );
@@ -470,6 +469,211 @@ describe("independent claim batches", () => {
       balance: "110000",
       totalClaimed: "110000",
       chargedCumulativeAmount: "160000",
+    });
+  });
+
+  it("claims the part still in escrow in the same run after resyncing the failed row", async () => {
+    const { manager, facilitator, storage } = setup;
+    const cfg = buildChannelConfig("07");
+    const partial = buildSession({
+      channelConfig: cfg,
+      network: NETWORK,
+      chargedCumulativeAmount: "300",
+      signedMaxClaimable: "300",
+      balance: "1000",
+      totalClaimed: "200",
+    });
+    await storeChannel(storage, partial);
+    const claimedTotals: string[] = [];
+    facilitator.settle.mockImplementation(async (payload, reqs) => {
+      const claims = (
+        payload.payload as {
+          claims: { totalClaimed: string; voucher: { channel: ChannelConfig } }[];
+        }
+      ).claims;
+      const target = claims.find(c => c.voucher.channel.salt === cfg.salt);
+      if (!target) {
+        return { success: true, transaction: "0xtx", network: reqs.network };
+      }
+      if (BigInt(target.totalClaimed) > 250n) {
+        return {
+          success: false,
+          errorReason: Errors.ErrClaimSimulationFailed,
+          transaction: "",
+          network: reqs.network,
+          ...(claims.length === 1
+            ? {
+                extra: {
+                  channelState: {
+                    channelId: partial.channelId,
+                    balance: "250",
+                    totalClaimed: "200",
+                    withdrawRequestedAt: 0,
+                    refundNonce: "0",
+                  },
+                },
+              }
+            : {}),
+        };
+      }
+      claimedTotals.push(target.totalClaimed);
+      return { success: true, transaction: "0xtx-capped", network: reqs.network };
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({
+      name: "BatchClaimError",
+      errors: [expect.objectContaining({ message: expect.stringContaining("claim_simulation") })],
+      results: expect.arrayContaining([{ vouchers: 1, transaction: "0xtx-capped" }]),
+    });
+    expect(claimedTotals).toEqual(["250"]);
+    expect(await storage.get(partial.channelId)).toMatchObject({
+      balance: "250",
+      totalClaimed: "250",
+      chargedCumulativeAmount: "300",
+    });
+    facilitator.settle.mockClear();
+    expect(await manager.claim()).toEqual([]);
+    expect(facilitator.settle).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a failed capped claim", async () => {
+    const { manager, facilitator, storage } = setup;
+    const cfg = buildChannelConfig("08");
+    const partial = buildSession({
+      channelConfig: cfg,
+      network: NETWORK,
+      chargedCumulativeAmount: "300",
+      signedMaxClaimable: "300",
+      balance: "1000",
+      totalClaimed: "200",
+    });
+    await storeChannel(storage, partial);
+    facilitator.settle.mockImplementation(async (payload, reqs) => {
+      const claims = (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] })
+        .claims;
+      if (!claims.some(c => c.voucher.channel.salt === cfg.salt)) {
+        return { success: true, transaction: "0xtx", network: reqs.network };
+      }
+      return {
+        success: false,
+        errorReason: Errors.ErrClaimSimulationFailed,
+        transaction: "",
+        network: reqs.network,
+        ...(claims.length === 1
+          ? {
+              extra: {
+                channelState: {
+                  channelId: partial.channelId,
+                  balance: "250",
+                  totalClaimed: "200",
+                  withdrawRequestedAt: 0,
+                  refundNonce: "0",
+                },
+              },
+            }
+          : {}),
+      };
+    });
+
+    await expect(manager.claim()).rejects.toMatchObject({
+      name: "BatchClaimError",
+      errors: [expect.anything(), expect.anything()],
+    });
+    const poisonedCalls = facilitator.settle.mock.calls.filter(([payload]) =>
+      (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] }).claims.some(
+        c => c.voucher.channel.salt === cfg.salt,
+      ),
+    );
+    // full batch, bisected single claim, and exactly one capped retry
+    expect(poisonedCalls.length).toBeLessThanOrEqual(4);
+    expect(
+      poisonedCalls.filter(
+        ([payload]) => (payload.payload as { claims: unknown[] }).claims.length === 1,
+      ),
+    ).toHaveLength(2);
+  });
+
+  describe("quarantine when no onchain state is returned", () => {
+    const poisonedConfig = buildChannelConfig("09");
+    let poisonedId: string;
+
+    beforeEach(async () => {
+      const poisoned = buildSession({
+        channelConfig: poisonedConfig,
+        network: NETWORK,
+        chargedCumulativeAmount: "300",
+        signedMaxClaimable: "300",
+        balance: "1000",
+        totalClaimed: "0",
+      });
+      poisonedId = poisoned.channelId;
+      await storeChannel(setup.storage, poisoned);
+      setup.facilitator.settle.mockImplementation(async (payload, reqs) => {
+        const claims = (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] })
+          .claims;
+        if (!claims.some(c => c.voucher.channel.salt === poisonedConfig.salt)) {
+          return { success: true, transaction: "0xtx", network: reqs.network };
+        }
+        return {
+          success: false,
+          errorReason: Errors.ErrClaimSimulationFailed,
+          transaction: "",
+          network: reqs.network,
+        };
+      });
+    });
+
+    const claimsWithPoisoned = () =>
+      setup.facilitator.settle.mock.calls.filter(([payload]) =>
+        (payload.payload as { claims: { voucher: { channel: ChannelConfig } }[] }).claims.some(
+          c => c.voucher.channel.salt === poisonedConfig.salt,
+        ),
+      );
+
+    it("skips the failed row on later runs until the quarantine lapses", async () => {
+      vi.useFakeTimers();
+      try {
+        const { manager, facilitator } = setup;
+        await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+        expect(claimsWithPoisoned().length).toBeGreaterThan(0);
+
+        facilitator.settle.mockClear();
+        await manager.claim();
+        expect(claimsWithPoisoned()).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+        await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+        expect(claimsWithPoisoned().length).toBeGreaterThan(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("retries the row once a new charge changes it", async () => {
+      const { manager, facilitator, storage } = setup;
+      await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+
+      facilitator.settle.mockClear();
+      await storage.updateChannel(poisonedId, current => ({
+        ...current!,
+        chargedCumulativeAmount: "400",
+        signedMaxClaimable: "400",
+      }));
+      await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+      expect(claimsWithPoisoned().length).toBeGreaterThan(0);
+    });
+
+    it("never quarantines a row with a pending withdrawal", async () => {
+      const { manager, facilitator, storage } = setup;
+      await storage.updateChannel(poisonedId, current => ({
+        ...current!,
+        withdrawRequestedAt: 1,
+      }));
+      await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+
+      facilitator.settle.mockClear();
+      await expect(manager.claim()).rejects.toMatchObject({ name: "BatchClaimError" });
+      expect(claimsWithPoisoned().length).toBeGreaterThan(0);
     });
   });
 

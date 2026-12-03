@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1656,5 +1657,245 @@ func TestRunClaimJob_AllBatchesFailKeepsLastClaimTime(t *testing.T) {
 	m.mu.Unlock()
 	if lastClaimTime != 0 {
 		t.Fatalf("lastClaimTime = %d, want unchanged", lastClaimTime)
+	}
+}
+
+// seedClaimRow stores a channel with the given amounts and returns its id and salt.
+func seedClaimRow(t *testing.T, s *BatchSettlementEvmScheme, network, saltSuffix, charged, balance, claimed string) (string, string) {
+	t.Helper()
+	salt := "0x00000000000000000000000000000000000000000000000000000000000000" + saltSuffix
+	cfg := batchsettlement.ChannelConfig{
+		Payer:              "0xabc1000000000000000000000000000000000001",
+		PayerAuthorizer:    "0xabc1000000000000000000000000000000000001",
+		Receiver:           "0xabc2000000000000000000000000000000000002",
+		ReceiverAuthorizer: "0xabc3000000000000000000000000000000000003",
+		Token:              "0xabc4000000000000000000000000000000000004",
+		WithdrawDelay:      900,
+		Salt:               salt,
+	}
+	channelId, err := batchsettlement.ComputeChannelId(cfg, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := sampleSession(channelId, charged)
+	sess.ChannelConfig = cfg
+	sess.SignedMaxClaimable = charged
+	sess.Balance = balance
+	sess.TotalClaimed = claimed
+	seedSession(t, s, channelId, sess)
+	return channelId, salt
+}
+
+// claimEntries returns the claim entries of a settle payload as (salt, totalClaimed) pairs.
+func claimEntries(payload map[string]interface{}) [][2]string {
+	var out [][2]string
+	claims, _ := payload["claims"].([]interface{})
+	for _, raw := range claims {
+		claim, _ := raw.(map[string]interface{})
+		voucher, _ := claim["voucher"].(map[string]interface{})
+		channel, _ := voucher["channel"].(map[string]interface{})
+		salt, _ := channel["salt"].(string)
+		total, _ := claim["totalClaimed"].(string)
+		out = append(out, [2]string{salt, total})
+	}
+	return out
+}
+
+func TestClaim_RetriesCappedClaimInSameRunAfterResync(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	honest, _ := seedClaimRow(t, s, network, "01", "1000", "1000", "0")
+	partial, partialSalt := seedClaimRow(t, s, network, "02", "300", "1000", "200")
+
+	f := &fakeFacilitator{}
+	f.settleFn = func(payload map[string]interface{}) *x402.SettleResponse {
+		entries := claimEntries(payload)
+		for _, e := range entries {
+			if e[0] != partialSalt {
+				continue
+			}
+			total, _ := new(big.Int).SetString(e[1], 10)
+			if total.Cmp(big.NewInt(250)) <= 0 {
+				return &x402.SettleResponse{Success: true, Transaction: "0xcapped"}
+			}
+			resp := &x402.SettleResponse{Success: false, ErrorReason: facilitator.ErrClaimSimulationFailed}
+			if len(entries) == 1 {
+				resp.Extra = map[string]interface{}{"channelState": map[string]interface{}{
+					"channelId":           partial,
+					"balance":             "250",
+					"totalClaimed":        "200",
+					"withdrawRequestedAt": 0,
+					"refundNonce":         "0",
+				}}
+			}
+			return resp
+		}
+		return &x402.SettleResponse{Success: true, Transaction: "0xtx"}
+	}
+	m := newManagerOn(s, f, network)
+
+	results, err := m.Claim(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), facilitator.ErrClaimSimulationFailed) {
+		t.Fatalf("err = %v", err)
+	}
+	capped := 0
+	for _, r := range results {
+		if r.Transaction == "0xcapped" {
+			capped++
+		}
+	}
+	if capped != 1 {
+		t.Fatalf("capped retries = %d, want 1 (results %+v)", capped, results)
+	}
+	if got, _ := s.GetSession(honest); got == nil || got.TotalClaimed != "1000" {
+		t.Fatalf("honest channel not claimed: %+v", got)
+	}
+	got, _ := s.GetSession(partial)
+	if got == nil || got.Balance != "250" || got.TotalClaimed != "250" || got.ChargedCumulativeAmount != "300" {
+		t.Fatalf("partial row not claimed up to balance: %+v", got)
+	}
+
+	calls := f.settleCalls
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if f.settleCalls != calls {
+		t.Fatalf("second claim submitted %d batches, want 0", f.settleCalls-calls)
+	}
+}
+
+func TestClaim_DoesNotRetryAFailedCappedClaim(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	partial, partialSalt := seedClaimRow(t, s, network, "02", "300", "1000", "200")
+
+	f := &fakeFacilitator{}
+	f.settleFn = func(payload map[string]interface{}) *x402.SettleResponse {
+		entries := claimEntries(payload)
+		resp := &x402.SettleResponse{Success: false, ErrorReason: facilitator.ErrClaimSimulationFailed}
+		if len(entries) == 1 && entries[0][0] == partialSalt {
+			resp.Extra = map[string]interface{}{"channelState": map[string]interface{}{
+				"channelId":           partial,
+				"balance":             "250",
+				"totalClaimed":        "200",
+				"withdrawRequestedAt": 0,
+				"refundNonce":         "0",
+			}}
+		}
+		return resp
+	}
+	m := newManagerOn(s, f, network)
+
+	if _, err := m.Claim(context.Background(), nil); err == nil {
+		t.Fatal("expected claim error")
+	}
+	// One failed original claim plus exactly one capped retry.
+	if f.settleCalls != 2 {
+		t.Fatalf("settle calls = %d, want 2", f.settleCalls)
+	}
+}
+
+func TestClaim_QuarantinesRowWithNoResyncState(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	honest, _ := seedClaimRow(t, s, network, "01", "1000", "1000", "0")
+	poisoned, poisonedSalt := seedClaimRow(t, s, network, "02", "300", "1000", "0")
+
+	f := &fakeFacilitator{}
+	f.settleFn = func(payload map[string]interface{}) *x402.SettleResponse {
+		for _, e := range claimEntries(payload) {
+			if e[0] == poisonedSalt {
+				return &x402.SettleResponse{Success: false, ErrorReason: facilitator.ErrClaimSimulationFailed}
+			}
+		}
+		return &x402.SettleResponse{Success: true, Transaction: "0xtx"}
+	}
+	m := newManagerOn(s, f, network)
+	poisonedCalls := func() int {
+		n := 0
+		for _, p := range f.settlePayloads {
+			for _, e := range claimEntries(p) {
+				if e[0] == poisonedSalt {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	if _, err := m.Claim(context.Background(), nil); err == nil {
+		t.Fatal("expected claim error")
+	}
+	if got, _ := s.GetSession(honest); got == nil || got.TotalClaimed != "1000" {
+		t.Fatalf("honest channel not claimed: %+v", got)
+	}
+	first := poisonedCalls()
+	if first == 0 {
+		t.Fatal("poisoned row was never submitted")
+	}
+
+	if _, err := m.Claim(context.Background(), nil); err != nil {
+		t.Fatalf("quarantined run should not fail: %v", err)
+	}
+	if poisonedCalls() != first {
+		t.Fatalf("quarantined row was submitted again")
+	}
+
+	// A new charge changes the row, which lifts the quarantine.
+	if _, err := s.GetStorage().UpdateChannel(context.Background(), poisoned, func(c *ChannelSession) *ChannelSession {
+		next := c.Clone()
+		next.ChargedCumulativeAmount = "400"
+		next.SignedMaxClaimable = "400"
+		return next
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Claim(context.Background(), nil); err == nil {
+		t.Fatal("expected claim error after the row changed")
+	}
+	if poisonedCalls() == first {
+		t.Fatal("changed row was not retried")
+	}
+
+	// Expiry lifts the quarantine too.
+	m.mu.Lock()
+	for k, e := range m.quarantined {
+		e.until = time.Now().Add(-time.Second)
+		m.quarantined[k] = e
+	}
+	m.mu.Unlock()
+	before := poisonedCalls()
+	if _, err := m.Claim(context.Background(), nil); err == nil {
+		t.Fatal("expected claim error after quarantine expiry")
+	}
+	if poisonedCalls() == before {
+		t.Fatal("expired quarantine did not release the row")
+	}
+}
+
+func TestClaim_NeverQuarantinesWithdrawPendingRow(t *testing.T) {
+	const network = "eip155:8453"
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	poisoned, _ := seedClaimRow(t, s, network, "02", "300", "1000", "0")
+	if _, err := s.GetStorage().UpdateChannel(context.Background(), poisoned, func(c *ChannelSession) *ChannelSession {
+		next := c.Clone()
+		next.WithdrawRequestedAt = 1
+		return next
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeFacilitator{settleFn: func(payload map[string]interface{}) *x402.SettleResponse {
+		return &x402.SettleResponse{Success: false, ErrorReason: facilitator.ErrClaimSimulationFailed}
+	}}
+	m := newManagerOn(s, f, network)
+
+	for i := 0; i < 2; i++ {
+		calls := f.settleCalls
+		if _, err := m.Claim(context.Background(), nil); err == nil {
+			t.Fatal("expected claim error")
+		}
+		if f.settleCalls == calls {
+			t.Fatalf("run %d skipped a withdraw-pending row", i+1)
+		}
 	}
 }

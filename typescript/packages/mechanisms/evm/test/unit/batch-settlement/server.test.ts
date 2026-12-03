@@ -6066,3 +6066,83 @@ describe("BatchSettlementEvmScheme — facilitator-managed voucher store", () =>
     });
   });
 });
+
+describe("BatchSettlementEvmScheme — refund lands while a paid request is running", () => {
+  it("rejects the commit instead of charging past the refunded balance", async () => {
+    const storage = new InMemoryChannelStorage();
+    const server = new BatchSettlementEvmScheme(RECEIVER, { storage });
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "30000",
+      signedMaxClaimable: "30000",
+      signature: "0xdeadbeef",
+      balance: "100000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      lastRequestTimestamp: 0,
+    });
+    const verifyExtra = { balance: "100000", totalClaimed: "0", refundNonce: "0" };
+
+    // R1 is verified and holds the admission lock while its handler runs.
+    const paid = await buildSignedVoucherPayload(channelId, "40000", config);
+    const paidRequirements = makeRequirements({ amount: "10000" });
+    expect(await runBeforeVerify(server, paid, paidRequirements)).toBeUndefined();
+    await server.schemeHooks.onAfterVerify!({
+      paymentPayload: paid,
+      requirements: paidRequirements,
+      result: { isValid: true, payer: PAYER, extra: verifyExtra } as VerifyResponse,
+    } as never);
+    const pendingId = server.readRequestContext(paid)?.pendingId;
+    expect(pendingId).toBeDefined();
+
+    // The handler outlives the admission lock, so the payer's refund is admitted.
+    await storage.release(channelId, pendingId!);
+    const refund = buildRefundPayload(channelId, "30000", config, "69999");
+    const refundRequirements = makeRequirements({ amount: "0" });
+    expect(await runBeforeVerify(server, refund, refundRequirements)).toBeUndefined();
+    await server.schemeHooks.onAfterVerify!({
+      paymentPayload: refund,
+      requirements: refundRequirements,
+      result: { isValid: true, payer: PAYER, extra: verifyExtra } as VerifyResponse,
+    } as never);
+    await server.schemeHooks.onAfterSettle!({
+      paymentPayload: refund,
+      requirements: refundRequirements,
+      result: {
+        success: true,
+        transaction: "0xrefund",
+        network: NETWORK,
+        payer: PAYER,
+        extra: {
+          channelState: {
+            channelId,
+            balance: "30001",
+            totalClaimed: "30000",
+            withdrawRequestedAt: 0,
+            refundNonce: "1",
+          },
+        },
+      } as SettleResponse,
+    } as never);
+    expect(await storage.get(channelId)).toMatchObject({ balance: "30001", refundNonce: 1 });
+
+    // R1's handler finishes and tries to bill 10000 against the 1 unit left.
+    const abort = await server.schemeHooks.onBeforeSettle!({
+      paymentPayload: paid,
+      requirements: paidRequirements,
+    } as never);
+    expect(abort).toMatchObject({ abort: true, reason: Errors.ErrCumulativeExceedsBalance });
+
+    const row = await storage.get(channelId);
+    expect(row).toMatchObject({
+      chargedCumulativeAmount: "30000",
+      balance: "30001",
+      totalClaimed: "30000",
+    });
+    expect(await buildManager(server).getClaimableVouchers()).toEqual([]);
+  });
+});

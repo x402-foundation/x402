@@ -110,6 +110,15 @@ type AutoJob = "claim" | "settle" | "refund";
 
 const AUTO_JOB_PRIORITY: AutoJob[] = ["claim", "settle", "refund"];
 
+/** How long a row is skipped after its claim failed with no onchain state to resync from. */
+const CLAIM_QUARANTINE_MS = 5 * 60 * 1000;
+
+type ClaimQuarantine = {
+  until: number;
+  chargedCumulativeAmount: string;
+  onchainSyncedAt: number | undefined;
+};
+
 /**
  * Formats a `Facilitator.settle()` failure into a human-readable error message.
  *
@@ -166,6 +175,7 @@ export class BatchSettlementChannelManager {
   private pendingJobs = new Set<AutoJob>();
   private drainingJobs = false;
   private autoSettleConfig: AutoSettlementConfig = {};
+  private readonly quarantined = new Map<string, ClaimQuarantine>();
 
   /**
    * Creates a new channel manager.
@@ -642,7 +652,7 @@ export class BatchSettlementChannelManager {
     },
   ): Promise<ClaimResult[]> {
     const allClaims = this.getClaimableVouchersFromChannels(
-      channels,
+      channels.filter(channel => !this.isQuarantined(channel)),
       opts.idleSecs !== undefined ? { idleSecs: opts.idleSecs } : undefined,
     );
 
@@ -699,11 +709,44 @@ export class BatchSettlementChannelManager {
       }
       errors.push(error);
       try {
-        await this.syncUnclaimableChannel(batch[0], error.response, claimStartedAt);
+        const sync = await this.syncUnclaimableChannel(batch[0], error.response, claimStartedAt);
+        if (sync.status === "unavailable") {
+          await this.quarantineChannel(sync.channelId);
+        } else if (sync.channel) {
+          await this.retryCappedClaim(sync.channel, results, errors);
+        }
       } catch (syncError) {
         errors.push(syncError);
       }
     }
+  }
+
+  /**
+   * Submits the part of a resynced row that is still claimable after its claim failed
+   * simulation, capped at the onchain balance. Runs once per failed claim and is not
+   * resynced or retried again if it fails.
+   *
+   * @param channel - The row after resync.
+   * @param results - Collects successful batch results.
+   * @param errors - Collects batch failures.
+   */
+  private async retryCappedClaim(
+    channel: Channel,
+    results: ClaimResult[],
+    errors: unknown[],
+  ): Promise<void> {
+    const claims = this.getClaimableVouchersFromChannels([channel]);
+    if (claims.length === 0) {
+      return;
+    }
+    try {
+      results.push(await this.submitClaim(claims));
+    } catch (error) {
+      errors.push(error);
+      return;
+    }
+    this.pendingSettle = true;
+    await this.updateClaimedSessions(claims);
   }
 
   /**
@@ -713,19 +756,24 @@ export class BatchSettlementChannelManager {
    * @param claim - The claim that failed simulation.
    * @param response - Facilitator response carrying `extra.channelState`.
    * @param claimStartedAt - Timestamp captured before the claim was submitted.
+   * @returns `unavailable` when the response carried no usable state; otherwise the
+   *   resynced row, or none when the stored row is newer than the snapshot or missing.
    */
   private async syncUnclaimableChannel(
     claim: BatchSettlementVoucherClaim,
     response: SettleResponse,
     claimStartedAt: number,
-  ): Promise<void> {
+  ): Promise<
+    { status: "unavailable"; channelId: string } | { status: "resolved"; channel?: Channel }
+  > {
+    const channelId = computeChannelId(claim.voucher.channel, this.network);
     const snapshot = parseRefundSettlementSnapshot(response.extra);
     const balance = snapshot?.balance;
     if (balance === undefined || snapshot?.totalClaimed === undefined) {
-      return;
+      return { status: "unavailable", channelId };
     }
-    const channelId = computeChannelId(claim.voucher.channel, this.network);
-    await this.scheme.getStorage().updateChannel(channelId, current => {
+    let synced = false;
+    const update = await this.scheme.getStorage().updateChannel(channelId, current => {
       if (!current) {
         return current;
       }
@@ -735,6 +783,7 @@ export class BatchSettlementChannelManager {
       ) {
         return current;
       }
+      synced = true;
       return {
         ...current,
         balance,
@@ -744,6 +793,49 @@ export class BatchSettlementChannelManager {
         onchainSyncedAt: claimStartedAt,
       };
     });
+    return { status: "resolved", ...(synced && update.channel ? { channel: update.channel } : {}) };
+  }
+
+  /**
+   * Skips a channel in claim runs for a while after its claim failed with no onchain state
+   * to resync from. The entry lapses on expiry or when the row changes.
+   *
+   * @param channelId - Channel whose single claim failed simulation.
+   */
+  private async quarantineChannel(channelId: string): Promise<void> {
+    const row = await this.scheme.getStorage().get(channelId);
+    if (!row || row.withdrawRequestedAt !== 0) {
+      return;
+    }
+    this.quarantined.set(channelId.toLowerCase(), {
+      until: Date.now() + CLAIM_QUARANTINE_MS,
+      chargedCumulativeAmount: row.chargedCumulativeAmount,
+      onchainSyncedAt: row.onchainSyncedAt,
+    });
+  }
+
+  /**
+   * Returns whether a channel is skipped by claim runs, clearing lapsed or outdated entries.
+   *
+   * @param channel - Stored channel row.
+   * @returns True while the quarantine applies to the row's current state.
+   */
+  private isQuarantined(channel: Channel): boolean {
+    const key = channel.channelId.toLowerCase();
+    const entry = this.quarantined.get(key);
+    if (!entry) {
+      return false;
+    }
+    if (
+      Date.now() >= entry.until ||
+      channel.withdrawRequestedAt !== 0 ||
+      channel.chargedCumulativeAmount !== entry.chargedCumulativeAmount ||
+      channel.onchainSyncedAt !== entry.onchainSyncedAt
+    ) {
+      this.quarantined.delete(key);
+      return false;
+    }
+    return true;
   }
 
   /**

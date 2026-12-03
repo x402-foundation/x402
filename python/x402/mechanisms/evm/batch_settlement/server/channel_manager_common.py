@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -236,6 +237,18 @@ def _parse_optional_uint_number(channel_state: dict[str, Any], key: str) -> int 
     return int(raw) if raw is not None else None
 
 
+@dataclass
+class UnclaimableSync:
+    """Outcome of resyncing a row whose single claim failed simulation.
+
+    `unavailable` means the response carried no usable onchain state. Otherwise `channel` is
+    the resynced row, or None when the stored row was newer than the snapshot or is missing.
+    """
+
+    unavailable: bool = False
+    channel: Channel | None = None
+
+
 def sync_unclaimable_channel(
     storage: ChannelStorage,
     claim: VoucherClaim,
@@ -243,7 +256,7 @@ def sync_unclaimable_channel(
     network: str,
     *,
     claim_started_at: int | None = None,
-) -> None:
+) -> UnclaimableSync:
     """Write the onchain state returned with a failed single-claim simulation onto the row.
 
     Claim selection then caps or skips the row on later runs.
@@ -257,16 +270,18 @@ def sync_unclaimable_channel(
         raise ValueError("invalid channelState")
     channel_state = read_channel_state_extra(response.extra)
     if channel_state is None:
-        return
+        return UnclaimableSync(unavailable=True)
     balance = _parse_optional_uint_string(channel_state, "balance")
     total_claimed = _parse_optional_uint_string(channel_state, "totalClaimed")
     if balance is None or total_claimed is None:
-        return
+        return UnclaimableSync(unavailable=True)
     withdraw_requested_at = _parse_optional_uint_number(channel_state, "withdrawRequestedAt")
     refund_nonce = _parse_optional_uint_number(channel_state, "refundNonce")
     synced_at = claim_started_at if claim_started_at is not None else now_ms()
+    applied = False
 
     def update(current: Channel | None) -> Channel | None:
+        nonlocal applied
         if current is None:
             return current
         if (refund_nonce is not None and refund_nonce < current.refund_nonce) or (
@@ -281,9 +296,60 @@ def sync_unclaimable_channel(
         if refund_nonce is not None:
             next_ch.refund_nonce = max(current.refund_nonce, refund_nonce)
         next_ch.onchain_synced_at = synced_at
+        applied = True
         return next_ch
 
-    storage.update_channel(compute_channel_id(claim.channel, network), update)
+    result = storage.update_channel(compute_channel_id(claim.channel, network), update)
+    return UnclaimableSync(channel=result.channel if applied else None)
+
+
+# How long a row is skipped after its claim failed with no onchain state to resync from.
+CLAIM_QUARANTINE_MS = 5 * 60 * 1000
+
+
+class ClaimQuarantine:
+    """Skips rows in claim runs for a while after a failed claim with nothing to resync from.
+
+    An entry lapses on expiry or when the row changes. Rows with a pending withdrawal are never
+    quarantined. Entries are in memory only, so a restart forgets them.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[int, str, int | None]] = {}
+
+    def add(self, storage: ChannelStorage, claim: VoucherClaim, network: str) -> None:
+        channel_id = compute_channel_id(claim.channel, network)
+        row = storage.get(channel_id)
+        if row is None or row.withdraw_requested_at != 0:
+            return
+        with self._lock:
+            self._entries[channel_id.lower()] = (
+                now_ms() + CLAIM_QUARANTINE_MS,
+                row.charged_cumulative_amount,
+                row.onchain_synced_at,
+            )
+
+    def filter(self, channels: list[Channel]) -> list[Channel]:
+        now = now_ms()
+        out: list[Channel] = []
+        with self._lock:
+            for c in channels:
+                key = c.channel_id.lower()
+                entry = self._entries.get(key)
+                if entry is None:
+                    out.append(c)
+                    continue
+                until, charged, synced_at = entry
+                if (
+                    now >= until
+                    or c.withdraw_requested_at != 0
+                    or c.charged_cumulative_amount != charged
+                    or c.onchain_synced_at != synced_at
+                ):
+                    del self._entries[key]
+                    out.append(c)
+        return out
 
 
 def build_refund_claims(channel: Channel) -> list[VoucherClaim]:
@@ -389,6 +455,7 @@ __all__ = [
     "ClaimChannelSelector",
     "ClaimChannelSelectorSync",
     "ClaimOptions",
+    "ClaimQuarantine",
     "ClaimRejectedError",
     "ClaimResult",
     "RefundChannelSelector",
@@ -411,4 +478,5 @@ __all__ = [
     "normalize_settle_error",
     "now_ms",
     "sync_unclaimable_channel",
+    "UnclaimableSync",
 ]
