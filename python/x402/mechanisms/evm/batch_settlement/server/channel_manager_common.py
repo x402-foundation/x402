@@ -321,6 +321,7 @@ def sync_unclaimable_channel(
 
     def update(current: Channel | None) -> Channel | None:
         nonlocal applied
+        applied = False
         if current is None:
             return current
         if (refund_nonce is not None and refund_nonce < current.refund_nonce) or (
@@ -339,7 +340,9 @@ def sync_unclaimable_channel(
         return next_ch
 
     result = storage.update_channel(compute_channel_id(claim.channel, network), update)
-    return UnclaimableSync(channel=result.channel if applied else None)
+    return UnclaimableSync(
+        channel=result.channel if applied and result.status == "updated" else None
+    )
 
 
 # How long a row is skipped after its claim failed with no onchain state to resync from.

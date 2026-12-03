@@ -853,6 +853,7 @@ export class BatchSettlementChannelManager {
     }
     let synced = false;
     const update = await this.scheme.getStorage().updateChannel(channelId, current => {
+      synced = false;
       if (!current) {
         return current;
       }
@@ -872,7 +873,12 @@ export class BatchSettlementChannelManager {
         onchainSyncedAt: claimStartedAt,
       };
     });
-    return { status: "resolved", ...(synced && update.channel ? { channel: update.channel } : {}) };
+    return {
+      status: "resolved",
+      ...(synced && update.status === "updated" && update.channel
+        ? { channel: update.channel }
+        : {}),
+    };
   }
 
   /**

@@ -867,6 +867,7 @@ func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 	}
 	applied := false
 	result, err := m.scheme.GetStorage().UpdateChannel(ctx, channelId, func(current *ChannelSession) *ChannelSession {
+		applied = false
 		if current == nil {
 			return current
 		}
@@ -883,7 +884,7 @@ func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
 	if err != nil {
 		return nil, false, err
 	}
-	if applied && result != nil {
+	if applied && result != nil && result.Status == ChannelUpdated {
 		synced = result.Channel
 	}
 	return synced, false, nil
