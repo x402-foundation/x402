@@ -207,17 +207,17 @@ const hasFacilitatorCredential = [
   process.env.FACILITATOR_SVM_PRIVATE_KEY,
   process.env.FACILITATOR_APTOS_PRIVATE_KEY,
   process.env.FACILITATOR_CASPER_PRIVATE_KEY &&
-  process.env.FACILITATOR_CASPER_PRIVATE_KEY_ALGORITHM,
+    process.env.FACILITATOR_CASPER_PRIVATE_KEY_ALGORITHM,
   process.env.FACILITATOR_AVM_PRIVATE_KEY,
   process.env.FACILITATOR_HEDERA_ACCOUNT_ID &&
-  process.env.FACILITATOR_HEDERA_PRIVATE_KEY,
+    process.env.FACILITATOR_HEDERA_PRIVATE_KEY,
   process.env.FACILITATOR_KEETA_MNEMONIC,
   process.env.FACILITATOR_STELLAR_PRIVATE_KEY,
   process.env.FACILITATOR_TVM_PRIVATE_KEY,
   process.env.FACILITATOR_NEAR_ACCOUNT_ID &&
-  process.env.FACILITATOR_NEAR_PRIVATE_KEY,
+    process.env.FACILITATOR_NEAR_PRIVATE_KEY,
   process.env.FACILITATOR_CCD_PRIVATE_KEY &&
-  process.env.FACILITATOR_CCD_ADDRESS,
+    process.env.FACILITATOR_CCD_ADDRESS,
   process.env.XRPL_NETWORK, // keyless XRPL facilitator
   process.env.BLOCKFROST_PROJECT_ID, // Cardano runs provider-only without a mnemonic
   process.env.FACILITATOR_CANTON_PARTY && process.env.CANTON_PARTICIPANT_URL,
@@ -231,11 +231,11 @@ if (!hasFacilitatorCredential) {
 // Initialize the EVM account from private key when configured
 const evmAccount = process.env.FACILITATOR_EVM_PRIVATE_KEY
   ? privateKeyToAccount(
-    process.env.FACILITATOR_EVM_PRIVATE_KEY as `0x${string}`,
-    {
-      nonceManager,
-    },
-  )
+      process.env.FACILITATOR_EVM_PRIVATE_KEY as `0x${string}`,
+      {
+        nonceManager,
+      },
+    )
   : undefined;
 if (evmAccount) {
   console.info(`EVM Facilitator account: ${evmAccount.address}`);
@@ -245,12 +245,12 @@ if (evmAccount) {
 // delegate to this address or supply their own (SERVER_EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY).
 const authorizerSigner: AuthorizerSigner | undefined = evmAccount
   ? {
-    address: evmAccount.address,
-    signTypedData: (params) =>
-      evmAccount.signTypedData(
-        params as Parameters<typeof evmAccount.signTypedData>[0],
-      ),
-  }
+      address: evmAccount.address,
+      signTypedData: (params) =>
+        evmAccount.signTypedData(
+          params as Parameters<typeof evmAccount.signTypedData>[0],
+        ),
+    }
   : undefined;
 if (authorizerSigner) {
   console.info(`EVM Receiver Authorizer: ${authorizerSigner.address}`);
@@ -274,8 +274,8 @@ if (authCaptureCustomOperatorAllowlist.length > 0) {
 // Initialize the SVM account from private key when configured
 const svmAccount = process.env.FACILITATOR_SVM_PRIVATE_KEY
   ? await createKeyPairSignerFromBytes(
-    base58.decode(process.env.FACILITATOR_SVM_PRIVATE_KEY as string),
-  )
+      base58.decode(process.env.FACILITATOR_SVM_PRIVATE_KEY as string),
+    )
   : undefined;
 if (svmAccount) {
   console.info(`SVM Facilitator account: ${svmAccount.address}`);
@@ -507,72 +507,72 @@ if (
 const evmChain = getEvmChain(EVM_NETWORK);
 const viemClient = evmAccount
   ? createWalletClient({
-    account: evmAccount,
-    chain: evmChain,
-    transport: http(EVM_RPC_URL),
-  }).extend(publicActions)
+      account: evmAccount,
+      chain: evmChain,
+      transport: http(EVM_RPC_URL),
+    }).extend(publicActions)
   : undefined;
 
 const evmSigner =
   evmAccount && viemClient
     ? toFacilitatorEvmSigner({
-      address: evmAccount.address,
-      readContract: (args: {
-        address: `0x${string}`;
-        abi: readonly unknown[];
-        functionName: string;
-        args?: readonly unknown[];
-      }) =>
-        viemClient.readContract({
-          ...args,
-          args: args.args || [],
-        }),
-      verifyTypedData: (args: {
-        address: `0x${string}`;
-        domain: Record<string, unknown>;
-        types: Record<string, unknown>;
-        primaryType: string;
-        message: Record<string, unknown>;
-        signature: `0x${string}`;
-      }) => viemClient.verifyTypedData(args as any),
-      writeContract: (args: {
-        address: `0x${string}`;
-        abi: readonly unknown[];
-        functionName: string;
-        args: readonly unknown[];
-        gas?: bigint;
-      }) =>
-        viemClient.writeContract({
-          ...args,
-          args: args.args || [],
-          gas: args.gas,
-        }),
-      sendTransaction: (args: { to: `0x${string}`; data: `0x${string}` }) =>
-        viemClient.sendTransaction(args),
-      waitForTransactionReceipt: (args: { hash: `0x${string}` }) =>
-        viemClient.waitForTransactionReceipt(args),
-      getCode: (args: { address: `0x${string}` }) => viemClient.getCode(args),
-      simulateCalls: (args: {
-        account: `0x${string}`;
-        calls: readonly {
-          to: `0x${string}`;
-          data?: `0x${string}`;
+        address: evmAccount.address,
+        readContract: (args: {
+          address: `0x${string}`;
+          abi: readonly unknown[];
+          functionName: string;
+          args?: readonly unknown[];
+        }) =>
+          viemClient.readContract({
+            ...args,
+            args: args.args || [],
+          }),
+        verifyTypedData: (args: {
+          address: `0x${string}`;
+          domain: Record<string, unknown>;
+          types: Record<string, unknown>;
+          primaryType: string;
+          message: Record<string, unknown>;
+          signature: `0x${string}`;
+        }) => viemClient.verifyTypedData(args as any),
+        writeContract: (args: {
+          address: `0x${string}`;
+          abi: readonly unknown[];
+          functionName: string;
+          args: readonly unknown[];
           gas?: bigint;
-        }[];
-      }) =>
-        viemClient.simulateCalls(
-          args as Parameters<typeof viemClient.simulateCalls>[0],
-        ),
-    })
+        }) =>
+          viemClient.writeContract({
+            ...args,
+            args: args.args || [],
+            gas: args.gas,
+          }),
+        sendTransaction: (args: { to: `0x${string}`; data: `0x${string}` }) =>
+          viemClient.sendTransaction(args),
+        waitForTransactionReceipt: (args: { hash: `0x${string}` }) =>
+          viemClient.waitForTransactionReceipt(args),
+        getCode: (args: { address: `0x${string}` }) => viemClient.getCode(args),
+        simulateCalls: (args: {
+          account: `0x${string}`;
+          calls: readonly {
+            to: `0x${string}`;
+            data?: `0x${string}`;
+            gas?: bigint;
+          }[];
+        }) =>
+          viemClient.simulateCalls(
+            args as Parameters<typeof viemClient.simulateCalls>[0],
+          ),
+      })
     : undefined;
 
 // Facilitator can now handle all Solana networks with automatic RPC creation
 // Pass custom RPC URL if provided
 const svmSigner = svmAccount
   ? toFacilitatorSvmSigner(
-    svmAccount,
-    SVM_RPC_URL ? { defaultRpcUrl: SVM_RPC_URL } : undefined,
-  )
+      svmAccount,
+      SVM_RPC_URL ? { defaultRpcUrl: SVM_RPC_URL } : undefined,
+    )
   : undefined;
 
 /** SVM batch-settlement facilitator channel storage and optional archive history. */
@@ -594,9 +594,9 @@ function buildSvmBatchFacilitatorConfig(network: Network): BatchSvmFacilitatorCo
 // Pass custom RPC URL if provided
 const aptosSigner = aptosAccount
   ? toFacilitatorAptosSigner(
-    aptosAccount,
-    APTOS_RPC_URL ? { defaultRpcUrl: APTOS_RPC_URL } : undefined,
-  )
+      aptosAccount,
+      APTOS_RPC_URL ? { defaultRpcUrl: APTOS_RPC_URL } : undefined,
+    )
   : undefined;
 
 const verifiedPayments = new Map<string, number>();
@@ -779,25 +779,25 @@ if (evmSigner && authorizerSigner) {
       new AuthCaptureEvmScheme(evmSigner, {
         ...(authorizerSigner
           ? {
-            authorizerSigner,
-            delegatedAuthStorage: new InMemoryAuthCaptureDelegatedAuthStorage(),
-            resolveCallerIdentity: async () => "x402-e2e",
-            onStorageError: (error: unknown, network: string, paymentInfoHash: string) => {
-              console.warn("[delegated-auth-storage]", {
-                network,
-                paymentInfoHash,
-                error: error instanceof Error ? error.message : error,
-              });
-            },
-          }
+              authorizerSigner,
+              delegatedAuthStorage: new InMemoryAuthCaptureDelegatedAuthStorage(),
+              resolveCallerIdentity: async () => "x402-e2e",
+              onStorageError: (error: unknown, network: string, paymentInfoHash: string) => {
+                console.warn("[delegated-auth-storage]", {
+                  network,
+                  paymentInfoHash,
+                  error: error instanceof Error ? error.message : error,
+                });
+              },
+            }
           : {}),
         ...(authCaptureCustomOperatorAllowlist.length > 0
           ? {
-            operators: authCaptureCustomOperatorAllowlist.map(address => ({
-              address: getAddress(address),
-              operatorType: "custom" as const,
-            })),
-          }
+              operators: authCaptureCustomOperatorAllowlist.map(address => ({
+                address: getAddress(address),
+                operatorType: "custom" as const,
+              })),
+            }
           : {}),
         customOperatorAuthorizeGasLimit: 1_000_000n,
         refundFunding: false,
@@ -884,10 +884,10 @@ if (process.env.XRPL_NETWORK) {
     new ExactXrplFacilitatorScheme(
       XRPL_RPC_URL
         ? {
-          wsUrlByNetwork: {
-            [XRPL_NETWORK as `xrpl:${number}`]: XRPL_RPC_URL,
-          },
-        }
+            wsUrlByNetwork: {
+              [XRPL_NETWORK as `xrpl:${number}`]: XRPL_RPC_URL,
+            },
+          }
         : {},
     ),
   );

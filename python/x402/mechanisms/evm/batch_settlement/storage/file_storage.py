@@ -113,10 +113,7 @@ class FileChannelStorage:
             existing = _read_hold(path)
             if existing is not None and int(existing["expiresAt"]) > _now_ms():
                 return False
-            path.write_text(
-                json.dumps({"pendingId": pending_id, "expiresAt": _now_ms() + ttl_ms}),
-                encoding="utf-8",
-            )
+            write_json_atomic(path, {"pendingId": pending_id, "expiresAt": _now_ms() + ttl_ms})
             return True
 
         return self._with_hold_lock(channel_id, run)
