@@ -15,7 +15,7 @@ import {
   withPrivateCacheControl,
 } from "@x402/core/server";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
-import type { OutgoingHttpHeaders } from "node:http";
+import type { OutgoingHttpHeader, OutgoingHttpHeaders } from "node:http";
 import { NextFunction, Request, Response } from "express";
 import { ExpressAdapter } from "./adapter";
 
@@ -103,6 +103,46 @@ function resetHeaders(res: Response, headers: OutgoingHttpHeaders): void {
       res.setHeader(name, value);
     }
   }
+}
+
+type WriteHeadHeaders = OutgoingHttpHeaders | OutgoingHttpHeader[];
+type WriteHeadArgs = [
+  statusCode: number,
+  statusMessageOrHeaders?: string | WriteHeadHeaders,
+  headers?: WriteHeadHeaders,
+];
+type BufferedWriteHeadArgs = [statusCode: number, statusMessage?: string];
+
+/**
+ * Apply the headers of a writeHead() call to the response, so the middleware sees them before
+ * the call is replayed.
+ *
+ * @param res - The Express response to write to
+ * @param args - Arguments the route handler passed to writeHead()
+ * @returns The writeHead() arguments to replay, without the headers
+ */
+function applyWriteHeadHeaders(res: Response, args: WriteHeadArgs): BufferedWriteHeadArgs {
+  const [statusCode, statusMessageOrHeaders] = args;
+  const hasStatusMessage = typeof statusMessageOrHeaders === "string";
+  const headers = hasStatusMessage ? args[2] : (args[2] ?? statusMessageOrHeaders);
+  if (Array.isArray(headers)) {
+    // A flat [name, value, ...] list replaces earlier headers of the same name and keeps its
+    // own repeats.
+    for (let i = 0; i < headers.length; i += 2) {
+      res.removeHeader(String(headers[i]));
+    }
+    for (let i = 0; i < headers.length; i += 2) {
+      const value = headers[i + 1];
+      res.appendHeader(String(headers[i]), typeof value === "number" ? String(value) : value);
+    }
+  } else if (headers) {
+    for (const [name, value] of Object.entries(headers)) {
+      if (value !== undefined) {
+        res.setHeader(name, value);
+      }
+    }
+  }
+  return hasStatusMessage ? [statusCode, statusMessageOrHeaders] : [statusCode];
 }
 
 /**
@@ -258,7 +298,7 @@ export function paymentMiddlewareFromHTTPServer(
         const originalFlushHeaders = res.flushHeaders.bind(res);
 
         type BufferedCall =
-          | ["writeHead", Parameters<typeof originalWriteHead>]
+          | ["writeHead", BufferedWriteHeadArgs]
           | ["write", Parameters<typeof originalWrite>]
           | ["end", Parameters<typeof originalEnd>]
           | ["flushHeaders", []];
@@ -281,9 +321,10 @@ export function paymentMiddlewareFromHTTPServer(
 
         res.writeHead = function (...args: Parameters<typeof originalWriteHead>) {
           if (!settled) {
-            bufferedCalls.push(["writeHead", args]);
-            // writeHead() sets the status; mirror it so the >= 400 check sees it.
+            // writeHead() sets the status and headers; mirror them so the >= 400 check and
+            // settlement see them.
             res.statusCode = args[0];
+            bufferedCalls.push(["writeHead", applyWriteHeadHeaders(res, args)]);
             return res;
           }
           return originalWriteHead(...args);
@@ -369,8 +410,7 @@ export function paymentMiddlewareFromHTTPServer(
           restoreResponseMethods();
           // Replay all buffered calls in order
           for (const [method, args] of bufferedCalls) {
-            if (method === "writeHead")
-              originalWriteHead(...(args as Parameters<typeof originalWriteHead>));
+            if (method === "writeHead") originalWriteHead(...(args as BufferedWriteHeadArgs));
             else if (method === "write")
               originalWrite(...(args as Parameters<typeof originalWrite>));
             else if (method === "end") originalEnd(...(args as Parameters<typeof originalEnd>));
@@ -446,8 +486,7 @@ export function paymentMiddlewareFromHTTPServer(
 
           // Replay all buffered calls in order
           for (const [method, args] of bufferedCalls) {
-            if (method === "writeHead")
-              originalWriteHead(...(args as Parameters<typeof originalWriteHead>));
+            if (method === "writeHead") originalWriteHead(...(args as BufferedWriteHeadArgs));
             else if (method === "write")
               originalWrite(...(args as Parameters<typeof originalWrite>));
             else if (method === "end") originalEnd(...(args as Parameters<typeof originalEnd>));
