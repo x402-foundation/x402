@@ -922,6 +922,18 @@ Common protocol-level mistakes include:
    the declaration was accepted but indexing may happen later. Allow for delay
    before concluding failure with your facilitator.
 
+5. **Assuming a catalog entry updates when your `PaymentRequired` does.** Under the
+   settlement-driven model above, an entry is a snapshot of the extension echoed by
+   the **last settled call** for that resource, not a live projection of your current
+   `PaymentRequired`. Changing a description, a price, or service metadata does not
+   propagate until another call settles through that resource, and that call may be
+   made by any paying client, not only by you. There is no seller-side "update" or
+   "delist" call to rely on, and no guarantee of a scheduled re-crawl: an entry whose
+   catalogued `resource` can no longer be constructed by a client cannot be paid
+   through at all and simply ages in place. If freshness matters, compare the
+   discovery entry's `lastUpdated` with the timestamp of your last settle and treat
+   the difference as expected rather than as an indexing defect.
+
 If your facilitator exposes optional discovery endpoints,
 `GET /discovery/resources?payTo=<address>` can confirm what that facilitator
 has cataloged for a given payee.
