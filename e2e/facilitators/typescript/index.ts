@@ -770,7 +770,9 @@ if (evmSigner && authorizerSigner) {
     .register(EVM_NETWORK as Network, new UptoEvmScheme(evmSigner))
     .register(
       EVM_NETWORK as Network,
-      new BatchSettlementEvmScheme(evmSigner, authorizerSigner),
+      new BatchSettlementEvmScheme(evmSigner, authorizerSigner, {
+        delegatedRefund: true,
+      }),
     )
     .register(
       EVM_NETWORK as Network,

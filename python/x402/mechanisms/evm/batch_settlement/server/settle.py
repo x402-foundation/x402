@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from .....schemas import AfterSettleAbortError, SettleError
+from .....schemas import AfterSettleAbortError, SettleError, SettleResponse
+from .....schemas.hooks import AbortResult, SkipSettleResult
 from ..authorizer_signer import sign_claim_batch, sign_refund
 from ..errors import (
     ERR_CHANNEL_BUSY,
@@ -17,23 +18,22 @@ from ..errors import (
     ERR_MISSING_CHANNEL,
     ERR_REFUND_AMOUNT_INVALID,
     ERR_REFUND_NO_BALANCE,
+    ERR_REFUND_PAYLOAD,
     ERR_VOUCHER_STORE_UNAVAILABLE,
     ERR_WITHDRAWAL_PENDING,
 )
+from ..storage import Channel, rethrow_lock_implementation_error
 from ..types import (
+    AuthorizerSigner,
+    ChannelConfig,
     VoucherClaim,
     is_deposit_payload,
     is_refund_payload,
     is_voucher_payload,
 )
 from ..utils import compute_channel_id
-from .storage import Channel
-from .utils import (
-    parse_refund_settlement_snapshot,
-    read_channel_state_extra,
-    read_extra_number,
-    read_extra_string,
-)
+from ..voucher_store import channel_state_extra, commit_voucher_charge, payment_response_extra
+from .utils import parse_refund_settlement_snapshot, read_channel_state_extra, read_extra_number
 from .verify import mirror_withdraw_requested_at
 
 if TYPE_CHECKING:
@@ -45,136 +45,147 @@ if TYPE_CHECKING:
     from .scheme import BatchSettlementEvmScheme
 
 
-_UINT_RE = re.compile(r"^\d+$")
+_UINT_RE = re.compile(r"[0-9]+")
+
+AdmissionHold = Literal["self", "other", "none"]
 
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _channel_state_extra(
-    channel: Channel, charged_cumulative_amount: str | None = None
-) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "channelId": channel.channel_id,
-        "balance": channel.balance,
-        "totalClaimed": channel.total_claimed,
-        "withdrawRequestedAt": channel.withdraw_requested_at,
-        "refundNonce": str(channel.refund_nonce),
-    }
-    if charged_cumulative_amount is not None:
-        out["chargedCumulativeAmount"] = charged_cumulative_amount
-    return out
+def _max_total_claimed(stored: str, settled: str | None) -> str:
+    """Keep the larger of the stored and settled ``totalClaimed``."""
+    return settled if settled is not None and int(settled) > int(stored) else stored
 
 
-def handle_before_settle(scheme: BatchSettlementEvmScheme, ctx: SettleContext):
-    """For voucher payloads: short-circuit settle by incrementing local charged total.
+def _max_safe_count(stored: int, settled: int | None) -> int:
+    """Keep the larger counter: a deposit does not clear a pending withdrawal, and a settle
+    response can carry the verify-time nonce."""
+    return settled if settled is not None and settled > stored else stored
 
-    Cooperative refund and deposit payloads fall through to the facilitator.
+
+def inspect_admission(
+    scheme: BatchSettlementEvmScheme, channel_id: str, pending_id: str | None
+) -> AdmissionHold:
+    """Inspect the admission lock for this request.
+
+    ``self`` when ``pending_id`` holds; ``other`` when a different holder is live; ``none``
+    otherwise (lost or expired). Lock-store I/O failures are optimistic (``none``);
+    implementation and parse errors propagate.
     """
-    from .....schemas import SettleResponse
-    from .....schemas.hooks import AbortResult, SkipSettleResult
+    try:
+        locks = scheme.get_lock_storage()
+        if locks is None:
+            return "none"
+        if pending_id and locks.is_held(channel_id, pending_id):
+            return "self"
+        return "other" if locks.is_held(channel_id) else "none"
+    except Exception as err:
+        rethrow_lock_implementation_error(err)
+        return "none"
 
+
+def handle_before_settle(
+    scheme: BatchSettlementEvmScheme, ctx: SettleContext
+) -> AbortResult | SkipSettleResult | None:
+    """Voucher payloads increment ``charged_cumulative_amount`` locally and skip settle.
+
+    Refund and deposit payloads fall through to facilitator settlement; their durable rows
+    update in ``handle_after_settle``.
+    """
     payment_payload = ctx.payment_payload
     requirements = ctx.requirements
     raw = payment_payload.payload
-
     if not is_voucher_payload(raw):
         return None
 
     voucher = raw["voucher"]
-    channel_id = voucher["channelId"]
-    pending_id = None
+    channel_id = str(voucher["channelId"])
     request_context = scheme.read_request_context(payment_payload)
-    if request_context is not None:
-        pending_id = request_context.pending_id
+    snapshot = request_context.channel_snapshot if request_context else None
+    pending_id = request_context.pending_id if request_context else None
+    local_verify = request_context.local_verify if request_context else False
+    now = _now_ms()
+    storage = scheme.get_storage()
 
     increment = int(requirements.amount)
     signed_cap = int(voucher["maxClaimableAmount"])
-    outcome: dict[str, Any] = {}
 
-    def update(current: Channel | None) -> Channel | None:
-        if current is None:
-            outcome["status"] = "missing"
-            return current
-        if not pending_id or (
-            current.pending_request is None or current.pending_request.pending_id != pending_id
-        ):
-            outcome["status"] = "pending_mismatch"
-            return current
+    def with_network(channel: Channel) -> Channel:
+        channel.network = requirements.network or channel.network
+        return channel
 
-        new_charged = int(current.charged_cumulative_amount) + increment
-        if new_charged > signed_cap:
-            outcome["status"] = "cap_exceeded"
-            outcome["charged"] = str(new_charged)
-            next_ch = current.copy()
-            next_ch.pending_request = None
-            return next_ch
-
-        if new_charged > int(current.balance):
-            outcome["status"] = "balance_exceeded"
-            outcome["charged"] = str(new_charged)
-            next_ch = current.copy()
-            next_ch.pending_request = None
-            return next_ch
-
-        next_ch = current.copy()
-        next_ch.network = requirements.network or current.network
-        next_ch.charged_cumulative_amount = str(new_charged)
-        next_ch.signed_max_claimable = str(voucher["maxClaimableAmount"])
-        next_ch.signature = voucher.get("signature", current.signature)
-        next_ch.last_request_timestamp = _now_ms()
-        next_ch.pending_request = None
-        outcome["status"] = "committed"
-        outcome["previous"] = current
-        outcome["current"] = next_ch
-        return next_ch
-
-    update_result = scheme.get_storage().update_channel(channel_id, update)
-
-    status = outcome.get("status")
-    if status == "missing":
-        scheme.take_request_context(payment_payload)
-        return AbortResult(reason=ERR_MISSING_CHANNEL)
-
-    if status == "cap_exceeded":
-        scheme.take_request_context(payment_payload)
-        return AbortResult(reason=ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE)
-
-    if status == "balance_exceeded":
-        scheme.take_request_context(payment_payload)
-        return AbortResult(
-            reason=ERR_CUMULATIVE_EXCEEDS_BALANCE,
-            message=f"Charged {outcome['charged']} exceeds channel balance",
+    outcome = commit_voucher_charge(
+        storage,
+        channel_id,
+        increment=increment,
+        signed_cap=signed_cap,
+        voucher=voucher,
+        snapshot=snapshot,
+        recover_from_snapshot=False,
+        now=now,
+        local_verify=local_verify,
+        guard_balance=True,
+        map_channel=with_network,
+    )
+    if (
+        outcome.status == "missing"
+        and snapshot is not None
+        and inspect_admission(scheme, channel_id, pending_id) == "self"
+    ):
+        outcome = commit_voucher_charge(
+            storage,
+            channel_id,
+            increment=increment,
+            signed_cap=signed_cap,
+            voucher=voucher,
+            snapshot=snapshot,
+            now=now,
+            local_verify=local_verify,
+            guard_balance=True,
+            map_channel=with_network,
         )
 
-    if update_result.status != "updated" or status != "committed":
-        scheme.take_request_context(payment_payload)
-        return AbortResult(reason=ERR_CHANNEL_BUSY)
+    scheme.clear_pending_request(payment_payload)
 
-    scheme.take_request_context(payment_payload)
+    if outcome.status == "missing":
+        return AbortResult(reason=ERR_MISSING_CHANNEL, message="No channel record")
+    if outcome.status == "cap_exceeded":
+        return AbortResult(
+            reason=ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE,
+            message=f"Charged {outcome.charged} exceeds signed max {signed_cap}",
+        )
+    if outcome.status == "balance_exceeded":
+        return AbortResult(
+            reason=ERR_CUMULATIVE_EXCEEDS_BALANCE,
+            message=f"Charged {outcome.charged} exceeds channel balance",
+        )
+    if outcome.status != "committed" or outcome.current is None or outcome.previous is None:
+        return AbortResult(
+            reason=ERR_CHANNEL_BUSY, message="Concurrent request modified channel state"
+        )
 
-    previous: Channel = outcome["previous"]
-    current_ch: Channel = outcome["current"]
-    skip_extra: dict[str, Any] = {
-        "channelState": _channel_state_extra(previous, current_ch.charged_cumulative_amount),
-        "chargedAmount": requirements.amount,
-    }
-    response = SettleResponse(
-        success=True,
-        payer=previous.channel_config.payer.lower(),
-        transaction="",
-        network=requirements.network,
-        amount="",
-        extra=skip_extra,
+    current = outcome.current
+    return SkipSettleResult(
+        result=SettleResponse(
+            success=True,
+            payer=outcome.previous.channel_config.payer.lower(),
+            transaction="",
+            network=requirements.network,
+            amount="",
+            extra=payment_response_extra(
+                channel_state_extra(current, current.charged_cumulative_amount),
+                charged_amount=requirements.amount,
+            ),
+        )
     )
-    return SkipSettleResult(result=response)
 
 
 def handle_enrich_settlement_payload(
     scheme: BatchSettlementEvmScheme, ctx: SettleContext
 ) -> dict[str, Any] | None:
-    """For cooperative refund payloads: attach refund + claim batch + authorizer sigs."""
+    """Enrich cooperative refund vouchers with facilitator settlement fields."""
     payment_payload = ctx.payment_payload
     requirements = ctx.requirements
     raw = payment_payload.payload
@@ -182,33 +193,58 @@ def handle_enrich_settlement_payload(
         return None
 
     network = str(requirements.network)
-    from ..types import ChannelConfig
-
-    channel_config = ChannelConfig.from_dict(raw["channelConfig"])
-    channel_id = compute_channel_id(channel_config, network)
+    channel_id = compute_channel_id(ChannelConfig.from_dict(raw["channelConfig"]), network)
     if raw["voucher"]["channelId"] != channel_id:
         raise ValueError("refund channelId does not match channelConfig")
 
-    channel = scheme.get_storage().get(channel_id)
-    if channel is None:
+    request_context = scheme.read_request_context(payment_payload)
+    snapshot = request_context.channel_snapshot if request_context else None
+    pending_id = request_context.pending_id if request_context else None
+    stored = scheme.get_storage().get(channel_id)
+    hold = inspect_admission(scheme, channel_id, pending_id)
+    if stored is None and snapshot is not None and hold != "self":
         raise ValueError(ERR_MISSING_CHANNEL)
 
-    pending_id = None
-    request_context = scheme.read_request_context(payment_payload)
-    if request_context is not None:
-        pending_id = request_context.pending_id
-    if not pending_id or (
-        channel.pending_request is None or channel.pending_request.pending_id != pending_id
-    ):
+    channel: Channel | None
+    if snapshot is not None:
+        channel = snapshot.copy()
+        if stored is not None:
+            channel.charged_cumulative_amount = stored.charged_cumulative_amount
+    else:
+        channel = stored
+    if channel is None:
+        raise ValueError(ERR_MISSING_CHANNEL)
+    if hold == "other":
         raise ValueError(ERR_CHANNEL_BUSY)
-
     if int(raw["voucher"]["maxClaimableAmount"]) != int(channel.charged_cumulative_amount):
         raise ValueError(ERR_CUMULATIVE_AMOUNT_MISMATCH)
     if raw["voucher"].get("signature") != channel.signature:
         raise ValueError(ERR_INVALID_VOUCHER_SIGNATURE)
 
+    fields = build_refund_settlement_fields(
+        channel=channel,
+        raw=raw,
+        channel_id=channel_id,
+        network=network,
+        refund_signer=scheme.get_receiver_authorizer_signer(),
+        include_claim_authorizer_signature=True,
+    )
+    scheme.remember_channel_snapshot(payment_payload, channel)
+    return fields
+
+
+def build_refund_settlement_fields(
+    *,
+    channel: Channel,
+    raw: dict[str, Any],
+    channel_id: str,
+    network: str,
+    refund_signer: AuthorizerSigner | None,
+    include_claim_authorizer_signature: bool,
+) -> dict[str, Any]:
+    """Build facilitator settlement fields for a cooperative refund."""
     claim_entry = VoucherClaim(
-        channel=channel_config,
+        channel=ChannelConfig.from_dict(raw["channelConfig"]),
         max_claimable_amount=str(raw["voucher"]["maxClaimableAmount"]),
         signature=raw["voucher"]["signature"],
         total_claimed=channel.charged_cumulative_amount,
@@ -221,7 +257,7 @@ def handle_enrich_settlement_payload(
     refund_amount_int = remainder
     raw_amount = raw.get("amount")
     if raw_amount is not None:
-        if not _UINT_RE.match(str(raw_amount)):
+        if not _UINT_RE.fullmatch(str(raw_amount)):
             raise ValueError(ERR_REFUND_AMOUNT_INVALID)
         requested = int(raw_amount)
         if requested <= 0:
@@ -233,161 +269,201 @@ def handle_enrich_settlement_payload(
     refund_amount = str(refund_amount_int)
     nonce = str(channel.refund_nonce or 0)
 
-    signer = scheme.get_receiver_authorizer_signer()
-    refund_authorizer_signature = (
-        sign_refund(signer, channel_id, refund_amount, nonce, network)
-        if signer is not None
-        else None
-    )
-    claim_authorizer_signature = (
-        sign_claim_batch(signer, [claim_entry], network) if signer is not None else None
-    )
-
-    scheme.remember_channel_snapshot(payment_payload, channel)
-
-    out: dict[str, Any] = {
-        "refundNonce": nonce,
-        "claims": [claim_entry.to_dict()],
-    }
+    out: dict[str, Any] = {}
     if raw_amount is None:
         out["amount"] = refund_amount
-    if refund_authorizer_signature is not None:
-        out["refundAuthorizerSignature"] = refund_authorizer_signature
-    if claim_authorizer_signature is not None:
-        out["claimAuthorizerSignature"] = claim_authorizer_signature
+    out["refundNonce"] = nonce
+    out["claims"] = [claim_entry.to_dict()]
+    if refund_signer is not None:
+        out["refundAuthorizerSignature"] = sign_refund(
+            refund_signer, channel_id, refund_amount, nonce, network
+        )
+        if include_claim_authorizer_signature:
+            out["claimAuthorizerSignature"] = sign_claim_batch(
+                refund_signer, [claim_entry], network
+            )
     return out
 
 
 def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultContext) -> None:
-    """Update channel state after facilitator settle for refund / deposit payloads."""
-    from ..types import ChannelConfig
+    """Update channel state after facilitator settle for refund / deposit payloads.
 
+    A deposit persist failure raises :class:`AfterSettleAbortError` so core flips the onchain
+    success to ``success: False`` without releasing the resource. Refund persist failures raise
+    a plain error (logged and ignored by core).
+    """
+    if not ctx.result.success:
+        return
+    raw = ctx.payment_payload.payload
+    if is_refund_payload(raw):
+        _after_refund_settle(scheme, ctx, raw)
+    elif is_deposit_payload(raw):
+        _after_deposit_settle(scheme, ctx, raw)
+
+
+def _after_refund_settle(
+    scheme: BatchSettlementEvmScheme, ctx: SettleResultContext, raw: dict[str, Any]
+) -> None:
     payment_payload = ctx.payment_payload
     requirements = ctx.requirements
-    result = ctx.result
-    if not result.success:
-        return
+    channel_id = compute_channel_id(
+        ChannelConfig.from_dict(raw["channelConfig"]), str(requirements.network)
+    )
+    request_context = scheme.read_request_context(payment_payload)
+    pending_id = request_context.pending_id if request_context else None
+    recovered = request_context.channel_snapshot if request_context else None
+    now = _now_ms()
 
-    raw = payment_payload.payload
-    storage = scheme.get_storage()
-
-    if is_refund_payload(raw):
-        channel_config = ChannelConfig.from_dict(raw["channelConfig"])
-        channel_id = compute_channel_id(channel_config, str(requirements.network))
-        request_context = scheme.read_request_context(payment_payload)
-        pending_id = request_context.pending_id if request_context else None
-        now = _now_ms()
-        snapshot = parse_refund_settlement_snapshot(result.extra)
+    hold = inspect_admission(scheme, channel_id, pending_id)
+    if hold == "other":
+        raise ValueError(ERR_CHANNEL_BUSY)
+    try:
+        snapshot = parse_refund_settlement_snapshot(ctx.result.extra)
+        if snapshot is None:
+            return
 
         def update_refund(current: Channel | None) -> Channel | None:
-            if current is None:
+            existing = current if current is not None else (recovered if hold == "self" else None)
+            if existing is None:
                 return current
-            if not pending_id or (
-                current.pending_request is None or current.pending_request.pending_id != pending_id
+            if snapshot.balance is not None and int(snapshot.balance) <= int(
+                existing.charged_cumulative_amount
             ):
-                return current
-            if int(snapshot.balance) <= int(current.charged_cumulative_amount):
-                # Channel fully drained — delete the record.
                 return None
-            next_ch = current.copy()
-            next_ch.network = requirements.network or current.network
-            next_ch.balance = snapshot.balance
-            next_ch.total_claimed = snapshot.total_claimed
-            next_ch.withdraw_requested_at = snapshot.withdraw_requested_at
-            next_ch.refund_nonce = snapshot.refund_nonce
-            next_ch.onchain_synced_at = now
+            next_ch = existing.copy()
+            if snapshot.balance is not None:
+                next_ch.balance = snapshot.balance
+            next_ch.total_claimed = _max_total_claimed(
+                existing.total_claimed, snapshot.total_claimed
+            )
+            if snapshot.withdraw_requested_at is not None:
+                next_ch.withdraw_requested_at = snapshot.withdraw_requested_at
+            next_ch.refund_nonce = _max_safe_count(existing.refund_nonce, snapshot.refund_nonce)
+            next_ch.network = requirements.network or existing.network
+            # Omitted balance is still the pre-refund figure, so the next voucher must re-read.
+            next_ch.onchain_synced_at = 0 if snapshot.balance is None else now
             next_ch.last_request_timestamp = now
-            next_ch.pending_request = None
             return next_ch
 
-        update_result = storage.update_channel(channel_id, update_refund)
-        if update_result.status == "unchanged":
+        update_result = scheme.get_storage().update_channel(channel_id, update_refund)
+        if update_result.status in ("unchanged", "conflict"):
             raise ValueError(ERR_CHANNEL_BUSY)
-        return
+    finally:
+        if hold == "self":
+            scheme.release_pending_request(payment_payload)
 
-    if is_voucher_payload(raw):
-        return
 
-    if is_deposit_payload(raw):
-        voucher = raw["voucher"]
-        channel_id = voucher["channelId"]
-        channel_config = ChannelConfig.from_dict(raw["channelConfig"])
-        request_context = scheme.read_request_context(payment_payload)
-        pending_id = request_context.pending_id if request_context else None
-        verify_started_at = request_context.verify_started_at if request_context else None
-        extra = result.extra or {}
-        channel_state = read_channel_state_extra(extra)
-        signed_max_claimable = str(voucher["maxClaimableAmount"])
-        signature = voucher.get("signature", "0x")
-        now = _now_ms()
-        missing_row = False
+def _after_deposit_settle(
+    scheme: BatchSettlementEvmScheme, ctx: SettleResultContext, raw: dict[str, Any]
+) -> None:
+    payment_payload = ctx.payment_payload
+    requirements = ctx.requirements
+    voucher = raw["voucher"]
+    channel_id = str(voucher["channelId"])
+    config = ChannelConfig.from_dict(raw["channelConfig"])
+    signed_max_claimable = str(voucher["maxClaimableAmount"])
+    signature = voucher.get("signature", "0x")
+    request_context = scheme.read_request_context(payment_payload)
+    pending_id = request_context.pending_id if request_context else None
+    recovered = request_context.channel_snapshot if request_context else None
+    verify_started_at = request_context.verify_started_at if request_context else None
+    now = _now_ms()
+
+    # Only AfterSettleAbortError fails the settle closed; any other exception would leave a
+    # successful settle without a recorded charge.
+    try:
+        hold = inspect_admission(scheme, channel_id, pending_id)
+    except Exception as err:
+        raise AfterSettleAbortError(ERR_VOUCHER_STORE_UNAVAILABLE, str(err)) from err
+    if hold == "other":
+        raise AfterSettleAbortError(ERR_CHANNEL_BUSY)
+
+    missing_row = False
+    abort_reason: str | None = None
+    abort_message: str | None = None
+    try:
+        snapshot = parse_refund_settlement_snapshot(ctx.result.extra)
 
         def update_deposit(current: Channel | None) -> Channel | None:
             nonlocal missing_row
-            if current is None:
-                missing_row = True
+            existing = current if current is not None else (recovered if hold == "self" else None)
+            if existing is None:
+                missing_row = missing_row or current is None
                 return current
-            if not pending_id or (
-                current.pending_request is None or current.pending_request.pending_id != pending_id
-            ):
-                return current
-            charged_actual = str(int(current.charged_cumulative_amount) + int(requirements.amount))
-            has_claimed = channel_state is not None and "totalClaimed" in channel_state
-            has_withdraw = channel_state is not None and "withdrawRequestedAt" in channel_state
-            has_nonce = channel_state is not None and "refundNonce" in channel_state
-            reported_claimed = (
-                read_extra_string(channel_state, "totalClaimed", current.total_claimed)
-                if has_claimed
-                else None
+            charged_actual = str(int(existing.charged_cumulative_amount) + int(requirements.amount))
+            reported_counters = (
+                snapshot is not None
+                and snapshot.total_claimed is not None
+                and snapshot.withdraw_requested_at is not None
             )
-            reported_withdraw = (
-                read_extra_number(
-                    channel_state, "withdrawRequestedAt", current.withdraw_requested_at
+            # A refund or onchain resync that landed after verify started reading makes this
+            # deposit's snapshot older than the stored row.
+            stale = snapshot is not None and (
+                (
+                    snapshot.refund_nonce is not None
+                    and snapshot.refund_nonce < existing.refund_nonce
                 )
-                if has_withdraw
-                else None
+                or (
+                    verify_started_at is not None
+                    and (existing.onchain_synced_at or 0) > verify_started_at
+                )
             )
-            reported_nonce = (
-                read_extra_number(channel_state, "refundNonce", current.refund_nonce)
-                if has_nonce
-                else None
+            # A fresh onchain read can clear a withdrawal (e.g. after finalizeWithdraw); a stale
+            # one only moves it forward.
+            withdraw_requested_at = existing.withdraw_requested_at
+            if snapshot is not None and snapshot.withdraw_requested_at is not None:
+                if not stale or snapshot.withdraw_requested_at > withdraw_requested_at:
+                    withdraw_requested_at = snapshot.withdraw_requested_at
+            return Channel(
+                channel_id=channel_id,
+                channel_config=config,
+                network=requirements.network or existing.network,
+                charged_cumulative_amount=charged_actual,
+                signed_max_claimable=signed_max_claimable,
+                signature=signature,
+                balance=(
+                    snapshot.balance
+                    if snapshot is not None and snapshot.balance is not None
+                    else existing.balance
+                ),
+                total_claimed=_max_total_claimed(
+                    existing.total_claimed, snapshot.total_claimed if snapshot else None
+                ),
+                withdraw_requested_at=withdraw_requested_at,
+                refund_nonce=_max_safe_count(
+                    existing.refund_nonce, snapshot.refund_nonce if snapshot else None
+                ),
+                # An omitted counter was not refreshed by this deposit.
+                onchain_synced_at=(
+                    now if reported_counters and not stale else existing.onchain_synced_at
+                ),
+                last_request_timestamp=now,
             )
-            stale = (reported_nonce is not None and reported_nonce < current.refund_nonce) or (
-                verify_started_at is not None
-                and current.onchain_synced_at is not None
-                and current.onchain_synced_at > verify_started_at
-            )
-            next_ch = current.copy()
-            next_ch.channel_config = channel_config
-            next_ch.network = requirements.network or current.network
-            next_ch.charged_cumulative_amount = charged_actual
-            next_ch.signed_max_claimable = signed_max_claimable
-            next_ch.signature = signature
-            next_ch.balance = read_extra_string(channel_state, "balance", current.balance)
-            if reported_claimed is not None and int(reported_claimed) > int(current.total_claimed):
-                next_ch.total_claimed = reported_claimed
-            if reported_withdraw is not None:
-                if not stale or reported_withdraw > current.withdraw_requested_at:
-                    next_ch.withdraw_requested_at = reported_withdraw
-            if reported_nonce is not None and reported_nonce > current.refund_nonce:
-                next_ch.refund_nonce = reported_nonce
-            if has_claimed and has_withdraw and not stale:
-                next_ch.onchain_synced_at = now
-            next_ch.last_request_timestamp = now
-            next_ch.pending_request = None
-            return next_ch
 
-        try:
-            update_result = storage.update_channel(channel_id, update_deposit)
-        except Exception as e:
-            raise AfterSettleAbortError(ERR_VOUCHER_STORE_UNAVAILABLE, str(e)) from e
-        if update_result.status == "updated" and update_result.channel is not None:
-            scheme.remember_channel_snapshot(payment_payload, update_result.channel)
-            return
-        scheme.take_request_context(payment_payload)
-        if missing_row:
-            raise AfterSettleAbortError(ERR_MISSING_CHANNEL)
-        raise AfterSettleAbortError(ERR_CHANNEL_BUSY)
+        update_result = scheme.get_storage().update_channel(channel_id, update_deposit)
+        if update_result.status == "updated":
+            if update_result.channel is not None:
+                scheme.remember_channel_snapshot(payment_payload, update_result.channel)
+            else:
+                abort_reason = ERR_CHANNEL_BUSY
+        else:
+            abort_reason = ERR_MISSING_CHANNEL if missing_row else ERR_CHANNEL_BUSY
+    except Exception as err:
+        if str(err) == ERR_REFUND_PAYLOAD:
+            abort_reason = ERR_REFUND_PAYLOAD
+        else:
+            abort_reason = ERR_VOUCHER_STORE_UNAVAILABLE
+            abort_message = str(err)
+    finally:
+        if hold == "self":
+            try:
+                scheme.release_pending_request(payment_payload)
+            except Exception:
+                # Best-effort release; the lock TTL bounds a failure, and it must not mask
+                # the abort.
+                pass
+    if abort_reason:
+        raise AfterSettleAbortError(abort_reason, abort_message)
 
 
 def handle_settle_failure(scheme: BatchSettlementEvmScheme, ctx: SettleFailureContext) -> None:
@@ -402,12 +478,13 @@ def handle_settle_failure(scheme: BatchSettlementEvmScheme, ctx: SettleFailureCo
         extra = ctx.error.extra
     if error_reason == ERR_WITHDRAWAL_PENDING:
         channel_state = read_channel_state_extra(extra)
-        mirror_withdraw_requested_at(
-            scheme,
-            ctx.payment_payload,
-            read_extra_number(channel_state, "withdrawRequestedAt", 0),
-            hook="OnSettleFailure",
-        )
+        if channel_state is not None:
+            mirror_withdraw_requested_at(
+                scheme,
+                ctx.payment_payload,
+                read_extra_number(channel_state, "withdrawRequestedAt", 0),
+                hook="OnSettleFailure",
+            )
     scheme.clear_pending_request(ctx.payment_payload)
 
 
@@ -423,30 +500,20 @@ def handle_enrich_settlement_response(
     if channel is None:
         return None
 
-    if is_refund_payload(raw):
-        return {
-            "channelState": {
-                "chargedCumulativeAmount": channel.charged_cumulative_amount,
-            }
-        }
-    if is_deposit_payload(raw):
-        return {
-            "channelState": {
-                "chargedCumulativeAmount": channel.charged_cumulative_amount,
-            },
-            "chargedAmount": ctx.requirements.amount,
-        }
-    return {
-        "channelState": {
-            "chargedCumulativeAmount": channel.charged_cumulative_amount,
-        }
+    out: dict[str, Any] = {
+        "channelState": {"chargedCumulativeAmount": channel.charged_cumulative_amount}
     }
+    if is_deposit_payload(raw):
+        out["chargedAmount"] = ctx.requirements.amount
+    return out
 
 
 __all__ = [
+    "build_refund_settlement_fields",
+    "handle_after_settle",
     "handle_before_settle",
     "handle_enrich_settlement_payload",
-    "handle_after_settle",
-    "handle_settle_failure",
     "handle_enrich_settlement_response",
+    "handle_settle_failure",
+    "inspect_admission",
 ]
