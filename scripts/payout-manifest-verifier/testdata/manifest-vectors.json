@@ -2,7 +2,7 @@
   "name": "x402 signed payout manifest: test vectors",
   "version": 1,
   "schema_version": 2,
-  "release": "1.2.0",
+  "release": "1.3.0",
   "generated_by": "research/x402-manifiesto-payto/vectors/generar.mjs (deterministic; regenerate and cmp)",
   "signing_input": "UTF-8(\"x402-payto-manifest:v1\\n\") || JCS(manifest without \"sig\")",
   "notes": [
@@ -1289,6 +1289,76 @@
         "binding": "verified",
         "rollback": "not-checked",
         "rollback_reason": "no-key-record"
+      }
+    },
+    {
+      "id": "unknown-alg-with-valid-4524-proof",
+      "description": "alg the client does not implement (step 5), and a valid #4524 DNS proof lists the same payTo. An unsupported alg is an unverifiable key record: rollback not-checked (unsupported-alg), never refused, and binding follows #4524 (verified).",
+      "credit": "AMBIGUEDADES.md C3; ids from x402-foundation/x402#4564",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Falcon-512\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":1}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Falcon-512; h=sha256:0000000000000000000000000000000000000000000000000000000000000000; use=payto; min=7"
+          ],
+          "_x402-payto.api.example.com": [
+            "v=x402payto1; a=0x523528dbadea045ab0b2f9b6f21a70150fc40d34; d=2026-11-17"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        },
+        "payout_proof_4524": "verified"
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "unsupported-alg",
+        "freshness": null,
+        "binding": "verified",
+        "rollback": "not-checked",
+        "rollback_reason": "unsupported-alg"
+      }
+    },
+    {
+      "id": "unknown-version-with-valid-4524-proof",
+      "description": "v=2, a format this client does not know (step 3), and a valid #4524 DNS proof lists the same payTo. An unsupported version is an unverifiable key record: rollback not-checked (unsupported-version), never refused, and binding follows #4524 (verified).",
+      "credit": "AMBIGUEDADES.md C3; ids from x402-foundation/x402#4564",
+      "input": {
+        "request": {
+          "resource": "https://api.example.com/v1/forecast",
+          "network": "eip155:8453",
+          "payTo": "0x523528dbadea045ab0b2f9b6f21a70150fc40d34",
+          "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        },
+        "manifest_text": "{\"alg\":\"Ed25519\",\"complete\":true,\"entries\":[{\"address\":\"0x523528dbadea045ab0b2f9b6f21a70150fc40d34\",\"asset\":\"eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"network\":\"eip155:8453\"},{\"address\":\"Fq8Xr4d9mVb2LkTzWcN7pQh3sYeJ6uRaG5oKiB1nDxEt\",\"network\":\"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\"}],\"issued_at\":\"2026-11-17T00:00:00Z\",\"kid\":\"s1._x402key.api.example.com\",\"origin\":\"https://api.example.com\",\"sequence\":7,\"sig\":\"dOLoU-tTwWWjOTSgJ88B0iUk7WhMUlspQZ-Idt3jYnrv819tdTCeAJwrEXJAU2kHv6V-sYXbBsDaJky8SznyDw\",\"v\":2}",
+        "dns": {
+          "s1._x402key.api.example.com": [
+            "v=x402key1; alg=Ed25519; k=31FCCgwKrLMg5h4ImK3tL3q75G2S_ZeUIG8mIHjFJm4; use=payto; min=7"
+          ],
+          "_x402-payto.api.example.com": [
+            "v=x402payto1; a=0x523528dbadea045ab0b2f9b6f21a70150fc40d34; d=2026-11-17"
+          ]
+        },
+        "client": {
+          "highest_seen": 7,
+          "pinned_floor": null
+        },
+        "payout_proof_4524": "verified"
+      },
+      "expected": {
+        "outcome": "not-checked",
+        "reason": "unsupported-version",
+        "freshness": null,
+        "binding": "verified",
+        "rollback": "not-checked",
+        "rollback_reason": "unsupported-version"
       }
     }
   ]

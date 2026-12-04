@@ -437,5 +437,15 @@ func result(outcome, reason, freshness string, fallback Binding) Result {
 			r.Binding = BindingUnchecked
 		}
 	}
+	if fallback == BindingMismatch {
+		r.Binding = BindingMismatch
+		if outcome == "verified" || outcome == "not-checked-cold-floor" {
+			r.Outcome = "binding-mismatch"
+		}
+	} else if outcome == "not-listed" || outcome == "refused-signature" || outcome == "refused-origin" || outcome == "refused-malformed" || outcome == "absent" {
+		if fallback != "" {
+			r.Binding = fallback
+		}
+	}
 	return r
 }

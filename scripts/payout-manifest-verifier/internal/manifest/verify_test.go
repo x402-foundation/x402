@@ -181,6 +181,31 @@ func TestFallbackPreservesEveryBinding(t *testing.T) {
 	}
 }
 
+func TestManifestCannotLiftPayoutProofMismatch(t *testing.T) {
+	for _, tt := range []struct {
+		id, outcome, rollback string
+	}{
+		{"valid-v7-warm", "binding-mismatch", "checked"},
+		{"valid-v7-cold-dns-floor", "binding-mismatch", "not-checked-cold-floor"},
+		{"tampered-entry", "refused-signature", "not-checked"},
+		{"complete-absent-excluded", "excluded", "checked"},
+		{"incomplete-absent-not-listed", "not-listed", "checked"},
+		{"absent", "absent", "not-checked"},
+	} {
+		t.Run(tt.id, func(t *testing.T) {
+			input := vectorInput(t, tt.id)
+			input.PayoutProof = BindingMismatch
+			got, _, err := Verify(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Outcome != tt.outcome || got.Binding != BindingMismatch || got.Rollback != tt.rollback {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
 func TestDNSRecords(t *testing.T) {
 	tests := []struct {
 		name            string

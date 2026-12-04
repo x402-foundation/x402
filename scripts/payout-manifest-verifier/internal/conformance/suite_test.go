@@ -21,14 +21,14 @@ func fixture(t *testing.T) []byte {
 func TestPublishedVectors(t *testing.T) {
 	data := fixture(t)
 	digest := sha256.Sum256(data)
-	if hex.EncodeToString(digest[:]) != "5c2c1abab07f094598c192a615d62f7f7f06ec78472e90d0c42bc327a4d60aec" {
+	if hex.EncodeToString(digest[:]) != "5f33a7c6a88225701fb8bc46c0ac3c680fec4b75aee2dfefc81858a961fa3522" {
 		t.Fatal("published vector bytes changed")
 	}
 	suite, err := Decode(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if suite.Release != "1.2.0" || len(suite.Vectors) != 39 {
+	if suite.Release != "1.3.0" || len(suite.Vectors) != 41 {
 		t.Fatalf("unexpected suite: release=%s count=%d", suite.Release, len(suite.Vectors))
 	}
 	for _, result := range Run(suite) {
@@ -41,7 +41,7 @@ func TestPublishedVectors(t *testing.T) {
 }
 
 func TestDecodeRejectsIncompleteSuites(t *testing.T) {
-	for _, data := range []string{``, `null`, `{}`, `{"schema_version":2,"release":"1.2.0","vectors":[]}`} {
+	for _, data := range []string{``, `null`, `{}`, `{"schema_version":2,"release":"1.3.0","vectors":[]}`} {
 		if _, err := Decode([]byte(data)); err == nil {
 			t.Errorf("accepted %s", data)
 		}
@@ -126,7 +126,7 @@ func TestRunContinuesAfterFailure(t *testing.T) {
 	}
 	suite.Vectors[0].Expected.Outcome = "wrong"
 	results := Run(suite)
-	if len(results) != 39 || results[0].Error == nil || results[38].Error != nil {
+	if len(results) != 41 || results[0].Error == nil || results[40].Error != nil {
 		t.Fatal("runner stopped early or lost results")
 	}
 	if !strings.Contains(results[0].Error.Error(), "want") {

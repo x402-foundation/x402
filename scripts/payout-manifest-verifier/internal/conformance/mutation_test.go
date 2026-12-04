@@ -13,7 +13,7 @@ import (
 )
 
 // These tests modify isolated source copies, not expected results or production
-// modes. Each mutant must fail exactly the case IDs pinned by v1.2.0.
+// modes. Each mutant must fail exactly the case IDs pinned by v1.3.0.
 func TestMutationDetection(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -96,7 +96,7 @@ func TestMutationDetection(t *testing.T) {
 			if !reflect.DeepEqual(failures, want) {
 				t.Fatalf("failure IDs: got %v, want %v\n%s", failures, want, output)
 			}
-			if !strings.Contains(string(output), "Go: 35/39 vectors pass") {
+			if !strings.Contains(string(output), "Go: 37/41 vectors pass") {
 				t.Fatalf("incomplete mutant run:\n%s", output)
 			}
 		})

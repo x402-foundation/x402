@@ -11,7 +11,7 @@ go mod download
 go run .
 ```
 
-The runner checks all 39 v1.2.0 vectors, including each verdict and client-state transition in the three-step case. It prints every case and exits with `0` for a complete pass, `1` for a conformance failure, or `2` for invalid arguments or fixtures. No cases are skipped, including ML-DSA-65.
+The runner checks all 41 v1.3.0 vectors, including each verdict and client-state transition in the three-step case. It prints every case and exits with `0` for a complete pass, `1` for a conformance failure, or `2` for invalid arguments or fixtures. No cases are skipped, including ML-DSA-65.
 
 To check another compatible suite:
 
@@ -30,6 +30,7 @@ After dependencies and the Go toolchain are installed, verification and tests us
 - A valid manifest that passes all floors advances `highest_seen`, including a cold result, an exclusion, or an incomplete listing. Failed checks preserve the prior state.
 - State is scoped to one resource origin. A caller must store the returned state and serialize updates for that origin; this tool does not provide a persistence backend.
 - Plain #4524 proof verification is supplied by the caller. `wallet_sig` is covered by the manifest signature but is not separately verified by this tool.
+- A #4524 mismatch remains a mismatch even if the manifest verifies or refuses. This follows the proposed combination rule in #4564; local regression tests cover it pending published vectors.
 - Unknown members remain in the signed canonical form. Ed25519 uses `crypto/ed25519`; ML-DSA-65 uses CIRCL with an empty context. No cryptographic primitives are implemented here.
 
 The parser rejects invalid UTF-8, lone surrogates, duplicate JSON names, and non-integer number tokens before signature verification. It follows the reference verifiers' nonnegative safe-integer policy throughout the document and the Node verifier's 32-level nesting bound. Manifest bodies are limited to 65,536 bytes.
@@ -60,10 +61,10 @@ The separate module keeps the experimental verifier and its crypto dependency ou
 `testdata/manifest-vectors.json` is copied byte-for-byte from:
 
 - Repository: [johnInarti/x402-payto-manifest-vectors](https://github.com/johnInarti/x402-payto-manifest-vectors)
-- Release: [v1.2.0](https://github.com/johnInarti/x402-payto-manifest-vectors/releases/tag/v1.2.0)
-- Commit: `693331f219a6512f6b4059a37b7f83e6ec0d9f96`
-- Profile: [PROPOSAL.md at that commit](https://github.com/johnInarti/x402-payto-manifest-vectors/blob/693331f219a6512f6b4059a37b7f83e6ec0d9f96/PROPOSAL.md)
-- SHA-256: `5c2c1abab07f094598c192a615d62f7f7f06ec78472e90d0c42bc327a4d60aec`
+- Release: [v1.3.0](https://github.com/johnInarti/x402-payto-manifest-vectors/releases/tag/v1.3.0)
+- Commit: `538436b3574a337161a4a791a5c6c0e5af301f68`
+- Profile: [PROPOSAL.md at that commit](https://github.com/johnInarti/x402-payto-manifest-vectors/blob/538436b3574a337161a4a791a5c6c0e5af301f68/PROPOSAL.md)
+- SHA-256: `5f33a7c6a88225701fb8bc46c0ac3c680fec4b75aee2dfefc81858a961fa3522`
 - License: Apache-2.0, reproduced in `testdata/LICENSE`.
 
 All fixture keys are public test keys. The test suite pins the digest and count; `.gitattributes` prevents Git from rewriting the fixture's line endings. The Go verifier consumes the fixtures directly and does not invoke the Node or Python implementations.

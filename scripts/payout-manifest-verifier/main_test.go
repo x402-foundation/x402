@@ -15,7 +15,7 @@ func TestRun(t *testing.T) {
 		code   int
 		output string
 	}{
-		{"published suite", nil, 0, "Go: 39/39 vectors pass (release 1.2.0)"},
+		{"published suite", nil, 0, "Go: 41/41 vectors pass (release 1.3.0)"},
 		{"help", []string{"-help"}, 0, ""},
 		{"missing file", []string{"-vectors", "does-not-exist.json"}, 2, ""},
 		{"unknown flag", []string{"-unknown"}, 2, ""},
