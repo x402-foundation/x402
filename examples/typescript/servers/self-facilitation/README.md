@@ -5,7 +5,7 @@ Express.js server demonstrating the same paywalled route shape as the `express` 
 ## What is different from `servers/express`
 
 - `servers/express` uses `HTTPFacilitatorClient` and `FACILITATOR_URL`
-- `servers/self-facilitation` creates an SDK facilitator in the same process and passes it as a `FacilitatorClient`
+- `servers/self-facilitation` creates an SDK facilitator in the same process and passes it to the resource server through `LocalFacilitatorClient`
 - The route/payment middleware setup stays essentially the same
 
 ## Prerequisites
