@@ -421,7 +421,6 @@ func TestDefaultSpendControlsAllowTheNetworkStablecoin(t *testing.T) {
 			Network: svm.SolanaDevnetCAIP2,
 			Asset:   svm.USDCDevnetAddress,
 			Amount:  amount,
-			PayTo:   solana.NewWallet().PublicKey().String(),
 		}
 	}
 
