@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { PaymentRequirements } from "@x402/core/types";
-import { SOLANA_TESTNET_CAIP2 } from "@x402/svm";
+import { SOLANA_DEVNET_CAIP2, SOLANA_MAINNET_CAIP2, SOLANA_TESTNET_CAIP2 } from "@x402/svm";
 import {
   ALGORAND_GENESIS_HASHES,
   ALGORAND_NETWORK_REFS,
   choosePaymentRequirement,
   getNetworkDisplayName,
   getPreferredNetworks,
+  getSolanaWalletChain,
   isAvmNetwork,
   isEvmNetwork,
   isSvmNetwork,
@@ -209,6 +210,14 @@ describe("paywallUtils", () => {
       expect(isAvmNetwork("eip155:8453")).toBe(false);
       expect(isAvmNetwork("solana:5eykt")).toBe(false);
       expect(isAvmNetwork("unknown")).toBe(false);
+    });
+  });
+
+  describe("getSolanaWalletChain", () => {
+    it("returns the wallet chain of each Solana cluster", () => {
+      expect(getSolanaWalletChain(SOLANA_MAINNET_CAIP2)).toBe("solana:mainnet");
+      expect(getSolanaWalletChain(SOLANA_DEVNET_CAIP2)).toBe("solana:devnet");
+      expect(getSolanaWalletChain(SOLANA_TESTNET_CAIP2)).toBe("solana:testnet");
     });
   });
 
