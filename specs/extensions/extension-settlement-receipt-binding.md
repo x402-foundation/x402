@@ -64,24 +64,24 @@ The action tuple is **exactly** those six fields. **Amount, asset, rail, and cha
 
 For the `exact` scheme on on-chain rails, the record carries a `settlement` object. Three properties — forced by the Sui `exact` rail and generalizing to any chain where "the transaction" and "what actually moved" are different objects (gas, change outputs, non-transparent settlement) — are normative:
 
-1. **Bind the facilitator's verified net-balance result, not a re-derivation from the transaction.** `settlement.assertedFrom` MUST be `"net-balance-change-to-payTo"`: value and recipient are asserted from the net balance change credited to `payTo`, and that verified result is what the record binds — not a parse of transaction structure. This applies to the terminal record. A non-terminal record (§6) is written before anything has executed, so its `assertedFrom` names what was verified instead (the conformance kit's step 0 uses `"verify:digest-recomputed-from-signed-bytes"`).
+1. **Bind the facilitator's verified net-balance result, not a re-derivation from the transaction.** On the terminal record (`terminal: true`), `settlement.assertedFrom` MUST be `"net-balance-change-to-payTo"`: value and recipient are asserted from the net balance change credited to `payTo`, and that verified result is what the record binds — not a parse of transaction structure. A non-terminal record (§6) is written before anything has executed, so its `assertedFrom` names what was verified instead (the conformance kit's step 0 uses `"verify:digest-recomputed-from-signed-bytes"`).
 2. **Atomic-integer `amount` + explicit `decimals`, with amount out of the join key.** `settlement.amount` is an atomic-integer string; `settlement.decimals` is an explicit integer. Amount MUST NOT appear in the action tuple (§3.2).
-3. **Settlement id is the executed id.** `settlement.txDigest` is the executed on-chain transaction id the facilitator returns in `PAYMENT-RESPONSE`, and MUST equal that `SettlementResponse`'s `transaction` — never a pre-execution intent or command id.
+3. **Settlement id is the executed id.** On the terminal record, `settlement.txDigest` is the executed on-chain transaction id the facilitator returns in `PAYMENT-RESPONSE`, and MUST equal that `SettlementResponse`'s `transaction` — never a pre-execution intent or command id. A non-terminal record (§6) is written before execution, so no `SettlementResponse` exists yet; its `txDigest` MUST be the transaction id recomputed from the signed transaction bytes at verify. On a rail whose transaction id is content-addressed (derived from those bytes, as on Sui), that is the same id the executed transaction carries, which is why the conformance kit's step 0 and step 1 share a `txDigest`. It is still never a facilitator-assigned intent or command id.
 
 `settlement.network` MUST equal the `SettlementResponse`'s `network`, which is a CAIP-2 identifier (e.g. `sui:testnet`, `eip155:137`).
 
-| Field          | Type    | Required | Description                                                                       |
-| -------------- | ------- | -------- | --------------------------------------------------------------------------------- |
-| `txDigest`     | string  | yes      | The executed on-chain settlement id (`SettlementResponse.transaction`).           |
-| `payTo`        | string  | yes      | Recipient whose net balance change is asserted.                                   |
-| `asset`        | string  | yes      | Asset identifier (e.g. a Move coin type or token address).                        |
-| `amount`       | string  | yes      | Atomic-integer amount (string).                                                   |
-| `decimals`     | integer | yes      | Decimals of `asset`.                                                              |
-| `network`      | string  | yes      | CAIP-2 network identifier (`SettlementResponse.network`).                         |
-| `scheme`       | string  | yes      | `exact`.                                                                          |
-| `assertedFrom` | string  | yes      | `net-balance-change-to-payTo`.                                                    |
-| `verifiedBy`   | string  | yes      | Identifier of the verifying facilitator.                                          |
-| `rail`         | string  | yes      | Rail identifier (e.g. `sui`).                                                     |
+| Field          | Type    | Required | Description                                                                                                                                                 |
+| -------------- | ------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `txDigest`     | string  | yes      | Terminal: the executed on-chain settlement id (`SettlementResponse.transaction`). Non-terminal: the id recomputed from the signed bytes at verify (rule 3). |
+| `payTo`        | string  | yes      | Recipient whose net balance change is asserted.                                                                                                             |
+| `asset`        | string  | yes      | Asset identifier (e.g. a Move coin type or token address).                                                                                                  |
+| `amount`       | string  | yes      | Atomic-integer amount (string).                                                                                                                             |
+| `decimals`     | integer | yes      | Decimals of `asset`.                                                                                                                                        |
+| `network`      | string  | yes      | CAIP-2 network identifier (`SettlementResponse.network`).                                                                                                   |
+| `scheme`       | string  | yes      | `exact`.                                                                                                                                                    |
+| `assertedFrom` | string  | yes      | Terminal: `net-balance-change-to-payTo`. Non-terminal: what was verified, e.g. `verify:digest-recomputed-from-signed-bytes` (rule 1).                       |
+| `verifiedBy`   | string  | yes      | Identifier of the verifying facilitator.                                                                                                                    |
+| `rail`         | string  | yes      | Rail identifier (e.g. `sui`).                                                                                                                               |
 
 **3.5 Example (live Sui testnet `exact` settlement, terminal step)**
 
