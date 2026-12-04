@@ -383,7 +383,7 @@ Resource servers SHOULD set `maxTimeoutSeconds` well above the time the facilita
 ### Account Requirements
 
 - **Payer**: holds at least `amount` of `asset`, and native ETH for gas unless a paymaster or relayer sponsors it.
-- **`payTo`**: in `signature` mode, receives `asset` only through `transaction-proof`, unless the facilitator records other methods' settlements to it (see [Resource Server](./scheme_exact_transaction_proof.md#resource-server)). In `instrument` mode, MUST be a fresh single-use address per challenge. A native transfer to a contract that rejects ETH reverts and moves no funds.
+- **`payTo`**: in `signature` mode, receives `asset` only through `transaction-proof`, unless the facilitator prevents other methods' settlements to it from being accepted here (see [Resource Server](./scheme_exact_transaction_proof.md#resource-server)). For EVM facilitator-submitted methods (`eip3009`, `permit2`, `erc7710`), rejecting transactions whose `tx.from` is one of the facilitator's dedicated submitter addresses satisfies this rule without writing those settlements to the consumption store. In `instrument` mode, MUST be a fresh single-use address per challenge. A native transfer to a contract that rejects ETH reverts and moves no funds.
 - **Facilitator**: an RPC endpoint for the network, plus call-tracing support (`debug_traceTransaction` with `callTracer`, or `trace_transaction`) over blocks within its maximum proof age when advertising `extra.internalNativeTransfers: true`. It holds and spends no funds.
 
 ### Example (`signature` mode)
