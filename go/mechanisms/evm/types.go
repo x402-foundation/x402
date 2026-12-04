@@ -298,12 +298,24 @@ type TypedDataField struct {
 	Type string `json:"type"`
 }
 
-// TransactionReceipt represents the receipt of a mined transaction
+// TransactionReceipt represents the receipt of a mined transaction.
+// GasUsed and EffectiveGasPrice stay nil when the signer does not report them.
 type TransactionReceipt struct {
-	Status      uint64            `json:"status"`
-	BlockNumber uint64            `json:"blockNumber"`
-	TxHash      string            `json:"transactionHash"`
-	Logs        []*goethtypes.Log `json:"logs,omitempty"`
+	Status            uint64            `json:"status"`
+	BlockNumber       uint64            `json:"blockNumber"`
+	TxHash            string            `json:"transactionHash"`
+	Logs              []*goethtypes.Log `json:"logs,omitempty"`
+	GasUsed           *uint64           `json:"gasUsed,omitempty"`
+	EffectiveGasPrice *big.Int          `json:"effectiveGasPrice,omitempty"`
+}
+
+// SetMinedGas records gas from a chain receipt. A nil price leaves EffectiveGasPrice unset.
+func (r *TransactionReceipt) SetMinedGas(gasUsed uint64, effectiveGasPrice *big.Int) {
+	used := gasUsed
+	r.GasUsed = &used
+	if effectiveGasPrice != nil {
+		r.EffectiveGasPrice = new(big.Int).Set(effectiveGasPrice)
+	}
 }
 
 // AssetInfo contains information about an ERC20 token
