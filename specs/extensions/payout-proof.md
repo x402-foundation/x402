@@ -127,6 +127,11 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
 | `absent` | No proof published | Normal policy. MUST NOT be treated as `mismatch` |
 | `unchecked` | The check didn't run or couldn't finish | Normal policy. MUST NOT be reported as `absent` or `verified` |
 
+   Every result also reports `history`, the verifier's mode: `none` (no record of the domain's earlier
+   addresses to consult), `local` (its own record) or `monitor` (a monitor's). `held` only appears with `local`
+   or `monitor`, so a consumer comparing two results can tell "the address is in a hold" from "this verifier had
+   no history to consult".
+
 3. **Caching.** Clients SHOULD cache a domain's proof set for min(record TTL, 24 h). The well-known file has no
    TTL: cache it for at most 24 h, revalidate only with a strong `ETag` (`If-None-Match`), never by date, and
    record when it was last fetched successfully. When `P` is in the cached set, no lookup is needed. When it
