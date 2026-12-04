@@ -142,6 +142,12 @@ For MCP tools, the `extensions.bazaar.info.input` object will contain:
 
 **Note:** For MCP tools, the unique resource identifier is the tuple (`resource`, `extensions.bazaar.info.input.toolName`) since MCP multiplexes multiple tools over a single server endpoint.
 
+**Publishing examples**
+
+Capture an output example with the same input you advertise. For HTTP endpoints, use the advertised query parameters or request body. For MCP tools, use the arguments in `input.example`. For example, the weather listing above pairs `city=San Francisco` with a response for San Francisco. Refresh the example when the advertised input or the response format changes.
+
+Bazaar validates the discovery metadata against its schema. A listing can pass validation while carrying a stale output example.
+
 ### Quickstart for Buyers
 
 #### Step 1: Discover Available Services
