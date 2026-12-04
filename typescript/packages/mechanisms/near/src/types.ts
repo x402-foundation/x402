@@ -14,7 +14,7 @@ export type ExactNearPayload = {
 export type NearFtTransferArgs = {
   receiver_id: string;
   amount: string;
-  memo?: string;
+  memo?: string | null;
 };
 
 /**
