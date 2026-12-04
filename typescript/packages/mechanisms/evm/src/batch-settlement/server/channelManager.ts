@@ -312,9 +312,8 @@ export class BatchSettlementChannelManager {
    * Collects vouchers that are eligible for onchain claiming.
    *
    * A voucher is claimable when its `chargedCumulativeAmount` exceeds what has already
-   * been claimed onchain.  An optional idle filter skips sessions that received a
-   * request within the last `idleSecs` seconds, except channels with a pending
-   * timed withdrawal, which are always returned.
+   * been claimed onchain. An idle filter skips recent sessions except a pending timed
+   * withdrawal, which must be claimed before the withdraw delay elapses.
    *
    * @param opts - Optional filtering: `idleSecs` to only return idle channels.
    * @param opts.idleSecs - Minimum seconds since last request for a channel to be included.

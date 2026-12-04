@@ -172,18 +172,6 @@ function deriveRefundState(
 }
 
 /**
- * Keys a refund in the `PendingSettlementStore`. Every refund consumes the channel's refund
- * nonce, so channel and nonce identify one refund whatever amount a retry recomputes.
- *
- * @param channelId - Channel being refunded.
- * @param refundNonce - Refund nonce the refund consumes.
- * @returns The pending-settlement store key.
- */
-function refundSettlementCacheKey(channelId: `0x${string}`, refundNonce: string): string {
-  return `batch-settlement-refund:${channelId.toLowerCase()}:${refundNonce}`;
-}
-
-/**
  * Builds the terminal failure for a confirmed refund with no positive `Refunded` event.
  *
  * @param tx - The confirmed transaction hash.
@@ -208,10 +196,7 @@ function missingRefundedEventResponse(
 }
 
 /**
- * Resolves a refund an earlier attempt broadcast but could not confirm. The entry stays while
- * the refund is `settlement_pending`, so a concurrent retry waits on the same transaction
- * instead of broadcasting another. The earlier pre-state is gone, so the refund stays pending
- * until a read shows the consumed refund nonce advanced.
+ * Waits on a recorded refund. Stays pending until the consumed refund nonce has advanced.
  *
  * @param signer - Facilitator signer used for the receipt wait and channel-state read.
  * @param payload - Refund payload being retried.
@@ -272,9 +257,6 @@ async function reconcilePendingRefund(
 /**
  * Executes a cooperative refund via `refundWithSignature`.
  *
- * If `payload.claims` is non-empty, the claim and refund are batched atomically via
- * the contract's `multicall`.
- *
  * @param signer - Facilitator signer used to submit the onchain transactions.
  * @param payload - Refund payload with optional signatures, amount, and nonce.
  * @param requirements - Payment requirements for network identification.
@@ -283,9 +265,7 @@ async function reconcilePendingRefund(
  * @param dataSuffix - Optional hex suffix appended to the refund transaction.
  * @param delegatedRefund - When `true`, sign a refund that carries no `refundAuthorizerSignature`
  *   with `authorizerSigner`. Only safe when `/settle` callers are authenticated out of band.
- * @param store - Pending-settlement store. A refund whose receipt wait times out is recorded
- *   under its channel and refund nonce, and a retry of that refund waits on the recorded
- *   transaction instead of broadcasting again.
+ * @param store - Pending-settlement store keyed by channel and refund nonce.
  * @returns A {@link SettleResponse} with the transaction hash on success.
  */
 export async function executeRefundWithSignature(
@@ -301,7 +281,8 @@ export async function executeRefundWithSignature(
 
   try {
     const channelId = computeChannelId(payload.channelConfig, network);
-    const refundKey = refundSettlementCacheKey(channelId, payload.refundNonce);
+    // Channel id and refund nonce identify the refund; a retry may recompute the amount.
+    const refundKey = `batch-settlement-refund:${channelId.toLowerCase()}:${payload.refundNonce}`;
 
     // Looked up before any signing or chain access. A store error fails closed, so a retry that
     // cannot see a recorded broadcast never sends another.
