@@ -13,11 +13,13 @@ try:
         ERR_CHANNEL_BUSY,
         ERR_CHANNEL_ID_MISMATCH,
         ERR_CUMULATIVE_AMOUNT_MISMATCH,
+        ERR_CUMULATIVE_EXCEEDS_BALANCE,
         ERR_DEPOSIT_BELOW_MIN_DEPOSIT,
         ERR_INVALID_CHANNEL_ID,
         ERR_MISSING_CHANNEL,
         ERR_VERIFICATION_STATE_UNAVAILABLE,
         ERR_VOUCHER_STORE_UNAVAILABLE,
+        ERR_WITHDRAWAL_PENDING,
     )
     from x402.mechanisms.evm.batch_settlement.server.scheme import (
         BatchSettlementEvmScheme,
@@ -27,14 +29,17 @@ try:
     from x402.mechanisms.evm.batch_settlement.server.settle import (
         handle_after_settle,
         handle_before_settle,
+        handle_settle_failure,
     )
     from x402.mechanisms.evm.batch_settlement.server.storage import (
         Channel,
         ChannelUpdateResult,
         InMemoryChannelStorage,
         PendingRequest,
+        raise_withdraw_requested_at,
     )
     from x402.mechanisms.evm.batch_settlement.server.verify import (
+        _is_onchain_state_fresh,
         handle_after_verify,
         handle_before_verify,
         handle_enrich_payment_required_response,
@@ -47,13 +52,16 @@ try:
         AfterSettleAbortError,
         PaymentPayload,
         PaymentRequirements,
+        SettleError,
         SettleResponse,
         VerifyResponse,
     )
     from x402.schemas.hooks import (
         AbortResult,
         SettleContext,
+        SettleFailureContext,
         SettleResultContext,
+        SkipHandlerResult,
         SkipSettleResult,
         VerifyContext,
         VerifyResultContext,
@@ -87,11 +95,12 @@ def _voucher_payload(
     max_claimable: str = "100",
     *,
     channel_id: str | None = None,
+    payload_type: str = "voucher",
 ) -> PaymentPayload:
     return PaymentPayload(
         x402_version=2,
         payload={
-            "type": "voucher",
+            "type": payload_type,
             "channelConfig": _channel_config().to_dict(),
             "voucher": {
                 "channelId": channel_id or _channel_id(),
@@ -518,6 +527,500 @@ class TestHandleAfterVerify:
         )
         assert isinstance(out, AbortResult)
         assert out.reason == ERR_VERIFICATION_STATE_UNAVAILABLE
+
+
+_PENDING_WITHDRAW_AT = 1_700_000_000
+
+
+def _pending_withdrawal_extra() -> dict:
+    return {
+        "balance": "900",
+        "totalClaimed": "100",
+        "withdrawRequestedAt": _PENDING_WITHDRAW_AT,
+        "refundNonce": "0",
+    }
+
+
+class TestHandleAfterVerifyPendingWithdrawal:
+    @pytest.mark.parametrize(
+        ("payload", "result", "want_abort"),
+        [
+            pytest.param(
+                lambda: _voucher_payload(max_claimable="200"),
+                VerifyResponse(
+                    is_valid=False,
+                    invalid_reason=ERR_WITHDRAWAL_PENDING,
+                    extra=_pending_withdrawal_extra(),
+                ),
+                False,
+                id="voucher rejected by facilitator",
+            ),
+            pytest.param(
+                lambda: _voucher_payload(max_claimable="200"),
+                VerifyResponse(is_valid=True, payer="0xpayer", extra=_pending_withdrawal_extra()),
+                True,
+                id="voucher admitted by facilitator",
+            ),
+            pytest.param(
+                lambda: _deposit_payload("500", "200"),
+                VerifyResponse(is_valid=True, payer="0xpayer", extra=_pending_withdrawal_extra()),
+                True,
+                id="deposit admitted by facilitator",
+            ),
+        ],
+    )
+    def test_mirrors_withdraw_requested_at_without_reserving(self, payload, result, want_abort):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = payload()
+        requirements = _requirements(amount="100")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(payment_payload=payload, requirements=requirements, result=result),
+        )
+
+        if want_abort:
+            assert isinstance(out, AbortResult)
+            assert out.reason == ERR_WITHDRAWAL_PENDING
+        else:
+            assert out is None
+        assert scheme.take_request_context(payload) is None
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.charged_cumulative_amount == "100"
+        assert ch.pending_request is None
+
+    def test_failed_deposit_settle_mirrors_withdraw_requested_at(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = _deposit_payload("500", "200")
+        requirements = _requirements(amount="100")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        handle_settle_failure(
+            scheme,
+            SettleFailureContext(
+                payment_payload=payload,
+                requirements=requirements,
+                error=Exception(ERR_WITHDRAWAL_PENDING),
+                result=SettleResponse(
+                    success=False,
+                    error_reason=ERR_WITHDRAWAL_PENDING,
+                    transaction="",
+                    network=NETWORK,
+                    extra={"channelState": _pending_withdrawal_extra()},
+                ),
+            ),
+        )
+
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.charged_cumulative_amount == "100"
+        assert scheme.read_request_context(payload) is None
+
+    def test_failed_deposit_settle_mirrors_withdraw_requested_at_from_settle_error(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = _deposit_payload("500", "200")
+        requirements = _requirements(amount="100")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        handle_settle_failure(
+            scheme,
+            SettleFailureContext(
+                payment_payload=payload,
+                requirements=requirements,
+                error=SettleError(
+                    ERR_WITHDRAWAL_PENDING,
+                    extra={"channelState": _pending_withdrawal_extra()},
+                ),
+            ),
+        )
+
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.onchain_synced_at is not None and ch.onchain_synced_at > 0
+        assert scheme.read_request_context(payload) is None
+
+    def test_fresh_verify_clears_finalized_withdrawal_and_stale_verify_does_not(self):
+        scheme = _scheme()
+        _seed_channel(
+            scheme,
+            balance="5000",
+            charged_cumulative_amount="100",
+            signed_max_claimable="100",
+            withdraw_requested_at=_PENDING_WITHDRAW_AT,
+            onchain_synced_at=int(time.time() * 1000) - 10_000,
+        )
+        requirements = _requirements(amount="100")
+        payload = _voucher_payload(max_claimable="200")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+        assert (
+            handle_after_verify(
+                scheme,
+                VerifyResultContext(
+                    payment_payload=payload,
+                    requirements=requirements,
+                    result=VerifyResponse(
+                        is_valid=True,
+                        payer="0xpayer",
+                        extra={
+                            "channelId": _channel_id(),
+                            "balance": "5000",
+                            "totalClaimed": "100",
+                            "withdrawRequestedAt": 0,
+                            "refundNonce": "0",
+                        },
+                    ),
+                ),
+            )
+            is None
+        )
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.withdraw_requested_at == 0
+        assert _is_onchain_state_fresh(ch, 60_000, int(time.time() * 1000))
+        assert isinstance(
+            handle_before_settle(
+                scheme, SettleContext(payment_payload=payload, requirements=requirements)
+            ),
+            SkipSettleResult,
+        )
+
+        # Expire cache so the second verify goes remote, mirror a new pending withdrawal
+        # while it is in flight, and confirm the stale verify does not clear it.
+        scheme.get_storage().update_channel(
+            _channel_id(),
+            lambda c: (setattr(c := c.copy(), "onchain_synced_at", 1) or c) if c else None,
+        )
+        payload2 = _voucher_payload(max_claimable="300")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload2, requirements=requirements)
+            )
+            is None
+        )
+        time.sleep(0.005)
+        raise_withdraw_requested_at(scheme.get_storage(), _channel_id(), _PENDING_WITHDRAW_AT + 10)
+        assert (
+            handle_after_verify(
+                scheme,
+                VerifyResultContext(
+                    payment_payload=payload2,
+                    requirements=requirements,
+                    result=VerifyResponse(
+                        is_valid=True,
+                        payer="0xpayer",
+                        extra={
+                            "channelId": _channel_id(),
+                            "balance": "5000",
+                            "totalClaimed": "100",
+                            "withdrawRequestedAt": 0,
+                            "refundNonce": "0",
+                        },
+                    ),
+                ),
+            )
+            is None
+        )
+        ch2 = scheme.get_storage().get(_channel_id())
+        assert ch2 is not None
+        assert ch2.withdraw_requested_at == _PENDING_WITHDRAW_AT + 10
+
+    def test_deposit_after_settle_clears_finalized_withdrawal_and_guards_stale_snapshots(self):
+        # Fresh post-deposit read clears withdraw_requested_at to 0.
+        scheme = _scheme()
+        _seed_channel(
+            scheme,
+            balance="1000",
+            total_claimed="400",
+            charged_cumulative_amount="400",
+            signed_max_claimable="400",
+            withdraw_requested_at=_PENDING_WITHDRAW_AT,
+            refund_nonce=5,
+            onchain_synced_at=1000,
+        )
+        payload = _deposit_payload("5000", "500")
+        requirements = _requirements(amount="100")
+        scheme.merge_request_context(
+            payload,
+            BatchSettlementRequestContext(
+                channel_id=_channel_id(), pending_id="p-fresh", verify_started_at=2000
+            ),
+        )
+        scheme.get_storage().update_channel(
+            _channel_id(),
+            lambda ch: (
+                (
+                    setattr(
+                        ch := ch.copy(),
+                        "pending_request",
+                        PendingRequest(
+                            pending_id="p-fresh",
+                            signed_max_claimable="500",
+                            expires_at=int(time.time() * 1000) + 60_000,
+                        ),
+                    )
+                    or ch
+                )
+                if ch is not None
+                else None
+            ),
+        )
+        handle_after_settle(
+            scheme,
+            SettleResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=SettleResponse(
+                    success=True,
+                    transaction="0xtx",
+                    network=NETWORK,
+                    extra={
+                        "channelState": {
+                            "channelId": _channel_id(),
+                            "balance": "6000",
+                            "totalClaimed": "400",
+                            "withdrawRequestedAt": 0,
+                            "refundNonce": "5",
+                        }
+                    },
+                ),
+            ),
+        )
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.withdraw_requested_at == 0
+        assert ch.refund_nonce == 5
+
+        # Stale refundNonce keeps stored withdraw_requested_at, total_claimed, refund_nonce, and onchain_synced_at.
+        scheme2 = _scheme()
+        _seed_channel(
+            scheme2,
+            balance="1000",
+            total_claimed="400",
+            charged_cumulative_amount="400",
+            signed_max_claimable="400",
+            withdraw_requested_at=_PENDING_WITHDRAW_AT,
+            refund_nonce=5,
+            onchain_synced_at=1000,
+        )
+        payload2 = _deposit_payload("5000", "500")
+        scheme2.merge_request_context(
+            payload2,
+            BatchSettlementRequestContext(
+                channel_id=_channel_id(), pending_id="p-stale", verify_started_at=2000
+            ),
+        )
+        scheme2.get_storage().update_channel(
+            _channel_id(),
+            lambda ch: (
+                (
+                    setattr(
+                        ch := ch.copy(),
+                        "pending_request",
+                        PendingRequest(
+                            pending_id="p-stale",
+                            signed_max_claimable="500",
+                            expires_at=int(time.time() * 1000) + 60_000,
+                        ),
+                    )
+                    or ch
+                )
+                if ch is not None
+                else None
+            ),
+        )
+        handle_after_settle(
+            scheme2,
+            SettleResultContext(
+                payment_payload=payload2,
+                requirements=requirements,
+                result=SettleResponse(
+                    success=True,
+                    transaction="0xtx",
+                    network=NETWORK,
+                    extra={
+                        "channelState": {
+                            "channelId": _channel_id(),
+                            "balance": "6000",
+                            "totalClaimed": "100",
+                            "withdrawRequestedAt": 0,
+                            "refundNonce": "1",
+                        }
+                    },
+                ),
+            ),
+        )
+        ch2 = scheme2.get_storage().get(_channel_id())
+        assert ch2 is not None
+        assert ch2.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch2.total_claimed == "400"
+        assert ch2.refund_nonce == 5
+        assert ch2.onchain_synced_at == 1000
+
+    def test_stale_verify_snapshot_does_not_overwrite_balance_and_settle_guards_balance(self):
+        scheme = _scheme()
+        _seed_channel(
+            scheme,
+            balance="5000",
+            charged_cumulative_amount="1000",
+            signed_max_claimable="1000",
+            refund_nonce=0,
+        )
+        payload = _voucher_payload(max_claimable="2000")
+        requirements = _requirements(amount="1000")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+
+        # Simulate a concurrent refund landing while /verify was in flight.
+        def apply_refund(current: Channel | None) -> Channel | None:
+            assert current is not None
+            next_ch = current.copy()
+            next_ch.balance = "1500"
+            next_ch.refund_nonce = 1
+            next_ch.onchain_synced_at = int(time.time() * 1000) + 10_000
+            return next_ch
+
+        scheme.get_storage().update_channel(_channel_id(), apply_refund)
+
+        # /verify returns the pre-refund snapshot (balance=5000, refundNonce=0).
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=VerifyResponse(
+                    is_valid=True,
+                    payer="0xpayer",
+                    extra={
+                        "channelId": _channel_id(),
+                        "balance": "5000",
+                        "totalClaimed": "0",
+                        "withdrawRequestedAt": 0,
+                        "refundNonce": "0",
+                    },
+                ),
+            ),
+        )
+        assert out is None
+
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.balance == "1500"
+        assert ch.refund_nonce == 1
+
+        # Voucher commit must reject charging 2000 above the 1500 balance.
+        settle_out = handle_before_settle(
+            scheme,
+            SettleContext(payment_payload=payload, requirements=requirements),
+        )
+        assert isinstance(settle_out, AbortResult)
+        assert settle_out.reason == ERR_CUMULATIVE_EXCEEDS_BALANCE
+        ch_after = scheme.get_storage().get(_channel_id())
+        assert ch_after is not None
+        assert ch_after.charged_cumulative_amount == "1000"
+        assert ch_after.pending_request is None
+
+    def test_after_verify_stamps_onchain_synced_at_with_verify_started_at(self):
+        scheme = _scheme()
+        payload = _voucher_payload("1000")
+        requirements = _requirements(amount="1000")
+        handle_before_verify(
+            scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+        )
+        rc = scheme.read_request_context(payload)
+        assert rc is not None and rc.verify_started_at is not None
+        verify_started_at = rc.verify_started_at - 5_000
+        rc.verify_started_at = verify_started_at
+
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=VerifyResponse(
+                    is_valid=True,
+                    payer="0xpayer",
+                    extra={
+                        "channelId": _channel_id(),
+                        "balance": "5000",
+                        "totalClaimed": "0",
+                        "withdrawRequestedAt": 0,
+                        "refundNonce": "0",
+                    },
+                ),
+            ),
+        )
+        assert out is None
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.onchain_synced_at == verify_started_at
+
+    def test_refund_is_still_admitted(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="100", signed_max_claimable="100")
+        payload = _voucher_payload("100", payload_type="refund")
+        requirements = _requirements(amount="0")
+        handle_before_verify(
+            scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+        )
+
+        out = handle_after_verify(
+            scheme,
+            VerifyResultContext(
+                payment_payload=payload,
+                requirements=requirements,
+                result=VerifyResponse(
+                    is_valid=True, payer="0xpayer", extra=_pending_withdrawal_extra()
+                ),
+            ),
+        )
+
+        assert isinstance(out, SkipHandlerResult)
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch.withdraw_requested_at == _PENDING_WITHDRAW_AT
+        assert ch.pending_request is not None
+
+    def test_cached_state_with_pending_withdrawal_is_never_fresh(self):
+        now = int(time.time() * 1000)
+        ch = Channel(
+            channel_id=_channel_id(),
+            channel_config=_channel_config(),
+            onchain_synced_at=now,
+        )
+        assert _is_onchain_state_fresh(ch, 60_000, now)
+        assert not _is_onchain_state_fresh(ch, 0, now)
+        ch.withdraw_requested_at = _PENDING_WITHDRAW_AT
+        assert not _is_onchain_state_fresh(ch, 60_000, now)
 
 
 class TestHandleVerifyFailure:

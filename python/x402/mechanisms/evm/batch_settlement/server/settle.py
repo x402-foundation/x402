@@ -6,17 +6,19 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from .....schemas import AfterSettleAbortError
+from .....schemas import AfterSettleAbortError, SettleError
 from ..authorizer_signer import sign_claim_batch, sign_refund
 from ..errors import (
     ERR_CHANNEL_BUSY,
     ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE,
     ERR_CUMULATIVE_AMOUNT_MISMATCH,
+    ERR_CUMULATIVE_EXCEEDS_BALANCE,
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_MISSING_CHANNEL,
     ERR_REFUND_AMOUNT_INVALID,
     ERR_REFUND_NO_BALANCE,
     ERR_VOUCHER_STORE_UNAVAILABLE,
+    ERR_WITHDRAWAL_PENDING,
 )
 from ..types import (
     VoucherClaim,
@@ -32,6 +34,7 @@ from .utils import (
     read_extra_number,
     read_extra_string,
 )
+from .verify import mirror_withdraw_requested_at
 
 if TYPE_CHECKING:
     from .....schemas.hooks import (
@@ -108,6 +111,13 @@ def handle_before_settle(scheme: BatchSettlementEvmScheme, ctx: SettleContext):
             next_ch.pending_request = None
             return next_ch
 
+        if new_charged > int(current.balance):
+            outcome["status"] = "balance_exceeded"
+            outcome["charged"] = str(new_charged)
+            next_ch = current.copy()
+            next_ch.pending_request = None
+            return next_ch
+
         next_ch = current.copy()
         next_ch.network = requirements.network or current.network
         next_ch.charged_cumulative_amount = str(new_charged)
@@ -130,6 +140,13 @@ def handle_before_settle(scheme: BatchSettlementEvmScheme, ctx: SettleContext):
     if status == "cap_exceeded":
         scheme.take_request_context(payment_payload)
         return AbortResult(reason=ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE)
+
+    if status == "balance_exceeded":
+        scheme.take_request_context(payment_payload)
+        return AbortResult(
+            reason=ERR_CUMULATIVE_EXCEEDS_BALANCE,
+            message=f"Charged {outcome['charged']} exceeds channel balance",
+        )
 
     if update_result.status != "updated" or status != "committed":
         scheme.take_request_context(payment_payload)
@@ -297,6 +314,7 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
         channel_config = ChannelConfig.from_dict(raw["channelConfig"])
         request_context = scheme.read_request_context(payment_payload)
         pending_id = request_context.pending_id if request_context else None
+        verify_started_at = request_context.verify_started_at if request_context else None
         extra = result.extra or {}
         channel_state = read_channel_state_extra(extra)
         signed_max_claimable = str(voucher["maxClaimableAmount"])
@@ -314,6 +332,31 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
             ):
                 return current
             charged_actual = str(int(current.charged_cumulative_amount) + int(requirements.amount))
+            has_claimed = channel_state is not None and "totalClaimed" in channel_state
+            has_withdraw = channel_state is not None and "withdrawRequestedAt" in channel_state
+            has_nonce = channel_state is not None and "refundNonce" in channel_state
+            reported_claimed = (
+                read_extra_string(channel_state, "totalClaimed", current.total_claimed)
+                if has_claimed
+                else None
+            )
+            reported_withdraw = (
+                read_extra_number(
+                    channel_state, "withdrawRequestedAt", current.withdraw_requested_at
+                )
+                if has_withdraw
+                else None
+            )
+            reported_nonce = (
+                read_extra_number(channel_state, "refundNonce", current.refund_nonce)
+                if has_nonce
+                else None
+            )
+            stale = (reported_nonce is not None and reported_nonce < current.refund_nonce) or (
+                verify_started_at is not None
+                and current.onchain_synced_at is not None
+                and current.onchain_synced_at > verify_started_at
+            )
             next_ch = current.copy()
             next_ch.channel_config = channel_config
             next_ch.network = requirements.network or current.network
@@ -321,16 +364,15 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
             next_ch.signed_max_claimable = signed_max_claimable
             next_ch.signature = signature
             next_ch.balance = read_extra_string(channel_state, "balance", current.balance)
-            next_ch.total_claimed = read_extra_string(
-                channel_state, "totalClaimed", current.total_claimed
-            )
-            next_ch.withdraw_requested_at = read_extra_number(
-                channel_state, "withdrawRequestedAt", current.withdraw_requested_at
-            )
-            next_ch.refund_nonce = read_extra_number(
-                channel_state, "refundNonce", current.refund_nonce
-            )
-            next_ch.onchain_synced_at = now
+            if reported_claimed is not None and int(reported_claimed) > int(current.total_claimed):
+                next_ch.total_claimed = reported_claimed
+            if reported_withdraw is not None:
+                if not stale or reported_withdraw > current.withdraw_requested_at:
+                    next_ch.withdraw_requested_at = reported_withdraw
+            if reported_nonce is not None and reported_nonce > current.refund_nonce:
+                next_ch.refund_nonce = reported_nonce
+            if has_claimed and has_withdraw and not stale:
+                next_ch.onchain_synced_at = now
             next_ch.last_request_timestamp = now
             next_ch.pending_request = None
             return next_ch
@@ -349,7 +391,23 @@ def handle_after_settle(scheme: BatchSettlementEvmScheme, ctx: SettleResultConte
 
 
 def handle_settle_failure(scheme: BatchSettlementEvmScheme, ctx: SettleFailureContext) -> None:
-    """Clear this request's reservation after settlement throws."""
+    """Mirror a pending-withdrawal settle rejection and clear this request's reservation."""
+    error_reason: str | None = None
+    extra: dict[str, Any] | None = None
+    if ctx.result is not None and not ctx.result.success:
+        error_reason = ctx.result.error_reason
+        extra = ctx.result.extra
+    elif isinstance(ctx.error, SettleError):
+        error_reason = ctx.error.error_reason
+        extra = ctx.error.extra
+    if error_reason == ERR_WITHDRAWAL_PENDING:
+        channel_state = read_channel_state_extra(extra)
+        mirror_withdraw_requested_at(
+            scheme,
+            ctx.payment_payload,
+            read_extra_number(channel_state, "withdrawRequestedAt", 0),
+            hook="OnSettleFailure",
+        )
     scheme.clear_pending_request(ctx.payment_payload)
 
 

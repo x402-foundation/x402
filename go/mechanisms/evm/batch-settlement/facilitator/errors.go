@@ -52,6 +52,7 @@ const (
 	ErrMaxClaimableTooLow     = batchsettlement.ErrCumulativeBelowClaimed
 	ErrMaxClaimableExceedsBal = batchsettlement.ErrCumulativeExceedsBalance
 	ErrInsufficientBalance    = "invalid_batch_settlement_evm_insufficient_balance"
+	ErrWithdrawalPending      = batchsettlement.ErrWithdrawalPending
 
 	// Permit2 deposit authorization errors.
 	ErrPermit2AuthorizationRequired = "invalid_batch_settlement_evm_permit2_authorization_required"

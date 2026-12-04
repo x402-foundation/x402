@@ -29,6 +29,9 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	"eip155:1": {
 		{Asset: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
+	"eip155:11155111": {
+		{Asset: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
 	"eip155:43114": {
 		{Asset: "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
@@ -52,6 +55,9 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	},
 	"eip155:137": {
 		{Asset: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:80002": {
+		{Asset: "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
 	"eip155:42161": {
 		{Asset: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
@@ -121,6 +127,9 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	},
 	"eip155:10": {
 		{Asset: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:11155420": {
+		{Asset: "0x5fd84259d66Cd46123540766Be93DFE6D43130D7", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
 	"eip155:130": {
 		{Asset: "0x078D782b760474a361dDA0AF3839290b0EF57AD6", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},

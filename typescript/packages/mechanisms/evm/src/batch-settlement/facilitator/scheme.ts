@@ -36,15 +36,8 @@ export interface BatchSettlementEvmSchemeConfig {
    */
   eip6492AllowedFactories?: string[];
   /**
-   * Lets a retried deposit settle for the same authorization reconcile
-   * against an already-broadcast transaction instead of re-broadcasting
-   * (see {@link PendingSettlementStore}). Only the deposit settle path
-   * consults this store; claim/settle/refund are single-signature onchain
-   * calls with no equivalent broadcast-then-reconcile flow. Defaults to a
-   * fresh in-memory store shared across all deposit settle calls on this
-   * scheme instance. Inject a shared, network-backed implementation (e.g.
-   * Redis) for a multi-instance facilitator so a settle retry landing on a
-   * different replica still reconciles correctly.
+   * Store for deposit and refund retries that already broadcast. Claim and settle ignore it.
+   * Defaults to a fresh in-memory store on this instance; share one across replicas.
    */
   pendingSettlementStore?: PendingSettlementStore;
   /**
@@ -239,6 +232,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
         this.authorizerSigner,
         dataSuffix,
         this.config.delegatedRefund,
+        this.pendingStore,
       );
     }
 

@@ -553,8 +553,8 @@ For custom implementations:
     import {
       createSIWxPayload,
       encodeSIWxHeader,
+      isSolanaSigner,
     } from '@x402/extensions/sign-in-with-x';
-    import { isSolanaSigner } from '@x402/extensions/sign-in-with-x/solana';
 
     // 1. Get extension from 402 response
     const paymentRequired = await response.json();

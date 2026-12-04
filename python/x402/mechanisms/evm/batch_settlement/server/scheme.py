@@ -72,6 +72,7 @@ class BatchSettlementRequestContext:
     channel_snapshot: Channel | None = None
     local_verify: bool = False
     reservation_committed: bool = False
+    verify_started_at: int | None = None
 
 
 def _default_onchain_state_ttl_ms(withdraw_delay_seconds: int) -> int:
@@ -166,6 +167,8 @@ class BatchSettlementEvmScheme:
                 existing.local_verify = context.local_verify
             if context.reservation_committed:
                 existing.reservation_committed = True
+            if context.verify_started_at is not None:
+                existing.verify_started_at = context.verify_started_at
 
     def read_request_context(self, payload: PaymentPayload) -> BatchSettlementRequestContext | None:
         with self._request_lock:

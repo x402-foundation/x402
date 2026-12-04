@@ -142,6 +142,8 @@ export interface SettleResultContext extends SettleContext {
 
 export interface SettleFailureContext extends SettleContext {
   error: Error;
+  /** Structured failed settle response when the facilitator returned `success: false`. */
+  result?: DeepReadonly<SettleResponse>;
 }
 
 /**
@@ -1532,6 +1534,7 @@ export class x402ResourceServer {
         const failureContext: SettleFailureContext = {
           ...context,
           error: settleResponseToError(settleResult),
+          result: settleResult,
         };
 
         for (const { label, hook } of this.getLabeledHooks(

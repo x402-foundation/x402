@@ -47,6 +47,28 @@ describe("selectClaimableVouchers", () => {
     expect(selectClaimableVouchers([fresh])[0].totalClaimed).toBe(fresh.chargedCumulativeAmount);
   });
 
+  it("caps the claim at the stored balance when charged exceeds it", () => {
+    const channel = baseChannel({
+      chargedCumulativeAmount: "30500",
+      signedMaxClaimable: "30500",
+      balance: "30001",
+      totalClaimed: "30000",
+    });
+    const claims = selectClaimableVouchers([channel]);
+    expect(claims).toHaveLength(1);
+    expect(claims[0].totalClaimed).toBe("30001");
+    expect(claims[0].voucher.maxClaimableAmount).toBe("30500");
+  });
+
+  it("skips channels whose balance is already fully claimed", () => {
+    const channel = baseChannel({
+      chargedCumulativeAmount: "160000",
+      balance: "110000",
+      totalClaimed: "110000",
+    });
+    expect(selectClaimableVouchers([channel])).toEqual([]);
+  });
+
   it("skips channels that received a request within the idle window", () => {
     const now = 1_000_000;
     const fresh = baseChannel({ lastRequestTimestamp: now - 30_000 });
@@ -57,6 +79,13 @@ describe("selectClaimableVouchers", () => {
     const claims = selectClaimableVouchers([fresh, idle], { now, idleSecs: 60 });
     expect(claims).toHaveLength(1);
     expect(claims[0].totalClaimed).toBe(idle.chargedCumulativeAmount);
+  });
+
+  it("ignores the idle window for channels with a pending withdrawal", () => {
+    const now = 1_000_000;
+    const pending = baseChannel({ lastRequestTimestamp: now - 1_000, withdrawRequestedAt: 999 });
+    const claims = selectClaimableVouchers([pending], { now, idleSecs: 60 });
+    expect(claims).toHaveLength(1);
   });
 });
 

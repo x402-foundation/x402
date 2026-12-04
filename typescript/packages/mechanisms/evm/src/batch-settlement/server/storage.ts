@@ -5,6 +5,7 @@ export {
   queryByScan,
   queryChannels,
   querySettleTargets,
+  raiseWithdrawRequestedAt,
   settleQueryByScan,
   rethrowLockImplementationError,
   sortChannels,

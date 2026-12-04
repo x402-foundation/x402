@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable
 from typing import Any
 
+from .....schemas import SettleError
 from ..authorizer_signer import sign_claim_batch, sign_refund
 from ..types import VoucherClaim
 from ..utils import compute_channel_id
@@ -18,12 +19,16 @@ from .channel_manager_common import (
     ChannelManagerConfig,
     ClaimChannelSelector,
     ClaimOptions,
+    ClaimQuarantine,
+    ClaimRejectedError,
     ClaimResult,
     RefundChannelSelector,
     RefundResult,
     SettleResult,
+    balance_capped_channel_ids,
     build_claim_payment_payload,
     build_payment_requirements,
+    build_probe_claims,
     build_refund_claims,
     build_refund_payment_payload,
     build_settle_payment_payload,
@@ -33,7 +38,10 @@ from .channel_manager_common import (
     get_idle_channels_for_refund,
     has_live_pending_request,
     has_refundable_balance,
+    is_claim_simulation_failure,
+    normalize_settle_error,
     now_ms,
+    sync_unclaimable_channel,
 )
 from .storage import Channel
 
@@ -57,6 +65,7 @@ class BatchSettlementChannelManager:
         self._pending_jobs: set[AutoJob] = set()
         self._draining_jobs = False
         self._auto_settle_config = AutoSettlementConfig()
+        self._quarantine = ClaimQuarantine()
 
     async def claim(self, opts: ClaimOptions | None = None) -> list[ClaimResult]:
         targets = await self._select_claim_targets(opts)
@@ -269,8 +278,16 @@ class BatchSettlementChannelManager:
         if opts is None or opts.select_claim_channels is None:
             return channels
         ctx = self._build_auto_settlement_context(now_ms())
-        selected = await _await_value(opts.select_claim_channels(channels, ctx))
-        return filter_in_network(selected, self._network)
+        selected = filter_in_network(
+            await _await_value(opts.select_claim_channels(channels, ctx)), self._network
+        )
+        selected_ids = {c.channel_id.lower() for c in selected}
+        withdraw_pending = [
+            c
+            for c in channels
+            if c.withdraw_requested_at > 0 and c.channel_id.lower() not in selected_ids
+        ]
+        return [*withdraw_pending, *selected]
 
     async def _claim_from_channels(
         self,
@@ -279,23 +296,93 @@ class BatchSettlementChannelManager:
         max_claims_per_batch: int,
         idle_secs: int | None,
     ) -> list[ClaimResult]:
-        all_claims = get_claimable_vouchers_from_channels(channels, idle_secs)
+        run_started_at = now_ms()
+        targets = self._quarantine.filter(channels)
+        all_claims = get_claimable_vouchers_from_channels(targets, idle_secs)
         if not all_claims:
             return []
+        capped = balance_capped_channel_ids(targets)
         results: list[ClaimResult] = []
         errors: list[BaseException] = []
         for i in range(0, len(all_claims), max_claims_per_batch):
-            batch = all_claims[i : i + max_claims_per_batch]
-            try:
-                result = await self._submit_claim(batch)
-                results.append(result)
-                self._pending_settle = True
-                self._update_claimed_sessions(batch)
-            except Exception as err:
-                errors.append(err)
+            await self._claim_bisecting(all_claims[i : i + max_claims_per_batch], results, errors)
+        probes = build_probe_claims(self._scheme.get_storage(), capped, run_started_at)
+        for i in range(0, len(probes), max_claims_per_batch):
+            await self._claim_bisecting(
+                probes[i : i + max_claims_per_batch], results, errors, probe=True
+            )
         if errors:
             raise BatchClaimError(errors, results)
         return results
+
+    async def _claim_bisecting(
+        self,
+        batch: list[VoucherClaim],
+        results: list[ClaimResult],
+        errors: list[BaseException],
+        probe: bool = False,
+    ) -> None:
+        """Submit a batch, splitting it when simulation fails.
+
+        With `probe`, a single claim rejected at simulation only resyncs its row. It is neither
+        reported nor retried, because the claim was a speculative uncapped attempt.
+        """
+        claim_started_at = now_ms()
+        try:
+            result = await self._submit_claim(batch)
+            results.append(result)
+            self._pending_settle = True
+            self._update_claimed_sessions(batch)
+        except Exception as err:
+            if not is_claim_simulation_failure(err):
+                errors.append(err)
+            elif len(batch) > 1:
+                mid = len(batch) // 2
+                await self._claim_bisecting(batch[:mid], results, errors, probe)
+                await self._claim_bisecting(batch[mid:], results, errors, probe)
+            else:
+                if not probe:
+                    errors.append(err)
+                try:
+                    sync = sync_unclaimable_channel(
+                        self._scheme.get_storage(),
+                        batch[0],
+                        err.response,
+                        self._network,
+                        claim_started_at=claim_started_at,
+                    )
+                except Exception as sync_err:
+                    errors.append(sync_err)
+                    if not probe:
+                        self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                    return
+                if probe:
+                    return
+                if sync.unavailable:
+                    self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                elif sync.channel is not None:
+                    await self._retry_capped_claim(sync.channel, results, errors)
+
+    async def _retry_capped_claim(
+        self,
+        channel: Channel,
+        results: list[ClaimResult],
+        errors: list[BaseException],
+    ) -> None:
+        """Submit the part of a resynced row that is still claimable, capped at the balance.
+
+        Runs once per failed claim and is not resynced or retried again if it fails.
+        """
+        claims = get_claimable_vouchers_from_channels([channel], None)
+        if not claims:
+            return
+        try:
+            results.append(await self._submit_claim(claims))
+        except Exception as err:
+            errors.append(err)
+            return
+        self._pending_settle = True
+        self._update_claimed_sessions(claims)
 
     async def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
         now = now_ms()
@@ -358,9 +445,15 @@ class BatchSettlementChannelManager:
         payment_payload = build_claim_payment_payload(
             claims, requirements, claim_authorizer_signature
         )
-        response = await self._facilitator.settle(payment_payload, requirements)
+        try:
+            response = await self._facilitator.settle(payment_payload, requirements)
+        except SettleError as err:
+            normalized = normalize_settle_error(err, self._network)
+            if normalized is not None:
+                raise normalized from err
+            raise
         if not response.success:
-            raise RuntimeError(format_facilitator_failure("Claim", response))
+            raise ClaimRejectedError(response)
         return ClaimResult(vouchers=len(claims), transaction=response.transaction)
 
     def _update_claimed_sessions(self, claims: list[VoucherClaim]) -> None:
@@ -379,6 +472,8 @@ class BatchSettlementChannelManager:
                     return current
                 next_ch = current.copy()
                 next_ch.total_claimed = str(_claimed)
+                if int(current.balance) < _claimed:
+                    next_ch.balance = str(_claimed)
                 return next_ch
 
             storage.update_channel(channel_id, update)
