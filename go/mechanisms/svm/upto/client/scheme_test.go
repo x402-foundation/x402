@@ -411,6 +411,28 @@ func TestSchemeIdentifier(t *testing.T) {
 	assert.Equal(t, "upto", NewUptoSvmScheme(newTestSigner(t)).Scheme())
 }
 
+func TestDefaultSpendControlsAllowTheNetworkStablecoin(t *testing.T) {
+	client := x402.Newx402Client()
+	client.Register(svm.SolanaDevnetCAIP2, NewUptoSvmScheme(newTestSigner(t)))
+
+	requirements := func(amount string) types.PaymentRequirements {
+		return types.PaymentRequirements{
+			Scheme:  svm.SchemeUpto,
+			Network: svm.SolanaDevnetCAIP2,
+			Asset:   svm.USDCDevnetAddress,
+			Amount:  amount,
+			PayTo:   solana.NewWallet().PublicKey().String(),
+		}
+	}
+
+	selected, err := client.SelectPaymentRequirements([]types.PaymentRequirements{requirements("1000000")})
+	require.NoError(t, err)
+	assert.Equal(t, svm.SchemeUpto, selected.Scheme)
+
+	_, err = client.SelectPaymentRequirements([]types.PaymentRequirements{requirements("1000001")})
+	require.ErrorContains(t, err, "maxAmountPerPayment")
+}
+
 // mustNewKey returns a fresh base58 private key.
 func mustNewKey(t *testing.T) string {
 	t.Helper()
