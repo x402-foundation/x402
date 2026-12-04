@@ -480,6 +480,15 @@ const V1_EVM_NETWORK_CHAIN_IDS: Record<string, number> = {
   story: 1514,
   educhain: 41923,
   "skale-base-sepolia": 324705682,
+  megaeth: 4326,
+  monad: 143,
+  "monad-testnet": 10143,
+  stable: 988,
+  "stable-testnet": 2201,
+  celo: 42220,
+  flare: 14,
+  hemi: 43111,
+  "hemi-testnet": 743111,
 };
 
 /**
