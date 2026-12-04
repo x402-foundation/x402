@@ -6,7 +6,7 @@
 
 The method belongs to the **client-submitted (payment proof)** family of `scheme_exact.md` and MUST use the `upfront` payment flow. It suits assets and networks without a transfer-with-authorization primitive, including native assets, and does not couple the payment to the payer account's sequential nonce.
 
-The payer commits funds before the resource server is bound to anything. If settlement fails or the server never delivers, the payment stays at `payTo` and this specification defines no return path. Clients SHOULD prefer an `authorization` method when a resource offers one, and SHOULD limit `transaction-proof` to resource servers they trust with the amount at stake.
+The payer commits funds before the resource server is bound to anything. If settlement fails or the server never delivers, the payment stays at `payTo` and this specification defines no return path (unless an `instrument`-mode specification defines one). Clients SHOULD prefer an `authorization` method when a resource offers one, and SHOULD limit `transaction-proof` to resource servers they trust with the amount at stake.
 
 This document defines everything common to all networks. A network adopts the method by defining the items in [Network Bindings](#network-bindings) in its own `scheme_exact_<network>.md`, as [`scheme_exact_evm.md`](./scheme_exact_evm.md#4-assettransfermethod-transaction-proof) does.
 
@@ -47,7 +47,7 @@ The method uses the standard fields and defines the `extra` fields below; a netw
 | `extra.bindingMode` | OPTIONAL, default `"signature"`. MUST be `"signature"`, `"commitment"`, or `"instrument"`, supported by the network binding and advertised by the facilitator. |
 | `extra.depositMemo` | CONDITIONAL. Used in `instrument` mode when the network binding supports a native memo or destination tag. |
 | `extra.requestBindingProfile`, `extra.requestBindingParams`, `extra.requestHash` | OPTIONAL, all three or none. The request binding, as [Request Hash](#request-hash) defines. |
-| `maxTimeoutSeconds` | The proof age bound. See [Replay and Retention](#replay-and-retention). |
+| `maxTimeoutSeconds` | The proof age bound in `signature` and `commitment` modes. See [Replay and Retention](#replay-and-retention). |
 
 A facilitator advertises the binding modes it supports on a network in `/supported`, as `kinds[].extra.bindingModes` (an array of supported mode names, such as `["signature"]` or `["signature", "commitment"]`). Resource servers choose `extra.bindingMode` from the modes advertised by their facilitator. The client MUST NOT choose or override the binding mode.
 
@@ -145,7 +145,7 @@ The facilitator MUST build `binding` from `paymentRequirements` (never from `acc
 
 ### 3. `instrument`
 
-**`instrument` mode MUST NOT be used with static `402` responses.** It suits challenges that allocate a single-use deposit instrument, such as deposit-address servers. The binding comes from the challenge, so the sender only broadcasts a plain transfer, which also admits custodial and exchange withdrawals.
+Here, a *challenge* is a `402` response issued for a single request, whereas a *static* `402` is one served unchanged to every request. **A static `402` MUST NOT carry an allocated instrument; each challenge allocates its own.** (A static `402` MAY advertise `instrument` mode with an unresolved `payTo` when the instrument is allocated per request in a later step, such as a quote.) It suits challenges that allocate a single-use deposit instrument, such as deposit-address servers. The binding comes from the challenge, so the sender only broadcasts a plain transfer, which also admits custodial and exchange withdrawals.
 
 Every challenge using `instrument` mode MUST satisfy both of the following:
 
@@ -155,7 +155,7 @@ Every challenge using `instrument` mode MUST satisfy both of the following:
    - MUST cryptographically bind the single-use instrument (`network`, `payTo`, and `extra.depositMemo` if present) to the payment terms (`asset`, `amount`, and `extra.requestHash` if present) and an expiry;
    - MUST be verified by the facilitator on `/settle` before accepting the proof.
 
-A specification that uses `instrument` mode MUST specify how the single-use instrument is allocated, the format and verification of its off-chain credential, and how the resource server matches the resolved `accepted.payTo` (and `extra.depositMemo`) on retry.
+A specification that uses `instrument` mode MUST specify how the single-use instrument is allocated, the format and verification of its off-chain credential, and how the resource server matches the resolved `accepted.payTo` (and `extra.depositMemo`, and `accepted.amount` if resolved by the challenge) on retry.
 
 ### Request Hash
 
@@ -198,40 +198,40 @@ Before broadcasting, the client MUST validate `scheme`, `network`, `asset`, `amo
 - In `commitment` mode, the client MUST generate a fresh 32-byte cryptographically random `secret` per broadcast, embed the commitment via the network binding's carrier, and retain `secret` until settlement completes.
 - In `instrument` mode, the client MUST include `extra.depositMemo` when present and MUST echo `accepted` unchanged (including its off-chain credential) on retry.
 
-After broadcasting, the client SHOULD present the payload once the transaction is included. On `settlement_pending` it SHOULD retry with the same payload until the transaction is final or the proof age bound passes, and SHOULD NOT broadcast another payment for the same request while one is pending. `duplicate_settlement` is terminal for that transaction.
+After broadcasting, the client SHOULD present the payload once the transaction is included. On `settlement_pending` it SHOULD retry with the same payload until the transaction is final or the presentation window passes (the proof age bound in `signature` and `commitment` modes, or the credential expiry in `instrument` mode), and SHOULD NOT broadcast another payment for the same request while one is pending. `duplicate_settlement` is terminal for that transaction.
 
 ## Resource Server
 
 The resource server:
 
 - MUST select `extra.bindingMode` only from modes supported by the network binding and advertised in its facilitator's `/supported` `kinds[].extra.bindingModes`.
-- MUST NOT use `instrument` mode with static `402` responses.
+- MUST NOT serve an allocated instrument in a static `402` response.
 - When it binds the request, MUST set the request binding `extra` fields from the actual request, as [Request Hash](#request-hash) defines.
 - In `signature` mode, MUST use a `payTo` that receives `asset` only through this method, unless its facilitator records the settlements of other methods to that `payTo` in the consumption store (see [Replay and Retention](#replay-and-retention)). A single-use `payTo` satisfies this automatically.
 - MUST call `/settle` with its own `paymentRequirements`, never with `accepted`.
 - MUST execute the request only after `/settle` returns `success: true`. On `settlement_pending` it MUST NOT execute the request, and returns the pending response so the client can retry.
-- MUST send every settlement for a given `payTo` to facilitators that share one consumption store (see [Replay and Retention](#replay-and-retention)).
+- MUST use a single facilitator (or facilitators sharing one consumption store) per `payTo`; if using multiple independent facilitators, assign each its own `payTo` (see [Replay and Retention](#replay-and-retention)).
 
 ## Facilitator: `/settle`
 
 The facilitator treats the payload and `accepted` as untrusted. It MUST run these checks in order, and MUST NOT record anything before step 5:
 
-1. **Structure.** `paymentRequirements` and `accepted` both carry `scheme: "exact"`, `extra.assetTransferMethod: "transaction-proof"`, `extra.paymentFlow: "upfront"`, and the same resolved `extra.bindingMode` (default `"signature"` when omitted), which MUST be supported by the network binding and facilitator. `accepted.network`, `asset`, and `amount` equal those of `paymentRequirements` in canonical encoding; in `signature` and `commitment` modes, `accepted.payTo` MUST also equal `paymentRequirements.payTo` in canonical encoding. The request binding `extra` fields are all absent or all present and well-formed in `paymentRequirements`, and equal those of `accepted`, including absence. The payload carries the fields required for the resolved `bindingMode` and is well-formed for the network. `maxTimeoutSeconds` does not exceed the facilitator's maximum proof age.
+1. **Structure.** `paymentRequirements` and `accepted` both carry `scheme: "exact"`, `extra.assetTransferMethod: "transaction-proof"`, `extra.paymentFlow: "upfront"`, and the same resolved `extra.bindingMode` (default `"signature"` when omitted), which MUST be supported by the network binding and facilitator. `accepted.network` and `accepted.asset` equal those of `paymentRequirements` in canonical encoding; in `signature` and `commitment` modes, `accepted.amount` and `accepted.payTo` MUST also equal those of `paymentRequirements` in canonical encoding. The request binding `extra` fields are all absent or all present and well-formed in `paymentRequirements`, and equal those of `accepted`, including absence. The payload carries the fields required for the resolved `bindingMode` and is well-formed for the network. In `signature` and `commitment` modes, `maxTimeoutSeconds` does not exceed the facilitator's maximum proof age.
 2. **Pre-RPC binding check.** Runs before fetching the transaction:
    - **`signature`:** Build the signature binding object from `paymentRequirements` and verify `payload.signature` against `payload.payer`.
    - **`commitment`:** Build the commitment binding object from `paymentRequirements`, decode `payload.secret`, and compute `expectedCommitment = SHA-256(UTF8(JCS(binding)) || secretBytes)`.
-   - **`instrument`:** Verify the off-chain credential in `accepted.extra` against `accepted.payTo` (and `accepted.extra.depositMemo` if present), `paymentRequirements`, and its expiry.
-3. **Transaction.** The transaction exists on `network` and succeeded. It contains a transfer of `asset` to `payTo` (using `accepted.payTo` and `accepted.extra.depositMemo` in `instrument` mode) of at least `amount`, as the network binding identifies it.
+   - **`instrument`:** Verify the off-chain credential in `accepted.extra` against `accepted.payTo` (and `accepted.extra.depositMemo` if present), `accepted.amount`, `paymentRequirements`, and its expiry.
+3. **Transaction.** The transaction exists on `network` and succeeded. It contains a transfer of `asset` to `payTo` of at least `amount` (using `accepted.payTo`, `accepted.extra.depositMemo` if present, and `accepted.amount` in `instrument` mode), as the network binding identifies it.
    - In `signature` mode, the transfer's debited account MUST equal `payload.payer`.
    - In `commitment` mode, the transaction MUST carry a 32-byte commitment extracted via the network binding's carrier that equals `expectedCommitment`.
-   - Its block time is within the proof age bound.
+   - In `signature` and `commitment` modes, its block time is within the proof age bound.
 4. **Finality.** If the transaction is included but not yet final, return `success: false` with `errorReason: "settlement_pending"`, `transaction` set to `payload.transactionId` and `network` set to `network`. Nothing is recorded, so a retry runs again from step 1.
 5. **Claim.** Atomically insert the consumption key. If the key already exists, return `duplicate_settlement`.
 6. **Respond.** Return the receipt.
 
 The proof is not self-verifying: step 3 depends on reading the network. The claim is the final step and a single atomic insert, so no in-flight state exists and an attempt that terminates abnormally leaves nothing to release. Of two concurrent presentations with the same consumption key, exactly one succeeds.
 
-On success, `transaction` is `payload.transactionId` and `payer` is the debited account (authenticated in `signature` mode; observed onchain in `commitment` and `instrument` modes):
+On success, `transaction` is `payload.transactionId` and `payer` is the debited account (authenticated in `signature` mode; observed onchain in `commitment` and `instrument` modes). An `instrument`-mode specification that defines a further finality stage MAY define `SettlementResponse`'s `network` and `transaction` to identify that stage's settlement:
 
 ```json
 {
@@ -247,20 +247,22 @@ On success, `transaction` is `payload.transactionId` and `payer` is the debited 
 - **Consumption key.** Defined by the binding mode, with `network` as the CAIP-2 identifier and all other values in canonical encoding.
   - **`signature` and `commitment`:** `network + ":" + payload.transactionId`. A transaction pays for at most one request, even if it contains several matching transfers.
   - **`instrument`:** `network + ":" + accepted.payTo`, followed by `":" + accepted.extra.depositMemo` when present. The instrument pays for at most one request, however many transactions pay it. A further transfer to a consumed instrument is overpayment (see [Amount](#amount)).
-- **Store.** The consumption store MUST be restart-durable and support an atomic insert that fails if the key exists. All facilitator instances settling for the same `payTo` MUST share it. An in-memory store is not compliant: the network has no spent marker for a transaction identifier.
-- **Proof age bound.** A proof is presentable while `now <= blockTime + maxTimeoutSeconds + skew`, where `blockTime` is the time of the including block and `skew` is the facilitator's clock-skew allowance, defaulting to 60 seconds.
-- **Retention.** A facilitator configures a maximum proof age and MUST reject `maxTimeoutSeconds` above it. It MUST retain each consumed key until at least `blockTime + maxProofAge + skew`. After that every presentation fails the proof age bound, so dropping the key cannot make the proof presentable again. An `instrument` key MUST instead be retained until at least the expiry of the instrument's off-chain credential plus `skew`, since a later transaction to the same instrument has a fresh `blockTime`; after the credential expires, step 2 rejects every presentation.
+- **Store.** The consumption store MUST be restart-durable and support an atomic insert that fails if the key exists. All instances of a facilitator settling for the same `payTo` MUST share it. Because independent facilitators do not share a store, a resource server MUST assign a separate `payTo` to each independent facilitator. An in-memory store is not compliant: the network has no spent marker for a transaction identifier.
+- **Proof age bound.** Applies in `signature` and `commitment` modes: a proof is presentable while `now <= blockTime + maxTimeoutSeconds + skew`, where `blockTime` is the time of the including block and `skew` is the facilitator's clock-skew allowance, defaulting to 60 seconds. In `instrument` mode, the off-chain credential's expiry bounds presentation instead.
+- **Retention.** In `signature` and `commitment` modes, a facilitator configures a maximum proof age, MUST reject `maxTimeoutSeconds` above it, and MUST retain each consumed key until at least `blockTime + maxProofAge + skew`; after that every presentation fails the proof age bound, so dropping the key cannot make the proof presentable again. In `instrument` mode, a consumed key MUST be retained until at least the expiry of the instrument's off-chain credential plus `skew`; after the credential expires, step 2 rejects every presentation.
 - **Other methods.** In `signature` mode, a settlement made by another method, such as `eip3009` or `permit2`, produces a transfer of `asset` from `payer` to `payTo` that this method's transfer check accepts. A facilitator that settles another method to a `payTo` it also serves under `signature` mode MUST insert the consumption key of each transaction it submits to that `payTo` into the same store, when it submits the transaction. Otherwise a payer could pay once by the other method and present the same transaction here for a second request. (`commitment` mode prevents this via the onchain commitment, and `instrument` mode prevents it via the single-use instrument.)
 
 Resource servers SHOULD set `maxTimeoutSeconds` to cover broadcast, finality and presentation; network bindings state the expected finality latency. Replay of a proof can only cause duplicate delivery. It cannot move funds, because the facilitator submits nothing.
 
 ## Amount
 
-The transfer to `payTo` MUST be at least `amount`. Overpayment is accepted and grants no additional resource or credit. A transfer below `amount` is rejected with `invalid_exact_transaction_proof_insufficient_amount`. In both cases the funds are at `payTo`: this specification defines no return path, and clients MUST NOT assume one exists. Any refund is a separate arrangement with the resource server.
+The transfer to `payTo` MUST be at least `amount`. Overpayment is accepted and grants no additional resource or credit. A transfer below `amount` is rejected with `invalid_exact_transaction_proof_insufficient_amount`. In both cases the funds are at `payTo`: this specification defines no return path (unless an `instrument`-mode specification defines one), and clients MUST NOT assume one exists. Any refund is otherwise a separate arrangement with the resource server.
 
 ## Finality and Failure
 
 The network binding defines the finality event. The facilitator owns the confirmation-depth policy and applies it in step 4.
+
+A specification that uses `instrument` mode MAY define a further finality stage after step 4, such as crediting by the instrument's operator. Until it is reached, the facilitator returns `settlement_pending` and records nothing. The specification defines that stage's failures and any return path.
 
 If the transaction fails onchain or is dropped before inclusion, no value reached `payTo` and the client MAY pay again with a new transaction. A transaction removed by a reorganization after the resource executed is a loss the facilitator's depth policy accepts.
 
@@ -273,10 +275,10 @@ Facilitators MUST use these `errorReason` values. Network bindings reuse them an
 | `invalid_exact_transaction_proof_payload` | A payload field is missing, unexpected for the binding mode, or malformed for the network. |
 | `invalid_exact_transaction_proof_payment_flow` | `extra.paymentFlow` is missing or not `upfront`. |
 | `invalid_exact_transaction_proof_binding_mode` | `extra.bindingMode` is unknown, unsupported by the network or facilitator, or differs between `paymentRequirements` and `accepted`. |
-| `invalid_exact_transaction_proof_requirements_mismatch` | `accepted.network`, `asset`, `amount`, or (in `signature` and `commitment` modes) `payTo` differs from `paymentRequirements`. |
+| `invalid_exact_transaction_proof_requirements_mismatch` | `accepted.network`, `asset`, or (in `signature` and `commitment` modes) `amount` or `payTo` differs from `paymentRequirements`. |
 | `invalid_exact_transaction_proof_request_binding` | Only some of the request binding fields are present in `paymentRequirements`, one is malformed, or the profile is unsupported. |
 | `invalid_exact_transaction_proof_request_mismatch` | `accepted.extra.requestHash`, `requestBindingProfile` or `requestBindingParams` differs from `paymentRequirements`, or is present in only one of them. |
-| `invalid_exact_transaction_proof_max_timeout` | `maxTimeoutSeconds` exceeds the facilitator's maximum proof age. |
+| `invalid_exact_transaction_proof_max_timeout` | In `signature` and `commitment` modes, `maxTimeoutSeconds` exceeds the facilitator's maximum proof age. |
 | `invalid_exact_transaction_proof_signature` | In `signature` mode, `signature` does not verify for `payer` over the binding bytes. This includes a signature made over a different request hash. |
 | `invalid_exact_transaction_proof_commitment` | In `commitment` mode, the transaction carries no commitment, or its commitment does not match `SHA-256(UTF8(JCS(binding)) \|\| secretBytes)`. |
 | `invalid_exact_transaction_proof_credential` | In `instrument` mode, the off-chain credential is missing, expired, invalid, or does not bind the instrument and terms. |
@@ -284,7 +286,7 @@ Facilitators MUST use these `errorReason` values. Network bindings reuse them an
 | `invalid_exact_transaction_proof_transaction_failed` | The transaction failed onchain. |
 | `invalid_exact_transaction_proof_transfer_mismatch` | The transaction contains no matching transfer of `asset` to `payTo` (from `payer` in `signature` mode, or with `depositMemo` in `instrument` mode). |
 | `invalid_exact_transaction_proof_insufficient_amount` | The transfer to `payTo` is below `amount`. |
-| `invalid_exact_transaction_proof_expired` | The block time is outside the proof age bound. |
+| `invalid_exact_transaction_proof_expired` | In `signature` and `commitment` modes, the block time is outside the proof age bound. |
 | `duplicate_settlement` | The consumption key exists, or the insert lost a concurrent race. |
 | `settlement_pending` | The transaction is included but not yet final (core §9). |
 
@@ -293,7 +295,7 @@ Facilitators MUST use these `errorReason` values. Network bindings reuse them an
 - **Payer pays first.** The client commits funds before the resource server is bound. A failure after a successful transfer, such as a store outage or a server that never calls `/settle`, leaves the client charged without the resource.
 - **Presenter authentication.** Without presenter authentication, any observer of the network could claim a payment or call `/settle` first to lock out the real payer. All three binding modes prevent this: `signature` requires a signature from the debited account, `commitment` requires the off-chain preimage `secret` of the onchain hash commitment, and `instrument` requires an off-chain credential bound to a single-use instrument. A plaintext onchain nonce or memo alone does not suffice.
 - **`payer` semantics across modes.** In `signature` mode, `payer` is cryptographically authenticated as controlling the debited account. In `commitment` and `instrument` modes, `payer` in `SettlementResponse` identifies the debited account observed onchain for reconciliation, not that the presenter holds its signing key.
-- **Bearer payload.** Until consumed or expired, a complete payload (including `secret` in `commitment` mode, or `accepted`'s off-chain credential in `instrument` mode) is valid in anyone's hands, for its bound request or, without request binding, for any request at the same terms. Clients MUST send it only to the resource server, over an authenticated transport.
+- **Bearer payload.** Until consumed or expired, a complete payload (including `secret` in `commitment` mode, or `accepted`'s off-chain credential in `instrument` mode) is valid in anyone's hands, for its bound request or, without request binding, for any request at the same terms. Clients MUST send it only to the resource server, over a confidential, server-authenticated transport (such as HTTPS).
 - **Custodial senders.** Exchange and custodial withdrawals cannot produce `signature` proofs or embed arbitrary `commitment` hashes, so only `instrument` mode can serve them, and only when the challenge allocates the single-use `payTo` (or a shared `payTo` with a native `depositMemo` where the network supports it) and its off-chain credential.
 - **Shared `payTo`.** Under `signature` mode, a payer could present any other transfer it made to `payTo` within the proof age bound, including one already settled by another x402 method. The dedicated `payTo` rule in [Resource Server](#resource-server) and the other-methods rule in [Replay and Retention](#replay-and-retention) close this.
 - **Reorganizations.** A transaction below a sufficient depth can be reverted after the resource executed. The depth policy is the facilitator's risk choice.

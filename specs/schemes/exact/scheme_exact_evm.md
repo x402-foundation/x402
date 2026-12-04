@@ -336,7 +336,7 @@ The method is client-submitted and MUST use the `upfront` payment flow. The faci
 | `payer`, `payTo`, `asset` | 20-byte address as `0x`-prefixed lowercase hex. |
 | Native ETH | `asset` is the [ERC-7528](https://eips.ethereum.org/EIPS/eip-7528) address `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. |
 
-Wire values MAY use EIP-55 checksum casing. Implementations MUST lowercase them for binding objects and the consumption key, which is `eip155:<chainId>:<transactionId>`.
+Wire values MAY use EIP-55 checksum casing. Implementations MUST lowercase them for binding objects and consumption keys.
 
 ### Supported Binding Modes
 
@@ -357,12 +357,12 @@ This covers EOAs, EIP-7702 accounts and smart contract accounts such as ERC-4337
 
 ### Transfer Identification
 
-The transaction receipt `status` MUST be `1`. Let `expectedPayTo` be `paymentRequirements.payTo` in `signature` mode, or `accepted.payTo` in `instrument` mode. Then:
+The transaction receipt `status` MUST be `1`. Let `expectedPayTo` and `expectedAmount` be `paymentRequirements.payTo` and `paymentRequirements.amount` in `signature` mode, or `accepted.payTo` and `accepted.amount` in `instrument` mode. Then:
 
-- **ERC-20**: the receipt MUST contain a `Transfer(address indexed from, address indexed to, uint256 value)` log emitted by `asset` with `to == expectedPayTo` and `value >= amount`. In `signature` mode, the log's `from` MUST equal `payload.payer`; in `instrument` mode, the log's `from` is reported as `payer` in `SettlementResponse`. Using the log's `from` rather than `tx.from` ensures transfers executed by smart accounts through bundlers or relayers qualify.
+- **ERC-20**: the receipt MUST contain a `Transfer(address indexed from, address indexed to, uint256 value)` log emitted by `asset` with `to == expectedPayTo` and `value >= expectedAmount`. In `signature` mode, the log's `from` MUST equal `payload.payer`; in `instrument` mode, the log's `from` is reported as `payer` in `SettlementResponse`. Using the log's `from` rather than `tx.from` ensures transfers executed by smart accounts through bundlers or relayers qualify.
 - **Native ETH**:
-  - **Top-level transfer** (always accepted): `tx.to == expectedPayTo` and `tx.value >= amount`. In `signature` mode, `tx.from` MUST equal `payload.payer`; in `instrument` mode, `tx.from` is reported as `payer`. Covers EOAs and EIP-7702 accounts that send the top-level transaction themselves, using only `eth_getTransactionByHash` and `eth_getTransactionReceipt`.
-  - **Internal transfer** (accepted only when `paymentRequirements.extra.internalNativeTransfers` is `true`): when the top-level check does not match, the facilitator inspects the transaction's execution call trace (e.g. `debug_traceTransaction` with `callTracer`, or `trace_transaction`). The trace MUST contain a `CALL` frame (`DELEGATECALL` and `CALLCODE` MUST NOT match) with `to == expectedPayTo` and `value >= amount` (and `from == payload.payer` in `signature` mode), such that neither that frame nor any ancestor call frame reverted. In `instrument` mode, the matching frame's `from` is reported as `payer`. Requiring the full ancestor path to succeed handles contracts such as ERC-4337 `EntryPoint`, where `receipt.status` can be `1` even though an inner `UserOperation` reverted.
+  - **Top-level transfer** (always accepted): `tx.to == expectedPayTo` and `tx.value >= expectedAmount`. In `signature` mode, `tx.from` MUST equal `payload.payer`; in `instrument` mode, `tx.from` is reported as `payer`. Covers EOAs and EIP-7702 accounts that send the top-level transaction themselves, using only `eth_getTransactionByHash` and `eth_getTransactionReceipt`.
+  - **Internal transfer** (accepted only when `paymentRequirements.extra.internalNativeTransfers` is `true`): when the top-level check does not match, the facilitator inspects the transaction's execution call trace (e.g. `debug_traceTransaction` with `callTracer`, or `trace_transaction`). The trace MUST contain a `CALL` frame (`DELEGATECALL` and `CALLCODE` MUST NOT match) with `to == expectedPayTo` and `value >= expectedAmount` (and `from == payload.payer` in `signature` mode), such that neither that frame nor any ancestor call frame reverted. In `instrument` mode, the matching frame's `from` is reported as `payer`. Requiring the full ancestor path to succeed handles contracts such as ERC-4337 `EntryPoint`, where `receipt.status` can be `1` even though an inner `UserOperation` reverted.
 
 ### `extra.internalNativeTransfers`
 
