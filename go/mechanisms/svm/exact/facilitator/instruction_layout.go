@@ -80,9 +80,8 @@ type partitionedInstructions struct {
 	memoCount int
 }
 
-// ReferencesFeePayer reports whether inst invokes or lists feePayer. It compares
-// the keys the message has loaded and skips indexes into unresolved lookup
-// tables: the fee payer is a static signer, so no lookup-table entry can hold it.
+// ReferencesFeePayer reports whether inst invokes or lists feePayer.
+// Unresolved lookup-table indexes are skipped: the fee payer is a static signer.
 func ReferencesFeePayer(tx *solana.Transaction, inst solana.CompiledInstruction, feePayer solana.PublicKey) bool {
 	keys := tx.Message.AccountKeys
 	for _, idx := range append([]uint16{inst.ProgramIDIndex}, inst.Accounts...) {
@@ -93,12 +92,6 @@ func ReferencesFeePayer(tx *solana.Transaction, inst solana.CompiledInstruction,
 	return false
 }
 
-// partitionProtocolInstructions finds the protocol instructions (ComputeLimit,
-// ComputePrice, TransferChecked, optional Memo(s), in that relative order) by
-// identity. Protocol instructions must not reference the fee payer. Permitted
-// Lighthouse assertion variants may appear anywhere as guards. Any other program,
-// a duplicate or out-of-order protocol instruction, or a missing transfer returns
-// an error whose message is the invalid reason.
 func partitionProtocolInstructions(
 	tx *solana.Transaction, instructions []solana.CompiledInstruction, feePayer solana.PublicKey,
 ) (*partitionedInstructions, error) {
