@@ -125,21 +125,28 @@ function applyWriteHeadHeaders(res: Response, args: WriteHeadArgs): BufferedWrit
   const [statusCode, statusMessageOrHeaders] = args;
   const hasStatusMessage = typeof statusMessageOrHeaders === "string";
   const headers = hasStatusMessage ? args[2] : (args[2] ?? statusMessageOrHeaders);
+  const entries: [name: string, value: OutgoingHttpHeader][] = [];
   if (Array.isArray(headers)) {
-    // A flat [name, value, ...] list replaces earlier headers of the same name and keeps its
-    // own repeats.
     for (let i = 0; i < headers.length; i += 2) {
-      res.removeHeader(String(headers[i]));
-    }
-    for (let i = 0; i < headers.length; i += 2) {
-      const value = headers[i + 1];
-      res.appendHeader(String(headers[i]), typeof value === "number" ? String(value) : value);
+      entries.push([String(headers[i]), headers[i + 1]]);
     }
   } else if (headers) {
     for (const [name, value] of Object.entries(headers)) {
       if (value !== undefined) {
-        res.setHeader(name, value);
+        entries.push([name, value]);
       }
+    }
+  }
+  // The call replaces earlier headers of the same name and keeps its own repeats: a flat
+  // [name, value, ...] list may repeat a name, an object may spell one in two letter cases.
+  const seen = new Set<string>();
+  for (const [name, value] of entries) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) {
+      res.appendHeader(name, typeof value === "number" ? String(value) : value);
+    } else {
+      res.setHeader(name, value);
+      seen.add(key);
     }
   }
   return hasStatusMessage ? [statusCode, statusMessageOrHeaders] : [statusCode];

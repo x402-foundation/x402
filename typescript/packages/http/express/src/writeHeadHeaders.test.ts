@@ -172,6 +172,18 @@ describe("express end-to-end: headers passed to res.writeHead()", () => {
     expect(response.headers.get("X-Source")).toBe("cache, origin");
   });
 
+  it("keeps both values of an object header named in two letter cases", async () => {
+    const response = await payAndFetch(
+      await startApp((_req, res) => {
+        res.writeHead(200, { "Set-Cookie": "session=1", "set-cookie": "theme=dark" });
+        res.end("paid content");
+      }, settled),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Set-Cookie")).toBe("session=1, theme=dark");
+  });
+
   it("replays a call without headers", async () => {
     const response = await payAndFetch(
       await startApp((_req, res) => {
