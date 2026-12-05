@@ -58,6 +58,22 @@ import {
 } from "../../src/utils";
 import { buildExactPaymentTransaction } from "./helpers/signedTransaction";
 
+// Payloads built from a challenge without a lastValidBlockHeight fetch their
+// blockhash; keep that fetch offline.
+vi.mock("../../src/utils", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../src/utils")>()),
+  createRpcClient: vi.fn(() => ({
+    getLatestBlockhash: () => ({
+      send: async () => ({
+        value: {
+          blockhash: "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k",
+          lastValidBlockHeight: 150n,
+        },
+      }),
+    }),
+  })),
+}));
+
 vi.mock("@solana-program/token-2022", async importOriginal => {
   const actual = await importOriginal<typeof import("@solana-program/token-2022")>();
   return { ...actual, fetchMint: vi.fn() };

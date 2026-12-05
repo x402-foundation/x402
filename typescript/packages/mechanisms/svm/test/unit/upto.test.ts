@@ -25,6 +25,22 @@ import { fetchMint } from "@solana-program/token-2022";
 import type { PaymentPayload, PaymentRequirements, SupportedKind } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
+// Payloads built from a challenge without a lastValidBlockHeight fetch their
+// blockhash; keep that fetch offline.
+vi.mock("../../src/utils", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../src/utils")>()),
+  createRpcClient: vi.fn(() => ({
+    getLatestBlockhash: () => ({
+      send: async () => ({
+        value: {
+          blockhash: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          lastValidBlockHeight: 150n,
+        },
+      }),
+    }),
+  })),
+}));
+
 vi.mock("@solana-program/token-2022", async importOriginal => {
   const actual = await importOriginal<typeof import("@solana-program/token-2022")>();
   return {

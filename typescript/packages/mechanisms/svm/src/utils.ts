@@ -312,10 +312,10 @@ export function createRpcClient(
  *
  * Prefers a server-provided blockhash carried in the 402 challenge
  * (`extra.recentBlockhash` + `extra.lastValidBlockHeight`) so the client needn't
- * fetch its own. When the challenge carries a `lastValidBlockHeight`, the hint is
- * used only while the current block height is below it. Falls back to fetching a
- * blockhash from `rpc` when the challenge omits it, contains a malformed value, or
- * carries an expired one.
+ * fetch its own. The hint is used only with a positive `lastValidBlockHeight` that
+ * the current block height is still below. Otherwise the blockhash is fetched from
+ * `rpc`, including when the hint is missing or malformed, its height is missing or
+ * invalid, or the height read fails.
  *
  * @param rpc - RPC client used for the fallback fetch
  * @param requirements - The payment requirements (challenge) being paid
@@ -341,12 +341,11 @@ export async function resolveBlockhash(
           lastValidBlockHeight = BigInt(lastValid);
         }
 
-        if (lastValidBlockHeight === 0n) {
-          return { blockhash: provided as Blockhash, lastValidBlockHeight };
-        }
-        const blockHeight = await rpc.getBlockHeight().send();
-        if (blockHeight < lastValidBlockHeight) {
-          return { blockhash: provided as Blockhash, lastValidBlockHeight };
+        if (lastValidBlockHeight > 0n) {
+          const blockHeight = await rpc.getBlockHeight().send();
+          if (blockHeight < lastValidBlockHeight) {
+            return { blockhash: provided as Blockhash, lastValidBlockHeight };
+          }
         }
       }
     } catch {

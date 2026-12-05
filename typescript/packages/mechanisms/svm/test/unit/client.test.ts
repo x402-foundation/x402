@@ -12,6 +12,22 @@ import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
 import { getCachedMintMetadata } from "../../src/mint-cache";
 import { resolveBlockhash } from "../../src/utils";
 
+// Payloads built from a challenge without a lastValidBlockHeight fetch their
+// blockhash; keep that fetch offline.
+vi.mock("../../src/utils", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../src/utils")>()),
+  createRpcClient: vi.fn(() => ({
+    getLatestBlockhash: () => ({
+      send: async () => ({
+        value: {
+          blockhash: "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k",
+          lastValidBlockHeight: 150n,
+        },
+      }),
+    }),
+  })),
+}));
+
 vi.mock("@solana-program/token-2022", async importOriginal => {
   const actual = await importOriginal<typeof import("@solana-program/token-2022")>();
   return {
@@ -296,22 +312,26 @@ describe("resolveBlockhash", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
-  it("uses a valid blockhash when lastValidBlockHeight is absent or malformed", async () => {
+  it.each([
+    ["absent", undefined],
+    ["non-numeric", "not-a-height"],
+    ["zero", "0"],
+    ["negative", -1],
+    ["fractional", 12345.5],
+  ])("fetches a blockhash when lastValidBlockHeight is %s", async (_name, lastValid) => {
     const { rpc, send, sendBlockHeight } = createBlockhashRpc();
 
-    const missingHeight = await resolveBlockhash(
+    const result = await resolveBlockhash(
       rpc as never,
-      requirementsWithRecentBlockhash(PROVIDED_BLOCKHASH) as never,
-    );
-    const malformedHeight = await resolveBlockhash(
-      rpc as never,
-      requirementsWithRecentBlockhash(PROVIDED_BLOCKHASH, "not-a-height") as never,
+      requirementsWithRecentBlockhash(PROVIDED_BLOCKHASH, lastValid) as never,
     );
 
-    expect(missingHeight.lastValidBlockHeight).toBe(0n);
-    expect(malformedHeight.lastValidBlockHeight).toBe(0n);
+    expect(result).toEqual({
+      blockhash: FALLBACK_BLOCKHASH,
+      lastValidBlockHeight: 67890n,
+    });
     expect(sendBlockHeight).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("accepts a safe-integer lastValidBlockHeight", async () => {
