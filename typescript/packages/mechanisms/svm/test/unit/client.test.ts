@@ -33,18 +33,23 @@ function getRegisteredNetworks(client: x402Client, version: number): string[] {
 const PROVIDED_BLOCKHASH = "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k";
 const FALLBACK_BLOCKHASH = "5Tx8F3jgSHx21CbtjwmdaKPLM5tWmreWAnPrbqHomSJF";
 
-function createBlockhashRpc() {
+function createBlockhashRpc(blockHeight: bigint | Error = 12000n) {
   const send = vi.fn().mockResolvedValue({
     value: {
       blockhash: FALLBACK_BLOCKHASH,
       lastValidBlockHeight: 67890n,
     },
   });
+  const sendBlockHeight =
+    blockHeight instanceof Error
+      ? vi.fn().mockRejectedValue(blockHeight)
+      : vi.fn().mockResolvedValue(blockHeight);
   const rpc = {
     getLatestBlockhash: () => ({ send }),
+    getBlockHeight: () => ({ send: sendBlockHeight }),
   };
 
-  return { rpc, send };
+  return { rpc, send, sendBlockHeight };
 }
 
 function requirementsWithRecentBlockhash(
@@ -242,8 +247,8 @@ describe("ExactSvmScheme", () => {
 });
 
 describe("resolveBlockhash", () => {
-  it("uses a valid server-provided blockhash without an RPC call", async () => {
-    const { rpc, send } = createBlockhashRpc();
+  it("uses an unexpired server-provided blockhash without fetching one", async () => {
+    const { rpc, send, sendBlockHeight } = createBlockhashRpc();
 
     const result = await resolveBlockhash(
       rpc as never,
@@ -254,11 +259,45 @@ describe("resolveBlockhash", () => {
       blockhash: PROVIDED_BLOCKHASH,
       lastValidBlockHeight: 12345n,
     });
+    expect(sendBlockHeight).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["past", 12346n],
+    ["at", 12345n],
+  ])(
+    "fetches a blockhash when the block height is %s lastValidBlockHeight",
+    async (_name, height) => {
+      const { rpc, send } = createBlockhashRpc(height);
+
+      const result = await resolveBlockhash(
+        rpc as never,
+        requirementsWithRecentBlockhash(PROVIDED_BLOCKHASH, "12345") as never,
+      );
+
+      expect(result).toEqual({
+        blockhash: FALLBACK_BLOCKHASH,
+        lastValidBlockHeight: 67890n,
+      });
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("fetches a blockhash when the block height read fails", async () => {
+    const { rpc, send } = createBlockhashRpc(new Error("rpc down"));
+
+    const result = await resolveBlockhash(
+      rpc as never,
+      requirementsWithRecentBlockhash(PROVIDED_BLOCKHASH, "12345") as never,
+    );
+
+    expect(result.blockhash).toBe(FALLBACK_BLOCKHASH);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("uses a valid blockhash when lastValidBlockHeight is absent or malformed", async () => {
-    const { rpc, send } = createBlockhashRpc();
+    const { rpc, send, sendBlockHeight } = createBlockhashRpc();
 
     const missingHeight = await resolveBlockhash(
       rpc as never,
@@ -271,6 +310,7 @@ describe("resolveBlockhash", () => {
 
     expect(missingHeight.lastValidBlockHeight).toBe(0n);
     expect(malformedHeight.lastValidBlockHeight).toBe(0n);
+    expect(sendBlockHeight).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
 
