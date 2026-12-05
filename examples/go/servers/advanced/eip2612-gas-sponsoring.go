@@ -22,7 +22,7 @@ const eip2612DefaultPort = "4021"
 // doesn't have an existing Permit2 approval, the facilitator will use
 // the client's EIP-2612 permit signature to approve Permit2 on-chain
 // as part of the settlement transaction.
-func eip2612GasSponsoringExample() {
+func main() {
 	_ = godotenv.Load()
 
 	facilitatorURL := os.Getenv("FACILITATOR_URL")
@@ -43,7 +43,9 @@ func eip2612GasSponsoringExample() {
 	}
 
 	evmNetwork := x402.Network("eip155:84532")
-	facilitatorClient := x402http.NewHTTPFacilitatorClient(facilitatorURL)
+	facilitatorClient := x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{
+		URL: facilitatorURL,
+	})
 
 	// Build EIP-2612 gas sponsoring extension declaration
 	eip2612Ext := eip2612gassponsor.DeclareEip2612GasSponsoringExtension()
@@ -53,7 +55,7 @@ func eip2612GasSponsoringExample() {
 	}
 
 	// Define routes with Permit2 + EIP-2612 gas sponsoring
-	routes := x402http.RouteConfig{
+	routes := x402http.RoutesConfig{
 		// This endpoint uses Permit2 and advertises EIP-2612 gas sponsoring
 		"GET /premium-data": {
 			Accepts: x402http.PaymentOptions{
