@@ -17,7 +17,7 @@ arrived over IBC (`ibc/<hash>`), such as USDC from Noble.
 
 `network` is the CAIP-2 identifier in the `cosmos` namespace:
 `cosmos:<chain-id>`, e.g. `cosmos:cosmoshub-4`, `cosmos:osmosis-1`,
-`cosmos:aether-testnet-1`.
+`cosmos:aether-1`.
 
 ## PaymentRequirements
 
