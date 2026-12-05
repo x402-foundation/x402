@@ -206,6 +206,39 @@ func TestManifestCannotLiftPayoutProofMismatch(t *testing.T) {
 	}
 }
 
+func TestUnknownVersionDoesNotRequireV1Fields(t *testing.T) {
+	input := vectorInput(t, "valid-v7-warm")
+	text := `{"v":2}`
+	input.ManifestText = &text
+	input.PayoutProof = BindingVerified
+	got, state := checkResult(t, input, "not-checked", "unsupported-version")
+	if got.Binding != BindingVerified || got.Rollback != "not-checked" || !reflect.DeepEqual(state, input.Client) {
+		t.Fatalf("unexpected fallback or state: %+v %+v", got, state)
+	}
+}
+
+func TestSelectorGrammar(t *testing.T) {
+	for _, tt := range []struct{ selector, outcome, reason string }{
+		{"s_1", "verified", ""},
+		{"K1", "refused-origin", "kid-outside-origin"},
+		{"s1\\n", "refused-origin", "kid-outside-origin"},
+	} {
+		t.Run(tt.selector, func(t *testing.T) {
+			input := vectorInput(t, "valid-v7-warm")
+			text := strings.Replace(*input.ManifestText, "s1._x402key", tt.selector+"._x402key", 1)
+			input.ManifestText = &text
+			if tt.outcome == "verified" {
+				for name, records := range input.DNS {
+					delete(input.DNS, name)
+					input.DNS[strings.Replace(name, "s1._x402key", tt.selector+"._x402key", 1)] = records
+				}
+				resign(t, &input)
+			}
+			checkResult(t, input, tt.outcome, tt.reason)
+		})
+	}
+}
+
 func TestDNSRecords(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -258,12 +291,12 @@ func TestDNSRecords(t *testing.T) {
 			for k := range d {
 				d[k][0] = "v=x402key1; alg=Ed25519; k=***"
 			}
-		}, "refused-signature", "bad-signature"},
+		}, "refused-signature", "bad-key"},
 		{"short key", func(d map[string][]string) {
 			for k := range d {
 				d[k][0] = "v=x402key1; alg=Ed25519; k=AA"
 			}
-		}, "refused-signature", "bad-signature"},
+		}, "refused-signature", "bad-key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -406,7 +439,7 @@ func TestMLDSAKeyEncodings(t *testing.T) {
 	for key := range input.DNS {
 		input.DNS[key] = []string{"v=x402key1; alg=ML-DSA-65; k=AA; min=7"}
 	}
-	checkResult(t, input, "refused-signature", "bad-signature")
+	checkResult(t, input, "refused-signature", "bad-key")
 	input = vectorInput(t, "mldsa65-key-hash-mismatch")
 	checkResult(t, input, "refused-signature", "key-hash-mismatch")
 	input = vectorInput(t, "mldsa65-tampered")

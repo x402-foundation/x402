@@ -13,6 +13,8 @@ go run .
 
 The runner checks all 41 v1.3.0 vectors, including each verdict and client-state transition in the three-step case. It prints every case and exits with `0` for a complete pass, `1` for a conformance failure, or `2` for invalid arguments or fixtures. No cases are skipped, including ML-DSA-65.
 
+The verifier also passes all 79 cases in the proposed v1.4.0 suite at `f80b4f1` (SHA-256 `efcd371f8ece325496a8818c7e68e8b9043b283067f49163b71e759dbf238008`). That candidate is not yet released, so the bundled fixture remains v1.3.0.
+
 To check another compatible suite:
 
 ```sh

@@ -28,7 +28,7 @@ func TestStrictJSON(t *testing.T) {
 		{"leading zero", `01`, errJSON}, {"NaN", `NaN`, errJSON},
 		{"unknown fractional field", `{"unknown":[1.1]}`, errSchema},
 		{"depth limit", strings.Repeat("[", maxDepth+2) + "0" + strings.Repeat("]", maxDepth+2), errJSON},
-		{"size limit", `"` + strings.Repeat("a", maxManifestBytes) + `"`, errJSON},
+		{"size limit", `"` + strings.Repeat("a", maxManifestBytes) + `"`, errTooLarge},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

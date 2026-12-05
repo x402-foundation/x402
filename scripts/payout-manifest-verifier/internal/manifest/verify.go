@@ -69,7 +69,7 @@ type Result struct {
 var (
 	networkPattern   = regexp.MustCompile(`^[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}$`)
 	assetPattern     = regexp.MustCompile(`^[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}/[-a-z0-9]{3,8}:[-.%a-zA-Z0-9]{1,128}(/[-.%a-zA-Z0-9]{1,78})?$`)
-	selectorPattern  = regexp.MustCompile(`^[a-z0-9-]{1,63}$`)
+	selectorPattern  = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
 	evmPattern       = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 	base64Pattern    = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
 	timestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$`)
@@ -92,13 +92,16 @@ func Verify(input Input) (Result, State, error) {
 	if err != nil {
 		return finish("refused-malformed", err.Error(), "")
 	}
+	if m.kind != '{' || m.object["v"].kind != 'i' {
+		return finish("refused-malformed", "schema", "")
+	}
+	if m.object["v"].number != 1 {
+		return finish("not-checked", "unsupported-version", "")
+	}
 	if !validSchema(m) {
 		return finish("refused-malformed", "schema", "")
 	}
 	f := m.object
-	if f["v"].number != 1 {
-		return finish("not-checked", "unsupported-version", "")
-	}
 	origin, host, err := resourceOrigin(input.Request.Resource)
 	if err != nil {
 		return Result{}, state, err
@@ -106,7 +109,13 @@ func Verify(input Input) (Result, State, error) {
 	if f["origin"].text != origin {
 		return finish("refused-origin", "origin-mismatch", "")
 	}
-	kid := strings.ToLower(f["kid"].text)
+	kid := f["kid"].text
+	for _, c := range kid {
+		if c > 127 {
+			return finish("refused-origin", "kid-outside-origin", "")
+		}
+	}
+	kid = strings.ToLower(kid)
 	suffix := "._x402key." + host
 	selector, underOrigin := strings.CutSuffix(kid, suffix)
 	if !underOrigin || !selectorPattern.MatchString(selector) {
@@ -368,8 +377,8 @@ func decodeBase64(text string) ([]byte, error) {
 func keyBytes(record keyRecord, supplied string) ([]byte, string) {
 	if !record.hashed {
 		key, err := decodeBase64(record.key)
-		if err != nil {
-			return nil, "bad-signature"
+		if err != nil || len(key) != keyLength(record.algorithm) {
+			return nil, "bad-key"
 		}
 		return key, ""
 	}
@@ -385,6 +394,13 @@ func keyBytes(record keyRecord, supplied string) ([]byte, string) {
 		return nil, "key-hash-mismatch"
 	}
 	return key, ""
+}
+
+func keyLength(algorithm string) int {
+	if algorithm == "Ed25519" {
+		return ed25519.PublicKeySize
+	}
+	return mldsa65.PublicKeySize
 }
 
 func verifySignature(algorithm string, key, signature, message []byte) bool {

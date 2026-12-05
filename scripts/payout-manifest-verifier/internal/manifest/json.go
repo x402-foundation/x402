@@ -20,6 +20,7 @@ var (
 	errJSON      = errors.New("invalid-json")
 	errDuplicate = errors.New("duplicate-key")
 	errSchema    = errors.New("schema")
+	errTooLarge  = errors.New("too-large")
 )
 
 // value preserves JSON types and number tokens without float64 conversion.
@@ -33,7 +34,10 @@ type value struct {
 }
 
 func parse(text string) (value, error) {
-	if len(text) > maxManifestBytes || !utf8.ValidString(text) || !json.Valid([]byte(text)) || !validSurrogates(text) {
+	if len(text) > maxManifestBytes {
+		return value{}, errTooLarge
+	}
+	if !utf8.ValidString(text) || !json.Valid([]byte(text)) || !validSurrogates(text) {
 		return value{}, errJSON
 	}
 	decoder := json.NewDecoder(strings.NewReader(text))
