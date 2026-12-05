@@ -26,6 +26,8 @@ arrived over IBC (`ibc/<hash>`), such as USDC from Noble.
 - `payTo`: a bech32 account address on the chain.
 - `extra` (optional): `symbol` and `decimals` for display. A facilitator's
   `/supported` kind may state `feeDenom` and `feePayer: "payer"`.
+- `extra.settlementId`: set by the resource server in the settle request
+  only, never in the `PaymentRequired` response (Settlement, "The claim").
 - `extra.splits`: not implemented by this binding. A facilitator MUST reject
   requirements carrying a non-empty `splits` array, and does not advertise
   splits in `/supported`.
@@ -131,25 +133,48 @@ The facilitator refuses the payment, with the reason in brackets, unless all of 
 The fee amount is the payer's concern. A node refuses a fee below its
 minimum gas price at broadcast, which is reported as `..._fee`.
 
-## Settlement
+Settlement
+A payment is consumed at most once: across every instance that can settle it, at most one settlement of a given transaction succeeds. The chain does not provide this. Its sequence check lets the transaction be included only once, but a CheckTx code of 0 only says the node that answered had not seen it, and once it is included any number of callers polling GetTx see code 0. Two settlements of the same payload, broadcast through two nodes, would each succeed. Exclusivity comes from a claim the settling parties share.
 
-The facilitator verifies again and then broadcasts the transaction
-(`BroadcastTx`, sync mode). A non-zero `CheckTx` code is a failure, and
-its `SettleResponse` names no `transaction`. That includes a node refusing
-a transaction it already holds (in its mempool or cache), which is what a
-second settlement of the same payment sees after another settlement
-broadcast it first: the payment belongs to the settlement that broadcast
-it, and a resource server must not serve on another's broadcast. After a
-successful broadcast the facilitator polls `GetTx` by hash until the
-transaction is in a block, or until `maxTimeoutSeconds` passes, which
-gives `invalid_transaction_state`. Success requires the transaction's code
-to be 0. `transaction` in the `SettleResponse` is the uppercase hex
-SHA-256 of the `TxRaw` bytes, the hash the chain indexes it by.
+The claim
+The settling party is the facilitator, or a resource server that settles in process. Before it broadcasts, it MUST atomically create a claim on the key (network, transaction hash) in a claim store, where the transaction hash is the uppercase hex SHA-256 of the TxRaw bytes. The claim store MUST be:
 
-A facilitator should settle a given transaction at most once, so one
-payment can't be used for two responses. The chain's sequence check
-enforces this once the transaction is included, but a facilitator should
-also deduplicate payments in flight.
+shared by every instance that can settle a payment to the same payTo on the same network, whichever facilitator, process or host it runs on;
+atomic: of two concurrent attempts to create the same key, exactly one succeeds (a unique key, compare-and-set, or a single writer);
+durable: a claim, and every change to its state, is stored before the step that depends on it (the broadcast, the response), and survives a restart.
+The claim is bound to the settlement it was made for. It records:
+
+the settlement id, an opaque string of at most 64 bytes chosen by the resource server for this paid request and reused on every retry of it. A resource server that settles through a facilitator passes it as paymentRequirements.extra.settlementId in the settle request. A facilitator MUST refuse a settle request without one (invalid_payment_requirements).
+the intent: the SHA-256 of the paymentRequirements being settled, in canonical JSON (RFC 8785).
+the state: pending (claimed, outcome unknown), settled (included with code 0), or failed (cannot be included).
+Keying by the transaction hash is enough. Success requires that exact transaction to be included, and the chain includes at most one transaction per account sequence, so any re-encoding of the same payment that hashes differently can't also succeed.
+
+Settling
+Look the key up in the claim store.
+No claim: verify the payment (Verification), then create the claim with the request's settlement id and intent, in state pending. If another attempt created it first, go back to 1. Otherwise continue at 3.
+The claim exists with a different settlement id or intent: go to 2.
+The claim exists with the same settlement id and intent (the original caller retrying): reconcile it (4) and return its outcome. It is not verified again: once the transaction is included, verification refuses it (step 8), and the claim's outcome is what counts.
+Fail with invalid_exact_cosmos_settlement_claimed, naming no transaction. This holds in every state, pending included: an unknown outcome is never handed to a new claimant.
+Broadcast the transaction (BroadcastTx, sync mode). A non-zero CheckTx code other than "already in the mempool or cache" means the transaction was refused: mark the claim failed and fail. "Already known" is not a failure here: it can be this claim's own earlier broadcast. Go to 4.
+Reconcile: poll GetTx by hash.
+Included with code 0: mark the claim settled.
+Included with another code: mark it failed.
+Not found (asked of a node that indexes transactions): it can still be included only while the payer's account sequence is not past the transaction's and its timeout_height, if set, is not reached. While it can, rebroadcast the same bytes and keep polling. Once it can't, mark the claim failed.
+maxTimeoutSeconds passes first: the claim stays pending, and the settlement fails with invalid_transaction_state. A retry with the same settlement id reconciles it again; no other settlement id ever can.
+Respond. Success, with transaction set to the hash, only for a claim in state settled, and only to its own settlement id.
+A resource server serves the resource only on a successful SettleResponse for its own settlement id. Its own retry, after a timeout or a crash, is the same settle request again, with the same settlement id and requirements. A resource server that must recover across its own restarts stores the settlement id with the request before it settles.
+
+Routing
+A resource server MUST send every settlement for a given (network, payTo) to instances that share one claim store. It MUST NOT settle the same payTo through facilitators that don't share a claim store, nor fall back from one to another. A facilitator that runs more than one instance for a payTo MUST share the claim store between them, or run one. Two resource servers paid to the same payTo (the same payee and price on different routes) are covered by the same rule: their settlements share one claim store, so a payment for one can't also settle the other.
+
+Conformance
+An implementation demonstrates, with two settling instances sharing one claim store and broadcasting through two different RPC nodes:
+
+Concurrent callers: the same payment settled concurrently on both instances under two settlement ids. Exactly one succeeds; the other fails with invalid_exact_cosmos_settlement_claimed and names no transaction, before and after inclusion.
+One caller, two instances: the same settlement id on both instances concurrently. Both return the same outcome, and only the claim's outcome.
+Crash and retry: an instance stops after creating the claim and before recording the outcome, once before the broadcast and once after inclusion. After a restart, a retry with the original settlement id returns the chain's outcome (success iff the transaction was included with code 0), and a different settlement id is refused throughout.
+Durability: a settled claim is still settled after every instance restarts, and the payment can't be settled again.
+
 
 ## Appendix
 
