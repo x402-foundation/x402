@@ -35,7 +35,7 @@ arrived over IBC (`ibc/<hash>`), such as USDC from Noble.
 ```json
 {
   "scheme": "exact",
-  "network": "cosmos:aether-testnet-1",
+  "network": "cosmos:aether-1",
   "amount": "250000",
   "asset": "uaeth",
   "payTo": "aether1e6r6g8mat6aqax9l29wwmrfhp52hjzrpwevqqq9tcj0lm8egdhjs9q44xl",
