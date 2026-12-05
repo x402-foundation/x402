@@ -210,7 +210,7 @@ Available hooks:
 
 - `OnBeforeVerify` — Run before verification (can abort)
 - `OnAfterVerify` — Run after verification returns a result (can abort)
-- `OnVerifyFailure` — Run when verification fails (can recover)
+- `OnVerifyFailure` — Run when verification returns an error (can recover)
 - `OnBeforeSettle` — Run before settlement (can abort)
 - `OnAfterSettle` — Run after successful settlement
 - `OnSettleFailure` — Run when settlement fails (can recover)

@@ -31,9 +31,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	evmPayeeAddress := os.Getenv("EVM_ADDRESS")
+	evmPayeeAddress := os.Getenv("EVM_PAYEE_ADDRESS")
 	if evmPayeeAddress == "" {
-		fmt.Println("EVM_ADDRESS is required")
+		fmt.Println("EVM_PAYEE_ADDRESS is required")
 		os.Exit(1)
 	}
 
@@ -46,13 +46,6 @@ func main() {
 	facilitatorClient := x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{
 		URL: facilitatorURL,
 	})
-
-	// Build EIP-2612 gas sponsoring extension declaration
-	eip2612Ext := eip2612gassponsor.DeclareEip2612GasSponsoringExtension()
-	extensions := make(map[string]interface{})
-	for k, v := range eip2612Ext {
-		extensions[k] = v
-	}
 
 	// Define routes with Permit2 + EIP-2612 gas sponsoring
 	routes := x402http.RoutesConfig{
@@ -72,7 +65,7 @@ func main() {
 					},
 				},
 			},
-			Extensions: extensions,
+			Extensions: eip2612gassponsor.DeclareEip2612GasSponsoringExtension(),
 		},
 	}
 

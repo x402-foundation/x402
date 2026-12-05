@@ -68,7 +68,7 @@ func main() {
 			fmt.Printf("🟢 After verify hook - IsValid: %v\n", ctx.Result.IsValid)
 			return nil, nil
 		}).
-		// Hook 3: Verify Failure - Called when payment verification fails
+		// Hook 3: Verify Failure - Called when payment verification returns an error
 		// Can recover from failure by returning &VerifyFailureHookResult{Recovered: true, Result: ...}
 		OnVerifyFailure(func(ctx x402.VerifyFailureContext) (*x402.VerifyFailureHookResult, error) {
 			fmt.Printf("🔴 Verify failure hook - Error: %v\n", ctx.Error)
