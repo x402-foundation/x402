@@ -164,6 +164,18 @@ func main() {
 		}
 		result, err := facilitator.Settle(ctx, payload, requirements)
 		if err != nil {
+			var settleErr *x402.SettleError
+			if errors.As(err, &settleErr) {
+				writeJSON(w, http.StatusOK, x402.SettleResponse{
+					Success:      false,
+					ErrorReason:  settleErr.ErrorReason,
+					ErrorMessage: settleErr.ErrorMessage,
+					Payer:        settleErr.Payer,
+					Transaction:  settleErr.Transaction,
+					Network:      settleErr.Network,
+				})
+				return
+			}
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
