@@ -326,12 +326,14 @@ func (s *facilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context, tx
 	for i := 0; i < 60; i++ {
 		receipt, err := s.client.TransactionReceipt(ctx, hash)
 		if err == nil && receipt != nil {
-			return &evmmech.TransactionReceipt{
+			out := &evmmech.TransactionReceipt{
 				Status:      uint64(receipt.Status),
 				BlockNumber: receipt.BlockNumber.Uint64(),
 				TxHash:      receipt.TxHash.Hex(),
 				Logs:        receipt.Logs,
-			}, nil
+			}
+			out.SetMinedGas(receipt.GasUsed, receipt.EffectiveGasPrice)
+			return out, nil
 		}
 		select {
 		case <-ctx.Done():
