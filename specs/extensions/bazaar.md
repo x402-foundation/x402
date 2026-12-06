@@ -268,6 +268,14 @@ The `info.input` object describes how to call the endpoint or tool.
 | `queryParams` | object | No | Query parameter examples |
 | `headers` | object | No | Custom header examples |
 
+#### HTTP Input Example Aliases
+
+Object-valued `info.input.body` and `info.input.queryParams` examples MUST contain at most one field name for each logical parameter. When an endpoint accepts multiple names for the same parameter, the publisher MUST select a name that the endpoint actually consumes when called with the advertised example and omit the other aliases. Alias relationships and the selected name MUST be determined from the endpoint's request-handling behavior, not inferred from JSON member order or schema validity.
+
+For example, if an endpoint reads `q` before falling back to `query` or `text`, publish `{"q": "hello"}` rather than `{"q": "hello", "query": "hello", "text": "hello"}` in `body` or `queryParams`. A client editing a shadowed alias could otherwise receive a successful response for an unchanged parameter. If later handler logic overrides that selection, the publisher must account for that behavior when choosing the example's field name.
+
+This requirement applies to published examples; endpoints MAY continue to accept aliases. Schema validation alone cannot establish which fields the endpoint consumes.
+
 #### MCP Tools
 
 | Field | Type | Required | Description |
