@@ -8,7 +8,7 @@ import { encodePaymentSignatureHeader } from "@x402/core/http";
 import type { Network, PaymentRequired } from "@x402/core/types";
 
 import { Spinner } from "./Spinner";
-import { getNetworkDisplayName, isTestnetNetwork, SOLANA_NETWORK_REFS } from "../paywallUtils";
+import { getNetworkDisplayName, getSolanaWalletChain, isTestnetNetwork } from "../paywallUtils";
 import { resolveFaucetUrl } from "../faucetUrls";
 import {
   getSolanaSignTransactionFeature,
@@ -60,8 +60,7 @@ export function SolanaPaywall({ paymentRequired, onSuccessfulResponse }: SolanaP
   const tokenName = (firstRequirement.extra?.name as string) || "USDC";
   const testnet = isTestnetNetwork(network);
 
-  const isMainnet = network.includes(SOLANA_NETWORK_REFS.MAINNET);
-  const targetChain = isMainnet ? ("solana:mainnet" as const) : ("solana:devnet" as const);
+  const targetChain = getSolanaWalletChain(network);
 
   const { usdcBalance, formattedBalance, isFetchingBalance, refreshBalance, resetBalance } =
     useSolanaBalance({
