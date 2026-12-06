@@ -98,6 +98,8 @@ export type FacilitatorEvmSigner = {
   }): Promise<{
     status: string;
     logs?: readonly Log[];
+    gasUsed?: bigint;
+    effectiveGasPrice?: bigint;
   }>;
   getCode(args: { address: `0x${string}` }): Promise<`0x${string}` | undefined>;
   simulateCalls?(args: {
