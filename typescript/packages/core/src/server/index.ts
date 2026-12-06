@@ -61,6 +61,7 @@ export {
 export type { SettleResponseCoreSnapshot } from "./hookPolicy";
 
 export { HTTPFacilitatorClient } from "../http/httpFacilitatorClient";
+export { LocalFacilitatorClient } from "./localFacilitatorClient";
 export type { FacilitatorClient, FacilitatorConfig } from "../http/httpFacilitatorClient";
 export {
   FacilitatorResponseError,

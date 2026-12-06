@@ -65,6 +65,17 @@ export class CashSchemeNetworkClient implements SchemeNetworkClient {
  */
 export class CashSchemeNetworkFacilitator implements SchemeNetworkFacilitator {
   readonly scheme = "cash";
+  readonly caipFamily = "x402:*";
+
+  /**
+   * Get the facilitator's signer addresses for the supported kinds endpoint.
+   *
+   * @param _ - The network identifier
+   * @returns The mock cash facilitator signer
+   */
+  getSigners(_: string): string[] {
+    return ["cash-facilitator"];
+  }
 
   /**
    * Get mechanism-specific extra data for the supported kinds endpoint.
