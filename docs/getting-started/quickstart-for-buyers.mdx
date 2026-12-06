@@ -760,6 +760,16 @@ By default, the x402 client only pays recognized USD-pegged assets (e.g. USDC) a
 
 Spend controls run before any custom policies and before the payment payload is signed. For interactive approval flows (e.g. prompting the user), use [`onBeforePaymentCreation`](/advanced-concepts/lifecycle-hooks) hooks instead.
 
+#### What spend controls do not check
+
+Spend controls are a ceiling, not a price check. Under the ceiling, the client pays the amount the server's `402` declares.
+
+* **No price expectation.** The selected requirement's amount (`amount` in v2, `maxAmountRequired` in v1) is taken as the price. It is not compared with an earlier quote for the same resource, a catalog listing, or what your application expected, so a misconfigured or dishonest server can charge up to `maxAmountPerPayment` on every call.
+* **Per payment, not cumulative.** The cap limits one payment, not the number of payments or their total.
+* **Per client instance.** Two processes, or two agents sharing a wallet, do not share a limit.
+
+If you know what a resource should cost, compare the selected requirement's amount with it in an [`onBeforePaymentCreation`](/advanced-concepts/lifecycle-hooks#client-hooks) hook and abort on a mismatch. An offer above the cap never reaches that hook: it is filtered out first, and if none is left the client throws before any hook runs. Limits on totals, across restarts, or across processes need state outside a single call: keep it in your own hook, or see [third-party utilities](/dev-tools/third-party-extensions#third-party-utilities).
+
 ### Payment Schemes
 
 The examples above use the simplest fixed-price scheme. If a resource advertises a different scheme in its 402 response, register that scheme for the same network namespace:
