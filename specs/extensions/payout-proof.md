@@ -98,7 +98,13 @@ proves:
 - `signer` MUST be an address the domain proves at its deciding level: a DNS proof when any exists, otherwise one
   of the file's own `payTo` entries. Only `0x` signers are defined (EIP-191).
 - A list with no signature, a signature that doesn't verify, or an unproven `signer` MUST be ignored, and SHOULD be
-  reported. At most 256 addresses. An address in both the host's own proofs and the list is the host's own.
+  reported. At most 256 addresses: a longer list is invalid as a whole, never cut short by the client, and an
+  address a relay leaves out reads as if no list named it.
+- The host's own addresses are its proof set at the deciding level (DNS proofs when any exist, otherwise the
+  file's `payTo` entries), not every wallet it holds. An address in both that set and the list is the host's own.
+- A relay SHOULD re-sign the list when its membership changes. The age rule (Client verification, step 5) applies to lists as to
+  proofs: never ignored for age alone, and past a client's own maximum age the listed addresses read `absent`,
+  never `mismatch`.
 - There is no host-wide relay flag: the relay's own routes keep the full check, and only listed addresses are
   treated differently.
 
