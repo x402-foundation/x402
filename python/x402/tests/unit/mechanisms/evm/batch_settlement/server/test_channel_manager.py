@@ -30,11 +30,7 @@ try:
         BatchSettlementEvmScheme,
         BatchSettlementEvmSchemeServerConfig,
     )
-    from x402.mechanisms.evm.batch_settlement.server.storage import (
-        Channel,
-        InMemoryChannelStorage,
-        PendingRequest,
-    )
+    from x402.mechanisms.evm.batch_settlement.storage import Channel, InMemoryChannelStorage
     from x402.mechanisms.evm.batch_settlement.types import ChannelConfig
     from x402.mechanisms.evm.batch_settlement.utils import compute_channel_id
     from x402.schemas import (
@@ -75,7 +71,6 @@ def _channel(
     balance: str = "1000",
     charged: str = "0",
     claimed: str = "0",
-    pending: PendingRequest | None = None,
 ) -> Channel:
     cid = compute_channel_id(config, NETWORK)
     return Channel(
@@ -87,8 +82,14 @@ def _channel(
         balance=balance,
         total_claimed=claimed,
         last_request_timestamp=int(time.time() * 1000),
-        pending_request=pending,
     )
+
+
+def _hold(scheme: BatchSettlementEvmScheme, channel: Channel) -> None:
+    """Mark ``channel`` as having a request in flight."""
+    lock = scheme.get_lock_storage()
+    assert lock is not None
+    assert lock.acquire(channel.channel_id, "p", 10_000) is True
 
 
 class _FakeFacilitator:
@@ -337,18 +338,47 @@ class TestSyncRefund:
         assert fac.calls == []
 
     def test_filters_channels_with_live_pending(self):
-        future_ms = int(time.time() * 1000) + 10_000
-        ch = _channel(
-            _channel_config(),
-            balance="500",
-            charged="100",
-            pending=PendingRequest(
-                pending_id="p", signed_max_claimable="100", expires_at=future_ms
-            ),
-        )
-        cm, _, fac = _make_sync_manager(seed_channels=[ch])
+        ch = _channel(_channel_config(), balance="500", charged="100")
+        cm, scheme, fac = _make_sync_manager(seed_channels=[ch])
+        _hold(scheme, ch)
         assert cm.refund([ch.channel_id]) == []
         assert fac.calls == []
+
+    def test_refund_keeps_row_when_channel_became_held(self):
+        ch = _channel(_channel_config(), balance="500", charged="100")
+        holder: dict = {}
+
+        class _HoldingFacilitator(_FakeFacilitator):
+            def settle(self, payload, requirements):
+                _hold(holder["scheme"], ch)
+                return super().settle(payload, requirements)
+
+        fac = _HoldingFacilitator(
+            SettleResponse(success=True, transaction="0xref", network=NETWORK)
+        )
+        cm, scheme, _ = _make_sync_manager(seed_channels=[ch], facilitator=fac)
+        holder["scheme"] = scheme
+
+        assert len(cm.refund([ch.channel_id])) == 1
+        assert scheme.get_storage().get(ch.channel_id) is not None
+
+    def test_refund_rejected_in_facilitator_managed_mode(self):
+        scheme = BatchSettlementEvmScheme(
+            RECEIVER, BatchSettlementEvmSchemeServerConfig(voucher_store_mode="facilitator")
+        )
+        cm = BatchSettlementChannelManagerSync(
+            ChannelManagerConfigSync(
+                scheme=scheme,
+                facilitator=_FakeFacilitator(),
+                receiver=RECEIVER,
+                token=TOKEN,
+                network=NETWORK,
+            )
+        )
+        with pytest.raises(RuntimeError, match="facilitator-managed"):
+            cm.refund()
+        with pytest.raises(RuntimeError, match="facilitator-managed"):
+            cm.refund_idle_channels(60)
 
     def test_refund_executes_and_deletes_channel(self):
         ch = _channel(_channel_config(), balance="500", charged="100")
@@ -382,15 +412,12 @@ class TestSyncRefund:
 class TestSyncRefundIdleChannels:
     def test_skips_zero_balance_and_live_pending(self):
         ch_empty = _channel(_channel_config("01"), balance="0")
-        future_ms = int(time.time() * 1000) + 10_000
-        ch_pending = _channel(
-            _channel_config("02"),
-            balance="500",
-            pending=PendingRequest("p", "0", future_ms),
-        )
+        ch_pending = _channel(_channel_config("02"), balance="500")
+        ch_pending.last_request_timestamp = int(time.time() * 1000) - 120_000
         ch_old = _channel(_channel_config("03"), balance="500")
         ch_old.last_request_timestamp = int(time.time() * 1000) - 120_000
-        cm, _, fac = _make_sync_manager(seed_channels=[ch_empty, ch_pending, ch_old])
+        cm, scheme, fac = _make_sync_manager(seed_channels=[ch_empty, ch_pending, ch_old])
+        _hold(scheme, ch_pending)
         results = cm.refund_idle_channels(60)
         assert len(results) == 1
         assert results[0].channel == ch_old.channel_id
@@ -626,9 +653,15 @@ class _UnclaimableAsyncFacilitator(_FakeAsyncFacilitator):
 
 
 def _unclaimable_fixture() -> tuple[Channel, Channel, Channel]:
-    good1 = _channel(_channel_config("01"), charged="100")
-    bad = _channel(_channel_config("02"), charged="500")
-    good2 = _channel(_channel_config("03"), charged="300")
+    # Storage lists channels sorted by id, so assign roles in that order to keep the bad row
+    # between the two good rows regardless of how the ids hash.
+    first, middle, last = sorted(
+        (_channel_config(salt) for salt in ("01", "02", "03")),
+        key=lambda config: compute_channel_id(config, NETWORK),
+    )
+    good1 = _channel(first, charged="100")
+    bad = _channel(middle, charged="500")
+    good2 = _channel(last, charged="300")
     return good1, bad, good2
 
 

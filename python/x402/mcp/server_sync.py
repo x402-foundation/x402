@@ -136,7 +136,11 @@ def _process_paid_tool_call_sync(
     )
     if payment_payload is None:
         return _create_payment_required_result_sync(
-            resource_server, tool_name, config, "Payment required to access this tool"
+            resource_server,
+            tool_name,
+            config,
+            "Payment required to access this tool",
+            transport_context=transport_context,
         )
 
     resource_info = build_tool_resource_info(tool_name, config.resource)
@@ -159,7 +163,11 @@ def _process_paid_tool_call_sync(
     payment_requirements = resource_server.find_matching_requirements(accepts, payment_payload)
     if payment_requirements is None:
         return _create_payment_required_result_sync(
-            resource_server, tool_name, config, "No matching payment requirements found"
+            resource_server,
+            tool_name,
+            config,
+            "No matching payment requirements found",
+            transport_context=transport_context,
         )
 
     validate_extensions = getattr(resource_server, "validate_extensions", None)
@@ -171,6 +179,8 @@ def _process_paid_tool_call_sync(
                 tool_name,
                 config,
                 getattr(extension_result, "invalid_reason", None) or "Payment verification failed",
+                transport_context=transport_context,
+                payment_payload=payment_payload,
             )
 
     ext_map = config.extensions or {}
@@ -205,7 +215,14 @@ def _process_paid_tool_call_sync(
 
     if not verify_result.is_valid:
         reason = verify_result.invalid_reason or "Payment verification failed"
-        return _create_payment_required_result_sync(resource_server, tool_name, config, reason)
+        return _create_payment_required_result_sync(
+            resource_server,
+            tool_name,
+            config,
+            reason,
+            transport_context=transport_context,
+            payment_payload=payment_payload,
+        )
 
     skip_handler = getattr(verify_result, "skip_handler", None)
     if isinstance(skip_handler, SkipHandlerDirective):
@@ -381,6 +398,7 @@ def _process_paid_tool_call_sync(
                 tool_name,
                 config,
                 "Execution blocked by hook",
+                transport_context=transport_context,
             )
 
         try:
@@ -625,6 +643,9 @@ def _create_payment_required_result_sync(
     tool_name: str,
     config: SyncPaymentWrapperConfig,
     error_message: str,
+    *,
+    transport_context: Any = None,
+    payment_payload: Any = None,
 ) -> MCPToolResult:
     """Create a 402 payment required result (sync)."""
     resource_info = build_tool_resource_info(tool_name, config.resource)
@@ -632,12 +653,22 @@ def _create_payment_required_result_sync(
     # Snapshot so wrapper config stays a stable match baseline across tool calls.
     accepts = snapshot_payment_requirements_list(config.accepts)
 
-    payment_required = resource_server.create_payment_required_response(
-        accepts,
-        resource_info,
-        error_message,
-        config.extensions,
-    )
+    try:
+        payment_required = resource_server.create_payment_required_response(
+            accepts,
+            resource_info,
+            error_message,
+            config.extensions,
+            transport_context,
+            payment_payload,
+        )
+    except TypeError:
+        payment_required = resource_server.create_payment_required_response(
+            accepts,
+            resource_info,
+            error_message,
+            config.extensions,
+        )
 
     payment_required_dict = (
         payment_required.model_dump(by_alias=True, exclude_none=True)

@@ -45,9 +45,15 @@ class BatchSettlementEvmFacilitatorConfig:
             case-insensitive) the facilitator will call to deploy an undeployed (ERC-6492
             counterfactual) smart wallet before an ERC-3009 deposit.  An empty list
             (the default) denies all factory deployment.
+        delegated_refund: When True, the facilitator signs a refund that carries no
+            ``refundAuthorizerSignature`` with ``authorizer_signer``. Only enable it when
+            ``/settle`` callers are authenticated out of band: ``/settle`` does not
+            authenticate who asked for the refund. Requires ``authorizer_signer``.
+            Advertised as ``delegatedRefund`` in ``/supported``. Defaults to False.
     """
 
     eip6492_allowed_factories: list[str] = field(default_factory=list)
+    delegated_refund: bool = False
 
 
 class BatchSettlementEvmFacilitator:
@@ -71,20 +77,22 @@ class BatchSettlementEvmFacilitator:
                 `claimWithSignature` authorizations. When provided, the facilitator
                 advertises its address as `receiverAuthorizer` in `/supported` and
                 signs a missing claim signature with this key. A refund without
-                `refundAuthorizerSignature` is rejected. Omit it so no
-                `receiverAuthorizer` is advertised and servers supply their own
-                claim signatures.
+                `refundAuthorizerSignature` is rejected unless `config.delegated_refund`
+                is set. Omit it so no `receiverAuthorizer` is advertised and servers
+                supply their own claim signatures.
             config: Optional configuration (e.g. ERC-6492 factory allowlist).
-            pending_store: Optional store letting a retried deposit settle reconcile against
-                an already-broadcast transaction instead of re-verifying and re-broadcasting
-                (see settlement_pending). Only the deposit settle path consults this store;
-                claim/settle/refund are single-signature onchain calls with no equivalent
-                broadcast-then-reconcile flow. Defaults to a fresh in-memory store when
-                omitted.
+            pending_store: Optional store letting a retried deposit or refund settle
+                reconcile against an already-broadcast transaction instead of re-verifying
+                and re-broadcasting (see settlement_pending). Claim and settle are
+                idempotent onchain and do not consult it. Defaults to a fresh in-memory
+                store when omitted.
         """
+        cfg = config or BatchSettlementEvmFacilitatorConfig()
+        if cfg.delegated_refund and authorizer_signer is None:
+            raise ValueError("delegated_refund requires an authorizer_signer")
         self._signer = signer
         self._authorizer_signer = authorizer_signer
-        cfg = config or BatchSettlementEvmFacilitatorConfig()
+        self._delegated_refund = cfg.delegated_refund
         self._eip6492_allowed_factories = list(cfg.eip6492_allowed_factories)
         self._pending_store: PendingSettlementStore = (
             pending_store or InMemoryPendingSettlementStore()
@@ -93,7 +101,10 @@ class BatchSettlementEvmFacilitator:
     def get_extra(self, network: str) -> dict | None:
         if self._authorizer_signer is None:
             return None
-        return {"receiverAuthorizer": self._authorizer_signer.address}
+        return {
+            "receiverAuthorizer": self._authorizer_signer.address,
+            "delegatedRefund": self._delegated_refund,
+        }
 
     def get_signers(self, network: str) -> list[str]:
         return list(self._signer.get_addresses())
@@ -191,6 +202,8 @@ class BatchSettlementEvmFacilitator:
                 requirements,
                 self._authorizer_signer,
                 data_suffix=data_suffix,
+                delegated_refund=self._delegated_refund,
+                pending_store=self._pending_store,
             )
 
         if is_settle_payload(raw):
