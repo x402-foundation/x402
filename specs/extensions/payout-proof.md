@@ -98,7 +98,7 @@ proves:
 - `signer` MUST be an address the domain proves at its deciding level: a DNS proof when any exists, otherwise one
   of the file's own `payTo` entries. Only `0x` signers are defined (EIP-191).
 - A list with no signature, a signature that doesn't verify, or an unproven `signer` MUST be ignored, and SHOULD be
-  reported. At most 256 addresses: a longer list is invalid as a whole, checked before any address in it is read and
+  reported. At most 256 addresses, counted as listed: a longer list is invalid as a whole, checked before any address in it is read and
   never cut short by the client, and an
   address a relay leaves out reads as if no list named it.
 - The host's own addresses are its proof set at the deciding level (DNS proofs when any exist, otherwise the
@@ -132,7 +132,8 @@ file's `domain`).
 - **Forwarded list:** EIP-191 over `x402 payout forwarding\n\nDomain: <domain>\nIssued: <YYYY-MM-DD>\nForwarded:`
   followed by one address per line, built in this order: lower-case the `0x` addresses (others stay exact), remove
   duplicates, then sort by UTF-8 bytes (checksummed addresses can sort differently, so lower-casing comes first).
-  No trailing newline. Any change to the list means re-signing it.
+  Removing duplicates is normalization, not a validity rule: a list that repeats an address verifies against the
+  same signature as the list without the repeat. No trailing newline. Any change to the list means re-signing it.
 - **SVM (proposed):** Ed25519 over the same message, base58, verified against the address.
 
 The signature is made once, offline, by the payout wallet. Receiving x402 payments never needs that key on the
