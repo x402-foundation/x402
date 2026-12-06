@@ -338,9 +338,7 @@ func handlePaymentError(c *gin.Context, response *x402http.HTTPResponseInstructi
 	c.Status(response.Status)
 
 	// Set headers
-	for key, value := range response.Headers {
-		c.Header(key, value)
-	}
+	x402http.ApplyPaymentResponseHeaders(c.Writer.Header(), response.Headers)
 
 	// Send response body
 	contentType := response.Headers["Content-Type"]
@@ -418,9 +416,7 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 						result.PaymentPayload,
 						writer.Header(),
 					)
-					for key, value := range headers {
-						c.Header(key, value)
-					}
+					x402http.ApplyPaymentResponseHeaders(c.Writer.Header(), headers)
 					panic(rec)
 				}
 			}()
@@ -443,9 +439,7 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 			result.PaymentPayload,
 			writer.Header(),
 		)
-		for key, value := range headers {
-			c.Header(key, value)
-		}
+		x402http.ApplyPaymentResponseHeaders(c.Writer.Header(), headers)
 		// Write captured response
 		c.Writer.WriteHeader(writer.statusCode)
 		_, _ = c.Writer.Write(writer.body.Bytes())
@@ -471,9 +465,7 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 	if !settleResult.Success {
 		x402http.RestoreHeaders(c.Writer.Header(), preHandlerHeaders)
 		// Always set PAYMENT-RESPONSE header on settlement failure
-		for key, value := range settleResult.Headers {
-			c.Header(key, value)
-		}
+		x402http.ApplyPaymentResponseHeaders(c.Writer.Header(), settleResult.Headers)
 		switch {
 		case config.ErrorHandler != nil:
 			errorReason := settleResult.ErrorReason
@@ -491,9 +483,7 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 	}
 
 	// Add settlement headers
-	for key, value := range settleResult.Headers {
-		c.Header(key, value)
-	}
+	x402http.ApplyPaymentResponseHeaders(c.Writer.Header(), settleResult.Headers)
 	c.Header("Cache-Control", x402http.WithPrivateCacheControl(c.Writer.Header().Get("Cache-Control")))
 
 	// Call settlement handler if configured
