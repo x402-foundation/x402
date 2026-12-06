@@ -1,3 +1,3 @@
 kind: fixed
-body: 'The built-in paywall now writes `appName`, `appLogo` and `currentUrl` as JavaScript strings instead of HTML-escaping them inside the `<script>`. A paid browser request to a URL with more than one query parameter (`?a=1&b=2`) was retried as `?a=1&amp;b=2`, so the handler lost the parameters after `&`.'
+body: 'The built-in paywall no longer HTML-escapes `appName`, `appLogo` and `currentUrl`. After payment, a browser request to `?a=1&b=2` was retried as `?a=1&amp;b=2`, so the handler lost every query parameter after the first.'
 time: 2026-12-06T12:00:00Z

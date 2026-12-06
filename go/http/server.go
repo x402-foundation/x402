@@ -1451,12 +1451,12 @@ func (s *x402HTTPResourceServer) generatePaywallHTML(paymentRequired x402.Paymen
 		};
 	</script>`,
 		string(requirementsJSON),
-		scriptString(appName),
-		scriptString(appLogo),
+		marshalJSString(appName),
+		marshalJSString(appLogo),
 		displayAmount,
 		testnet,
 		displayAmount,
-		scriptString(currentURL),
+		marshalJSString(currentURL),
 		marshalURLMap(faucetURLs),
 		marshalURLMap(rpcURLs),
 	)
@@ -1544,12 +1544,12 @@ func injectPaywallConfig(template string, paymentRequired types.PaymentRequired,
 		};
 	</script>`,
 		string(requirementsJSON),
-		scriptString(appName),
-		scriptString(appLogo),
+		marshalJSString(appName),
+		marshalJSString(appLogo),
 		displayAmount,
 		testnet,
 		displayAmount,
-		scriptString(currentURL),
+		marshalJSString(currentURL),
 		marshalURLMap(faucetURLs),
 		marshalURLMap(rpcURLs),
 	)
@@ -1557,9 +1557,8 @@ func injectPaywallConfig(template string, paymentRequired types.PaymentRequired,
 	return strings.Replace(template, "</head>", configScript+"\n</head>", 1)
 }
 
-// scriptString encodes s as a JS string literal for an inline <script>.
-// json.Marshal escapes <, > and & so the value cannot close the element.
-func scriptString(s string) string {
+// marshalJSString renders s as a JS string literal; json.Marshal escapes <, > and & so it cannot close the <script>.
+func marshalJSString(s string) string {
 	encoded, _ := json.Marshal(s)
 	return string(encoded)
 }
