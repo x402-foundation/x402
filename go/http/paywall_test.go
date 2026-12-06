@@ -1,6 +1,8 @@
 package http
 
 import (
+	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -380,4 +382,43 @@ func TestInjectPaywallConfig(t *testing.T) {
 			t.Errorf("expected rpcUrls: undefined in output, got %q", got)
 		}
 	})
+}
+
+func TestPaywallConfigKeepsStringValues(t *testing.T) {
+	paymentReq := makePaymentRequired("eip155:8453")
+	paymentReq.Resource.URL = "https://api.example.com/weather?city=NYC&units=metric"
+	config := &PaywallConfig{AppName: `Tom & Jerry's "Shop"`, AppLogo: "https://cdn.example.com/logo.png?w=64&h=64"}
+	server := Newx402HTTPResourceServer(RoutesConfig{})
+
+	renderers := map[string]func() string{
+		"injectPaywallConfig": func() string {
+			return injectPaywallConfig("<html><head></head></html>", paymentReq, config)
+		},
+		"generatePaywallHTMLV2": func() string {
+			return server.generatePaywallHTMLV2(paymentReq, config, "")
+		},
+	}
+
+	for name, render := range renderers {
+		t.Run(name, func(t *testing.T) {
+			got := render()
+			for field, want := range map[string]string{
+				"currentUrl": paymentReq.Resource.URL,
+				"appName":    config.AppName,
+				"appLogo":    config.AppLogo,
+			} {
+				match := regexp.MustCompile(field + `: ("(?:[^"\\]|\\.)*")`).FindStringSubmatch(got)
+				if match == nil {
+					t.Fatalf("%s not found in paywall HTML", field)
+				}
+				var value string
+				if err := json.Unmarshal([]byte(match[1]), &value); err != nil {
+					t.Fatalf("%s is not a JS string literal: %v", field, err)
+				}
+				if value != want {
+					t.Errorf("%s = %q, want %q", field, value, want)
+				}
+			}
+		})
+	}
 }
