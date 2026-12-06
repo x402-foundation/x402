@@ -18,8 +18,8 @@ const cases = JSON.parse(read("cases.json"));
 for (const sample of cases) {
   test(sample.name, () => {
     const result = observeHttp(sample.capture, sample.method);
-    assert.deepEqual({ availability: result.availability.state, challenge_correctness: result.challenge_correctness.state,
-      terms_source: result.terms_source, terms_agreement: result.terms_agreement }, sample.expect);
+    assert.deepEqual(Object.fromEntries(Object.keys(sample.expect).map((key) => [key,
+      ["availability", "challenge_correctness"].includes(key) ? result[key].state : result[key]])), sample.expect);
   });
 }
 const method = JSON.parse(read("method.json"));

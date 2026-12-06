@@ -19,12 +19,16 @@ const conflicting = structuredClone(terms);
 conflicting.accepts[0].amount = "20000";
 const incomplete = structuredClone(terms);
 delete incomplete.accepts[0].payTo;
+const otherResource = structuredClone(terms);
+otherResource.resource.url = "https://seller.example/different-resource";
 const row = (name, observation, availability, challenge, source, agreement, override = {}) => ({ name, method: { ...method, ...override }, capture: observation, expect: { availability, challenge_correctness: challenge, terms_source: source, terms_agreement: agreement } });
 save("cases.json", [
   row("header-only", capture(402, header), "pass", "pass", "header", "not_comparable"),
   row("body-only", capture(402, null, body), "pass", "fail", "body", "not_comparable"),
   row("both-match", capture(402, header, body), "pass", "pass", "both", "match"),
   row("both-conflict", capture(402, header, JSON.stringify(conflicting)), "pass", "pass", "both", "conflict"),
+  { ...row("resource-url-mismatch", capture(402, Buffer.from(JSON.stringify(otherResource)).toString("base64")), "pass", "pass", "header", "not_comparable"),
+    expect: { availability: "pass", challenge_correctness: "pass", terms_source: "header", terms_agreement: "not_comparable", resource_url_matches_request: false } },
   row("http-success-without-challenge", capture(200), "pass", "fail", "none", "not_comparable"),
   row("http-404", capture(404), "pass", "fail", "none", "not_comparable"),
   row("http-503", capture(503), "pass", "fail", "none", "not_comparable"),

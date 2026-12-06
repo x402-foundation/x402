@@ -120,6 +120,37 @@
     }
   },
   {
+    "name": "resource-url-mismatch",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9kaWZmZXJlbnQtcmVzb3VyY2UifSwiYWNjZXB0cyI6W3sic2NoZW1lIjoiZXhhY3QiLCJuZXR3b3JrIjoiZWlwMTU1Ojg0NTMyIiwiYW1vdW50IjoiMTAwMDAiLCJhc3NldCI6IlVTRCIsInBheVRvIjoibWVyY2hhbnQiLCJtYXhUaW1lb3V0U2Vjb25kcyI6NjB9XX0="
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "terms_source": "header",
+      "terms_agreement": "not_comparable",
+      "resource_url_matches_request": false
+    }
+  },
+  {
     "name": "http-success-without-challenge",
     "method": {
       "id": "x402-http-envelope/draft-2",
