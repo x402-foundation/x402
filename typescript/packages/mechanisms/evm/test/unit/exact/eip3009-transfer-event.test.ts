@@ -212,6 +212,21 @@ describe("parseEip3009TransferError", () => {
     expect(parseEip3009TransferError(new Error("SignerMismatch"))).toBe(Errors.ErrInvalidSignature);
     expect(parseEip3009TransferError("unknown boom")).toBe(Errors.ErrTransactionFailed);
   });
+
+  it("maps a facilitator that cannot pay for gas to its own reason, not a payer or revert reason", () => {
+    expect(
+      parseEip3009TransferError(
+        new Error("Execution reverted with reason: gas required exceeds allowance (19039)"),
+      ),
+    ).toBe(Errors.ErrFacilitatorInsufficientBalance);
+    expect(
+      parseEip3009TransferError(
+        new Error(
+          "insufficient funds for gas * price + value: balance 114239940140, tx cost 600000000000, overshot 485760059860",
+        ),
+      ),
+    ).toBe(Errors.ErrFacilitatorInsufficientBalance);
+  });
 });
 
 describe("diagnoseEip3009SimulationFailure", () => {
