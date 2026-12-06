@@ -33,6 +33,12 @@ _x402-payto.example.com.  300  IN  TXT  "v=x402payto1; a=0x1234567890AbcdEF12345
 | `a` | yes | The payout address, exactly as it appears in `payTo`. |
 | `d` | with `s` | Issue date, `YYYY-MM-DD` (UTC). Used in the signed message; not an expiry. |
 | `s` | no | Signature over the message in [Signed message](#signed-message), hex with `0x`. |
+| `n` | for non-`0x` | The address's chain family, a CAIP-2 namespace (`solana`, `algorand`, ...). |
+
+- **Chain family.** Every new proof for an address that isn't a `0x` address SHOULD carry `n`. Clients infer a
+  family in one case only: a `0x` address with 40 hex digits is `eip155`. `n` MUST match `[-a-z0-9]{3,8}`, and a
+  record with `n=eip155` whose `a` isn't a `0x` address is `malformed`. Records published before `n` keep their
+  earlier behaviour (see [Client verification](#client-verification)).
 
 - Fields are separated by `;`; keys are case-insensitive; surrounding whitespace is ignored.
 - Clients MUST join a TXT record's character strings before parsing (a signature exceeds 255 bytes).
@@ -67,10 +73,34 @@ exact host of the paid resource:
 ```
 
 - `domain` MUST equal the host the file is served from; the file covers only that host.
+- An entry's `namespace` is its chain family, with the same rules as `n`; an entry with a CAIP-2 `network` but
+  no `namespace` takes the part before the colon.
 - Clients MUST NOT follow redirects and SHOULD cap the response at 64 KB.
 - **DNS decides when it exists.** If a domain publishes any DNS proof, only DNS addresses count and file entries
   for other addresses are ignored: whoever takes over the web server can rewrite the file and sign it with a
   wallet of their own, but can't change the domain's DNS.
+
+#### Forwarded addresses
+
+A host that serves 402s on behalf of others (a marketplace or relay whose listings pay their publishers) quotes
+addresses it doesn't own. It declares them in the file under one signature from a wallet the domain already
+proves:
+
+```json
+"forwarded": {
+  "addresses": ["0x1111…", "0x2222…"],
+  "issued": "2026-12-05",
+  "signer": "0x1234567890AbcdEF1234567890aBcdef12345678",
+  "signature": "0x…"
+}
+```
+
+- `signer` MUST be an address the domain proves at its deciding level: a DNS proof when any exists, otherwise one
+  of the file's own `payTo` entries. Only `0x` signers are defined (EIP-191).
+- A list with no signature, a signature that doesn't verify, or an unproven `signer` MUST be ignored, and SHOULD be
+  reported. At most 256 addresses. An address in both the host's own proofs and the list is the host's own.
+- There is no host-wide relay flag: the relay's own routes keep the full check, and only listed addresses are
+  treated differently.
 
 ---
 
@@ -92,6 +122,9 @@ file's `domain`).
 
 - **EVM:** EIP-191 `personal_sign`. Valid if `ecrecover` returns the address, or, for a contract wallet,
   `isValidSignature` (ERC-1271) on the payout network returns `0x1626ba7e`.
+- **Forwarded list:** EIP-191 over `x402 payout forwarding\n\nDomain: <domain>\nIssued: <YYYY-MM-DD>\nForwarded:`
+  followed by one address per line: `0x` addresses lower-cased, others exact, duplicates removed, sorted by their
+  UTF-8 bytes, no trailing newline. Any change to the list means re-signing it.
 - **SVM (proposed):** Ed25519 over the same message, base58, verified against the address.
 
 The signature is made once, offline, by the payout wallet. Receiving x402 payments never needs that key on the
@@ -122,10 +155,18 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
 | Outcome | When | Client action |
 |---|---|---|
 | `verified` | A proof lists `P`, and no hold applies (see Rotation and the hold for new addresses) | Pay. MAY show the level and `Issued` date |
-| `mismatch` | Proofs exist and `P` isn't in them, after a live re-check (step 3); or, for a verifier that keeps history, `P` is listed but still inside the hold (reported with `held`) | SHOULD NOT pay without explicit confirmation |
+| `mismatch` | Proofs in `P`'s chain family exist and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3); or, for a verifier that keeps history, `P` is listed but still inside the hold (reported with `held`) | SHOULD NOT pay without explicit confirmation |
+| `forwarded` | `P` isn't one of the host's own addresses but is in its validly signed forwarded list | Normal policy, as for `absent`. MUST NOT be shown as `verified` |
 | `malformed` | An `x402payto1` record or file exists but can't be parsed or names another domain | Decide as if `absent`; MAY report to the seller |
-| `absent` | No proof published | Normal policy. MUST NOT be treated as `mismatch` |
+| `absent` | No proof published, or none in `P`'s chain family | Normal policy. MUST NOT be treated as `mismatch` |
 | `unchecked` | The check didn't run or couldn't finish | Normal policy. MUST NOT be reported as `absent` or `verified` |
+
+   **Chain family.** Only proofs in `P`'s family count toward a `mismatch`. `P`'s family is the namespace of the
+   quote's CAIP-2 `network`; without one, a `0x` address is `eip155` and anything else is unknown. A proof's
+   family is its `n` (or `namespace`), else `eip155` for a `0x` address, else unknown. An untagged non-`0x` proof
+   counts for every quote, as before `n` existed, and a quote of unknown family counts every proof. A multi-chain
+   seller's quote on a chain it hasn't proven reads `absent`, not `mismatch`; a swapped address in a proven family
+   is still a `mismatch`.
 
    Every result also reports `history`, the verifier's mode: `none` (no record of the domain's earlier
    addresses to consult), `local` (its own record) or `monitor` (a monitor's). `held` only appears with `local`
@@ -184,6 +225,13 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
 - **Registrar or DNS compromise:** an attacker can publish a record for their own wallet and sign it with that
   wallet; a signature proves agreement, not continuity. The hold for new addresses is what catches it. Registrar
   lock and 2FA remain the seller's first defense.
+- **Forwarded lists:** someone with only the web server can't extend a list signed by a wallet the domain proves.
+  A relay that keeps that wallet on the server gets nothing from it, the same limit as any site-signed proof.
+  Binding each publisher's address to its own domain is the end state; the signed list keeps `mismatch` working on
+  the relay's own routes until then.
+- **Unproven chain families:** a quote in a family the seller hasn't proven reads `absent`, so an attacker with the
+  server can move a route to such a family. Sellers close this by proving every family they quote; verifiers with
+  history SHOULD alert when a host starts quoting a new family.
 - **Replay across domains:** the signed message names the domain.
 - **Lookalike domains:** a proof binds an address to a domain, not to a brand.
 - **Per-payment addresses:** sellers that quote a fresh address per payment can't use this extension as defined;
