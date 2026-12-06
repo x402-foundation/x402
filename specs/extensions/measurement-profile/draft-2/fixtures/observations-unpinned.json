@@ -1,0 +1,63 @@
+{
+  "summary": "Synthetic draft-2 conformance case: observations-unpinned",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-2/observations-unpinned.json",
+    "sha256": "9e9b70d8192f8cc41fcbda6e5f3a0db357d3bd6b6027f41aafcb6ce9117bd288"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-2",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-2/population.json",
+        "sha256": "fd09e724e0164684fdd8c89c3435ce381e5fd563ea35f6ff55e585cb1078ced3",
+        "size": 3
+      },
+      "as_of": "2026-12-06T00:00:00Z",
+      "terms_source": "mixed",
+      "method": {
+        "uri": "https://publisher.example/fixtures/draft-2/method.json",
+        "sha256": "bbf80168476d275e71f8a7c2774235a4e84bc2896c19161b8951913a9e4a64cc"
+      },
+      "observations": {
+        "uri": "https://publisher.example/fixtures/draft-2/observations.json"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "checked": 3,
+        "failed": 1
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "checked": 2,
+        "failed": 1
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:3KcjEIyziaXTJ7fIMYqsu+v6YrVBTCLcyewQX7K5rtBjk4P0no7aVeuGpmBTz3MvyugZbl6cFYziMQNbZa8nAQ=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "not_pinned"
+  }
+}
