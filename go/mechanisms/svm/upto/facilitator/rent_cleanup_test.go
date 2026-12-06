@@ -647,6 +647,17 @@ func TestCleanupReportsBroadcastFailures(t *testing.T) {
 	assert.True(t, harness.exists(record.ChannelID), "a failed close is retried on the next pass")
 }
 
+// leaveRoomInCurrentSecond waits out the current second when little of it is
+// left. Cleanup reads time.Now() itself, so a boundary test that computes
+// ExpiresAt just before a second ticks over can see Cleanup run in the next
+// second, which turns "one second before" into "exactly at" the boundary.
+func leaveRoomInCurrentSecond() {
+	now := time.Now()
+	if left := now.Truncate(time.Second).Add(time.Second).Sub(now); left < 250*time.Millisecond {
+		time.Sleep(left)
+	}
+}
+
 // Abandon-closing one second early would seal a channel the client can still
 // spend against, so the grace boundary is exact.
 func TestCleanupAbandonCloseBoundaryIsExact(t *testing.T) {
@@ -665,6 +676,7 @@ func TestCleanupAbandonCloseBoundaryIsExact(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			harness := newCleanupHarness(t)
+			leaveRoomInCurrentSecond()
 			record := harness.seedRecord(
 				paymentchannels.PaymentChannelRecord{
 					PayTo:     harness.payTo.String(),
