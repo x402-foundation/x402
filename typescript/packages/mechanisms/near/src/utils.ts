@@ -169,21 +169,80 @@ export function decodeSignedDelegateB64(b64: string): DecodedSignedDelegate {
   };
 }
 
+/** The `ft_transfer` parameters a NEP-141 token contract deserializes. */
+const FT_TRANSFER_FIELDS: ReadonlySet<string> = new Set(["receiver_id", "amount", "memo"]);
+
+/** A UTF-16 surrogate that is not part of a pair. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 /**
  * Parses and validates NEP-141 `ft_transfer` JSON args.
+ *
+ * The token contract deserializes these bytes with serde_json (near-sdk), which rejects input
+ * that `JSON.parse` accepts: a leading byte order mark, invalid UTF-8, a lone surrogate in a
+ * member name or in `memo`, an `ft_transfer` parameter given more than once, and a `memo` that
+ * is neither a string nor `null`. Rejecting the same input here keeps verify from accepting a
+ * transfer that can only fail on chain.
  *
  * @param args - Raw function-call argument bytes
  * @returns Parsed transfer args
  */
 export function parseFtTransferArgs(args: Uint8Array): NearFtTransferArgs {
-  const decoded = JSON.parse(new TextDecoder().decode(args)) as NearFtTransferArgs;
+  // `fatal` rejects invalid UTF-8; `ignoreBOM` keeps a leading BOM so that JSON.parse rejects it.
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(args);
+  const decoded = JSON.parse(text) as NearFtTransferArgs;
+  const names = topLevelMemberNames(text);
+  if (names.some(name => LONE_SURROGATE.test(name))) {
+    throw new Error("invalid_ft_transfer_args_member_name");
+  }
+  const fields = names.filter(name => FT_TRANSFER_FIELDS.has(name));
+  if (new Set(fields).size !== fields.length) {
+    throw new Error("invalid_ft_transfer_args_duplicate_field");
+  }
   if (typeof decoded.receiver_id !== "string" || decoded.receiver_id.length === 0) {
     throw new Error("invalid_ft_transfer_args_receiver_id");
   }
   if (typeof decoded.amount !== "string" || !/^\d+$/.test(decoded.amount)) {
     throw new Error("invalid_ft_transfer_args_amount");
   }
+  if (
+    decoded.memo != null &&
+    (typeof decoded.memo !== "string" || LONE_SURROGATE.test(decoded.memo))
+  ) {
+    throw new Error("invalid_ft_transfer_args_memo");
+  }
   return decoded;
+}
+
+/**
+ * Lists the member names of the top-level JSON object in `text`, decoded and in source order,
+ * repeats included (`JSON.parse` keeps only the last of a repeated name).
+ *
+ * @param text - JSON text that `JSON.parse` has already accepted
+ * @returns The decoded top-level member names
+ */
+function topLevelMemberNames(text: string): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      const start = i;
+      for (i++; text[i] !== '"'; i++) {
+        if (text[i] === "\\") i++;
+      }
+      if (depth === 1) {
+        let next = i + 1;
+        while (" \t\n\r".includes(text[next])) next++;
+        if (text[next] === ":") names.push(JSON.parse(text.slice(start, i + 1)) as string);
+      }
+    } else if (char === "{" || char === "[") {
+      depth++;
+    } else if (char === "}" || char === "]") {
+      depth--;
+    }
+  }
+  return names;
 }
 
 /**
