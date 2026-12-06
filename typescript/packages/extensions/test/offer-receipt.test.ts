@@ -603,6 +603,18 @@ describe("Attestation Helper", () => {
       expect(convertNetworkStringToCAIP2("avalanche")).toBe("eip155:43114");
     });
 
+    it("converts every v1 EVM network name that @x402/evm accepts", () => {
+      expect(convertNetworkStringToCAIP2("megaeth")).toBe("eip155:4326");
+      expect(convertNetworkStringToCAIP2("monad")).toBe("eip155:143");
+      expect(convertNetworkStringToCAIP2("monad-testnet")).toBe("eip155:10143");
+      expect(convertNetworkStringToCAIP2("stable")).toBe("eip155:988");
+      expect(convertNetworkStringToCAIP2("stable-testnet")).toBe("eip155:2201");
+      expect(convertNetworkStringToCAIP2("celo")).toBe("eip155:42220");
+      expect(convertNetworkStringToCAIP2("flare")).toBe("eip155:14");
+      expect(convertNetworkStringToCAIP2("hemi")).toBe("eip155:43111");
+      expect(convertNetworkStringToCAIP2("hemi-testnet")).toBe("eip155:743111");
+    });
+
     it("throws for unknown network identifiers", () => {
       expect(() => convertNetworkStringToCAIP2("unknown-network")).toThrow(
         'Unknown network identifier: "unknown-network"',
