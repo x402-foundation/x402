@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -979,6 +980,20 @@ func getV1EvmNetwork(network string) string {
 	}
 }
 
+const defaultSvmComputeUnitPriceMicroLamports uint64 = 100_000
+
+func svmComputeUnitPriceMicroLamports() uint64 {
+	raw := strings.TrimSpace(os.Getenv("SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS"))
+	if raw == "" {
+		return defaultSvmComputeUnitPriceMicroLamports
+	}
+	price, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		log.Fatalf("Invalid SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS %q: %v", raw, err)
+	}
+	return price
+}
+
 func buildSvmBatchFacilitatorConfig(svmNetwork, archiveRpcURL string) *batchsvmfac.Config {
 	bindingStore := strings.TrimSpace(strings.ToLower(os.Getenv("FACILITATOR_SVM_BATCH_BINDING_STORE")))
 	useInMemoryStore := bindingStore == "" ||
@@ -987,7 +1002,8 @@ func buildSvmBatchFacilitatorConfig(svmNetwork, archiveRpcURL string) *batchsvmf
 		bindingStore == "true" ||
 		bindingStore == "1"
 
-	cfg := &batchsvmfac.Config{}
+	computeUnitPrice := svmComputeUnitPriceMicroLamports()
+	cfg := &batchsvmfac.Config{ComputeUnitPriceMicroLamports: &computeUnitPrice}
 	if archiveRpcURL != "" {
 		cfg.ReceiverBindingHistoryReader = batchsvmfac.NewReceiverBindingHistoryReader(map[string]string{
 			svmNetwork: archiveRpcURL,
@@ -1173,9 +1189,10 @@ func main() {
 			[]x402.Network{x402.Network(svmNetwork)},
 			svm.NewExactSvmScheme(svmSigner, &svm.Config{EnableSmartWalletVerification: true, MaxSplits: 8, AtaCreationSponsored: true}),
 		)
+		uptoComputeUnitPrice := svmComputeUnitPriceMicroLamports()
 		facilitator.Register(
 			[]x402.Network{x402.Network(svmNetwork)},
-			uptosvm.NewUptoSvmScheme(svmSigner, nil),
+			uptosvm.NewUptoSvmScheme(svmSigner, &uptosvm.Config{ComputeUnitPriceMicroLamports: &uptoComputeUnitPrice}),
 		)
 		archiveRpcURL := strings.TrimSpace(os.Getenv("SVM_ARCHIVE_RPC_URL"))
 		facilitator.Register(
