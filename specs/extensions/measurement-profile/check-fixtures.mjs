@@ -4,13 +4,15 @@
 //   node check-fixtures.mjs --write   re-sign and re-pin every fixture after an edit
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PROFILE = "x402-measurement-profile/draft-1";
 const PROBE_LEVELS = ["listing", "unpaid_request", "paid_call", "chain_read", "permissioned"];
 const UNITS = ["host", "resource", "payment_option", "payment", "wallet"];
 const TERMS_SOURCES = ["payment_required", "listing", "none"];
+const NEXT_PROFILE = "x402-measurement-profile/draft-2";
+const NEXT_TERMS_SOURCES = ["header", "body", "both", "listing", "none", "mixed", "unobserved"];
 // The profile's check table: each check's fixed level, and whether its failure
 // definition is fixed in this draft.
 const CHECKS = {
@@ -18,6 +20,11 @@ const CHECKS = {
   "x402.replay-protection": { level: "permissioned", defined: true },
   "x402.settle-idempotency": { level: "permissioned", defined: true },
   "x402.payto-key-storage": { level: "permissioned", defined: false },
+};
+const NEXT_CHECKS = {
+  ...CHECKS,
+  "x402.availability": { level: "passive", defined: true, probes: ["unpaid_request"] },
+  "x402.challenge-correctness": { level: "passive", defined: true, probes: ["unpaid_request"] },
 };
 
 // TEST KEYS ONLY. Each private key is derived from a public string so anyone can
@@ -33,12 +40,12 @@ const testPrivateKey = (kid) =>
     type: "pkcs8",
   });
 
-const dir = fileURLToPath(new URL("fixtures", import.meta.url));
-const keySetPath = join(dir, "key-set.json");
+const root = fileURLToPath(new URL(".", import.meta.url));
+const keySetPath = join(root, "fixtures", "key-set.json");
 
 // RFC 8785 (JCS): members sorted by UTF-16 code units, ECMAScript serialisation of
 // strings and numbers, no whitespace.
-function jcs(value) {
+export function jcs(value) {
   if (Array.isArray(value)) return `[${value.map(jcs).join(",")}]`;
   if (value !== null && typeof value === "object") {
     const members = Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${jcs(value[k])}`);
@@ -65,16 +72,20 @@ function withoutSignature(record) {
 
 // Shape and type errors. A missing member is left to the requirement that needs it.
 function isMalformed(r) {
-  if (!isObject(r) || r.profile !== PROFILE) return true;
+  if (!isObject(r) || ![PROFILE, NEXT_PROFILE].includes(r.profile)) return true;
+  const next = r.profile === NEXT_PROFILE;
   if (!hasOnly(r, ["profile", "kid", "definition", "checks", "not_measured", "signature"])) return true;
   if ("kid" in r && typeof r.kid !== "string") return true;
   if ("signature" in r && typeof r.signature !== "string") return true;
   const d = r.definition;
   if (d !== undefined) {
-    if (!isObject(d) || !hasOnly(d, ["probe_level", "unit", "population", "as_of", "terms_source"])) return true;
+    if (!isObject(d) || !hasOnly(d, ["probe_level", "unit", "population", "as_of", "terms_source", ...(next ? ["method", "observations"] : [])])) return true;
     if ("probe_level" in d && !PROBE_LEVELS.includes(d.probe_level)) return true;
     if ("unit" in d && !UNITS.includes(d.unit)) return true;
-    if ("terms_source" in d && !TERMS_SOURCES.includes(d.terms_source)) return true;
+    if ("terms_source" in d && !(next ? NEXT_TERMS_SOURCES : TERMS_SOURCES).includes(d.terms_source)) return true;
+    for (const name of ["method", "observations"]) {
+      if (name in d && (!isObject(d[name]) || !hasOnly(d[name], ["uri", "sha256"]) || typeof d[name].uri !== "string")) return true;
+    }
     if ("as_of" in d && !isTime(d.as_of)) return true;
     const p = d.population;
     if (p !== undefined && (!isObject(p) || !hasOnly(p, ["uri", "sha256", "size"]))) return true;
@@ -96,13 +107,16 @@ function isMalformed(r) {
 
 // Returns null for a valid record, otherwise one reason code. The rules run in
 // the order the profile states, so each record gets exactly one reason.
-function evaluate(pointer, record, keySet) {
+export function evaluate(pointer, record, keySet) {
   if (isMalformed(record)) return "malformed";
 
   // Requirement 2: pin the bytes.
   if (!isObject(pointer) || !isPin(pointer.sha256)) return "not_pinned";
   const population = record.definition?.population;
   if (population !== undefined && !isPin(population.sha256)) return "not_pinned";
+  for (const name of ["method", "observations"]) {
+    if (record.definition?.[name] !== undefined && !isPin(record.definition[name].sha256)) return "not_pinned";
+  }
   if (pointer.sha256 !== sha256(jcs(record))) return "digest_mismatch";
 
   // Requirement 1: name the signing key, and verify with that key only.
@@ -124,48 +138,60 @@ function evaluate(pointer, record, keySet) {
     isObject(d.population) &&
     isCount(d.population.size);
   if (!complete) return "definition_incomplete";
-  if (record.checks.some((c) => !CHECKS[c.id]?.defined)) return "definition_missing";
-  if (record.not_measured.some((c) => !CHECKS[c.id])) return "definition_missing";
+  const checks = record.profile === NEXT_PROFILE ? NEXT_CHECKS : CHECKS;
+  if (record.checks.some((c) => !checks[c.id]?.defined)) return "definition_missing";
+  if (record.not_measured.some((c) => !checks[c.id])) return "definition_missing";
+  const httpChecks = record.checks.filter((c) => checks[c.id].probes);
+  if (httpChecks.length && (!isObject(d.method) || !isObject(d.observations))) return "definition_incomplete";
+  if (httpChecks.length && d.unit !== "resource") return "definition_mismatch";
+  if (record.profile === NEXT_PROFILE && d.terms_source === "mixed" && !isObject(d.observations)) return "definition_incomplete";
 
   // Requirement 3: say what was not measured.
-  if ([...record.checks, ...record.not_measured].some((c) => c.level !== CHECKS[c.id].level)) {
+  if ([...record.checks, ...record.not_measured].some((c) => c.level !== checks[c.id].level)) {
     return "level_mismatch";
   }
   if (d.probe_level !== "permissioned" && record.checks.some((c) => c.level === "permissioned")) {
     return "result_above_probe_level";
   }
+  if (httpChecks.some((c) => !checks[c.id].probes.includes(d.probe_level))) return "result_above_probe_level";
   return null;
 }
 
-const fixtureFiles = readdirSync(dir)
-  .filter((f) => f.endsWith(".json") && f !== "key-set.json")
-  .sort();
+function main() {
+  const arg = process.argv.indexOf("--fixtures");
+  const dir = arg === -1 ? join(root, "fixtures") : resolve(root, process.argv[arg + 1] ?? "fixtures");
+  const fixtureFiles = readdirSync(dir)
+    .filter((f) => f.endsWith(".json") && f !== "key-set.json")
+    .sort();
 
-if (process.argv.includes("--write")) {
-  const keys = TEST_KIDS.map((kid) => ({ kid, ...createPublicKey(testPrivateKey(kid)).export({ format: "jwk" }) }));
-  writeFileSync(keySetPath, `${JSON.stringify({ keys }, null, 2)}\n`);
-  for (const file of fixtureFiles) {
-    const fixture = JSON.parse(readFileSync(join(dir, file), "utf8"));
-    const record = withoutSignature(fixture.record);
-    const signature = sign(null, Buffer.from(jcs(record), "utf8"), testPrivateKey(fixture.signed_with));
-    fixture.record = { ...record, signature: `ed25519:${signature.toString("base64")}` };
-    const pinned = fixture.digest_input === "indented" ? JSON.stringify(fixture.record, null, 2) : jcs(fixture.record);
-    fixture.pointer.sha256 = sha256(pinned);
-    writeFileSync(join(dir, file), `${JSON.stringify(fixture, null, 2)}\n`);
+  if (process.argv.includes("--write")) {
+    const keys = TEST_KIDS.map((kid) => ({ kid, ...createPublicKey(testPrivateKey(kid)).export({ format: "jwk" }) }));
+    writeFileSync(keySetPath, `${JSON.stringify({ keys }, null, 2)}\n`);
+    for (const file of fixtureFiles) {
+      const fixture = JSON.parse(readFileSync(join(dir, file), "utf8"));
+      const record = withoutSignature(fixture.record);
+      const signature = sign(null, Buffer.from(jcs(record), "utf8"), testPrivateKey(fixture.signed_with));
+      fixture.record = { ...record, signature: `ed25519:${signature.toString("base64")}` };
+      const pinned = fixture.digest_input === "indented" ? JSON.stringify(fixture.record, null, 2) : jcs(fixture.record);
+      fixture.pointer.sha256 = sha256(pinned);
+      writeFileSync(join(dir, file), `${JSON.stringify(fixture, null, 2)}\n`);
+    }
+    console.log(`wrote key-set.json and ${fixtureFiles.length} fixtures`);
   }
-  console.log(`wrote key-set.json and ${fixtureFiles.length} fixtures`);
+
+  const keySet = JSON.parse(readFileSync(keySetPath, "utf8"));
+  let failures = 0;
+  for (const file of fixtureFiles) {
+    const { pointer, record, expect } = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    const reason = evaluate(pointer, record, keySet);
+    const got = reason === null ? "valid" : `invalid ${reason}`;
+    const want = expect.verdict === "valid" ? "valid" : `invalid ${expect.reason}`;
+    const ok = got === want && (expect.verdict === "valid") === (expect.reason === undefined);
+    if (!ok) failures += 1;
+    console.log(`${ok ? "ok  " : "FAIL"}  ${file.padEnd(28)} ${got}${ok ? "" : `  (fixture states: ${want})`}`);
+  }
+  console.log(`${fixtureFiles.length} fixtures, ${fixtureFiles.length - failures} reach their stated verdict`);
+  process.exitCode = failures === 0 ? 0 : 1;
 }
 
-const keySet = JSON.parse(readFileSync(keySetPath, "utf8"));
-let failures = 0;
-for (const file of fixtureFiles) {
-  const { pointer, record, expect } = JSON.parse(readFileSync(join(dir, file), "utf8"));
-  const reason = evaluate(pointer, record, keySet);
-  const got = reason === null ? "valid" : `invalid ${reason}`;
-  const want = expect.verdict === "valid" ? "valid" : `invalid ${expect.reason}`;
-  const ok = got === want && (expect.verdict === "valid") === (expect.reason === undefined);
-  if (!ok) failures += 1;
-  console.log(`${ok ? "ok  " : "FAIL"}  ${file.padEnd(28)} ${got}${ok ? "" : `  (fixture states: ${want})`}`);
-}
-console.log(`${fixtureFiles.length} fixtures, ${fixtureFiles.length - failures} reach their stated verdict`);
-process.exit(failures === 0 ? 0 : 1);
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main();

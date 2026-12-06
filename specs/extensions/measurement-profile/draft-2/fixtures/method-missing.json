@@ -1,0 +1,60 @@
+{
+  "summary": "Synthetic draft-2 conformance case: method-missing",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-2/method-missing.json",
+    "sha256": "5912bebd62a74b1ac491089935862253fa72bc78da28e0f7d61e302aa22abe1d"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-2",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-2/population.json",
+        "sha256": "fd09e724e0164684fdd8c89c3435ce381e5fd563ea35f6ff55e585cb1078ced3",
+        "size": 3
+      },
+      "as_of": "2026-12-06T00:00:00Z",
+      "terms_source": "mixed",
+      "observations": {
+        "uri": "https://publisher.example/fixtures/draft-2/observations.json",
+        "sha256": "0f7c35a9d73266bb34af828faff008518163426167d083aeae8b3b9ffeb657b5"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "checked": 3,
+        "failed": 1
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "checked": 2,
+        "failed": 1
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:WXIAUhkBx6LQLeBDiWjKu6b77MedkjjsJbsHXMv4ukMQSrPbhSxi/cbnnJLS0LnZ3aN4oGVWdR+DDBgkb6K4Dw=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "definition_incomplete"
+  }
+}

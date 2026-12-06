@@ -1,0 +1,483 @@
+[
+  {
+    "name": "header-only",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJwYXlUbyI6Im1lcmNoYW50IiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "terms_source": "header",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "body-only",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": null
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/news\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"USD\",\"payTo\":\"merchant\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "body",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "both-match",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJwYXlUbyI6Im1lcmNoYW50IiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/news\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"USD\",\"payTo\":\"merchant\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "terms_source": "both",
+      "terms_agreement": "match"
+    }
+  },
+  {
+    "name": "both-conflict",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJwYXlUbyI6Im1lcmNoYW50IiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/news\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"20000\",\"asset\":\"USD\",\"payTo\":\"merchant\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "terms_source": "both",
+      "terms_agreement": "conflict"
+    }
+  },
+  {
+    "name": "http-success-without-challenge",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 200,
+      "header": {
+        "observed": true,
+        "value": null
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "none",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "http-404",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 404,
+      "header": {
+        "observed": true,
+        "value": null
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "none",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "http-503",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 503,
+      "header": {
+        "observed": true,
+        "value": null
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "none",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "timeout",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "no_response",
+      "status": null,
+      "header": {
+        "observed": false,
+        "value": null
+      },
+      "body": {
+        "observed": false,
+        "value": null
+      },
+      "error": "timeout"
+    },
+    "expect": {
+      "availability": "fail",
+      "challenge_correctness": "not_measured",
+      "terms_source": "unobserved",
+      "terms_agreement": "unobserved"
+    }
+  },
+  {
+    "name": "lost-capture",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "unavailable",
+      "status": null,
+      "header": {
+        "observed": false,
+        "value": null
+      },
+      "body": {
+        "observed": false,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "not_measured",
+      "challenge_correctness": "not_measured",
+      "terms_source": "unobserved",
+      "terms_agreement": "unobserved"
+    }
+  },
+  {
+    "name": "hidden-header",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": false,
+        "value": null
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/news\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"USD\",\"payTo\":\"merchant\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "terms_source": "body",
+      "terms_agreement": "unobserved"
+    }
+  },
+  {
+    "name": "bad-base64-header",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "!"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/news\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"USD\",\"payTo\":\"merchant\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "body",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "invalid-utf8-header",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "/w=="
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/news\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"USD\",\"payTo\":\"merchant\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "body",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "missing-required-field",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJtYXhUaW1lb3V0U2Vjb25kcyI6NjB9XX0="
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "terms_source": "none",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "definition-unknown",
+    "method": {
+      "id": "unagreed-method",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJwYXlUbyI6Im1lcmNoYW50IiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "not_measured",
+      "challenge_correctness": "not_measured",
+      "terms_source": "header",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "payment-scope-unknown",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": null
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJwYXlUbyI6Im1lcmNoYW50IiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "terms_source": "header",
+      "terms_agreement": "not_comparable"
+    }
+  },
+  {
+    "name": "free-resource",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": false
+    },
+    "capture": {
+      "url": "https://seller.example/news",
+      "outcome": "response",
+      "status": 200,
+      "header": {
+        "observed": true,
+        "value": null
+      },
+      "body": {
+        "observed": true,
+        "value": null
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "terms_source": "none",
+      "terms_agreement": "not_comparable"
+    }
+  }
+]
