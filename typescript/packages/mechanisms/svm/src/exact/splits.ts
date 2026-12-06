@@ -133,6 +133,9 @@ export function parsePaymentLegs(requirements: PaymentRequirements): PaymentLeg[
       throw new SplitsError(Errors.ErrSplitsInvalid, `${field} must be an object`);
     }
     const split = raw as Record<string, unknown>;
+    if ("asset" in split && split.asset !== requirements.asset) {
+      throw new SplitsError(Errors.ErrSplitsInvalid, `${field}.asset must match asset`);
+    }
     if (typeof split.payTo !== "string" || !validateSvmAddress(split.payTo)) {
       throw new SplitsError(Errors.ErrSplitsInvalid, `${field}.payTo is not a valid address`);
     }
