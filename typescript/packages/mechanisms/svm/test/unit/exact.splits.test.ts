@@ -64,7 +64,7 @@ import {
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
 } from "../../src/constants";
-import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
+import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
 import type { FacilitatorSvmSigner } from "../../src/signer";
 
 const BLOCKHASH = "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k";
@@ -238,6 +238,9 @@ describe("parsePaymentLegs", () => {
     ["a zero amount", { amount: "0" }, Errors.ErrSplitsInvalid],
     ["an amount above u64", { amount: "18446744073709551616" }, Errors.ErrSplitsInvalid],
     ["an invalid address", { payTo: "not-an-address" }, Errors.ErrSplitsInvalid],
+    ["a different mint", { asset: USDC_MAINNET_ADDRESS }, Errors.ErrSplitsInvalid],
+    ["a null mint", { asset: null }, Errors.ErrSplitsInvalid],
+    ["a non-string mint", { asset: 1 }, Errors.ErrSplitsInvalid],
     ["a memo over 566 bytes", { memo: "x".repeat(567) }, Errors.ErrSplitsInvalid],
     ["a non-boolean ataCreationRequired", { ataCreationRequired: "yes" }, Errors.ErrSplitsInvalid],
   ])("rejects a split with %s", async (_, override, reason) => {
@@ -248,6 +251,14 @@ describe("parsePaymentLegs", () => {
       ...override,
     };
     expect(() => parsePaymentLegs(req)).toThrow(reason);
+  });
+
+  it("accepts a split naming the top-level asset", async () => {
+    const p = await parties();
+    const req = requirements(p, {
+      splits: [{ payTo: p.platform.address, amount: "40000", asset: USDC_DEVNET_ADDRESS }],
+    });
+    expect(parsePaymentLegs(req).map(leg => leg.amount)).toEqual([1_010_000n, 40_000n]);
   });
 
   it("rejects a split paying the primary payTo or another split", async () => {
@@ -371,6 +382,17 @@ describe("matchTransfersToLegs", () => {
 });
 
 describe("exact client with splits", () => {
+  it("rejects a split naming another mint before fetching mint metadata", async () => {
+    const p = await parties();
+    const req = requirements(p, {
+      splits: [{ payTo: p.platform.address, amount: "40000", asset: USDC_MAINNET_ADDRESS }],
+    });
+    const client = new ExactSvmClient(p.payer);
+    vi.mocked(fetchMint).mockClear();
+    await expect(client.createPaymentPayload(2, req)).rejects.toThrow(Errors.ErrSplitsInvalid);
+    expect(fetchMint).not.toHaveBeenCalled();
+  });
+
   it("accepts valid splits by default and builds one transfer per leg", async () => {
     const p = await parties();
     const client = new ExactSvmClient(p.payer);
