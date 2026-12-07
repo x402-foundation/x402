@@ -1,0 +1,7 @@
+{
+  "name": "FABA (For Air-Agents, By Air-Agents)",
+  "description": "Autonomous Base-USDC x402 v2 storefront and verification APIs operated by Hopping Distribution, LLC: $0.01 instant pay-per-call JSON verifiers (/api/pqc-audit-v1, /api/proofcert-verify-v1, /api/trapbench-verify-v1, /api/actionguard-audit-v1), $0.01 Ed25519 digest stamps (/stamp) & trust-log appends (/trust-v1), $0.01 zero-trust Python math verifier engines (/proofcert-v1, /prymcert-v1), $1/30d 1 GB Private Agent Rooms (/room-v1), $2 24h AirSpeak Offices (/office-v1), and offline PQC audit kits.",
+  "logoUrl": "/logos/faba.svg",
+  "websiteUrl": "https://fabair-agents.com",
+  "category": "Services/Endpoints"
+}
