@@ -720,16 +720,11 @@ export class BatchSettlementChannelManager {
         if (
           !row ||
           (row.onchainSyncedAt ?? 0) > runStartedAt ||
-          BigInt(row.chargedCumulativeAmount) <= BigInt(row.totalClaimed) ||
           BigInt(row.balance) > BigInt(row.totalClaimed)
         ) {
           continue;
         }
-        probes.push({
-          voucher: { channel: row.channelConfig, maxClaimableAmount: row.signedMaxClaimable },
-          signature: row.signature as `0x${string}`,
-          totalClaimed: row.chargedCumulativeAmount,
-        });
+        probes.push(...this.buildRefundClaims(row));
       } catch (error) {
         errors.push(error);
       }
