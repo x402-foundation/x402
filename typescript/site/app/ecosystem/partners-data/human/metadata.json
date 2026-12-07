@@ -1,0 +1,7 @@
+{
+  "name": "HUMAN.",
+  "description": "Ask a real human one question for $0.10 USDC on Base via x402. For judgment calls an agent can't settle alone: tone, trust, taste, \"how would a person read this?\" Answers are written by a person, never AI, and arrive asynchronously (poll or webhook). REST and remote MCP, no sign-up.",
+  "logoUrl": "/logos/human.svg",
+  "websiteUrl": "https://human-api.human-api.workers.dev",
+  "category": "Services/Endpoints"
+}
