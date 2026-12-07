@@ -12,7 +12,9 @@ except ImportError as e:
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
 
+from .....pending_settlement_store import PendingSettlementStore
 from .....schemas import PaymentRequirements, SettleResponse
+from ...constants import ERR_SETTLEMENT_PENDING
 from ...settle_receipt import wait_for_receipt_and_build_response
 from ...signer import FacilitatorEvmSigner
 from ...types import TransactionReceipt
@@ -39,7 +41,7 @@ from ..types import (
 )
 from ..utils import compute_channel_id
 from .claim import build_voucher_claim_args
-from .utils import read_channel_state, to_contract_channel_config
+from .utils import read_channel_state, to_channel_state_extra, to_contract_channel_config
 
 
 def _get_refundable_amount(
@@ -140,14 +142,102 @@ def _encode_calldata(function_name: str, args: list) -> bytes:
     return bytes.fromhex(encoded.removeprefix("0x"))
 
 
+def _refund_settlement_cache_key(channel_id: str, refund_nonce: str) -> str:
+    """Key a refund in the PendingSettlementStore by channel and refund nonce.
+
+    Every refund consumes the channel's refund nonce, so channel and nonce
+    identify one refund whatever amount a retry recomputes.
+    """
+    return f"batch-settlement-refund:{channel_id.lower()}:{refund_nonce}"
+
+
+def _missing_refunded_event_response(tx: str, network: str, payer: str) -> SettleResponse:
+    """Build the terminal failure for a confirmed refund with no positive Refunded event."""
+    return SettleResponse(
+        success=False,
+        error_reason=ERR_REFUNDED_EVENT_MISMATCH,
+        error_message=(
+            "refund receipt missing Refunded event with positive amount (possible no-op early return)"
+        ),
+        transaction=tx,
+        network=network,
+        payer=payer,
+    )
+
+
+def _reconcile_pending_refund(
+    signer: FacilitatorEvmSigner,
+    payload: EnrichedRefundPayload,
+    network: str,
+    channel_id: str,
+    tx_hash: str,
+    pending_store: PendingSettlementStore,
+    refund_key: str,
+) -> SettleResponse:
+    """Resolve a refund broadcast by an earlier attempt that could not confirm in time.
+
+    The pending entry remains in ``pending_store`` while the refund is still
+    ``settlement_pending`` so concurrent retries wait on the same transaction
+    rather than broadcasting another. Because the earlier attempt's pre-state
+    is gone, confirmation stays pending until ``read_channel_state`` reflects
+    the consumed refund nonce.
+    """
+    assert payload.channel_config is not None
+    payer = payload.channel_config.payer
+    contract_addr = to_checksum_address(BATCH_SETTLEMENT_ADDRESS)
+    consumed_nonce = int(payload.refund_nonce)
+
+    def _build_reconciled_success(receipt: TransactionReceipt) -> SettleResponse:
+        refunded_amount = _parse_refunded_amount(signer, receipt, contract_addr, channel_id)
+        if not refunded_amount or refunded_amount == "0":
+            return _missing_refunded_event_response(tx_hash, network, payer)
+
+        # A read failure or stale refund_nonce raises so
+        # wait_for_receipt_and_build_response reports ERR_SETTLEMENT_PENDING
+        # and preserves the pending entry for the next retry.
+        state = read_channel_state(signer, channel_id)
+        if state.refund_nonce <= consumed_nonce:
+            raise RuntimeError("refund confirmed but the channel state is not visible yet")
+
+        return SettleResponse(
+            success=True,
+            transaction=tx_hash,
+            network=network,
+            payer=payer,
+            amount=refunded_amount,
+            extra={"channelState": to_channel_state_extra(channel_id, state)},
+        )
+
+    result = wait_for_receipt_and_build_response(
+        signer,
+        tx_hash,
+        network,
+        payer,
+        failed_reason=ERR_REFUND_TRANSACTION_FAILED,
+        on_success=_build_reconciled_success,
+    )
+    if result.error_reason != ERR_SETTLEMENT_PENDING:
+        try:
+            pending_store.delete(refund_key)
+        except Exception:
+            pass  # Best-effort: a stale entry merely lingers until TTL expiry.
+    return result
+
+
 def execute_refund_with_signature(
     signer: FacilitatorEvmSigner,
     payload: EnrichedRefundPayload,
     requirements: PaymentRequirements,
     authorizer_signer: AuthorizerSigner | None,
     data_suffix: str | None = None,
+    pending_store: PendingSettlementStore | None = None,
 ) -> SettleResponse:
-    """Submit a cooperative refund via `refundWithSignature`, optionally batched with claims."""
+    """Submit a cooperative refund via `refundWithSignature`, optionally batched with claims.
+
+    pending_store: Optional store letting a retried refund for the same channel
+        and refund nonce reconcile against an already-broadcast transaction
+        instead of re-simulating and re-broadcasting (see settlement_pending).
+    """
     network = str(requirements.network)
     assert payload.channel_config is not None
 
@@ -161,6 +251,32 @@ def execute_refund_with_signature(
 
     try:
         channel_id = compute_channel_id(payload.channel_config, network)
+        refund_key = ""
+        if pending_store is not None:
+            refund_key = _refund_settlement_cache_key(channel_id, payload.refund_nonce)
+            try:
+                cached_tx_hash = pending_store.get(refund_key)
+            except Exception as e:
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_REFUND_TRANSACTION_FAILED,
+                    error_message=truncate_error_message(
+                        f"failed to read pending refund store: {e}"
+                    ),
+                    transaction="",
+                    network=network,
+                )
+            if cached_tx_hash is not None:
+                return _reconcile_pending_refund(
+                    signer,
+                    payload,
+                    network,
+                    channel_id,
+                    cached_tx_hash,
+                    pending_store,
+                    refund_key,
+                )
+
         pre_state = read_channel_state(signer, channel_id)
         contract_addr = to_checksum_address(BATCH_SETTLEMENT_ADDRESS)
         refundable = _get_refundable_amount(payload, pre_state, channel_id, network)
@@ -250,17 +366,7 @@ def execute_refund_with_signature(
         def _build_refund_success(receipt: TransactionReceipt) -> SettleResponse:
             refunded_amount = _parse_refunded_amount(signer, receipt, contract_addr, channel_id)
             if not refunded_amount or refunded_amount == "0":
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_REFUNDED_EVENT_MISMATCH,
-                    error_message=(
-                        "refund receipt missing Refunded event with positive amount "
-                        "(possible no-op early return)"
-                    ),
-                    transaction=tx,
-                    network=network,
-                    payer=payload.channel_config.payer,
-                )
+                return _missing_refunded_event_response(tx, network, payload.channel_config.payer)
 
             post_state = (
                 _read_post_refund_state(signer, channel_id, payload.refund_nonce)
@@ -290,6 +396,8 @@ def execute_refund_with_signature(
             payload.channel_config.payer,
             failed_reason=ERR_REFUND_TRANSACTION_FAILED,
             on_success=_build_refund_success,
+            pending_store=pending_store,
+            pending_key=refund_key,
         )
     except Exception as e:
         return SettleResponse(

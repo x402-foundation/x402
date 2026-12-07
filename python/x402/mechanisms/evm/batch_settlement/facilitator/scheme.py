@@ -75,12 +75,13 @@ class BatchSettlementEvmFacilitator:
                 `receiverAuthorizer` is advertised and servers supply their own
                 claim signatures.
             config: Optional configuration (e.g. ERC-6492 factory allowlist).
-            pending_store: Optional store letting a retried deposit settle reconcile against
-                an already-broadcast transaction instead of re-verifying and re-broadcasting
-                (see settlement_pending). Only the deposit settle path consults this store;
-                claim/settle/refund are single-signature onchain calls with no equivalent
-                broadcast-then-reconcile flow. Defaults to a fresh in-memory store when
-                omitted.
+            pending_store: Optional store letting a retried deposit settle, or a retried
+                refund for the same channel and refund nonce, reconcile against an
+                already-broadcast transaction instead of re-broadcasting
+                (see settlement_pending). Only the deposit and refund settle paths
+                consult this store; claim/settle are single-signature onchain calls with
+                no equivalent broadcast-then-reconcile flow. Defaults to a fresh in-memory
+                store when omitted.
         """
         self._signer = signer
         self._authorizer_signer = authorizer_signer
@@ -191,6 +192,7 @@ class BatchSettlementEvmFacilitator:
                 requirements,
                 self._authorizer_signer,
                 data_suffix=data_suffix,
+                pending_store=self._pending_store,
             )
 
         if is_settle_payload(raw):

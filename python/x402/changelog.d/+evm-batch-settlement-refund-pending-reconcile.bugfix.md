@@ -1,0 +1,1 @@
+Fixed EVM batch-settlement refund retries after `settlement_pending`: `execute_refund_with_signature` and `BatchSettlementEvmFacilitator.settle` now record timed-out refund broadcasts in `PendingSettlementStore` keyed by channel id and refund nonce, and reconcile retries against the recorded transaction instead of re-simulating or re-broadcasting.
