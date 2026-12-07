@@ -339,7 +339,7 @@ class BatchSettlementChannelManager:
             result = await self._submit_claim(batch)
             results.append(result)
             self._pending_settle = True
-            self._update_claimed_sessions(batch)
+            apply_claimed_totals(self._scheme.get_storage(), batch, self._network)
         except Exception as err:
             if not is_claim_simulation_failure(err):
                 errors.append(err)
@@ -389,7 +389,7 @@ class BatchSettlementChannelManager:
             errors.append(err)
             return
         self._pending_settle = True
-        self._update_claimed_sessions(claims)
+        apply_claimed_totals(self._scheme.get_storage(), claims, self._network)
 
     async def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
         lock = self._scheme.get_lock_storage()
@@ -463,9 +463,6 @@ class BatchSettlementChannelManager:
         if not response.success:
             raise ClaimRejectedError(response)
         return ClaimResult(vouchers=len(claims), transaction=response.transaction)
-
-    def _update_claimed_sessions(self, claims: list[VoucherClaim]) -> None:
-        apply_claimed_totals(self._scheme.get_storage(), claims, self._network)
 
     def _build_auto_settlement_context(self, now_ms_val: int) -> AutoSettlementContext:
         return AutoSettlementContext(
