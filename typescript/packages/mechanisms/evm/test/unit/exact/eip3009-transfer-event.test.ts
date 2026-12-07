@@ -213,12 +213,7 @@ describe("parseEip3009TransferError", () => {
     expect(parseEip3009TransferError("unknown boom")).toBe(Errors.ErrTransactionFailed);
   });
 
-  it("maps a facilitator that cannot pay for gas to its own reason, not a payer or revert reason", () => {
-    expect(
-      parseEip3009TransferError(
-        new Error("Execution reverted with reason: gas required exceeds allowance (19039)"),
-      ),
-    ).toBe(Errors.ErrFacilitatorInsufficientBalance);
+  it("maps the explicit native-gas shortfall to the facilitator reason, not the payer reason", () => {
     expect(
       parseEip3009TransferError(
         new Error(
@@ -226,6 +221,25 @@ describe("parseEip3009TransferError", () => {
         ),
       ),
     ).toBe(Errors.ErrFacilitatorInsufficientBalance);
+  });
+
+  it("does not attribute ambiguous gas allowance or transfer errors to the facilitator balance", () => {
+    // The estimation cap can come from the node's RPC gas cap as well as from the sender balance.
+    expect(
+      parseEip3009TransferError(
+        new Error("Execution reverted with reason: gas required exceeds allowance (19039)"),
+      ),
+    ).toBe(Errors.ErrTransactionFailed);
+    expect(parseEip3009TransferError(new Error("gas required exceeds allowance (50000000)"))).toBe(
+      Errors.ErrTransactionFailed,
+    );
+    // Not a gas message: stays on the existing payer balance branch.
+    expect(parseEip3009TransferError(new Error("insufficient funds for transfer: balance 0"))).toBe(
+      Errors.ErrEip3009InsufficientBalance,
+    );
+    expect(parseEip3009TransferError(new Error("insufficient funds"))).toBe(
+      Errors.ErrTransactionFailed,
+    );
   });
 });
 
