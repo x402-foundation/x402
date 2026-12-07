@@ -52,10 +52,14 @@ export function createDelegatedCallerGate(
   const resolveCaller = async (
     auth: BatchDelegatedReceiverAuth,
     ctx: BatchDelegatedSettleContext,
+    requireIdentity: boolean,
   ): Promise<string> => {
     const identity = await resolveDelegatedIdentity(auth, ctx);
     if (!identity) {
-      throw new Error(`${BatchError.DELEGATED_UNAUTHENTICATED}: caller identity is required`);
+      if (requireIdentity) {
+        throw new Error(`${BatchError.DELEGATED_UNAUTHENTICATED}: caller identity is required`);
+      }
+      return "";
     }
     return identity;
   };
@@ -64,16 +68,22 @@ export function createDelegatedCallerGate(
     network: Network,
     channelId: string,
     identity: string,
+    requireIdentity: boolean,
     requireExisting: boolean,
   ): Promise<void> => {
     const record = await storage.get(network, channelId);
     const bound = record?.callerIdentity ?? "";
-    if ((!bound && !requireExisting) || bound === identity) {
-      return;
+    if (bound) {
+      if (identity && bound === identity) return;
+      throw new Error(
+        `${BatchError.DELEGATED_UNAUTHENTICATED}: caller identity does not match the channel binding`,
+      );
     }
-    throw new Error(
-      `${BatchError.DELEGATED_UNAUTHENTICATED}: caller identity does not match the channel binding`,
-    );
+    if (requireExisting || (requireIdentity && !identity)) {
+      throw new Error(
+        `${BatchError.DELEGATED_UNAUTHENTICATED}: caller identity does not match the channel binding`,
+      );
+    }
   };
 
   const checkStep = async (
@@ -86,16 +96,20 @@ export function createDelegatedCallerGate(
     context?: FacilitatorContext,
   ): Promise<void> => {
     if (!delegated) return;
-    const identity = await resolveCaller(delegated, {
-      channelId,
-      facilitatorContext: context,
-      network,
-      payer,
-      step,
-    });
-    const requireExisting =
-      requireIfDelegated && isDelegatedAuthorizer(delegated, receiverAuthorizer);
-    await checkBinding(network, channelId, identity, requireExisting);
+    const isDelegated = isDelegatedAuthorizer(delegated, receiverAuthorizer);
+    const identity = await resolveCaller(
+      delegated,
+      {
+        channelId,
+        facilitatorContext: context,
+        network,
+        payer,
+        step,
+      },
+      isDelegated,
+    );
+    const requireExisting = requireIfDelegated && isDelegated;
+    await checkBinding(network, channelId, identity, isDelegated, requireExisting);
   };
 
   return {
@@ -144,18 +158,22 @@ export function createDelegatedCallerGate(
     checkClaims: async (prepared, requirements, context) => {
       const [first] = prepared;
       if (!delegated || !first) return;
-      const identity = await resolveCaller(delegated, {
-        channelId: first.channelId,
-        facilitatorContext: context,
-        network: requirements.network,
-        payer: first.claim.channelConfig.payer,
-        step: "claim",
-      });
-      const requireExisting = isDelegatedAuthorizer(delegated, first.terms.receiverAuthorizer);
+      const isDelegated = isDelegatedAuthorizer(delegated, first.terms.receiverAuthorizer);
+      const identity = await resolveCaller(
+        delegated,
+        {
+          channelId: first.channelId,
+          facilitatorContext: context,
+          network: requirements.network,
+          payer: first.claim.channelConfig.payer,
+          step: "claim",
+        },
+        isDelegated,
+      );
       const uniqueIds = [...new Set(prepared.map(item => item.channelId))];
       await Promise.all(
         uniqueIds.map(channelId =>
-          checkBinding(requirements.network, channelId, identity, requireExisting),
+          checkBinding(requirements.network, channelId, identity, isDelegated, isDelegated),
         ),
       );
     },

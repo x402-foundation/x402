@@ -865,6 +865,52 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		require.Equal(t, DelegatedStepClaim, gotStep)
 		require.Equal(t, 1, resolveCalls)
 	})
+
+	t.Run("allows unauthenticated caller on unbound self-authorizing channel, rejects when bound", func(t *testing.T) {
+		selfAuth := mustKey(t)
+		opened, err := batchclient.BuildDepositPayload(ctx, batchclient.BuildDepositArgs{
+			Payer:              payer,
+			Receiver:           svm.USDCMainnetAddress,
+			ReceiverAuthorizer: selfAuth.PublicKey().String(),
+			Mint:               svm.USDCDevnetAddress,
+			FeePayer:           feeKey.PublicKey().String(),
+			TokenProgram:       svm.TokenProgramAddress,
+			Blockhash:          solana.MustHashFromBase58(svm.USDCMainnetAddress),
+			OpenSlot:           136,
+			DepositAmount:      10_000,
+			FirstCharge:        1_000,
+			WithdrawDelay:      900,
+			Salt:               &salt,
+		})
+		require.NoError(t, err)
+		live := channelOf(opened.Payload.ChannelConfig, generated.ChannelStatus_Open, 0)
+		req := requirements(selfAuth.PublicKey().String())
+		voucher := signedVoucher(t, opened.ChannelID, 1_000)
+
+		fixture := delegatedScheme("", true)
+		fixture.scheme.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) { return live, nil }
+
+		voucherPayload := batchsettlement.BatchVoucherPayload{
+			Type:          batchsettlement.PayloadTypeVoucher,
+			ChannelConfig: opened.Payload.ChannelConfig,
+			Voucher:       voucher,
+		}
+		vResp := verify(t, fixture.scheme, voucherPayload, req)
+		require.True(t, vResp.IsValid, "expected unbound self-authorizing channel to allow unauthenticated verify, got %+v", vResp)
+
+		_, err = fixture.storage.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+			ChannelID:          opened.ChannelID,
+			Network:            network,
+			ReceiverAuthorizer: selfAuth.PublicKey().String(),
+			CallerIdentity:     "project-a",
+			LastActivityAt:     time.Now(),
+		})
+		require.NoError(t, err)
+
+		vConflict := verify(t, fixture.scheme, voucherPayload, req)
+		require.False(t, vConflict.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vConflict.InvalidReason)
+	})
 }
 
 type failingChannelStorage struct {

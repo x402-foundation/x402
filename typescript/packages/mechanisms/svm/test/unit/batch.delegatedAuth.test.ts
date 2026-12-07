@@ -814,6 +814,43 @@ describe("batch-settlement delegated receiver authorization", () => {
     expect(gotStep).toBe("claim");
     expect(resolveCalls).toBe(1);
   });
+
+  it("allows unauthenticated caller on unbound self-authorizing channel, rejects when bound", async () => {
+    const selfAuth = await generateKeyPairSigner();
+    const opened = await buildOpen(136n, selfAuth.address);
+    const live = channel(opened.payload.channelConfig, {
+      closureStartedAt: 0n,
+      status: ChannelStatus.Open,
+    });
+    const req = requirements(selfAuth.address);
+
+    const { scheme, storage } = delegatedScheme(undefined);
+    stubClose(scheme, opened.channelId, live);
+
+    const voucherPayload = {
+      channelConfig: opened.payload.channelConfig,
+      type: "voucher" as const,
+      voucher: await signedVoucher(opened.channelId, 1_000n),
+    };
+    const vResp = await scheme.verify({ accepted: req, payload: voucherPayload, x402Version: 2 }, req);
+    expect(vResp.isValid).toBe(true);
+
+    await storage.recordOpen(
+      channelRecord(opened.channelId, {
+        callerIdentity: "project-a",
+        receiverAuthorizer: selfAuth.address,
+      }),
+    );
+
+    const vConflict = await scheme.verify(
+      { accepted: req, payload: voucherPayload, x402Version: 2 },
+      req,
+    );
+    expect(vConflict).toMatchObject({
+      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      isValid: false,
+    });
+  });
 });
 
 function stubClose(scheme: BatchSvmScheme, channelId: string, live: Channel): void {

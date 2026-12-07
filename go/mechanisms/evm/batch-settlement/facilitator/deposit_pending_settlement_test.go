@@ -660,3 +660,36 @@ func TestSettleDeposit_InvalidVerifyDoesNotBindOrBroadcast(t *testing.T) {
 		t.Fatalf("invalid deposit must not bind, got %v", auth.boundTokens)
 	}
 }
+
+func TestSettleDeposit_PendingReconcileRejectsWrongDelegatedCaller(t *testing.T) {
+	sig, payload, reqs := pendingDepositPayload(t)
+	auth := newSpyDelegatedAuth()
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: payload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending := newRecordingPendingStore()
+	txHash := "0x" + strings.Repeat("ef", 32)
+	if err := pending.Set(context.Background(), sig, txHash); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls := 0
+	signer := delegatedDepositSigner(t,
+		func(string, ...interface{}) (string, error) { return txHash, nil },
+		func(string) (*evm.TransactionReceipt, error) {
+			waitCalls++
+			return nil, errors.New("should not reconcile for wrong caller")
+		},
+	)
+	wrongCaller := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
+	_, _, err := SettleDeposit(context.Background(), signer, payload, reqs, nil, nil, nil, nil, pending, wrongCaller)
+	requireSettleErrorReason(t, err, ErrDelegatedSettleUnauthenticated)
+	if waitCalls != 0 {
+		t.Fatalf("wrong caller reconciled pending tx: waitCalls=%d", waitCalls)
+	}
+	gotHash, hit, _ := pending.Get(context.Background(), sig)
+	if !hit || gotHash != txHash {
+		t.Fatalf("wrong caller must not delete pending entry, got hit=%v hash=%q", hit, gotHash)
+	}
+}

@@ -13,12 +13,13 @@ func resolveDelegatedCaller(
 	ctx context.Context,
 	delegated *DelegatedReceiverAuth,
 	settle DelegatedSettleContext,
+	requireIdentity bool,
 ) (string, error) {
 	identity, err := ResolveDelegatedIdentity(ctx, delegated, settle)
 	if err != nil {
 		return "", err
 	}
-	if identity == "" {
+	if identity == "" && requireIdentity {
 		return "", fmt.Errorf("%s: caller identity is required", batchsettlement.ErrDelegatedUnauthenticated)
 	}
 	return identity, nil
@@ -30,6 +31,7 @@ func checkDelegatedChannelBinding(
 	network string,
 	channelID string,
 	identity string,
+	requireIdentity bool,
 	requireExisting bool,
 ) error {
 	record, err := storage.Get(ctx, network, channelID)
@@ -40,10 +42,16 @@ func checkDelegatedChannelBinding(
 	if record != nil {
 		bound = record.CallerIdentity
 	}
-	if (bound == "" && !requireExisting) || bound == identity {
-		return nil
+	if bound != "" {
+		if identity != "" && bound == identity {
+			return nil
+		}
+		return fmt.Errorf("%s: caller identity does not match the channel binding", batchsettlement.ErrDelegatedUnauthenticated)
 	}
-	return fmt.Errorf("%s: caller identity does not match the channel binding", batchsettlement.ErrDelegatedUnauthenticated)
+	if requireExisting || (requireIdentity && identity == "") {
+		return fmt.Errorf("%s: caller identity does not match the channel binding", batchsettlement.ErrDelegatedUnauthenticated)
+	}
+	return nil
 }
 
 func (f *BatchSvmScheme) checkDelegatedStep(
@@ -59,18 +67,19 @@ func (f *BatchSvmScheme) checkDelegatedStep(
 	if f.delegated == nil {
 		return nil
 	}
+	isDelegated := IsDelegatedAuthorizer(f.delegated, receiverAuthorizer)
 	identity, err := resolveDelegatedCaller(ctx, f.delegated, DelegatedSettleContext{
 		Step:               step,
 		ChannelID:          channelID,
 		Network:            network,
 		Payer:              payer,
 		FacilitatorContext: facilitatorContext,
-	})
+	}, isDelegated)
 	if err != nil {
 		return err
 	}
-	requireExisting := requireIfDelegated && IsDelegatedAuthorizer(f.delegated, receiverAuthorizer)
-	return checkDelegatedChannelBinding(ctx, f.channelStorage, network, channelID, identity, requireExisting)
+	requireExisting := requireIfDelegated && isDelegated
+	return checkDelegatedChannelBinding(ctx, f.channelStorage, network, channelID, identity, isDelegated, requireExisting)
 }
 
 func (f *BatchSvmScheme) checkClaimDelegatedCaller(
@@ -83,24 +92,24 @@ func (f *BatchSvmScheme) checkClaimDelegatedCaller(
 		return nil
 	}
 	first := prepared[0]
+	isDelegated := IsDelegatedAuthorizer(f.delegated, first.Terms.ReceiverAuthorizer)
 	identity, err := resolveDelegatedCaller(ctx, f.delegated, DelegatedSettleContext{
 		Step:               DelegatedStepClaim,
 		ChannelID:          first.ChannelID,
 		Network:            requirements.Network,
 		Payer:              first.Claim.ChannelConfig.Payer,
 		FacilitatorContext: facilitatorContext,
-	})
+	}, isDelegated)
 	if err != nil {
 		return err
 	}
-	requireExisting := IsDelegatedAuthorizer(f.delegated, first.Terms.ReceiverAuthorizer)
 	seen := make(map[string]struct{}, len(prepared))
 	for _, item := range prepared {
 		if _, ok := seen[item.ChannelID]; ok {
 			continue
 		}
 		seen[item.ChannelID] = struct{}{}
-		if err := checkDelegatedChannelBinding(ctx, f.channelStorage, requirements.Network, item.ChannelID, identity, requireExisting); err != nil {
+		if err := checkDelegatedChannelBinding(ctx, f.channelStorage, requirements.Network, item.ChannelID, identity, isDelegated, isDelegated); err != nil {
 			return err
 		}
 	}

@@ -666,3 +666,66 @@ func TestScheme_SelfManagedClaimMultiBatchRejectsIfAnyChannelUnauthorized(t *tes
 		t.Fatalf("step=%q resolveCalls=%d, want claim and 1", gotStep, resolveCalls)
 	}
 }
+
+type stepCaptureDelegatedAuthStore struct {
+	storage.DelegatedAuthStore
+	steps []DelegatedSettleStep
+}
+
+func (s *stepCaptureDelegatedAuthStore) Get(ctx context.Context, channelId, network string) (*storage.DelegatedAuthBinding, error) {
+	if step, ok := DelegatedSettleStepFromContext(ctx); ok {
+		s.steps = append(s.steps, step)
+	}
+	return s.DelegatedAuthStore.Get(ctx, channelId, network)
+}
+
+func TestScheme_SelfManagedNonDelegatedUnauthenticatedCallerAndStepContext(t *testing.T) {
+	auth := managedAuthorizer()
+	sellerKey := "0x2222222222222222222222222222222222222222"
+	cfg := managedConfig(sellerKey, "a7")
+	channelId := mustChannelId(t, cfg)
+	reqs := selfManagedReqs(sellerKey)
+
+	spyStore := &stepCaptureDelegatedAuthStore{DelegatedAuthStore: storage.NewInMemoryDelegatedAuthStore()}
+	signer := newManagedSigner(t, nil)
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: func(DelegatedSettleContext) (string, error) { return "", nil },
+		DelegatedAuthStore:    spyStore,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbound non-delegated channel allows unauthenticated verify and signed claim.
+	vResp, err := scheme.Verify(context.Background(), voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil)
+	if err != nil || vResp.InvalidReason == ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unauthenticated unbound non-delegated verify = %+v %v", vResp, err)
+	}
+	claim := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xcafe", TotalClaimed: "1000"}
+	claim.Voucher.Channel = cfg
+	claim.Voucher.MaxClaimableAmount = "1000"
+	signedClaim := managedEnvelope((&batchsettlement.BatchSettlementClaimPayload{
+		Type:                     "claim",
+		Claims:                   []batchsettlement.BatchSettlementVoucherClaim{claim},
+		ClaimAuthorizerSignature: "0x" + strings.Repeat("aa", 65),
+	}).ToMap())
+	cResp, err := scheme.Settle(context.Background(), signedClaim, reqs, nil)
+	if err != nil || cResp.ErrorReason == ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unauthenticated unbound signed claim = %+v %v", cResp, err)
+	}
+
+	if len(spyStore.steps) != 2 || spyStore.steps[0] != DelegatedSettleStepVerify || spyStore.steps[1] != DelegatedSettleStepClaim {
+		t.Fatalf("captured steps = %v, want [verify claim]", spyStore.steps)
+	}
+
+	// Once bound to a caller, an unauthenticated caller is rejected even on non-delegated receiverAuthorizer.
+	bindManagedIdentity(t, spyStore.DelegatedAuthStore, channelId, "project-a")
+	vConflict, err := scheme.Verify(context.Background(), voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil)
+	if err != nil || vConflict.IsValid || vConflict.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unauthenticated bound verify = %+v %v", vConflict, err)
+	}
+	cConflict, err := scheme.Settle(context.Background(), signedClaim, reqs, nil)
+	if err != nil || cConflict.Success || cConflict.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unauthenticated bound claim = %+v %v", cConflict, err)
+	}
+}

@@ -527,7 +527,7 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedVerifyCaller(
 		Payload:            payload,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	}, requireExisting)
+	}, usesDelegatedAuthorizer(f.authorizerSigner, channelConfig), requireExisting)
 }
 
 func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
@@ -541,12 +541,16 @@ func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
 		return nil, ""
 	}
 	channelIDs := make([]string, len(claimPayload.Claims))
+	anyRequireIdentity := false
 	for i, claim := range claimPayload.Claims {
 		channelID, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, requirements.Network)
 		if err != nil {
 			return nil, ErrInvalidClaimPayload
 		}
 		channelIDs[i] = channelID
+		if claimPayload.ClaimAuthorizerSignature == "" || usesDelegatedAuthorizer(f.authorizerSigner, claim.Voucher.Channel) {
+			anyRequireIdentity = true
+		}
 	}
 	identity, reason := resolveDelegatedCaller(f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
@@ -558,10 +562,11 @@ func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
 		Payload:            payload,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	})
+	}, anyRequireIdentity)
 	if reason != "" {
 		return nil, reason
 	}
+	lookupCtx := withDelegatedSettleStep(ctx, DelegatedSettleStepClaim)
 	checked := make(map[string]bool, len(channelIDs))
 	for i, claim := range claimPayload.Claims {
 		channelID := channelIDs[i]
@@ -569,7 +574,7 @@ func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
 		if verifiedStrict, seen := checked[channelID]; seen && (verifiedStrict || !requireExisting) {
 			continue
 		}
-		if errReason := checkDelegatedChannelBinding(ctx, f.delegatedAuthStore, channelID, requirements.Network, identity, requireExisting); errReason != "" {
+		if errReason := checkDelegatedChannelBinding(lookupCtx, f.delegatedAuthStore, channelID, requirements.Network, identity, requireExisting, requireExisting); errReason != "" {
 			return nil, errReason
 		}
 		checked[channelID] = requireExisting

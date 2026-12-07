@@ -538,6 +538,20 @@ func SettleDeposit(
 	// — the authorization's nonce/signature has already been consumed onchain).
 	if store != nil && cacheKey != "" {
 		if txHash, hit, _ := store.Get(ctx, cacheKey); hit {
+			if delegated != nil {
+				if authErr := checkDelegatedChannelBinding(
+					withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
+					delegated.Store,
+					channelId,
+					networkStr,
+					delegated.CallerIdentity,
+					true,
+					true,
+				); authErr != "" {
+					return nil, 0, x402.NewSettleError(authErr, config.Payer, network, "",
+						"delegated deposit reconcile is unauthenticated")
+				}
+			}
 			// Remove before reconciling so a concurrent retry misses and falls
 			// through to broadcast, which rejects the consumed authorization.
 			_ = store.Delete(ctx, cacheKey)

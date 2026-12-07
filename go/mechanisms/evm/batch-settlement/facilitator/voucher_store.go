@@ -339,7 +339,7 @@ func checkManagedDelegatedCaller(
 		Payload:            payment,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	}, requireExisting)
+	}, true, requireExisting)
 }
 
 func settleManagedCancel(
@@ -527,13 +527,10 @@ func settleManagedDeposit(
 		return resp, settleErr
 	}
 
-	// Identity is only bound when refunds will be authorized by caller identity, i.e. when the
-	// 402 omits extra.refundAuthorizer (the server brings no refund key of its own).
-	resolveIdentity := deps.ResolveCallerIdentity
-	if announced, _ := requirements.Extra["refundAuthorizer"].(string); announced != "" {
-		resolveIdentity = nil
-	}
-	identity, bindErr := ResolveDepositDelegatedCaller(ctx, resolveIdentity, deps.DelegatedAuthStore,
+	// Always bind caller identity when delegated auth is configured so managed
+	// channels with a server refundAuthorizer cannot have their binding hijacked
+	// by another caller or fail delegated claim checks.
+	identity, bindErr := ResolveDepositDelegatedCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore,
 		payment, raw, requirements, fctx)
 	if bindErr != nil {
 		var se *x402.SettleError

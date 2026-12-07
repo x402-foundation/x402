@@ -115,7 +115,7 @@ func checkRefundCallerIdentity(
 		Payload:            payment,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	}, true); reason != "" {
+	}, true, true); reason != "" {
 		return ErrRefundAuthorizerSignature
 	}
 	return ""

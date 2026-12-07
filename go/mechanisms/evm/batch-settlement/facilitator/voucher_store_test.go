@@ -657,18 +657,14 @@ func TestSettleManagedDeposit_SameIdentityRebindsIdempotently(t *testing.T) {
 	}
 }
 
-func TestSettleManagedDeposit_ServerRefundKeyDoesNotBindIdentity(t *testing.T) {
+func TestSettleManagedDeposit_ServerRefundKeyBindsIdentity(t *testing.T) {
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()
 	serverEOA := addressOfKey(t, serverRefundKeyHex)
 	cfg := managedConfigWithRefundAuthorizer(t, auth.addr, serverEOA)
 	channelId := mustChannelId(t, cfg)
 	deps := managedDeps(t, store, store, auth, managedDepositSigner(t))
-	resolved := false
-	deps.ResolveCallerIdentity = func(DelegatedSettleContext) (string, error) {
-		resolved = true
-		return "svc", nil
-	}
+	deps.ResolveCallerIdentity = identityResolver("project-b")
 	reqs := managedRequirements(auth.addr)
 	reqs.Extra["refundAuthorizer"] = serverEOA
 
@@ -676,11 +672,26 @@ func TestSettleManagedDeposit_ServerRefundKeyDoesNotBindIdentity(t *testing.T) {
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
 	}
-	if resolved {
-		t.Fatal("identity must not be resolved when the 402 names a server refund key")
+	binding, err := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork)
+	if err != nil || binding == nil || binding.CallerIdentity != "project-b" {
+		t.Fatalf("binding = %+v %v, want project-b", binding, err)
 	}
-	if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
-		t.Fatalf("unexpected binding %+v", binding)
+
+	// Attacker (project-a) cannot hijack the channel binding or trigger an unsigned
+	// managed refund by omitting extra.refundAuthorizer.
+	attackerDeps := managedDeps(t, store, store, auth, managedDepositSigner(t))
+	attackerDeps.DelegatedAuthStore = deps.DelegatedAuthStore
+	attackerDeps.ResolveCallerIdentity = identityResolver("project-a")
+	_, hijackErr := SettleManaged(context.Background(), attackerDeps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
+	var se *x402.SettleError
+	if !errors.As(hijackErr, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("attacker hijack deposit err = %v, want %s", hijackErr, ErrDelegatedSettleUnauthenticated)
+	}
+	refundResp, refundErr := SettleManaged(context.Background(), attackerDeps,
+		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", ""),
+		managedIdentityRequirements(auth.addr), nil, nil)
+	if refundErr != nil || refundResp.Success || refundResp.ErrorReason != ErrRefundAuthorizerSignature {
+		t.Fatalf("attacker refund = %+v %v, want %s", refundResp, refundErr, ErrRefundAuthorizerSignature)
 	}
 }
 
@@ -2057,7 +2068,7 @@ func TestSettleManagedDeposit_ReconcileStampsOnlyAfterItsRead(t *testing.T) {
 			if tc.readFails {
 				signer.readContract = func(string, ...interface{}) (interface{}, error) { return nil, errors.New("rpc down") }
 			}
-			deps := managedDeps(t, store, store, auth, signer)
+			deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 			if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009), successTxHash); err != nil {
 				t.Fatal(err)
 			}
