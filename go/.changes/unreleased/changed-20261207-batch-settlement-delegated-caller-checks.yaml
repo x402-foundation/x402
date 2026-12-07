@@ -1,0 +1,9 @@
+kind: changed
+body: >-
+  EVM batch-settlement facilitators configured with `ResolveCallerIdentity` now
+  also check the channel's `DelegatedAuthStore` caller binding during `/verify`
+  (deposit, voucher, and refund), managed voucher/cancel `/settle`, and claim
+  `/settle`, adding `DelegatedSettleStepVerify`, `DelegatedSettleStepVoucher`,
+  and `DelegatedSettleStepClaim`. Self-authorizing channels and managed channels
+  with `extra.refundAuthorizer` continue to work without an existing binding.
+time: 2026-12-07T21:58:00Z
