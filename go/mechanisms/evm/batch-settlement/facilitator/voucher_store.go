@@ -180,6 +180,14 @@ func VerifyManaged(
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: clearanceErr, Payer: payer}, nil
 	}
 
+	verifyAmount := requirements.Amount
+	if batchsettlement.IsRefundPayload(raw) {
+		verifyAmount = ""
+	}
+	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVerify, channelConfig, voucher.ChannelId, verifyAmount, payload, requirements, fctx, batchsettlement.IsDepositPayload(raw), false); authErr != "" {
+		return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: payer}, nil
+	}
+
 	channelId := voucher.ChannelId
 	pendingId, owner, lockErr := acquireAdmission(ctx, deps, voucher, storage.PendingTtlMs(requirements.MaxTimeoutSeconds), ErrChannelBusy)
 	if lockErr != nil {
@@ -272,14 +280,14 @@ func SettleManaged(
 		return failSettle(requirements, ErrInvalidPayload), nil
 	}
 	if isCancelSettlePayload(raw) {
-		return settleManagedCancel(ctx, deps, raw, requirements)
+		return settleManagedCancel(ctx, deps, payload, requirements, fctx)
 	}
 	if batchsettlement.IsVoucherPayload(raw) {
 		vp, err := batchsettlement.VoucherPayloadFromMap(raw)
 		if err != nil {
 			return nil, x402.NewSettleError(ErrInvalidPayload, "", x402.Network(requirements.Network), "", err.Error())
 		}
-		return settleManagedVoucher(ctx, deps, vp, payload.Accepted.Amount, requirements)
+		return settleManagedVoucher(ctx, deps, payload, vp, requirements, fctx)
 	}
 	if batchsettlement.IsDepositPayload(raw) {
 		dp, err := batchsettlement.DepositPayloadFromMap(raw)
@@ -298,15 +306,56 @@ func SettleManaged(
 	return failSettle(requirements, ErrInvalidPayload), nil
 }
 
+func checkManagedDelegatedCaller(
+	ctx context.Context,
+	deps VoucherStoreDeps,
+	step DelegatedSettleStep,
+	channelConfig batchsettlement.ChannelConfig,
+	channelId string,
+	amount string,
+	payment types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	fctx *x402.FacilitatorContext,
+	isDeposit bool,
+	checkBinding bool,
+) string {
+	if deps.ResolveCallerIdentity == nil {
+		return ""
+	}
+	if checkBinding {
+		if bindErr := batchsettlement.ChannelIdBindingError(channelConfig, channelId, requirements.Network); bindErr != "" {
+			return bindErr
+		}
+	}
+	announced, _ := requirements.Extra["refundAuthorizer"].(string)
+	requireExisting := !isDeposit && announced == ""
+	return checkDelegatedChannelCaller(deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
+		Ctx:                ctx,
+		Step:               step,
+		ChannelId:          channelId,
+		Network:            requirements.Network,
+		Payer:              channelConfig.Payer,
+		Amount:             amount,
+		Payload:            payment,
+		Requirements:       requirements,
+		FacilitatorContext: fctx,
+	}, requireExisting)
+}
+
 func settleManagedCancel(
 	ctx context.Context,
 	deps VoucherStoreDeps,
-	raw map[string]interface{},
+	payment types.PaymentPayload,
 	requirements types.PaymentRequirements,
+	fctx *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
-	_, voucher, payer, err := parseManagedChannel(raw)
+	raw := payment.Payload
+	channelConfig, voucher, payer, err := parseManagedChannel(raw)
 	if err != nil {
 		return nil, x402.NewSettleError(ErrInvalidPayload, "", x402.Network(requirements.Network), "", err.Error())
+	}
+	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, channelConfig, voucher.ChannelId, "", payment, requirements, fctx, batchsettlement.IsDepositPayload(raw), true); authErr != "" {
+		return failSettle(requirements, authErr), nil
 	}
 	pendingId, _ := raw["pendingId"].(string)
 	owner := boundAdmissionOwner(pendingId, voucher)
@@ -349,23 +398,27 @@ func settleChargeBounds(acceptedAmount, actualAmount, signedCap string) (increme
 func settleManagedVoucher(
 	ctx context.Context,
 	deps VoucherStoreDeps,
+	payment types.PaymentPayload,
 	raw *batchsettlement.BatchSettlementVoucherPayload,
-	acceptedAmount string,
 	requirements types.PaymentRequirements,
+	fctx *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
+	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
+		return failSettle(requirements, managedErr), nil
+	}
+	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
+	if boundReason != "" {
+		return failSettle(requirements, boundReason), nil
+	}
+	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, raw.ChannelConfig, channelId, requirements.Amount, payment, requirements, fctx, false, true); authErr != "" {
+		return failSettle(requirements, authErr), nil
+	}
+
 	owner := boundAdmissionOwner(raw.PendingId, raw.Voucher)
 	defer func() {
 		_ = releaseAdmission(ctx, deps, channelId, owner)
 	}()
-
-	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
-		return failSettle(requirements, managedErr), nil
-	}
-	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(acceptedAmount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
-	if boundReason != "" {
-		return failSettle(requirements, boundReason), nil
-	}
 
 	held, heldErr := admissionHeld(ctx, deps, channelId, owner)
 	if impl := storage.RethrowLockImplementationError(heldErr); impl != nil {

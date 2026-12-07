@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -401,5 +402,267 @@ func TestSettle_SelfManagedDepositBindingConflictFailsBeforeBroadcast(t *testing
 	got, _ := delegated.Get(context.Background(), channelId, managedNetwork)
 	if got == nil || got.CallerIdentity != "owner-a" {
 		t.Fatalf("bind conflict must keep first writer, got %+v", got)
+	}
+}
+
+func selfManagedReqs(receiverAuthorizer string) types.PaymentRequirements {
+	return types.PaymentRequirements{
+		Scheme:  batchsettlement.SchemeBatched,
+		Network: managedNetwork,
+		Amount:  "1000",
+		Asset:   managedToken,
+		PayTo:   managedReceiver,
+		Extra: map[string]interface{}{
+			"receiverAuthorizer": receiverAuthorizer,
+			"name":               "USDC",
+			"version":            "2",
+		},
+	}
+}
+
+func TestScheme_SelfManagedDelegatedCallerGate_CrossProjectAttackBlocked(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "a1")
+	channelId := mustChannelId(t, cfg)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+
+	depositSigner := managedDepositSigner(t)
+	schemeA, err := NewBatchSettlementEvmSchemeWithConfig(depositSigner, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	depositPayload := signedManagedDeposit(t, cfg, channelId)
+	reqs := selfManagedReqs(auth.addr)
+	settled, err := schemeA.Settle(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !settled.Success {
+		t.Fatalf("project-a deposit settle: %+v %v", settled, err)
+	}
+
+	var gotStep DelegatedSettleStep
+	schemeB, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: func(c DelegatedSettleContext) (string, error) {
+			gotStep = c.Step
+			return "project-b", nil
+		},
+		DelegatedAuthStore: delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	voucherPayload := voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "")
+	respB, err := schemeB.Verify(context.Background(), voucherPayload, reqs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if respB.IsValid || respB.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("project-b verify = %+v, want %s", respB, ErrDelegatedSettleUnauthenticated)
+	}
+	if gotStep != DelegatedSettleStepVerify {
+		t.Fatalf("step = %q, want %q", gotStep, DelegatedSettleStepVerify)
+	}
+
+	schemeAVerify, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	respA, err := schemeAVerify.Verify(context.Background(), voucherPayload, reqs, nil)
+	if err != nil || !respA.IsValid {
+		t.Fatalf("project-a verify = %+v %v, want valid", respA, err)
+	}
+}
+
+func TestScheme_SelfManagedDelegatedCallerGate_UnboundAndStoreError(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "a2")
+	channelId := mustChannelId(t, cfg)
+	reqs := selfManagedReqs(auth.addr)
+
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    storage.NewInMemoryDelegatedAuthStore(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vResp, err := scheme.Verify(context.Background(), voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""), reqs, nil)
+	if err != nil || vResp.IsValid || vResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unbound voucher verify = %+v %v", vResp, err)
+	}
+
+	rResp, err := scheme.Verify(context.Background(), refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "", "", ""), reqs, nil)
+	if err != nil || rResp.IsValid || rResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unbound refund verify = %+v %v", rResp, err)
+	}
+
+	claim := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xcafe", TotalClaimed: "1000"}
+	claim.Voucher.Channel = cfg
+	claim.Voucher.MaxClaimableAmount = "1000"
+	claimPayload := managedEnvelope((&batchsettlement.BatchSettlementClaimPayload{
+		Type:   "claim",
+		Claims: []batchsettlement.BatchSettlementVoucherClaim{claim},
+	}).ToMap())
+	cResp, err := scheme.Settle(context.Background(), claimPayload, reqs, nil)
+	if err != nil || cResp.Success || cResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unbound claim settle = %+v %v", cResp, err)
+	}
+
+	failingScheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    failingDelegatedAuth{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vErrResp, err := failingScheme.Verify(context.Background(), voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""), reqs, nil)
+	if err != nil || vErrResp.IsValid || vErrResp.InvalidReason != ErrVoucherStoreUnavailable {
+		t.Fatalf("store error verify = %+v %v", vErrResp, err)
+	}
+	cErrResp, err := failingScheme.Settle(context.Background(), claimPayload, reqs, nil)
+	if err != nil || cErrResp.Success || cErrResp.ErrorReason != ErrVoucherStoreUnavailable {
+		t.Fatalf("store error claim = %+v %v", cErrResp, err)
+	}
+}
+
+func TestScheme_SelfManagedDelegatedCallerGate_SelfAuthorizingSeller(t *testing.T) {
+	auth := managedAuthorizer()
+	selfAuthAddr := "0x2222222222222222222222222222222222222222"
+	cfg := managedConfig(selfAuthAddr, "a3")
+	channelId := mustChannelId(t, cfg)
+	reqs := selfManagedReqs(selfAuthAddr)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+
+	signer := newManagedSigner(t, nil)
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("seller-b"),
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vResp, err := scheme.Verify(context.Background(), voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""), reqs, nil)
+	if err != nil || !vResp.IsValid {
+		t.Fatalf("self-auth verify = %+v %v, want valid", vResp, err)
+	}
+
+	claim := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xcafe", TotalClaimed: "1000"}
+	claim.Voucher.Channel = cfg
+	claim.Voucher.MaxClaimableAmount = "1000"
+	claimPayload := managedEnvelope((&batchsettlement.BatchSettlementClaimPayload{
+		Type:                     "claim",
+		Claims:                   []batchsettlement.BatchSettlementVoucherClaim{claim},
+		ClaimAuthorizerSignature: "0x" + strings.Repeat("11", 65),
+	}).ToMap())
+	cResp, err := scheme.Settle(context.Background(), claimPayload, reqs, nil)
+	if err != nil || !cResp.Success {
+		t.Fatalf("self-auth signed claim = %+v %v, want success", cResp, err)
+	}
+
+	bindManagedIdentity(t, delegated, channelId, "project-a")
+	vConflict, err := scheme.Verify(context.Background(), voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""), reqs, nil)
+	if err != nil || vConflict.IsValid || vConflict.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("self-auth conflicting verify = %+v %v", vConflict, err)
+	}
+	cConflict, err := scheme.Settle(context.Background(), claimPayload, reqs, nil)
+	if err != nil || cConflict.Success || cConflict.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("self-auth conflicting claim = %+v %v", cConflict, err)
+	}
+}
+
+func TestScheme_SelfManagedDelegatedCallerGate_DepositVerifyTopUp(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "a4")
+	channelId := mustChannelId(t, cfg)
+	reqs := selfManagedReqs(auth.addr)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+	depositPayload := signedManagedDeposit(t, cfg, channelId)
+
+	schemeA, err := NewBatchSettlementEvmSchemeWithConfig(managedDepositSigner(t), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newResp, err := schemeA.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !newResp.IsValid {
+		t.Fatalf("brand-new deposit verify = %+v %v", newResp, err)
+	}
+
+	bindManagedIdentity(t, delegated, channelId, "project-a")
+
+	sameResp, err := schemeA.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !sameResp.IsValid {
+		t.Fatalf("same-project top-up verify = %+v %v", sameResp, err)
+	}
+
+	schemeB, err := NewBatchSettlementEvmSchemeWithConfig(managedDepositSigner(t), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-b"),
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongResp, err := schemeB.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || wrongResp.IsValid || wrongResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("wrong-project top-up verify = %+v %v", wrongResp, err)
+	}
+}
+
+func TestScheme_SelfManagedClaimMultiBatchRejectsIfAnyChannelUnauthorized(t *testing.T) {
+	auth := managedAuthorizer()
+	cfgA := managedConfig(auth.addr, "a5")
+	cfgB := managedConfig(auth.addr, "a6")
+	chanA := mustChannelId(t, cfgA)
+	chanB := mustChannelId(t, cfgB)
+	reqs := selfManagedReqs(auth.addr)
+
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+	bindManagedIdentity(t, delegated, chanA, "project-a")
+	bindManagedIdentity(t, delegated, chanB, "project-b")
+
+	signer := newManagedSigner(t, nil)
+	var gotStep DelegatedSettleStep
+	resolveCalls := 0
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: func(c DelegatedSettleContext) (string, error) {
+			resolveCalls++
+			gotStep = c.Step
+			return "project-a", nil
+		},
+		DelegatedAuthStore: delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claimA := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xcafe", TotalClaimed: "1000"}
+	claimA.Voucher.Channel = cfgA
+	claimA.Voucher.MaxClaimableAmount = "1000"
+	claimB := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xbeef", TotalClaimed: "1000"}
+	claimB.Voucher.Channel = cfgB
+	claimB.Voucher.MaxClaimableAmount = "1000"
+
+	payload := managedEnvelope((&batchsettlement.BatchSettlementClaimPayload{
+		Type:   "claim",
+		Claims: []batchsettlement.BatchSettlementVoucherClaim{claimA, claimB},
+	}).ToMap())
+
+	resp, err := scheme.Settle(context.Background(), payload, reqs, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("multi-claim got %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+	}
+	if signer.writeCalls != 0 {
+		t.Fatalf("writeCalls = %d, want 0", signer.writeCalls)
+	}
+	if gotStep != DelegatedSettleStepClaim || resolveCalls != 1 {
+		t.Fatalf("step=%q resolveCalls=%d, want claim and 1", gotStep, resolveCalls)
 	}
 }

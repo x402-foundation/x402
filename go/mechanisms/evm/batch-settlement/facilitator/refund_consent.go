@@ -105,7 +105,7 @@ func checkRefundCallerIdentity(
 	if deps.ResolveCallerIdentity == nil || deps.DelegatedAuthStore == nil {
 		return ErrRefundAuthorizerSignature
 	}
-	identity, err := deps.ResolveCallerIdentity(DelegatedSettleContext{
+	if reason := checkDelegatedChannelCaller(deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               DelegatedSettleStepRefund,
 		ChannelId:          raw.Voucher.ChannelId,
@@ -115,12 +115,7 @@ func checkRefundCallerIdentity(
 		Payload:            payment,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	})
-	if err != nil || identity == "" {
-		return ErrRefundAuthorizerSignature
-	}
-	binding, err := deps.DelegatedAuthStore.Get(ctx, raw.Voucher.ChannelId, requirements.Network)
-	if err != nil || binding == nil || binding.CallerIdentity != identity {
+	}, true); reason != "" {
 		return ErrRefundAuthorizerSignature
 	}
 	return ""
