@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -304,7 +305,11 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 		ctx, cancel := context.WithTimeout(c.Request.Context(), config.Timeout)
 		defer cancel()
 
-		startup.Ensure(ctx)
+		if err := startup.Ensure(ctx); err != nil {
+			log.Printf("[x402] facilitator initialization failed: %v", err)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error"})
+			return
+		}
 
 		result := server.ProcessHTTPRequest(ctx, reqCtx, config.PaywallConfig)
 

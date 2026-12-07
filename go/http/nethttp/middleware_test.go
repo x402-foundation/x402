@@ -600,7 +600,7 @@ func TestPaymentMiddleware_RetriesInitializationAfterStartupFailure(t *testing.T
 	mockClient := &mockFacilitatorClient{
 		supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
 			supportedCalls++
-			if supportedCalls == 1 {
+			if supportedCalls <= 2 {
 				return x402.SupportedResponse{}, errors.New("facilitator unavailable")
 			}
 			return x402.SupportedResponse{
@@ -630,19 +630,19 @@ func TestPaymentMiddleware_RetriesInitializationAfterStartupFailure(t *testing.T
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	for i := 0; i < 2; i++ {
+	for i, want := range []int{http.StatusInternalServerError, http.StatusOK, http.StatusOK} {
 		req := httptest.NewRequest("POST", "/api", nil)
 		req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			t.Fatalf("Request %d: expected status 200, got %d. Body: %s", i+1, w.Code, w.Body.String())
+		if w.Code != want {
+			t.Fatalf("Request %d: expected status %d, got %d. Body: %s", i+1, want, w.Code, w.Body.String())
 		}
 	}
 
-	if supportedCalls != 2 {
-		t.Errorf("Expected 2 /supported calls, got %d", supportedCalls)
+	if supportedCalls != 3 {
+		t.Errorf("Expected 3 /supported calls, got %d", supportedCalls)
 	}
 }
 
