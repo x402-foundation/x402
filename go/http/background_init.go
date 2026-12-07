@@ -96,7 +96,9 @@ func (i *StartupInitializer) Ensure(ctx context.Context) error {
 	if attempt == nil {
 		attempt = make(chan struct{})
 		i.inflight = attempt
-		go i.retry(attempt)
+		// The attempt is shared by every caller, so one caller's cancellation
+		// must not cut it short.
+		go i.retry(context.WithoutCancel(ctx), attempt)
 	}
 	i.mu.Unlock()
 
@@ -117,8 +119,8 @@ func (i *StartupInitializer) Ensure(ctx context.Context) error {
 	return i.err
 }
 
-func (i *StartupInitializer) retry(attempt chan struct{}) {
-	ctx, cancel := context.WithTimeout(context.Background(), i.timeout)
+func (i *StartupInitializer) retry(ctx context.Context, attempt chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, i.timeout)
 	defer cancel()
 	err := i.server.Initialize(ctx)
 
