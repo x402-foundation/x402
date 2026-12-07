@@ -611,6 +611,57 @@ func TestPaymentMiddleware_SettlesAndReturnsResponseForVerifiedPayment(t *testin
 	}
 }
 
+func TestPaymentMiddleware_RetriesInitializationAfterStartupFailure(t *testing.T) {
+	supportedCalls := 0
+	mockClient := &mockFacilitatorClient{
+		supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
+			supportedCalls++
+			if supportedCalls == 1 {
+				return x402.SupportedResponse{}, errors.New("facilitator unavailable")
+			}
+			return x402.SupportedResponse{
+				Kinds:      []x402.SupportedKind{{X402Version: 2, Scheme: "exact", Network: "eip155:1"}},
+				Extensions: []string{},
+				Signers:    make(map[string][]string),
+			}, nil
+		},
+	}
+
+	routes := x402http.RoutesConfig{
+		"POST /api": x402http.RouteConfig{
+			Accepts: x402http.PaymentOptions{
+				{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"},
+			},
+		},
+	}
+
+	e := createTestEcho()
+	captureStdout(func() {
+		e.Use(PaymentMiddlewareFromConfig(routes,
+			WithFacilitatorClient(mockClient),
+			WithScheme("eip155:1", &mockSchemeServer{scheme: "exact"}),
+		))
+	})
+	e.POST("/api", func(c echo.Context) error {
+		return c.NoContent(http.StatusOK)
+	})
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest("POST", "/api", nil)
+		req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("Request %d: expected status 200, got %d. Body: %s", i+1, w.Code, w.Body.String())
+		}
+	}
+
+	if supportedCalls != 2 {
+		t.Errorf("Expected 2 /supported calls, got %d", supportedCalls)
+	}
+}
+
 func TestPaymentMiddleware_SkipsSettlementWhenHandlerReturns400OrHigher(t *testing.T) {
 	settleCalled := false
 
