@@ -407,7 +407,16 @@ def build_refund_claims(channel: Channel) -> list[VoucherClaim]:
     ]
 
 
-def build_payment_requirements(receiver: str, token: str, network: str) -> PaymentRequirements:
+def build_payment_requirements(
+    receiver: str,
+    token: str,
+    network: str,
+    *,
+    receiver_authorizer: str | None = None,
+) -> PaymentRequirements:
+    extra: dict[str, Any] = {}
+    if receiver_authorizer:
+        extra["receiverAuthorizer"] = receiver_authorizer
     return PaymentRequirements(
         scheme=SCHEME_BATCH_SETTLEMENT,
         network=network,
@@ -415,7 +424,7 @@ def build_payment_requirements(receiver: str, token: str, network: str) -> Payme
         amount="0",
         pay_to=receiver,
         max_timeout_seconds=0,
-        extra={},
+        extra=extra,
     )
 
 

@@ -9,6 +9,7 @@ import pytest
 
 try:
     from x402.mechanisms.evm.batch_settlement.errors import ERR_CLAIM_SIMULATION_FAILED
+    from x402.mechanisms.evm.batch_settlement.facilitator.utils import validate_channel_config
     from x402.mechanisms.evm.batch_settlement.server.channel_manager import (
         BatchSettlementChannelManager,
         ChannelManagerConfig,
@@ -407,6 +408,22 @@ class TestSyncRefund:
         # Mixed-case request should still match storage's lowercased key.
         results = cm.refund([ch.channel_id.upper()])
         assert len(results) == 1
+
+    def test_refund_requirements_include_receiver_authorizer_for_delegated_signing(self):
+        ch = _channel(_channel_config(), balance="500", charged="100")
+        cm, _, fac = _make_sync_manager(seed_channels=[ch])
+
+        results = cm.refund([ch.channel_id])
+        assert len(results) == 1
+        assert len(fac.calls) == 1
+        payload, requirements = fac.calls[0]
+        assert (requirements.extra or {}).get("receiverAuthorizer") == (
+            ch.channel_config.receiver_authorizer
+        )
+        assert (payload.accepted.extra or {}).get("receiverAuthorizer") == (
+            ch.channel_config.receiver_authorizer
+        )
+        assert validate_channel_config(ch.channel_config, ch.channel_id, requirements) is None
 
 
 class TestSyncRefundIdleChannels:
@@ -1156,6 +1173,23 @@ class TestAsyncRefund:
         assert await cm.refund([ch.channel_id]) == []
         assert fac.calls == []
         assert scheme.get_storage().get(ch.channel_id) is not None
+
+    @pytest.mark.asyncio
+    async def test_refund_requirements_include_receiver_authorizer_for_delegated_signing(self):
+        ch = _channel(_channel_config(), balance="500", charged="100")
+        cm, _, fac = _make_async_manager(seed_channels=[ch])
+
+        results = await cm.refund([ch.channel_id])
+        assert len(results) == 1
+        assert len(fac.calls) == 1
+        payload, requirements = fac.calls[0]
+        assert (requirements.extra or {}).get("receiverAuthorizer") == (
+            ch.channel_config.receiver_authorizer
+        )
+        assert (payload.accepted.extra or {}).get("receiverAuthorizer") == (
+            ch.channel_config.receiver_authorizer
+        )
+        assert validate_channel_config(ch.channel_config, ch.channel_id, requirements) is None
 
 
 class TestAsyncAutoLoopLifecycle:

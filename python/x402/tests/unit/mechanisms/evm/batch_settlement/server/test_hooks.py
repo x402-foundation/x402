@@ -1203,6 +1203,73 @@ class TestHandleBeforeSettle:
         assert ch.charged_cumulative_amount == "700"
         assert ch.network == NETWORK
 
+        # A repeated settle of the same payload must not charge a second time.
+        repeat = handle_before_settle(scheme, ctx)
+        assert isinstance(repeat, AbortResult)
+        assert repeat.reason == ERR_CHANNEL_BUSY
+        ch_after = scheme.get_storage().get(_channel_id())
+        assert ch_after is not None
+        assert ch_after.charged_cumulative_amount == "700"
+
+    def test_aborts_without_verify_context(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="0", signed_max_claimable="0")
+        payload = _voucher_payload(max_claimable="100")
+        ctx = SettleContext(payment_payload=payload, requirements=_requirements(amount="100"))
+
+        out = handle_before_settle(scheme, ctx)
+        assert isinstance(out, AbortResult)
+        assert out.reason == ERR_CHANNEL_BUSY
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.charged_cumulative_amount == "0"
+
+    def test_aborts_when_charged_watermark_changed_since_verify(self):
+        scheme = _scheme()
+        _seed_channel(scheme, charged_cumulative_amount="0", signed_max_claimable="0")
+        payload = _voucher_payload(max_claimable="1000")
+        requirements = _requirements(amount="1000")
+        assert (
+            handle_before_verify(
+                scheme, VerifyContext(payment_payload=payload, requirements=requirements)
+            )
+            is None
+        )
+        assert (
+            handle_after_verify(
+                scheme,
+                VerifyResultContext(
+                    payment_payload=payload,
+                    requirements=requirements,
+                    result=_valid_verify_result(),
+                ),
+            )
+            is None
+        )
+
+        # Simulate a concurrent charge advancing the stored watermark before settle commits.
+        scheme.get_storage().update_channel(
+            _channel_id(),
+            lambda cur: (
+                None
+                if cur is None
+                else Channel(**{**cur.__dict__, "charged_cumulative_amount": "500"})
+            ),
+        )
+
+        out = handle_before_settle(
+            scheme,
+            SettleContext(
+                payment_payload=payload,
+                requirements=requirements.model_copy(update={"amount": "100"}),
+            ),
+        )
+        assert isinstance(out, AbortResult)
+        assert out.reason == ERR_CUMULATIVE_AMOUNT_MISMATCH
+        ch = scheme.get_storage().get(_channel_id())
+        assert ch is not None
+        assert ch.charged_cumulative_amount == "500"
+
 
 class _FaultyStorage(InMemoryChannelStorage):
     """In-memory storage whose update_channel fails or returns a forced result."""

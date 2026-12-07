@@ -103,9 +103,18 @@ def handle_before_settle(
     voucher = raw["voucher"]
     channel_id = str(voucher["channelId"])
     request_context = scheme.read_request_context(payment_payload)
-    snapshot = request_context.channel_snapshot if request_context else None
-    pending_id = request_context.pending_id if request_context else None
-    local_verify = request_context.local_verify if request_context else False
+    if (
+        request_context is None
+        or not request_context.pending_id
+        or request_context.channel_snapshot is None
+    ):
+        scheme.clear_pending_request(payment_payload)
+        return AbortResult(reason=ERR_CHANNEL_BUSY, message="No verified request context")
+
+    snapshot = request_context.channel_snapshot
+    pending_id = request_context.pending_id
+    local_verify = request_context.local_verify
+    expected_charged = int(snapshot.charged_cumulative_amount)
     now = _now_ms()
     storage = scheme.get_storage()
 
@@ -124,16 +133,13 @@ def handle_before_settle(
         voucher=voucher,
         snapshot=snapshot,
         recover_from_snapshot=False,
+        expected_charged=expected_charged,
         now=now,
         local_verify=local_verify,
         guard_balance=True,
         map_channel=with_network,
     )
-    if (
-        outcome.status == "missing"
-        and snapshot is not None
-        and inspect_admission(scheme, channel_id, pending_id) == "self"
-    ):
+    if outcome.status == "missing" and inspect_admission(scheme, channel_id, pending_id) == "self":
         outcome = commit_voucher_charge(
             storage,
             channel_id,
@@ -141,6 +147,7 @@ def handle_before_settle(
             signed_cap=signed_cap,
             voucher=voucher,
             snapshot=snapshot,
+            expected_charged=expected_charged,
             now=now,
             local_verify=local_verify,
             guard_balance=True,
@@ -160,6 +167,11 @@ def handle_before_settle(
         return AbortResult(
             reason=ERR_CUMULATIVE_EXCEEDS_BALANCE,
             message=f"Charged {outcome.charged} exceeds channel balance",
+        )
+    if outcome.status == "watermark_mismatch":
+        return AbortResult(
+            reason=ERR_CUMULATIVE_AMOUNT_MISMATCH,
+            message="Charged amount does not match the verified watermark",
         )
     if outcome.status != "committed" or outcome.current is None or outcome.previous is None:
         return AbortResult(

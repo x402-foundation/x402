@@ -417,7 +417,12 @@ class BatchSettlementChannelManager:
             else None
         )
 
-        requirements = build_payment_requirements(self._receiver, self._token, self._network)
+        requirements = build_payment_requirements(
+            self._receiver,
+            self._token,
+            self._network,
+            receiver_authorizer=target.channel_config.receiver_authorizer,
+        )
         payment_payload = build_refund_payment_payload(
             target,
             claims,
