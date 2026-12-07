@@ -329,13 +329,16 @@ func (f *BatchSvmScheme) settleDeposit(ctx context.Context, payload batchsettlem
 	}
 	key := depositKey(requirements.Network, validated.ChannelID)
 	if validated.Existing != nil && !validated.IsTopUp {
-		if err := f.assertOpenReplayCaller(ctx, validated, requirements, facilitatorContext); err != nil {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepDeposit, validated.ChannelID, validated.Terms.ReceiverAuthorizer, validated.Payload.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
 			return nil, err
 		}
 		return f.settleOpenReplay(ctx, key, validated, requirements)
 	}
 	var topUp *solana.Transaction
 	if validated.IsTopUp {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepDeposit, validated.ChannelID, validated.Terms.ReceiverAuthorizer, payload.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
+			return nil, err
+		}
 		decoded, hash, err := decodeWithMessageHash(payload.Deposit.Transaction)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %s", batchsettlement.ErrSettlementSimulation, err.Error())
@@ -347,7 +350,15 @@ func (f *BatchSvmScheme) settleDeposit(ctx context.Context, payload batchsettlem
 	if err != nil {
 		return nil, err
 	}
+	receiverAuthorizer := ""
+	callerIdentity := ""
 	if !validated.IsTopUp {
+		identity, err := DelegatedIdentityForOpen(ctx, f.delegated, validated.Terms.ReceiverAuthorizer, validated.ChannelID, validated.Payload.ChannelConfig.Payer, requirements, facilitatorContext)
+		if err != nil {
+			return nil, err
+		}
+		callerIdentity = identity
+		receiverAuthorizer = validated.Terms.ReceiverAuthorizer
 		if err := f.simulateOpen(ctx, validated, requirements, feePayer); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || strings.HasPrefix(err.Error(), batchsettlement.ErrSettlementSimulation+":") {
 				return nil, err
@@ -358,16 +369,6 @@ func (f *BatchSvmScheme) settleDeposit(ctx context.Context, payload batchsettlem
 	expiresAt := int64(batchsettlement.ClientVoucherExpiresAt)
 	if payload.Voucher != nil {
 		expiresAt = payload.Voucher.ExpiresAt
-	}
-	receiverAuthorizer := ""
-	callerIdentity := ""
-	if !validated.IsTopUp {
-		identity, err := DelegatedIdentityForOpen(ctx, f.delegated, validated.Terms.ReceiverAuthorizer, validated.ChannelID, validated.Payload.ChannelConfig.Payer, requirements, facilitatorContext)
-		if err != nil {
-			return nil, err
-		}
-		callerIdentity = identity
-		receiverAuthorizer = validated.Terms.ReceiverAuthorizer
 	}
 	kind := paymentchannels.ChannelWriteOpen
 	if validated.IsTopUp {
@@ -445,23 +446,6 @@ func depositKey(network, channelID string) string {
 
 func topUpKey(network, messageHash string) string {
 	return "batch:topup:" + network + ":" + messageHash
-}
-
-// assertOpenReplayCaller lets only the caller that opened a delegated channel consume its pending open signature.
-func (f *BatchSvmScheme) assertOpenReplayCaller(ctx context.Context, validated ValidatedDeposit, requirements types.PaymentRequirements, facilitatorContext any) error {
-	identity, err := DelegatedIdentityForOpen(ctx, f.delegated, validated.Terms.ReceiverAuthorizer, validated.ChannelID, validated.Payload.ChannelConfig.Payer, requirements, facilitatorContext)
-	if err != nil || identity == "" {
-		return err
-	}
-	record, err := f.channelStorage.Get(ctx, requirements.Network, validated.ChannelID)
-	if err != nil {
-		return err
-	}
-	// A lost row, or one without the opener's identity, fails closed.
-	if record == nil || record.CallerIdentity != identity {
-		return fmt.Errorf("%s: caller identity does not match the channel binding", batchsettlement.ErrDelegatedUnauthenticated)
-	}
-	return nil
 }
 
 // settleOpenReplay reconciles the pending signature of an open under key and never
@@ -557,6 +541,10 @@ func (f *BatchSvmScheme) simulateOpen(ctx context.Context, validated ValidatedDe
 }
 
 func (f *BatchSvmScheme) settleClaims(ctx context.Context, payload batchsettlement.BatchClaimPayload, requirements types.PaymentRequirements) (*x402.SettleResponse, error) {
+	return f.settleClaimsWithContext(ctx, payload, requirements, nil)
+}
+
+func (f *BatchSvmScheme) settleClaimsWithContext(ctx context.Context, payload batchsettlement.BatchClaimPayload, requirements types.PaymentRequirements, facilitatorContext any) (*x402.SettleResponse, error) {
 	if len(payload.Claims) == 0 || len(payload.Claims) > f.maxClaimChannels() {
 		return nil, fmt.Errorf("%s: claims exceed the facilitator's maxClaimChannels %d", batchsettlement.ErrPayloadType, f.maxClaimChannels())
 	}
@@ -594,6 +582,9 @@ func (f *BatchSvmScheme) settleClaims(ctx context.Context, payload batchsettleme
 		if item.FeePayer != feePayer {
 			return nil, fmt.Errorf("%s", batchsettlement.ErrFeePayerMismatch)
 		}
+	}
+	if err := f.checkClaimDelegatedCaller(ctx, prepared, requirements, facilitatorContext); err != nil {
+		return nil, err
 	}
 	parts := make([]string, len(prepared))
 	for i, item := range prepared {
@@ -1369,13 +1360,16 @@ func (f *BatchSvmScheme) settleRefund(ctx context.Context, payload batchsettleme
 	return RefundResponse(prepared.ChannelID, channel, x402.Network(requirements.Network), signature), nil
 }
 
-func (f *BatchSvmScheme) verifyRefund(ctx context.Context, payload batchsettlement.ParsedBatchPayload, requirements types.PaymentRequirements) (*x402.VerifyResponse, error) {
+func (f *BatchSvmScheme) verifyRefund(ctx context.Context, payload batchsettlement.ParsedBatchPayload, requirements types.PaymentRequirements, facilitatorContext any) (*x402.VerifyResponse, error) {
 	terms, err := f.resolveTerms(ctx, payload.ChannelConfig, requirements, VoucherModeRequirements)
 	if err != nil {
 		return nil, err
 	}
 	channelID, err := f.deriveChannelID(ctx, payload.ChannelConfig, terms.FeePayer)
 	if err != nil {
+		return nil, err
+	}
+	if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, payload.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
 		return nil, err
 	}
 	signer, err := VoucherSignerFor(payload.ChannelConfig, requirements.Extra, VoucherModePayload)

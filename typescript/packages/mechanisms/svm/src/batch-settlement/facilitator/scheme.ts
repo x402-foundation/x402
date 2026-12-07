@@ -126,7 +126,6 @@ import {
   assertBindingSource,
   assertDelegatedReceiverAuth,
   type BatchSvmFacilitatorConfig,
-  delegatedIdentityForOpen,
   isDelegatedAuthorizer,
   assertTreasuryOwner,
   treasuryOwnerOf,
@@ -138,6 +137,7 @@ import {
   CHANNEL_READ_INITIAL_BACKOFF_MS,
   COMPLETED_BROADCAST_SUFFIX,
 } from "./constants";
+import { createDelegatedCallerGate, type DelegatedCallerGate } from "./delegatedAuth";
 import { type RedemptionPolicy, redemptionPolicy, submitRedemptionTransaction } from "./redemption";
 import { assertSettlementAccounts } from "./settlementAccounts";
 import type {
@@ -196,6 +196,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   private readonly maxIdleSecs: number;
   private readonly receiverBindingHistoryReader: BatchReceiverBindingHistoryReader | undefined;
   private readonly delegatedReceiverAuth: BatchDelegatedReceiverAuth | undefined;
+  private readonly callerGate: DelegatedCallerGate;
   private readonly redemption: RedemptionPolicy;
   private readonly transactionVersions: readonly (0 | 1)[];
 
@@ -211,6 +212,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     assertBindingSource(config.channelStorage, config.receiverBindingHistoryReader);
     this.delegatedReceiverAuth = assertDelegatedReceiverAuth(config.delegatedReceiverAuth);
     this.channelStorage = config.channelStorage ?? new InMemoryPaymentChannelStorage();
+    this.callerGate = createDelegatedCallerGate(this.delegatedReceiverAuth, this.channelStorage);
     this.pendingStore = config.pendingSettlementStore ?? new InMemoryBatchPendingSettlementStore();
     this.distributionPasses = distributionsForStore(this.pendingStore);
     this.maxIdleSecs = assertMaxIdleSecs(config.maxIdleSecs);
@@ -272,16 +274,27 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   async verify(
     payment: PaymentPayload,
     requirements: PaymentRequirements,
+    context?: FacilitatorContext,
   ): Promise<VerifyResponse> {
     const payload = payment.payload;
     if (!isBatchPayload(payload)) return verifyFailure(BatchError.PAYLOAD_TYPE, "");
     const envelope = envelopeFailure(payment.accepted, requirements);
     if (envelope) return verifyFailure(envelope, payload.channelConfig.payer);
+    const checkCaller = this.callerGate.forVerify(
+      payload.channelConfig.payer,
+      requirements.network,
+      context,
+    );
 
     try {
       switch (payload.type) {
         case "deposit": {
           const validated = await this.validateDeposit(payload, requirements, "exact");
+          await checkCaller(
+            validated.channelId,
+            validated.terms?.receiverAuthorizer ?? "",
+            validated.isTopUp,
+          );
           return {
             isValid: true,
             payer: payload.channelConfig.payer,
@@ -298,6 +311,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
           if (payload.voucher.channelId !== channelId) {
             return verifyFailure(BatchError.CHANNEL_ID_MISMATCH, payload.channelConfig.payer);
           }
+          await checkCaller(channelId, terms.receiverAuthorizer, true);
           const channel = await this.validateVoucherOnly(payload, requirements, terms, channelId);
           return {
             isValid: true,
@@ -312,6 +326,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
             "requirements",
           );
           const channelId = await this.deriveChannelId(payload.channelConfig, terms.feePayer);
+          await checkCaller(channelId, terms.receiverAuthorizer, true);
           await this.assertServerModeProof(payload, channelId, requirements, "exact");
           const channel = await this.fetchChannel(requirements.network, channelId);
           assertNotClosing(channel, channelId);
@@ -340,6 +355,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
             "requirements",
           );
           const channelId = await this.deriveChannelId(payload.channelConfig, terms.feePayer);
+          await checkCaller(channelId, terms.receiverAuthorizer, true);
           const voucherSigner = voucherSignerFor(
             payload.channelConfig,
             requirements.extra ?? {},
@@ -401,7 +417,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
         case "refund":
           return await this.settleRefund(payment, payload, requirements, context);
         case "claim":
-          return await this.settleClaims(payment, payload, requirements);
+          return await this.settleClaims(payment, payload, requirements, context);
         case "settle":
           return await this.settleDistributions(payment, payload, requirements);
         case "seal":
@@ -428,6 +444,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     payment: PaymentPayload,
     payload: BatchClaimPayload,
     requirements: PaymentRequirements,
+    context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     if (payload.claims.length > this.redemption.maxClaimChannels) {
       throw new Error(`${BatchError.PAYLOAD_TYPE}: claims exceed maxClaimChannels`);
@@ -459,6 +476,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     if (!feePayer || prepared.some(item => item.feePayer !== feePayer)) {
       throw new Error(BatchError.FEE_PAYER_MISMATCH);
     }
+    await this.callerGate.checkClaims(prepared, requirements, context);
     // Keyed by what this batch advances: a retry reconciles, a different claim proceeds.
     const claimKey = `batch:claim:${requirements.network}:${prepared
       .map(item => `${item.channelId}:${item.cumulative}`)
@@ -1013,10 +1031,16 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       ? `batch:topup:${requirements.network}:${payload.deposit.transaction}`
       : `batch:deposit:${requirements.network}:${channelId}`;
     if ((await this.readChannel(requirements.network, channelId)) && !validated.isTopUp) {
+      await this.callerGate.checkDepositReplay(validated, requirements, context);
       const existing = await this.fetchChannel(requirements.network, channelId);
       this.assertDepositChannel(existing, validated, requirements);
       return depositResponse(channelId, existing, requirements.network, "", validated.deposit);
     }
+    const callerIdentity = await this.callerGate.checkDepositSettle(
+      validated,
+      requirements,
+      context,
+    );
     if (this.settlementCache.isDuplicate(key)) {
       return settleFailure(
         payment.accepted.network,
@@ -1062,16 +1086,6 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       }
       throw new Error(`${BatchError.SETTLEMENT_SIMULATION}: ${String(error)}`);
     }
-    const callerIdentity = validated.isTopUp
-      ? undefined
-      : await delegatedIdentityForOpen(
-          this.delegatedReceiverAuth,
-          terms.receiverAuthorizer,
-          channelId,
-          payload.channelConfig.payer,
-          requirements,
-          context,
-        );
     const openRecord = activityRecord({
       channelId,
       expiresAt: payload.voucher?.expiresAt ?? CLIENT_VOUCHER_EXPIRES_AT,

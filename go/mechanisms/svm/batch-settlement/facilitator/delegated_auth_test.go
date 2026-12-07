@@ -493,4 +493,385 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, got)
 	})
+
+	verify := func(t *testing.T, scheme *BatchSvmScheme, payload any, req types.PaymentRequirements) *x402.VerifyResponse {
+		t.Helper()
+		response, err := scheme.Verify(ctx, types.PaymentPayload{
+			X402Version: 2,
+			Accepted:    req,
+			Payload:     asMap(t, payload),
+		}, req, nil)
+		require.NoError(t, err)
+		return response
+	}
+
+	t.Run("blocks cross-project voucher verify after delegated deposit open", func(t *testing.T) {
+		storage := paymentchannels.NewInMemoryPaymentChannelStorage()
+		signer := newTokenOwnerSigner(feeKey)
+		signer.payer = payer.Address()
+		opened := buildOpen(t, 130)
+		live := channelOf(opened.Payload.ChannelConfig, generated.ChannelStatus_Open, 0)
+		req := requirements(server.PublicKey().String())
+
+		schemeA := NewBatchSvmScheme(ctx, signer, &Config{
+			ChannelStorage: storage,
+			DelegatedReceiverAuth: &DelegatedReceiverAuth{
+				ReceiverAuthorizer: server.PublicKey().String(),
+				ResolveCallerIdentity: func(context.Context, DelegatedSettleContext) (string, error) {
+					return "project-a", nil
+				},
+			},
+		})
+		schemeA.now = func() int64 { return delegatedNow }
+		schemeA.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return nil, nil }
+		schemeA.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) { return live, nil }
+
+		settled := settle(t, schemeA, opened.Payload, req)
+		require.True(t, settled.Success, "%+v", settled)
+
+		var gotStep DelegatedSettleStep
+		fetchCalls := 0
+		schemeB := NewBatchSvmScheme(ctx, signer, &Config{
+			ChannelStorage: storage,
+			DelegatedReceiverAuth: &DelegatedReceiverAuth{
+				ReceiverAuthorizer: server.PublicKey().String(),
+				ResolveCallerIdentity: func(_ context.Context, dctx DelegatedSettleContext) (string, error) {
+					gotStep = dctx.Step
+					return "project-b", nil
+				},
+			},
+		})
+		schemeB.now = func() int64 { return delegatedNow }
+		schemeB.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) {
+			fetchCalls++
+			return live, nil
+		}
+
+		voucher := signedVoucher(t, opened.ChannelID, 1_000)
+		voucherPayload := batchsettlement.BatchVoucherPayload{
+			Type:          batchsettlement.PayloadTypeVoucher,
+			ChannelConfig: opened.Payload.ChannelConfig,
+			Voucher:       voucher,
+		}
+		respB := verify(t, schemeB, voucherPayload, req)
+		require.False(t, respB.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, respB.InvalidReason)
+		require.Equal(t, DelegatedStepVerify, gotStep)
+		require.Zero(t, fetchCalls, "unauthorized verify must reject before channel RPC")
+
+		respA := verify(t, schemeA, voucherPayload, req)
+		require.True(t, respA.IsValid, "%+v", respA)
+	})
+
+	t.Run("rejects unbound delegated channel on verify and settle claim, and fails closed on store error", func(t *testing.T) {
+		opened := buildOpen(t, 131)
+		live := channelOf(opened.Payload.ChannelConfig, generated.ChannelStatus_Open, 0)
+		req := requirements(server.PublicKey().String())
+		voucher := signedVoucher(t, opened.ChannelID, 1_000)
+
+		fixture := delegatedScheme("project-a", true)
+		fixture.scheme.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) { return live, nil }
+		fixture.scheme.hooks.submitRedemption = func(context.Context, string, string, []solana.Instruction, string, string) (durableResult, error) {
+			t.Fatal("unbound claim must not submit redemption")
+			return durableResult{}, nil
+		}
+
+		vResp := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
+			Type:          batchsettlement.PayloadTypeVoucher,
+			ChannelConfig: opened.Payload.ChannelConfig,
+			Voucher:       voucher,
+		}, req)
+		require.False(t, vResp.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vResp.InvalidReason)
+
+		operatorKey := mustKey(t)
+		serverConfig := opened.Payload.ChannelConfig
+		serverConfig.VoucherSigner = batchsettlement.VoucherSignerServer
+		serverConfig.PayerAuthorizer = operatorKey.PublicKey().String()
+		serverReq := requirements(server.PublicKey().String())
+		serverReq.Extra[batchsettlement.ExtraVoucherSigner] = batchsettlement.VoucherSignerServer
+		serverReq.Extra[batchsettlement.ExtraOperator] = operatorKey.PublicKey().String()
+		authProof, err := batchsettlement.SignBatchAuthorization(ctx, payer, opened.ChannelID, operatorKey.PublicKey().String(), "req-1", 1_000, delegatedNow+60)
+		require.NoError(t, err)
+		aResp := verify(t, fixture.scheme, map[string]any{
+			"type":          batchsettlement.PayloadTypeAuthorization,
+			"channelConfig": serverConfig,
+			"authorization": authProof,
+		}, serverReq)
+		require.False(t, aResp.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, aResp.InvalidReason)
+
+		rResp := verify(t, fixture.scheme, batchsettlement.BatchRefundPayload{
+			Type:          batchsettlement.PayloadTypeRefund,
+			ChannelConfig: opened.Payload.ChannelConfig,
+			Voucher:       &voucher,
+		}, req)
+		require.False(t, rResp.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, rResp.InvalidReason)
+
+		claimPayload := batchsettlement.BatchClaimPayload{
+			Type: batchsettlement.PayloadTypeClaim,
+			Claims: []batchsettlement.BatchVoucherClaim{{
+				ChannelID:     opened.ChannelID,
+				ChannelConfig: opened.Payload.ChannelConfig,
+				Voucher:       voucher,
+			}},
+		}
+		cResp := settle(t, fixture.scheme, claimPayload, req)
+		require.False(t, cResp.Success)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, cResp.ErrorReason)
+
+		storageErr := errors.New("storage down")
+		failingStorage := &failingChannelStorage{err: storageErr}
+		failingSigner := newTokenOwnerSigner(feeKey)
+		failingSigner.payer = payer.Address()
+		failingScheme := NewBatchSvmScheme(ctx, failingSigner, &Config{
+			ChannelStorage: failingStorage,
+			DelegatedReceiverAuth: &DelegatedReceiverAuth{
+				ReceiverAuthorizer: server.PublicKey().String(),
+				ResolveCallerIdentity: func(context.Context, DelegatedSettleContext) (string, error) {
+					return "project-a", nil
+				},
+			},
+		})
+		_, err = failingScheme.Verify(ctx, types.PaymentPayload{
+			X402Version: 2,
+			Accepted:    req,
+			Payload: asMap(t, batchsettlement.BatchVoucherPayload{
+				Type:          batchsettlement.PayloadTypeVoucher,
+				ChannelConfig: opened.Payload.ChannelConfig,
+				Voucher:       voucher,
+			}),
+		}, req, nil)
+		require.ErrorIs(t, err, storageErr)
+
+		_, err = failingScheme.Settle(ctx, types.PaymentPayload{
+			X402Version: 2,
+			Accepted:    req,
+			Payload:     asMap(t, claimPayload),
+		}, req, nil)
+		require.ErrorIs(t, err, storageErr)
+	})
+
+	t.Run("allows self-authorizing seller without binding, rejects conflicting binding", func(t *testing.T) {
+		selfAuth := mustKey(t)
+		opened, err := batchclient.BuildDepositPayload(ctx, batchclient.BuildDepositArgs{
+			Payer:              payer,
+			Receiver:           svm.USDCMainnetAddress,
+			ReceiverAuthorizer: selfAuth.PublicKey().String(),
+			Mint:               svm.USDCDevnetAddress,
+			FeePayer:           feeKey.PublicKey().String(),
+			TokenProgram:       svm.TokenProgramAddress,
+			Blockhash:          solana.MustHashFromBase58(svm.USDCMainnetAddress),
+			OpenSlot:           132,
+			DepositAmount:      10_000,
+			FirstCharge:        1_000,
+			WithdrawDelay:      900,
+			Salt:               &salt,
+		})
+		require.NoError(t, err)
+		live := channelOf(opened.Payload.ChannelConfig, generated.ChannelStatus_Open, 0)
+		req := requirements(selfAuth.PublicKey().String())
+		voucher := signedVoucher(t, opened.ChannelID, 1_000)
+
+		fixture := delegatedScheme("seller-b", true)
+		fixture.scheme.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) { return live, nil }
+		claimed := channelOf(opened.Payload.ChannelConfig, generated.ChannelStatus_Open, 0)
+		claimed.Settlement.Settled = 1_000
+		fixture.scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return claimed, nil }
+		fixture.scheme.hooks.submitRedemption = func(context.Context, string, string, []solana.Instruction, string, string) (durableResult, error) {
+			return durableResult{OK: true, Signature: delegatedSig}, nil
+		}
+
+		vResp := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
+			Type:          batchsettlement.PayloadTypeVoucher,
+			ChannelConfig: opened.Payload.ChannelConfig,
+			Voucher:       voucher,
+		}, req)
+		require.True(t, vResp.IsValid, "%+v", vResp)
+
+		claimPayload := batchsettlement.BatchClaimPayload{
+			Type: batchsettlement.PayloadTypeClaim,
+			Claims: []batchsettlement.BatchVoucherClaim{{
+				ChannelID:     opened.ChannelID,
+				ChannelConfig: opened.Payload.ChannelConfig,
+				Voucher:       voucher,
+			}},
+		}
+		cResp := settle(t, fixture.scheme, claimPayload, req)
+		require.True(t, cResp.Success, "%+v", cResp)
+
+		require.NoError(t, fixture.storage.Delete(ctx, network, opened.ChannelID))
+		_, err = fixture.storage.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+			ChannelID:          opened.ChannelID,
+			Network:            network,
+			ReceiverAuthorizer: selfAuth.PublicKey().String(),
+			CallerIdentity:     "project-a",
+			LastActivityAt:     time.Now(),
+		})
+		require.NoError(t, err)
+
+		vConflict := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
+			Type:          batchsettlement.PayloadTypeVoucher,
+			ChannelConfig: opened.Payload.ChannelConfig,
+			Voucher:       voucher,
+		}, req)
+		require.False(t, vConflict.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vConflict.InvalidReason)
+
+		cConflict := settle(t, fixture.scheme, claimPayload, req)
+		require.False(t, cConflict.Success)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, cConflict.ErrorReason)
+	})
+
+	t.Run("gates verify deposit and settle top-up by caller identity", func(t *testing.T) {
+		opened := buildOpen(t, 133)
+		live := channelOf(opened.Payload.ChannelConfig, generated.ChannelStatus_Open, 0)
+		req := requirements(server.PublicKey().String())
+		storage := paymentchannels.NewInMemoryPaymentChannelStorage()
+		signer := newTokenOwnerSigner(feeKey)
+		signer.payer = payer.Address()
+
+		makeScheme := func(identity string, isTopUp bool) *BatchSvmScheme {
+			s := NewBatchSvmScheme(ctx, signer, &Config{
+				ChannelStorage: storage,
+				DelegatedReceiverAuth: &DelegatedReceiverAuth{
+					ReceiverAuthorizer: server.PublicKey().String(),
+					ResolveCallerIdentity: func(context.Context, DelegatedSettleContext) (string, error) {
+						return identity, nil
+					},
+				},
+			})
+			s.now = func() int64 { return delegatedNow }
+			s.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
+				v := ValidatedDeposit{
+					Payload: opened.Payload,
+					Terms: BatchTerms{
+						FeePayer:           feeKey.PublicKey().String(),
+						ReceiverAuthorizer: server.PublicKey().String(),
+						TokenProgram:       svm.TokenProgramAddress,
+						WithdrawDelay:      900,
+					},
+					ChannelID:       opened.ChannelID,
+					Deposit:         10_000,
+					ExpectedDeposit: 10_000,
+					IsTopUp:         isTopUp,
+				}
+				if isTopUp {
+					v.Existing = live
+				}
+				return v, nil
+			}
+			return s
+		}
+
+		require.True(t, verify(t, makeScheme("project-a", false), opened.Payload, req).IsValid)
+		unauth := verify(t, makeScheme("", false), opened.Payload, req)
+		require.False(t, unauth.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, unauth.InvalidReason)
+
+		unboundVerify := verify(t, makeScheme("project-a", true), opened.Payload, req)
+		require.False(t, unboundVerify.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, unboundVerify.InvalidReason)
+
+		sendsBefore := len(signer.sentTransactions())
+		unboundSettle := settle(t, makeScheme("project-a", true), opened.Payload, req)
+		require.False(t, unboundSettle.Success)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, unboundSettle.ErrorReason)
+		require.Equal(t, sendsBefore, len(signer.sentTransactions()))
+
+		_, err := storage.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+			ChannelID:          opened.ChannelID,
+			Network:            network,
+			ReceiverAuthorizer: server.PublicKey().String(),
+			CallerIdentity:     "project-a",
+			LastActivityAt:     time.Now(),
+		})
+		require.NoError(t, err)
+
+		require.True(t, verify(t, makeScheme("project-a", true), opened.Payload, req).IsValid)
+		wrongVerify := verify(t, makeScheme("project-b", true), opened.Payload, req)
+		require.False(t, wrongVerify.IsValid)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, wrongVerify.InvalidReason)
+
+		wrongSettle := settle(t, makeScheme("project-b", true), opened.Payload, req)
+		require.False(t, wrongSettle.Success)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, wrongSettle.ErrorReason)
+		require.Equal(t, sendsBefore, len(signer.sentTransactions()))
+	})
+
+	t.Run("rejects multi-channel claim batch when any channel belongs to another caller", func(t *testing.T) {
+		openedA := buildOpen(t, 134)
+		openedB := buildOpen(t, 135)
+		req := requirements(server.PublicKey().String())
+		storage := paymentchannels.NewInMemoryPaymentChannelStorage()
+		_, err := storage.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+			ChannelID:          openedA.ChannelID,
+			Network:            network,
+			ReceiverAuthorizer: server.PublicKey().String(),
+			CallerIdentity:     "project-a",
+			LastActivityAt:     time.Now(),
+		})
+		require.NoError(t, err)
+		_, err = storage.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+			ChannelID:          openedB.ChannelID,
+			Network:            network,
+			ReceiverAuthorizer: server.PublicKey().String(),
+			CallerIdentity:     "project-b",
+			LastActivityAt:     time.Now(),
+		})
+		require.NoError(t, err)
+
+		var gotStep DelegatedSettleStep
+		resolveCalls := 0
+		submitCalls := 0
+		signer := newTokenOwnerSigner(feeKey)
+		signer.payer = payer.Address()
+		scheme := NewBatchSvmScheme(ctx, signer, &Config{
+			ChannelStorage: storage,
+			DelegatedReceiverAuth: &DelegatedReceiverAuth{
+				ReceiverAuthorizer: server.PublicKey().String(),
+				ResolveCallerIdentity: func(_ context.Context, dctx DelegatedSettleContext) (string, error) {
+					resolveCalls++
+					gotStep = dctx.Step
+					return "project-a", nil
+				},
+			},
+		})
+		scheme.hooks.submitRedemption = func(context.Context, string, string, []solana.Instruction, string, string) (durableResult, error) {
+			submitCalls++
+			return durableResult{OK: true, Signature: delegatedSig}, nil
+		}
+
+		claimPayload := batchsettlement.BatchClaimPayload{
+			Type: batchsettlement.PayloadTypeClaim,
+			Claims: []batchsettlement.BatchVoucherClaim{
+				{
+					ChannelID:     openedA.ChannelID,
+					ChannelConfig: openedA.Payload.ChannelConfig,
+					Voucher:       signedVoucher(t, openedA.ChannelID, 1_000),
+				},
+				{
+					ChannelID:     openedB.ChannelID,
+					ChannelConfig: openedB.Payload.ChannelConfig,
+					Voucher:       signedVoucher(t, openedB.ChannelID, 1_000),
+				},
+			},
+		}
+		resp := settle(t, scheme, claimPayload, req)
+		require.False(t, resp.Success)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, resp.ErrorReason)
+		require.Zero(t, submitCalls)
+		require.Equal(t, DelegatedStepClaim, gotStep)
+		require.Equal(t, 1, resolveCalls)
+	})
+}
+
+type failingChannelStorage struct {
+	paymentchannels.PaymentChannelStorage
+	err error
+}
+
+func (s *failingChannelStorage) Get(context.Context, string, string) (*paymentchannels.PaymentChannelRecord, error) {
+	return nil, s.err
 }

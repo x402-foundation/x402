@@ -3,8 +3,10 @@ import type { PaymentRequirements } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { settlementAtaReader } from "./helpers/tokenAccount";
 
+import { signBatchAuthorization } from "../../src/batch-settlement/authorization";
 import { buildDepositPayload } from "../../src/batch-settlement/client/channel";
 import { BatchError } from "../../src/batch-settlement/errors";
+import type { BatchDelegatedSettleStep } from "../../src/batch-settlement/facilitator/types";
 import {
   CallerIdentityConflictError,
   InMemoryPaymentChannelStorage,
@@ -14,8 +16,10 @@ import {
 import { BatchSvmScheme } from "../../src/batch-settlement/facilitator/scheme";
 import type {
   BatchChannelConfig,
+  BatchClaimPayload,
   BatchRefundPayload,
   BatchSealPayload,
+  BatchVoucherPayload,
 } from "../../src/batch-settlement/types";
 import { SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
@@ -340,6 +344,475 @@ describe("batch-settlement delegated receiver authorization", () => {
       channelId,
     );
     expect(await schemeStorage.get(NETWORK, channelId)).toBeUndefined();
+  });
+
+  const buildOpen = (openSlot: bigint, receiverAuthorizer = server.address) =>
+    buildDepositPayload({
+      blockhash: { blockhash: RECEIVER, lastValidBlockHeight: 1n },
+      depositAmount: 10_000n,
+      feePayer: feePayer.address,
+      firstCharge: 1_000n,
+      mint: MINT,
+      openSlot,
+      payer,
+      receiver: RECEIVER,
+      receiverAuthorizer,
+      salt: 0n,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      withdrawDelay: 900,
+    });
+
+  it("blocks cross-project voucher verify after delegated deposit open", async () => {
+    const storage = new InMemoryPaymentChannelStorage();
+    const opened = await buildOpen(130n);
+    const live = channel(opened.payload.channelConfig, {
+      closureStartedAt: 0n,
+      status: ChannelStatus.Open,
+    });
+    const req = requirements();
+
+    const schemeA = new BatchSvmScheme(signer() as never, {
+      channelStorage: storage,
+      delegatedReceiverAuth: {
+        receiverAuthorizer: server.address,
+        resolveCallerIdentity: () => "project-a",
+      },
+    });
+    const apiA = schemeA as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    apiA.readChannel = vi.fn().mockResolvedValue(undefined);
+    apiA.fetchChannel = vi.fn().mockResolvedValue(live);
+    apiA.broadcastDurably = vi.fn().mockResolvedValue({ ok: true, signature: SIGNATURE });
+    apiA.completeOrPending = vi.fn().mockResolvedValue(undefined);
+
+    const settled = await schemeA.settle(
+      { accepted: req, payload: opened.payload, x402Version: 2 },
+      req,
+    );
+    expect(settled.success, JSON.stringify(settled)).toBe(true);
+
+    let gotStep: BatchDelegatedSettleStep | undefined;
+    const schemeB = new BatchSvmScheme(signer() as never, {
+      channelStorage: storage,
+      delegatedReceiverAuth: {
+        receiverAuthorizer: server.address,
+        resolveCallerIdentity: ctx => {
+          gotStep = ctx.step;
+          return "project-b";
+        },
+      },
+    });
+    const apiB = schemeB as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const fetchB = vi.fn().mockResolvedValue(live);
+    apiB.fetchChannel = fetchB;
+
+    const voucher = await signedVoucher(opened.channelId, 1_000n);
+    const voucherPayload: BatchVoucherPayload = {
+      channelConfig: opened.payload.channelConfig,
+      type: "voucher",
+      voucher,
+    };
+    const respB = await schemeB.verify(
+      { accepted: req, payload: voucherPayload, x402Version: 2 },
+      req,
+    );
+    expect(respB).toMatchObject({
+      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      isValid: false,
+    });
+    expect(gotStep).toBe("verify");
+    expect(fetchB).not.toHaveBeenCalled();
+
+    const respA = await schemeA.verify(
+      { accepted: req, payload: voucherPayload, x402Version: 2 },
+      req,
+    );
+    expect(respA.isValid, JSON.stringify(respA)).toBe(true);
+  });
+
+  it("rejects unbound delegated channel on verify and settle claim, and fails closed on store error", async () => {
+    const opened = await buildOpen(131n);
+    const live = channel(opened.payload.channelConfig, {
+      closureStartedAt: 0n,
+      status: ChannelStatus.Open,
+    });
+    const req = requirements();
+    const voucher = await signedVoucher(opened.channelId, 1_000n);
+
+    const { scheme } = delegatedScheme("project-a");
+    const api = scheme as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    api.fetchChannel = vi.fn().mockResolvedValue(live);
+    const submitSpy = vi.fn();
+    api.submitRedemption = submitSpy;
+
+    const vResp = await scheme.verify(
+      {
+        accepted: req,
+        payload: {
+          channelConfig: opened.payload.channelConfig,
+          type: "voucher",
+          voucher,
+        },
+        x402Version: 2,
+      },
+      req,
+    );
+    expect(vResp).toMatchObject({
+      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      isValid: false,
+    });
+
+    const operator = await generateKeyPairSigner();
+    const serverConfig: BatchChannelConfig = {
+      ...opened.payload.channelConfig,
+      payerAuthorizer: operator.address,
+      voucherSigner: "server",
+    };
+    const serverReq: PaymentRequirements = {
+      ...req,
+      extra: {
+        ...req.extra,
+        operator: operator.address,
+        voucherSigner: "server",
+      },
+    };
+    const authProof = await signBatchAuthorization(
+      payer,
+      opened.channelId,
+      operator.address,
+      "req-1",
+      1_000n,
+      NOW + 60,
+    );
+    const aResp = await scheme.verify(
+      {
+        accepted: serverReq,
+        payload: {
+          authorization: authProof,
+          channelConfig: serverConfig,
+          type: "authorization",
+        },
+        x402Version: 2,
+      },
+      serverReq,
+    );
+    expect(aResp).toMatchObject({
+      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      isValid: false,
+    });
+
+    const rResp = await scheme.verify(
+      {
+        accepted: req,
+        payload: {
+          channelConfig: opened.payload.channelConfig,
+          type: "refund",
+          voucher,
+        },
+        x402Version: 2,
+      },
+      req,
+    );
+    expect(rResp).toMatchObject({
+      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      isValid: false,
+    });
+
+    const claimPayload: BatchClaimPayload = {
+      claims: [
+        {
+          channelConfig: opened.payload.channelConfig,
+          channelId: opened.channelId,
+          voucher,
+        },
+      ],
+      type: "claim",
+    };
+    const cResp = await scheme.settle(
+      { accepted: req, payload: claimPayload, x402Version: 2 },
+      req,
+    );
+    expect(cResp).toMatchObject({
+      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      success: false,
+    });
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    const failingStorage = new InMemoryPaymentChannelStorage();
+    vi.spyOn(failingStorage, "get").mockRejectedValue(new Error("storage down"));
+    const failingScheme = new BatchSvmScheme(signer() as never, {
+      channelStorage: failingStorage,
+      delegatedReceiverAuth: {
+        receiverAuthorizer: server.address,
+        resolveCallerIdentity: () => "project-a",
+      },
+    });
+    const vErr = await failingScheme.verify(
+      {
+        accepted: req,
+        payload: {
+          channelConfig: opened.payload.channelConfig,
+          type: "voucher",
+          voucher,
+        },
+        x402Version: 2,
+      },
+      req,
+    );
+    expect(vErr.isValid).toBe(false);
+    const cErr = await failingScheme.settle(
+      { accepted: req, payload: claimPayload, x402Version: 2 },
+      req,
+    );
+    expect(cErr.success).toBe(false);
+  });
+
+  it("allows self-authorizing seller without binding and rejects conflicting binding", async () => {
+    const selfAuth = await generateKeyPairSigner();
+    const opened = await buildOpen(132n, selfAuth.address);
+    const live = channel(opened.payload.channelConfig, {
+      closureStartedAt: 0n,
+      status: ChannelStatus.Open,
+    });
+    const claimed = channel(opened.payload.channelConfig, {
+      closureStartedAt: 0n,
+      settlement: { payoutWatermark: 0n, settled: 1_000n },
+      status: ChannelStatus.Open,
+    });
+    const req = requirements(selfAuth.address);
+    const voucher = await signedVoucher(opened.channelId, 1_000n);
+
+    const { scheme, storage } = delegatedScheme("seller-b");
+    const api = scheme as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    api.fetchChannel = vi.fn().mockResolvedValue(live);
+    api.readChannel = vi.fn().mockResolvedValue(claimed);
+    api.submitRedemption = vi.fn().mockResolvedValue({
+      ok: true,
+      replayed: false,
+      signature: SIGNATURE,
+    });
+
+    const vResp = await scheme.verify(
+      {
+        accepted: req,
+        payload: {
+          channelConfig: opened.payload.channelConfig,
+          type: "voucher",
+          voucher,
+        },
+        x402Version: 2,
+      },
+      req,
+    );
+    expect(vResp.isValid, JSON.stringify(vResp)).toBe(true);
+
+    const claimPayload: BatchClaimPayload = {
+      claims: [
+        {
+          channelConfig: opened.payload.channelConfig,
+          channelId: opened.channelId,
+          voucher,
+        },
+      ],
+      type: "claim",
+    };
+    const cResp = await scheme.settle(
+      { accepted: req, payload: claimPayload, x402Version: 2 },
+      req,
+    );
+    expect(cResp.success, JSON.stringify(cResp)).toBe(true);
+
+    await storage.delete(NETWORK, opened.channelId);
+    await storage.recordOpen(
+      channelRecord(opened.channelId, {
+        callerIdentity: "project-a",
+        receiverAuthorizer: selfAuth.address,
+      }),
+    );
+
+    const vConflict = await scheme.verify(
+      {
+        accepted: req,
+        payload: {
+          channelConfig: opened.payload.channelConfig,
+          type: "voucher",
+          voucher,
+        },
+        x402Version: 2,
+      },
+      req,
+    );
+    expect(vConflict).toMatchObject({
+      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      isValid: false,
+    });
+
+    const cConflict = await scheme.settle(
+      { accepted: req, payload: claimPayload, x402Version: 2 },
+      req,
+    );
+    expect(cConflict).toMatchObject({
+      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      success: false,
+    });
+  });
+
+  it("gates verify deposit, settle top-up, and open replay by caller identity", async () => {
+    const opened = await buildOpen(133n);
+    const live = channel(opened.payload.channelConfig, {
+      closureStartedAt: 0n,
+      status: ChannelStatus.Open,
+    });
+    const req = requirements();
+    const storage = new InMemoryPaymentChannelStorage();
+
+    const makeScheme = (identity: string | undefined, isTopUp: boolean) => {
+      const s = signer();
+      const scheme = new BatchSvmScheme(s as never, {
+        channelStorage: storage,
+        delegatedReceiverAuth: {
+          receiverAuthorizer: server.address,
+          resolveCallerIdentity: () => identity,
+        },
+      });
+      const api = scheme as unknown as Record<string, ReturnType<typeof vi.fn>>;
+      api.validateDeposit = vi.fn().mockResolvedValue({
+        channelId: opened.channelId,
+        deposit: 10_000n,
+        expectedDeposit: 10_000n,
+        isTopUp,
+        payload: opened.payload,
+        proof: { signer: "client", voucher: opened.payload.voucher },
+        proofAmount: 1_000n,
+        terms: {
+          feePayer: feePayer.address,
+          feePayerSigner: feePayer,
+          receiverAuthorizer: server.address,
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          voucherSigner: "client",
+          withdrawDelay: 900,
+        },
+      });
+      api.readChannel = vi.fn().mockResolvedValue(isTopUp ? live : undefined);
+      api.fetchChannel = vi.fn().mockResolvedValue(live);
+      return { s, scheme };
+    };
+
+    expect(
+      (
+        await makeScheme("project-a", false).scheme.verify(
+          { accepted: req, payload: opened.payload, x402Version: 2 },
+          req,
+        )
+      ).isValid,
+    ).toBe(true);
+    expect(
+      await makeScheme(undefined, false).scheme.verify(
+        { accepted: req, payload: opened.payload, x402Version: 2 },
+        req,
+      ),
+    ).toMatchObject({ invalidReason: BatchError.DELEGATED_UNAUTHENTICATED, isValid: false });
+
+    expect(
+      await makeScheme("project-a", true).scheme.verify(
+        { accepted: req, payload: opened.payload, x402Version: 2 },
+        req,
+      ),
+    ).toMatchObject({ invalidReason: BatchError.DELEGATED_UNAUTHENTICATED, isValid: false });
+
+    const unboundTopUp = makeScheme("project-a", true);
+    expect(
+      await unboundTopUp.scheme.settle(
+        { accepted: req, payload: opened.payload, x402Version: 2 },
+        req,
+      ),
+    ).toMatchObject({ errorReason: BatchError.DELEGATED_UNAUTHENTICATED, success: false });
+    expect(unboundTopUp.s.simulateTransaction).not.toHaveBeenCalled();
+
+    await storage.recordOpen(channelRecord(opened.channelId, { callerIdentity: "project-a" }));
+    expect(
+      (
+        await makeScheme("project-a", true).scheme.verify(
+          { accepted: req, payload: opened.payload, x402Version: 2 },
+          req,
+        )
+      ).isValid,
+    ).toBe(true);
+
+    expect(
+      await makeScheme("project-b", true).scheme.verify(
+        { accepted: req, payload: opened.payload, x402Version: 2 },
+        req,
+      ),
+    ).toMatchObject({ invalidReason: BatchError.DELEGATED_UNAUTHENTICATED, isValid: false });
+
+    const wrongTopUp = makeScheme("project-b", true);
+    expect(
+      await wrongTopUp.scheme.settle(
+        { accepted: req, payload: opened.payload, x402Version: 2 },
+        req,
+      ),
+    ).toMatchObject({ errorReason: BatchError.DELEGATED_UNAUTHENTICATED, success: false });
+    expect(wrongTopUp.s.simulateTransaction).not.toHaveBeenCalled();
+
+    const wrongReplay = makeScheme("project-b", false);
+    (wrongReplay.scheme as unknown as Record<string, ReturnType<typeof vi.fn>>).readChannel = vi
+      .fn()
+      .mockResolvedValue(live);
+    expect(
+      await wrongReplay.scheme.settle(
+        { accepted: req, payload: opened.payload, x402Version: 2 },
+        req,
+      ),
+    ).toMatchObject({ errorReason: BatchError.DELEGATED_UNAUTHENTICATED, success: false });
+  });
+
+  it("rejects multi-channel claim batch when any channel belongs to another caller", async () => {
+    const openedA = await buildOpen(134n);
+    const openedB = await buildOpen(135n);
+    const storage = new InMemoryPaymentChannelStorage();
+    await storage.recordOpen(channelRecord(openedA.channelId, { callerIdentity: "project-a" }));
+    await storage.recordOpen(channelRecord(openedB.channelId, { callerIdentity: "project-b" }));
+
+    let gotStep: BatchDelegatedSettleStep | undefined;
+    let resolveCalls = 0;
+    const scheme = new BatchSvmScheme(signer() as never, {
+      channelStorage: storage,
+      delegatedReceiverAuth: {
+        receiverAuthorizer: server.address,
+        resolveCallerIdentity: ctx => {
+          resolveCalls += 1;
+          gotStep = ctx.step;
+          return "project-a";
+        },
+      },
+    });
+    const submitSpy = vi.fn();
+    (scheme as unknown as Record<string, ReturnType<typeof vi.fn>>).submitRedemption = submitSpy;
+
+    const req = requirements();
+    const claimPayload: BatchClaimPayload = {
+      claims: [
+        {
+          channelConfig: openedA.payload.channelConfig,
+          channelId: openedA.channelId,
+          voucher: await signedVoucher(openedA.channelId, 1_000n),
+        },
+        {
+          channelConfig: openedB.payload.channelConfig,
+          channelId: openedB.channelId,
+          voucher: await signedVoucher(openedB.channelId, 1_000n),
+        },
+      ],
+      type: "claim",
+    };
+    const resp = await scheme.settle({ accepted: req, payload: claimPayload, x402Version: 2 }, req);
+    expect(resp).toMatchObject({
+      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      success: false,
+    });
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(gotStep).toBe("claim");
+    expect(resolveCalls).toBe(1);
   });
 });
 
