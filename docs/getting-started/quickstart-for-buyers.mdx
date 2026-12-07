@@ -777,6 +777,40 @@ The examples above use the simplest fixed-price scheme. If a resource advertises
 * [`exact`](/schemes/exact): fixed-price payments.
 * [`upto`](/schemes/upto): usage-based payments where you authorize a maximum and the seller charges actual usage.
 * [`batch-settlement`](/schemes/batch-settlement): high-volume payments where the client deposits into escrow, signs off-chain vouchers, and the seller claims value onchain in batches.
+* [`auth-capture`](/schemes/overview#specs): refundable escrow payments where funds are held and released (captured, voided, or refunded) after the resource is served. Register `AuthCaptureEvmScheme` for EVM networks:
+
+<Tabs>
+  <Tab title="TypeScript">
+    ```typescript
+    import { AuthCaptureEvmScheme } from "@x402/evm/auth-capture/client";
+
+    client.register("eip155:*", new AuthCaptureEvmScheme(signer));
+
+    // The client rejects any server-announced captureDeadline more than 7 days
+    // from now by default. Raise the limit for long escrow holds:
+    client.register("eip155:*", new AuthCaptureEvmScheme(signer, {
+      maxCaptureWindowSeconds: 30 * 24 * 60 * 60, // 30 days
+    }));
+    ```
+  </Tab>
+  <Tab title="Go">
+    ```go
+    import (
+        authcaptureclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/client"
+    )
+
+    // Default: rejects captureDeadline more than 7 days from now
+    client.Register("eip155:*", authcaptureclient.NewAuthCaptureEvmScheme(evmSigner))
+
+    // Raise the limit for long escrow holds:
+    client.Register("eip155:*", authcaptureclient.NewAuthCaptureEvmSchemeWithConfig(evmSigner, &authcaptureclient.AuthCaptureEvmSchemeConfig{
+        MaxCaptureWindowSeconds: 30 * 24 * 60 * 60, // 30 days
+    }))
+    ```
+  </Tab>
+</Tabs>
+
+The `maxCaptureWindowSeconds` option (TypeScript) / `MaxCaptureWindowSeconds` field (Go) caps how far in the future the server can set the `captureDeadline`. The default is 7 days. A server that advertises a longer window is rejected before anything is signed, protecting the payer from having funds locked in escrow for an unexpectedly long period.
 
 
 ### 4. Discover Available Services (Optional)
