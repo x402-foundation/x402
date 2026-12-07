@@ -2,7 +2,7 @@
 
 import pytest
 
-from x402 import x402ResourceServer, x402ResourceServerSync
+from x402 import FacilitatorCapabilityError, x402ResourceServer, x402ResourceServerSync
 from x402.schemas import (
     PaymentPayload,
     PaymentRequirements,
@@ -276,6 +276,19 @@ class TestServerInitialization:
         # First client should be registered
         assert server._facilitator_clients_map["eip155:8453"]["exact"] is client1
 
+    def test_initialize_raises_when_no_kinds_loaded(self):
+        """Empty /supported must fail retryably, matching TypeScript."""
+        server = x402ResourceServer(MockFacilitatorClient([]))
+
+        with pytest.raises(
+            RuntimeError,
+            match="no supported payment kinds loaded from any facilitator",
+        ):
+            server.initialize()
+
+        assert server._initialized is False
+        assert server._supported_responses == {}
+
 
 class _ValidatingSchemeServer(MockSchemeServer):
     """Mock scheme exposing the optional validate_facilitator_support hook."""
@@ -302,7 +315,7 @@ class TestValidateFacilitatorCapabilities:
         server = x402ResourceServer(self._client())
         server.register("eip155:8453", _ValidatingSchemeServer("mock", problem="needs authorizer"))
 
-        with pytest.raises(ValueError, match="needs authorizer"):
+        with pytest.raises(FacilitatorCapabilityError, match="needs authorizer"):
             server.initialize()
 
     def test_initialize_succeeds_when_hook_returns_none(self):
@@ -357,6 +370,48 @@ class TestHasRegisteredScheme:
         assert server.has_registered_scheme("eip155:1", "exact") is True
         # But not other families
         assert server.has_registered_scheme("solana:mainnet", "exact") is False
+
+
+class TestWildcardSchemeOnNetworkWithOtherRegistration:
+    """A wildcard scheme stays reachable when another scheme has an exact registration."""
+
+    @staticmethod
+    def _server():
+        return (
+            x402ResourceServer()
+            .register("eip155:*", MockSchemeServer("exact"))
+            .register("eip155:*", MockSchemeServer("upto"))
+            .register("eip155:1", MockSchemeServer("exact"))
+        )
+
+    def test_get_registered_scheme_falls_back_to_pattern(self):
+        server = self._server()
+
+        assert server.get_registered_scheme("eip155:1", "exact").scheme == "exact"
+        assert server.get_registered_scheme("eip155:1", "upto").scheme == "upto"
+
+    def test_build_payment_requirements_uses_wildcard_scheme(self):
+        kinds = [
+            SupportedKind(x402_version=2, scheme="exact", network="eip155:1"),
+            SupportedKind(x402_version=2, scheme="upto", network="eip155:1"),
+        ]
+        server = x402ResourceServerSync(MockFacilitatorClientSync(kinds))
+        server.register("eip155:*", MockSchemeServer("exact"))
+        server.register("eip155:*", MockSchemeServer("upto"))
+        server.register("eip155:1", MockSchemeServer("exact"))
+        server.initialize()
+
+        requirements = server.build_payment_requirements(
+            ResourceConfig(
+                scheme="upto",
+                pay_to="0xmerchant",
+                price="$1.00",
+                network="eip155:1",
+            )
+        )
+
+        assert len(requirements) == 1
+        assert requirements[0].scheme == "upto"
 
 
 # =============================================================================

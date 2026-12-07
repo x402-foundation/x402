@@ -18,18 +18,19 @@ from ...signer import FacilitatorEvmSigner
 from ...types import TransactionReceipt
 from ...utils import truncate_error_message
 from ..abi import BATCH_SETTLEMENT_ABI
-from ..authorizer_signer import sign_claim_batch, sign_refund
+from ..authorizer_signer import sign_claim_batch
 from ..constants import (
     BATCH_SETTLEMENT_ADDRESS,
     CHANNEL_STATE_POLL_INTERVAL_S,
     CHANNEL_STATE_POLL_S,
 )
 from ..errors import (
-    ERR_AUTHORIZER_ADDRESS_MISMATCH,
     ERR_AUTHORIZER_NOT_CONFIGURED,
+    ERR_REFUND_AUTHORIZER_SIGNATURE,
     ERR_REFUND_NO_BALANCE,
     ERR_REFUND_SIMULATION_FAILED,
     ERR_REFUND_TRANSACTION_FAILED,
+    ERR_REFUNDED_EVENT_MISMATCH,
 )
 from ..types import (
     AuthorizerSigner,
@@ -150,6 +151,14 @@ def execute_refund_with_signature(
     network = str(requirements.network)
     assert payload.channel_config is not None
 
+    if not payload.refund_authorizer_signature:
+        return SettleResponse(
+            success=False,
+            error_reason=ERR_REFUND_AUTHORIZER_SIGNATURE,
+            transaction="",
+            network=network,
+        )
+
     try:
         channel_id = compute_channel_id(payload.channel_config, network)
         pre_state = read_channel_state(signer, channel_id)
@@ -165,35 +174,7 @@ def execute_refund_with_signature(
                 network=network,
             )
 
-        refund_sig_hex = payload.refund_authorizer_signature
-        if refund_sig_hex is None:
-            if authorizer_signer is None:
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_AUTHORIZER_NOT_CONFIGURED,
-                    transaction="",
-                    network=network,
-                )
-
-            if to_checksum_address(
-                payload.channel_config.receiver_authorizer
-            ) != to_checksum_address(authorizer_signer.address):
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_AUTHORIZER_ADDRESS_MISMATCH,
-                    transaction="",
-                    network=network,
-                )
-
-            refund_sig_hex = sign_refund(
-                authorizer_signer,
-                channel_id,
-                payload.amount,
-                payload.refund_nonce,
-                network,
-            )
-
-        refund_sig_bytes = bytes.fromhex(refund_sig_hex.removeprefix("0x"))
+        refund_sig_bytes = bytes.fromhex(payload.refund_authorizer_signature.removeprefix("0x"))
 
         contract_channel = to_contract_channel_config(payload.channel_config)
         refund_args = [
@@ -266,25 +247,39 @@ def execute_refund_with_signature(
                 data_suffix=data_suffix,
             )
 
-        def _build_refund_success(_receipt: TransactionReceipt) -> SettleResponse:
+        def _build_refund_success(receipt: TransactionReceipt) -> SettleResponse:
+            refunded_amount = _parse_refunded_amount(signer, receipt, contract_addr, channel_id)
+            if not refunded_amount or refunded_amount == "0":
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_REFUNDED_EVENT_MISMATCH,
+                    error_message=(
+                        "refund receipt missing Refunded event with positive amount "
+                        "(possible no-op early return)"
+                    ),
+                    transaction=tx,
+                    network=network,
+                    payer=payload.channel_config.payer,
+                )
+
             post_state = (
                 _read_post_refund_state(signer, channel_id, payload.refund_nonce)
                 if pre_state and pre_state.withdraw_requested_at != 0
                 else None
             )
             if pre_state and post_state:
-                amount, extra = _build_refund_extra_from_post_state(
+                _amount, extra = _build_refund_extra_from_post_state(
                     channel_id, pre_state, post_state
                 )
             else:
-                amount, extra = _build_refund_extra(payload, channel_id, pre_state)
+                _amount, extra = _build_refund_extra(payload, channel_id, pre_state)
 
             return SettleResponse(
                 success=True,
                 transaction=tx,
                 network=network,
                 payer=payload.channel_config.payer,
-                amount=amount,
+                amount=refunded_amount,
                 extra=extra,
             )
 
@@ -304,6 +299,53 @@ def execute_refund_with_signature(
             transaction="",
             network=network,
         )
+
+
+def _as_hex(value) -> str:
+    if isinstance(value, bytes | bytearray):
+        return Web3.to_hex(value)
+    return str(value)
+
+
+def _parse_refunded_amount(signer, receipt, contract_addr: str, channel_id: str) -> str:
+    """Extract Refunded amount from receipt logs. Empty/"0" means fail closed.
+
+    Looks up web3 as `web3`, `w3`, or `_w3`. Indexed bytes32 channel ids are
+    compared as hex so web3.py's `bytes` decode matches `compute_channel_id`.
+    """
+    logs = getattr(receipt, "logs", None)
+    if not logs:
+        return ""
+    try:
+        web3 = (
+            getattr(signer, "web3", None)
+            or getattr(signer, "w3", None)
+            or getattr(signer, "_w3", None)
+        )
+        if web3 is None:
+            return ""
+        contract = web3.eth.contract(address=contract_addr, abi=BATCH_SETTLEMENT_ABI)
+        refunded_event = contract.events.Refunded()
+        for log in logs:
+            log_addr = getattr(log, "address", None) or (
+                log.get("address") if isinstance(log, dict) else None
+            )
+            if log_addr is None or to_checksum_address(log_addr) != contract_addr:
+                continue
+            try:
+                decoded = refunded_event.process_log(log)
+            except Exception:
+                continue
+            args = decoded.get("args", {})
+            log_channel = args.get("channelId")
+            amount = args.get("amount", 0)
+            if log_channel is None:
+                continue
+            if _as_hex(log_channel).lower() == channel_id.lower() and int(amount) > 0:
+                return str(int(amount))
+    except Exception:
+        return ""
+    return ""
 
 
 __all__ = ["execute_refund_with_signature"]

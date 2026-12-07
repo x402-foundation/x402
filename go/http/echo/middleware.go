@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -194,7 +195,7 @@ func PaymentMiddleware(routes x402http.RoutesConfig, server *x402.X402ResourceSe
 		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
 		defer cancel()
 		if err := httpServer.Initialize(ctx); err != nil {
-			fmt.Printf("Warning: failed to initialize x402 server: %v\n", err)
+			x402http.HandleBackgroundInitError(err)
 		}
 	}
 
@@ -234,7 +235,7 @@ func PaymentMiddlewareFromHTTPServer(httpServer *x402http.HTTPServer, opts ...Mi
 		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
 		defer cancel()
 		if err := httpServer.Initialize(ctx); err != nil {
-			fmt.Printf("Warning: failed to initialize x402 server: %v\n", err)
+			x402http.HandleBackgroundInitError(err)
 		}
 	}
 
@@ -278,7 +279,7 @@ func PaymentMiddlewareFromConfig(routes x402http.RoutesConfig, opts ...Middlewar
 		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
 		defer cancel()
 		if err := httpServer.Initialize(ctx); err != nil {
-			fmt.Printf("Warning: failed to initialize x402 server: %v\n", err)
+			x402http.HandleBackgroundInitError(err)
 		}
 	}
 
@@ -294,11 +295,11 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 			adapter := NewEchoAdapter(c)
 			reqCtx := x402http.HTTPRequestContext{
 				Adapter: adapter,
-				// EscapedPath, not Path: routers dispatch on the escaped path, so
-				// matching on the decoded one lets "%2F" split a segment here but
-				// not in the router, bypassing the payment gate.
-				Path:   c.Request().URL.EscapedPath(),
-				Method: c.Request().Method,
+				// Match both EscapedPath and URL.Path (the decoded routing view)
+				// so a route can't be bypassed via either representation.
+				Path:        c.Request().URL.EscapedPath(),
+				DecodedPath: c.Request().URL.Path,
+				Method:      c.Request().Method,
 			}
 
 			// Check if route requires payment before waiting for initialization
@@ -341,8 +342,17 @@ func handlePaymentError(c echo.Context, response *x402http.HTTPResponseInstructi
 	}
 
 	// Send response body
+	contentType := response.Headers["Content-Type"]
+	if contentType == "" {
+		contentType = response.Headers["content-type"]
+	}
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
 	if response.IsHTML {
 		return c.HTMLBlob(response.Status, []byte(response.Body.(string)))
+	}
+	if text, ok := response.Body.(string); ok && mediaType == "text/plain" {
+		return c.Blob(response.Status, contentType, []byte(text))
 	}
 	return c.JSON(response.Status, response.Body)
 }
@@ -356,6 +366,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		body:           &bytes.Buffer{},
 		statusCode:     http.StatusOK,
 	}
+	preHandlerHeaders := origWriter.Header().Clone()
 	c.Response().Writer = capture
 
 	// Set payment data in context for downstream handlers
@@ -387,26 +398,22 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		func() {
 			defer func() {
 				if rec := recover(); rec != nil {
-					var cancelSettlement *x402.SettleResponse
-					if result.CancellationDispatcher != nil {
-						perr, ok := rec.(error)
-						if !ok {
-							perr = fmt.Errorf("%v", rec)
-						}
-						cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+					perr, ok := rec.(error)
+					if !ok {
+						perr = fmt.Errorf("%v", rec)
+					}
+					headers := server.ResolveCancelledSettlement(
+						result.CancellationDispatcher,
+						x402.VerifiedPaymentCancelOptions{
 							Reason: x402.CancellationReasonHandlerThrew,
 							Err:    perr,
-						})
-					}
-					if headers := server.CreateFailurePathSettlementHeaders(
-						cancelSettlement,
+						},
 						result.BeforeHandlerSettlement,
 						result.PaymentPayload,
-						origWriter.Header().Get("Cache-Control"),
-					); headers != nil {
-						for key, value := range headers {
-							origWriter.Header().Set(key, value)
-						}
+						origWriter.Header(),
+					)
+					for key, value := range headers {
+						origWriter.Header().Set(key, value)
 					}
 					panic(rec)
 				}
@@ -421,44 +428,36 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 
 	// If handler returned error, propagate it
 	if err != nil {
-		var cancelSettlement *x402.SettleResponse
-		if result.CancellationDispatcher != nil {
-			cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+		headers := server.ResolveCancelledSettlement(
+			result.CancellationDispatcher,
+			x402.VerifiedPaymentCancelOptions{
 				Reason: x402.CancellationReasonHandlerThrew,
 				Err:    err,
-			})
-		}
-		if headers := server.CreateFailurePathSettlementHeaders(
-			cancelSettlement,
+			},
 			result.BeforeHandlerSettlement,
 			result.PaymentPayload,
-			origWriter.Header().Get("Cache-Control"),
-		); headers != nil {
-			for key, value := range headers {
-				origWriter.Header().Set(key, value)
-			}
+			origWriter.Header(),
+		)
+		for key, value := range headers {
+			origWriter.Header().Set(key, value)
 		}
 		return err
 	}
 
 	// Don't settle if response failed
 	if capture.statusCode >= 400 {
-		var cancelSettlement *x402.SettleResponse
-		if result.CancellationDispatcher != nil {
-			cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+		headers := server.ResolveCancelledSettlement(
+			result.CancellationDispatcher,
+			x402.VerifiedPaymentCancelOptions{
 				Reason:         x402.CancellationReasonHandlerFailed,
 				ResponseStatus: capture.statusCode,
-			})
-		}
-		if headers := server.CreateFailurePathSettlementHeaders(
-			cancelSettlement,
+			},
 			result.BeforeHandlerSettlement,
 			result.PaymentPayload,
-			capture.Header().Get("Cache-Control"),
-		); headers != nil {
-			for key, value := range headers {
-				origWriter.Header().Set(key, value)
-			}
+			capture.Header(),
+		)
+		for key, value := range headers {
+			origWriter.Header().Set(key, value)
 		}
 		// Write captured error response
 		origWriter.WriteHeader(capture.statusCode)
@@ -483,6 +482,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 
 	// Check settlement success
 	if !settleResult.Success {
+		x402http.RestoreHeaders(origWriter.Header(), preHandlerHeaders)
 		// Always set PAYMENT-RESPONSE header on settlement failure
 		for key, value := range settleResult.Headers {
 			origWriter.Header().Set(key, value)
@@ -497,7 +497,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		case settleResult.Response != nil:
 			return handlePaymentError(c, settleResult.Response)
 		default:
-			return c.JSON(http.StatusPaymentRequired, map[string]interface{}{})
+			return c.JSON(http.StatusPaymentRequired, map[string]string{"error": x402.ErrCodeSettlementFailed})
 		}
 		return nil
 	}

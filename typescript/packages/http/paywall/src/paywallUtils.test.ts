@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { PaymentRequirements } from "@x402/core/types";
+import { SOLANA_TESTNET_CAIP2 } from "@x402/svm";
 import {
+  ALGORAND_GENESIS_HASHES,
+  ALGORAND_NETWORK_REFS,
   choosePaymentRequirement,
   getNetworkDisplayName,
+  getPreferredNetworks,
+  isAvmNetwork,
   isEvmNetwork,
   isSvmNetwork,
   normalizePaymentRequirements,
   isTestnetNetwork,
+  resolveAlgorandGenesisRef,
 } from "./paywallUtils";
 
 const baseRequirement: PaymentRequirements = {
@@ -102,12 +108,64 @@ describe("paywallUtils", () => {
       );
     });
 
+    it("does not label Solana testnet as mainnet", () => {
+      expect(getNetworkDisplayName(SOLANA_TESTNET_CAIP2)).toBe("Solana Testnet");
+    });
+
     it("returns fallback for unknown chain IDs", () => {
       expect(getNetworkDisplayName("eip155:999999")).toBe("Chain 999999");
     });
 
     it("returns network as-is for unknown formats", () => {
       expect(getNetworkDisplayName("unknown")).toBe("unknown");
+    });
+
+    it("returns display names for Algorand networks", () => {
+      expect(getNetworkDisplayName(`algorand:${ALGORAND_NETWORK_REFS.MAINNET}`)).toBe(
+        "Algorand Mainnet",
+      );
+      expect(getNetworkDisplayName(`algorand:${ALGORAND_NETWORK_REFS.TESTNET}`)).toBe(
+        "Algorand Testnet",
+      );
+      expect(getNetworkDisplayName("algorand:wGHE2Pwdvd7S12BL5FaOP20EGYesN73k")).toBe(
+        "Algorand Mainnet",
+      );
+    });
+  });
+
+  describe("getPreferredNetworks", () => {
+    it("prefers Base and Solana mainnets when not on testnet", () => {
+      expect(getPreferredNetworks(false)).toEqual([
+        "eip155:8453",
+        "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      ]);
+    });
+
+    it("prefers Base Sepolia and Solana Devnet on testnet", () => {
+      expect(getPreferredNetworks(true)).toEqual([
+        "eip155:84532",
+        "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+      ]);
+    });
+  });
+
+  describe("resolveAlgorandGenesisRef", () => {
+    it("returns full genesis hashes for canonical refs", () => {
+      expect(resolveAlgorandGenesisRef(`algorand:${ALGORAND_NETWORK_REFS.MAINNET}`)).toBe(
+        ALGORAND_GENESIS_HASHES.MAINNET,
+      );
+      expect(resolveAlgorandGenesisRef(`algorand:${ALGORAND_NETWORK_REFS.TESTNET}`)).toBe(
+        ALGORAND_GENESIS_HASHES.TESTNET,
+      );
+    });
+
+    it("rejects unsupported and full-hash network identifiers", () => {
+      expect(() => resolveAlgorandGenesisRef("algorand:unknown-ref")).toThrow(
+        "Unsupported Algorand network",
+      );
+      expect(() =>
+        resolveAlgorandGenesisRef(`algorand:${ALGORAND_GENESIS_HASHES.TESTNET}`),
+      ).toThrow("Unsupported Algorand network");
     });
   });
 
@@ -139,6 +197,21 @@ describe("paywallUtils", () => {
     });
   });
 
+  describe("isAvmNetwork", () => {
+    it("identifies CAIP-2 Algorand networks", () => {
+      expect(isAvmNetwork(`algorand:${ALGORAND_NETWORK_REFS.MAINNET}`)).toBe(true);
+      expect(isAvmNetwork(`algorand:${ALGORAND_NETWORK_REFS.TESTNET}`)).toBe(true);
+    });
+
+    it("rejects non-Algorand networks", () => {
+      expect(isAvmNetwork(`algorand:${ALGORAND_GENESIS_HASHES.TESTNET}`)).toBe(false);
+      expect(isAvmNetwork("algorand:unknown")).toBe(false);
+      expect(isAvmNetwork("eip155:8453")).toBe(false);
+      expect(isAvmNetwork("solana:5eykt")).toBe(false);
+      expect(isAvmNetwork("unknown")).toBe(false);
+    });
+  });
+
   describe("isTestnetNetwork", () => {
     it("identifies EVM testnets using viem metadata", () => {
       expect(isTestnetNetwork("eip155:84532")).toBe(true);
@@ -147,12 +220,27 @@ describe("paywallUtils", () => {
 
     it("identifies Solana testnets", () => {
       expect(isTestnetNetwork("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1")).toBe(true);
+      expect(isTestnetNetwork(SOLANA_TESTNET_CAIP2)).toBe(true);
     });
 
     it("rejects mainnets", () => {
       expect(isTestnetNetwork("eip155:8453")).toBe(false);
       expect(isTestnetNetwork("eip155:1")).toBe(false);
       expect(isTestnetNetwork("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")).toBe(false);
+    });
+
+    it("identifies Algorand testnet and rejects Algorand mainnet", () => {
+      expect(isTestnetNetwork(`algorand:${ALGORAND_NETWORK_REFS.TESTNET}`)).toBe(true);
+      expect(isTestnetNetwork(`algorand:${ALGORAND_NETWORK_REFS.MAINNET}`)).toBe(false);
+      expect(isTestnetNetwork(`algorand:${ALGORAND_GENESIS_HASHES.TESTNET}`)).toBe(false);
+    });
+
+    it("rejects unknown network formats", () => {
+      expect(isTestnetNetwork("unknown")).toBe(false);
+    });
+
+    it("treats unknown EVM chain IDs as non-testnet", () => {
+      expect(isTestnetNetwork("eip155:999999")).toBe(false);
     });
   });
 });

@@ -4,14 +4,43 @@ import {
   BatchSettlementRefundPayload,
   BatchSettlementVoucherPayload,
   ChannelConfig,
+  ChannelState,
 } from "../types";
+import { CHANNEL_STATE_REREAD_DELAYS_MS } from "../constants";
 import { getEvmChainId } from "../../utils";
 import * as Errors from "../errors";
 import {
+  parseRequirementsAmount,
   validateChannelConfig,
   verifyBatchSettlementVoucherTypedData,
   readChannelState,
+  toChannelStateExtra,
 } from "./utils";
+
+/**
+ * Re-reads channel state until the balance covers `minBalance`.
+ *
+ * @param signer - Facilitator signer for onchain reads.
+ * @param channelId - The `bytes32` channel id.
+ * @param minBalance - Balance the channel must cover.
+ * @returns The first covering read, or the last read.
+ */
+async function readChannelStateCovering(
+  signer: FacilitatorEvmSigner,
+  channelId: `0x${string}`,
+  minBalance: bigint,
+): Promise<ChannelState> {
+  const floor = minBalance > 0n ? minBalance : 1n;
+  let state = await readChannelState(signer, channelId);
+  for (const delayMs of CHANNEL_STATE_REREAD_DELAYS_MS) {
+    if (state.balance >= floor) {
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+    state = await readChannelState(signer, channelId);
+  }
+  return state;
+}
 
 /**
  * Verifies a cumulative voucher payload against onchain channel state.
@@ -37,6 +66,18 @@ export async function verifyVoucher(
     return { isValid: false, invalidReason: configErr, payer: channelConfig.payer };
   }
 
+  // Refunds are zero-charge and never consult the price; every other payload is floored by it.
+  const isRefund = payload.type === "refund";
+  const price = isRefund ? 0n : parseRequirementsAmount(requirements.amount);
+  if (price === undefined) {
+    return {
+      isValid: false,
+      invalidReason: Errors.ErrInvalidVoucherPayload,
+      invalidMessage: "invalid requirements amount",
+      payer: channelConfig.payer,
+    };
+  }
+
   const voucherOk = await verifyBatchSettlementVoucherTypedData(
     signer,
     {
@@ -56,13 +97,16 @@ export async function verifyVoucher(
     };
   }
 
-  const state = await readChannelState(signer, channelId);
+  const maxClaimableAmount = BigInt(voucher.maxClaimableAmount);
+  const state = await readChannelStateCovering(signer, channelId, maxClaimableAmount);
 
   if (state.balance === 0n) {
     return { isValid: false, invalidReason: Errors.ErrChannelNotFound, payer: channelConfig.payer };
   }
 
-  const maxClaimableAmount = BigInt(voucher.maxClaimableAmount);
+  if (!isRefund && state.withdrawRequestedAt !== 0) {
+    return withdrawalPendingResponse(channelId, channelConfig.payer, state);
+  }
 
   if (maxClaimableAmount > state.balance) {
     return {
@@ -72,10 +116,11 @@ export async function verifyVoucher(
     };
   }
 
-  const belowClaimed =
-    payload.type === "refund"
-      ? maxClaimableAmount < state.totalClaimed
-      : maxClaimableAmount <= state.totalClaimed;
+  // Refunds are zero-charge, so the ceiling only has to cover what is already claimed; any other
+  // payload must advance the claimed total by at least the price of this request.
+  const belowClaimed = isRefund
+    ? maxClaimableAmount < state.totalClaimed
+    : maxClaimableAmount < state.totalClaimed + price || maxClaimableAmount <= state.totalClaimed;
   if (belowClaimed) {
     return {
       isValid: false,
@@ -87,12 +132,28 @@ export async function verifyVoucher(
   return {
     isValid: true,
     payer: channelConfig.payer,
-    extra: {
-      channelId,
-      balance: state.balance.toString(),
-      totalClaimed: state.totalClaimed.toString(),
-      withdrawRequestedAt: state.withdrawRequestedAt,
-      refundNonce: state.refundNonce.toString(),
-    },
+    extra: toChannelStateExtra(channelId, state),
+  };
+}
+
+/**
+ * Builds the rejection for a voucher or deposit against a channel with a pending withdrawal.
+ *
+ * @param channelId - The `bytes32` channel id.
+ * @param payer - Channel payer.
+ * @param state - Onchain channel state with a non-zero `withdrawRequestedAt`.
+ * @returns An invalid {@link VerifyResponse} carrying the channel snapshot in `extra`.
+ */
+export function withdrawalPendingResponse(
+  channelId: `0x${string}`,
+  payer: `0x${string}`,
+  state: ChannelState,
+): VerifyResponse {
+  return {
+    isValid: false,
+    invalidReason: Errors.ErrWithdrawalPending,
+    invalidMessage: `channel ${channelId} has a pending withdrawal (withdrawRequestedAt=${state.withdrawRequestedAt})`,
+    payer,
+    extra: toChannelStateExtra(channelId, state),
   };
 }

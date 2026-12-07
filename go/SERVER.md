@@ -224,7 +224,7 @@ func customPaymentMiddleware(server *x402http.HTTPServer) gin.HandlerFunc {
 }
 ```
 
-See **[examples/go/servers/custom/](../../examples/go/servers/custom/)** for complete implementation.
+See **[examples/go/servers/custom/](../examples/go/servers/custom/)** for complete implementation.
 
 ## Advanced Features
 
@@ -680,9 +680,11 @@ server.OnAfterSettle(func(ctx SettleResultContext) error {
 
 **Metrics:**
 ```go
-server.OnAfterVerify(func(ctx VerifyResultContext) error {
-    metrics.IncrementCounter("payments.verified")
-    return nil
+server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+    if ctx.Result.IsValid {
+        metrics.IncrementCounter("payments.verified")
+    }
+    return nil, nil
 })
 ```
 
@@ -768,11 +770,11 @@ facilitator := x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{
 
 ## Examples
 
-Complete examples are available in [`examples/go/servers/`](../../examples/go/servers/):
+Complete examples are available in [`examples/go/servers/`](../examples/go/servers/):
 
-- **[Gin Server](../../examples/go/servers/gin/)** - Basic integration
-- **[Custom Server](../../examples/go/servers/custom/)** - Custom middleware
-- **[Advanced Patterns](../../examples/go/servers/advanced/)** - Dynamic pricing, hooks, extensions
+- **[Gin Server](../examples/go/servers/gin/)** - Basic integration
+- **[Custom Server](../examples/go/servers/custom/)** - Custom middleware
+- **[Advanced Patterns](../examples/go/servers/advanced/)** - Dynamic pricing, hooks, extensions
 
 ## Migration from V1
 
@@ -817,5 +819,5 @@ import ginmw "github.com/x402-foundation/x402/go/v2/http/gin"
 - **[FACILITATOR.md](FACILITATOR.md)** - Building facilitators
 - **[Mechanisms](mechanisms/)** - Payment scheme implementations
 - **[Extensions](extensions/)** - Protocol extensions
-- **[Examples](../../examples/go/servers/)** - Working server examples
+- **[Examples](../examples/go/servers/)** - Working server examples
 

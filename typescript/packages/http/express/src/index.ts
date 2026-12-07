@@ -8,12 +8,14 @@ import {
   FacilitatorClient,
   FacilitatorResponseError,
   getFacilitatorResponseError,
+  prepareHttpServer,
   SETTLEMENT_OVERRIDES_HEADER,
   SettlementOverrides,
   checkIfBazaarNeeded,
   withPrivateCacheControl,
 } from "@x402/core/server";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
+import type { OutgoingHttpHeaders } from "node:http";
 import { NextFunction, Request, Response } from "express";
 import { ExpressAdapter } from "./adapter";
 
@@ -65,6 +67,59 @@ function sendInternalError(res: Response, error: unknown): void {
 }
 
 /**
+ * Write a payment-error body without JSON-encoding a declared plain-text payload.
+ *
+ * @param res - The Express response to write to
+ * @param response - Payment-error instructions from the HTTP resource server
+ * @param response.body - Optional response body to write
+ * @param response.headers - Response headers, including Content-Type
+ * @param response.isHtml - Whether the body should be sent as HTML
+ */
+function sendPaymentErrorBody(
+  res: Response,
+  response: { body?: unknown; headers: Record<string, string>; isHtml?: boolean },
+): void {
+  const contentType = response.headers["Content-Type"] ?? response.headers["content-type"] ?? "";
+  const mediaType = contentType.split(";")[0]?.trim().toLowerCase();
+  if (response.isHtml || (mediaType === "text/plain" && typeof response.body === "string")) {
+    res.send(response.body ?? "");
+    return;
+  }
+  res.json(response.body ?? {});
+}
+
+/**
+ * Reset response headers to a snapshot, dropping headers the route handler set.
+ *
+ * @param res - The Express response to reset
+ * @param headers - Headers captured before the route handler ran
+ */
+function resetHeaders(res: Response, headers: OutgoingHttpHeaders): void {
+  for (const name of Object.keys(res.getHeaders())) {
+    res.removeHeader(name);
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (value !== undefined) {
+      res.setHeader(name, value);
+    }
+  }
+}
+
+/**
+ * Decode percent-escapes in a request path.
+ *
+ * @param path - Request path
+ * @returns Decoded path, or the original if decoding fails
+ */
+function decodedRoutePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
  * Express payment middleware for x402 protocol (direct HTTP server instance).
  *
  * Use this when you need to configure HTTP-level hooks.
@@ -94,41 +149,11 @@ export function paymentMiddlewareFromHTTPServer(
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ) {
-  // Register custom paywall provider if provided
-  if (paywall) {
-    httpServer.registerPaywallProvider(paywall);
-  }
-
-  // Store initialization promise (not the result)
-  // httpServer.initialize() fetches facilitator support and validates routes
-  let initPromise: Promise<void> | null = syncFacilitatorOnStart ? httpServer.initialize() : null;
-  // Attach a no-op rejection handler so an early failure (e.g. a facilitator
-  // request timeout) cannot become an unhandled rejection before the first
-  // protected request awaits initPromise. The original promise is kept, so that
-  // request still observes the failure and triggers the retry path.
-  void initPromise?.catch(() => {});
-  let isInitialized = false;
-
-  /**
-   * Ensures facilitator initialization succeeds once, while allowing retries after failures.
-   */
-  async function initializeHttpServer(): Promise<void> {
-    if (!syncFacilitatorOnStart || isInitialized) {
-      return;
-    }
-
-    if (!initPromise) {
-      initPromise = httpServer.initialize();
-    }
-
-    try {
-      await initPromise;
-      isInitialized = true;
-    } catch (error) {
-      initPromise = null;
-      throw error;
-    }
-  }
+  const { init: initializeHttpServer } = prepareHttpServer(
+    httpServer,
+    paywall,
+    syncFacilitatorOnStart,
+  );
 
   let bazaarPromise: Promise<void> | null = null;
   if (checkIfBazaarNeeded(httpServer.routes)) {
@@ -152,9 +177,11 @@ export function paymentMiddlewareFromHTTPServer(
   return async (req: Request, res: Response, next: NextFunction) => {
     // Create adapter and context
     const adapter = new ExpressAdapter(req);
+    const path = req.path;
     const context: HTTPRequestContext = {
       adapter,
-      path: req.path,
+      path,
+      decodedPath: decodedRoutePath(path),
       method: req.method,
       paymentHeader: adapter.getHeader("payment-signature") || adapter.getHeader("x-payment"),
     };
@@ -165,7 +192,7 @@ export function paymentMiddlewareFromHTTPServer(
     }
 
     // Only initialize when processing a protected route
-    if (syncFacilitatorOnStart && !isInitialized) {
+    if (syncFacilitatorOnStart) {
       try {
         await initializeHttpServer();
       } catch (error) {
@@ -211,11 +238,7 @@ export function paymentMiddlewareFromHTTPServer(
         Object.entries(response.headers).forEach(([key, value]) => {
           res.setHeader(key, value);
         });
-        if (response.isHtml) {
-          res.send(response.body);
-        } else {
-          res.json(response.body || {});
-        }
+        sendPaymentErrorBody(res, response);
         return;
 
       case "payment-verified":
@@ -259,6 +282,8 @@ export function paymentMiddlewareFromHTTPServer(
         res.writeHead = function (...args: Parameters<typeof originalWriteHead>) {
           if (!settled) {
             bufferedCalls.push(["writeHead", args]);
+            // writeHead() sets the status; mirror it so the >= 400 check sees it.
+            res.statusCode = args[0];
             return res;
           }
           return originalWriteHead(...args);
@@ -289,6 +314,8 @@ export function paymentMiddlewareFromHTTPServer(
           }
           return originalFlushHeaders();
         };
+
+        const preHandlerHeaders = { ...res.getHeaders() };
 
         // Proceed to the next middleware or route handler
         try {
@@ -380,15 +407,13 @@ export function paymentMiddlewareFromHTTPServer(
           // If settlement fails, return an error and do not send the buffered response
           if (!settleResult.success) {
             bufferedCalls = [];
+            resetHeaders(res, preHandlerHeaders);
             const { response } = settleResult;
             Object.entries(response.headers).forEach(([key, value]) => {
               res.setHeader(key, value);
             });
-            if (response.isHtml) {
-              res.status(response.status).send(response.body);
-            } else {
-              res.status(response.status).json(response.body ?? {});
-            }
+            res.status(response.status);
+            sendPaymentErrorBody(res, response);
             return;
           }
 
@@ -405,15 +430,14 @@ export function paymentMiddlewareFromHTTPServer(
             ),
           );
         } catch (error) {
+          bufferedCalls = [];
+          resetHeaders(res, preHandlerHeaders);
           if (error instanceof FacilitatorResponseError) {
-            bufferedCalls = [];
             sendFacilitatorError(res, error);
             return;
           }
           console.error(error);
-          // If settlement fails, don't send the buffered response
-          bufferedCalls = [];
-          res.status(402).json({});
+          res.status(402).json({ error: "settlement_failed" });
           return;
         } finally {
           restoreResponseMethods();

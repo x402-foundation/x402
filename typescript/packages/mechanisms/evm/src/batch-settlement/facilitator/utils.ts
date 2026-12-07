@@ -1,22 +1,15 @@
-import { getAddress, hashTypedData, recoverAddress, isAddressEqual } from "viem";
-import { verifyTypedDataSignature } from "../../shared/verifySignature";
-import type { PaymentRequirements } from "@x402/core/types";
+import { getAddress, hashTypedData, isAddressEqual, parseEventLogs, type Log } from "viem";
+import type { Network, SettleResponse } from "@x402/core/types";
+import { verifyECDSA, verifyHashSignatureWithCode } from "../../shared/verifySignature";
 import { FacilitatorEvmSigner } from "../../signer";
 import { multicall } from "../../multicall";
-import {
-  BATCH_SETTLEMENT_ADDRESS,
-  MIN_WITHDRAW_DELAY,
-  MAX_WITHDRAW_DELAY,
-  voucherTypes,
-} from "../constants";
+import { BATCH_SETTLEMENT_ADDRESS, voucherTypes } from "../constants";
 import { batchSettlementABI } from "../abi";
-import type {
-  BatchSettlementPaymentRequirementsExtra,
-  ChannelConfig,
-  ChannelState,
-} from "../types";
-import { computeChannelId, getBatchSettlementEip712Domain } from "../utils";
+import type { ChannelConfig, ChannelState } from "../types";
+import { getBatchSettlementEip712Domain, isContractRecoverableSignature } from "../utils";
 import * as Errors from "../errors";
+
+export { validateChannelConfig } from "../utils";
 
 /**
  * Normalises a {@link ChannelConfig} into the checksummed-address tuple expected by the
@@ -109,9 +102,9 @@ export async function verifyBatchSettlementVoucherTypedData(
   const zeroAddress = "0x0000000000000000000000000000000000000000";
 
   if (params.payerAuthorizer !== zeroAddress) {
-    // on-chain x402BatchSettlement uses ECDSA.recoverCalldata — pure ecrecover,
-    // no code check, no EIP-1271. Use recoverAddress directly so there is no
-    // ambiguity: this path never issues an RPC call regardless of address state.
+    // x402BatchSettlement uses ECDSA.recoverCalldata: pure ecrecover, no code check,
+    // no EIP-1271. verifyECDSA matches that and never issues an RPC.
+    if (!isContractRecoverableSignature(params.signature)) return false;
     try {
       const digest = hashTypedData({
         domain,
@@ -119,79 +112,49 @@ export async function verifyBatchSettlementVoucherTypedData(
         primaryType: "Voucher",
         message,
       });
-      const recovered = await recoverAddress({
-        hash: digest,
-        signature: params.signature as `0x${string}`,
-      });
-      return isAddressEqual(recovered, getAddress(params.payerAuthorizer));
+      return await verifyECDSA(getAddress(params.payerAuthorizer), digest, params.signature);
     } catch {
       return false;
     }
   }
 
-  // payerAuthorizer == 0 path: x402BatchSettlement._processVoucherClaim falls
-  // back to OpenZeppelin's SignatureChecker.isValidSignatureNow(payer, …) which
-  // routes by signer.code.length (ECDSA for EOAs, strict EIP-1271 for contracts
-  // including 7702-delegated EOAs). Mirror that exactly — no ECDSA fallback
-  // for addresses with code.
-  return verifyTypedDataSignature(signer, {
-    address: getAddress(params.payer),
-    domain,
-    types: voucherTypes,
-    primaryType: "Voucher",
-    message,
-    signature: params.signature,
-  });
+  // A zero payerAuthorizer uses SignatureChecker: ECDSA with no code, EIP-1271 with code (including 7702).
+  // A payer with code never falls back to ECDSA.
+  let digest: `0x${string}`;
+  let code: `0x${string}` | undefined;
+  try {
+    digest = hashTypedData({ domain, types: voucherTypes, primaryType: "Voucher", message });
+    code = await signer.getCode({ address: getAddress(params.payer) });
+  } catch {
+    return false;
+  }
+  if ((!code || code === "0x") && !isContractRecoverableSignature(params.signature)) {
+    return false;
+  }
+  return verifyHashSignatureWithCode(
+    signer,
+    getAddress(params.payer),
+    code,
+    digest,
+    params.signature,
+  );
 }
 
 /**
- * Validates that a {@link ChannelConfig} is consistent with the claimed `channelId` and
- * the server's {@link PaymentRequirements}.
+ * Parses the server-supplied `requirements.amount` as a non-negative base-10 integer.
  *
- * @param config - The channel configuration from the payload.
- * @param channelId - The `channelId` claimed in the payload.
- * @param requirements - Server payment requirements to cross-check against.
- * @returns An error code string if validation fails, otherwise `undefined`.
+ * The amount comes from the resource server, so the facilitator must not trust it: malformed or
+ * negative values (which would lower the minimum-advance floor) are rejected instead of throwing.
+ *
+ * @param amount - The raw `requirements.amount` value.
+ * @returns The parsed amount, or `undefined` when it is not a digits-only decimal string.
  */
-export function validateChannelConfig(
-  config: ChannelConfig,
-  channelId: `0x${string}`,
-  requirements: PaymentRequirements,
-): string | undefined {
-  const computedId = computeChannelId(config, requirements.network);
-  if (computedId.toLowerCase() !== channelId.toLowerCase()) {
-    return Errors.ErrChannelIdMismatch;
-  }
-
-  if (getAddress(config.receiver) !== getAddress(requirements.payTo)) {
-    return Errors.ErrReceiverMismatch;
-  }
-
-  const extra = requirements.extra as Partial<BatchSettlementPaymentRequirementsExtra> | undefined;
-  const requiredReceiverAuthorizer = extra?.receiverAuthorizer;
-
-  if (
-    !requiredReceiverAuthorizer ||
-    getAddress(requiredReceiverAuthorizer) === "0x0000000000000000000000000000000000000000" ||
-    getAddress(config.receiverAuthorizer) !== getAddress(requiredReceiverAuthorizer)
-  ) {
-    return Errors.ErrReceiverAuthorizerMismatch;
-  }
-
-  if (getAddress(config.token) !== getAddress(requirements.asset)) {
-    return Errors.ErrTokenMismatch;
-  }
-
-  if (extra?.withdrawDelay !== undefined && config.withdrawDelay !== Number(extra.withdrawDelay)) {
-    return Errors.ErrWithdrawDelayMismatch;
-  }
-
-  if (config.withdrawDelay < MIN_WITHDRAW_DELAY || config.withdrawDelay > MAX_WITHDRAW_DELAY) {
-    return Errors.ErrWithdrawDelayOutOfRange;
-  }
-
-  return undefined;
+export function parseRequirementsAmount(amount: unknown): bigint | undefined {
+  return typeof amount === "string" && /^\d+$/.test(amount) ? BigInt(amount) : undefined;
 }
+
+/** `readAt` is the Unix time in milliseconds taken immediately before the read. */
+export type OnchainChannelState = ChannelState & { withdrawAmount: bigint; readAt: number };
 
 /**
  * Reads onchain channel state via a 3-call multicall:
@@ -202,13 +165,14 @@ export function validateChannelConfig(
  *
  * @param signer - Facilitator signer for onchain reads.
  * @param channelId - The `bytes32` channel id.
- * @returns Fresh {@link ChannelState}.
+ * @returns Fresh {@link OnchainChannelState}.
  */
 export async function readChannelState(
   signer: FacilitatorEvmSigner,
   channelId: `0x${string}`,
-): Promise<ChannelState> {
+): Promise<OnchainChannelState> {
   const target = getAddress(BATCH_SETTLEMENT_ADDRESS);
+  const readAt = Date.now();
   const mcResults = await multicall(signer.readContract.bind(signer), [
     { address: target, abi: batchSettlementABI, functionName: "channels", args: [channelId] },
     {
@@ -226,8 +190,75 @@ export async function readChannelState(
   }
 
   const [balance, totalClaimed] = chRes.result as [bigint, bigint];
-  const [, wdInitiatedAt] = wdRes.result as [bigint, bigint];
+  const [withdrawAmount, wdInitiatedAt] = wdRes.result as [bigint, bigint];
   const refundNonce = rnRes.result as bigint;
 
-  return { balance, totalClaimed, withdrawRequestedAt: Number(wdInitiatedAt), refundNonce };
+  return {
+    balance,
+    totalClaimed,
+    withdrawRequestedAt: Number(wdInitiatedAt),
+    refundNonce,
+    withdrawAmount,
+    readAt,
+  };
+}
+
+/**
+ * Serializes channel state into the wire `channelState` shape.
+ *
+ * @param channelId - The `bytes32` channel id.
+ * @param state - Channel state to serialize.
+ * @returns Wire channel state with decimal-string amounts.
+ */
+export function toChannelStateExtra(channelId: `0x${string}`, state: ChannelState) {
+  return {
+    channelId,
+    balance: state.balance.toString(),
+    totalClaimed: state.totalClaimed.toString(),
+    withdrawRequestedAt: state.withdrawRequestedAt,
+    refundNonce: state.refundNonce.toString(),
+  };
+}
+
+/**
+ * Decodes the `eventName` logs the batch-settlement contract emitted for `channelId`.
+ *
+ * @param logs - Receipt logs.
+ * @param eventName - Channel-scoped event to decode.
+ * @param channelId - The `bytes32` channel id.
+ * @returns Decoded events for the channel, in log order.
+ */
+export function findChannelEvents<
+  TEventName extends "Deposited" | "Claimed" | "Refunded" | "ChannelClosed",
+>(logs: readonly Log[], eventName: TEventName, channelId: `0x${string}`) {
+  const contract = getAddress(BATCH_SETTLEMENT_ADDRESS);
+  return parseEventLogs({
+    abi: batchSettlementABI,
+    eventName,
+    logs: logs.filter(log => isAddressEqual(log.address, contract)),
+  }).filter(log => channelIdsEqual(channelId, log.args.channelId));
+}
+
+/**
+ * Builds the terminal failure for a successful receipt whose `logs` field is missing.
+ *
+ * @param transaction - The confirmed transaction hash.
+ * @param network - Network the transaction was broadcast to.
+ * @param payer - The payer address.
+ * @returns Failed settle response with reason {@link Errors.ErrReceiptLogsUnavailable}.
+ */
+export function receiptLogsUnavailableResponse(
+  transaction: `0x${string}`,
+  network: Network,
+  payer: string | undefined,
+): SettleResponse {
+  return {
+    success: false,
+    errorReason: Errors.ErrReceiptLogsUnavailable,
+    errorMessage:
+      "signer returned a receipt without logs; batch settlement requires waitForTransactionReceipt to return receipt logs",
+    transaction,
+    network,
+    payer,
+  };
 }

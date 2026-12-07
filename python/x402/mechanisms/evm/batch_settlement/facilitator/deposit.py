@@ -42,6 +42,7 @@ from ..constants import (
 from ..errors import (
     ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED,
     ERR_CUMULATIVE_EXCEEDS_BALANCE,
+    ERR_DEPOSIT_PAYLOAD,
     ERR_DEPOSIT_SIMULATION_FAILED,
     ERR_DEPOSIT_TRANSACTION_FAILED,
     ERR_FACTORY_NOT_ALLOWED,
@@ -50,8 +51,9 @@ from ..errors import (
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_RPC_READ_FAILED,
     ERR_SMART_WALLET_DEPLOYMENT_FAILED,
+    ERR_WITHDRAWAL_PENDING,
 )
-from ..types import DepositPayload
+from ..types import ChannelState, DepositPayload
 from ..utils import coerce_bytes32
 from .deposit_eip3009 import (
     build_eip3009_deposit_collector_data,
@@ -64,11 +66,13 @@ from .deposit_permit2 import (
     verify_permit2_deposit_authorization,
 )
 from .utils import (
+    parse_requirements_amount,
     read_channel_state,
     to_contract_channel_config,
     validate_channel_config,
     verify_batch_settlement_voucher_typed_data,
 )
+from .voucher import withdrawal_pending_response
 
 
 @dataclass
@@ -364,6 +368,7 @@ def settle_deposit(
             transaction="",
             network=network,
             payer=verified.payer,
+            extra=({"channelState": verified.extra} if reason == ERR_WITHDRAWAL_PENDING else None),
         )
 
     receipt_waiter = signer
@@ -674,6 +679,15 @@ def _verify_shared_deposit_state(
     if config_err:
         return VerifyResponse(is_valid=False, invalid_reason=config_err, payer=payer)
 
+    price = parse_requirements_amount(requirements.amount)
+    if price is None:
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_DEPOSIT_PAYLOAD,
+            invalid_message="invalid requirements amount",
+            payer=payer,
+        )
+
     voucher_ok = verify_batch_settlement_voucher_typed_data(
         signer,
         channel_id=voucher.channel_id,
@@ -729,6 +743,18 @@ def _verify_shared_deposit_state(
     refund_nonce_val = int(results[3].result)
     deposit_amount = int(deposit.amount)
 
+    if wd_initiated_at != 0:
+        return withdrawal_pending_response(
+            voucher.channel_id,
+            payer,
+            ChannelState(
+                balance=ch_balance,
+                total_claimed=ch_total_claimed,
+                withdraw_requested_at=wd_initiated_at,
+                refund_nonce=refund_nonce_val,
+            ),
+        )
+
     if payer_balance < deposit_amount:
         return VerifyResponse(is_valid=False, invalid_reason=ERR_INSUFFICIENT_BALANCE, payer=payer)
 
@@ -738,7 +764,7 @@ def _verify_shared_deposit_state(
         return VerifyResponse(
             is_valid=False, invalid_reason=ERR_CUMULATIVE_EXCEEDS_BALANCE, payer=payer
         )
-    if max_claimable <= ch_total_claimed:
+    if max_claimable < ch_total_claimed + price or max_claimable <= ch_total_claimed:
         return VerifyResponse(
             is_valid=False,
             invalid_reason=ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED,

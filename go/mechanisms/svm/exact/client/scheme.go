@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	solana "github.com/gagliardetto/solana-go"
-	computebudget "github.com/gagliardetto/solana-go/programs/compute-budget"
 	"github.com/gagliardetto/solana-go/programs/token"
 	"github.com/gagliardetto/solana-go/rpc"
 
@@ -56,11 +55,27 @@ func (c *ExactSvmScheme) FindDefaultAsset(asset string, network x402.Network) *x
 func (c *ExactSvmScheme) CreatePaymentPayload(
 	ctx context.Context,
 	requirements types.PaymentRequirements,
+	_ x402.PaymentPayloadContext,
 ) (types.PaymentPayload, error) {
 	// Validate network
 	networkStr := string(requirements.Network)
 	if !svm.IsValidNetwork(networkStr) {
 		return types.PaymentPayload{}, fmt.Errorf(ErrUnsupportedNetwork+": %s", requirements.Network)
+	}
+	version, err := svm.ResolveTransactionVersionFor(requirements.Extra, c.config.ClientTransactionVersions())
+	if err != nil {
+		return types.PaymentPayload{}, err
+	}
+
+	// Validate payment terms before RPC work. Recipient screening belongs in
+	// the core client payment-creation hook.
+	var legs []svm.PaymentLeg
+	if svm.UsesSplitTerms(requirements) {
+		parsed, err := svm.ParsePaymentLegs(requirements)
+		if err != nil {
+			return types.PaymentPayload{}, err
+		}
+		legs = parsed
 	}
 
 	// Get network configuration
@@ -106,21 +121,18 @@ func (c *ExactSvmScheme) CreatePaymentPayload(
 	}
 
 	// Find source ATA (client's token account)
-	sourceATA, _, err := solana.FindAssociatedTokenAddress(c.signer.Address(), mintPubkey)
+	sourceATA, err := svm.DeriveATA(c.signer.Address(), mintPubkey, tokenProgramID)
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToDeriveSourceATA+": %w", err)
 	}
 
-	// Find destination ATA (recipient's token account)
-	destinationATA, _, err := solana.FindAssociatedTokenAddress(payToPubkey, mintPubkey)
-	if err != nil {
-		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToDeriveDestinationATA+": %w", err)
-	}
-
-	// Parse amount
-	amount, err := strconv.ParseUint(requirements.Amount, 10, 64)
-	if err != nil {
-		return types.PaymentPayload{}, fmt.Errorf(ErrInvalidAmount+": %w", err)
+	if legs == nil {
+		// No parsed splits: one primary leg for the full amount.
+		amount, err := strconv.ParseUint(requirements.Amount, 10, 64)
+		if err != nil {
+			return types.PaymentPayload{}, fmt.Errorf(ErrInvalidAmount+": %w", err)
+		}
+		legs = []svm.PaymentLeg{{Owner: payToPubkey, Amount: amount, IsPrimary: true}}
 	}
 
 	// Get fee payer from requirements.extra
@@ -139,32 +151,40 @@ func (c *ExactSvmScheme) CreatePaymentPayload(
 		return types.PaymentPayload{}, err
 	}
 
-	cuLimit, err := computebudget.NewSetComputeUnitLimitInstructionBuilder().
-		SetUnits(svm.DefaultComputeUnitLimit).
-		ValidateAndBuild()
-	if err != nil {
-		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildComputeLimitIx+": %w", err)
+	// One TransferChecked per leg, primary first (§5.7). A marked recipient gets
+	// a fee-payer-funded CreateIdempotent unless its ATA is confirmed (§5.4).
+	var createIxs, transferIxs []solana.Instruction
+	for _, leg := range legs {
+		destinationATA, err := svm.DeriveATA(leg.Owner, mintPubkey, tokenProgramID)
+		if err != nil {
+			return types.PaymentPayload{}, fmt.Errorf(ErrFailedToDeriveDestinationATA+": %w", err)
+		}
+		if leg.AtaCreationRequired && !accountExists(ctx, rpcClient, destinationATA) {
+			createIxs = append(createIxs, svm.NewCreateIdempotentInstruction(
+				feePayer, destinationATA, leg.Owner, mintPubkey, tokenProgramID,
+			))
+		}
+		transferIx, err := token.NewTransferCheckedInstructionBuilder().
+			SetAmount(leg.Amount).
+			SetDecimals(mintMetadata.Decimals).
+			SetSourceAccount(sourceATA).
+			SetMintAccount(mintPubkey).
+			SetDestinationAccount(destinationATA).
+			SetOwnerAccount(c.signer.Address()).
+			ValidateAndBuild()
+		if err != nil {
+			return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildTransferIx+": %w", err)
+		}
+		transferData, err := transferIx.Data()
+		if err != nil {
+			return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildTransferIx+": %w", err)
+		}
+		// Bind the mint's program to this instruction without changing token.ProgramID globally.
+		transferIxs = append(transferIxs, solana.NewInstruction(tokenProgramID, transferIx.Accounts(), transferData))
 	}
-
-	cuPrice, err := computebudget.NewSetComputeUnitPriceInstructionBuilder().
-		SetMicroLamports(svm.DefaultComputeUnitPriceMicrolamports).
-		ValidateAndBuild()
-	if err != nil {
-		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildComputePriceIx+": %w", err)
-	}
-
-	// Build final transfer instruction
-	transferIx, err := token.NewTransferCheckedInstructionBuilder().
-		SetAmount(amount).
-		SetDecimals(mintMetadata.Decimals).
-		SetSourceAccount(sourceATA).
-		SetMintAccount(mintPubkey).
-		SetDestinationAccount(destinationATA).
-		SetOwnerAccount(c.signer.Address()).
-		ValidateAndBuild()
-	if err != nil {
-		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildTransferIx+": %w", err)
-	}
+	computeUnitLimit := min(svm.DefaultMaxComputeUnits, svm.DefaultComputeUnitLimit+
+		uint32(len(legs)-1)*svm.SplitTransferComputeUnits+
+		uint32(len(createIxs))*svm.AtaCreationComputeUnits)
 
 	// Memo instruction: use seller-defined memo from extra.memo, or random nonce for uniqueness
 	var memoPayload []byte
@@ -186,23 +206,21 @@ func (c *ExactSvmScheme) CreatePaymentPayload(
 		memoPayload,
 	)
 
-	// Create final transaction
-	tx, err := solana.NewTransactionBuilder().
-		AddInstruction(cuLimit).
-		AddInstruction(cuPrice).
-		AddInstruction(transferIx).
-		AddInstruction(memoIx).
-		SetRecentBlockHash(recentBlockhash).
-		SetFeePayer(feePayer).
-		Build()
+	// Build the highest message version shared with extra.transactionVersions
+	// (version 0 when absent). Version 0 carries the compute budget as
+	// ComputeBudget instructions; version 1 carries it in the message config.
+	instructions := append(append(createIxs, transferIxs...), memoIx)
+	tx, err := svm.BuildClientTransaction(
+		version,
+		feePayer,
+		recentBlockhash,
+		instructions,
+		computeUnitLimit,
+		svm.DefaultComputeUnitPriceMicrolamports,
+	)
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToCreateTransaction+": %w", err)
 	}
-
-	// Set message version to V0 (versioned transaction) for cross-platform compatibility
-	// This ensures the transaction can be correctly signed by facilitators in all languages
-	// (TypeScript, Python, Go) as they all expect versioned transactions
-	tx.Message.SetVersion(solana.MessageVersionV0)
 
 	// Partially sign with client's key
 	if err := c.signer.SignTransaction(ctx, tx); err != nil {
@@ -213,6 +231,13 @@ func (c *ExactSvmScheme) CreatePaymentPayload(
 	base64Tx, err := svm.EncodeTransaction(tx)
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToEncodeTransaction+": %w", err)
+	}
+
+	// Each leg adds a transfer and maybe an ATA creation (§5.2). Reject a
+	// transaction over its version's size limit instead of failing at settlement.
+	if size, limit, exceeded := svm.TransactionSizeExceeded(base64Tx, version); exceeded {
+		return types.PaymentPayload{}, fmt.Errorf("%s: transaction is %d bytes, over the %d-byte limit; reduce extra.splits or ATA creations",
+			ErrTransactionTooLarge, size, limit)
 	}
 
 	// Create SVM payload
@@ -244,4 +269,14 @@ func (c *ExactSvmScheme) resolveRecentBlockhash(
 		return solana.Hash{}, fmt.Errorf(ErrFailedToGetLatestBlockhash+": %w", err)
 	}
 	return latestBlockhash.Value.Blockhash, nil
+}
+
+// accountExists reports a confirmed account. An RPC failure counts as absent,
+// so the caller includes an idempotent creation.
+func accountExists(ctx context.Context, rpcClient *rpc.Client, address solana.PublicKey) bool {
+	out, err := rpcClient.GetAccountInfoWithOpts(ctx, address, &rpc.GetAccountInfoOpts{
+		Encoding:   solana.EncodingBase64,
+		Commitment: rpc.CommitmentConfirmed,
+	})
+	return err == nil && out != nil && out.Value != nil
 }

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .....schemas import VerifyResponse
@@ -13,8 +15,10 @@ from ..errors import (
     ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED,
     ERR_CUMULATIVE_AMOUNT_MISMATCH,
     ERR_CUMULATIVE_EXCEEDS_BALANCE,
+    ERR_DEPOSIT_BELOW_MIN_DEPOSIT,
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_VERIFICATION_STATE_UNAVAILABLE,
+    ERR_WITHDRAWAL_PENDING,
 )
 from ..facilitator.utils import validate_channel_config, verify_batch_settlement_voucher_typed_data
 from ..types import (
@@ -23,12 +27,12 @@ from ..types import (
     is_voucher_payload,
 )
 from ..utils import channel_id_binding_error, normalize_channel_id
-from .storage import Channel, PendingRequest
+from .storage import Channel, PendingRequest, raise_withdraw_requested_at
 from .utils import read_extra_number, read_extra_string
 
 if TYPE_CHECKING:
     from .....interfaces import SchemePaymentRequiredContext
-    from .....schemas import PaymentRequirements
+    from .....schemas import PaymentPayload, PaymentRequirements
     from .....schemas.hooks import (
         AbortResult,
         SkipHandlerResult,
@@ -39,10 +43,16 @@ if TYPE_CHECKING:
     )
     from .scheme import BatchSettlementEvmScheme
 
+_logger = logging.getLogger(__name__)
+
 # Framework cleanup hooks clear pending reservations for normal failures.
 # This bounded TTL releases channels when cleanup cannot run or complete.
 _MIN_PENDING_TTL_MS = 5_000
 _MAX_PENDING_TTL_MS = 10 * 60 * 1000
+
+# Largest integer a JSON number can carry losslessly (2^53 - 1); bounds the numeric fallback when
+# reading facilitator-reported uint values so every SDK applies the same rule.
+_MAX_SAFE_INTEGER = 2**53 - 1
 
 
 def _now_ms() -> int:
@@ -68,37 +78,59 @@ def _verification_state_unavailable() -> AbortResult:
     )
 
 
-def _infer_missing_local_charged_amount(
-    signed_max_claimable: str, price: str, is_paid_payload: bool
-) -> str:
-    if not is_paid_payload:
-        return signed_max_claimable
-    signed = int(signed_max_claimable)
-    amount = int(price)
-    if signed < amount:
-        return "0"
-    return str(signed - amount)
+def _read_required_uint_extra(extra: dict, key: str) -> str | None:
+    """Strictly read a non-negative integer (as a decimal string) from facilitator ``extra``.
+
+    Canonical rule shared across SDKs: a plain decimal string with no leading zeros (``"0"`` is
+    the only string starting with ``0``), or a JSON number that is a non-negative safe integer.
+    """
+    value = extra.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if 0 <= value <= _MAX_SAFE_INTEGER else None
+    if (
+        isinstance(value, str)
+        and value.isascii()
+        and value.isdigit()
+        and (value == "0" or not value.startswith("0"))
+    ):
+        return value
+    return None
 
 
-def _build_provisional_channel(raw: dict, charged_cumulative_amount: str) -> Channel:
+def _build_provisional_channel(
+    raw: dict,
+    charged_cumulative_amount: str,
+    network: str,
+    balance: str = "0",
+    total_claimed: str = "0",
+    withdraw_requested_at: int = 0,
+    refund_nonce: int = 0,
+) -> Channel:
     from ..types import ChannelConfig
 
     voucher = raw["voucher"]
     return Channel(
         channel_id=voucher["channelId"],
         channel_config=ChannelConfig.from_dict(raw["channelConfig"]),
+        network=network or None,
         charged_cumulative_amount=charged_cumulative_amount,
         signed_max_claimable=str(voucher["maxClaimableAmount"]),
         signature=voucher.get("signature", "0x"),
-        balance="0",
-        total_claimed="0",
-        withdraw_requested_at=0,
-        refund_nonce=0,
+        balance=balance,
+        total_claimed=total_claimed,
+        withdraw_requested_at=withdraw_requested_at,
+        refund_nonce=refund_nonce,
         last_request_timestamp=_now_ms(),
     )
 
 
 def _is_onchain_state_fresh(channel: Channel, ttl_ms: int, now_ms: int) -> bool:
+    # A pending withdrawal is never fresh: finalizeWithdraw can lower the balance once
+    # withdrawDelay elapses, which may be before the ttl does.
+    if ttl_ms <= 0 or channel.withdraw_requested_at != 0:
+        return False
     return channel.onchain_synced_at is not None and now_ms - channel.onchain_synced_at <= ttl_ms
 
 
@@ -191,6 +223,14 @@ def handle_before_verify(scheme: BatchSettlementEvmScheme, ctx: VerifyContext):
     if not is_paid_payload and not is_zero_charge_payload:
         return None
 
+    if scheme.get_enforce_min_deposit() and is_deposit_payload(raw):
+        min_deposit = int(scheme.resolve_min_deposit_hint(requirements))
+        if int(raw["deposit"]["amount"]) < min_deposit:
+            return AbortResult(
+                reason=ERR_DEPOSIT_BELOW_MIN_DEPOSIT,
+                message="Deposit amount is below the server minimum",
+            )
+
     try:
         voucher = raw["voucher"]
         claimed_channel_id = str(voucher["channelId"])
@@ -210,32 +250,24 @@ def handle_before_verify(scheme: BatchSettlementEvmScheme, ctx: VerifyContext):
         pending_id = create_nonce()
 
         channel_snapshot = scheme.get_storage().get(channel_id)
+        if channel_snapshot is not None and requirements.network:
+            channel_snapshot = replace(channel_snapshot, network=requirements.network)
 
-        charged_cumulative_amount = (
-            channel_snapshot.charged_cumulative_amount
-            if channel_snapshot
-            else _infer_missing_local_charged_amount(
-                str(voucher["maxClaimableAmount"]),
-                requirements.amount,
-                is_paid_payload,
-            )
-        )
-        if is_zero_charge_payload:
-            expected = int(charged_cumulative_amount)
-        else:
-            expected = int(charged_cumulative_amount) + int(requirements.amount)
+        # Without a local record the baseline is the facilitator-verified onchain totalClaimed,
+        # which is only known after verify; the cumulative check then runs in handle_after_verify.
+        if channel_snapshot is not None:
+            charged_cumulative_amount = channel_snapshot.charged_cumulative_amount
+            if is_zero_charge_payload:
+                expected = int(charged_cumulative_amount)
+            else:
+                expected = int(charged_cumulative_amount) + int(requirements.amount)
 
-        if int(voucher["maxClaimableAmount"]) != expected:
-            scheme.remember_channel_snapshot(
-                payment_payload,
-                channel_snapshot
-                if channel_snapshot
-                else _build_provisional_channel(raw, charged_cumulative_amount),
-            )
-            return AbortResult(
-                reason=ERR_CUMULATIVE_AMOUNT_MISMATCH,
-                message="Client voucher base does not match server state",
-            )
+            if int(voucher["maxClaimableAmount"]) != expected:
+                scheme.remember_channel_snapshot(payment_payload, channel_snapshot)
+                return AbortResult(
+                    reason=ERR_CUMULATIVE_AMOUNT_MISMATCH,
+                    message="Client voucher base does not match server state",
+                )
 
         local_result = (
             _verify_voucher_locally(scheme, raw, requirements, channel_snapshot, now)
@@ -249,6 +281,7 @@ def handle_before_verify(scheme: BatchSettlementEvmScheme, ctx: VerifyContext):
                 pending_id=pending_id,
                 channel_snapshot=channel_snapshot,
                 local_verify=local_result is not None,
+                verify_started_at=now,
             ),
         )
         if local_result is not None:
@@ -271,7 +304,16 @@ def handle_after_verify(
     requirements = ctx.requirements
     result = ctx.result
 
-    if not result.is_valid or not result.payer:
+    if not result.is_valid:
+        if result.invalid_reason == ERR_WITHDRAWAL_PENDING:
+            mirror_withdraw_requested_at(
+                scheme,
+                payment_payload,
+                read_extra_number(result.extra, "withdrawRequestedAt", 0),
+            )
+        scheme.clear_pending_request(payment_payload)
+        return None
+    if not result.payer:
         return None
 
     raw = payment_payload.payload
@@ -293,7 +335,10 @@ def handle_after_verify(
 
     extra = result.extra or {}
     balance = read_extra_string(extra, "balance", "0")
-    total_claimed = read_extra_string(extra, "totalClaimed", "0")
+    onchain_total_claimed = _read_required_uint_extra(extra, "totalClaimed")
+    if onchain_total_claimed is None:
+        return _verification_state_unavailable()
+    total_claimed = onchain_total_claimed
     withdraw_requested_at = read_extra_number(extra, "withdrawRequestedAt", 0)
     refund_nonce = read_extra_number(extra, "refundNonce", 0)
     now = _now_ms()
@@ -301,8 +346,16 @@ def handle_after_verify(
     request_context = scheme.read_request_context(payment_payload)
     if request_context is None or not request_context.pending_id:
         return _verification_state_unavailable()
+    if not is_refund_voucher and withdraw_requested_at != 0:
+        mirror_withdraw_requested_at(scheme, payment_payload, withdraw_requested_at)
+        scheme.clear_pending_request(payment_payload)
+        return AbortResult(
+            reason=ERR_WITHDRAWAL_PENDING,
+            message="Channel has a pending withdrawal",
+        )
     pending_id = request_context.pending_id
     local_verify = request_context.local_verify
+    verify_started_at = request_context.verify_started_at
 
     outcome: dict = {}
 
@@ -311,31 +364,71 @@ def handle_after_verify(
             outcome["status"] = "busy"
             return current
 
-        base = (
-            current.charged_cumulative_amount
-            if current
-            else _infer_missing_local_charged_amount(
-                signed_max_claimable, requirements.amount, not is_refund_voucher
-            )
-        )
+        base = current.charged_cumulative_amount if current else onchain_total_claimed
         expected = int(base) if is_refund_voucher else int(base) + int(requirements.amount)
         if int(signed_max_claimable) != expected:
             outcome["status"] = "stale"
-            outcome["channel"] = current if current else _build_provisional_channel(raw, base)
+            outcome["channel"] = (
+                current
+                if current
+                else _build_provisional_channel(
+                    raw,
+                    base,
+                    requirements.network,
+                    balance,
+                    total_claimed,
+                    withdraw_requested_at,
+                    refund_nonce,
+                )
+            )
             return current
+
+        stale_snapshot = current is not None and (
+            refund_nonce < current.refund_nonce
+            or (
+                verify_started_at is not None
+                and current.onchain_synced_at is not None
+                and current.onchain_synced_at > verify_started_at
+            )
+        )
+        keep_current_onchain = current is not None and (local_verify or stale_snapshot)
+        next_balance = current.balance if keep_current_onchain else balance
+        next_total_claimed = (
+            current.total_claimed
+            if keep_current_onchain
+            else (
+                str(max(int(current.total_claimed), int(total_claimed)))
+                if current is not None
+                else total_claimed
+            )
+        )
+        next_withdraw_requested_at = (
+            current.withdraw_requested_at if keep_current_onchain else withdraw_requested_at
+        )
+        next_refund_nonce = (
+            current.refund_nonce
+            if keep_current_onchain
+            else (max(current.refund_nonce, refund_nonce) if current is not None else refund_nonce)
+        )
+        next_onchain_synced_at = (
+            current.onchain_synced_at
+            if keep_current_onchain
+            else (verify_started_at if verify_started_at is not None else now)
+        )
 
         outcome["status"] = "reserved"
         channel = Channel(
             channel_id=channel_id,
             channel_config=channel_config,
+            network=requirements.network or (current.network if current else None),
             charged_cumulative_amount=base,
             signed_max_claimable=signed_max_claimable,
             signature=signature,
-            balance=balance,
-            total_claimed=total_claimed,
-            withdraw_requested_at=withdraw_requested_at,
-            refund_nonce=refund_nonce,
-            onchain_synced_at=(current.onchain_synced_at if local_verify and current else now),
+            balance=next_balance,
+            total_claimed=next_total_claimed,
+            withdraw_requested_at=next_withdraw_requested_at,
+            refund_nonce=next_refund_nonce,
+            onchain_synced_at=next_onchain_synced_at,
             last_request_timestamp=now,
             pending_request=PendingRequest(
                 pending_id=pending_id,
@@ -380,6 +473,27 @@ def handle_after_verify(
     return None
 
 
+def mirror_withdraw_requested_at(
+    scheme: BatchSettlementEvmScheme,
+    payment_payload: PaymentPayload,
+    at: int,
+    hook: str = "AfterVerify",
+) -> None:
+    request_context = scheme.read_request_context(payment_payload)
+    channel_id = request_context.channel_id if request_context else None
+    if not channel_id:
+        return
+    try:
+        raise_withdraw_requested_at(scheme.get_storage(), channel_id, at)
+    except Exception as e:
+        _logger.warning(
+            "batch-settlement %s: mirror pending withdrawal for channel %s failed: %s",
+            hook,
+            channel_id,
+            e,
+        )
+
+
 def handle_verify_failure(scheme: BatchSettlementEvmScheme, ctx: VerifyFailureContext) -> None:
     """Clear this request's pending reservation after verify throws."""
     scheme.clear_pending_request(ctx.payment_payload)
@@ -390,7 +504,12 @@ def handle_verified_payment_canceled(
     ctx: VerifiedPaymentCanceledContext,
 ) -> None:
     """Clear this request's reservation when handler work is canceled."""
-    if ctx.reason not in ("handler_threw", "handler_failed", "after_verify_aborted"):
+    if ctx.reason not in (
+        "handler_threw",
+        "handler_failed",
+        "after_verify_aborted",
+        "settlement_preflight_failed",
+    ):
         return
     scheme.clear_pending_request(ctx.payment_payload)
 
@@ -467,4 +586,5 @@ __all__ = [
     "handle_verify_failure",
     "handle_verified_payment_canceled",
     "handle_enrich_payment_required_response",
+    "mirror_withdraw_requested_at",
 ]
