@@ -475,6 +475,49 @@ The Casper implementation uses CEP-3009 (`transfer_with_authorization`) — Casp
 
 The `asset` field is the 32-byte hex `contract_package_hash` of the CEP-18 token. The `extra.name` and `extra.version` fields are required — they are used to construct the CEP-3009 EIP-712 domain separator.
 
+### Stellar Setup
+
+The Stellar implementation uses Soroban auth entries signed by the client. By default, `createEd25519Signer` creates a classic (G) account signer backed by a keypair.
+
+**Contract (C) account signers**
+
+Contract accounts cannot be resolved through `Keypair.fromPublicKey`, so the SDK's default `authorizeEntry` rejects them. To pay from a Stellar contract account, supply a custom `authorizeEntry` when constructing your `ClientStellarSigner`:
+
+```typescript
+import { x402Client } from "@x402/core/client";
+import { ExactStellarScheme } from "@x402/stellar/exact/client";
+import { authorizeEntry } from "@stellar/stellar-sdk";
+import type { ClientStellarSigner } from "@x402/stellar";
+
+// Build a signer for a contract (C) account
+const contractSigner: ClientStellarSigner = {
+  address: process.env.STELLAR_CONTRACT_ADDRESS!, // C... address
+  signAuthEntry: async (entryXdr, opts) => {
+    // Your contract's signing logic here
+    return myContractSignAuthEntry(entryXdr, opts);
+  },
+  // Provide a custom authorizeEntry that can handle contract addresses
+  authorizeEntry: async (entry, signer, validUntilLedgerSeq, networkPassphrase) => {
+    return myContractAuthorizeEntry(entry, signer, validUntilLedgerSeq, networkPassphrase);
+  },
+};
+
+const client = new x402Client();
+client.register("stellar:*", new ExactStellarScheme(contractSigner));
+```
+
+Classic (G) keypair signers are unaffected — `createEd25519Signer` continues to work without any changes:
+
+```typescript
+import { ExactStellarScheme, createEd25519Signer } from "@x402/stellar";
+
+const stellarSigner = createEd25519Signer(
+  process.env.STELLAR_PRIVATE_KEY!,
+  "stellar:testnet",
+);
+client.register("stellar:*", new ExactStellarScheme(stellarSigner));
+```
+
 ### XRPL Setup
 
 The XRPL implementation uses payer-signed `Payment` transactions. The payer pays the XRPL transaction fee; facilitator-sponsored fees are not supported.
