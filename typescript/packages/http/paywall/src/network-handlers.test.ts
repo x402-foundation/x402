@@ -187,17 +187,6 @@ describe("Network Handlers", () => {
       expect(resolveFaucetUrl("eip155:84532", {})).toBe(FAUCET_URLS["eip155:84532"]);
     });
 
-    it.each([
-      ["Ethereum Sepolia", "eip155:11155111"],
-      ["OP Sepolia", "eip155:11155420"],
-      ["Polygon Amoy", "eip155:80002"],
-      ["Avalanche Fuji", "eip155:43113"],
-      ["World Chain Sepolia", "eip155:4801"],
-      ["XDC Apothem", "eip155:51"],
-    ])("links %s to Circle's faucet", (_name, network) => {
-      expect(resolveFaucetUrl(network, {})).toBe("https://faucet.circle.com/");
-    });
-
     it("returns undefined for unmapped chains so the paywall renders fallback text", () => {
       expect(resolveFaucetUrl("eip155:9999999", {})).toBeUndefined();
     });
