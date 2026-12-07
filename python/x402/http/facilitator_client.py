@@ -101,7 +101,6 @@ def _decode_error_body(body: bytes) -> str:
 
 
 def _raise_settle_http_error(status_code: int, body: bytes) -> NoReturn:
-    """Raise SettleError for structured JSON settle failures, else ValueError."""
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, ValueError, TypeError):

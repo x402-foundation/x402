@@ -331,8 +331,7 @@ class BatchSettlementChannelManager:
     ) -> None:
         """Submit a batch, splitting it when simulation fails.
 
-        With `probe`, a single claim rejected at simulation only resyncs its row. It is neither
-        reported nor retried, because the claim was a speculative uncapped attempt.
+        A `probe` rejection only resyncs its row. It is not reported or retried.
         """
         claim_started_at = now_ms()
         try:
@@ -376,10 +375,7 @@ class BatchSettlementChannelManager:
         results: list[ClaimResult],
         errors: list[BaseException],
     ) -> None:
-        """Submit the part of a resynced row that is still claimable, capped at the balance.
-
-        Runs once per failed claim and is not resynced or retried again if it fails.
-        """
+        """Claim the resynced row once, capped at the balance. A failure is not resynced or retried."""
         claims = get_claimable_vouchers_from_channels([channel], None)
         if not claims:
             return
