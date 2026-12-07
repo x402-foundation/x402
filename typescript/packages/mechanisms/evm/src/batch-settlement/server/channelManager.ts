@@ -735,9 +735,7 @@ export class BatchSettlementChannelManager {
   }
 
   /**
-   * Submits one claim batch. A batch that fails simulation is split in half and retried,
-   * so one unclaimable channel cannot block the rest. A single failing claim resyncs its
-   * row from the onchain state the facilitator returns.
+   * One rejected claim must not block the other channels in the batch.
    *
    * @param batch - Voucher claims to submit together.
    * @param results - Collects successful batch results.
