@@ -312,6 +312,30 @@ export interface x402ClientConfig {
    * If not provided, uses the default selector (first available option)
    */
   paymentRequirementsSelector?: SelectPaymentRequirements;
+
+  /**
+   * When the scheme client fails to build a payload for the selected requirement
+   * (and no `onPaymentCreationFailure` hook recovers), try the next requirement that
+   * passed the same filters, spend controls and policies. Off by default.
+   * Every failed attempt still runs the failure hooks; if all candidates fail, the
+   * thrown error lists each attempt.
+   */
+  retryNextRequirementOnCreationFailure?: boolean;
+}
+
+/**
+ * Thrown when a beforePaymentCreation hook aborts. Never retried with another requirement.
+ */
+export class PaymentCreationAbortedError extends Error {
+  /**
+   * Creates the error with the hook's reason in the message.
+   *
+   * @param reason - The reason given by the hook
+   */
+  constructor(reason: string) {
+    super(`Payment creation aborted: ${reason}`);
+    this.name = "PaymentCreationAbortedError";
+  }
 }
 
 /**
@@ -327,6 +351,7 @@ export class x402Client {
   private readonly policies: PaymentPolicy[] = [];
   private readonly registeredExtensions: Map<string, ClientExtension> = new Map();
   private spendControls: SpendControls | false = {};
+  private retryNextRequirement = false;
 
   private beforePaymentCreationHooks: BeforePaymentCreationHook[] = [];
   private afterPaymentCreationHooks: AfterPaymentCreationHook[] = [];
@@ -363,7 +388,22 @@ export class x402Client {
     if (config.spendControls !== undefined) {
       client.setSpendControls(config.spendControls);
     }
+    if (config.retryNextRequirementOnCreationFailure) {
+      client.setRetryNextRequirementOnCreationFailure(true);
+    }
     return client;
+  }
+
+  /**
+   * Opt in to trying the next eligible payment requirement when building a payload
+   * for the selected one fails. See {@link x402ClientConfig.retryNextRequirementOnCreationFailure}.
+   *
+   * @param enabled - Whether to try the next eligible requirement
+   * @returns The x402Client instance for chaining
+   */
+  setRetryNextRequirementOnCreationFailure(enabled: boolean): x402Client {
+    this.retryNextRequirement = enabled;
+    return this;
   }
 
   /**
@@ -541,8 +581,40 @@ export class x402Client {
       throw new Error(`No client registered for x402 version: ${paymentRequired.x402Version}`);
     }
 
-    const requirements = this.selectPaymentRequirements(paymentRequired.x402Version, paymentRequired.accepts);
+    const eligible = this.filterPaymentRequirements(paymentRequired.x402Version, paymentRequired.accepts);
+    const selected = this.paymentRequirementsSelector(paymentRequired.x402Version, eligible);
+    if (!this.retryNextRequirement) {
+      return this.createPaymentPayloadFor(paymentRequired, clientSchemesByNetwork, selected);
+    }
 
+    const candidates = [selected, ...eligible.filter(requirement => requirement !== selected)];
+    const failures: string[] = [];
+    for (const candidate of candidates) {
+      try {
+        return await this.createPaymentPayloadFor(paymentRequired, clientSchemesByNetwork, candidate);
+      } catch (error) {
+        if (error instanceof PaymentCreationAbortedError) {
+          throw error;
+        }
+        failures.push(`${candidate.scheme}/${candidate.network}: ${(error as Error)?.message ?? String(error)}`);
+      }
+    }
+    throw new Error(`Payment creation failed for every eligible requirement: ${failures.join("; ")}`);
+  }
+
+  /**
+   * Runs the hooks and the scheme client for one payment requirement.
+   *
+   * @param paymentRequired - The PaymentRequired response from the server
+   * @param clientSchemesByNetwork - Registered clients for this version
+   * @param requirements - The requirement to build a payload for
+   * @returns Promise resolving to the complete payment payload
+   */
+  private async createPaymentPayloadFor(
+    paymentRequired: PaymentRequired,
+    clientSchemesByNetwork: Map<string, Map<string, SchemeNetworkClient>>,
+    requirements: PaymentRequirements,
+  ): Promise<PaymentPayload> {
     const context: PaymentCreationContext = {
       paymentRequired,
       selectedRequirements: requirements,
@@ -556,7 +628,7 @@ export class x402Client {
     )) {
       const result = await hook(context);
       if (result && "abort" in result && result.abort) {
-        throw new Error(`Payment creation aborted: ${result.reason}`);
+        throw new PaymentCreationAbortedError(result.reason);
       }
     }
 
@@ -759,22 +831,23 @@ export class x402Client {
   }
 
   /**
-   * Selects appropriate payment requirements based on registered clients and policies.
+   * Filters payment requirements by registered clients, spend controls and policies.
+   * The selector (step 7) is applied by the caller.
    *
-   * Selection process:
+   * Filter process:
    * 1. Filter by registered schemes (network + scheme support)
    * 2. Drop accepts with unrecognized `extra.paymentFlow`
    * 3. Drop accepts whose `asset` is not a non-empty string
    * 4. Enforce spend controls (allowlist, per-asset caps, USD cap on default assets)
    * 5. Apply all registered policies in order
    * 6. Prefer authorization (omit or explicit) over upfront/escrow when both remain
-   * 7. Use selector to choose final requirement
+   * 7. (caller) Use selector to choose the requirement to try first
    *
    * @param x402Version - The x402 protocol version
    * @param paymentRequirements - Array of available payment requirements
-   * @returns The selected payment requirements
+   * @returns The eligible payment requirements, in server order
    */
-  private selectPaymentRequirements(x402Version: number, paymentRequirements: PaymentRequirements[]): PaymentRequirements {
+  private filterPaymentRequirements(x402Version: number, paymentRequirements: PaymentRequirements[]): PaymentRequirements[] {
     const clientSchemesByNetwork = this.registeredClientSchemes.get(x402Version);
     if (!clientSchemesByNetwork) {
       throw new Error(`No client registered for x402 version: ${x402Version}`);
@@ -847,8 +920,7 @@ export class x402Client {
       filteredRequirements = authorizationAccepts;
     }
 
-    // Step 7: Use selector to choose final requirement
-    return this.paymentRequirementsSelector(x402Version, filteredRequirements);
+    return filteredRequirements;
   }
 
   /**
