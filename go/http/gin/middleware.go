@@ -189,18 +189,15 @@ func PaymentMiddleware(routes x402http.RoutesConfig, server *x402.X402ResourceSe
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	bazaar.ValidateBazaarRouteExtensions(routes)
 
 	// Create middleware handler using shared logic
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromHTTPServer creates Gin middleware using a pre-configured HTTPServer.
@@ -230,18 +227,15 @@ func PaymentMiddlewareFromHTTPServer(httpServer *x402http.HTTPServer, opts ...Mi
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	bazaar.ValidateBazaarRouteExtensionsFromServer(httpServer)
 
 	// Create middleware handler using shared logic
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromConfig creates Gin middleware for x402 payment handling.
@@ -275,22 +269,19 @@ func PaymentMiddlewareFromConfig(routes x402http.RoutesConfig, opts ...Middlewar
 	}
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	bazaar.ValidateBazaarRouteExtensions(config.Routes)
 
 	// Create middleware handler
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // createMiddlewareHandler creates the actual Gin handler function.
-func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig) gin.HandlerFunc {
+func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig, startup *x402http.StartupInitializer) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Create adapter and request context
 		adapter := NewGinAdapter(c)
@@ -312,6 +303,8 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 		// Create context with timeout
 		ctx, cancel := context.WithTimeout(c.Request.Context(), config.Timeout)
 		defer cancel()
+
+		startup.Ensure(ctx)
 
 		result := server.ProcessHTTPRequest(ctx, reqCtx, config.PaywallConfig)
 

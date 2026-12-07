@@ -1,0 +1,3 @@
+kind: fixed
+body: 'The `gin`, `echo` and `nethttp` payment middlewares now retry facilitator initialization on the next protected request when it fails at startup (for example, the facilitator was briefly unreachable), as the TypeScript and Python middlewares do. Before, the server kept answering every paid request with `402 no_facilitator_for_network` until it was restarted.'
+time: 2026-12-07T12:00:00Z

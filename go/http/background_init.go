@@ -1,9 +1,13 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 )
@@ -45,4 +49,39 @@ func HandleBackgroundInitError(err error) {
 	}
 	fmt.Fprintln(os.Stderr, err)
 	processExit(1)
+}
+
+// StartupInitializer tracks whether an adapter's startup Initialize succeeded,
+// so a retryable failure can be retried on later protected requests.
+type StartupInitializer struct {
+	server *HTTPServer
+	mu     sync.Mutex
+	done   atomic.Bool
+}
+
+// InitializeOnStart runs Initialize when an adapter is built. Failures go
+// through HandleBackgroundInitError; retryable ones are retried by Ensure.
+func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitializer {
+	startup := &StartupInitializer{server: server}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := server.Initialize(ctx); err != nil {
+		HandleBackgroundInitError(err)
+	} else {
+		startup.done.Store(true)
+	}
+	return startup
+}
+
+// Ensure retries Initialize until it succeeds. It is a no-op on a nil receiver
+// (startup sync disabled) and once Initialize has succeeded.
+func (i *StartupInitializer) Ensure(ctx context.Context) {
+	if i == nil || i.done.Load() {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.done.Load() && i.server.Initialize(ctx) == nil {
+		i.done.Store(true)
+	}
 }
