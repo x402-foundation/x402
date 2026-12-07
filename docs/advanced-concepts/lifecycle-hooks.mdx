@@ -133,7 +133,9 @@ These server-level hooks run for every payment regardless of which extensions ar
     ```go
     import x402 "github.com/x402-foundation/x402/go/v2"
 
-    server := x402.Newx402ResourceServer(facilitatorClient)
+    server := x402.Newx402ResourceServer(
+        x402.WithFacilitatorClient(facilitatorClient),
+    )
 
     server.OnAfterSettle(func(ctx x402.SettleResultContext) error {
         return db.RecordPayment(Payment{
