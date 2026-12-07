@@ -51,18 +51,21 @@ func HandleBackgroundInitError(err error) {
 	processExit(1)
 }
 
-// StartupInitializer tracks whether an adapter's startup Initialize succeeded,
-// so a retryable failure can be retried on later protected requests.
+// StartupInitializer retries a startup Initialize that failed with a
+// retryable error, so a facilitator that was briefly unreachable at startup
+// does not leave the server unable to accept payments until it restarts.
 type StartupInitializer struct {
-	server *HTTPServer
-	mu     sync.Mutex
-	done   atomic.Bool
+	server   *HTTPServer
+	timeout  time.Duration
+	done     atomic.Bool
+	mu       sync.Mutex
+	inflight chan struct{}
 }
 
 // InitializeOnStart runs Initialize when an adapter is built. Failures go
 // through HandleBackgroundInitError; retryable ones are retried by Ensure.
 func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitializer {
-	startup := &StartupInitializer{server: server}
+	startup := &StartupInitializer{server: server, timeout: timeout}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := server.Initialize(ctx); err != nil {
@@ -73,15 +76,42 @@ func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitia
 	return startup
 }
 
-// Ensure retries Initialize until it succeeds. It is a no-op on a nil receiver
-// (startup sync disabled) and once Initialize has succeeded.
+// Ensure retries Initialize until it succeeds, waiting for the attempt or for
+// ctx. Concurrent callers share one attempt. A retryable failure leaves the
+// next call to try again; a fatal one exits the process, as at startup. It is
+// a no-op on a nil receiver (startup sync disabled) and after success.
 func (i *StartupInitializer) Ensure(ctx context.Context) {
 	if i == nil || i.done.Load() {
 		return
 	}
+
 	i.mu.Lock()
-	defer i.mu.Unlock()
-	if !i.done.Load() && i.server.Initialize(ctx) == nil {
-		i.done.Store(true)
+	attempt := i.inflight
+	if attempt == nil {
+		attempt = make(chan struct{})
+		i.inflight = attempt
+		go i.retry(attempt)
 	}
+	i.mu.Unlock()
+
+	select {
+	case <-attempt:
+	case <-ctx.Done():
+	}
+}
+
+func (i *StartupInitializer) retry(attempt chan struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), i.timeout)
+	defer cancel()
+	err := i.server.Initialize(ctx)
+	if err == nil {
+		i.done.Store(true)
+	} else if IsFatalStartupInitError(err) {
+		HandleBackgroundInitError(err)
+	}
+
+	i.mu.Lock()
+	i.inflight = nil
+	i.mu.Unlock()
+	close(attempt)
 }
