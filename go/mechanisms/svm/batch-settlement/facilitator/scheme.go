@@ -94,11 +94,12 @@ type Config struct {
 	// maxClaimChannels and maxSettleChannels to 4.
 	FacilitatorTransactionVersion *int
 	// ComputeUnitPriceMicroLamports is the compute-unit price of the claim,
-	// settle, seal, refund, and rent-cleanup transactions the facilitator
-	// builds itself: the SetComputeUnitPrice instruction on version 0, the
-	// total priority fee on version 1. A value of 0 omits it. Unset defaults to
-	// svm.DefaultComputeUnitPriceMicrolamports. A value (the default when
-	// unset) above MaxPriorityFeeMicroLamports panics at construction.
+	// settle, seal, cooperative refund, and rent-cleanup transactions the
+	// facilitator builds itself: the SetComputeUnitPrice instruction on version
+	// 0, the total priority fee on version 1. A value of 0 omits it. Unset
+	// defaults to svm.DefaultComputeUnitPriceMicrolamports. A value (the
+	// default when unset) above MaxPriorityFeeMicroLamports panics at
+	// construction.
 	ComputeUnitPriceMicroLamports *uint64
 }
 
