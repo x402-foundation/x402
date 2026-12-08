@@ -49,11 +49,12 @@ Normative baseline: the [merged TRON binding](../../../../../specs/schemes/exact
 
 Read-only Nile and Shasta checks matched the merged specification's complete runtime SHA-256, each proxy's PERMIT2 binding and each Permit2 domain separator. Mainnet's public TronGrid endpoint returned HTTP 429 on both attempts; its fresh runtime check is **unverified**, not passed. This does not substitute for Mainnet transaction acceptance.
 
-A production-workspace registry audit reports these open advisory paths through the latest TronWeb 6.5.2: axios 1.20.0 / follow-redirects 1.16.0 and ethers 6.17.0 / ws 8.21.0. The upstream versions pin those dependencies, so a local workspace override would not repair a separately installed published package. No clean dependency-audit claim is made.
+The workspace lockfiles resolve axios 1.20.0's compatible follow-redirects range to 1.16.3, which fixes the following three credential-disclosure advisories. This is a lockfile repair; consumers with existing lockfiles must refresh their transitive resolution to at least 1.16.2.
 
-- [GHSA-q3jh-wrc6-jgq8](https://github.com/advisories/GHSA-q3jh-wrc6-jgq8)
-- [GHSA-8r9p-f939-6h3c](https://github.com/advisories/GHSA-8r9p-f939-6h3c)
-- [GHSA-mrwp-f3q8-3g9p](https://github.com/advisories/GHSA-mrwp-f3q8-3g9p)
-- [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+- [GHSA-q3jh-wrc6-jgq8](https://github.com/advisories/GHSA-q3jh-wrc6-jgq8): array-form headers bypass credential stripping.
+- [GHSA-8r9p-f939-6h3c](https://github.com/advisories/GHSA-8r9p-f939-6h3c): sensitive-header names containing regex metacharacters bypass credential stripping.
+- [GHSA-mrwp-f3q8-3g9p](https://github.com/advisories/GHSA-mrwp-f3q8-3g9p): cross-realm sensitive-header arrays bypass credential stripping.
+
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) remains open: TronWeb 6.5.2 pins ethers 6.17.0, which pins ws 8.21.0; the patched ws range begins at 8.23.0. Neither parent has a newer compatible published release. A workspace override would only repair that workspace and would not propagate to independently installed package consumers, so it is not represented as a package fix. No clean dependency-audit claim is made.
 
 The bundled adapter uses TronWeb's object-header HTTP provider and does not construct a WebSocketProvider; this narrows observed reachability but is not a security dismissal of these advisories or of application-supplied transports. Other existing monorepo audit findings are outside this mechanism change and remain unresolved.
