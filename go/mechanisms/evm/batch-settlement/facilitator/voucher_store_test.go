@@ -843,7 +843,7 @@ func TestSettleManaged_LockLostManagedRequirementMismatch(t *testing.T) {
 
 	authReqs := managedRequirements(auth.addr)
 	authReqs.Extra["receiverAuthorizer"] = "0x1111111111111111111111111111111111111111"
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0xstale"),
 		authReqs, nil, nil)
 	if err != nil || resp.Success {
@@ -858,7 +858,7 @@ func TestSettleManaged_LockLostManagedRequirementMismatch(t *testing.T) {
 
 	delayReqs := managedRequirements(auth.addr)
 	delayReqs.Extra["withdrawDelay"] = 600
-	delay, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	delay, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0xstale"),
 		delayReqs, nil, nil)
 	if err != nil || delay.Success {
@@ -3287,6 +3287,29 @@ func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
 		}
 		if held, _ := store.IsHeld(context.Background(), channelId, ""); held {
 			t.Fatal("expected lock released")
+		}
+	})
+
+	t.Run("bounds rejection from authenticated caller releases live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c7")
+		channelId := mustChannelId(t, cfg)
+		voucher := voucherFields(channelId, "2000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-a")
+
+		reqs := managedRequirements(auth.addr)
+		reqs.Amount = "9999" // exceeds Accepted.Amount ("1000")
+		resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), reqs, nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrChargeExceedsSignedCumulative {
+			t.Fatalf("bounds rejection = %+v %v, want %s", resp, err, ErrChargeExceedsSignedCumulative)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); held {
+			t.Fatal("bounds rejection from authenticated caller must release the admission lock")
 		}
 	})
 }

@@ -404,13 +404,6 @@ func settleManagedVoucher(
 	fctx *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
-	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
-		return failSettle(requirements, managedErr), nil
-	}
-	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
-	if boundReason != "" {
-		return failSettle(requirements, boundReason), nil
-	}
 	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, raw.ChannelConfig, channelId, requirements.Amount, payment, requirements, fctx, false, true); authErr != "" {
 		return failSettle(requirements, authErr), nil
 	}
@@ -419,6 +412,14 @@ func settleManagedVoucher(
 	defer func() {
 		_ = releaseAdmission(ctx, deps, channelId, owner)
 	}()
+
+	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
+		return failSettle(requirements, managedErr), nil
+	}
+	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
+	if boundReason != "" {
+		return failSettle(requirements, boundReason), nil
+	}
 
 	held, heldErr := admissionHeld(ctx, deps, channelId, owner)
 	if impl := storage.RethrowLockImplementationError(heldErr); impl != nil {
@@ -509,6 +510,20 @@ func settleManagedDeposit(
 	dataSuffix []byte,
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
+	// Always bind caller identity when delegated auth is configured so managed
+	// channels with a server refundAuthorizer cannot have their binding hijacked
+	// by another caller or fail delegated claim checks. Check before touching
+	// the channel lock so unauthenticated callers cannot release or contend it.
+	identity, bindErr := ResolveDepositDelegatedCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore,
+		payment, raw, requirements, fctx)
+	if bindErr != nil {
+		var se *x402.SettleError
+		if errors.As(bindErr, &se) {
+			return failSettle(requirements, se.ErrorReason), nil
+		}
+		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
+	}
+
 	held := boundAdmissionOwner(raw.PendingId, raw.Voucher)
 	defer func() {
 		_ = releaseAdmission(ctx, deps, channelId, held)
@@ -519,20 +534,6 @@ func settleManagedDeposit(
 	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
 	if boundReason != "" {
 		return failSettle(requirements, boundReason), nil
-	}
-
-	// Always bind caller identity when delegated auth is configured so managed
-	// channels with a server refundAuthorizer cannot have their binding hijacked
-	// by another caller or fail delegated claim checks. Check before acquiring
-	// the channel lock so unauthenticated callers cannot contend it.
-	identity, bindErr := ResolveDepositDelegatedCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore,
-		payment, raw, requirements, fctx)
-	if bindErr != nil {
-		var se *x402.SettleError
-		if errors.As(bindErr, &se) {
-			return failSettle(requirements, se.ErrorReason), nil
-		}
-		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
 	}
 
 	var holdErr error
