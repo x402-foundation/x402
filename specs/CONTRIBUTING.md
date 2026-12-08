@@ -29,6 +29,7 @@ specs/
 ├── extensions/                # optional functionality beyond core payment mechanics
 ├── transports-v2/             # (transports-v1/ kept alongside)
 │   ├── http.md
+│   ├── http-sse.md
 │   ├── mcp.md
 │   └── a2a.md
 ├── scheme_template.md         # Template for new schemes
@@ -56,6 +57,7 @@ Current schemes:
 Transports define how x402 messages are transmitted over different protocols:
 
 - `http.md` - HTTP transport (status codes, headers)
+- `http-sse.md` - HTTP Server-Sent Events transport (streaming responses)
 - `mcp.md` - Model Context Protocol transport
 - `a2a.md` - Agent-to-Agent transport
 
