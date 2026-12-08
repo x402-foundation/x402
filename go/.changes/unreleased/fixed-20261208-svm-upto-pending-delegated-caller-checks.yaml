@@ -3,8 +3,9 @@ body: >-
   SVM `upto` facilitators now verify the channel's `ChannelStorage`
   caller-identity binding before deleting or reconciling a cached pending
   deposit or claim in `UptoSvmScheme`. Mismatched delegated identities,
-  non-delegated downgrade requests, and forged `voucherSignature` claims on
-  delegated channels fail closed with
+  non-delegated downgrade requests, and unbound or forged `voucherSignature`
+  claims on delegated channels fail closed with
   `invalid_upto_svm_delegated_settle_unauthenticated` while preserving the
-  owner's pending entry.
+  owner's pending entry (and allowing the bound owner to reconcile an already-
+  broadcast pending claim past `expiresAt`).
 time: 2026-12-08T11:15:00Z
