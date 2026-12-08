@@ -27,6 +27,8 @@ ERR_CUMULATIVE_AMOUNT_MISMATCH = "invalid_batch_settlement_evm_cumulative_amount
 
 ERR_INSUFFICIENT_BALANCE = "invalid_batch_settlement_evm_insufficient_balance"
 
+ERR_WITHDRAWAL_PENDING = "invalid_batch_settlement_evm_withdrawal_pending"
+
 ERR_DEPOSIT_PAYLOAD = "invalid_batch_settlement_evm_deposit_payload"
 ERR_DEPOSIT_SIMULATION_FAILED = "invalid_batch_settlement_evm_deposit_simulation_failed"
 ERR_DEPOSIT_BELOW_MIN_DEPOSIT = "invalid_batch_settlement_evm_deposit_below_min_deposit"
@@ -52,6 +54,7 @@ ERR_UNKNOWN_SETTLE_ACTION = "invalid_batch_settlement_evm_unknown_settle_action"
 ERR_REFUND_PAYLOAD = "invalid_batch_settlement_evm_refund_payload"
 ERR_REFUND_SIMULATION_FAILED = "invalid_batch_settlement_evm_refund_simulation_failed"
 ERR_REFUND_TRANSACTION_FAILED = "invalid_batch_settlement_evm_refund_transaction_failed"
+ERR_REFUND_AUTHORIZER_SIGNATURE = "invalid_batch_settlement_evm_refund_authorizer_signature"
 ERR_REFUND_AMOUNT_INVALID = "invalid_batch_settlement_evm_refund_amount_invalid"
 ERR_REFUND_NO_BALANCE = "invalid_batch_settlement_evm_refund_no_balance"
 ERR_REFUNDED_EVENT_MISMATCH = "invalid_batch_settlement_evm_refunded_event_mismatch"

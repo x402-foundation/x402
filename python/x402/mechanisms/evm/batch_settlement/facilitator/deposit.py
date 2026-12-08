@@ -51,8 +51,9 @@ from ..errors import (
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_RPC_READ_FAILED,
     ERR_SMART_WALLET_DEPLOYMENT_FAILED,
+    ERR_WITHDRAWAL_PENDING,
 )
-from ..types import DepositPayload
+from ..types import ChannelState, DepositPayload
 from ..utils import coerce_bytes32
 from .deposit_eip3009 import (
     build_eip3009_deposit_collector_data,
@@ -71,6 +72,7 @@ from .utils import (
     validate_channel_config,
     verify_batch_settlement_voucher_typed_data,
 )
+from .voucher import withdrawal_pending_response
 
 
 @dataclass
@@ -366,6 +368,7 @@ def settle_deposit(
             transaction="",
             network=network,
             payer=verified.payer,
+            extra=({"channelState": verified.extra} if reason == ERR_WITHDRAWAL_PENDING else None),
         )
 
     receipt_waiter = signer
@@ -739,6 +742,18 @@ def _verify_shared_deposit_state(
     _, wd_initiated_at = _unpack_pair(results[2].result)
     refund_nonce_val = int(results[3].result)
     deposit_amount = int(deposit.amount)
+
+    if wd_initiated_at != 0:
+        return withdrawal_pending_response(
+            voucher.channel_id,
+            payer,
+            ChannelState(
+                balance=ch_balance,
+                total_claimed=ch_total_claimed,
+                withdraw_requested_at=wd_initiated_at,
+                refund_nonce=refund_nonce_val,
+            ),
+        )
 
     if payer_balance < deposit_amount:
         return VerifyResponse(is_valid=False, invalid_reason=ERR_INSUFFICIENT_BALANCE, payer=payer)

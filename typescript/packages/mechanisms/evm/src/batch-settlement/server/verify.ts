@@ -8,10 +8,7 @@ import type { VerifyResponse } from "@x402/core/types";
 import type { SchemePaymentRequiredContext } from "@x402/core/types";
 import {
   type BatchSettlementChannelStateExtra,
-  type BatchSettlementDepositPayload,
   type BatchSettlementPayload,
-  type BatchSettlementRefundPayload,
-  type BatchSettlementVoucherPayload,
   type BatchSettlementVoucherStateExtra,
   isBatchSettlementDepositPayload,
   isBatchSettlementPayload,
@@ -29,7 +26,7 @@ import {
 import * as Errors from "../errors";
 import { pendingTtlMs, requestContextTtlMs } from "../voucherStore";
 import type { BatchSettlementEvmScheme } from "./scheme";
-import { rethrowLockImplementationError, type Channel } from "./storage";
+import { raiseWithdrawRequestedAt, rethrowLockImplementationError, type Channel } from "./storage";
 import { readExtraNumber, readExtraString, readExtraUintString } from "./utils";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -211,8 +208,10 @@ async function reserveAndVerifyLocally(
     return verificationStateUnavailable();
   }
 
-  // No local row: onchain totalClaimed is the baseline; fail closed if absent.
   if (channelSnapshot) {
+    if (requirements.network) {
+      channelSnapshot = { ...channelSnapshot, network: requirements.network };
+    }
     const expectedMaxClaimable = isRefund
       ? BigInt(channelSnapshot.chargedCumulativeAmount)
       : BigInt(channelSnapshot.chargedCumulativeAmount) + BigInt(requirements.amount);
@@ -228,7 +227,7 @@ async function reserveAndVerifyLocally(
     }
   }
 
-  scheme.mergeRequestContext(paymentPayload, { channelSnapshot });
+  scheme.mergeRequestContext(paymentPayload, { channelSnapshot, verifyStartedAt: now });
 
   if (isBatchSettlementVoucherPayload(raw)) {
     let localResult: VerifyResponse | undefined;
@@ -370,44 +369,6 @@ export async function abortIfBelowMinDeposit(
 }
 
 /**
- * Rejects client-supplied pending ids.
- *
- * @param raw - Decoded payment payload.
- * @returns An abort directive or undefined.
- */
-export function abortIfUnexpectedPendingId(
-  raw: BatchSettlementPayload,
-): { abort: true; reason: string; message: string } | undefined {
-  if (!("pendingId" in raw) || raw.pendingId === undefined) {
-    return undefined;
-  }
-  return {
-    abort: true,
-    reason: Errors.ErrUnexpectedPendingId,
-    message: "pendingId is server-authored and must not be supplied by the client",
-  };
-}
-
-/**
- * Rejects client-supplied cancellation fields.
- *
- * @param raw - Decoded payment payload.
- * @returns An abort directive or undefined.
- */
-export function abortIfUnexpectedCancel(
-  raw: BatchSettlementPayload,
-): { abort: true; reason: string; message: string } | undefined {
-  if (!("cancel" in raw) || raw.cancel === undefined) {
-    return undefined;
-  }
-  return {
-    abort: true,
-    reason: Errors.ErrUnexpectedCancel,
-    message: "cancel is server-authored and must not be supplied by the client",
-  };
-}
-
-/**
  * Rejects client-supplied server-authored settle fields.
  *
  * @param raw - Decoded payment payload.
@@ -416,7 +377,21 @@ export function abortIfUnexpectedCancel(
 export function abortIfUnexpectedServerAuthoredSettleFields(
   raw: BatchSettlementPayload,
 ): { abort: true; reason: string; message: string } | undefined {
-  return abortIfUnexpectedPendingId(raw) ?? abortIfUnexpectedCancel(raw);
+  if ("pendingId" in raw && raw.pendingId !== undefined) {
+    return {
+      abort: true,
+      reason: Errors.ErrUnexpectedPendingId,
+      message: "pendingId is server-authored and must not be supplied by the client",
+    };
+  }
+  if ("cancel" in raw && raw.cancel !== undefined) {
+    return {
+      abort: true,
+      reason: Errors.ErrUnexpectedCancel,
+      message: "cancel is server-authored and must not be supplied by the client",
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -505,7 +480,18 @@ export async function handleAfterVerify(
   | { abort: true; reason: string; message?: string }
 > {
   const { paymentPayload, requirements, result } = ctx;
-  if (!result.isValid || !result.payer) {
+  if (!result.isValid) {
+    if (result.invalidReason === Errors.ErrWithdrawalPending) {
+      await mirrorWithdrawRequestedAt(
+        scheme,
+        paymentPayload,
+        readExtraNumber(result.extra, "withdrawRequestedAt", 0),
+      );
+    }
+    await scheme.clearPendingRequest(paymentPayload);
+    return;
+  }
+  if (!result.payer) {
     return;
   }
 
@@ -533,9 +519,13 @@ export async function handleAfterVerify(
   const withdrawRequestedAt = readExtraNumber(ex, "withdrawRequestedAt", 0);
   const refundNonce = readExtraNumber(ex, "refundNonce", 0);
 
-  // No local row: onchain totalClaimed is the baseline; fail closed if absent.
   if (totalClaimed === undefined) {
     return verificationStateUnavailable();
+  }
+  if (!isRefundVoucher && withdrawRequestedAt !== 0) {
+    await mirrorWithdrawRequestedAt(scheme, paymentPayload, withdrawRequestedAt);
+    await scheme.clearPendingRequest(paymentPayload);
+    return withdrawalPendingAbort();
   }
 
   const prior = requestContext.channelSnapshot;
@@ -546,13 +536,19 @@ export async function handleAfterVerify(
   if (BigInt(signedMaxClaimable) !== expectedMaxClaimable) {
     scheme.rememberChannelSnapshot(
       paymentPayload,
-      prior ??
-        buildProvisionalChannel(raw, base, {
-          balance,
-          totalClaimed,
-          withdrawRequestedAt,
-          refundNonce,
-        }),
+      prior ?? {
+        channelId: raw.voucher.channelId,
+        channelConfig: raw.channelConfig,
+        network: requirements.network,
+        chargedCumulativeAmount: base,
+        signedMaxClaimable: raw.voucher.maxClaimableAmount,
+        signature: raw.voucher.signature,
+        balance,
+        totalClaimed,
+        withdrawRequestedAt,
+        refundNonce,
+        lastRequestTimestamp: Date.now(),
+      },
     );
     await scheme.releasePendingRequest(paymentPayload);
     return {
@@ -565,6 +561,7 @@ export async function handleAfterVerify(
   const channelSnapshot: Channel = {
     channelId,
     channelConfig,
+    network: requirements.network || prior?.network,
     chargedCumulativeAmount: base,
     signedMaxClaimable,
     signature,
@@ -572,7 +569,7 @@ export async function handleAfterVerify(
     totalClaimed,
     withdrawRequestedAt,
     refundNonce,
-    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : now,
+    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : (requestContext.verifyStartedAt ?? now),
     lastRequestTimestamp: now,
   };
 
@@ -584,11 +581,45 @@ export async function handleAfterVerify(
 }
 
 /**
- * Cleanup hook: clears this request's reservation after verify throws.
+ * Builds the abort for a voucher or deposit against a channel with a pending withdrawal.
  *
- * @param scheme - Owning `BatchSettlementEvmScheme` instance.
- * @param ctx - Verify failure context for the current payment.
+ * @returns An abort directive with the withdrawal-pending reason.
  */
+export function withdrawalPendingAbort(): { abort: true; reason: string; message: string } {
+  return {
+    abort: true,
+    reason: Errors.ErrWithdrawalPending,
+    message: "Channel has a pending withdrawal",
+  };
+}
+
+/**
+ * Best-effort mirror of a pending withdrawal onto the stored channel so it is claimed first.
+ *
+ * @param scheme - Owning scheme for storage and request-context access.
+ * @param paymentPayload - Request-scoped payment payload object.
+ * @param at - Onchain `withdrawRequestedAt`.
+ * @param hook - Lifecycle hook name for warning logs.
+ */
+export async function mirrorWithdrawRequestedAt(
+  scheme: BatchSettlementEvmScheme,
+  paymentPayload: VerifyResultContext["paymentPayload"],
+  at: number,
+  hook = "AfterVerify",
+): Promise<void> {
+  const channelId = scheme.readRequestContext(paymentPayload)?.channelId;
+  if (!channelId) {
+    return;
+  }
+  try {
+    await raiseWithdrawRequestedAt(scheme.getStorage(), channelId, at);
+  } catch (err) {
+    console.warn(
+      `[batched] ${hook}: mirror pending withdrawal for channel ${channelId} failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 /**
  * Releases a reservation after verification fails.
  *
@@ -602,12 +633,6 @@ export async function handleVerifyFailure(
   await scheme.clearPendingRequest(ctx.paymentPayload);
 }
 
-/**
- * Cleanup hook: clears this request's reservation when handler work is canceled.
- *
- * @param scheme - Owning `BatchSettlementEvmScheme` instance.
- * @param ctx - Verified-payment cancellation context.
- */
 /**
  * Releases a reservation after verified payment handling is canceled.
  *
@@ -637,37 +662,4 @@ export async function handleVerifiedPaymentCanceled(
  */
 function isNonNegativeIntegerString(value: string): boolean {
   return /^\d+$/.test(value);
-}
-
-/**
- * Builds a corrective channel snapshot from facilitator state.
- *
- * @param raw - Batch-settlement payload.
- * @param chargedCumulativeAmount - Charge baseline.
- * @param onchain - Facilitator channel state.
- * @param onchain.balance - Onchain balance.
- * @param onchain.totalClaimed - Onchain claimed total.
- * @param onchain.withdrawRequestedAt - Onchain withdrawal timestamp.
- * @param onchain.refundNonce - Onchain refund nonce.
- * @returns A corrective channel snapshot.
- */
-function buildProvisionalChannel(
-  raw: BatchSettlementVoucherPayload | BatchSettlementDepositPayload | BatchSettlementRefundPayload,
-  chargedCumulativeAmount: string,
-  onchain: {
-    balance: string;
-    totalClaimed: string;
-    withdrawRequestedAt: number;
-    refundNonce: number;
-  },
-): Channel {
-  return {
-    channelId: raw.voucher.channelId,
-    channelConfig: raw.channelConfig,
-    chargedCumulativeAmount,
-    signedMaxClaimable: raw.voucher.maxClaimableAmount,
-    signature: raw.voucher.signature,
-    ...onchain,
-    lastRequestTimestamp: Date.now(),
-  };
 }

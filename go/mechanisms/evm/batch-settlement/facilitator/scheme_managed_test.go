@@ -3,6 +3,7 @@ package facilitator
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -76,6 +77,19 @@ func TestScheme_VoucherStoreRequiresAuthorizer(t *testing.T) {
 		},
 	)
 	if err == nil || !strings.Contains(err.Error(), "voucherStore requires authorizerSigner") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestScheme_VoucherStoreRequiresStorage(t *testing.T) {
+	_, err := NewBatchSettlementEvmSchemeWithConfig(
+		newManagedSigner(t, nil),
+		managedAuthorizer(),
+		&BatchSettlementEvmSchemeConfig{
+			VoucherStore: &VoucherStoreConfig{LockStorage: storage.NewInMemoryChannelStorage[*FacilitatorChannel]()},
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "voucherStore.storage is required") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -298,6 +312,60 @@ func TestScheme_ManagedClaimSimulationLeavesStore(t *testing.T) {
 	}
 }
 
+func TestScheme_ClaimSimulationFailureCarriesChannelState(t *testing.T) {
+	auth := managedAuthorizer()
+	claimFor := func(salt string) batchsettlement.BatchSettlementVoucherClaim {
+		claim := batchsettlement.BatchSettlementVoucherClaim{Signature: dummySig, TotalClaimed: "160000"}
+		claim.Voucher.Channel = managedConfig(auth.addr, salt)
+		claim.Voucher.MaxClaimableAmount = "160000"
+		return claim
+	}
+	selfManaged := managedRequirements(auth.addr)
+	delete(selfManaged.Extra, "voucherManager")
+
+	cases := []struct {
+		name      string
+		claims    []batchsettlement.BatchSettlementVoucherClaim
+		wantState bool
+	}{
+		{name: "single claim", claims: []batchsettlement.BatchSettlementVoucherClaim{claimFor("00")}, wantState: true},
+		{name: "multi claim", claims: []batchsettlement.BatchSettlementVoucherClaim{claimFor("00"), claimFor("01")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := &managedRPC{
+				simFail:     "claimWithSignature",
+				refundNonce: big.NewInt(2),
+				resyncView:  &managedChainView{Balance: big.NewInt(110000), TotalClaimed: big.NewInt(110000)},
+			}
+			scheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, rpc), auth, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := managedEnvelope((&batchsettlement.BatchSettlementClaimPayload{Type: "claim", Claims: tc.claims}).ToMap())
+
+			resp, err := scheme.Settle(context.Background(), payload, selfManaged, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Success || resp.ErrorReason != ErrClaimSimulationFailed {
+				t.Fatalf("resp = %+v", resp)
+			}
+			state, _ := resp.Extra["channelState"].(map[string]interface{})
+			if !tc.wantState {
+				if state != nil {
+					t.Fatalf("unexpected channelState %+v", state)
+				}
+				return
+			}
+			wantId := mustChannelId(t, tc.claims[0].Voucher.Channel)
+			if state["channelId"] != wantId || state["balance"] != "110000" || state["totalClaimed"] != "110000" || state["refundNonce"] != "2" {
+				t.Fatalf("channelState = %+v", state)
+			}
+		})
+	}
+}
+
 func TestScheme_ManagedVoucherSettleIncrementsChargeCount(t *testing.T) {
 	auth := managedAuthorizer()
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
@@ -476,6 +544,123 @@ func TestScheme_SelfManagedRefundMalformedAmount(t *testing.T) {
 	}
 }
 
+func TestScheme_SelfManagedRefundRequiresConsent(t *testing.T) {
+	auth := managedAuthorizer()
+	sellerKeyCfg := managedConfigWithRefundAuthorizer(t, auth.addr, addressOfKey(t, serverRefundKeyHex))
+	cases := []struct {
+		name       string
+		cfg        batchsettlement.ChannelConfig
+		managedRow bool
+		getErr     error
+		identity   bool
+		signature  string
+		wantReason string
+	}{
+		{name: "managed row without caller auth", cfg: sellerKeyCfg, managedRow: true, wantReason: ErrVoucherStoreModeMismatch},
+		{name: "managed row with caller bound to the payer", cfg: sellerKeyCfg, managedRow: true, identity: true, wantReason: ErrVoucherStoreModeMismatch},
+		{name: "managed row with refund signature", cfg: sellerKeyCfg, managedRow: true, signature: dummySig, wantReason: ErrVoucherStoreModeMismatch},
+		{name: "voucher store lookup fails", cfg: sellerKeyCfg, getErr: errors.New("down"), identity: true, wantReason: ErrVoucherStoreUnavailable},
+		{name: "unsigned without caller auth", cfg: managedConfig(auth.addr, "00"), wantReason: ErrRefundAuthorizerSignature},
+		{name: "signed without caller auth", cfg: managedConfig(auth.addr, "00"), signature: dummySig},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			channelId := mustChannelId(t, tc.cfg)
+			store := &hookStore{inner: storage.NewInMemoryChannelStorage[*FacilitatorChannel](), getErr: tc.getErr}
+			if tc.managedRow {
+				seedManagedChannel(t, store.inner, storedManagedChannel(tc.cfg, channelId, &channelFields{ChargedCumulativeAmount: "1000"}))
+			}
+			config := &BatchSettlementEvmSchemeConfig{VoucherStore: &VoucherStoreConfig{Storage: store}}
+			if tc.identity {
+				config.DelegatedAuthStore = storage.NewInMemoryDelegatedAuthStore()
+				bindManagedIdentity(t, config.DelegatedAuthStore, channelId, "payer")
+				config.ResolveCallerIdentity = func(DelegatedSettleContext) (string, error) { return "payer", nil }
+			}
+			signer := newManagedSigner(t, nil)
+			scheme, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := managedEnvelope((&batchsettlement.BatchSettlementEnrichedRefundPayload{
+				Type:                      "refund",
+				ChannelConfig:             tc.cfg,
+				Voucher:                   voucherFields(channelId, "0", dummySig),
+				Amount:                    "1000",
+				RefundNonce:               "0",
+				RefundAuthorizerSignature: tc.signature,
+			}).ToMap())
+			reqs := managedRequirements(auth.addr)
+			delete(reqs.Extra, "voucherManager")
+
+			resp, err := scheme.Settle(context.Background(), payload, reqs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantReason == "" {
+				if !resp.Success {
+					t.Fatalf("got %+v", resp)
+				}
+				return
+			}
+			if resp.Success || resp.ErrorReason != tc.wantReason {
+				t.Fatalf("got %+v", resp)
+			}
+			if signer.writeCalls != 0 {
+				t.Fatalf("writes = %d, want none", signer.writeCalls)
+			}
+		})
+	}
+}
+
+func TestScheme_SelfManagedRefundVerifyRejectsVoucherStoreChannel(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	cases := []struct {
+		name       string
+		noStore    bool
+		managedRow bool
+		getErr     error
+		wantReason string
+	}{
+		{name: "managed row", managedRow: true, wantReason: ErrVoucherStoreModeMismatch},
+		{name: "voucher store lookup fails", getErr: errors.New("down"), wantReason: ErrVoucherStoreUnavailable},
+		{name: "no managed row"},
+		{name: "no voucher store", noStore: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &BatchSettlementEvmSchemeConfig{}
+			if !tc.noStore {
+				store := &hookStore{inner: storage.NewInMemoryChannelStorage[*FacilitatorChannel](), getErr: tc.getErr}
+				if tc.managedRow {
+					seedManagedChannel(t, store.inner, storedManagedChannel(cfg, channelId, &channelFields{ChargedCumulativeAmount: "1000"}))
+				}
+				config.VoucherStore = &VoucherStoreConfig{Storage: store}
+			}
+			scheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := managedEnvelope((&batchsettlement.BatchSettlementRefundPayload{
+				Type:          "refund",
+				ChannelConfig: cfg,
+				Voucher:       voucherFields(channelId, "1000", dummySig),
+			}).ToMap())
+			reqs := managedRequirements(auth.addr)
+			delete(reqs.Extra, "voucherManager")
+
+			resp, err := scheme.Verify(context.Background(), payload, reqs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.IsValid != (tc.wantReason == "") || resp.InvalidReason != tc.wantReason {
+				t.Fatalf("got %+v", resp)
+			}
+		})
+	}
+}
+
 func TestScheme_DirectModeDispatchesUnsignedClaim(t *testing.T) {
 	auth := managedAuthorizer()
 	submitter := newManagedSigner(t, nil)
@@ -545,6 +730,122 @@ func TestScheme_DirectModeRelaysPresignedClaim(t *testing.T) {
 	}
 	if submitter.writeCalls != 0 {
 		t.Fatalf("submitter writes = %d", submitter.writeCalls)
+	}
+}
+
+type countingAuthorizer struct {
+	fakeAuthorizerSigner
+	refunds int
+}
+
+func (a *countingAuthorizer) SignRefund(ctx context.Context, channelId, amount, nonce, network string) ([]byte, error) {
+	a.refunds++
+	return a.fakeAuthorizerSigner.SignRefund(ctx, channelId, amount, nonce, network)
+}
+
+func TestScheme_CallerIdentityRefundReadsBeforeSigning(t *testing.T) {
+	auth := &countingAuthorizer{fakeAuthorizerSigner: fakeAuthorizerSigner{addr: managedAuthorizer().Address()}}
+	cfg := managedConfig(auth.Address(), "00")
+	channelId := mustChannelId(t, cfg)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+	if _, err := delegated.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: channelId, Network: managedNetwork, CallerIdentity: "svc",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload := managedEnvelope((&batchsettlement.BatchSettlementEnrichedRefundPayload{
+		Type:          "refund",
+		ChannelConfig: cfg,
+		Voucher:       voucherFields(channelId, "0", dummySig),
+		Amount:        "1000",
+		RefundNonce:   "0",
+	}).ToMap())
+	reqs := types.PaymentRequirements{
+		Scheme:  batchsettlement.SchemeBatched,
+		Network: managedNetwork,
+		Amount:  "1000",
+		Asset:   managedToken,
+		PayTo:   managedReceiver,
+		Extra:   map[string]interface{}{"receiverAuthorizer": auth.Address(), "withdrawDelay": 900},
+	}
+	newScheme := func(read func(string, ...interface{}) (interface{}, error)) *BatchSettlementEvmScheme {
+		t.Helper()
+		scheme, err := NewBatchSettlementEvmSchemeWithConfig(
+			&fakeFacilitatorSigner{addresses: []string{"0xfacilitator"}, readContract: read},
+			auth,
+			&BatchSettlementEvmSchemeConfig{
+				ResolveCallerIdentity: identityResolver("svc"),
+				DelegatedAuthStore:    delegated,
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scheme
+	}
+
+	t.Run("failed read", func(t *testing.T) {
+		_, err := newScheme(func(string, ...interface{}) (interface{}, error) {
+			return nil, errors.New("rpc down")
+		}).Settle(context.Background(), payload, reqs, nil)
+		var se *x402.SettleError
+		if !errors.As(err, &se) || se.ErrorReason != ErrRpcReadFailed || auth.refunds != 0 {
+			t.Fatalf("err=%v refunds=%d", err, auth.refunds)
+		}
+	})
+	t.Run("nothing to refund", func(t *testing.T) {
+		before := auth.refunds
+		resp, err := newScheme(func(functionName string, _ ...interface{}) (interface{}, error) {
+			if functionName == "tryAggregate" {
+				return multicallChannelStateResult(t, big.NewInt(0), big.NewInt(0), 0, big.NewInt(0)), nil
+			}
+			return nil, errors.New("unexpected rpc")
+		}).Settle(context.Background(), payload, reqs, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrRefundNoBalance || auth.refunds != before {
+			t.Fatalf("resp=%+v err=%v refunds=%d", resp, err, auth.refunds-before)
+		}
+	})
+}
+
+func TestScheme_CallerIdentityRefundChecksChannelConfig(t *testing.T) {
+	auth := &countingAuthorizer{fakeAuthorizerSigner: fakeAuthorizerSigner{addr: managedAuthorizer().Address()}}
+	cfg := managedConfig(auth.Address(), "00")
+	channelId := mustChannelId(t, cfg)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+	if _, err := delegated.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: channelId, Network: managedNetwork, CallerIdentity: "svc",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	signer := &fakeFacilitatorSigner{
+		addresses:    []string{"0xfacilitator"},
+		readContract: func(string, ...interface{}) (interface{}, error) { return nil, errors.New("rpc down") },
+	}
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: func(DelegatedSettleContext) (string, error) { return "svc", nil },
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := managedEnvelope((&batchsettlement.BatchSettlementEnrichedRefundPayload{
+		Type:          "refund",
+		ChannelConfig: cfg,
+		Voucher:       voucherFields(channelId, "0", dummySig),
+		Amount:        "1000",
+		RefundNonce:   "0",
+	}).ToMap())
+	reqs := types.PaymentRequirements{
+		Scheme:  batchsettlement.SchemeBatched,
+		Network: managedNetwork,
+		Amount:  "1000",
+		Asset:   managedToken,
+		PayTo:   managedPayer,
+		Extra:   map[string]interface{}{"receiverAuthorizer": auth.Address(), "withdrawDelay": 900},
+	}
+	resp, err := scheme.Settle(context.Background(), payload, reqs, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrReceiverMismatch || auth.refunds != 0 {
+		t.Fatalf("resp=%+v err=%v refunds=%d", resp, err, auth.refunds)
 	}
 }
 

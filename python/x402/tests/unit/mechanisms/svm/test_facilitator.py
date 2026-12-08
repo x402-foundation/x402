@@ -6,19 +6,31 @@ from unittest.mock import patch
 
 import pytest
 from solders.hash import Hash
-from solders.instruction import Instruction
+from solders.instruction import AccountMeta, Instruction
+from solders.keypair import Keypair
 from solders.message import MessageV0
 from solders.pubkey import Pubkey
 from solders.signature import Signature
 from solders.transaction import VersionedTransaction
 
 from x402.mechanisms.svm import (
+    COMPUTE_BUDGET_PROGRAM_ADDRESS,
+    ERR_PROTOCOL_INSTRUCTION_ORDER,
+    ERR_UNKNOWN_INSTRUCTION,
+    LIGHTHOUSE_PROGRAM_ADDRESS,
+    MEMO_PROGRAM_ADDRESS,
     SOLANA_DEVNET_CAIP2,
     SOLANA_MAINNET_CAIP2,
+    TOKEN_PROGRAM_ADDRESS,
     USDC_DEVNET_ADDRESS,
 )
-from x402.mechanisms.svm.exact import ExactSvmFacilitatorScheme
-from x402.mechanisms.svm.utils import transaction_message_hash
+from x402.mechanisms.svm.constants import (
+    ERR_FEE_PAYER_TRANSFERRING,
+    ERR_MEMO_COUNT,
+    ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED,
+)
+from x402.mechanisms.svm.exact import ExactSvmFacilitatorScheme, InstructionIdentity
+from x402.mechanisms.svm.utils import derive_ata, transaction_message_hash
 from x402.schemas import PaymentPayload, PaymentRequirements, ResourceInfo, VerifyResponse
 
 
@@ -51,6 +63,528 @@ class _ConfirmTimeoutSigner(MockFacilitatorSigner):
 
     def confirm_transaction(self, signature: str, network: str) -> None:
         raise TimeoutError("rpc: timeout waiting for confirmation")
+
+
+_COMPUTE_BUDGET_PUBKEY = Pubkey.from_string(COMPUTE_BUDGET_PROGRAM_ADDRESS)
+_TOKEN_PUBKEY = Pubkey.from_string(TOKEN_PROGRAM_ADDRESS)
+_LIGHTHOUSE_PUBKEY = Pubkey.from_string(LIGHTHOUSE_PROGRAM_ADDRESS)
+_MEMO_PUBKEY = Pubkey.from_string(MEMO_PROGRAM_ADDRESS)
+
+
+def _lighthouse_instruction() -> Instruction:
+    return Instruction(_LIGHTHOUSE_PUBKEY, bytes([0x02]), [])
+
+
+def _build_exact_fixture(
+    before: list | None = None,
+    after: list | None = None,
+    facilitator: Keypair | None = None,
+    limit_accounts: list | None = None,
+    transfer_accounts: list | None = None,
+):
+    """Build a syntactically valid exact-SVM payment payload/requirements pair:
+    ComputeLimit + ComputePrice + TransferChecked, with `before`/`after` guard
+    instructions inserted ahead of/appended past the protocol sequence --
+    reproducing wallets (e.g. Phantom) that inject Lighthouse assertions both
+    before and after the payment instructions. `limit_accounts` and
+    `transfer_accounts` are extra accounts for ComputeLimit and TransferChecked.
+
+    Returns (payload, requirements, facilitator_address).
+    """
+    facilitator = facilitator or Keypair()
+    owner = Keypair()
+    mint = Keypair().pubkey()
+    pay_to = Keypair().pubkey()
+
+    source_ata = Pubkey.from_string(derive_ata(str(owner.pubkey()), str(mint)))
+    dest_ata = Pubkey.from_string(derive_ata(str(pay_to), str(mint)))
+
+    amount = 1000
+    decimals = 6
+    cu_limit_ix = Instruction(
+        _COMPUTE_BUDGET_PUBKEY, bytes([2]) + (200000).to_bytes(4, "little"), limit_accounts or []
+    )
+    cu_price_ix = Instruction(_COMPUTE_BUDGET_PUBKEY, bytes([3]) + (1000).to_bytes(8, "little"), [])
+    transfer_ix = Instruction(
+        _TOKEN_PUBKEY,
+        bytes([12]) + amount.to_bytes(8, "little") + bytes([decimals]),
+        [
+            AccountMeta(source_ata, False, True),
+            AccountMeta(mint, False, False),
+            AccountMeta(dest_ata, False, True),
+            AccountMeta(owner.pubkey(), True, False),
+            *(transfer_accounts or []),
+        ],
+    )
+
+    instructions = [*(before or []), cu_limit_ix, cu_price_ix, transfer_ix, *(after or [])]
+
+    message = MessageV0.try_compile(facilitator.pubkey(), instructions, [], Hash.default())
+    num_sigs = message.header.num_required_signatures
+    signatures = [Signature.default()] * num_sigs
+    owner_index = list(message.account_keys).index(owner.pubkey())
+    signatures[owner_index] = owner.sign_message(bytes(message))
+
+    tx = VersionedTransaction.populate(message, signatures)
+    encoded = base64.b64encode(bytes(tx)).decode()
+
+    requirements = PaymentRequirements(
+        scheme="exact",
+        network=SOLANA_DEVNET_CAIP2,
+        asset=str(mint),
+        amount=str(amount),
+        pay_to=str(pay_to),
+        max_timeout_seconds=3600,
+        extra={"feePayer": str(facilitator.pubkey())},
+    )
+    payload = PaymentPayload(
+        x402_version=2,
+        resource=ResourceInfo(
+            url="http://example.com/protected",
+            description="Test resource",
+            mime_type="application/json",
+        ),
+        accepted=requirements,
+        payload={"transaction": encoded},
+    )
+
+    return payload, requirements, str(facilitator.pubkey())
+
+
+def _block_instruction(
+    program: Pubkey, discriminator: bytes, fee_payer: Pubkey | None = None
+) -> Instruction:
+    """Stand-in for an operator-configured preflight/postflight instruction; `fee_payer`,
+    if given, is attached as a readonly account (to test isolation)."""
+    return Instruction(
+        program, discriminator, [AccountMeta(fee_payer, False, False)] if fee_payer else []
+    )
+
+
+def _memo_instruction(data: bytes) -> Instruction:
+    return Instruction(_MEMO_PUBKEY, data, [])
+
+
+_SETUP, _FINISH = Keypair().pubkey(), Keypair().pubkey()
+_LONG = bytes(range(1, 9))
+_PRE = [InstructionIdentity(_SETUP, b"\xaa")]
+_POST = [InstructionIdentity(_FINISH, b"\xbb")]
+_GUARD = _lighthouse_instruction
+_SETUP_IX = lambda fp=None: _block_instruction(_SETUP, b"\xaa", fp)  # noqa: E731
+_FINISH_IX = lambda fp=None: _block_instruction(_FINISH, b"\xbb", fp)  # noqa: E731
+_BOTH = {"preflight_instruction_allowlist": [_PRE], "postflight_instruction_allowlist": [_POST]}
+
+
+class TestVerifyPath1InstructionLayout:
+    """Path 1 identity-based layout: guards anywhere, protocol instructions in fixed
+    relative order, optional fee-payer-isolated preflight/postflight allowlists."""
+
+    @pytest.mark.parametrize(
+        ("before", "after", "scheme_kwargs", "memo", "reason"),
+        [
+            pytest.param([_GUARD()], [], {}, None, None, id="guard-before-phantom"),
+            pytest.param([], [_GUARD()], {}, None, None, id="guard-after"),
+            pytest.param([_GUARD()] * 2, [_GUARD()], {}, None, None, id="guards-both-sides"),
+            pytest.param([_GUARD()] * 3, [_GUARD()] * 5, {}, None, None, id="many-guards-no-cap"),
+            pytest.param(
+                [],
+                [_memo_instruction(b"one"), _memo_instruction(b"two")],
+                {},
+                None,
+                None,
+                id="several-memos-without-extra-memo",
+            ),
+            pytest.param(
+                [],
+                [_memo_instruction(b"one"), _memo_instruction(b"two")],
+                {},
+                "one",
+                ERR_MEMO_COUNT,
+                id="several-memos-with-extra-memo",
+            ),
+            pytest.param(
+                [_memo_instruction(b"early")],
+                [],
+                {},
+                None,
+                ERR_PROTOCOL_INSTRUCTION_ORDER,
+                id="memo-before-transfer",
+            ),
+            pytest.param([_SETUP_IX()], [_FINISH_IX()], _BOTH, None, None, id="pre-and-postflight"),
+            pytest.param([_SETUP_IX()], [], {}, None, ERR_UNKNOWN_INSTRUCTION, id="no-allowlist"),
+            pytest.param(
+                [_block_instruction(_SETUP, b"\xff")],
+                [],
+                {"preflight_instruction_allowlist": [_PRE]},
+                None,
+                ERR_UNKNOWN_INSTRUCTION,
+                id="preflight-wrong-discriminator",
+            ),
+            pytest.param(
+                [],
+                [_block_instruction(_FINISH, b"\xff")],
+                {"postflight_instruction_allowlist": [_POST]},
+                None,
+                ERR_UNKNOWN_INSTRUCTION,
+                id="postflight-wrong-discriminator",
+            ),
+            pytest.param(
+                [_block_instruction(_SETUP, _LONG), _GUARD(), _FINISH_IX()],
+                [],
+                {
+                    "preflight_instruction_allowlist": [
+                        [InstructionIdentity(_SETUP, _LONG), InstructionIdentity(_FINISH, b"\xbb")]
+                    ]
+                },
+                None,
+                None,
+                id="tuple-with-interspersed-guard-and-long-discriminator",
+            ),
+            pytest.param(
+                [_SETUP_IX],
+                [],
+                {"preflight_instruction_allowlist": [_PRE]},
+                None,
+                ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED,
+                id="fee-payer-in-preflight",
+            ),
+            pytest.param(
+                [],
+                [_FINISH_IX],
+                {"postflight_instruction_allowlist": [_POST]},
+                None,
+                ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED,
+                id="fee-payer-in-postflight",
+            ),
+            pytest.param(
+                [_SETUP_IX()],
+                [],
+                {"preflight_instruction_allowlist": [[]]},
+                None,
+                ERR_UNKNOWN_INSTRUCTION,
+                id="empty-tuple-fails-closed",
+            ),
+            pytest.param(
+                [_SETUP_IX()],
+                [],
+                {"preflight_instruction_allowlist": [[InstructionIdentity(_SETUP, b"")]]},
+                None,
+                ERR_UNKNOWN_INSTRUCTION,
+                id="empty-discriminator-fails-closed",
+            ),
+        ],
+    )
+    def test_layout(self, before, after, scheme_kwargs, memo, reason):
+        facilitator_key = Keypair()
+        # A callable stands in for an instruction that needs the fee payer as an account.
+        before, after = (
+            [ix(facilitator_key.pubkey()) if callable(ix) else ix for ix in ixs]
+            for ixs in (before, after)
+        )
+        payload, requirements, facilitator_addr = _build_exact_fixture(
+            before=before, after=after, facilitator=facilitator_key
+        )
+        if memo:
+            requirements.extra["memo"] = memo
+        facilitator = ExactSvmFacilitatorScheme(
+            MockFacilitatorSigner([facilitator_addr]), **scheme_kwargs
+        )
+
+        result = facilitator.verify(payload, requirements)
+
+        assert result.is_valid is (reason is None)
+        assert result.invalid_reason == reason
+
+    def test_rejects_duplicate_transfer_instruction(self):
+        payload, requirements, facilitator_addr = _build_exact_fixture()
+        tx_bytes = base64.b64decode(payload.payload["transaction"])
+        tx = VersionedTransaction.from_bytes(tx_bytes)
+
+        dup_instructions = list(tx.message.instructions) + [tx.message.instructions[2]]
+        message = MessageV0(
+            tx.message.header,
+            tx.message.account_keys,
+            tx.message.recent_blockhash,
+            dup_instructions,
+            tx.message.address_table_lookups,
+        )
+        signatures = list(tx.signatures)
+        dup_tx = VersionedTransaction.populate(message, signatures)
+        payload.payload["transaction"] = base64.b64encode(bytes(dup_tx)).decode()
+
+        signer = MockFacilitatorSigner([facilitator_addr])
+        facilitator = ExactSvmFacilitatorScheme(signer)
+
+        result = facilitator.verify(payload, requirements)
+
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PROTOCOL_INSTRUCTION_ORDER
+
+    def test_rejects_unknown_program_anywhere(self):
+        system_program = Pubkey.from_string("11111111111111111111111111111111")
+        unknown_ix = Instruction(system_program, bytes([0x00]), [])
+        payload, requirements, facilitator_addr = _build_exact_fixture(after=[unknown_ix])
+        signer = MockFacilitatorSigner([facilitator_addr])
+        facilitator = ExactSvmFacilitatorScheme(signer)
+
+        result = facilitator.verify(payload, requirements)
+
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_UNKNOWN_INSTRUCTION
+
+
+def _memo_listing(account: Pubkey) -> Instruction:
+    return Instruction(_MEMO_PUBKEY, b"nonce", [AccountMeta(account, True, False)])
+
+
+def _lamports_assertion(account: Pubkey) -> Instruction:
+    return Instruction(
+        _LIGHTHOUSE_PUBKEY,
+        bytes([5, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4]),
+        [AccountMeta(account, False, False)],
+    )
+
+
+class TestProtocolInstructionFeePayerIsolation:
+    """A compiled message has no per-instruction signer flag, so no protocol
+    instruction may list the fee payer."""
+
+    @pytest.mark.parametrize(
+        ("fixture_kwargs", "reason"),
+        [
+            pytest.param(
+                lambda fp: {"transfer_accounts": [AccountMeta(fp, True, True)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="transfer-lists-fee-payer-as-extra-signer",
+            ),
+            pytest.param(
+                lambda fp: {"limit_accounts": [AccountMeta(fp, False, False)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="compute-limit-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp: {"after": [_memo_listing(fp)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="memo-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp: {"after": [_memo_instruction(b"one"), _memo_listing(fp)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="duplicate-memo-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp: {"transfer_accounts": [AccountMeta(Keypair().pubkey(), False, False)]},
+                None,
+                id="transfer-lists-another-account",
+            ),
+        ],
+    )
+    def test_v2_static_path(self, fixture_kwargs, reason):
+        facilitator_key = Keypair()
+        payload, requirements, facilitator_addr = _build_exact_fixture(
+            facilitator=facilitator_key, **fixture_kwargs(facilitator_key.pubkey())
+        )
+        facilitator = ExactSvmFacilitatorScheme(MockFacilitatorSigner([facilitator_addr]))
+
+        with patch.object(MockFacilitatorSigner, "simulate_transaction") as simulate:
+            result = facilitator.verify(payload, requirements)
+
+        assert result.is_valid is (reason is None)
+        assert result.invalid_reason == reason
+        assert simulate.called is (reason is None)
+
+    @pytest.mark.parametrize(
+        ("fixture_kwargs", "valid"),
+        [
+            pytest.param(
+                lambda fp, _owner: {
+                    "after": [
+                        Instruction(
+                            _LIGHTHOUSE_PUBKEY,
+                            bytes([0]),
+                            [
+                                AccountMeta(_LIGHTHOUSE_PUBKEY, False, False),
+                                AccountMeta(Pubkey.default(), False, False),
+                                AccountMeta(fp, True, True),
+                                AccountMeta(Keypair().pubkey(), False, True),
+                                AccountMeta(Keypair().pubkey(), False, False),
+                            ],
+                        )
+                    ]
+                },
+                False,
+                id="lighthouse-memory-write-with-fee-payer-as-rent-payer",
+            ),
+            pytest.param(
+                lambda fp, _owner: {"after": [_lamports_assertion(fp)]},
+                False,
+                id="lighthouse-assertion-naming-fee-payer",
+            ),
+            pytest.param(
+                lambda fp, _owner: {"after": [_memo_listing(fp)]},
+                False,
+                id="memo-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp, _owner: {"transfer_accounts": [AccountMeta(fp, True, True)]},
+                False,
+                id="transfer-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda _fp, owner: {"after": [_lamports_assertion(owner)]},
+                True,
+                id="lighthouse-assertion-naming-another-account",
+            ),
+        ],
+    )
+    def test_x402_v1(self, fixture_kwargs, valid):
+        from x402.mechanisms.svm.exact.v1.facilitator import ExactSvmSchemeV1
+        from x402.schemas.v1 import PaymentPayloadV1, PaymentRequirementsV1
+
+        facilitator_key = Keypair()
+        payload, requirements, facilitator_addr = _build_exact_fixture(
+            facilitator=facilitator_key,
+            **fixture_kwargs(facilitator_key.pubkey(), Keypair().pubkey()),
+        )
+        v1_payload = PaymentPayloadV1(
+            scheme="exact", network="solana-devnet", payload=payload.payload
+        )
+        v1_requirements = PaymentRequirementsV1(
+            scheme="exact",
+            network="solana-devnet",
+            asset=requirements.asset,
+            max_amount_required=requirements.amount,
+            pay_to=requirements.pay_to,
+            max_timeout_seconds=3600,
+            resource="https://example.com",
+            extra={"feePayer": facilitator_addr},
+        )
+        facilitator = ExactSvmSchemeV1(MockFacilitatorSigner([facilitator_addr]))
+
+        with patch.object(MockFacilitatorSigner, "simulate_transaction") as simulate:
+            result = facilitator.verify(v1_payload, v1_requirements)
+
+        assert result.is_valid is valid
+        assert result.invalid_reason == (None if valid else ERR_FEE_PAYER_TRANSFERRING)
+        assert simulate.called is valid
+
+
+class TestInstructionSecurity:
+    def test_invalid_guard_after_unknown_wrapper(self):
+        from x402.mechanisms.svm.constants import ERR_INVALID_LIGHTHOUSE_INSTRUCTION
+
+        payload, requirements, address = _build_exact_fixture(
+            before=[
+                Instruction(Pubkey.default(), b"\x00", []),
+                Instruction(_LIGHTHOUSE_PUBKEY, b"\x00", []),
+            ]
+        )
+        result = ExactSvmFacilitatorScheme(MockFacilitatorSigner([address])).verify(
+            payload, requirements
+        )
+        assert result.invalid_reason == ERR_INVALID_LIGHTHOUSE_INSTRUCTION
+
+    @pytest.mark.parametrize(
+        "data", [b"", b"\x00\x00\x00\x00\x00", b"\x01", b"\x12", b"\xff", b"\x02", b"\x11"]
+    )
+    @pytest.mark.parametrize("reference", [False, True])
+    @pytest.mark.parametrize("postflight", [False, True])
+    @pytest.mark.parametrize("allowlisted", [False, True])
+    def test_lighthouse_policy(self, data, reference, postflight, allowlisted):
+        from x402.mechanisms.svm.constants import (
+            ERR_FEE_PAYER_TRANSFERRING,
+            ERR_INVALID_LIGHTHOUSE_INSTRUCTION,
+        )
+
+        facilitator = Keypair()
+        instruction = Instruction(
+            _LIGHTHOUSE_PUBKEY,
+            data,
+            [AccountMeta(facilitator.pubkey(), True, True)] if reference else [],
+        )
+        payload, requirements, address = _build_exact_fixture(
+            before=[] if postflight else [instruction],
+            after=[instruction] if postflight else [],
+            facilitator=facilitator,
+        )
+        options = {}
+        if allowlisted:
+            options[
+                "postflight_instruction_allowlist"
+                if postflight
+                else "preflight_instruction_allowlist"
+            ] = [[InstructionIdentity(_LIGHTHOUSE_PUBKEY, data or b"\x00")]]
+        signer = MockFacilitatorSigner([address])
+        with (
+            patch.object(signer, "sign_transaction") as sign,
+            patch.object(signer, "simulate_transaction") as simulate,
+        ):
+            result = ExactSvmFacilitatorScheme(signer, **options).verify(payload, requirements)
+        invalid = not data or not 2 <= data[0] <= 17
+        expected = (
+            ERR_INVALID_LIGHTHOUSE_INSTRUCTION
+            if invalid
+            else ERR_FEE_PAYER_TRANSFERRING
+            if reference
+            else None
+        )
+        assert result.invalid_reason == expected
+        assert result.is_valid is (expected is None)
+        if expected:
+            sign.assert_not_called()
+            simulate.assert_not_called()
+
+    @pytest.mark.parametrize("discriminator", range(2, 18))
+    def test_all_assertion_discriminators(self, discriminator):
+        payload, requirements, address = _build_exact_fixture(
+            after=[Instruction(_LIGHTHOUSE_PUBKEY, bytes([discriminator]), [])]
+        )
+        assert (
+            ExactSvmFacilitatorScheme(MockFacilitatorSigner([address]))
+            .verify(payload, requirements)
+            .is_valid
+        )
+
+    @pytest.mark.parametrize("postflight", [False, True])
+    @pytest.mark.parametrize(
+        "token_program", [TOKEN_PROGRAM_ADDRESS, "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"]
+    )
+    def test_allowlisted_duplicate_transfer(self, postflight, token_program):
+        from x402.mechanisms.svm.constants import ERR_PREFLIGHT_POSTFLIGHT_TRANSFER_NOT_ALLOWED
+
+        payload, requirements, address = _build_exact_fixture()
+        tx = VersionedTransaction.from_bytes(base64.b64decode(payload.payload["transaction"]))
+        instructions = list(tx.message.instructions)
+        transfer = instructions[2]
+        keys = list(tx.message.account_keys)
+        keys[transfer.program_id_index] = Pubkey.from_string(token_program)
+        instructions = instructions + [transfer] if postflight else [transfer] + instructions
+        message = MessageV0(
+            tx.message.header,
+            keys,
+            tx.message.recent_blockhash,
+            instructions,
+            tx.message.address_table_lookups,
+        )
+        payload.payload["transaction"] = base64.b64encode(
+            bytes(VersionedTransaction.populate(message, tx.signatures))
+        ).decode()
+        options = {
+            "postflight_instruction_allowlist"
+            if postflight
+            else "preflight_instruction_allowlist": [
+                [InstructionIdentity(Pubkey.from_string(token_program), b"\x0c")]
+            ]
+        }
+        signer = MockFacilitatorSigner([address])
+        with (
+            patch.object(signer, "sign_transaction") as sign,
+            patch.object(signer, "simulate_transaction") as simulate,
+        ):
+            result = ExactSvmFacilitatorScheme(signer, **options).verify(payload, requirements)
+        assert result.invalid_reason == ERR_PREFLIGHT_POSTFLIGHT_TRANSFER_NOT_ALLOWED
+        sign.assert_not_called()
+        simulate.assert_not_called()
 
 
 class TestExactSvmSchemeConstructor:

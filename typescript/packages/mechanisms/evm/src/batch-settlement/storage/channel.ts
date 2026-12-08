@@ -1,4 +1,5 @@
 import type { ChannelConfig } from "../types";
+import type { Network } from "@x402/core/types";
 import { normalizeChannelId } from "../utils";
 import type {
   ChannelQuery,
@@ -27,6 +28,7 @@ export {
 export interface Channel {
   channelId: string;
   channelConfig: ChannelConfig;
+  network?: Network;
   chargedCumulativeAmount: string;
   signedMaxClaimable: string;
   signature: string;
@@ -136,6 +138,35 @@ export function isChannelLockStorage(value: object): value is ChannelLockStorage
     typeof value.release === "function" &&
     "isHeld" in value &&
     typeof value.isHeld === "function"
+  );
+}
+
+/**
+ * Raises an existing row's `withdrawRequestedAt` to `at` and advances `onchainSyncedAt`
+ * so earlier in-flight verify snapshots cannot clobber it.
+ * A missing row, a non-positive `at`, or an equal or later stored value is left unchanged.
+ *
+ * @param storage - Channel store.
+ * @param channelId - Channel to update.
+ * @param at - Onchain `withdrawRequestedAt` to mirror.
+ */
+export async function raiseWithdrawRequestedAt<T extends Channel>(
+  storage: ChannelStorage<T>,
+  channelId: string,
+  at: number,
+): Promise<void> {
+  if (at <= 0) {
+    return;
+  }
+  const now = Date.now();
+  await storage.updateChannel(channelId, current =>
+    !current || current.withdrawRequestedAt >= at
+      ? current
+      : {
+          ...current,
+          withdrawRequestedAt: at,
+          onchainSyncedAt: Math.max(current.onchainSyncedAt ?? 0, now),
+        },
   );
 }
 

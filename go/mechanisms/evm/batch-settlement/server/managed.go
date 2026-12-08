@@ -87,7 +87,10 @@ func handleManagedAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResult
 	if !ok {
 		return verificationStateUnavailableAfter(), nil
 	}
-	snapshot := toChannelView(raw, state)
+	if !batchsettlement.IsRefundPayload(raw) && state.WithdrawRequestedAt != 0 {
+		return withdrawalPendingAbortAfter(), nil
+	}
+	snapshot := toChannelView(raw, state, ctx.Requirements.GetNetwork())
 	s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{ChannelSnapshot: &snapshot})
 
 	if batchsettlement.IsRefundPayload(raw) {
@@ -194,8 +197,8 @@ func handleManagedEnrichSettlementPayload(s *BatchSettlementEvmScheme, ctx x402.
 
 	if ctx.Phase == x402.SettlePhaseCancel {
 		out := map[string]interface{}{"cancel": true}
-		for k, v := range pendingFields {
-			out[k] = v
+		if pendingId != "" {
+			out["pendingId"] = pendingId
 		}
 		return out, nil
 	}
@@ -259,7 +262,7 @@ func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResult
 		return nil
 	}
 
-	state := toChannelView(raw, replicaState)
+	state := toChannelView(raw, replicaState, ctx.Requirements.GetNetwork())
 	if isRefund && bigOrZero(state.Balance).Cmp(bigOrZero(state.ChargedCumulativeAmount)) <= 0 {
 		_, err := s.GetStorage().UpdateChannel(ctx.Ctx, channelId, func(*ChannelSession) *ChannelSession {
 			return nil
@@ -281,7 +284,7 @@ func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResult
 	return err
 }
 
-func toChannelView(raw map[string]interface{}, state ChannelSession) ChannelSession {
+func toChannelView(raw map[string]interface{}, state ChannelSession, network string) ChannelSession {
 	voucher, _ := raw["voucher"].(map[string]interface{})
 	cfgMap, _ := raw["channelConfig"].(map[string]interface{})
 	state.ChannelId, _ = voucher["channelId"].(string)
@@ -289,6 +292,7 @@ func toChannelView(raw map[string]interface{}, state ChannelSession) ChannelSess
 	state.SignedMaxClaimable, _ = voucher["maxClaimableAmount"].(string)
 	state.Signature, _ = voucher["signature"].(string)
 	state.LastRequestTimestamp = time.Now().UnixMilli()
+	stampNetwork(&state, network)
 	return state
 }
 

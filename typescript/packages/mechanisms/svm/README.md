@@ -73,13 +73,13 @@ The facilitator records signed bytes and their signature before submission, then
 
 Distribution `amount` is the receiver's actual token credit in the identified transaction, including on recovery. Deduplicate accounting by network, transaction, asset and recipient rather than summing HTTP responses. The optional facilitator `onDistributionConfirmed` callback runs before recovery completion and may run more than once; it must be idempotent. Recording failures leave the original signature pending.
 
-After distribution, `BatchChannelManager` reads the confirmed channel payout watermark before marking local claims paid. An older recovered payout cannot mark newer earnings paid. Pass `rpcUrl` to `createChannelManager` for that read; `readPayoutWatermark` can replace it. Stale or unavailable results leave work for a later pass. Keep redemption outside the metered-request handler when payout latency should not delay responses.
+After distribution, `BatchChannelManager` reads the confirmed channel payout watermark before marking local claims paid. An older recovered payout cannot mark newer earnings paid. Pass `rpcUrl` to `createChannelManager` for that read; `readPayoutWatermark` can replace it. Omitting both does not fall back to a public Solana RPC. A confirmed claim without `extra.accepts` is recorded at the voucher amount unless `readSettledWatermark` or `rpcUrl` is set. A distribute without `readPayoutWatermark` or `rpcUrl` leaves the channel payable. Stale or unavailable results leave work for a later pass. Keep redemption outside the metered-request handler when payout latency should not delay responses.
 
 `InMemoryBatchPendingSettlementStore` is the default single-process reference store and does not survive restarts. Persistent stores must retain unresolved records and implement `setIfAbsent` and `deleteIfEquals` atomically across processes. Shared deployments must also serialize overlapping distribution batches; these primitives do not provide a distributed scheduler. Stores without atomic methods provide only local serialization. Completed-result retention is an operator policy; unresolved records must not silently expire.
 
 Custom signers should return the execution slot from `confirmTransaction`, honor `minContextSlot`, and implement `getConfirmedTransaction` with confirmed token-balance metadata. The default adapter supports these capabilities. Missing payout metadata leaves the original transaction pending.
 
-When a sealed channel's receiver is also the refund recipient or protocol treasury, aggregate token balances can combine earnings with other credits. That payout is answered with `invalid_batch_settlement_svm_payout_attribution_ambiguous` and the transaction signature instead of the combined amount, and the sweep queue is released so later sweeps of those channels are not blocked. The transaction has completed onchain: reconcile it by signature, and never repeat it as a replacement payment. The `onDistributionConfirmed` callback is not invoked for it because no amount can be attributed.
+When a channel's receiver is also its payer or the protocol treasury, aggregate token balances can combine earnings with other credits. A sweep, seal or cooperative refund of that channel is answered with `invalid_batch_settlement_svm_payout_attribution_ambiguous` and the transaction signature instead of the combined amount, and a sweep releases its queue so later sweeps of those channels are not blocked. The transaction has completed onchain: reconcile it by signature, and never repeat it as a replacement payment. The `onDistributionConfirmed` callback is not invoked for it because no amount can be attributed.
 
 ### V1 Package (`@x402/svm/v1`)
 
@@ -99,23 +99,22 @@ When a sealed channel's receiver is also the refund recipient or protocol treasu
 ]
 ```
 
-### Client Builder (`@x402/svm/client`)
+### Client Registration (`@x402/svm/exact/client`)
 
-**Convenience builder** for creating fully-configured SVM clients
+**Convenience helper** for registering SVM support on an `x402Client`
 
 **Exports:**
-- `createSvmClient(config)` - Creates x402Client with SVM support
-- `SvmClientConfig` - Configuration interface
+- `registerExactSvmScheme(client, config)` - Registers the exact SVM schemes on an x402Client
+- `SvmClientConfig` - Configuration interface (`signer`, optional `networks` and `policies`)
 
 **What it does:**
-- Automatically registers V2 wildcard scheme (`solana:*`)
-- Automatically registers all V1 networks from `NETWORKS`
+- Registers the V2 wildcard scheme (`solana:*`) and all V1 networks from `NETWORKS`, or only those matching `networks` when set
 - Optionally applies payment policies
-- Optionally uses custom payment selector
 
 **Example:**
 ```typescript
-import { createSvmClient } from "@x402/svm/client";
+import { x402Client } from "@x402/core/client";
+import { registerExactSvmScheme } from "@x402/svm/exact/client";
 import { toClientSvmSigner } from "@x402/svm";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { base58 } from "@scure/base";
@@ -125,8 +124,8 @@ const keypair = await createKeyPairSignerFromBytes(
 );
 const signer = toClientSvmSigner(keypair);
 
-const client = createSvmClient({ signer });
-// Ready to use with both V1 and V2!
+const client = new x402Client();
+registerExactSvmScheme(client, { signer });
 ```
 
 ## Version Differences
@@ -147,13 +146,15 @@ const client = createSvmClient({ signer });
 
 ## Usage Patterns
 
-### 1. Using Pre-built Builder (Recommended)
+### 1. Using the Registration Helper (Recommended)
 
 ```typescript
-import { createSvmClient } from "@x402/svm/client";
+import { x402Client } from "@x402/core/client";
+import { registerExactSvmScheme } from "@x402/svm/exact/client";
 import { wrapFetchWithPayment } from "@x402/fetch";
 
-const client = createSvmClient({ signer: mySvmSigner });
+const client = new x402Client();
+registerExactSvmScheme(client, { signer: mySvmSigner });
 const paidFetch = wrapFetchWithPayment(fetch, client);
 ```
 
@@ -219,6 +220,21 @@ Supports SPL Token and Token-2022 program tokens:
 - Partial signing (client signs, facilitator completes and submits)
 
 **Upto** uses the payment-channels program (`open` → escrow deposit, then `settle_and_seal` + `distribute` with a server voucher for the actual amount). Details in [Upto SVM Scheme](./src/upto/README.md).
+
+## Multi-Payee Splits (Exact)
+
+An `exact` payment can pay the merchant and up to eight other recipients in one transaction, as specified in [scheme_exact_svm.md §5](../../../../specs/schemes/exact/scheme_exact_svm.md). The server declares each split as an absolute carve-out in the route's `extra`; `payTo` receives the remainder.
+
+```typescript
+extra: {
+  splits: [{ payTo: platformAddress, amount: "50000", memo: "platform fee" }],
+}
+```
+
+- **Facilitator**: splits are off by default. Pass `maxSplits` (0–8) to accept them and `ataCreationSponsored: true` to fund `CreateIdempotent` for recipients marked `ataCreationRequired`; both are advertised in `/supported`. Each sponsored creation spends about 0.002 SOL of facilitator funds. A recipient can close its ATA, reclaim the rent, and trigger sponsorship again on the next charge. Enabling this option therefore permits repeated rent extraction unless the operator enforces out-of-band limits per owner and mint. Splits do not automatically charge for sponsorship; fee negotiation is not implemented.
+- **Server**: `enhancePaymentRequirements` throws when a route asks for more splits, or ATA sponsorship, than the selected facilitator advertises.
+- **Client**: valid split requirements are accepted by default. The quoted total is distributed among `payTo` and the split recipients; the facilitator pays transaction fees and authorized ATA rent. Applications that screen recipients can inspect `selectedRequirements.extra.splits` in `x402Client.onBeforePaymentCreation` and return `{ abort: true, reason }` before construction or signing, just as for `payTo`.
+- **Transaction versions**: splits work on version 0 and version 1. The client checks the built transaction against its version's size limit (1232 bytes for version 0, 4096 for version 1), so a charge with many splits and ATA creations may only fit as version 1.
 
 ## Duplicate Settlement Protection
 

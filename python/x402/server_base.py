@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import asdict, dataclass, is_dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 from typing_extensions import Self
@@ -55,6 +55,7 @@ from .schemas import (
     SchemeNotFoundError,
     ServerPaymentRequiredContext,
     SettleContext,
+    SettleError,
     SettleFailureContext,
     SettlePhase,
     SettleResponse,
@@ -71,13 +72,15 @@ from .schemas import (
     VerifyFailureContext,
     VerifyResponse,
     VerifyResultContext,
-    find_schemes_by_network,
 )
+from .schemas.helpers import find_by_network_and_scheme
 
 logger = logging.getLogger("x402")
 
-if TYPE_CHECKING:
+
+class _SyncServerAsyncHookError(TypeError):
     pass
+
 
 # Invalid reason returned when a client's echoed extension info drops or changes a
 # server-advertised (non-dynamic) field.
@@ -691,11 +694,9 @@ class x402ResourceServerBase:
             raise RuntimeError("Server not initialized. Call initialize() first.")
 
         # Find scheme server
-        schemes = find_schemes_by_network(self._schemes, config.network)
-        if schemes is None or config.scheme not in schemes:
+        server = find_by_network_and_scheme(self._schemes, config.scheme, config.network)
+        if server is None:
             raise SchemeNotFoundError(config.scheme, config.network)
-
-        server = schemes[config.scheme]
 
         # Get supported kind
         supported = self._supported_responses.get(config.network, {}).get(config.scheme)
@@ -1068,10 +1069,7 @@ class x402ResourceServerBase:
         settle_result.extra = merge_additive_settlement_extra(extra, enrichment)
 
     def _find_registered_scheme(self, scheme: str, network: Network) -> SchemeNetworkServer | None:
-        schemes = find_schemes_by_network(self._schemes, network)
-        if schemes is None:
-            return None
-        return schemes.get(scheme)
+        return find_by_network_and_scheme(self._schemes, scheme, network)
 
     @staticmethod
     def _run_enrich_hook_sync(hook: Any, *args: Any) -> Any:
@@ -1411,13 +1409,25 @@ class x402ResourceServerBase:
         extension_keys = list(declared.keys())
 
         # Execute before hooks
-        for _label, hook in get_labeled_server_hooks(
+        for label, hook in get_labeled_server_hooks(
             "before_verify",
             self,
             extension_keys,
             matched_scheme,
         ):
-            result = yield ("before", hook, context)
+            try:
+                result = yield ("before", hook, context)
+            except _SyncServerAsyncHookError:
+                raise
+            except Exception as error:
+                self._warn_resource_server_hook_failure("beforeVerify", label, error)
+                return ResourceVerifyResponse(
+                    verify=VerifyResponse(
+                        is_valid=False,
+                        invalid_reason="before_verify_hook_error",
+                        invalid_message="before verify hook failed",
+                    )
+                )
             if isinstance(result, AbortResult):
                 from .schemas import PaymentAbortedError
 
@@ -1474,6 +1484,8 @@ class x402ResourceServerBase:
             )
             return verify_response
 
+        except _SyncServerAsyncHookError:
+            raise
         except Exception as e:
             failure_context = VerifyFailureContext(
                 payment_payload=payload,
@@ -1540,13 +1552,19 @@ class x402ResourceServerBase:
             "scheme": requirements.scheme,
         }
         keys = extension_keys if extension_keys is not None else list(declared.keys())
-        for _label, hook in get_labeled_server_hooks(
+        for label, hook in get_labeled_server_hooks(
             "after_verify",
             self,
             keys,
             scheme,
         ):
-            hook_result = yield ("after", hook, result_context)
+            try:
+                hook_result = yield ("after", hook, result_context)
+            except _SyncServerAsyncHookError:
+                raise
+            except Exception as error:
+                self._warn_resource_server_hook_failure("afterVerify", label, error)
+                continue
             if isinstance(hook_result, AbortResult):
                 yield (
                     "dispatch_cancel",
@@ -1604,13 +1622,23 @@ class x402ResourceServerBase:
         extension_keys = list(declared.keys())
 
         # Execute before hooks
-        for _label, hook in get_labeled_server_hooks(
+        for label, hook in get_labeled_server_hooks(
             "before_settle",
             self,
             extension_keys,
             matched_scheme,
         ):
-            result = yield ("before", hook, context)
+            try:
+                result = yield ("before", hook, context)
+            except (_SyncServerAsyncHookError, SettleError):
+                raise
+            except Exception as error:
+                self._warn_resource_server_hook_failure("beforeSettle", label, error)
+                raise SettleError(
+                    "before_settle_hook_error",
+                    "before settle hook failed",
+                    transaction="",
+                ) from None
             if isinstance(result, AbortResult):
                 from .schemas import PaymentAbortedError
 
@@ -1682,6 +1710,7 @@ class x402ResourceServerBase:
                     transport_context=transport_context,
                     phase=phase,
                     error=Exception(settle_result.error_reason or "Settlement failed"),
+                    result=settle_result,
                 )
                 for _label, hook in get_labeled_server_hooks(
                     "on_settle_failure",

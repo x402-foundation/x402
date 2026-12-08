@@ -22,22 +22,33 @@ var CloseDomain = []byte("x402:batch-settlement:svm:close:v1")
 
 // Extra field names carried on batch-settlement payment requirements.
 const (
-	ExtraPaymentFlow        = "paymentFlow"
-	ExtraMinDeposit         = "minDeposit"
-	ExtraFeePayer           = "feePayer"
-	ExtraReceiverAuthorizer = "receiverAuthorizer"
-	ExtraWithdrawDelay      = "withdrawDelay"
-	ExtraTokenProgram       = "tokenProgram"
-	ExtraMemo               = "memo"
-	ExtraRecentBlockhash    = "recentBlockhash"
-	ExtraRecentSlot         = "recentSlot"
-	ExtraChannelState       = "channelState"
-	ExtraVoucherState       = "voucherState"
-	ExtraVoucherSigner      = "voucherSigner"
-	ExtraOperator           = "operator"
-	ExtraMaxIdleSecs        = "maxIdleSecs"
-	ExtraMaxClaimChannels   = "maxClaimChannels"
-	ExtraMaxSettleChannels  = "maxSettleChannels"
+	ExtraPaymentFlow          = "paymentFlow"
+	ExtraMinDeposit           = "minDeposit"
+	ExtraFeePayer             = "feePayer"
+	ExtraReceiverAuthorizer   = "receiverAuthorizer"
+	ExtraWithdrawDelay        = "withdrawDelay"
+	ExtraTokenProgram         = "tokenProgram"
+	ExtraMemo                 = "memo"
+	ExtraRecentBlockhash      = "recentBlockhash"
+	ExtraLastValidBlockHeight = "lastValidBlockHeight"
+	ExtraRecentSlot           = "recentSlot"
+	ExtraChannelState         = "channelState"
+	ExtraVoucherState         = "voucherState"
+	ExtraVoucherSigner        = "voucherSigner"
+	ExtraOperator             = "operator"
+	ExtraMaxIdleSecs          = "maxIdleSecs"
+	ExtraMaxClaimChannels     = "maxClaimChannels"
+	ExtraMaxSettleChannels    = "maxSettleChannels"
+	ExtraChannelStates        = "channelStates"
+)
+
+// BatchRedemptionChannelState.Status values.
+const (
+	ChannelStatusOpen        = "open"
+	ChannelStatusClosing     = "closing"
+	ChannelStatusSealed      = "sealed"
+	ChannelStatusDistributed = "distributed"
+	ChannelStatusClosed      = "closed"
 )
 
 // Redemption batch capacities (scheme_batch_settlement_svm.md, "Facilitator-built
@@ -74,7 +85,12 @@ const (
 	AuthorizationTypeProof   = "proof"
 )
 
-// DynamicExtraFields are the PaymentRequirements.extra keys a server
-// regenerates for every PaymentRequired, so they are not part of requirements
-// matching.
-var DynamicExtraFields = []string{ExtraRecentBlockhash, ExtraRecentSlot}
+// DynamicExtraFields are extra keys left out of requirements matching: per-402
+// blockhash hints, and capacity hints the facilitator enforces itself.
+var DynamicExtraFields = []string{
+	ExtraRecentBlockhash,
+	ExtraLastValidBlockHeight,
+	ExtraRecentSlot,
+	ExtraMaxClaimChannels,
+	ExtraMaxSettleChannels,
+}
