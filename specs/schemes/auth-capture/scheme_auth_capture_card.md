@@ -394,7 +394,7 @@ The complexity of card acceptance is mostly on the facilitator, by design. The c
 A facilitator for a `card:<card-network>` network:
 
 - MUST scope `paymentId` to the authenticated merchant and PSP, bind it to the original authorization terms, and deduplicate authorization retries (§4.5);
-- MUST authenticate the resource server on every lifecycle settle and bind lifecycle payloads to the payment's `payTo` (§4.6);
+- MUST authenticate the resource server on every authorize and lifecycle settle, and bind lifecycle payloads to the payment's `payTo` (§4.6);
 - MUST void any authorization it will not capture (§4.5);
 - MUST rate-limit authorizations and collapse hard-decline detail (§8.2); and
 - SHOULD identify each authorization to the network as an `x402` transaction (§4.7).
