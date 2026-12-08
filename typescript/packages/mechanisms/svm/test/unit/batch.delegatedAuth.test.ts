@@ -6,7 +6,11 @@ import { settlementAtaReader } from "./helpers/tokenAccount";
 import { signBatchAuthorization } from "../../src/batch-settlement/authorization";
 import { buildDepositPayload } from "../../src/batch-settlement/client/channel";
 import { BatchError } from "../../src/batch-settlement/errors";
-import type { BatchDelegatedSettleStep } from "../../src/batch-settlement/facilitator/types";
+import { createDelegatedCallerGate } from "../../src/batch-settlement/facilitator/delegatedAuth";
+import type {
+  BatchDelegatedSettleStep,
+  PreparedClaim,
+} from "../../src/batch-settlement/facilitator/types";
 import {
   CallerIdentityConflictError,
   InMemoryPaymentChannelStorage,
@@ -629,7 +633,7 @@ describe("batch-settlement delegated receiver authorization", () => {
       }),
     );
 
-    const vConflict = await scheme.verify(
+    const vStillOk = await scheme.verify(
       {
         accepted: req,
         payload: {
@@ -641,19 +645,13 @@ describe("batch-settlement delegated receiver authorization", () => {
       },
       req,
     );
-    expect(vConflict).toMatchObject({
-      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
-      isValid: false,
-    });
+    expect(vStillOk.isValid).toBe(true);
 
-    const cConflict = await scheme.settle(
+    const cStillOk = await scheme.settle(
       { accepted: req, payload: claimPayload, x402Version: 2 },
       req,
     );
-    expect(cConflict).toMatchObject({
-      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
-      success: false,
-    });
+    expect(cStillOk.success, JSON.stringify(cStillOk)).toBe(true);
   });
 
   it("gates verify deposit, settle top-up, and open replay by caller identity", async () => {
@@ -842,15 +840,120 @@ describe("batch-settlement delegated receiver authorization", () => {
       }),
     );
 
-    const vConflict = await scheme.verify(
+    const vStillOk = await scheme.verify(
       { accepted: req, payload: voucherPayload, x402Version: 2 },
       req,
     );
-    expect(vConflict).toMatchObject({
-      invalidReason: BatchError.DELEGATED_UNAUTHENTICATED,
-      isValid: false,
-    });
+    expect(vStillOk.isValid).toBe(true);
   });
+
+  it("uses getMany on multi-claim delegated batches and falls back to bounded-concurrency get otherwise", async () => {
+    const req = requirements(server.address);
+    const storage = new InMemoryPaymentChannelStorage();
+    const prepared = [];
+    for (let i = 0; i < 20; i++) {
+      const opened = await buildOpen(BigInt(200 + i), server.address);
+      await storage.recordOpen(
+        channelRecord(opened.channelId, {
+          callerIdentity: CALLER,
+          receiverAuthorizer: server.address,
+        }),
+      );
+      prepared.push({
+        channelId: opened.channelId,
+        claim: {
+          channelConfig: opened.payload.channelConfig,
+          channelId: opened.channelId,
+          voucher: await signedVoucher(opened.channelId, 1_000n),
+        },
+        terms: { receiverAuthorizer: server.address },
+      });
+    }
+
+    const getSpy = vi.spyOn(storage, "get");
+    const getManySpy = vi.spyOn(storage, "getMany");
+    const batchGate = createDelegatedCallerGate(
+      { receiverAuthorizer: server.address, resolveCallerIdentity: () => CALLER },
+      storage,
+    );
+    await batchGate.checkClaims(prepared as never, req);
+    expect(getManySpy).toHaveBeenCalledTimes(1);
+    expect(getSpy).not.toHaveBeenCalled();
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let fallbackGets = 0;
+    const getOnlyStorage = {
+      delete: (n: typeof NETWORK, id: string) => storage.delete(n, id),
+      get: async (n: typeof NETWORK, id: string) => {
+        fallbackGets++;
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setTimeout(resolve, 2));
+        inFlight--;
+        return storage.get(n, id);
+      },
+      list: (n: typeof NETWORK) => storage.list(n),
+      recordActivity: (...r: Parameters<typeof storage.recordActivity>) =>
+        storage.recordActivity(...r),
+      recordOpen: (r: Parameters<typeof storage.recordOpen>[0]) => storage.recordOpen(r),
+      revertOpen: (w: Parameters<typeof storage.revertOpen>[0]) => storage.revertOpen(w),
+    };
+    const fallbackGate = createDelegatedCallerGate(
+      { receiverAuthorizer: server.address, resolveCallerIdentity: () => CALLER },
+      getOnlyStorage,
+    );
+    await fallbackGate.checkClaims(prepared as never, req);
+    expect(fallbackGets).toBe(20);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(maxInFlight).toBeLessThanOrEqual(16);
+  });
+
+  it.each([
+    { identity: undefined, name: "unauthenticated" },
+    { identity: CALLER, name: "authenticated but delegated channel unbound" },
+  ])(
+    "rejects mixed claim batch when delegated channel follows non-delegated first claim ($name)",
+    async ({ identity }) => {
+      const selfAuth = await generateKeyPairSigner();
+      const openedSelf = await buildOpen(137n, selfAuth.address);
+      const openedDelegated = await buildOpen(138n, server.address);
+      const req = requirements(server.address);
+      const storage = new InMemoryPaymentChannelStorage();
+      const gate = createDelegatedCallerGate(
+        {
+          receiverAuthorizer: server.address,
+          resolveCallerIdentity: () => identity,
+        },
+        storage,
+      );
+
+      const prepared = [
+        {
+          channelId: openedSelf.channelId,
+          claim: {
+            channelConfig: openedSelf.payload.channelConfig,
+            channelId: openedSelf.channelId,
+            voucher: await signedVoucher(openedSelf.channelId, 1_000n),
+          },
+          terms: { receiverAuthorizer: selfAuth.address },
+        },
+        {
+          channelId: openedDelegated.channelId,
+          claim: {
+            channelConfig: openedDelegated.payload.channelConfig,
+            channelId: openedDelegated.channelId,
+            voucher: await signedVoucher(openedDelegated.channelId, 1_000n),
+          },
+          terms: { receiverAuthorizer: server.address },
+        },
+      ] as unknown as PreparedClaim[];
+
+      await expect(gate.checkClaims(prepared, req)).rejects.toThrow(
+        BatchError.DELEGATED_UNAUTHENTICATED,
+      );
+    },
+  );
 });
 
 function stubClose(scheme: BatchSvmScheme, channelId: string, live: Channel): void {

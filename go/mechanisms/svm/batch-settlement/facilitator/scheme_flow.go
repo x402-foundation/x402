@@ -329,14 +329,14 @@ func (f *BatchSvmScheme) settleDeposit(ctx context.Context, payload batchsettlem
 	}
 	key := depositKey(requirements.Network, validated.ChannelID)
 	if validated.Existing != nil && !validated.IsTopUp {
-		if err := f.checkDelegatedStep(ctx, DelegatedStepDeposit, validated.ChannelID, validated.Terms.ReceiverAuthorizer, validated.Payload.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepDeposit, validated.ChannelID, validated.Terms.ReceiverAuthorizer, validated.Payload.ChannelConfig.Payer, requirements.Network, true, false, facilitatorContext); err != nil {
 			return nil, err
 		}
 		return f.settleOpenReplay(ctx, key, validated, requirements)
 	}
 	var topUp *solana.Transaction
 	if validated.IsTopUp {
-		if err := f.checkDelegatedStep(ctx, DelegatedStepDeposit, validated.ChannelID, validated.Terms.ReceiverAuthorizer, payload.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepDeposit, validated.ChannelID, validated.Terms.ReceiverAuthorizer, payload.ChannelConfig.Payer, requirements.Network, true, false, facilitatorContext); err != nil {
 			return nil, err
 		}
 		decoded, hash, err := decodeWithMessageHash(payload.Deposit.Transaction)
@@ -1369,7 +1369,7 @@ func (f *BatchSvmScheme) verifyRefund(ctx context.Context, payload batchsettleme
 	if err != nil {
 		return nil, err
 	}
-	if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, payload.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
+	if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, payload.ChannelConfig.Payer, requirements.Network, true, true, facilitatorContext); err != nil {
 		return nil, err
 	}
 	signer, err := VoucherSignerFor(payload.ChannelConfig, requirements.Extra, VoucherModePayload)

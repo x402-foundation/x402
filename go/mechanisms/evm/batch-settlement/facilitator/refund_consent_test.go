@@ -239,3 +239,86 @@ func TestCheckDelegatedRefundConsent_IdentityRequiresHooks(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestSettleManaged_RefundAuthorizerCannotBypassDelegatedBinding(t *testing.T) {
+	attackerEOA := addressOfKey(t, serverRefundKeyHex)
+
+	setup := func(t *testing.T, callerIdentity string) (*storage.InMemoryChannelStorage[*FacilitatorChannel], *fakeFacilitatorSigner, VoucherStoreDeps, batchsettlement.ChannelConfig, string, string, types.PaymentRequirements) {
+		t.Helper()
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfigWithRefundAuthorizer(t, auth.addr, attackerEOA)
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+			ChargedCumulativeAmount: "1000",
+			TotalClaimed:            "1000",
+		}))
+		signer := newManagedSigner(t, &managedRPC{totalClaimed: big.NewInt(1000)})
+		deps := managedDeps(t, store, store, auth, signer)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-b")
+		deps.ResolveCallerIdentity = identityResolver(callerIdentity)
+		_, sig := signRefundWithKey(t, serverRefundKeyHex, channelId, "1000", "0", managedNetwork)
+		reqs := managedRequirements(auth.addr)
+		reqs.Extra["refundAuthorizer"] = attackerEOA
+		return store, signer, deps, cfg, channelId, sig, reqs
+	}
+
+	t.Run("rejects wrong project even with valid packed refundAuthorizer signature", func(t *testing.T) {
+		_, signer, deps, cfg, channelId, sig, reqs := setup(t, "project-a")
+		resp, err := SettleManaged(context.Background(), deps,
+			refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", sig),
+			reqs, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("got %+v, want %s", resp, ErrDelegatedSettleUnauthenticated)
+		}
+		if signer.writeCalls != 0 {
+			t.Fatalf("writes = %d, want 0", signer.writeCalls)
+		}
+	})
+
+	t.Run("rejects unauthenticated caller even with valid packed refundAuthorizer signature", func(t *testing.T) {
+		_, signer, deps, cfg, channelId, sig, reqs := setup(t, "")
+		resp, err := SettleManaged(context.Background(), deps,
+			refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", sig),
+			reqs, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("got %+v, want %s", resp, ErrDelegatedSettleUnauthenticated)
+		}
+		if signer.writeCalls != 0 {
+			t.Fatalf("writes = %d, want 0", signer.writeCalls)
+		}
+	})
+
+	t.Run("fails closed when delegated auth store errors", func(t *testing.T) {
+		_, signer, deps, cfg, channelId, sig, reqs := setup(t, "project-b")
+		deps.DelegatedAuthStore = failingDelegatedAuth{}
+		resp, err := SettleManaged(context.Background(), deps,
+			refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", sig),
+			reqs, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Success || resp.ErrorReason != ErrVoucherStoreUnavailable {
+			t.Fatalf("got %+v, want %s", resp, ErrVoucherStoreUnavailable)
+		}
+		if signer.writeCalls != 0 {
+			t.Fatalf("writes = %d, want 0", signer.writeCalls)
+		}
+	})
+
+	t.Run("allows bound project with valid refundAuthorizer signature", func(t *testing.T) {
+		_, _, deps, cfg, channelId, sig, reqs := setup(t, "project-b")
+		resp, err := SettleManaged(context.Background(), deps,
+			refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", sig),
+			reqs, nil, nil)
+		if err != nil || !resp.Success {
+			t.Fatalf("got %+v %v, want success", resp, err)
+		}
+	})
+}

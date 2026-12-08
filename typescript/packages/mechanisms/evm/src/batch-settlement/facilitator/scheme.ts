@@ -16,12 +16,30 @@ import {
   isBatchSettlementRefundPayload,
   isBatchSettlementEnrichedRefundPayload,
 } from "../types";
-import type { AuthorizerSigner, BatchSettlementFacilitatorEvmSigner } from "../types";
+import type {
+  AuthorizerSigner,
+  BatchSettlementClaimPayload,
+  BatchSettlementEnrichedRefundPayload,
+  BatchSettlementFacilitatorEvmSigner,
+  ChannelConfig,
+} from "../types";
+import { channelIdBindingError, computeChannelId } from "../utils";
+import type { DelegatedAuthStore } from "../storage/delegatedAuth";
 import { verifyDeposit, settleDeposit } from "./deposit";
 import { verifyVoucher } from "./voucher";
 import { executeClaimWithSignature } from "./claim";
 import { executeSettle } from "./settle";
 import { executeRefundWithSignature } from "./refund";
+import {
+  checkDelegatedChannelBindings,
+  checkDelegatedChannelCaller,
+  resolveDelegatedCaller,
+  resolveDepositDelegatedBinding,
+  usesDelegatedAuthorizer,
+  type DelegatedDepositBinding,
+  type OnDelegatedAuthStorageError,
+  type ResolveCallerIdentity,
+} from "./delegatedAuth";
 import { resolveDataSuffix } from "../../shared/extensions";
 import * as Errors from "../errors";
 
@@ -45,13 +63,30 @@ export interface BatchSettlementEvmSchemeConfig {
    * HTTP layer in front of this scheme) and only forwards a refund from the service that
    * created the channel. When `true`, the scheme advertises `delegatedRefund: true` in
    * `/supported` and signs a refund that carries no `refundAuthorizerSignature` with
-   * `authorizerSigner`. This scheme performs no authentication itself: setting it without
-   * that authentication lets any caller refund any channel that delegates to this
+   * `authorizerSigner`. This scheme performs no authentication itself unless
+   * `resolveCallerIdentity` and `delegatedAuthStore` are also configured: setting
+   * `delegatedRefund: true` alone lets any caller refund any channel that delegates to this
    * facilitator. Requires `authorizerSigner`.
    *
    * @default false
    */
   delegatedRefund?: boolean;
+  /**
+   * Resolves a stable caller identity for delegated verify and settle requests.
+   * With an `authorizerSigner`, `/supported` advertises `delegatedRefund: true`.
+   * Requires `delegatedAuthStore`.
+   */
+  resolveCallerIdentity?: ResolveCallerIdentity;
+  /**
+   * Durable store for `(channelId, network) -> callerIdentity` bindings written on deposit
+   * and enforced on delegated verify, voucher, refund, top-up deposit, and claim steps.
+   */
+  delegatedAuthStore?: DelegatedAuthStore;
+  /**
+   * Called when reverting a delegated auth binding after a definitively failed deposit fails.
+   * Must not replace the deposit error returned to the caller.
+   */
+  onStorageError?: OnDelegatedAuthStorageError;
 }
 
 /**
@@ -63,8 +98,16 @@ export interface BatchSettlementEvmSchemeConfig {
 export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
   readonly scheme = BATCH_SETTLEMENT_SCHEME;
   readonly caipFamily = "eip155:*";
-  private readonly config: Required<Omit<BatchSettlementEvmSchemeConfig, "pendingSettlementStore">>;
+  private readonly config: {
+    eip6492AllowedFactories: string[];
+    delegatedRefund: boolean;
+  };
   private readonly pendingStore: PendingSettlementStore;
+  private readonly delegatedAuth?: {
+    resolveCallerIdentity: ResolveCallerIdentity;
+    store: DelegatedAuthStore;
+    onStorageError?: OnDelegatedAuthStorageError;
+  };
 
   /**
    * Creates a facilitator scheme for verifying and settling batch-settlement payments.
@@ -75,10 +118,9 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
    *   `claimWithSignature` / `refundWithSignature`. When provided, the facilitator advertises
    *   its address as `receiverAuthorizer` in `/supported` and signs a missing claim authorizer
    *   signature using this key when the server omits it. Refunds are not signed on the server's
-   *   behalf unless `config.delegatedRefund` is set: otherwise a refund without
-   *   `refundAuthorizerSignature` is rejected, since this scheme has no `/settle` caller
-   *   authentication.
-   * @param config - Optional configuration (e.g. ERC-6492 factory allowlist, `delegatedRefund`).
+   *   behalf unless `config.delegatedRefund` or `config.resolveCallerIdentity` is set.
+   * @param config - Optional configuration (e.g. ERC-6492 factory allowlist, `delegatedRefund`,
+   *   `resolveCallerIdentity` + `delegatedAuthStore`).
    */
   constructor(
     private readonly signer: BatchSettlementFacilitatorEvmSigner,
@@ -88,11 +130,23 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     if (config?.delegatedRefund && !authorizerSigner) {
       throw new Error("BatchSettlementEvmScheme: delegatedRefund requires an authorizerSigner");
     }
+    if (config?.resolveCallerIdentity && !config?.delegatedAuthStore) {
+      throw new Error(
+        "BatchSettlementEvmScheme: resolveCallerIdentity requires delegatedAuthStore",
+      );
+    }
     this.config = {
       eip6492AllowedFactories: config?.eip6492AllowedFactories ?? [],
-      delegatedRefund: config?.delegatedRefund ?? false,
+      delegatedRefund: Boolean(config?.delegatedRefund || config?.resolveCallerIdentity),
     };
     this.pendingStore = config?.pendingSettlementStore ?? new InMemoryPendingSettlementStore();
+    if (config?.resolveCallerIdentity && config.delegatedAuthStore) {
+      this.delegatedAuth = {
+        resolveCallerIdentity: config.resolveCallerIdentity,
+        store: config.delegatedAuthStore,
+        onStorageError: config.onStorageError,
+      };
+    }
   }
 
   /**
@@ -126,7 +180,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
   }
 
   /**
-   * Verifies a payment payload (deposit or voucher) without executing settlement.
+   * Verifies a payment payload (deposit, voucher, or refund) without executing settlement.
    *
    * @param payload - The x402 payment payload envelope.
    * @param requirements - Server payment requirements (scheme, network, asset, amount).
@@ -154,6 +208,18 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
 
     if (isBatchSettlementDepositPayload(rawPayload)) {
+      const authErr = await this.checkSelfManagedVerifyCaller(
+        payload,
+        rawPayload.channelConfig,
+        rawPayload.voucher.channelId,
+        rawPayload.deposit.amount,
+        requirements,
+        context,
+        false,
+      );
+      if (authErr) {
+        return { isValid: false, invalidReason: authErr, payer: rawPayload.channelConfig.payer };
+      }
       return verifyDeposit(
         this.signer,
         payload,
@@ -165,10 +231,34 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
 
     if (isBatchSettlementVoucherPayload(rawPayload)) {
+      const authErr = await this.checkSelfManagedVerifyCaller(
+        payload,
+        rawPayload.channelConfig,
+        rawPayload.voucher.channelId,
+        requirements.amount,
+        requirements,
+        context,
+        true,
+      );
+      if (authErr) {
+        return { isValid: false, invalidReason: authErr, payer: rawPayload.channelConfig.payer };
+      }
       return verifyVoucher(this.signer, rawPayload, requirements, rawPayload.channelConfig);
     }
 
     if (isBatchSettlementRefundPayload(rawPayload)) {
+      const authErr = await this.checkSelfManagedVerifyCaller(
+        payload,
+        rawPayload.channelConfig,
+        rawPayload.voucher.channelId,
+        "",
+        requirements,
+        context,
+        true,
+      );
+      if (authErr) {
+        return { isValid: false, invalidReason: authErr, payer: rawPayload.channelConfig.payer };
+      }
       return verifyVoucher(this.signer, rawPayload, requirements, rawPayload.channelConfig);
     }
 
@@ -202,6 +292,22 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     });
 
     if (isBatchSettlementDepositPayload(rawPayload)) {
+      let delegatedBinding: DelegatedDepositBinding | undefined;
+      if (this.delegatedAuth) {
+        const resolved = await resolveDepositDelegatedBinding(
+          this.delegatedAuth.resolveCallerIdentity,
+          this.delegatedAuth.store,
+          this.delegatedAuth.onStorageError,
+          payload,
+          rawPayload,
+          requirements,
+          context,
+        );
+        if (!resolved.ok) {
+          return resolved.response;
+        }
+        delegatedBinding = resolved.binding;
+      }
       return settleDeposit(
         this.signer,
         payload,
@@ -211,10 +317,25 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
         dataSuffix,
         this.config.eip6492AllowedFactories,
         this.pendingStore,
+        delegatedBinding,
       );
     }
 
     if (isBatchSettlementClaimPayload(rawPayload)) {
+      const authErr = await this.checkClaimDelegatedCaller(
+        payload,
+        rawPayload,
+        requirements,
+        context,
+      );
+      if (authErr) {
+        return {
+          success: false,
+          errorReason: authErr,
+          transaction: "",
+          network: requirements.network,
+        };
+      }
       return executeClaimWithSignature(
         this.signer,
         rawPayload,
@@ -225,6 +346,22 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
 
     if (isBatchSettlementEnrichedRefundPayload(rawPayload)) {
+      if (this.delegatedAuth && !rawPayload.refundAuthorizerSignature) {
+        const consentErr = await this.checkSelfManagedRefundCaller(
+          payload,
+          rawPayload,
+          requirements,
+          context,
+        );
+        if (consentErr) {
+          return {
+            success: false,
+            errorReason: consentErr,
+            transaction: "",
+            network: requirements.network,
+          };
+        }
+      }
       return executeRefundWithSignature(
         this.signer,
         rawPayload,
@@ -246,5 +383,183 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
       transaction: "",
       network: requirements.network,
     };
+  }
+
+  /**
+   * Enforces delegated caller ownership during `/verify` when `resolveCallerIdentity` is configured.
+   *
+   * @param payload - Full payment payload envelope.
+   * @param channelConfig - Channel configuration from the payload.
+   * @param channelId - Channel identifier from the payload.
+   * @param amount - Request or deposit amount string.
+   * @param requirements - Payment requirements.
+   * @param context - Optional facilitator context.
+   * @param requireExisting - Whether an existing binding is required (true for voucher/refund, false for deposit).
+   * @returns Error reason code if rejected, otherwise `undefined`.
+   */
+  private async checkSelfManagedVerifyCaller(
+    payload: PaymentPayload,
+    channelConfig: ChannelConfig,
+    channelId: string,
+    amount: string,
+    requirements: PaymentRequirements,
+    context: FacilitatorContext | undefined,
+    requireExisting: boolean,
+  ): Promise<string | undefined> {
+    if (!this.delegatedAuth) {
+      return undefined;
+    }
+    const isDelegated = usesDelegatedAuthorizer(this.authorizerSigner, channelConfig);
+    if (requireExisting && !isDelegated) {
+      return undefined;
+    }
+    const bindErr = channelIdBindingError(channelConfig, channelId, requirements.network);
+    if (bindErr) {
+      return bindErr;
+    }
+    return checkDelegatedChannelCaller(
+      this.delegatedAuth.resolveCallerIdentity,
+      this.delegatedAuth.store,
+      {
+        step: "verify",
+        channelId,
+        network: requirements.network,
+        payer: channelConfig.payer,
+        amount,
+        payload,
+        requirements,
+        facilitatorContext: context,
+      },
+      isDelegated,
+      requireExisting,
+    );
+  }
+
+  /**
+   * Enforces delegated caller ownership for every delegated or unsigned channel in a claim batch.
+   *
+   * @param payload - Full payment payload envelope.
+   * @param claimPayload - Claim batch payload.
+   * @param requirements - Payment requirements.
+   * @param context - Optional facilitator context.
+   * @returns Error reason code if rejected, otherwise `undefined`.
+   */
+  private async checkClaimDelegatedCaller(
+    payload: PaymentPayload,
+    claimPayload: BatchSettlementClaimPayload,
+    requirements: PaymentRequirements,
+    context: FacilitatorContext | undefined,
+  ): Promise<string | undefined> {
+    if (!this.delegatedAuth || claimPayload.claims.length === 0) {
+      return undefined;
+    }
+    let uniqueChannels: Map<string, string> | undefined;
+    let firstChecked:
+      | { channelId: `0x${string}`; payer: string; amount: string }
+      | undefined;
+
+    for (const claim of claimPayload.claims) {
+      const requireExisting =
+        !claimPayload.claimAuthorizerSignature ||
+        usesDelegatedAuthorizer(this.authorizerSigner, claim.voucher.channel);
+      if (!requireExisting) {
+        continue;
+      }
+      let channelId: `0x${string}`;
+      try {
+        channelId = computeChannelId(claim.voucher.channel, requirements.network);
+      } catch {
+        return Errors.ErrInvalidPayloadType;
+      }
+      if (!firstChecked) {
+        firstChecked = {
+          channelId,
+          payer: claim.voucher.channel.payer,
+          amount: claim.totalClaimed,
+        };
+      }
+      uniqueChannels ??= new Map<string, string>();
+      const key = channelId.toLowerCase();
+      if (!uniqueChannels.has(key)) {
+        uniqueChannels.set(key, channelId);
+      }
+    }
+
+    if (!firstChecked || !uniqueChannels) {
+      return undefined;
+    }
+
+    const resolved = await resolveDelegatedCaller(
+      this.delegatedAuth.resolveCallerIdentity,
+      {
+        step: "claim",
+        channelId: firstChecked.channelId,
+        network: requirements.network,
+        payer: firstChecked.payer,
+        amount: firstChecked.amount,
+        payload,
+        requirements,
+        facilitatorContext: context,
+      },
+      true,
+    );
+    if ("errorReason" in resolved) {
+      return resolved.errorReason;
+    }
+
+    return checkDelegatedChannelBindings(
+      this.delegatedAuth.store,
+      Array.from(uniqueChannels.values()),
+      requirements.network,
+      resolved.identity,
+    );
+  }
+
+  /**
+   * Enforces delegated caller ownership for an unsigned cooperative refund settle.
+   *
+   * @param payload - Full payment payload envelope.
+   * @param raw - Enriched refund payload.
+   * @param requirements - Payment requirements.
+   * @param context - Optional facilitator context.
+   * @returns Error reason code if rejected, otherwise `undefined`.
+   */
+  private async checkSelfManagedRefundCaller(
+    payload: PaymentPayload,
+    raw: BatchSettlementEnrichedRefundPayload,
+    requirements: PaymentRequirements,
+    context: FacilitatorContext | undefined,
+  ): Promise<string | undefined> {
+    if (!this.delegatedAuth) {
+      return undefined;
+    }
+    const bindErr = channelIdBindingError(
+      raw.channelConfig,
+      raw.voucher.channelId,
+      requirements.network,
+    );
+    if (bindErr) {
+      return bindErr;
+    }
+    const callerErr = await checkDelegatedChannelCaller(
+      this.delegatedAuth.resolveCallerIdentity,
+      this.delegatedAuth.store,
+      {
+        step: "refund",
+        channelId: raw.voucher.channelId,
+        network: requirements.network,
+        payer: raw.channelConfig.payer,
+        amount: raw.amount,
+        payload,
+        requirements,
+        facilitatorContext: context,
+      },
+      true,
+      true,
+    );
+    if (callerErr) {
+      return Errors.ErrRefundAuthorizerSignature;
+    }
+    return undefined;
   }
 }

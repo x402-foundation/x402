@@ -42,9 +42,12 @@ func StripAuthorizerSignatures(payload *batchsettlement.BatchSettlementEnrichedR
 // Consent is selected by the 402's extra.refundAuthorizer:
 //   - Absent: the server relies on the facilitator's delegatedRefund. The /settle caller must
 //     resolve to the identity bound to the channel at deposit. No signature is expected.
-//   - Present: let R be the refund authorizer unpacked from channelConfig.salt. R must equal
-//     extra.refundAuthorizer (ErrRefundAuthorizerMismatch), and refundAuthorizerSignature must
-//     recover to R over the EIP-712 Refund digest.
+//   - Present: when caller-identity resolution is configured, the /settle caller must still be
+//     authenticated and match any existing channel binding (preventing a buyer who packed their
+//     own key into salt from bypassing a delegatedRefund channel's binding). Then let R be the
+//     refund authorizer unpacked from channelConfig.salt. R must equal extra.refundAuthorizer
+//     (ErrRefundAuthorizerMismatch), and refundAuthorizerSignature must recover to R over the
+//     EIP-712 Refund digest.
 func CheckDelegatedRefundConsent(
 	ctx context.Context,
 	deps RefundConsentDeps,
@@ -60,6 +63,21 @@ func CheckDelegatedRefundConsent(
 	announced, _ := requirements.Extra["refundAuthorizer"].(string)
 	if announced == "" {
 		return checkRefundCallerIdentity(ctx, deps, payment, raw, refund.Amount, requirements, fctx)
+	}
+	if deps.ResolveCallerIdentity != nil {
+		if authErr := checkDelegatedChannelCaller(deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
+			Ctx:                ctx,
+			Step:               DelegatedSettleStepRefund,
+			ChannelId:          raw.Voucher.ChannelId,
+			Network:            requirements.Network,
+			Payer:              raw.ChannelConfig.Payer,
+			Amount:             refund.Amount,
+			Payload:            payment,
+			Requirements:       requirements,
+			FacilitatorContext: fctx,
+		}, true, false); authErr != "" {
+			return authErr
+		}
 	}
 	channelRefundAuthorizer := batchsettlement.UnpackRefundAuthorizer(raw.ChannelConfig.Salt)
 	if !common.IsHexAddress(announced) || !sameAddress(channelRefundAuthorizer, announced) {

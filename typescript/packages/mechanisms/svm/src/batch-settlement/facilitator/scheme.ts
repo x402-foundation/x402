@@ -311,7 +311,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
           if (payload.voucher.channelId !== channelId) {
             return verifyFailure(BatchError.CHANNEL_ID_MISMATCH, payload.channelConfig.payer);
           }
-          await checkCaller(channelId, terms.receiverAuthorizer, true);
+          await checkCaller(channelId, terms.receiverAuthorizer, true, true);
           const channel = await this.validateVoucherOnly(payload, requirements, terms, channelId);
           return {
             isValid: true,
@@ -326,7 +326,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
             "requirements",
           );
           const channelId = await this.deriveChannelId(payload.channelConfig, terms.feePayer);
-          await checkCaller(channelId, terms.receiverAuthorizer, true);
+          await checkCaller(channelId, terms.receiverAuthorizer, true, true);
           await this.assertServerModeProof(payload, channelId, requirements, "exact");
           const channel = await this.fetchChannel(requirements.network, channelId);
           assertNotClosing(channel, channelId);
@@ -355,7 +355,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
             "requirements",
           );
           const channelId = await this.deriveChannelId(payload.channelConfig, terms.feePayer);
-          await checkCaller(channelId, terms.receiverAuthorizer, true);
+          await checkCaller(channelId, terms.receiverAuthorizer, true, true);
           const voucherSigner = voucherSignerFor(
             payload.channelConfig,
             requirements.extra ?? {},

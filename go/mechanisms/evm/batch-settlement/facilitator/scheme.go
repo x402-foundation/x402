@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -245,7 +246,7 @@ func (f *BatchSettlementEvmScheme) Verify(
 			return nil, x402.NewVerifyError(ErrInvalidVoucherPayload, "",
 				fmt.Sprintf("failed to parse voucher payload: %s", err))
 		}
-		if authErr := f.checkSelfManagedVerifyCaller(ctx, payload, voucherPayload.ChannelConfig, voucherPayload.Voucher.ChannelId, requirements.Amount, requirements, fctx, usesDelegatedAuthorizer(f.authorizerSigner, voucherPayload.ChannelConfig)); authErr != "" {
+		if authErr := f.checkSelfManagedVerifyCaller(ctx, payload, voucherPayload.ChannelConfig, voucherPayload.Voucher.ChannelId, requirements.Amount, requirements, fctx, true); authErr != "" {
 			return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: voucherPayload.ChannelConfig.Payer}, nil
 		}
 		return VerifyVoucher(ctx, f.signer, voucherPayload, requirements, voucherPayload.ChannelConfig)
@@ -257,7 +258,7 @@ func (f *BatchSettlementEvmScheme) Verify(
 			return nil, x402.NewVerifyError(ErrInvalidRefundPayload, "",
 				fmt.Sprintf("failed to parse refund payload: %s", err))
 		}
-		if authErr := f.checkSelfManagedVerifyCaller(ctx, payload, refundPayload.ChannelConfig, refundPayload.Voucher.ChannelId, "", requirements, fctx, usesDelegatedAuthorizer(f.authorizerSigner, refundPayload.ChannelConfig)); authErr != "" {
+		if authErr := f.checkSelfManagedVerifyCaller(ctx, payload, refundPayload.ChannelConfig, refundPayload.Voucher.ChannelId, "", requirements, fctx, true); authErr != "" {
 			return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: refundPayload.ChannelConfig.Payer}, nil
 		}
 		resp, err := VerifyRefundVoucher(ctx, f.signer, refundPayload, requirements, refundPayload.ChannelConfig)
@@ -328,7 +329,7 @@ func (f *BatchSettlementEvmScheme) Settle(
 			return nil, x402.NewSettleError(ErrInvalidClaimPayload, "", network, "",
 				fmt.Sprintf("failed to parse claim payload: %s", err))
 		}
-		claimChannelIDs, authErr := f.checkClaimDelegatedCaller(ctx, payload, claimPayload, requirements, fctx)
+		claimChannelIDs, authErr := f.checkClaimDelegatedCaller(ctx, payload, claimPayload, requirements, fctx, managed)
 		if authErr != "" {
 			return failSettle(requirements, authErr), nil
 		}
@@ -514,6 +515,10 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedVerifyCaller(
 	if f.resolveCallerIdentity == nil {
 		return ""
 	}
+	isDelegated := usesDelegatedAuthorizer(f.authorizerSigner, channelConfig)
+	if requireExisting && !isDelegated {
+		return ""
+	}
 	if bindErr := batchsettlement.ChannelIdBindingError(channelConfig, channelId, requirements.Network); bindErr != "" {
 		return bindErr
 	}
@@ -527,7 +532,7 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedVerifyCaller(
 		Payload:            payload,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	}, usesDelegatedAuthorizer(f.authorizerSigner, channelConfig), requireExisting)
+	}, isDelegated, requireExisting)
 }
 
 func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
@@ -536,48 +541,72 @@ func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
 	claimPayload *batchsettlement.BatchSettlementClaimPayload,
 	requirements types.PaymentRequirements,
 	fctx *x402.FacilitatorContext,
+	managed bool,
 ) ([]string, string) {
 	if f.resolveCallerIdentity == nil || len(claimPayload.Claims) == 0 {
 		return nil, ""
 	}
-	channelIDs := make([]string, len(claimPayload.Claims))
-	anyRequireIdentity := false
+	var channelIDs []string
+	if managed {
+		channelIDs = make([]string, len(claimPayload.Claims))
+	}
+	var checks []delegatedChannelBindingCheck
+	var seen map[string]int
+	firstCheckedIdx := -1
+	firstCheckedID := ""
 	for i, claim := range claimPayload.Claims {
+		requireExisting := claimPayload.ClaimAuthorizerSignature == "" || usesDelegatedAuthorizer(f.authorizerSigner, claim.Voucher.Channel)
+		if !managed && !requireExisting {
+			continue
+		}
 		channelID, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, requirements.Network)
 		if err != nil {
 			return nil, ErrInvalidClaimPayload
 		}
-		channelIDs[i] = channelID
-		if claimPayload.ClaimAuthorizerSignature == "" || usesDelegatedAuthorizer(f.authorizerSigner, claim.Voucher.Channel) {
-			anyRequireIdentity = true
+		if managed {
+			channelIDs[i] = channelID
 		}
+		if firstCheckedIdx == -1 {
+			firstCheckedIdx = i
+			firstCheckedID = channelID
+		}
+		lowerID := strings.ToLower(channelID)
+		if len(claimPayload.Claims) > 1 {
+			if seen == nil {
+				seen = make(map[string]int, len(claimPayload.Claims))
+			}
+			if idx, ok := seen[lowerID]; ok {
+				checks[idx].requireExisting = checks[idx].requireExisting || requireExisting
+				continue
+			}
+			seen[lowerID] = len(checks)
+		}
+		checks = append(checks, delegatedChannelBindingCheck{
+			channelID:       channelID,
+			lowerID:         lowerID,
+			requireExisting: requireExisting,
+		})
+	}
+	if len(checks) == 0 {
+		return channelIDs, ""
 	}
 	identity, reason := resolveDelegatedCaller(f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               DelegatedSettleStepClaim,
-		ChannelId:          channelIDs[0],
+		ChannelId:          firstCheckedID,
 		Network:            requirements.Network,
-		Payer:              claimPayload.Claims[0].Voucher.Channel.Payer,
-		Amount:             claimPayload.Claims[0].TotalClaimed,
+		Payer:              claimPayload.Claims[firstCheckedIdx].Voucher.Channel.Payer,
+		Amount:             claimPayload.Claims[firstCheckedIdx].TotalClaimed,
 		Payload:            payload,
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
-	}, anyRequireIdentity)
+	}, true)
 	if reason != "" {
 		return nil, reason
 	}
 	lookupCtx := withDelegatedSettleStep(ctx, DelegatedSettleStepClaim)
-	checked := make(map[string]bool, len(channelIDs))
-	for i, claim := range claimPayload.Claims {
-		channelID := channelIDs[i]
-		requireExisting := claimPayload.ClaimAuthorizerSignature == "" || usesDelegatedAuthorizer(f.authorizerSigner, claim.Voucher.Channel)
-		if verifiedStrict, seen := checked[channelID]; seen && (verifiedStrict || !requireExisting) {
-			continue
-		}
-		if errReason := checkDelegatedChannelBinding(lookupCtx, f.delegatedAuthStore, channelID, requirements.Network, identity, requireExisting, requireExisting); errReason != "" {
-			return nil, errReason
-		}
-		checked[channelID] = requireExisting
+	if errReason := checkDelegatedChannelBindings(lookupCtx, f.delegatedAuthStore, checks, requirements.Network, identity); errReason != "" {
+		return nil, errReason
 	}
 	return channelIDs, ""
 }

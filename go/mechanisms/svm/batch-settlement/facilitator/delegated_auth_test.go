@@ -3,6 +3,7 @@ package facilitator
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -711,17 +712,15 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		vConflict := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
+		vStillOK := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
 			Type:          batchsettlement.PayloadTypeVoucher,
 			ChannelConfig: opened.Payload.ChannelConfig,
 			Voucher:       voucher,
 		}, req)
-		require.False(t, vConflict.IsValid)
-		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vConflict.InvalidReason)
+		require.True(t, vStillOK.IsValid, "%+v", vStillOK)
 
-		cConflict := settle(t, fixture.scheme, claimPayload, req)
-		require.False(t, cConflict.Success)
-		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, cConflict.ErrorReason)
+		cStillOK := settle(t, fixture.scheme, claimPayload, req)
+		require.True(t, cStillOK.Success, "%+v", cStillOK)
 	})
 
 	t.Run("gates verify deposit and settle top-up by caller identity", func(t *testing.T) {
@@ -907,10 +906,170 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		vConflict := verify(t, fixture.scheme, voucherPayload, req)
-		require.False(t, vConflict.IsValid)
-		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vConflict.InvalidReason)
+		vStillOK := verify(t, fixture.scheme, voucherPayload, req)
+		require.True(t, vStillOK.IsValid, "%+v", vStillOK)
+
+		depErr := fixture.scheme.checkDelegatedStep(ctx, DelegatedStepVerify, opened.ChannelID, selfAuth.PublicKey().String(), opened.Payload.ChannelConfig.Payer, network, false, false, nil)
+		require.Error(t, depErr)
+		require.Contains(t, depErr.Error(), batchsettlement.ErrDelegatedUnauthenticated)
 	})
+
+	t.Run("mixed claim batch enforces binding for delegated channels after non-delegated first claim", func(t *testing.T) {
+		selfAuth := mustKey(t)
+		openedSelf, err := batchclient.BuildDepositPayload(ctx, batchclient.BuildDepositArgs{
+			Payer:              payer,
+			Receiver:           svm.USDCMainnetAddress,
+			ReceiverAuthorizer: selfAuth.PublicKey().String(),
+			Mint:               svm.USDCDevnetAddress,
+			FeePayer:           feeKey.PublicKey().String(),
+			TokenProgram:       svm.TokenProgramAddress,
+			Blockhash:          solana.MustHashFromBase58(svm.USDCMainnetAddress),
+			OpenSlot:           137,
+			DepositAmount:      10_000,
+			FirstCharge:        1_000,
+			WithdrawDelay:      900,
+			Salt:               &salt,
+		})
+		require.NoError(t, err)
+		openedDelegated := buildOpen(t, 138)
+		req := requirements(server.PublicKey().String())
+		prepared := []PreparedClaim{
+			{
+				ChannelID: openedSelf.ChannelID,
+				Claim: batchsettlement.BatchVoucherClaim{
+					ChannelID:     openedSelf.ChannelID,
+					ChannelConfig: openedSelf.Payload.ChannelConfig,
+					Voucher:       signedVoucher(t, openedSelf.ChannelID, 1_000),
+				},
+				Terms: BatchTerms{ReceiverAuthorizer: selfAuth.PublicKey().String()},
+			},
+			{
+				ChannelID: openedDelegated.ChannelID,
+				Claim: batchsettlement.BatchVoucherClaim{
+					ChannelID:     openedDelegated.ChannelID,
+					ChannelConfig: openedDelegated.Payload.ChannelConfig,
+					Voucher:       signedVoucher(t, openedDelegated.ChannelID, 1_000),
+				},
+				Terms: BatchTerms{ReceiverAuthorizer: server.PublicKey().String()},
+			},
+		}
+
+		for _, tc := range []struct {
+			name     string
+			identity string
+		}{
+			{name: "unauthenticated", identity: ""},
+			{name: "authenticated but delegated channel unbound", identity: delegatedCaller},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := delegatedScheme(tc.identity, true)
+				err := fixture.scheme.checkClaimDelegatedCaller(ctx, prepared, req, nil)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), batchsettlement.ErrDelegatedUnauthenticated)
+			})
+		}
+	})
+	t.Run("claim batch uses GetMany fast path and falls back to bounded-concurrency Get", func(t *testing.T) {
+		base := paymentchannels.NewInMemoryPaymentChannelStorage()
+		req := requirements(server.PublicKey().String())
+		prepared := make([]PreparedClaim, 0, 20)
+		for i := 0; i < 20; i++ {
+			opened := buildOpen(t, uint64(200+i))
+			_, err := base.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+				ChannelID:          opened.ChannelID,
+				Network:            network,
+				ReceiverAuthorizer: server.PublicKey().String(),
+				CallerIdentity:     delegatedCaller,
+				LastActivityAt:     time.Now(),
+			})
+			require.NoError(t, err)
+			prepared = append(prepared, PreparedClaim{
+				ChannelID: opened.ChannelID,
+				Claim: batchsettlement.BatchVoucherClaim{
+					ChannelID:     opened.ChannelID,
+					ChannelConfig: opened.Payload.ChannelConfig,
+					Voucher:       signedVoucher(t, opened.ChannelID, 1_000),
+				},
+				Terms: BatchTerms{ReceiverAuthorizer: server.PublicKey().String()},
+			})
+		}
+
+		spy := &spySvmBatchStorage{InMemoryPaymentChannelStorage: base}
+		scheme := NewBatchSvmScheme(ctx, newTokenOwnerSigner(feeKey), &Config{
+			ChannelStorage: spy,
+			DelegatedReceiverAuth: &DelegatedReceiverAuth{
+				ReceiverAuthorizer: server.PublicKey().String(),
+				ResolveCallerIdentity: func(context.Context, DelegatedSettleContext) (string, error) {
+					return delegatedCaller, nil
+				},
+			},
+		})
+		require.NoError(t, scheme.checkClaimDelegatedCaller(ctx, prepared, req, nil))
+		require.Equal(t, 1, spy.getManyCalls)
+		require.Equal(t, 0, spy.getCalls)
+
+		getOnly := &getOnlySvmChannelStorage{inner: base}
+		fallbackScheme := NewBatchSvmScheme(ctx, newTokenOwnerSigner(feeKey), &Config{
+			ChannelStorage: getOnly,
+			DelegatedReceiverAuth: &DelegatedReceiverAuth{
+				ReceiverAuthorizer: server.PublicKey().String(),
+				ResolveCallerIdentity: func(context.Context, DelegatedSettleContext) (string, error) {
+					return delegatedCaller, nil
+				},
+			},
+		})
+		require.NoError(t, fallbackScheme.checkClaimDelegatedCaller(ctx, prepared, req, nil))
+		require.Equal(t, 20, getOnly.getCalls)
+	})
+}
+
+type spySvmBatchStorage struct {
+	*paymentchannels.InMemoryPaymentChannelStorage
+	getCalls     int
+	getManyCalls int
+}
+
+func (s *spySvmBatchStorage) Get(ctx context.Context, network, channelID string) (*paymentchannels.PaymentChannelRecord, error) {
+	s.getCalls++
+	return s.InMemoryPaymentChannelStorage.Get(ctx, network, channelID)
+}
+
+func (s *spySvmBatchStorage) GetMany(ctx context.Context, network string, channelIDs []string) (map[string]*paymentchannels.PaymentChannelRecord, error) {
+	s.getManyCalls++
+	return s.InMemoryPaymentChannelStorage.GetMany(ctx, network, channelIDs)
+}
+
+type getOnlySvmChannelStorage struct {
+	inner    *paymentchannels.InMemoryPaymentChannelStorage
+	mu       sync.Mutex
+	getCalls int
+}
+
+func (s *getOnlySvmChannelStorage) RecordOpen(ctx context.Context, r paymentchannels.PaymentChannelRecord) (paymentchannels.PaymentChannelOpenWrite, error) {
+	return s.inner.RecordOpen(ctx, r)
+}
+
+func (s *getOnlySvmChannelStorage) RevertOpen(ctx context.Context, w paymentchannels.PaymentChannelOpenWrite) error {
+	return s.inner.RevertOpen(ctx, w)
+}
+
+func (s *getOnlySvmChannelStorage) RecordActivity(ctx context.Context, r ...paymentchannels.PaymentChannelRecord) error {
+	return s.inner.RecordActivity(ctx, r...)
+}
+
+func (s *getOnlySvmChannelStorage) Get(ctx context.Context, network, channelID string) (*paymentchannels.PaymentChannelRecord, error) {
+	s.mu.Lock()
+	s.getCalls++
+	s.mu.Unlock()
+	return s.inner.Get(ctx, network, channelID)
+}
+
+func (s *getOnlySvmChannelStorage) List(ctx context.Context, network string) ([]paymentchannels.PaymentChannelRecord, error) {
+	return s.inner.List(ctx, network)
+}
+
+func (s *getOnlySvmChannelStorage) Delete(ctx context.Context, network, channelID string) error {
+	return s.inner.Delete(ctx, network, channelID)
 }
 
 type failingChannelStorage struct {

@@ -47,6 +47,14 @@ import {
   resolvePermit2DepositBranch,
   verifyPermit2DepositAuthorization,
 } from "./deposit-permit2";
+import {
+  bindDelegatedAuthForDeposit,
+  checkDelegatedChannelBinding,
+  depositMayHaveLanded,
+  depositOpenToken,
+  revertDelegatedBinding,
+  type DelegatedDepositBinding,
+} from "./delegatedAuth";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
@@ -487,6 +495,7 @@ async function reconcilePendingDeposit(
  * @param allowedFactories - Allowlisted ERC-6492 factory addresses for counterfactual deposits.
  * @param store - Pending-settlement store. Defaults to a fresh in-memory store when
  *   omitted (no cross-call sharing).
+ * @param delegated - Optional delegated caller-identity binding to persist before broadcast.
  * @returns A {@link SettleResponse} with the transaction hash and updated channel state in `extra`.
  */
 export async function settleDeposit(
@@ -498,6 +507,7 @@ export async function settleDeposit(
   dataSuffix?: `0x${string}`,
   allowedFactories: string[] = [],
   store: PendingSettlementStore = new InMemoryPendingSettlementStore(),
+  delegated?: DelegatedDepositBinding,
 ): Promise<SettleResponse> {
   const { deposit, voucher } = payload;
   const config = payload.channelConfig;
@@ -512,12 +522,35 @@ export async function settleDeposit(
   if (cacheKey) {
     const cachedTx = await store.get(cacheKey);
     if (cachedTx) {
+      if (delegated) {
+        const authErr = await checkDelegatedChannelBinding(
+          delegated.store,
+          voucher.channelId,
+          requirements.network,
+          delegated.callerIdentity,
+          true,
+          true,
+        );
+        if (authErr) {
+          return {
+            success: false,
+            errorReason: authErr,
+            errorMessage:
+              authErr === Errors.ErrDelegatedSettleUnauthenticated
+                ? "delegated deposit reconcile is unauthenticated"
+                : authErr,
+            transaction: "",
+            network: requirements.network,
+            payer,
+          };
+        }
+      }
       // Remove before reconciling (rather than after) so a concurrent retry
       // of the same payload misses here instead of also reconciling: it
       // falls through to the normal broadcast path, which independently
       // rejects it as an on-chain replay (nonce already consumed).
       await store.delete(cacheKey);
-      return reconcilePendingDeposit(
+      const reconciled = await reconcilePendingDeposit(
         signer,
         payment,
         payload,
@@ -527,6 +560,15 @@ export async function settleDeposit(
         store,
         cacheKey,
       );
+      if (!reconciled.success && delegated && !depositMayHaveLanded(reconciled)) {
+        await revertDelegatedBinding(
+          delegated,
+          voucher.channelId,
+          requirements.network,
+          depositOpenToken(cacheKey),
+        );
+      }
+      return reconciled;
     }
   }
 
@@ -553,6 +595,9 @@ export async function settleDeposit(
     };
   }
 
+  let openToken = "";
+  let shouldRevertBinding = false;
+
   try {
     const execution = await resolveDepositExecution(
       signer,
@@ -571,6 +616,22 @@ export async function settleDeposit(
         network: requirements.network,
         payer: execution.payer,
       };
+    }
+
+    if (delegated) {
+      openToken = cacheKey ? depositOpenToken(cacheKey) : "";
+      const bound = await bindDelegatedAuthForDeposit(
+        delegated,
+        openToken,
+        voucher.channelId,
+        requirements.network,
+        payer,
+        config.receiver,
+      );
+      if (!bound.ok) {
+        return bound.response;
+      }
+      shouldRevertBinding = bound.created;
     }
 
     // ERC-6492 counterfactual deposit: deploy the undeployed wallet (gated by the factory
@@ -621,7 +682,7 @@ export async function settleDeposit(
       receiptSigner = signer;
     }
 
-    return await withPendingSettlementStore(store, cacheKey, () =>
+    const settled = await withPendingSettlementStore(store, cacheKey, () =>
       waitAndReturnSettleResponse(receiptSigner, tx, requirements.network, payer, {
         failedStatusReason: Errors.ErrDepositTransactionFailed,
         revertedReason: Errors.ErrTransactionReverted,
@@ -653,6 +714,10 @@ export async function settleDeposit(
         },
       }),
     );
+    if (settled.success || depositMayHaveLanded(settled)) {
+      shouldRevertBinding = false;
+    }
+    return settled;
   } catch (e) {
     return {
       success: false,
@@ -662,6 +727,10 @@ export async function settleDeposit(
       network: requirements.network,
       payer,
     };
+  } finally {
+    if (shouldRevertBinding && delegated) {
+      await revertDelegatedBinding(delegated, voucher.channelId, requirements.network, openToken);
+    }
   }
 }
 

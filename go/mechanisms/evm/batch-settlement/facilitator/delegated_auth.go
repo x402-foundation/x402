@@ -2,10 +2,15 @@ package facilitator
 
 import (
 	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/storage"
 )
+
+const maxConcurrentDelegatedBindingLookups = 16
 
 type delegatedSettleStepContextKey struct{}
 
@@ -74,6 +79,24 @@ func checkDelegatedChannelCaller(
 	)
 }
 
+func validateDelegatedChannelBinding(
+	binding *storage.DelegatedAuthBinding,
+	identity string,
+	requireIdentity bool,
+	requireExisting bool,
+) string {
+	if binding == nil {
+		if requireExisting || (requireIdentity && identity == "") {
+			return ErrDelegatedSettleUnauthenticated
+		}
+		return ""
+	}
+	if identity == "" || binding.CallerIdentity != identity {
+		return ErrDelegatedSettleUnauthenticated
+	}
+	return ""
+}
+
 func checkDelegatedChannelBinding(
 	ctx context.Context,
 	store storage.DelegatedAuthStore,
@@ -87,14 +110,89 @@ func checkDelegatedChannelBinding(
 	if err != nil {
 		return ErrVoucherStoreUnavailable
 	}
-	if binding == nil {
-		if requireExisting || (requireIdentity && identity == "") {
-			return ErrDelegatedSettleUnauthenticated
+	return validateDelegatedChannelBinding(binding, identity, requireIdentity, requireExisting)
+}
+
+type delegatedChannelBindingCheck struct {
+	channelID       string
+	lowerID         string
+	requireExisting bool
+}
+
+func checkDelegatedChannelBindings(
+	ctx context.Context,
+	store storage.DelegatedAuthStore,
+	checks []delegatedChannelBindingCheck,
+	network string,
+	identity string,
+) string {
+	if len(checks) == 0 {
+		return ""
+	}
+	if len(checks) == 1 {
+		c := checks[0]
+		return checkDelegatedChannelBinding(ctx, store, c.channelID, network, identity, true, c.requireExisting)
+	}
+	if batchGetter, ok := store.(storage.DelegatedAuthBatchGetter); ok {
+		ids := make([]string, len(checks))
+		for i, c := range checks {
+			ids[i] = c.channelID
+		}
+		bindings, err := batchGetter.GetMany(ctx, ids, network)
+		if err != nil {
+			return ErrVoucherStoreUnavailable
+		}
+		byLower := bindings
+		for k := range bindings {
+			if strings.ToLower(k) != k {
+				byLower = make(map[string]*storage.DelegatedAuthBinding, len(bindings))
+				for bk, bv := range bindings {
+					byLower[strings.ToLower(bk)] = bv
+				}
+				break
+			}
+		}
+		for _, c := range checks {
+			if errReason := validateDelegatedChannelBinding(byLower[c.lowerID], identity, true, c.requireExisting); errReason != "" {
+				return errReason
+			}
 		}
 		return ""
 	}
-	if identity == "" || binding.CallerIdentity != identity {
-		return ErrDelegatedSettleUnauthenticated
+
+	lookupCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	concurrency := maxConcurrentDelegatedBindingLookups
+	if len(checks) < concurrency {
+		concurrency = len(checks)
 	}
-	return ""
+	var (
+		nextIdx   atomic.Int64
+		wg        sync.WaitGroup
+		firstOnce sync.Once
+		firstErr  string
+	)
+	wg.Add(concurrency)
+	for range concurrency {
+		go func() {
+			defer wg.Done()
+			for lookupCtx.Err() == nil {
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(checks) {
+					return
+				}
+				c := checks[idx]
+				if errReason := checkDelegatedChannelBinding(lookupCtx, store, c.channelID, network, identity, true, c.requireExisting); errReason != "" {
+					firstOnce.Do(func() {
+						firstErr = errReason
+						cancel()
+					})
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
