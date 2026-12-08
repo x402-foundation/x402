@@ -712,15 +712,17 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		vStillOK := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
+		vConflict := verify(t, fixture.scheme, batchsettlement.BatchVoucherPayload{
 			Type:          batchsettlement.PayloadTypeVoucher,
 			ChannelConfig: opened.Payload.ChannelConfig,
 			Voucher:       voucher,
 		}, req)
-		require.True(t, vStillOK.IsValid, "%+v", vStillOK)
+		require.False(t, vConflict.IsValid, "%+v", vConflict)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vConflict.InvalidReason)
 
-		cStillOK := settle(t, fixture.scheme, claimPayload, req)
-		require.True(t, cStillOK.Success, "%+v", cStillOK)
+		cConflict := settle(t, fixture.scheme, claimPayload, req)
+		require.False(t, cConflict.Success, "%+v", cConflict)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, cConflict.ErrorReason)
 	})
 
 	t.Run("gates verify deposit and settle top-up by caller identity", func(t *testing.T) {
@@ -907,11 +909,26 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		require.NoError(t, err)
 
 		vStillOK := verify(t, fixture.scheme, voucherPayload, req)
-		require.True(t, vStillOK.IsValid, "%+v", vStillOK)
+		require.False(t, vStillOK.IsValid, "%+v", vStillOK)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, vStillOK.InvalidReason)
 
-		depErr := fixture.scheme.checkDelegatedStep(ctx, DelegatedStepVerify, opened.ChannelID, selfAuth.PublicKey().String(), opened.Payload.ChannelConfig.Payer, network, false, false, nil)
+		depErr := fixture.scheme.checkDelegatedStep(ctx, DelegatedStepVerify, opened.ChannelID, selfAuth.PublicKey().String(), opened.Payload.ChannelConfig.Payer, network, false, nil)
 		require.Error(t, depErr)
 		require.Contains(t, depErr.Error(), batchsettlement.ErrDelegatedUnauthenticated)
+
+		spoofClaimErr := fixture.scheme.checkClaimDelegatedCaller(ctx, []PreparedClaim{
+			{
+				ChannelID: opened.ChannelID,
+				Claim: batchsettlement.BatchVoucherClaim{
+					ChannelID:     opened.ChannelID,
+					ChannelConfig: opened.Payload.ChannelConfig,
+					Voucher:       voucher,
+				},
+				Terms: BatchTerms{ReceiverAuthorizer: selfAuth.PublicKey().String()},
+			},
+		}, req, nil)
+		require.Error(t, spoofClaimErr)
+		require.Contains(t, spoofClaimErr.Error(), batchsettlement.ErrDelegatedUnauthenticated)
 	})
 
 	t.Run("mixed claim batch enforces binding for delegated channels after non-delegated first claim", func(t *testing.T) {
@@ -1020,6 +1037,11 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 		})
 		require.NoError(t, fallbackScheme.checkClaimDelegatedCaller(ctx, prepared, req, nil))
 		require.Equal(t, 20, getOnly.getCalls)
+
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		err := fallbackScheme.checkClaimDelegatedCaller(cancelledCtx, prepared, req, nil)
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }
 

@@ -1013,3 +1013,80 @@ func TestScheme_ClaimDelegatedCaller_MixedBatchChecksOnlyDelegatedClaims(t *test
 		t.Fatalf("only the 1 delegated channel should be looked up via Get: getCalls=%d getManyCalls=%d", spy.getCalls, spy.getManyCalls)
 	}
 }
+
+func TestScheme_SelfManagedRefundBundledClaimsRejectsCrossTenant(t *testing.T) {
+	auth := managedAuthorizer()
+	reqs := selfManagedReqs(auth.addr)
+
+	selfCfg := managedConfig("0x2222222222222222222222222222222222222222", "51")
+	selfChan := mustChannelId(t, selfCfg)
+
+	ownDelegatedCfg := managedConfig(auth.addr, "52")
+	ownDelegatedChan := mustChannelId(t, ownDelegatedCfg)
+
+	victimDelegatedCfg := managedConfig(auth.addr, "53")
+	victimDelegatedChan := mustChannelId(t, victimDelegatedCfg)
+
+	authStore := storage.NewInMemoryDelegatedAuthStore()
+	bindManagedIdentity(t, authStore, ownDelegatedChan, "project-a")
+	bindManagedIdentity(t, authStore, victimDelegatedChan, "project-b")
+
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    authStore,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	victimClaim := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xbeef", TotalClaimed: "1000"}
+	victimClaim.Voucher.Channel = victimDelegatedCfg
+	victimClaim.Voucher.MaxClaimableAmount = "1000"
+
+	t.Run("signed self-managed refund with unsigned delegated victim claim", func(t *testing.T) {
+		refundPayload := (&batchsettlement.BatchSettlementEnrichedRefundPayload{
+			Type:                      "refund",
+			ChannelConfig:             selfCfg,
+			Voucher:                   batchsettlement.BatchSettlementVoucherFields{ChannelId: selfChan, MaxClaimableAmount: "1000", Signature: "0xcafe"},
+			Amount:                    "500",
+			RefundNonce:               "0",
+			RefundAuthorizerSignature: "0x" + strings.Repeat("22", 65),
+			Claims:                    []batchsettlement.BatchSettlementVoucherClaim{victimClaim},
+		}).ToMap()
+		resp, err := scheme.Settle(context.Background(), managedEnvelope(refundPayload), reqs, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("signed refund + victim claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+		}
+	})
+
+	t.Run("unsigned own delegated refund with unsigned delegated victim claim", func(t *testing.T) {
+		refundPayload := (&batchsettlement.BatchSettlementEnrichedRefundPayload{
+			Type:          "refund",
+			ChannelConfig: ownDelegatedCfg,
+			Voucher:       batchsettlement.BatchSettlementVoucherFields{ChannelId: ownDelegatedChan, MaxClaimableAmount: "1000", Signature: "0xcafe"},
+			Amount:        "500",
+			RefundNonce:   "0",
+			Claims:        []batchsettlement.BatchSettlementVoucherClaim{victimClaim},
+		}).ToMap()
+		resp, err := scheme.Settle(context.Background(), managedEnvelope(refundPayload), reqs, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unsigned own refund + victim claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+		}
+	})
+}
+
+func TestCheckDelegatedChannelBindings_CancelledContextFailsClosed(t *testing.T) {
+	base := storage.NewInMemoryDelegatedAuthStore()
+	getOnly := &boundedConcurrencyGetOnlyStore{inner: base}
+	checks := []delegatedChannelBindingCheck{
+		{channelID: "0x" + strings.Repeat("01", 32), lowerID: "0x" + strings.Repeat("01", 32), requireExisting: true},
+		{channelID: "0x" + strings.Repeat("02", 32), lowerID: "0x" + strings.Repeat("02", 32), requireExisting: true},
+	}
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got := checkDelegatedChannelBindings(cancelledCtx, getOnly, checks, "eip155:84532", "project-a")
+	if got != ErrVoucherStoreUnavailable {
+		t.Fatalf("cancelled context returned %q, want %q", got, ErrVoucherStoreUnavailable)
+	}
+}

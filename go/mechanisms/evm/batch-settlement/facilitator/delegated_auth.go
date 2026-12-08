@@ -194,5 +194,11 @@ func checkDelegatedChannelBindings(
 		}()
 	}
 	wg.Wait()
-	return firstErr
+	if firstErr != "" {
+		return firstErr
+	}
+	if ctx.Err() != nil {
+		return ErrVoucherStoreUnavailable
+	}
+	return ""
 }

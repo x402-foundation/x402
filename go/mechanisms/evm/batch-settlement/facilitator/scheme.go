@@ -432,6 +432,14 @@ func (f *BatchSettlementEvmScheme) Settle(
 				Network:     network,
 			}, nil
 		}
+		if len(refundPayload.Claims) > 0 {
+			if _, claimAuthErr := f.checkClaimDelegatedCaller(ctx, payload, &batchsettlement.BatchSettlementClaimPayload{
+				Claims:                   refundPayload.Claims,
+				ClaimAuthorizerSignature: refundPayload.ClaimAuthorizerSignature,
+			}, requirements, fctx, false); claimAuthErr != "" {
+				return failSettle(requirements, claimAuthErr), nil
+			}
+		}
 		return SubmitRefund(ctx, SubmitRefundInput{
 			Network:    requirements.Network,
 			Payload:    refundPayload,

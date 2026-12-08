@@ -429,7 +429,7 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if err != nil {
 			return nil, err
 		}
-		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, validated.ChannelID, validated.Terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, validated.Existing != nil, false, facilitatorContext); err != nil {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, validated.ChannelID, validated.Terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, validated.Existing != nil, facilitatorContext); err != nil {
 			return nil, err
 		}
 		return &x402.VerifyResponse{
@@ -449,7 +449,7 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if parsed.Voucher.ChannelID != channelID {
 			return VerifyFailure(batchsettlement.ErrChannelIDMismatch, parsed.ChannelConfig.Payer, ""), nil
 		}
-		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, true, facilitatorContext); err != nil {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
 			return nil, err
 		}
 		channel, err := f.validateVoucherOnly(ctx, parsed, requirements, terms, channelID)
@@ -470,7 +470,7 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if err != nil {
 			return nil, err
 		}
-		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, true, facilitatorContext); err != nil {
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
 			return nil, err
 		}
 		if err := f.assertServerModeProof(parsed, channelID, requirements, ProofAmountExact); err != nil {

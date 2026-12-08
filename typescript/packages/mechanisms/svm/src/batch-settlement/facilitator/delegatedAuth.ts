@@ -29,7 +29,6 @@ export interface DelegatedCallerGate {
     channelId: string,
     receiverAuthorizer: string,
     requireIfDelegated: boolean,
-    skipIfNonDelegated?: boolean,
   ) => Promise<void>;
   checkDepositReplay(
     validated: ValidatedDeposit,
@@ -105,20 +104,34 @@ export function createDelegatedCallerGate(
     validateBinding(record, identity, requireIdentity, requireExisting);
   };
 
+  interface DelegatedChannelBindingCheck {
+    channelId: string;
+    requireExisting: boolean;
+  }
+
   const checkBindings = async (
     network: Network,
-    channelIds: string[],
+    checks: DelegatedChannelBindingCheck[],
     identity: string,
   ): Promise<void> => {
-    if (channelIds.length === 0) return;
-    if (channelIds.length === 1) {
-      await checkBinding(network, channelIds[0], identity, true, true);
+    if (checks.length === 0) return;
+    if (checks.length === 1) {
+      const c = checks[0]!;
+      await checkBinding(network, c.channelId, identity, c.requireExisting, c.requireExisting);
       return;
     }
     if (typeof storage.getMany === "function") {
-      const records = await storage.getMany(network, channelIds);
-      for (const channelId of channelIds) {
-        validateBinding(records.get(channelId), identity, true, true);
+      const records = await storage.getMany(
+        network,
+        checks.map(c => c.channelId),
+      );
+      for (const c of checks) {
+        validateBinding(
+          records.get(c.channelId),
+          identity,
+          c.requireExisting,
+          c.requireExisting,
+        );
       }
       return;
     }
@@ -126,14 +139,21 @@ export function createDelegatedCallerGate(
     let nextIndex = 0;
     let firstErr: unknown;
     let hasErr = false;
-    const workerCount = Math.min(MAX_CONCURRENT_DELEGATED_BINDING_LOOKUPS, channelIds.length);
+    const workerCount = Math.min(MAX_CONCURRENT_DELEGATED_BINDING_LOOKUPS, checks.length);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (!hasErr) {
           const idx = nextIndex++;
-          if (idx >= channelIds.length) return;
+          if (idx >= checks.length) return;
+          const c = checks[idx]!;
           try {
-            await checkBinding(network, channelIds[idx], identity, true, true);
+            await checkBinding(
+              network,
+              c.channelId,
+              identity,
+              c.requireExisting,
+              c.requireExisting,
+            );
           } catch (err) {
             if (!hasErr) {
               hasErr = true;
@@ -154,12 +174,10 @@ export function createDelegatedCallerGate(
     payer: string,
     network: Network,
     requireIfDelegated: boolean,
-    skipIfNonDelegated: boolean,
     context?: FacilitatorContext,
   ): Promise<void> => {
     if (!delegated) return;
     const isDelegated = isDelegatedAuthorizer(delegated, receiverAuthorizer);
-    if (skipIfNonDelegated && !isDelegated) return;
     const identity = await resolveCaller(
       delegated,
       {
@@ -178,7 +196,7 @@ export function createDelegatedCallerGate(
   return {
     forVerify:
       (payer, network, context) =>
-      (channelId, receiverAuthorizer, requireIfDelegated, skipIfNonDelegated = false) =>
+      (channelId, receiverAuthorizer, requireIfDelegated) =>
         checkStep(
           "verify",
           channelId,
@@ -186,7 +204,6 @@ export function createDelegatedCallerGate(
           payer,
           network,
           requireIfDelegated,
-          skipIfNonDelegated,
           context,
         ),
     checkDepositReplay: (validated, requirements, context) =>
@@ -197,7 +214,6 @@ export function createDelegatedCallerGate(
         validated.payload.channelConfig.payer,
         requirements.network,
         true,
-        false,
         context,
       ),
     checkDepositSettle: async (validated, requirements, context) => {
@@ -209,7 +225,6 @@ export function createDelegatedCallerGate(
           validated.payload.channelConfig.payer,
           requirements.network,
           true,
-          false,
           context,
         );
         return undefined;
@@ -225,30 +240,34 @@ export function createDelegatedCallerGate(
     },
     checkClaims: async (prepared, requirements, context) => {
       if (!delegated || prepared.length === 0) return;
-      const delegatedIds: string[] = [];
-      const seen = new Set<string>();
+      const checks: DelegatedChannelBindingCheck[] = [];
+      const seen = new Map<string, number>();
       let firstDelegated: PreparedClaim | undefined;
       for (const item of prepared) {
-        if (!isDelegatedAuthorizer(delegated, item.terms.receiverAuthorizer)) continue;
-        if (!firstDelegated) firstDelegated = item;
-        if (!seen.has(item.channelId)) {
-          seen.add(item.channelId);
-          delegatedIds.push(item.channelId);
+        const isDelegated = isDelegatedAuthorizer(delegated, item.terms.receiverAuthorizer);
+        if (isDelegated && !firstDelegated) firstDelegated = item;
+        const existingIdx = seen.get(item.channelId);
+        if (existingIdx !== undefined) {
+          checks[existingIdx]!.requireExisting =
+            checks[existingIdx]!.requireExisting || isDelegated;
+          continue;
         }
+        seen.set(item.channelId, checks.length);
+        checks.push({ channelId: item.channelId, requireExisting: isDelegated });
       }
-      if (!firstDelegated) return;
+      const first = firstDelegated ?? prepared[0]!;
       const identity = await resolveCaller(
         delegated,
         {
-          channelId: firstDelegated.channelId,
+          channelId: first.channelId,
           facilitatorContext: context,
           network: requirements.network,
-          payer: firstDelegated.claim.channelConfig.payer,
+          payer: first.claim.channelConfig.payer,
           step: "claim",
         },
-        true,
+        firstDelegated !== undefined,
       );
-      await checkBindings(requirements.network, delegatedIds, identity);
+      await checkBindings(requirements.network, checks, identity);
     },
   };
 }

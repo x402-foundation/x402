@@ -633,7 +633,7 @@ describe("batch-settlement delegated receiver authorization", () => {
       }),
     );
 
-    const vStillOk = await scheme.verify(
+    const vConflict = await scheme.verify(
       {
         accepted: req,
         payload: {
@@ -645,13 +645,15 @@ describe("batch-settlement delegated receiver authorization", () => {
       },
       req,
     );
-    expect(vStillOk.isValid).toBe(true);
+    expect(vConflict.isValid).toBe(false);
+    expect(vConflict.invalidReason).toBe(BatchError.DELEGATED_UNAUTHENTICATED);
 
-    const cStillOk = await scheme.settle(
+    const cConflict = await scheme.settle(
       { accepted: req, payload: claimPayload, x402Version: 2 },
       req,
     );
-    expect(cStillOk.success, JSON.stringify(cStillOk)).toBe(true);
+    expect(cConflict.success).toBe(false);
+    expect(cConflict.errorReason).toBe(BatchError.DELEGATED_UNAUTHENTICATED);
   });
 
   it("gates verify deposit, settle top-up, and open replay by caller identity", async () => {
@@ -840,11 +842,12 @@ describe("batch-settlement delegated receiver authorization", () => {
       }),
     );
 
-    const vStillOk = await scheme.verify(
+    const vConflict = await scheme.verify(
       { accepted: req, payload: voucherPayload, x402Version: 2 },
       req,
     );
-    expect(vStillOk.isValid).toBe(true);
+    expect(vConflict.isValid).toBe(false);
+    expect(vConflict.invalidReason).toBe(BatchError.DELEGATED_UNAUTHENTICATED);
   });
 
   it("uses getMany on multi-claim delegated batches and falls back to bounded-concurrency get otherwise", async () => {

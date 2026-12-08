@@ -619,7 +619,7 @@ export async function settleDeposit(
     }
 
     if (delegated) {
-      openToken = cacheKey ? depositOpenToken(cacheKey) : "";
+      openToken = depositOpenToken(cacheKey ?? "");
       const bound = await bindDelegatedAuthForDeposit(
         delegated,
         openToken,

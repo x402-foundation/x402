@@ -766,4 +766,79 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     expect(maxInFlight).toBeGreaterThanOrEqual(2);
     expect(maxInFlight).toBeLessThanOrEqual(16);
   });
+
+  it("rejects self-managed refund with cross-tenant delegated bundled claims (signed and unsigned)", async () => {
+    const reqs = makeRequirements(authorizer.address);
+    const store = new InMemoryDelegatedAuthStore();
+
+    const selfCfg = buildChannelConfig("0x2222222222222222222222222222222222222222", `0x${"51".repeat(32)}`);
+    const selfCid = computeChannelIdForNetwork(selfCfg, NETWORK);
+
+    const ownDelegatedCfg = buildChannelConfig(authorizer.address, `0x${"52".repeat(32)}`);
+    const ownDelegatedCid = computeChannelIdForNetwork(ownDelegatedCfg, NETWORK);
+
+    const victimDelegatedCfg = buildChannelConfig(authorizer.address, `0x${"53".repeat(32)}`);
+    const victimDelegatedCid = computeChannelIdForNetwork(victimDelegatedCfg, NETWORK);
+
+    await store.bind({
+      channelId: ownDelegatedCid,
+      network: NETWORK,
+      callerIdentity: "project-a",
+      receiver: RECEIVER,
+    });
+    await store.bind({
+      channelId: victimDelegatedCid,
+      network: NETWORK,
+      callerIdentity: "project-b",
+      receiver: RECEIVER,
+    });
+
+    const signer = buildSigner();
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer, {
+      resolveCallerIdentity: () => "project-a",
+      delegatedAuthStore: store,
+    });
+
+    const victimClaim = {
+      voucher: { channel: victimDelegatedCfg, maxClaimableAmount: "1000" },
+      signature: "0xbeef" as `0x${string}`,
+      totalClaimed: "1000",
+    };
+
+    const signedRefundResp = await scheme.settle(
+      envelope(
+        {
+          type: "refund",
+          channelConfig: selfCfg,
+          voucher: { channelId: selfCid, maxClaimableAmount: "1000", signature: "0xcafe" },
+          amount: "500",
+          refundNonce: "0",
+          refundAuthorizerSignature: `0x${"22".repeat(65)}`,
+          claims: [victimClaim],
+        },
+        reqs,
+      ),
+      reqs,
+    );
+    expect(signedRefundResp.success).toBe(false);
+    expect(signedRefundResp.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+
+    const unsignedRefundResp = await scheme.settle(
+      envelope(
+        {
+          type: "refund",
+          channelConfig: ownDelegatedCfg,
+          voucher: { channelId: ownDelegatedCid, maxClaimableAmount: "1000", signature: "0xcafe" },
+          amount: "500",
+          refundNonce: "0",
+          claims: [victimClaim],
+        },
+        reqs,
+      ),
+      reqs,
+    );
+    expect(unsignedRefundResp.success).toBe(false);
+    expect(unsignedRefundResp.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+    expect(signer.writeContract).not.toHaveBeenCalled();
+  });
 });

@@ -67,26 +67,36 @@ func checkDelegatedChannelBinding(
 	return validateDelegatedChannelBinding(record, identity, requireIdentity, requireExisting)
 }
 
+type delegatedChannelBindingCheck struct {
+	channelID       string
+	requireExisting bool
+}
+
 func checkDelegatedChannelBindings(
 	ctx context.Context,
 	storage paymentchannels.PaymentChannelStorage,
 	network string,
-	channelIDs []string,
+	checks []delegatedChannelBindingCheck,
 	identity string,
 ) error {
-	if len(channelIDs) == 0 {
+	if len(checks) == 0 {
 		return nil
 	}
-	if len(channelIDs) == 1 {
-		return checkDelegatedChannelBinding(ctx, storage, network, channelIDs[0], identity, true, true)
+	if len(checks) == 1 {
+		c := checks[0]
+		return checkDelegatedChannelBinding(ctx, storage, network, c.channelID, identity, c.requireExisting, c.requireExisting)
 	}
 	if batchGetter, ok := storage.(paymentchannels.PaymentChannelBatchGetter); ok {
-		records, err := batchGetter.GetMany(ctx, network, channelIDs)
+		ids := make([]string, len(checks))
+		for i, c := range checks {
+			ids[i] = c.channelID
+		}
+		records, err := batchGetter.GetMany(ctx, network, ids)
 		if err != nil {
 			return err
 		}
-		for _, channelID := range channelIDs {
-			if err := validateDelegatedChannelBinding(records[channelID], identity, true, true); err != nil {
+		for _, c := range checks {
+			if err := validateDelegatedChannelBinding(records[c.channelID], identity, c.requireExisting, c.requireExisting); err != nil {
 				return err
 			}
 		}
@@ -97,8 +107,8 @@ func checkDelegatedChannelBindings(
 	defer cancel()
 
 	concurrency := maxConcurrentDelegatedBindingLookups
-	if len(channelIDs) < concurrency {
-		concurrency = len(channelIDs)
+	if len(checks) < concurrency {
+		concurrency = len(checks)
 	}
 	var (
 		nextIdx   atomic.Int64
@@ -112,10 +122,11 @@ func checkDelegatedChannelBindings(
 			defer wg.Done()
 			for lookupCtx.Err() == nil {
 				idx := int(nextIdx.Add(1) - 1)
-				if idx >= len(channelIDs) {
+				if idx >= len(checks) {
 					return
 				}
-				if err := checkDelegatedChannelBinding(lookupCtx, storage, network, channelIDs[idx], identity, true, true); err != nil {
+				c := checks[idx]
+				if err := checkDelegatedChannelBinding(lookupCtx, storage, network, c.channelID, identity, c.requireExisting, c.requireExisting); err != nil {
 					firstOnce.Do(func() {
 						firstErr = err
 						cancel()
@@ -126,7 +137,13 @@ func checkDelegatedChannelBindings(
 		}()
 	}
 	wg.Wait()
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (f *BatchSvmScheme) checkDelegatedStep(
@@ -137,16 +154,12 @@ func (f *BatchSvmScheme) checkDelegatedStep(
 	payer string,
 	network string,
 	requireIfDelegated bool,
-	skipIfNonDelegated bool,
 	facilitatorContext any,
 ) error {
 	if f.delegated == nil {
 		return nil
 	}
 	isDelegated := IsDelegatedAuthorizer(f.delegated, receiverAuthorizer)
-	if skipIfNonDelegated && !isDelegated {
-		return nil
-	}
 	identity, err := resolveDelegatedCaller(ctx, f.delegated, DelegatedSettleContext{
 		Step:               step,
 		ChannelID:          channelID,
@@ -170,40 +183,41 @@ func (f *BatchSvmScheme) checkClaimDelegatedCaller(
 	if f.delegated == nil || len(prepared) == 0 {
 		return nil
 	}
-	var delegatedIDs []string
-	var seen map[string]struct{}
-	firstDelegatedIdx := -1
+	checks := make([]delegatedChannelBindingCheck, 0, len(prepared))
+	var seen map[string]int
+	anyDelegated := false
+	firstIdx := 0
 	for i, item := range prepared {
-		if !IsDelegatedAuthorizer(f.delegated, item.Terms.ReceiverAuthorizer) {
-			continue
-		}
-		if firstDelegatedIdx == -1 {
-			firstDelegatedIdx = i
+		isDelegated := IsDelegatedAuthorizer(f.delegated, item.Terms.ReceiverAuthorizer)
+		if isDelegated && !anyDelegated {
+			anyDelegated = true
+			firstIdx = i
 		}
 		if len(prepared) > 1 {
 			if seen == nil {
-				seen = make(map[string]struct{}, len(prepared))
+				seen = make(map[string]int, len(prepared))
 			}
-			if _, ok := seen[item.ChannelID]; ok {
+			if idx, ok := seen[item.ChannelID]; ok {
+				checks[idx].requireExisting = checks[idx].requireExisting || isDelegated
 				continue
 			}
-			seen[item.ChannelID] = struct{}{}
+			seen[item.ChannelID] = len(checks)
 		}
-		delegatedIDs = append(delegatedIDs, item.ChannelID)
+		checks = append(checks, delegatedChannelBindingCheck{
+			channelID:       item.ChannelID,
+			requireExisting: isDelegated,
+		})
 	}
-	if len(delegatedIDs) == 0 {
-		return nil
-	}
-	first := prepared[firstDelegatedIdx]
+	first := prepared[firstIdx]
 	identity, err := resolveDelegatedCaller(ctx, f.delegated, DelegatedSettleContext{
 		Step:               DelegatedStepClaim,
 		ChannelID:          first.ChannelID,
 		Network:            requirements.Network,
 		Payer:              first.Claim.ChannelConfig.Payer,
 		FacilitatorContext: facilitatorContext,
-	}, true)
+	}, anyDelegated)
 	if err != nil {
 		return err
 	}
-	return checkDelegatedChannelBindings(ctx, f.channelStorage, requirements.Network, delegatedIDs, identity)
+	return checkDelegatedChannelBindings(ctx, f.channelStorage, requirements.Network, checks, identity)
 }

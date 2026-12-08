@@ -362,6 +362,26 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
           };
         }
       }
+      if (this.delegatedAuth && rawPayload.claims.length > 0) {
+        const claimAuthErr = await this.checkClaimDelegatedCaller(
+          payload,
+          {
+            type: "claim",
+            claims: rawPayload.claims,
+            claimAuthorizerSignature: rawPayload.claimAuthorizerSignature,
+          },
+          requirements,
+          context,
+        );
+        if (claimAuthErr) {
+          return {
+            success: false,
+            errorReason: claimAuthErr,
+            transaction: "",
+            network: requirements.network,
+          };
+        }
+      }
       return executeRefundWithSignature(
         this.signer,
         rawPayload,
