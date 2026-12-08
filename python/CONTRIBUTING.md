@@ -21,25 +21,35 @@ python/
 └── x402/
     ├── pyproject.toml
     ├── uv.lock
-    ├── src/
-    │   └── x402/
-    │       ├── __init__.py
-    │       ├── types.py           # Core types (Pydantic models)
-    │       ├── encoding.py        # Base64 encoding utilities
-    │       ├── exact.py           # Exact scheme implementation
-    │       ├── facilitator.py     # Facilitator client
-    │       ├── clients/
-    │       │   ├── base.py        # Base client logic
-    │       │   ├── httpx.py       # httpx client integration
-    │       │   └── requests.py    # requests client integration
-    │       ├── fastapi/
-    │       │   └── middleware.py  # FastAPI middleware
-    │       └── flask/
-    │           └── middleware.py  # Flask middleware
+    ├── __init__.py                  # Public exports
+    ├── client.py                    # x402Client / x402ClientSync
+    ├── server.py                    # x402ResourceServer / x402ResourceServerSync
+    ├── facilitator.py               # x402Facilitator / x402FacilitatorSync
+    ├── client_base.py               # Client base classes and internal types
+    ├── server_base.py               # Server base classes and internal types
+    ├── facilitator_base.py          # Facilitator base classes and internal types
+    ├── interfaces.py                # Scheme protocol definitions
+    ├── payment_flow.py              # Payment-flow phase tables and 402 wire-extra helpers
+    ├── hook_adapters.py             # Scheme and extension lifecycle hook adapters
+    ├── hook_policy.py               # Hook mutation policy guards
+    ├── pending_settlement_store.py  # Pending-settlement store shared by EVM and SVM
+    ├── schemas/                     # Payment, response, hook, error and config types
+    ├── mechanisms/                  # Per-chain payment mechanisms
+    │   ├── evm/
+    │   ├── svm/
+    │   ├── cardano/
+    │   └── tvm/
+    ├── extensions/                  # Protocol extensions (for example bazaar, payment_identifier)
+    ├── http/
+    │   ├── clients/                 # httpx and requests clients
+    │   ├── middleware/              # FastAPI and Flask middleware
+    │   └── paywall/                 # Paywall HTML templates
+    ├── mcp/                         # MCP client and server support
+    ├── changelog.d/                 # Towncrier changelog fragments
     └── tests/
-        ├── clients/
-        ├── fastapi_tests/
-        └── flask_tests/
+        ├── unit/
+        ├── integrations/
+        └── mocks/
 ```
 
 ## Development Setup
@@ -183,10 +193,10 @@ def sign_payload(
 uv run pytest
 
 # Specific test file
-uv run pytest tests/test_types.py
+uv run pytest tests/unit/core/test_client.py
 
 # Specific test
-uv run pytest tests/test_types.py::test_payment_requirements
+uv run pytest tests/unit/core/test_client.py -k test_register_v2_scheme
 
 # With verbose output
 uv run pytest -v
@@ -199,18 +209,16 @@ uv run pytest --cov=x402
 
 ```
 tests/
-├── clients/
-│   ├── test_base.py
-│   ├── test_httpx.py
-│   └── test_requests.py
-├── fastapi_tests/
-│   └── test_middleware.py
-├── flask_tests/
-│   └── test_middleware.py
-├── test_encoding.py
-├── test_exact.py
-├── test_paywall.py
-└── test_types.py
+├── conftest.py
+├── mocks/
+├── unit/
+│   ├── core/          # client, server, facilitator, hooks
+│   ├── extensions/
+│   ├── http/
+│   ├── mcp/
+│   ├── mechanisms/
+│   └── schemas/
+└── integrations/      # Exercise real RPC endpoints (see below)
 ```
 
 ### Async Tests
