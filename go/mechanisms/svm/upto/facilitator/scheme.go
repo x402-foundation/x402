@@ -443,6 +443,7 @@ func (f *UptoSvmScheme) reconcilePendingUpto(
 	amountStr string,
 	network x402.Network,
 	networkStr string,
+	beforeReconcile func() error,
 ) (resp *x402.SettleResponse, hit bool, err error) {
 	if f.pendingStore == nil {
 		return nil, false, nil
@@ -450,6 +451,11 @@ func (f *UptoSvmScheme) reconcilePendingUpto(
 	sigStr, ok, _ := f.pendingStore.Get(ctx, cacheKey)
 	if !ok {
 		return nil, false, nil
+	}
+	if beforeReconcile != nil {
+		if err := beforeReconcile(); err != nil {
+			return nil, true, err
+		}
 	}
 	// Remove before reconciling (rather than after) so a concurrent retry of
 	// the same payload misses here instead of also reconciling: it falls
@@ -539,7 +545,15 @@ func (f *UptoSvmScheme) settleDeposit(
 	// even though the original payment is (or will be) fine.
 	if parseErr == nil {
 		depositKey := uptoDepositCacheKey(string(requirements.Network), uptoPayload.ChannelId)
-		if resp, hit, err := f.reconcilePendingUpto(ctx, depositKey, uptoPayload.From, uptoPayload.MaxAmount, network, string(requirements.Network)); hit {
+		var beforeReconcile func() error
+		if delegated || f.authorizerSigner != nil {
+			beforeReconcile = func() error {
+				return f.checkPendingDelegatedBinding(
+					ctx, network, string(requirements.Network), uptoPayload.ChannelId, uptoPayload.From, depositIdentity,
+				)
+			}
+		}
+		if resp, hit, err := f.reconcilePendingUpto(ctx, depositKey, uptoPayload.From, uptoPayload.MaxAmount, network, string(requirements.Network), beforeReconcile); hit {
 			return resp, err
 		}
 	}
@@ -718,7 +732,15 @@ func (f *UptoSvmScheme) settleClaim(
 	// fetchAndVerifyOpenChannel's "channel is not open" check even though the
 	// original payment succeeded.
 	settlementKey := uptoClaimCacheKey(string(requirements.Network), uptoPayload.ChannelId)
-	if resp, hit, err := f.reconcilePendingUpto(ctx, settlementKey, uptoPayload.From, strconv.FormatUint(actual, 10), network, string(requirements.Network)); hit {
+	var beforeReconcile func() error
+	if hasVoucher && f.authorizerSigner != nil {
+		beforeReconcile = func() error {
+			return f.checkPendingDelegatedBinding(
+				ctx, network, string(requirements.Network), uptoPayload.ChannelId, uptoPayload.From, "",
+			)
+		}
+	}
+	if resp, hit, err := f.reconcilePendingUpto(ctx, settlementKey, uptoPayload.From, strconv.FormatUint(actual, 10), network, string(requirements.Network), beforeReconcile); hit {
 		return resp, err
 	}
 
@@ -1280,6 +1302,34 @@ func (f *UptoSvmScheme) resolveDelegatedCallerIdentity(ctx DelegatedSettleContex
 		return ""
 	}
 	return identity
+}
+
+// checkPendingDelegatedBinding verifies that the caller is allowed to reconcile
+// a cached pending settle for channelID. It runs only after a pendingStore hit
+// and before deleting the pending entry, so an unauthorized caller cannot
+// observe or evict another project's pending settlement.
+func (f *UptoSvmScheme) checkPendingDelegatedBinding(
+	ctx context.Context,
+	network x402.Network,
+	networkStr string,
+	channelID string,
+	payer string,
+	expectedIdentity string,
+) error {
+	record, err := f.channelStorage.Get(ctx, networkStr, channelID)
+	if err != nil {
+		return x402.NewSettleError(ErrDelegatedAuthStore, payer, network, "",
+			fmt.Sprintf("failed to read delegated auth binding: %s", err.Error()))
+	}
+	bound := ""
+	if record != nil {
+		bound = record.CallerIdentity
+	}
+	if bound != expectedIdentity {
+		return x402.NewSettleError(ErrDelegatedSettleUnauthenticated, payer, network, "",
+			"delegated settle is unauthenticated")
+	}
+	return nil
 }
 
 // authenticateDelegatedClaim authenticates a delegated claim that omitted

@@ -699,7 +699,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     // `exact`'s txKey.
     let depositKey: string | undefined;
     try {
-      depositKey = `upto:deposit:${requirements.network}:${transactionMessageHash(
+      depositKey = `upto:deposit:${requirements.network}:${p.channelId}:${transactionMessageHash(
         decodeTransactionFromPayload({ transaction: p.openTransaction }),
       )}`;
     } catch {
@@ -709,6 +709,16 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     if (depositKey) {
       const cachedDepositSignature = await this.pendingStore.get(depositKey);
       if (cachedDepositSignature) {
+        if (delegated || this.authorizerSigner !== undefined) {
+          const unauthenticated = await this.checkPendingDelegatedBinding(
+            payload,
+            requirements.network,
+            p.channelId,
+            p.from,
+            depositIdentity ?? "",
+          );
+          if (unauthenticated) return unauthenticated;
+        }
         // Remove before reconciling (rather than after) so a concurrent retry
         // of the same payload misses here instead of also reconciling: it
         // falls through to the settlementCache dedup check, which
@@ -769,7 +779,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
 
     // Decoding succeeded above (validateOpenAuthorization), so this recompute
     // (only needed if the earlier attempt above failed) can't throw.
-    depositKey ??= `upto:deposit:${requirements.network}:${transactionMessageHash(
+    depositKey ??= `upto:deposit:${requirements.network}:${p.channelId}:${transactionMessageHash(
       decodeTransactionFromPayload({ transaction: p.openTransaction }),
     )}`;
 
@@ -974,6 +984,16 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     const settlementKey = `upto:${requirements.network}:${p.channelId}`;
     const cachedClaimSignature = await this.pendingStore.get(settlementKey);
     if (cachedClaimSignature) {
+      if (hasVoucher && this.authorizerSigner !== undefined) {
+        const unauthenticated = await this.checkPendingDelegatedBinding(
+          payload,
+          requirements.network,
+          p.channelId,
+          p.from,
+          "",
+        );
+        if (unauthenticated) return unauthenticated;
+      }
       // Remove before reconciling (rather than after) so a concurrent retry
       // of the same payload misses here instead of also reconciling: it
       // falls through to the settlementCache dedup check, which
@@ -1572,6 +1592,47 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       return identity;
     } catch {
       return undefined;
+    }
+  }
+
+  /**
+   * Verify that the caller is allowed to reconcile a cached pending settle for
+   * `channelId`. Runs only after a `pendingStore` hit and before deleting the
+   * pending entry, so an unauthorized caller cannot observe or evict another
+   * project's pending settlement.
+   *
+   * @param payload - The payment payload
+   * @param network - The settlement network
+   * @param channelId - Channel PDA address
+   * @param payer - Payer address for error responses
+   * @param expectedIdentity - Caller identity expected in `channelStorage` (empty for non-delegated)
+   * @returns A failure response, or undefined when the caller matches the binding
+   */
+  private async checkPendingDelegatedBinding(
+    payload: PaymentPayload,
+    network: PaymentRequirements["network"],
+    channelId: string,
+    payer: string,
+    expectedIdentity: string,
+  ): Promise<SettleResponse | undefined> {
+    let record: PaymentChannelRecord | undefined;
+    try {
+      record = await this.channelStorage.get(network, channelId);
+    } catch (error) {
+      return {
+        success: false,
+        network: payload.accepted.network,
+        transaction: "",
+        errorReason: ERR_DELEGATED_AUTH_STORE,
+        errorMessage: `failed to read delegated auth binding: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        payer,
+      };
+    }
+    const bound = record?.callerIdentity ?? "";
+    if (bound !== expectedIdentity) {
+      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, payer);
     }
   }
 

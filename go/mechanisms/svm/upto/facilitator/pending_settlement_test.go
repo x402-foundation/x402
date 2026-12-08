@@ -274,3 +274,101 @@ func TestClaimSettle_PendingSettlementStore_MalformedSignatureDropsEntry(t *test
 	require.NoError(t, getErr)
 	assert.False(t, ok, "a malformed entry must be dropped, not retried forever")
 }
+
+func TestDepositSettle_PendingSettlementStore_DelegatedRejectsDifferentCallerAndPreservesPending(t *testing.T) {
+	caller := "project-a"
+	d := newDelegatedFixture(t, func(DelegatedSettleContext) (string, error) {
+		return caller, nil
+	})
+	d.signer.confirmErr = errors.New("rpc: confirmation timeout")
+
+	// Project A's delegated deposit times out into pendingStore, leaving
+	// channelStorage bound to project-a.
+	_, err := d.scheme.Settle(context.Background(), d.depositPayload(), d.fixture.requirements, nil)
+	var se *x402.SettleError
+	require.True(t, errors.As(err, &se))
+	require.Equal(t, ErrSettlementPending, se.ErrorReason)
+	pendingSig := se.Transaction
+	require.NotEmpty(t, pendingSig)
+
+	// Confirmation now succeeds onchain.
+	d.signer.confirmErr = nil
+
+	// Project B tries to reconcile Project A's pending deposit.
+	caller = "project-b"
+	_, err = d.scheme.Settle(context.Background(), d.depositPayload(), d.fixture.requirements, nil)
+	assert.Equal(t, ErrDelegatedSettleUnauthenticated, settleErrorReason(t, err))
+
+	// Pending entry must remain intact for Project A.
+	key := depositCacheKey(d.fixture.requirements.Network, d.fixture.channelID.String())
+	stored, ok, getErr := d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	require.True(t, ok)
+	assert.Equal(t, pendingSig, stored)
+
+	// A non-delegated downgrade attempt (dropping extra.receiverAuthorizer)
+	// must also be rejected without evicting Project A's pending entry.
+	downgradedReqs := d.fixture.requirements
+	downgradedReqs.Extra = map[string]interface{}{
+		"feePayer":   d.fixture.requirements.Extra["feePayer"],
+		"recentSlot": d.fixture.requirements.Extra["recentSlot"],
+	}
+	_, err = d.scheme.Settle(context.Background(), d.depositPayload(), downgradedReqs, nil)
+	assert.Equal(t, ErrDelegatedSettleUnauthenticated, settleErrorReason(t, err))
+	stored, ok, getErr = d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	require.True(t, ok)
+	assert.Equal(t, pendingSig, stored)
+
+	// Project A retries and reconciles cleanly.
+	caller = "project-a"
+	resp, err := d.scheme.Settle(context.Background(), d.depositPayload(), d.fixture.requirements, nil)
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, pendingSig, resp.Transaction)
+	_, ok, getErr = d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	assert.False(t, ok)
+}
+
+func TestClaimSettle_PendingSettlementStore_DelegatedRejectsForgedVoucherBypass(t *testing.T) {
+	caller := "project-a"
+	d := newDelegatedFixture(t, func(DelegatedSettleContext) (string, error) {
+		return caller, nil
+	})
+	d.openOnSend(t)
+
+	// Project A opens the delegated channel.
+	resp, err := d.scheme.Settle(context.Background(), d.depositPayload(), d.fixture.requirements, nil)
+	require.NoError(t, err)
+	require.True(t, resp.Success)
+
+	// Seed a pending claim for Project A's channel.
+	key := settlementCacheKey(d.fixture.requirements.Network, d.fixture.channelID.String())
+	priorSig := "3vZ9Q4mF1x1sVEnTkGqwKN1JcgmXCzXfDMz6WrPPBhKtNBbNaRiJ8CT9jkuoAJyGVUvHNNbCTUmzL6yEsSm4x9wp"
+	require.NoError(t, d.scheme.pendingStore.Set(context.Background(), key, priorSig))
+
+	// An unauthenticated caller supplies a dummy voucherSignature to skip
+	// authenticateDelegatedClaim and attempt to reconcile Project A's claim.
+	forgedClaim := d.fixture.withPayload(map[string]interface{}{
+		"type":             "claim",
+		"voucherSignature": "forged-voucher-sig",
+	})
+	_, err = d.scheme.Settle(context.Background(), forgedClaim, d.fixture.claimRequirements(1858), nil)
+	assert.Equal(t, ErrDelegatedSettleUnauthenticated, settleErrorReason(t, err))
+
+	// Pending entry must remain intact for Project A.
+	stored, ok, getErr := d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	require.True(t, ok)
+	assert.Equal(t, priorSig, stored)
+
+	// Project A retries without voucherSignature and reconciles cleanly.
+	resp, err = d.scheme.Settle(context.Background(), d.claimPayload(), d.fixture.claimRequirements(1858), nil)
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, priorSig, resp.Transaction)
+	_, ok, getErr = d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	assert.False(t, ok)
+}
