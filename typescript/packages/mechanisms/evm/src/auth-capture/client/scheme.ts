@@ -14,7 +14,11 @@ import type {
 } from "@x402/core/types";
 import type { ClientEvmSigner } from "../../signer";
 import { hexToBigInt } from "viem";
-import { AUTH_CAPTURE_SCHEME, resolveAuthCaptureDeployment } from "../constants";
+import {
+  AUTH_CAPTURE_SCHEME,
+  DEFAULT_MAX_CAPTURE_WINDOW_SECONDS,
+  resolveAuthCaptureDeployment,
+} from "../constants";
 import {
   computePayerAgnosticPaymentInfoHash,
   deriveBoundSalt,
@@ -29,6 +33,20 @@ import { findDefaultAsset } from "../../defaultAssets";
 import { getEvmChainId } from "../../utils";
 
 /**
+ * Client-side policy for {@link AuthCaptureEvmScheme}.
+ */
+export interface AuthCaptureClientOptions {
+  /**
+   * Longest window, in seconds from now, the client will accept for the server-announced
+   * `extra.captureDeadline`. Requirements beyond it are rejected before anything is signed.
+   * Must be a positive integer.
+   *
+   * @default DEFAULT_MAX_CAPTURE_WINDOW_SECONDS (7 days)
+   */
+  maxCaptureWindowSeconds?: number;
+}
+
+/**
  * Client-side implementation of the auth-capture scheme: derives the canonical
  * payer-agnostic PaymentInfo hash, signs an ERC-3009 ReceiveWithAuthorization
  * (default) or a Permit2 PermitTransferFrom against it, and returns a wire
@@ -38,12 +56,27 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
   readonly scheme = AUTH_CAPTURE_SCHEME;
   findDefaultAsset = findDefaultAsset;
 
+  private readonly maxCaptureWindowSeconds: number;
+
   /**
    * Construct a client-side auth-capture scheme bound to a specific signer.
    *
    * @param signer - Client-side signer that exposes `address` and `signTypedData`.
+   * @param options - Optional client policy (see {@link AuthCaptureClientOptions}).
+   * @throws If `options.maxCaptureWindowSeconds` is not a positive integer.
    */
-  constructor(private readonly signer: ClientEvmSigner) {}
+  constructor(
+    private readonly signer: ClientEvmSigner,
+    options?: AuthCaptureClientOptions,
+  ) {
+    const maxWindow = options?.maxCaptureWindowSeconds ?? DEFAULT_MAX_CAPTURE_WINDOW_SECONDS;
+    if (!Number.isSafeInteger(maxWindow) || maxWindow <= 0) {
+      throw new Error(
+        `maxCaptureWindowSeconds must be a positive integer number of seconds (got ${maxWindow})`,
+      );
+    }
+    this.maxCaptureWindowSeconds = maxWindow;
+  }
 
   /**
    * Build and sign an auth-capture payment payload for the given requirements.
@@ -86,8 +119,17 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
     if (!extra.feeRecipient) {
       throw new Error(`'feeRecipient' is required in payment requirements extra`);
     }
-    if (typeof extra.captureDeadline !== "number") {
+    if (!Number.isSafeInteger(extra.captureDeadline)) {
       throw new Error(`'captureDeadline' is required in payment requirements extra`);
+    }
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const captureWindowSeconds = extra.captureDeadline - nowSeconds;
+    if (captureWindowSeconds > this.maxCaptureWindowSeconds) {
+      throw new Error(
+        `'captureDeadline' is ${captureWindowSeconds}s from now, exceeding the ` +
+          `maximum capture window of ${this.maxCaptureWindowSeconds}s; funds could not be reclaimed ` +
+          `until then. Raise maxCaptureWindowSeconds on AuthCaptureEvmScheme to allow it.`,
+      );
     }
     if (typeof extra.refundDeadline !== "number") {
       throw new Error(`'refundDeadline' is required in payment requirements extra`);
@@ -110,7 +152,6 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
       throw new Error(`Invalid authCaptureEscrow in payment requirements extra`);
     }
     const maxAmount = requirements.amount;
-    const nowSeconds = Math.floor(Date.now() / 1000);
     const preApprovalExpiry = nowSeconds + requirements.maxTimeoutSeconds;
     const assetTransferMethod = extra.assetTransferMethod ?? "eip3009";
 
