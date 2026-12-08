@@ -8,6 +8,8 @@ import type {
   SchemeServerHooks,
 } from "@x402/core/types";
 import { findDefaultAsset } from "../../defaultAssets";
+import { authorizationKey } from "../../typedData";
+import type { DeliveryStore } from "../../settlement";
 import { NETWORKS } from "../../constants";
 import type { FacilitatorTronSigner, TimePolicy } from "../../types";
 import { checkTime, resolveTimePolicy } from "../../time";
@@ -15,6 +17,8 @@ import { normalizeAddress, uint256 } from "../../utils";
 import { validatePayment, validateRequirements } from "../../validation";
 
 export interface TronServerOptions extends TimePolicy {
+  /** Atomic, durable resource-delivery claims shared across routes and workers. */
+  deliveryStore: DeliveryStore;
   /** Bound remaining resource execution AND handoff, in seconds. Must be selected by the seller. */
   resourceProcessingSeconds: number;
   /** Fresh block timestamp reader for the route's network. Required before authorizing execution. */
@@ -46,6 +50,8 @@ export class ExactTronScheme implements SchemeNetworkServer {
       options.resourceProcessingSeconds < 0
     )
       throw new Error("Invalid resource processing budget");
+    if (!options.deliveryStore || typeof options.deliveryStore.claim !== "function")
+      throw new Error("TRON resource server requires an atomic deliveryStore");
     const policy = resolveTimePolicy(options);
     this.schemeHooks = {
       onBeforeVerify: async ctx => {
@@ -63,6 +69,44 @@ export class ExactTronScheme implements SchemeNetworkServer {
               )
             : "chain_time_unavailable";
           if (reason) return { abort: true, reason };
+        } catch (error) {
+          return {
+            abort: true,
+            reason: error instanceof Error ? error.message : "invalid_payload",
+          };
+        }
+      },
+      onAfterVerify: async ctx => {
+        if (!ctx.result.isValid) return;
+        try {
+          const terms = JSON.parse(JSON.stringify(ctx.requirements));
+          const payload = validatePayment(JSON.parse(JSON.stringify(ctx.paymentPayload)), terms);
+          const timing = options.getChainTime
+            ? await checkTime(
+                { getChainTime: options.getChainTime },
+                payload,
+                policy,
+                options.resourceProcessingSeconds,
+              )
+            : "chain_time_unavailable";
+          if (timing) return { abort: true, reason: timing };
+          let claimed = false;
+          try {
+            claimed = await options.deliveryStore.claim(authorizationKey(payload, terms));
+          } catch {
+            return { abort: true, reason: "delivery_store_unavailable" };
+          }
+          if (!claimed) return { abort: true, reason: "payment_already_used" };
+          // Durable claim latency also consumes the seller's budget. A failed final gate retains the claim.
+          const finalTiming = options.getChainTime
+            ? await checkTime(
+                { getChainTime: options.getChainTime },
+                payload,
+                policy,
+                options.resourceProcessingSeconds,
+              )
+            : "chain_time_unavailable";
+          if (finalTiming) return { abort: true, reason: finalTiming };
         } catch (error) {
           return {
             abort: true,
@@ -134,3 +178,6 @@ export class ExactTronScheme implements SchemeNetworkServer {
     return requirements;
   }
 }
+
+export { MemoryDeliveryStore } from "../../settlement";
+export type { DeliveryStore } from "../../settlement";

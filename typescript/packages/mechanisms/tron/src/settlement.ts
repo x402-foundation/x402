@@ -1,10 +1,13 @@
 import type { SettleResponse } from "@x402/core/types";
-import type { PreparedTransaction } from "./types";
+import type { PreparedTransaction, ConfirmationPolicy } from "./types";
 
 export interface SettlementRecord {
   fingerprint: string;
   prepared?: PreparedTransaction;
   result?: SettleResponse;
+  resultConfirmation?: ConfirmationPolicy;
+  submitters?: string[];
+  preBroadcastFailure?: boolean;
 }
 /** Durable implementations must provide atomic create across all workers.
  * Retain terminal records and locks until explicitly reconciled; never expire a pending claim.
@@ -57,5 +60,27 @@ export class MemorySettlementStore implements SettlementStore {
    */
   async delete(key: string): Promise<void> {
     this.records.delete(key);
+  }
+}
+
+/** Atomic delivery claims shared by every resource-server worker and paid route.
+ * A claimed authorization must never trigger a second business operation, including while settlement is pending.
+ */
+export interface DeliveryStore {
+  claim(key: string): Promise<boolean>;
+}
+
+/** Development-only resource-delivery claims; use durable atomic storage in production. */
+export class MemoryDeliveryStore implements DeliveryStore {
+  private readonly claims = new Set<string>();
+  /** Acquire a delivery authorization exactly once in this process.
+   *
+   * @param key - Network/contract/payer/nonce identity.
+   * @returns True only for the first delivery claim.
+   */
+  async claim(key: string): Promise<boolean> {
+    if (this.claims.has(key)) return false;
+    this.claims.add(key);
+    return true;
   }
 }

@@ -19,13 +19,14 @@ import type {
   TimePolicy,
   TransferMethod,
 } from "../../types";
-import { buildSettlementCall, buildTypedData } from "../../typedData";
+import { authorizationKey, buildSettlementCall, buildTypedData } from "../../typedData";
 import {
   normalizeAddress,
   normalizeTxID,
   publicAddress,
   stableJSON,
   uint256,
+  chainUint256,
   withinTimeout,
 } from "../../utils";
 import { validatePayment } from "../../validation";
@@ -105,16 +106,18 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
   /**
    * Validate terms, signature, chain time, account readiness and replay state.
    *
-   * @param payment - Client payment.
-   * @param requirements - Trusted server terms.
+   * @param inputPayment - Client payment.
+   * @param inputRequirements - Trusted server terms.
    * @returns Core verification response.
    */
   async verify(
-    payment: PaymentPayload,
-    requirements: PaymentRequirements,
+    inputPayment: PaymentPayload,
+    inputRequirements: PaymentRequirements,
   ): Promise<VerifyResponse> {
     let payer: string | undefined;
     try {
+      const payment = structuredClone(inputPayment);
+      const requirements = structuredClone(inputRequirements);
       const payload = validatePayment(payment, requirements);
       if (requirements.network !== this.signer.network)
         throw new Error("invalid_exact_tron_network_mismatch");
@@ -164,6 +167,8 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
         }
         if (simulation === "reverted") throw new Error("simulation_reverted");
       }
+      const finalTiming = await checkTime(this.signer, payload, this.policy);
+      if (finalTiming) throw new Error(finalTiming);
       return { isValid: true, payer };
     } catch (error) {
       return {
@@ -192,6 +197,19 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
       payload = validatePayment(paymentCopy, terms);
       if (terms.network !== this.signer.network)
         throw new Error("invalid_exact_tron_network_mismatch");
+      const address =
+        "authorization" in payload ? payload.authorization.from : payload.permit2Authorization.from;
+      let authenticated = false;
+      try {
+        authenticated = await this.signer.verifyTypedData({
+          ...buildTypedData(payload, terms),
+          address,
+          signature: payload.signature,
+        });
+      } catch {
+        /* An unverified request cannot access a prior outcome. */
+      }
+      if (authenticated !== true) throw new Error("invalid_exact_tron_payload_signature");
     } catch (error) {
       return {
         success: false,
@@ -200,17 +218,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
         errorReason: error instanceof Error ? error.message : "invalid_payload",
       };
     }
-    const tip = "authorization" in payload;
-    const from =
-      "authorization" in payload ? payload.authorization.from : payload.permit2Authorization.from;
-    const key = stableJSON([
-      terms.network,
-      tip ? normalizeAddress(terms.asset) : normalizeAddress(NETWORKS[terms.network].permit2),
-      normalizeAddress(from),
-      "authorization" in payload
-        ? payload.authorization.nonce.toLowerCase()
-        : uint256(payload.permit2Authorization.nonce, true).toString(),
-    ]);
+    const key = authorizationKey(payload, terms);
     const fingerprint = stableJSON([buildTypedData(payload, terms), terms]);
     const existing = this.inflight.get(key);
     if (existing) {
@@ -254,7 +262,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
         functionName: "balanceOf",
         args: [payer],
       });
-      if (uint256(String(balance)) < BigInt(requirements.amount)) return "insufficient_funds";
+      if (chainUint256(balance) < BigInt(requirements.amount)) return "insufficient_funds";
       if ("authorization" in payload) {
         const used = await this.signer.readContract({
           address: requirements.asset,
@@ -272,7 +280,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
           functionName: "allowance",
           args: [payer, permit2],
         });
-        if (uint256(String(allowance)) < BigInt(requirements.amount))
+        if (chainUint256(allowance) < BigInt(requirements.amount))
           return "permit2_allowance_required";
         const nonce = uint256(payload.permit2Authorization.nonce, true);
         const bitmap = await this.signer.readContract({
@@ -281,7 +289,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
           functionName: "nonceBitmap",
           args: [payer, (nonce >> 8n).toString()],
         });
-        if ((uint256(String(bitmap)) & (1n << (nonce & 255n))) !== 0n)
+        if ((chainUint256(bitmap) & (1n << (nonce & 255n))) !== 0n)
           return "invalid_transaction_state";
       }
     } catch {
@@ -325,6 +333,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
           };
         }
         let prepared;
+        const submitters = this.signer.getAddresses().map(publicAddress);
         try {
           prepared = await this.signer.prepareContract(buildSettlementCall(payload, requirements));
           prepared.txID = normalizeTxID(prepared.txID);
@@ -338,9 +347,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
             errorMessage: error instanceof Error ? error.message : "Preparation failed",
           };
         }
-        record = { fingerprint, prepared };
-        await store.update(key, record); // Failure here MUST prevent broadcast. Keep the claim for recovery.
-        // Recheck immediately before submission; preparation may have taken time.
+        // Preparing claims reveal no transaction to other workers. A failed preflight can still release this claim safely.
         const preflight = await this.verify(payment, requirements);
         if (!preflight.isValid) {
           await store.delete(key);
@@ -352,13 +359,34 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
             payer: preflight.payer,
           };
         }
+        record = { fingerprint, prepared, submitters };
+        await store.update(key, record);
+        // The original identity is now irrevocable. No subsequent path may delete this claim or build a replacement.
+        const finalPreflight = await this.verify(payment, requirements);
+        if (!finalPreflight.isValid) {
+          const result: SettleResponse = {
+            success: false,
+            network: requirements.network,
+            transaction: prepared.txID,
+            errorReason: finalPreflight.invalidReason,
+            payer: finalPreflight.payer,
+          };
+          record.result = result;
+          record.preBroadcastFailure = true;
+          try {
+            await store.update(key, record);
+          } catch {
+            /* The original prepared identity is already durable. */
+          }
+          return result;
+        }
         try {
           await withinTimeout(
             this.signer.broadcast(structuredClone(prepared)),
             this.broadcastTimeout,
           );
         } catch {
-          /* Includes lost responses: always reconcile the retained original txID. */
+          /* Lost responses are reconciled using the retained original txID. */
         }
       }
     }
@@ -366,15 +394,26 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
       throw new Error(
         "Authorization already claimed with different terms; reconcile the original transaction",
       );
-    if (record.result) return record.result;
-    if (!record.prepared)
+    if (
+      record.result &&
+      (record.preBroadcastFailure ||
+        record.resultConfirmation === "solidified" ||
+        (record.resultConfirmation === "included" && this.confirmation === "included"))
+    )
+      return record.result;
+    if (!record.prepared || !record.submitters)
       throw new Error(
         "Settlement preparation incomplete; recovery required before any resubmission",
       );
     const result = await this.reconcile(record, requirements, payload);
     if (result.errorReason !== "settlement_pending") {
       record.result = result;
-      await store.update(key, record);
+      record.resultConfirmation = this.confirmation;
+      try {
+        await store.update(key, record);
+      } catch {
+        /* Retained signed identity still permits safe reconciliation; preserve the observed txID. */
+      }
     }
     return result;
   }
@@ -402,7 +441,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
           this.signer.getReceipt(txID, this.confirmation),
           Math.max(1, deadline - Date.now()),
         );
-        const state = evaluateReceipt(info, txID, requirements, payer, this.signer.getAddresses());
+        const state = evaluateReceipt(info, txID, requirements, payer, record.submitters!);
         if (state !== "pending")
           return {
             success: state === "success",

@@ -177,15 +177,23 @@ export function createFacilitatorTronSigner(
     },
     async simulateContract(call) {
       const encoded = encodeCall(call);
-      const result = await tronWeb.transactionBuilder.triggerConstantContract(
-        call.address,
-        encoded.selector,
-        { callValue: 0 },
-        encoded.parameters as Parameters<
-          TronWeb["transactionBuilder"]["triggerConstantContract"]
-        >[3],
-        client.address,
+      // Inspect the raw node response before TronWeb's helper throws away execution messages.
+      const result = await tronWeb.fullNode.request<{
+        result?: { result?: boolean; message?: string };
+        constant_result?: string[];
+        transaction?: { ret?: { contractRet?: string }[] };
+      }>(
+        "wallet/triggerconstantcontract",
+        {
+          owner_address: "41" + normalizeAddress(client.address).slice(2),
+          contract_address: "41" + normalizeAddress(call.address).slice(2),
+          function_selector: encoded.selector,
+          parameter: encoded.data.slice(8),
+          call_value: 0,
+        },
+        "post",
       );
+      if (result.result?.message) return "reverted";
       if (result.result?.result === false) return "reverted";
       if (result.result?.result !== true || !Array.isArray(result.constant_result))
         return "unavailable";

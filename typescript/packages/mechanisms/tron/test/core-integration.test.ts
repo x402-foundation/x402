@@ -4,7 +4,7 @@ import { x402Client } from "@x402/core/client";
 import { x402ResourceServer } from "@x402/core/server";
 import { x402Facilitator } from "@x402/core/facilitator";
 import { ExactTronScheme as Client } from "../src/exact/client";
-import { ExactTronScheme as Server } from "../src/exact/server";
+import { ExactTronScheme as Server, MemoryDeliveryStore } from "../src/exact/server";
 import { ExactTronScheme as Facilitator } from "../src/exact/facilitator";
 import { createClientTronSigner, createFacilitatorTronSigner } from "../src/adapters";
 import { MemorySettlementStore } from "../src/settlement";
@@ -52,7 +52,14 @@ describe("official core integration", () => {
       getSupported: async () => facilitator.getSupported(),
       verify: (p, r) => facilitator.verify(p, r),
       settle: (p, r) => facilitator.settle(p, r),
-    }).register(TRON_NILE, new Server({ resourceProcessingSeconds: 20, getChainTime: time }));
+    }).register(
+      TRON_NILE,
+      new Server({
+        resourceProcessingSeconds: 20,
+        deliveryStore: new MemoryDeliveryStore(),
+        getChainTime: time,
+      }),
+    );
     await server.initialize();
     const accepts = await server.buildPaymentRequirements({
       scheme: "exact",
@@ -69,7 +76,15 @@ describe("official core integration", () => {
         accepts,
       });
     expect(payment.accepted.extra.assetTransferMethod).toBe("permit2");
-    expect(await server.verifyPayment(payment, accepts[0])).toMatchObject({ isValid: true, payer });
+    const verified = await Promise.all([
+      server.verifyPayment(payment, accepts[0]),
+      server.verifyPayment(payment, accepts[0]),
+    ]);
+    expect(verified.filter(result => result.isValid)).toHaveLength(1);
+    expect(verified.find(result => result.isValid)).toMatchObject({ payer });
+    expect(verified.find(result => !result.isValid)).toMatchObject({
+      invalidReason: "payment_already_used",
+    });
     expect(await server.settlePayment(payment, accepts[0])).toMatchObject({
       success: true,
       transaction: id,
@@ -78,6 +93,7 @@ describe("official core integration", () => {
   it("blocks resource work when the signed window cannot cover the seller budget", async () => {
     const server = new Server({
       resourceProcessingSeconds: 50,
+      deliveryStore: new MemoryDeliveryStore(),
       getChainTime: async () => ({
         timestamp: Math.floor(Date.now() / 1000),
         observedAt: Date.now(),

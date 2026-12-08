@@ -12,5 +12,5 @@ export type {
   TypedData,
   TimePolicy,
 } from "./types";
-export { MemorySettlementStore } from "./settlement";
-export type { SettlementStore, SettlementRecord } from "./settlement";
+export { MemoryDeliveryStore, MemorySettlementStore } from "./settlement";
+export type { DeliveryStore, SettlementStore, SettlementRecord } from "./settlement";

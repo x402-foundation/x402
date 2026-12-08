@@ -41,7 +41,25 @@ export function evaluateReceipt(
   )
     return "pending";
   if (!info.receipt?.result) return "pending";
-  if (info.receipt.result !== "SUCCESS") return "failure";
+  if (info.receipt.result !== "SUCCESS") {
+    const failures = [
+      "FAILED",
+      "REVERT",
+      "BAD_JUMP_DESTINATION",
+      "OUT_OF_MEMORY",
+      "PRECOMPILED_CONTRACT",
+      "STACK_TOO_SMALL",
+      "STACK_TOO_LARGE",
+      "ILLEGAL_OPERATION",
+      "STACK_OVERFLOW",
+      "OUT_OF_ENERGY",
+      "OUT_OF_TIME",
+      "JVM_STACK_OVER_FLOW",
+      "TRANSFER_FAILED",
+      "INVALID_CODE",
+    ];
+    return failures.includes(info.receipt.result) ? "failure" : "pending";
+  }
   if (!Array.isArray(info.log)) return "pending";
   const token = normalizeAddress(requirements.asset).slice(2);
   const from = normalizeAddress(payer).slice(2);
@@ -74,6 +92,8 @@ export function evaluateReceipt(
     if (src === from) {
       if (dst !== to || BigInt("0x" + amount) !== BigInt(requirements.amount)) return "failure";
       matches++;
+    } else if (src === to && BigInt("0x" + amount) > 0n) {
+      return "failure"; // A reversal/forwarding transfer contradicts the exact recipient effect.
     }
   }
   return matches === 1 ? "success" : "failure";

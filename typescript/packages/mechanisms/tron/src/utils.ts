@@ -116,3 +116,16 @@ export async function withinTimeout<T>(operation: Promise<T>, timeoutMs: number)
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+/** Parse a decoded chain uint256 without accepting rounded numbers or coercible objects.
+ *
+ * @param value - Decoded contract result.
+ * @returns Exact unsigned chain value.
+ */
+export function chainUint256(value: unknown): bigint {
+  if (typeof value === "bigint") return uint256(value.toString());
+  if (typeof value === "string") return uint256(value);
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return uint256(String(value));
+  throw new Error("chain_read_failed");
+}

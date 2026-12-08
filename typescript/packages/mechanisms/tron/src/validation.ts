@@ -32,7 +32,7 @@ export function validateRequirements(value: PaymentRequirements): TransferMethod
     if (!Number.isSafeInteger(value.maxTimeoutSeconds) || value.maxTimeoutSeconds <= 0)
       throw new Error("invalid_payment_requirements");
     const extra = record(value.extra ?? {});
-    const method = extra.assetTransferMethod ?? "tip3009";
+    const method = extra.assetTransferMethod === undefined ? "tip3009" : extra.assetTransferMethod;
     if (method !== "tip3009" && method !== "permit2")
       throw new Error("invalid_exact_tron_asset_transfer_method");
     if (extra.paymentFlow !== undefined && extra.paymentFlow !== "authorization")

@@ -104,3 +104,28 @@ export function buildSettlementCall(
     ],
   };
 }
+
+/** Scope a nonce to the original network, authorizing contract and payer.
+ *
+ * @param payload - Validated signed authorization.
+ * @param requirements - Trusted terms.
+ * @returns Shared replay identity for settlement and resource delivery stores.
+ */
+export function authorizationKey(
+  payload: ExactTronPayload,
+  requirements: PaymentRequirements,
+): string {
+  return JSON.stringify([
+    requirements.network,
+    "authorization" in payload ? "tip3009" : "permit2",
+    normalizeAddress(
+      "authorization" in payload ? requirements.asset : NETWORKS[requirements.network].permit2,
+    ),
+    normalizeAddress(
+      "authorization" in payload ? payload.authorization.from : payload.permit2Authorization.from,
+    ),
+    "authorization" in payload
+      ? payload.authorization.nonce.toLowerCase()
+      : uint256(payload.permit2Authorization.nonce, true).toString(),
+  ]);
+}

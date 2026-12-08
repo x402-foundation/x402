@@ -20016,13 +20016,6 @@ snapshots:
       react: 19.2.1
       use-sync-external-store: 1.4.0(react@19.2.1)
 
-  '@signinwithethereum/siwe@4.1.0(ethers@6.17.0(bufferutil@4.0.9)(utf-8-validate@5.0.10))(viem@2.48.11(bufferutil@4.0.9)(typescript@5.9.2)(utf-8-validate@5.0.10)(zod@4.6.7))':
-    dependencies:
-      '@signinwithethereum/siwe-parser': 4.1.0
-    optionalDependencies:
-      ethers: 6.17.0(bufferutil@4.0.9)(utf-8-validate@5.0.10)
-      viem: 2.48.11(bufferutil@4.0.9)(typescript@5.9.2)(utf-8-validate@5.0.10)(zod@4.6.7)
-
   bignumber.js@9.1.2: {}
 
   ethers@6.17.0(bufferutil@4.0.9)(utf-8-validate@5.0.10):
@@ -20060,4 +20053,3 @@ snapshots:
       - utf-8-validate
 
   validator@13.15.23: {}
-

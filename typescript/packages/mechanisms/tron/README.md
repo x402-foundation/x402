@@ -11,7 +11,7 @@ Register the mechanism with any official HTTP integration. The facilitator URL m
 ```typescript
 import { TronWeb } from "tronweb";
 import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
-import { TRON_NILE } from "@x402/tron";
+import { TRON_NILE, MemoryDeliveryStore } from "@x402/tron";
 import { ExactTronScheme } from "@x402/tron/exact/server";
 
 // Use an independent chain-time reader; a resource server needs no signing key.
@@ -26,6 +26,7 @@ const server = new x402ResourceServer(
   TRON_NILE,
   new ExactTronScheme({
     resourceProcessingSeconds: 20, // Bound this route's processing AND handoff time.
+    deliveryStore: new MemoryDeliveryStore(), // DEVELOPMENT ONLY; use a shared durable store.
     getChainTime,
   }),
 );
@@ -103,15 +104,19 @@ The TronWeb adapter checks submitting-account activation and conservatively requ
 - `solidified` uses TronWeb's `getTransactionInfo` (SolidityNode `walletsolidity/gettransactioninfobyid`). Optional `included` uses `getUnconfirmedTransactionInfo` (FullNode `wallet/gettransactioninfobyid`) and establishes inclusion only.
 - Success requires block inclusion, explicit `receipt.result = SUCCESS` and exactly one unambiguous transfer of the configured token, exact amount, payer and recipient. Complete contradictory evidence is terminal after the confirmation policy is met. Missing/incomplete evidence remains pending.
 
-### Durable storage and recovery
+### Delivery claims, durable storage and recovery
 
-**Production requires an operator-provided durable `SettlementStore`.** The bundled `MemorySettlementStore` loses replay/recovery records on restart and is only suitable for tests and development. Do not run multiple workers with independent in-memory stores.
+**Production requires operator-provided durable `DeliveryStore` and `SettlementStore` implementations.** A resource server must explicitly receive a delivery store, shared across every worker and paid route. After successful remote verification, it rechecks its remaining processing budget and atomically claims the network/contract/payer/nonce before allowing the handler. A second request returns `payment_already_used`, even while the first transaction is pending. Storage failures return `delivery_store_unavailable`; neither condition permits business execution. The gate also rechecks time after waiting for the durable claim. Claims are not released automatically after timeouts, handler failures or an uncertain handoff; reconcile business effects before any operator recovery. Do not expire a claim while its authorization or a previous delivery could still be acted upon.
 
-A store must implement atomic `create` across all workers, detached `get`, durable `update`, and `delete`. Claims are keyed by network, authorization contract, payer and nonce; updates retain the original terms and complete signed transaction. Writes must be durable before resolving. Do not expire a preparing or pending claim, and do not delete one after possible submission. Restrict access to stored signed transactions, which are broadcastable authorizations.
+**A delivery claim does not replace settlement tracking.** `/settle` reconciliation remains available without invoking another resource handler. The bundled `MemoryDeliveryStore` is only for single-process development.
+
+**Production settlement storage must be durable and atomic.** The bundled `MemorySettlementStore` loses replay/recovery records on restart and is only suitable for tests and development. Do not run multiple workers with independent in-memory stores.
+
+A store must implement atomic `create` across all workers, detached `get`, durable `update`, and `delete`. Claims are keyed by network, method, authorization contract, payer and nonce; updates retain the original terms, complete signed transaction and original submitting accounts. Cached terminal results record the observed confirmation level; an inclusion result never satisfies a later solidification request without observing SolidityNode. Writes must be durable before resolving. Do not expire a preparing or pending claim, and do not delete one after possible submission. Restrict access to stored signed transactions, which are broadcastable authorizations.
 
 A signed transaction and its locally derived txID are saved before the first broadcast. On timeout/lost response the facilitator returns `settlement_pending` with that original 64-character lowercase txID. Repeated `/settle` calls with the same authorization and terms only reconcile that transaction; they do not build or broadcast a replacement. Terminal outcomes remain associated with the same transaction. Receipt and broadcast waiting budgets include hanging transport calls.
 
-If a process stops with a `preparing` claim or storage cannot establish the original record, an infrastructure error is thrown. Recover that claim before another attempt; never turn this into an empty-ID pending response or blindly clear the claim. A crash after storing a signed transaction but before sending it also requires reconciliation/operator recovery; this SDK deliberately never auto-rebroadcasts stored transactions. Resource servers must not treat reconciliation of an earlier payment as authorization for another delivery.
+If a process stops with a `preparing` claim or storage cannot establish the original record, an infrastructure error is thrown. Recover that claim before another attempt; never turn this into an empty-ID pending response or blindly clear the claim. A crash after storing a signed transaction but before sending it also requires reconciliation/operator recovery; this SDK deliberately never auto-rebroadcasts stored transactions. The resource-server delivery gate prevents reconciliation of an earlier payment from authorizing another delivery. Once a prepared transaction has been exposed through durable storage, its identity is never released or replaced, including if the final pre-broadcast check fails; that failure preserves the known original txID.
 
 ### Validation
 
@@ -123,6 +128,7 @@ pnpm --filter @x402/tron build
 pnpm --filter @x402/tron test
 pnpm --filter @x402/tron lint:check
 pnpm --filter @x402/tron format:check
+pnpm --filter @x402/tron test:consumer
 ```
 
 Tests include real TIP-712 signatures and the official client/server/facilitator registries against deterministic RPC adapters. These are not live Nile settlement evidence. Use dedicated testnet accounts, explicit allowance, a funded submitting account and a durable store for a live test; inspect the original transaction in the required node view and retain the exact Transfer receipt.

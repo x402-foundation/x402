@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TronWeb } from "tronweb";
 import { ExactTronScheme as Client } from "../src/exact/client";
-import { ExactTronScheme as Server } from "../src/exact/server";
+import { ExactTronScheme as Server, MemoryDeliveryStore } from "../src/exact/server";
 import { normalizeAddress, normalizeSignature, uint256 } from "../src/utils";
 import { validateRequirements, validatePayment } from "../src/validation";
 import { TRON_NILE, NETWORKS, CURVE_ORDER } from "../src/constants";
@@ -29,6 +29,14 @@ describe("TRON exact wire validation", () => {
     expect(() =>
       normalizeSignature("0x" + "01".padStart(64, "0") + (CURVE_ORDER - 1n).toString(16) + "1b"),
     ).toThrow();
+  });
+  it("defaults only an omitted transfer method, rejecting explicit null", () => {
+    expect(() =>
+      validateRequirements({
+        ...requirements,
+        extra: { assetTransferMethod: null, name: "Example", version: "1" },
+      }),
+    ).toThrow("invalid_exact_tron_asset_transfer_method");
   });
   it("binds accepted terms and rejects both authorization shapes", () => {
     const p = tipPayload();
@@ -101,7 +109,10 @@ describe("client and resource server", () => {
     );
   });
   it("prices USDT exactly and enforces the advertised method", async () => {
-    const server = new Server({ resourceProcessingSeconds: 20 });
+    const server = new Server({
+      resourceProcessingSeconds: 20,
+      deliveryStore: new MemoryDeliveryStore(),
+    });
     expect(await server.parsePrice("$0.10", TRON_NILE)).toMatchObject({
       amount: "100000",
       extra: { assetTransferMethod: "permit2" },
