@@ -329,7 +329,7 @@ func checkManagedDelegatedCaller(
 	}
 	announced, _ := requirements.Extra["refundAuthorizer"].(string)
 	requireExisting := !isDeposit && announced == ""
-	return checkDelegatedChannelCaller(deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
+	return checkDelegatedChannelCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               step,
 		ChannelId:          channelId,
@@ -622,7 +622,7 @@ func settleManagedRefund(
 	// Check the caller before touching the channel lock so unauthenticated
 	// callers cannot release it. checkRefundConsent re-checks under the lock.
 	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepRefund, raw.ChannelConfig, channelId, raw.Amount, payment, requirements, fctx, false, false); authErr != "" {
-		if announced, _ := requirements.Extra["refundAuthorizer"].(string); announced == "" {
+		if announced, _ := requirements.Extra["refundAuthorizer"].(string); announced == "" && authErr != ErrVoucherStoreUnavailable {
 			authErr = ErrRefundAuthorizerSignature
 		}
 		return failSettle(requirements, authErr), nil

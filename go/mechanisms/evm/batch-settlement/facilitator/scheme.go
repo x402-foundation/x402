@@ -530,7 +530,7 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedVerifyCaller(
 	if bindErr := batchsettlement.ChannelIdBindingError(channelConfig, channelId, requirements.Network); bindErr != "" {
 		return bindErr
 	}
-	return checkDelegatedChannelCaller(f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+	return checkDelegatedChannelCaller(ctx, f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               DelegatedSettleStepVerify,
 		ChannelId:          channelId,
@@ -637,7 +637,7 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedRefundCaller(
 	}
 	if raw.RefundAuthorizerSignature != "" {
 		if f.resolveCallerIdentity != nil && usesDelegatedAuthorizer(f.authorizerSigner, raw.ChannelConfig) {
-			return checkDelegatedChannelCaller(f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+			return checkDelegatedChannelCaller(ctx, f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
 				Ctx:                ctx,
 				Step:               DelegatedSettleStepRefund,
 				ChannelId:          raw.Voucher.ChannelId,

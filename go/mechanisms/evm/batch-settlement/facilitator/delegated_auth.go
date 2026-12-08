@@ -55,6 +55,7 @@ func resolveDelegatedCaller(
 }
 
 func checkDelegatedChannelCaller(
+	ctx context.Context,
 	resolve ResolveCallerIdentity,
 	store storage.DelegatedAuthStore,
 	dctx DelegatedSettleContext,
@@ -69,7 +70,7 @@ func checkDelegatedChannelCaller(
 		return reason
 	}
 	return checkDelegatedChannelBinding(
-		withDelegatedSettleStep(dctx.Ctx, dctx.Step),
+		withDelegatedSettleStep(ctx, dctx.Step),
 		store,
 		dctx.ChannelId,
 		dctx.Network,

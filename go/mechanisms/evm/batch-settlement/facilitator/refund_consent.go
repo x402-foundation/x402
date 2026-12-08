@@ -65,7 +65,7 @@ func CheckDelegatedRefundConsent(
 		return checkRefundCallerIdentity(ctx, deps, payment, raw, refund.Amount, requirements, fctx)
 	}
 	if deps.ResolveCallerIdentity != nil {
-		if authErr := checkDelegatedChannelCaller(deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
+		if authErr := checkDelegatedChannelCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
 			Ctx:                ctx,
 			Step:               DelegatedSettleStepRefund,
 			ChannelId:          raw.Voucher.ChannelId,
@@ -123,7 +123,7 @@ func checkRefundCallerIdentity(
 	if deps.ResolveCallerIdentity == nil || deps.DelegatedAuthStore == nil {
 		return ErrRefundAuthorizerSignature
 	}
-	if reason := checkDelegatedChannelCaller(deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
+	if reason := checkDelegatedChannelCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               DelegatedSettleStepRefund,
 		ChannelId:          raw.Voucher.ChannelId,
@@ -134,6 +134,9 @@ func checkRefundCallerIdentity(
 		Requirements:       requirements,
 		FacilitatorContext: fctx,
 	}, true, true); reason != "" {
+		if reason == ErrVoucherStoreUnavailable {
+			return reason
+		}
 		return ErrRefundAuthorizerSignature
 	}
 	return ""

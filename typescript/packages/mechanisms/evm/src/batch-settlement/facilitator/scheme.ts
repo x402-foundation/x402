@@ -137,7 +137,9 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
     this.config = {
       eip6492AllowedFactories: config?.eip6492AllowedFactories ?? [],
-      delegatedRefund: Boolean(config?.delegatedRefund || config?.resolveCallerIdentity),
+      delegatedRefund: Boolean(
+        authorizerSigner && (config?.delegatedRefund || config?.resolveCallerIdentity),
+      ),
     };
     this.pendingStore = config?.pendingSettlementStore ?? new InMemoryPendingSettlementStore();
     if (config?.resolveCallerIdentity && config.delegatedAuthStore) {
@@ -582,7 +584,10 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
       true,
     );
     if (callerErr) {
-      return hasRefundSig ? callerErr : Errors.ErrRefundAuthorizerSignature;
+      if (hasRefundSig || callerErr === Errors.ErrVoucherStoreUnavailable) {
+        return callerErr;
+      }
+      return Errors.ErrRefundAuthorizerSignature;
     }
     return undefined;
   }

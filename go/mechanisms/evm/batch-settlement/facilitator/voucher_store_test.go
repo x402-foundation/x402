@@ -1363,8 +1363,8 @@ func TestSettleManaged_RefundDelegatedAuthLookupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Success || resp.ErrorReason != ErrRefundAuthorizerSignature {
-		t.Fatalf("got %+v", resp)
+	if resp.Success || resp.ErrorReason != ErrVoucherStoreUnavailable {
+		t.Fatalf("got %+v, want %s", resp, ErrVoucherStoreUnavailable)
 	}
 }
 
