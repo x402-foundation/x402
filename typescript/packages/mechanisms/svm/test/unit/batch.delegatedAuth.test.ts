@@ -832,7 +832,10 @@ describe("batch-settlement delegated receiver authorization", () => {
       type: "voucher" as const,
       voucher: await signedVoucher(opened.channelId, 1_000n),
     };
-    const vResp = await scheme.verify({ accepted: req, payload: voucherPayload, x402Version: 2 }, req);
+    const vResp = await scheme.verify(
+      { accepted: req, payload: voucherPayload, x402Version: 2 },
+      req,
+    );
     expect(vResp.isValid).toBe(true);
 
     await storage.recordOpen(

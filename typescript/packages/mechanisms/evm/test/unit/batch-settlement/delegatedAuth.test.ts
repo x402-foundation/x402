@@ -326,7 +326,10 @@ describe("InMemoryDelegatedAuthStore", () => {
       receiver: RECEIVER,
       openToken: "open-b",
     });
-    const many = await store.getMany([channelId.toUpperCase(), channelIdB, channelIdMissing], NETWORK);
+    const many = await store.getMany(
+      [channelId.toUpperCase(), channelIdB, channelIdMissing],
+      NETWORK,
+    );
     expect(many.size).toBe(2);
     expect(many.get(channelId.toLowerCase())?.callerIdentity).toBe("project-a");
     expect(many.get(channelId.toLowerCase())?.openToken).toBeUndefined();
@@ -703,10 +706,7 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     expect(await pendingStore.get(cacheKey)).toBe(`0x${"ef".repeat(32)}`);
 
     // Cross-channel signature confusion: project-b pairs project-a's signature with project-b's own channelId.
-    const ownCfg = buildChannelConfig(
-      authorizer.address,
-      `0x${"99".repeat(32)}` as `0x${string}`,
-    );
+    const ownCfg = buildChannelConfig(authorizer.address, `0x${"99".repeat(32)}` as `0x${string}`);
     const ownCid = computeChannelIdForNetwork(ownCfg, NETWORK);
     await store2.bind({
       channelId: ownCid,
@@ -794,7 +794,10 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     const reqs = makeRequirements(authorizer.address);
     const store = new InMemoryDelegatedAuthStore();
 
-    const selfCfg = buildChannelConfig("0x2222222222222222222222222222222222222222", `0x${"51".repeat(32)}`);
+    const selfCfg = buildChannelConfig(
+      "0x2222222222222222222222222222222222222222",
+      `0x${"51".repeat(32)}`,
+    );
     const selfCid = computeChannelIdForNetwork(selfCfg, NETWORK);
 
     const ownDelegatedCfg = buildChannelConfig(authorizer.address, `0x${"52".repeat(32)}`);

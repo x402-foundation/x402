@@ -84,7 +84,11 @@ export function usesDelegatedAuthorizer(
   authorizerSigner: AuthorizerSigner | undefined,
   config: ChannelConfig,
 ): boolean {
-  if (!authorizerSigner || !isAddress(config.receiverAuthorizer) || !isAddress(authorizerSigner.address)) {
+  if (
+    !authorizerSigner ||
+    !isAddress(config.receiverAuthorizer) ||
+    !isAddress(authorizerSigner.address)
+  ) {
     return false;
   }
   return isAddressEqual(config.receiverAuthorizer, authorizerSigner.address);

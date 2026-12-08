@@ -1,9 +1,6 @@
 import type { FacilitatorContext, Network, PaymentRequirements } from "@x402/core/types";
 
-import type {
-  PaymentChannelRecord,
-  PaymentChannelStorage,
-} from "../../payment-channels/storage";
+import type { PaymentChannelRecord, PaymentChannelStorage } from "../../payment-channels/storage";
 import { BatchError } from "../errors";
 import {
   delegatedIdentityForOpen,
@@ -25,11 +22,7 @@ export interface DelegatedCallerGate {
     payer: string,
     network: Network,
     context?: FacilitatorContext,
-  ): (
-    channelId: string,
-    receiverAuthorizer: string,
-    requireIfDelegated: boolean,
-  ) => Promise<void>;
+  ): (channelId: string, receiverAuthorizer: string, requireIfDelegated: boolean) => Promise<void>;
   checkDepositReplay(
     validated: ValidatedDeposit,
     requirements: PaymentRequirements,
@@ -126,12 +119,7 @@ export function createDelegatedCallerGate(
         checks.map(c => c.channelId),
       );
       for (const c of checks) {
-        validateBinding(
-          records.get(c.channelId),
-          identity,
-          c.requireExisting,
-          c.requireExisting,
-        );
+        validateBinding(records.get(c.channelId), identity, c.requireExisting, c.requireExisting);
       }
       return;
     }
@@ -194,18 +182,16 @@ export function createDelegatedCallerGate(
   };
 
   return {
-    forVerify:
-      (payer, network, context) =>
-      (channelId, receiverAuthorizer, requireIfDelegated) =>
-        checkStep(
-          "verify",
-          channelId,
-          receiverAuthorizer,
-          payer,
-          network,
-          requireIfDelegated,
-          context,
-        ),
+    forVerify: (payer, network, context) => (channelId, receiverAuthorizer, requireIfDelegated) =>
+      checkStep(
+        "verify",
+        channelId,
+        receiverAuthorizer,
+        payer,
+        network,
+        requireIfDelegated,
+        context,
+      ),
     checkDepositReplay: (validated, requirements, context) =>
       checkStep(
         "deposit",

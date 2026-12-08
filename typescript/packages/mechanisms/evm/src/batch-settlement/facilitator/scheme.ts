@@ -476,9 +476,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
       return undefined;
     }
     let uniqueChannels: Map<string, string> | undefined;
-    let firstChecked:
-      | { channelId: `0x${string}`; payer: string; amount: string }
-      | undefined;
+    let firstChecked: { channelId: `0x${string}`; payer: string; amount: string } | undefined;
 
     for (const claim of claimPayload.claims) {
       const requireExisting =
