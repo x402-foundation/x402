@@ -267,7 +267,17 @@ The `authorization` flow remains the default. Clients prefer `authorization` whe
 
     x402Client := x402.Newx402Client().
         Register("eip155:*", exactevm.NewExactEvmScheme(evmSigner, nil)).
-        Register("solana:*", exactsvm.NewExactSvmScheme(svmSigner))
+        Register("solana:*", exactsvm.NewExactSvmScheme(svmSigner,
+            // Optional: SVM-specific client config
+            // &svm.ClientConfig{
+            //     // ComputeUnitPriceMicroLamports sets the priority fee on exact payment
+            //     // transactions. Nil uses the default (1000 microlamports); 0 pays no
+            //     // priority fee. The facilitator rejects a price above its
+            //     // MaxPriorityFeeMicroLamports.
+            //     // ComputeUnitPriceMicroLamports: nil,
+            //     // TransactionVersions: []int{0}, // restrict to version-0 only
+            // },
+        ))
     ```
   </Tab>
   <Tab title="Python">
