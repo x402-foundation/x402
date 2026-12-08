@@ -184,7 +184,9 @@ func VerifyManaged(
 	if batchsettlement.IsRefundPayload(raw) {
 		verifyAmount = ""
 	}
-	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVerify, channelConfig, voucher.ChannelId, verifyAmount, payload, requirements, fctx, batchsettlement.IsDepositPayload(raw), false); authErr != "" {
+	isDeposit := batchsettlement.IsDepositPayload(raw)
+	hasBinding, authErr := checkManagedDelegatedCallerWithStatus(ctx, deps, DelegatedSettleStepVerify, channelConfig, voucher.ChannelId, verifyAmount, payload, requirements, fctx, isDeposit, false)
+	if authErr != "" {
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: payer}, nil
 	}
 
@@ -210,6 +212,9 @@ func VerifyManaged(
 	if getErr != nil {
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrRpcReadFailed, Payer: payer}, nil
 	}
+	if isDeposit && deps.ResolveCallerIdentity != nil && !hasBinding && stored != nil {
+		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrDelegatedSettleUnauthenticated, Payer: payer}, nil
+	}
 
 	verified, verifyErr := verifyManagedPayload(ctx, deps, payload, vp, requirements, fctx, stored, clearance)
 	if impl := storage.RethrowLockImplementationError(verifyErr); impl != nil {
@@ -221,6 +226,9 @@ func VerifyManaged(
 	if !verified.IsValid {
 		mirrorWithdrawalPending(ctx, deps, channelId, verified.InvalidReason, verified.Extra)
 		return verified, nil
+	}
+	if isDeposit && deps.ResolveCallerIdentity != nil && !hasBinding && isVerifyExtraChannelOpen(verified.Extra) {
+		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrDelegatedSettleUnauthenticated, Payer: payer}, nil
 	}
 
 	onchainClaimed, claimedOk := readExtraTotalClaimed(verified.Extra)
@@ -319,17 +327,34 @@ func checkManagedDelegatedCaller(
 	isDeposit bool,
 	checkBinding bool,
 ) string {
+	_, reason := checkManagedDelegatedCallerWithStatus(ctx, deps, step, channelConfig, channelId, amount, payment, requirements, fctx, isDeposit, checkBinding)
+	return reason
+}
+
+func checkManagedDelegatedCallerWithStatus(
+	ctx context.Context,
+	deps VoucherStoreDeps,
+	step DelegatedSettleStep,
+	channelConfig batchsettlement.ChannelConfig,
+	channelId string,
+	amount string,
+	payment types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	fctx *x402.FacilitatorContext,
+	isDeposit bool,
+	checkBinding bool,
+) (bool, string) {
 	if deps.ResolveCallerIdentity == nil {
-		return ""
+		return false, ""
 	}
 	if checkBinding {
 		if bindErr := batchsettlement.ChannelIdBindingError(channelConfig, channelId, requirements.Network); bindErr != "" {
-			return bindErr
+			return false, bindErr
 		}
 	}
 	announced, _ := requirements.Extra["refundAuthorizer"].(string)
 	requireExisting := !isDeposit && announced == ""
-	return checkDelegatedChannelCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
+	return checkDelegatedChannelCallerWithStatus(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               step,
 		ChannelId:          channelId,
@@ -524,6 +549,13 @@ func settleManagedDeposit(
 		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
 	}
 	if identity != "" {
+		stored, getErr := deps.Storage.Get(ctx, channelId)
+		if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
+			return nil, impl
+		}
+		if getErr != nil {
+			return failSettle(requirements, ErrVoucherStoreUnavailable), nil
+		}
 		if authErr := checkDelegatedChannelBinding(
 			withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
 			deps.DelegatedAuthStore,
@@ -531,7 +563,7 @@ func settleManagedDeposit(
 			requirements.Network,
 			identity,
 			true,
-			false,
+			stored != nil,
 		); authErr != "" {
 			return failSettle(requirements, authErr), nil
 		}

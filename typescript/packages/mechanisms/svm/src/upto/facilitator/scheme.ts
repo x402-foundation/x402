@@ -964,14 +964,11 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const hasVoucher = typeof p.voucherSignature === "string" && p.voucherSignature.length > 0;
+    let delegatedClaimExpired = false;
     if (!hasVoucher) {
-      const unauthenticated = await this.authenticateDelegatedClaim(
-        payload,
-        requirements,
-        p,
-        context,
-      );
-      if (unauthenticated) return unauthenticated;
+      const auth = await this.authenticateDelegatedClaim(payload, requirements, p, context);
+      if ("error" in auth) return auth.error;
+      delegatedClaimExpired = auth.expired;
     }
 
     // Pending-settlement fast path: a prior claim settle for this exact
@@ -984,13 +981,35 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     const settlementKey = `upto:${requirements.network}:${p.channelId}`;
     const cachedClaimSignature = await this.pendingStore.get(settlementKey);
     if (cachedClaimSignature) {
-      if (hasVoucher && this.authorizerSigner !== undefined) {
+      if (
+        hasVoucher &&
+        (this.isDelegatedSettle(requirements) || this.authorizerSigner !== undefined)
+      ) {
+        const delegated = this.isDelegatedSettle(requirements);
+        let expectedIdentity = "";
+        if (delegated) {
+          const identity = await this.resolveDelegatedCallerIdentity({
+            step: "claim",
+            channelId: p.channelId,
+            network: requirements.network,
+            payer: p.from,
+            amount: requirements.amount,
+            expiresAt: p.expiresAt,
+            payload,
+            requirements,
+            facilitatorContext: context,
+          });
+          if (!identity) {
+            return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
+          }
+          expectedIdentity = identity;
+        }
         const unauthenticated = await this.checkPendingDelegatedBinding(
           payload,
           requirements.network,
           p.channelId,
           p.from,
-          "",
+          expectedIdentity,
         );
         if (unauthenticated) return unauthenticated;
       }
@@ -1016,6 +1035,10 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         amount: actual.toString(),
         payer: p.from,
       };
+    }
+
+    if (delegatedClaimExpired) {
+      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
     }
 
     let channelConfig: UptoSvmPaymentChannelConfig;
@@ -1639,22 +1662,24 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
   /**
    * Authenticate a delegated claim that omitted `voucherSignature`.
    * Runs before the pending-settlement fast path and any RPC.
+   * Returns `{ expired }` on success so callers can still reconcile an in-flight
+   * pending transaction for the verified owner.
    *
    * @param payload - The payment payload
    * @param requirements - Claim requirements
    * @param p - Typed upto payload
    * @param context - Facilitator extensions
-   * @returns A failure response, or undefined when the caller matches the binding
+   * @returns A failure response wrapped in `{ error }`, or `{ expired }` when ownership matches
    */
   private async authenticateDelegatedClaim(
     payload: PaymentPayload,
     requirements: PaymentRequirements,
     p: UptoSvmPayloadV2,
     context?: FacilitatorContext,
-  ): Promise<SettleResponse | undefined> {
+  ): Promise<{ expired: boolean } | { error: SettleResponse }> {
     const authorizerSigner = this.authorizerSigner;
     if (!authorizerSigner) {
-      return this.settleFailure(payload, ERR_AUTHORIZER_NOT_CONFIGURED, p.from);
+      return { error: this.settleFailure(payload, ERR_AUTHORIZER_NOT_CONFIGURED, p.from) };
     }
     const extraAuthorizer = requirements.extra?.receiverAuthorizer;
     if (
@@ -1662,7 +1687,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       p.authorizedSigner !== extraAuthorizer ||
       extraAuthorizer !== authorizerSigner.address
     ) {
-      return this.settleFailure(payload, ERR_AUTHORIZER_ADDRESS_MISMATCH, p.from);
+      return { error: this.settleFailure(payload, ERR_AUTHORIZER_ADDRESS_MISMATCH, p.from) };
     }
 
     const identity = await this.resolveDelegatedCallerIdentity({
@@ -1677,28 +1702,29 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       facilitatorContext: context,
     });
     if (!identity) {
-      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
+      return { error: this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from) };
     }
     let record: PaymentChannelRecord | undefined;
     try {
       record = await this.channelStorage.get(requirements.network, p.channelId);
     } catch (error) {
       return {
-        success: false,
-        network: payload.accepted.network,
-        transaction: "",
-        errorReason: ERR_DELEGATED_AUTH_STORE,
-        errorMessage: `failed to read delegated auth binding: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        payer: p.from,
+        error: {
+          success: false,
+          network: payload.accepted.network,
+          transaction: "",
+          errorReason: ERR_DELEGATED_AUTH_STORE,
+          errorMessage: `failed to read delegated auth binding: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          payer: p.from,
+        },
       };
     }
-    const expiresAt = record?.expiresAt ?? 0;
-    const expired = expiresAt <= Math.floor(Date.now() / 1000);
-    if (!record || expired || record.callerIdentity !== identity) {
-      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
+    if (!record || record.callerIdentity !== identity) {
+      return { error: this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from) };
     }
+    return { expired: record.expiresAt <= Math.floor(Date.now() / 1000) };
   }
 
   /**

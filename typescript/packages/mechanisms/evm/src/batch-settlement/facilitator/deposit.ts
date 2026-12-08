@@ -398,6 +398,54 @@ function depositSettlementCacheKey(
 }
 
 /**
+ * Returns whether onchain channel state reflects an already-open channel (top-up)
+ * rather than a brand-new channel open.
+ *
+ * @param state - Onchain channel state read prior to deposit.
+ * @returns `true` if any channel state field is non-zero.
+ */
+export function isChannelAlreadyOpen(state: ChannelState | undefined): boolean {
+  if (!state) {
+    return false;
+  }
+  return (
+    state.balance > 0n ||
+    state.totalClaimed > 0n ||
+    state.withdrawRequestedAt !== 0 ||
+    state.refundNonce > 0n
+  );
+}
+
+/**
+ * Returns whether a verify response's flat `extra` map reflects an already-open channel.
+ *
+ * @param extra - `VerifyResponse.extra` from `verifyDeposit`.
+ * @returns `true` if any serialized channel state field is non-zero.
+ */
+export function isVerifyExtraChannelOpen(extra: Record<string, unknown> | undefined): boolean {
+  if (!extra) {
+    return false;
+  }
+  for (const key of ["balance", "totalClaimed", "refundNonce"] as const) {
+    const val = extra[key];
+    if (typeof val === "string" && val.length > 0) {
+      try {
+        if (BigInt(val) > 0n) {
+          return true;
+        }
+      } catch {
+        // ignore malformed values
+      }
+    }
+  }
+  const wd = extra.withdrawRequestedAt;
+  if (typeof wd === "number" && wd !== 0) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Handles a `PendingSettlementStore` cache hit for {@link settleDeposit}: a
  * prior call already broadcast `cachedTx` (its nonce/signature is now
  * consumed onchain, so re-broadcasting is not an option) but couldn't
@@ -625,19 +673,43 @@ export async function settleDeposit(
     }
 
     if (delegated) {
-      openToken = depositOpenToken(cacheKey ?? "");
-      const bound = await bindDelegatedAuthForDeposit(
-        delegated,
-        openToken,
-        voucher.channelId,
-        requirements.network,
-        payer,
-        config.receiver,
-      );
-      if (!bound.ok) {
-        return bound.response;
+      if (isChannelAlreadyOpen(verified.preState)) {
+        const authErr = await checkDelegatedChannelBinding(
+          delegated.store,
+          voucher.channelId,
+          requirements.network,
+          delegated.callerIdentity,
+          true,
+          true,
+        );
+        if (authErr) {
+          return {
+            success: false,
+            errorReason: authErr,
+            errorMessage:
+              authErr === Errors.ErrDelegatedSettleUnauthenticated
+                ? "delegated deposit settle is unauthenticated"
+                : authErr,
+            transaction: "",
+            network: requirements.network,
+            payer,
+          };
+        }
+      } else {
+        openToken = depositOpenToken(cacheKey ?? "");
+        const bound = await bindDelegatedAuthForDeposit(
+          delegated,
+          openToken,
+          voucher.channelId,
+          requirements.network,
+          payer,
+          config.receiver,
+        );
+        if (!bound.ok) {
+          return bound.response;
+        }
+        shouldRevertBinding = bound.created;
       }
-      shouldRevertBinding = bound.created;
     }
 
     // ERC-6492 counterfactual deposit: deploy the undeployed wallet (gated by the factory

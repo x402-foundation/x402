@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	solana "github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels"
 )
 
 // Exercises the PendingSettlementStore fast path wired into UptoSvmScheme's
@@ -348,8 +350,9 @@ func TestClaimSettle_PendingSettlementStore_DelegatedRejectsForgedVoucherBypass(
 	priorSig := "3vZ9Q4mF1x1sVEnTkGqwKN1JcgmXCzXfDMz6WrPPBhKtNBbNaRiJ8CT9jkuoAJyGVUvHNNbCTUmzL6yEsSm4x9wp"
 	require.NoError(t, d.scheme.pendingStore.Set(context.Background(), key, priorSig))
 
-	// An unauthenticated caller supplies a dummy voucherSignature to skip
+	// Another caller supplies a dummy voucherSignature to skip
 	// authenticateDelegatedClaim and attempt to reconcile Project A's claim.
+	caller = "project-b"
 	forgedClaim := d.fixture.withPayload(map[string]interface{}{
 		"type":             "claim",
 		"voucherSignature": "forged-voucher-sig",
@@ -364,6 +367,7 @@ func TestClaimSettle_PendingSettlementStore_DelegatedRejectsForgedVoucherBypass(
 	assert.Equal(t, priorSig, stored)
 
 	// Project A retries without voucherSignature and reconciles cleanly.
+	caller = "project-a"
 	resp, err = d.scheme.Settle(context.Background(), d.claimPayload(), d.fixture.claimRequirements(1858), nil)
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
@@ -371,4 +375,74 @@ func TestClaimSettle_PendingSettlementStore_DelegatedRejectsForgedVoucherBypass(
 	_, ok, getErr = d.scheme.pendingStore.Get(context.Background(), key)
 	require.NoError(t, getErr)
 	assert.False(t, ok)
+}
+
+func TestClaimSettle_PendingSettlementStore_DelegatedWithVoucherRejectsMissingBinding(t *testing.T) {
+	caller := "project-a"
+	d := newDelegatedFixture(t, func(DelegatedSettleContext) (string, error) {
+		return caller, nil
+	})
+
+	// Seed a pending claim without any stored channel binding.
+	key := settlementCacheKey(d.fixture.requirements.Network, d.fixture.channelID.String())
+	priorSig := "3vZ9Q4mF1x1sVEnTkGqwKN1JcgmXCzXfDMz6WrPPBhKtNBbNaRiJ8CT9jkuoAJyGVUvHNNbCTUmzL6yEsSm4x9wp"
+	require.NoError(t, d.scheme.pendingStore.Set(context.Background(), key, priorSig))
+
+	claimWithVoucher := d.fixture.withPayload(map[string]interface{}{
+		"type":             "claim",
+		"voucherSignature": "dummy-voucher-sig",
+	})
+	_, err := d.scheme.Settle(context.Background(), claimWithVoucher, d.fixture.claimRequirements(1858), nil)
+	assert.Equal(t, ErrDelegatedSettleUnauthenticated, settleErrorReason(t, err))
+
+	// Pending entry must remain untouched when binding is missing.
+	stored, ok, getErr := d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	require.True(t, ok)
+	assert.Equal(t, priorSig, stored)
+}
+
+func TestClaimSettle_PendingSettlementStore_DelegatedReconcilesAfterExpiry(t *testing.T) {
+	caller := "project-a"
+	d := newDelegatedFixture(t, func(DelegatedSettleContext) (string, error) {
+		return caller, nil
+	})
+
+	// Store an already-expired delegated channel binding owned by project-a.
+	_, err := d.scheme.channelStorage.RecordOpen(context.Background(), paymentchannels.PaymentChannelRecord{
+		Network:        d.fixture.requirements.Network,
+		ChannelID:      d.fixture.channelID.String(),
+		PayTo:          d.fixture.requirements.PayTo,
+		TokenProgram:   solana.TokenProgramID.String(),
+		ExpiresAt:      time.Now().Unix() - 60,
+		CallerIdentity: "project-a",
+	})
+	require.NoError(t, err)
+
+	key := settlementCacheKey(d.fixture.requirements.Network, d.fixture.channelID.String())
+	priorSig := "3vZ9Q4mF1x1sVEnTkGqwKN1JcgmXCzXfDMz6WrPPBhKtNBbNaRiJ8CT9jkuoAJyGVUvHNNbCTUmzL6yEsSm4x9wp"
+	require.NoError(t, d.scheme.pendingStore.Set(context.Background(), key, priorSig))
+
+	// Wrong caller is rejected without touching the pending entry.
+	caller = "project-b"
+	_, err = d.scheme.Settle(context.Background(), d.claimPayload(), d.fixture.claimRequirements(1858), nil)
+	assert.Equal(t, ErrDelegatedSettleUnauthenticated, settleErrorReason(t, err))
+	stored, ok, getErr := d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	require.True(t, ok)
+	assert.Equal(t, priorSig, stored)
+
+	// Owner can still reconcile the in-flight pending claim after expiry.
+	caller = "project-a"
+	resp, err := d.scheme.Settle(context.Background(), d.claimPayload(), d.fixture.claimRequirements(1858), nil)
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, priorSig, resp.Transaction)
+	_, ok, getErr = d.scheme.pendingStore.Get(context.Background(), key)
+	require.NoError(t, getErr)
+	assert.False(t, ok)
+
+	// Without a pending entry, the expired record is rejected before any RPC.
+	_, err = d.scheme.Settle(context.Background(), d.claimPayload(), d.fixture.claimRequirements(1858), nil)
+	assert.Equal(t, ErrDelegatedSettleUnauthenticated, settleErrorReason(t, err))
 }

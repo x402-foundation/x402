@@ -656,6 +656,95 @@ func TestScheme_SelfManagedDelegatedCallerGate_DepositVerifyTopUp(t *testing.T) 
 	}
 }
 
+func TestScheme_SelfManagedDelegatedTopUp_RejectsUnboundAndAllowsBound(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "a9")
+	channelId := mustChannelId(t, cfg)
+	reqs := selfManagedReqs(auth.addr)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+	depositPayload := signedManagedDeposit(t, cfg, channelId)
+
+	topUpSigner := depositSignerWithBalances(t, 500, 1500)
+	schemeA, err := NewBatchSettlementEvmSchemeWithConfig(topUpSigner, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: identityResolver("project-a"),
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbound already-open channel must be rejected on both /verify and /settle without adopting it.
+	vResp, err := schemeA.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || vResp.IsValid || vResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unbound top-up verify = %+v %v, want %s", vResp, err, ErrDelegatedSettleUnauthenticated)
+	}
+	_, sErr := schemeA.Settle(context.Background(), depositPayload, reqs, nil)
+	var se *x402.SettleError
+	if !errors.As(sErr, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("unbound top-up settle err = %v, want %s", sErr, ErrDelegatedSettleUnauthenticated)
+	}
+	if topUpSigner.writeCalls != 0 {
+		t.Fatalf("unbound top-up must not broadcast, writeCalls=%d", topUpSigner.writeCalls)
+	}
+	if binding, _ := delegated.Get(context.Background(), channelId, managedNetwork); binding != nil {
+		t.Fatalf("unbound top-up must not adopt channel, got binding %+v", binding)
+	}
+
+	// Once bound to project-a, top-up succeeds on both /verify and /settle.
+	bindManagedIdentity(t, delegated, channelId, "project-a")
+	vOK, err := schemeA.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !vOK.IsValid {
+		t.Fatalf("bound top-up verify = %+v %v, want valid", vOK, err)
+	}
+	sOK, err := schemeA.Settle(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !sOK.Success {
+		t.Fatalf("bound top-up settle = %+v %v, want success", sOK, err)
+	}
+}
+
+func TestScheme_SelfAuthorizedDeposit_VerifyAndSettleAllowEmptyIdentityAndRejectConflict(t *testing.T) {
+	auth := managedAuthorizer()
+	sellerKey := "0x2222222222222222222222222222222222222222"
+	cfg := managedConfig(sellerKey, "aa")
+	channelId := mustChannelId(t, cfg)
+	reqs := selfManagedReqs(sellerKey)
+	delegated := storage.NewInMemoryDelegatedAuthStore()
+	depositPayload := signedManagedDeposit(t, cfg, channelId)
+
+	signer := managedDepositSigner(t)
+	scheme, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, &BatchSettlementEvmSchemeConfig{
+		ResolveCallerIdentity: func(DelegatedSettleContext) (string, error) { return "", nil },
+		DelegatedAuthStore:    delegated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vResp, err := scheme.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !vResp.IsValid {
+		t.Fatalf("self-authorized deposit verify with empty identity = %+v %v, want valid", vResp, err)
+	}
+	sResp, err := scheme.Settle(context.Background(), depositPayload, reqs, nil)
+	if err != nil || !sResp.Success {
+		t.Fatalf("self-authorized deposit settle with empty identity = %+v %v, want success", sResp, err)
+	}
+	if binding, _ := delegated.Get(context.Background(), channelId, managedNetwork); binding != nil {
+		t.Fatalf("self-authorized deposit must not write a binding, got %+v", binding)
+	}
+
+	// If a binding already exists for another caller, both verify and settle reject.
+	bindManagedIdentity(t, delegated, channelId, "project-a")
+	vConflict, err := scheme.Verify(context.Background(), depositPayload, reqs, nil)
+	if err != nil || vConflict.IsValid || vConflict.InvalidReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("self-authorized conflicting verify = %+v %v, want %s", vConflict, err, ErrDelegatedSettleUnauthenticated)
+	}
+	_, sConflictErr := scheme.Settle(context.Background(), depositPayload, reqs, nil)
+	var se *x402.SettleError
+	if !errors.As(sConflictErr, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("self-authorized conflicting settle err = %v, want %s", sConflictErr, ErrDelegatedSettleUnauthenticated)
+	}
+}
+
 func TestScheme_SelfManagedClaimMultiBatchRejectsIfAnyChannelUnauthorized(t *testing.T) {
 	auth := managedAuthorizer()
 	cfgA := managedConfig(auth.addr, "a5")

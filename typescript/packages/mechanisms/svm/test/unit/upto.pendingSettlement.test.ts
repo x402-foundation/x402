@@ -46,6 +46,7 @@ vi.mock("../../src/utils", async () => {
 import { TOKEN_PROGRAM_ADDRESS, SOLANA_DEVNET_CAIP2 } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
 import { buildOpenPaymentChannelTransaction } from "../../src/payment-channels/open";
+import { InMemoryPaymentChannelStorage } from "../../src/payment-channels/storage";
 import { signVoucher } from "../../src/payment-channels/voucher";
 import { toFacilitatorSvmSigner } from "../../src/signer";
 import {
@@ -542,12 +543,13 @@ describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
       authorizedSigner: authorizerSigner.address,
       openTransaction: open.transaction,
     };
+    let caller = "project-a";
     const rawSigner = toFacilitatorSvmSigner(feePayer);
     rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
     const facilitator = new UptoSvmScheme(rawSigner, {
       authorizerSigner,
       pendingSettlementStore: store,
-      resolveCallerIdentity: () => "project-a",
+      resolveCallerIdentity: () => caller,
     });
 
     // Open the delegated channel for project-a.
@@ -577,12 +579,14 @@ describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
       },
     };
 
+    caller = "project-b";
     const forged = await facilitator.settle(forgedPayload, claimRequirements);
     expect(forged.success).toBe(false);
     expect(forged.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
     expect(await store.get(settlementKey)).toBe(pendingClaimSig);
 
     // Project A retries without voucherSignature and reconciles cleanly.
+    caller = "project-a";
     const ownerClaimPayload: PaymentPayload = {
       x402Version: 2,
       accepted: requirements,
@@ -592,5 +596,167 @@ describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
     expect(reconciled.success).toBe(true);
     expect(reconciled.transaction).toBe(pendingClaimSig);
     expect(await store.get(settlementKey)).toBeUndefined();
+  });
+
+  it("claim pending hit with voucherSignature rejects missing binding on delegated requirements and preserves pending entry", async () => {
+    const authorizerSigner = await generateKeyPairSigner();
+    const payer = await generateKeyPairSigner();
+    const feePayer = await generateKeyPairSigner();
+    const open = await buildOpenPaymentChannelTransaction({
+      authorizedSigner: authorizerSigner.address,
+      blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
+      deposit: 1_000_000n,
+      feePayer: feePayer.address,
+      gracePeriod: WITHDRAW_DELAY,
+      mint: USDC_DEVNET_ADDRESS,
+      openSlot: OPEN_SLOT,
+      payee: feePayer.address,
+      payer,
+      recipients: [{ bps: 10_000, recipient: authorizerSigner.address }],
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const requirements: PaymentRequirements = {
+      scheme: "upto",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "250000",
+      payTo: authorizerSigner.address,
+      maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        receiverAuthorizer: authorizerSigner.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const rawSigner = toFacilitatorSvmSigner(feePayer);
+    rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
+    const facilitator = new UptoSvmScheme(rawSigner, {
+      authorizerSigner,
+      pendingSettlementStore: store,
+      resolveCallerIdentity: () => "project-a",
+    });
+
+    const settlementKey = `upto:${requirements.network}:${open.channelId}`;
+    const pendingClaimSig = "DelegatedMissingBindingSig11111111111111111";
+    await store.set(settlementKey, pendingClaimSig);
+
+    const claimPayload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: {
+        type: "claim",
+        from: payer.address,
+        channelId: open.channelId,
+        openSlot: OPEN_SLOT.toString(),
+        nonce: open.salt.toString(),
+        maxAmount: "1000000",
+        deposit: "1000000",
+        validAfter: 0,
+        expiresAt: challengeExpiresAt(),
+        authorizedSigner: authorizerSigner.address,
+        openTransaction: open.transaction,
+        voucherSignature: "dummy-voucher-sig",
+      },
+    };
+
+    const res = await facilitator.settle(claimPayload, requirements);
+    expect(res.success).toBe(false);
+    expect(res.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(settlementKey)).toBe(pendingClaimSig);
+  });
+
+  it("delegated claim pending hit reconciles for owner after record expiry, while rejecting wrong caller and expired cache misses", async () => {
+    const authorizerSigner = await generateKeyPairSigner();
+    const payer = await generateKeyPairSigner();
+    const feePayer = await generateKeyPairSigner();
+    const open = await buildOpenPaymentChannelTransaction({
+      authorizedSigner: authorizerSigner.address,
+      blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
+      deposit: 1_000_000n,
+      feePayer: feePayer.address,
+      gracePeriod: WITHDRAW_DELAY,
+      mint: USDC_DEVNET_ADDRESS,
+      openSlot: OPEN_SLOT,
+      payee: feePayer.address,
+      payer,
+      recipients: [{ bps: 10_000, recipient: authorizerSigner.address }],
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const requirements: PaymentRequirements = {
+      scheme: "upto",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "250000",
+      payTo: authorizerSigner.address,
+      maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        receiverAuthorizer: authorizerSigner.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const channelStorage = new InMemoryPaymentChannelStorage();
+    await channelStorage.recordOpen({
+      network: requirements.network,
+      channelId: open.channelId,
+      payTo: requirements.payTo,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      expiresAt: Math.floor(Date.now() / 1000) - 60,
+      callerIdentity: "project-a",
+    });
+
+    let caller = "project-b";
+    const rawSigner = toFacilitatorSvmSigner(feePayer);
+    rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
+    const facilitator = new UptoSvmScheme(rawSigner, {
+      authorizerSigner,
+      channelStorage,
+      pendingSettlementStore: store,
+      resolveCallerIdentity: () => caller,
+    });
+
+    const settlementKey = `upto:${requirements.network}:${open.channelId}`;
+    const pendingClaimSig = "DelegatedExpiredClaimSig1111111111111111111";
+    await store.set(settlementKey, pendingClaimSig);
+
+    const claimPayload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: {
+        type: "claim",
+        from: payer.address,
+        channelId: open.channelId,
+        openSlot: OPEN_SLOT.toString(),
+        nonce: open.salt.toString(),
+        maxAmount: "1000000",
+        deposit: "1000000",
+        validAfter: 0,
+        expiresAt: challengeExpiresAt(),
+        authorizedSigner: authorizerSigner.address,
+        openTransaction: open.transaction,
+      },
+    };
+
+    // Wrong caller cannot evict pending entry.
+    const wrong = await facilitator.settle(claimPayload, requirements);
+    expect(wrong.success).toBe(false);
+    expect(wrong.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(settlementKey)).toBe(pendingClaimSig);
+
+    // Owner reconciles pending claim even after record expiry.
+    caller = "project-a";
+    const reconciled = await facilitator.settle(claimPayload, requirements);
+    expect(reconciled.success).toBe(true);
+    expect(reconciled.transaction).toBe(pendingClaimSig);
+    expect(await store.get(settlementKey)).toBeUndefined();
+
+    // Without a pending entry, the expired record is rejected before any RPC.
+    const expiredMiss = await facilitator.settle(claimPayload, requirements);
+    expect(expiredMiss.success).toBe(false);
+    expect(expiredMiss.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
   });
 });

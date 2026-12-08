@@ -62,14 +62,26 @@ func checkDelegatedChannelCaller(
 	requireIdentity bool,
 	requireExisting bool,
 ) string {
+	_, reason := checkDelegatedChannelCallerWithStatus(ctx, resolve, store, dctx, requireIdentity, requireExisting)
+	return reason
+}
+
+func checkDelegatedChannelCallerWithStatus(
+	ctx context.Context,
+	resolve ResolveCallerIdentity,
+	store storage.DelegatedAuthStore,
+	dctx DelegatedSettleContext,
+	requireIdentity bool,
+	requireExisting bool,
+) (bool, string) {
 	if resolve == nil {
-		return ""
+		return false, ""
 	}
 	identity, reason := resolveDelegatedCaller(resolve, store, dctx, requireIdentity || requireExisting)
 	if reason != "" {
-		return reason
+		return false, reason
 	}
-	return checkDelegatedChannelBinding(
+	return checkDelegatedChannelBindingWithStatus(
 		withDelegatedSettleStep(ctx, dctx.Step),
 		store,
 		dctx.ChannelId,
@@ -107,11 +119,24 @@ func checkDelegatedChannelBinding(
 	requireIdentity bool,
 	requireExisting bool,
 ) string {
+	_, reason := checkDelegatedChannelBindingWithStatus(ctx, store, channelId, network, identity, requireIdentity, requireExisting)
+	return reason
+}
+
+func checkDelegatedChannelBindingWithStatus(
+	ctx context.Context,
+	store storage.DelegatedAuthStore,
+	channelId string,
+	network string,
+	identity string,
+	requireIdentity bool,
+	requireExisting bool,
+) (bool, string) {
 	binding, err := store.Get(ctx, channelId, network)
 	if err != nil {
-		return ErrVoucherStoreUnavailable
+		return false, ErrVoucherStoreUnavailable
 	}
-	return validateDelegatedChannelBinding(binding, identity, requireIdentity, requireExisting)
+	return binding != nil, validateDelegatedChannelBinding(binding, identity, requireIdentity, requireExisting)
 }
 
 type delegatedChannelBindingCheck struct {

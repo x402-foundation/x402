@@ -82,6 +82,33 @@ func newDelegatedDepositBinding(
 	return &DelegatedDepositBinding{Store: store, CallerIdentity: callerIdentity, OnStorageError: onStorageError}
 }
 
+func isChannelAlreadyOpen(state *batchsettlement.ChannelState) bool {
+	if state == nil {
+		return false
+	}
+	return (state.Balance != nil && state.Balance.Sign() > 0) ||
+		(state.TotalClaimed != nil && state.TotalClaimed.Sign() > 0) ||
+		state.WithdrawRequestedAt != 0 ||
+		(state.RefundNonce != nil && state.RefundNonce.Sign() > 0)
+}
+
+func isVerifyExtraChannelOpen(extra map[string]interface{}) bool {
+	if extra == nil {
+		return false
+	}
+	for _, key := range []string{"balance", "totalClaimed", "refundNonce"} {
+		if s, ok := extra[key].(string); ok && s != "" {
+			if n, valid := storage.ParseUint256(s); valid && n.Sign() > 0 {
+				return true
+			}
+		}
+	}
+	if wd, ok := extraNumber(extra["withdrawRequestedAt"]); ok && wd != 0 {
+		return true
+	}
+	return false
+}
+
 // depositOpenToken lets only this deposit authorization revert the binding it
 // created. A reconcile call recomputes the same token from the same authorization.
 func depositOpenToken(cacheKey string) string {
@@ -625,9 +652,27 @@ func SettleDeposit(
 	created := false
 	openToken := depositOpenToken(cacheKey)
 	if delegated != nil {
-		created, err = bindDelegatedAuthForDeposit(ctx, delegated, openToken, channelId, networkStr, config.Payer, config.Receiver)
-		if err != nil {
-			return nil, 0, err
+		if isChannelAlreadyOpen(preState.state) {
+			if authErr := checkDelegatedChannelBinding(
+				withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
+				delegated.Store,
+				channelId,
+				networkStr,
+				delegated.CallerIdentity,
+				true,
+				true,
+			); authErr != "" {
+				msg := "delegated deposit settle is unauthenticated"
+				if authErr == ErrVoucherStoreUnavailable {
+					msg = "delegated auth store is unavailable"
+				}
+				return nil, 0, x402.NewSettleError(authErr, config.Payer, network, "", msg)
+			}
+		} else {
+			created, err = bindDelegatedAuthForDeposit(ctx, delegated, openToken, channelId, networkStr, config.Payer, config.Receiver)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 	// Revert only a binding this call created, and only on a definitive failure.

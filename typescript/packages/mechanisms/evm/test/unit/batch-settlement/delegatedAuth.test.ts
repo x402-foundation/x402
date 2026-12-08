@@ -917,4 +917,100 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     expect(waitSpy).not.toHaveBeenCalled();
     expect(await pendingStore.get(refundKey)).toBe(priorTx);
   });
+
+  it("rejects unbound delegated top-up on verify and settle without adopting channel, and allows bound owner", async () => {
+    const config = buildChannelConfig(authorizer.address, `0x${"00".repeat(31)}a9`);
+    const channelId = computeChannelIdForNetwork(config, NETWORK);
+    const reqs = makeRequirements(authorizer.address);
+    const delegatedStore = new InMemoryDelegatedAuthStore();
+    const depositPayload = await signErc3009DepositPayload(config, "10000", "1000");
+
+    const writeSpy = vi.fn().mockResolvedValue(`0x${"aa".repeat(32)}` as `0x${string}`);
+    const signer = buildSigner({
+      writeContract: writeSpy,
+      waitForTransactionReceipt: vi.fn().mockResolvedValue({
+        status: "success",
+        logs: [makeDepositedLog(channelId, 10000n, 15000n)],
+      }),
+    });
+    const schemeA = new BatchSettlementEvmScheme(signer, authorizer, {
+      resolveCallerIdentity: () => "project-a",
+      delegatedAuthStore: delegatedStore,
+    });
+
+    // Unbound already-open channel (prior balance > 0) must be rejected on verify and settle.
+    mockDepositMulticall(5000n);
+    const verifyUnbound = await schemeA.verify(envelope(depositPayload, reqs), reqs);
+    expect(verifyUnbound.isValid).toBe(false);
+    expect(verifyUnbound.invalidReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+
+    mockDepositMulticall(5000n);
+    const settleUnbound = await schemeA.settle(envelope(depositPayload, reqs), reqs);
+    expect(settleUnbound.success).toBe(false);
+    expect(settleUnbound.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(await delegatedStore.get(channelId, NETWORK)).toBeUndefined();
+
+    // Once bound to project-a, top-up succeeds on both verify and settle.
+    await delegatedStore.bind({
+      channelId,
+      network: NETWORK,
+      callerIdentity: "project-a",
+      receiver: RECEIVER,
+    });
+    mockDepositMulticall(5000n);
+    const verifyBound = await schemeA.verify(envelope(depositPayload, reqs), reqs);
+    expect(verifyBound.isValid).toBe(true);
+
+    mockDepositMulticall(5000n);
+    const settleBound = await schemeA.settle(envelope(depositPayload, reqs), reqs);
+    expect(settleBound.success).toBe(true);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows self-authorized deposit verify and settle with empty caller identity without binding, while rejecting conflicting binding", async () => {
+    const sellerKey = "0x2222222222222222222222222222222222222222" as `0x${string}`;
+    const config = buildChannelConfig(sellerKey, `0x${"00".repeat(31)}aa`);
+    const channelId = computeChannelIdForNetwork(config, NETWORK);
+    const reqs = makeRequirements(sellerKey);
+    const delegatedStore = new InMemoryDelegatedAuthStore();
+    const depositPayload = await signErc3009DepositPayload(config, "10000", "1000");
+
+    const writeSpy = vi.fn().mockResolvedValue(`0x${"bb".repeat(32)}` as `0x${string}`);
+    const signer = buildSigner({
+      writeContract: writeSpy,
+      waitForTransactionReceipt: vi.fn().mockResolvedValue({
+        status: "success",
+        logs: [makeDepositedLog(channelId, 10000n, 10000n)],
+      }),
+    });
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer, {
+      resolveCallerIdentity: () => "",
+      delegatedAuthStore: delegatedStore,
+    });
+
+    mockDepositMulticall(0n);
+    const verifyResp = await scheme.verify(envelope(depositPayload, reqs), reqs);
+    expect(verifyResp.isValid).toBe(true);
+
+    mockDepositMulticall(0n);
+    const settleResp = await scheme.settle(envelope(depositPayload, reqs), reqs);
+    expect(settleResp.success).toBe(true);
+    expect(await delegatedStore.get(channelId, NETWORK)).toBeUndefined();
+
+    // Pre-existing binding for another caller is rejected on both verify and settle.
+    await delegatedStore.bind({
+      channelId,
+      network: NETWORK,
+      callerIdentity: "project-a",
+      receiver: RECEIVER,
+    });
+    const verifyConflict = await scheme.verify(envelope(depositPayload, reqs), reqs);
+    expect(verifyConflict.isValid).toBe(false);
+    expect(verifyConflict.invalidReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+
+    const settleConflict = await scheme.settle(envelope(depositPayload, reqs), reqs);
+    expect(settleConflict.success).toBe(false);
+    expect(settleConflict.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+  });
 });

@@ -165,13 +165,52 @@ export async function checkDelegatedChannelBinding(
   requireIdentity: boolean,
   requireExisting: boolean,
 ): Promise<string | undefined> {
+  const { errorReason } = await checkDelegatedChannelBindingWithStatus(
+    store,
+    channelId,
+    network,
+    identity,
+    requireIdentity,
+    requireExisting,
+  );
+  return errorReason;
+}
+
+/**
+ * Checks a caller identity against the stored delegated channel binding and reports
+ * whether a binding row existed.
+ *
+ * @param store - Delegated auth store.
+ * @param channelId - Channel identifier.
+ * @param network - CAIP-2 network identifier.
+ * @param identity - Resolved caller identity (may be empty when `!requireIdentity`).
+ * @param requireIdentity - Whether an empty identity must be rejected when unbound.
+ * @param requireExisting - Whether a missing binding must be rejected.
+ * @returns Binding existence and optional error reason code.
+ */
+export async function checkDelegatedChannelBindingWithStatus(
+  store: DelegatedAuthStore,
+  channelId: string,
+  network: string,
+  identity: string,
+  requireIdentity: boolean,
+  requireExisting: boolean,
+): Promise<{ hasBinding: boolean; errorReason?: string }> {
   let binding: DelegatedAuthBinding | undefined;
   try {
     binding = await store.get(channelId, network);
   } catch {
-    return Errors.ErrVoucherStoreUnavailable;
+    return { hasBinding: false, errorReason: Errors.ErrVoucherStoreUnavailable };
   }
-  return validateDelegatedChannelBinding(binding, identity, requireIdentity, requireExisting);
+  return {
+    hasBinding: binding !== undefined,
+    errorReason: validateDelegatedChannelBinding(
+      binding,
+      identity,
+      requireIdentity,
+      requireExisting,
+    ),
+  };
 }
 
 /**
@@ -272,11 +311,39 @@ export async function checkDelegatedChannelCaller(
   requireIdentity: boolean,
   requireExisting: boolean,
 ): Promise<string | undefined> {
+  const { errorReason } = await checkDelegatedChannelCallerWithStatus(
+    resolve,
+    store,
+    dctx,
+    requireIdentity,
+    requireExisting,
+  );
+  return errorReason;
+}
+
+/**
+ * Resolves caller identity, checks it against the stored delegated channel binding,
+ * and reports whether a binding row existed.
+ *
+ * @param resolve - Host-supplied caller identity resolver.
+ * @param store - Delegated auth store.
+ * @param dctx - Context describing the verify/settle step.
+ * @param requireIdentity - Whether an unresolved identity must be rejected.
+ * @param requireExisting - Whether an unbound channel must be rejected.
+ * @returns Binding existence and optional error reason code.
+ */
+export async function checkDelegatedChannelCallerWithStatus(
+  resolve: ResolveCallerIdentity,
+  store: DelegatedAuthStore,
+  dctx: DelegatedSettleContext,
+  requireIdentity: boolean,
+  requireExisting: boolean,
+): Promise<{ hasBinding: boolean; errorReason?: string }> {
   const resolved = await resolveDelegatedCaller(resolve, dctx, requireIdentity || requireExisting);
   if ("errorReason" in resolved) {
-    return resolved.errorReason;
+    return { hasBinding: false, errorReason: resolved.errorReason };
   }
-  return checkDelegatedChannelBinding(
+  return checkDelegatedChannelBindingWithStatus(
     store,
     dctx.channelId,
     dctx.network,

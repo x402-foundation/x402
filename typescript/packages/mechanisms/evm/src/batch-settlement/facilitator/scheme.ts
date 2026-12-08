@@ -25,7 +25,7 @@ import type {
 } from "../types";
 import { channelIdBindingError, computeChannelId } from "../utils";
 import type { DelegatedAuthStore } from "../storage/delegatedAuth";
-import { verifyDeposit, settleDeposit } from "./deposit";
+import { isVerifyExtraChannelOpen, verifyDeposit, settleDeposit } from "./deposit";
 import { verifyVoucher } from "./voucher";
 import { executeClaimWithSignature } from "./claim";
 import { executeSettle } from "./settle";
@@ -33,6 +33,7 @@ import { executeRefundWithSignature } from "./refund";
 import {
   checkDelegatedChannelBindings,
   checkDelegatedChannelCaller,
+  checkDelegatedChannelCallerWithStatus,
   resolveDelegatedCaller,
   resolveDepositDelegatedBinding,
   usesDelegatedAuthorizer,
@@ -210,7 +211,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
 
     if (isBatchSettlementDepositPayload(rawPayload)) {
-      const authErr = await this.checkSelfManagedVerifyCaller(
+      const { hasBinding, errorReason: authErr } = await this.checkSelfManagedVerifyCaller(
         payload,
         rawPayload.channelConfig,
         rawPayload.voucher.channelId,
@@ -222,7 +223,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
       if (authErr) {
         return { isValid: false, invalidReason: authErr, payer: rawPayload.channelConfig.payer };
       }
-      return verifyDeposit(
+      const resp = await verifyDeposit(
         this.signer,
         payload,
         rawPayload,
@@ -230,10 +231,24 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
         context,
         this.config.eip6492AllowedFactories,
       );
+      if (
+        resp.isValid &&
+        this.delegatedAuth &&
+        !hasBinding &&
+        usesDelegatedAuthorizer(this.authorizerSigner, rawPayload.channelConfig) &&
+        isVerifyExtraChannelOpen(resp.extra)
+      ) {
+        return {
+          isValid: false,
+          invalidReason: Errors.ErrDelegatedSettleUnauthenticated,
+          payer: rawPayload.channelConfig.payer,
+        };
+      }
+      return resp;
     }
 
     if (isBatchSettlementVoucherPayload(rawPayload)) {
-      const authErr = await this.checkSelfManagedVerifyCaller(
+      const { errorReason: authErr } = await this.checkSelfManagedVerifyCaller(
         payload,
         rawPayload.channelConfig,
         rawPayload.voucher.channelId,
@@ -249,7 +264,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
 
     if (isBatchSettlementRefundPayload(rawPayload)) {
-      const authErr = await this.checkSelfManagedVerifyCaller(
+      const { errorReason: authErr } = await this.checkSelfManagedVerifyCaller(
         payload,
         rawPayload.channelConfig,
         rawPayload.voucher.channelId,
@@ -296,19 +311,63 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     if (isBatchSettlementDepositPayload(rawPayload)) {
       let delegatedBinding: DelegatedDepositBinding | undefined;
       if (this.delegatedAuth) {
-        const resolved = await resolveDepositDelegatedBinding(
-          this.delegatedAuth.resolveCallerIdentity,
-          this.delegatedAuth.store,
-          this.delegatedAuth.onStorageError,
-          payload,
-          rawPayload,
-          requirements,
-          context,
-        );
-        if (!resolved.ok) {
-          return resolved.response;
+        if (usesDelegatedAuthorizer(this.authorizerSigner, rawPayload.channelConfig)) {
+          const resolved = await resolveDepositDelegatedBinding(
+            this.delegatedAuth.resolveCallerIdentity,
+            this.delegatedAuth.store,
+            this.delegatedAuth.onStorageError,
+            payload,
+            rawPayload,
+            requirements,
+            context,
+          );
+          if (!resolved.ok) {
+            return resolved.response;
+          }
+          delegatedBinding = resolved.binding;
+        } else {
+          const bindErr = channelIdBindingError(
+            rawPayload.channelConfig,
+            rawPayload.voucher.channelId,
+            requirements.network,
+          );
+          if (bindErr) {
+            return {
+              success: false,
+              errorReason: bindErr,
+              errorMessage: "channelId does not match channelConfig",
+              transaction: "",
+              network: requirements.network,
+              payer: rawPayload.channelConfig.payer,
+            };
+          }
+          const authErr = await checkDelegatedChannelCaller(
+            this.delegatedAuth.resolveCallerIdentity,
+            this.delegatedAuth.store,
+            {
+              step: "deposit",
+              channelId: rawPayload.voucher.channelId,
+              network: requirements.network,
+              payer: rawPayload.channelConfig.payer,
+              amount: rawPayload.deposit.amount,
+              payload,
+              requirements,
+              facilitatorContext: context,
+            },
+            false,
+            false,
+          );
+          if (authErr) {
+            return {
+              success: false,
+              errorReason: authErr,
+              errorMessage: "delegated deposit settle is unauthenticated",
+              transaction: "",
+              network: requirements.network,
+              payer: rawPayload.channelConfig.payer,
+            };
+          }
         }
-        delegatedBinding = resolved.binding;
       }
       return settleDeposit(
         this.signer,
@@ -427,19 +486,19 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     requirements: PaymentRequirements,
     context: FacilitatorContext | undefined,
     requireExisting: boolean,
-  ): Promise<string | undefined> {
+  ): Promise<{ hasBinding: boolean; errorReason?: string }> {
     if (!this.delegatedAuth) {
-      return undefined;
+      return { hasBinding: false };
     }
     const isDelegated = usesDelegatedAuthorizer(this.authorizerSigner, channelConfig);
     if (requireExisting && !isDelegated) {
-      return undefined;
+      return { hasBinding: false };
     }
     const bindErr = channelIdBindingError(channelConfig, channelId, requirements.network);
     if (bindErr) {
-      return bindErr;
+      return { hasBinding: false, errorReason: bindErr };
     }
-    return checkDelegatedChannelCaller(
+    return checkDelegatedChannelCallerWithStatus(
       this.delegatedAuth.resolveCallerIdentity,
       this.delegatedAuth.store,
       {

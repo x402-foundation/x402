@@ -1928,7 +1928,7 @@ func TestSettleManagedDeposit_DepositedEventStampsVerifyRead(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		return wait(txHash)
 	}
-	deps := managedDeps(t, store, store, auth, signer)
+	deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 
 	before := time.Now().UnixMilli()
 	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedRequirements(auth.addr), nil, nil)
@@ -1949,7 +1949,7 @@ func TestSettleManagedDeposit_KeepsHigherRefundNonceAndWithdrawRequestedAt(t *te
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
 		ChargedCumulativeAmount: "0", Balance: "500", RefundNonce: 5, WithdrawRequestedAt: 77,
 	}))
-	deps := managedDeps(t, store, store, auth, depositSignerWithBalances(t, 500, 1500))
+	deps := boundManagedDeps(t, store, store, auth, depositSignerWithBalances(t, 500, 1500), channelId)
 
 	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
@@ -3098,27 +3098,44 @@ func TestSettleManagedVoucher_HeldFreshInsufficientCachedBalanceRpcFailureReturn
 }
 
 func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *testing.T) {
-	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()
+	withdrawAt := int64(pendingWithdrawAt)
+
+	// Unseeded channel with a pending withdrawal fails with ErrWithdrawalPending without binding or broadcasting.
+	emptyStore := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	cfgNew := managedIdentityConfig(auth.addr)
+	channelIdNew := mustChannelId(t, cfgNew)
+	signerNew := depositSignerWithWithdrawAt(t, &withdrawAt)
+	depsNew := managedDeps(t, emptyStore, emptyStore, auth, signerNew)
+
+	respNew, err := SettleManaged(context.Background(), depsNew, signedManagedDeposit(t, cfgNew, channelIdNew), managedIdentityRequirements(auth.addr), nil, nil)
+	if err != nil || respNew.Success || respNew.ErrorReason != ErrWithdrawalPending {
+		t.Fatalf("got %+v %v, want %s", respNew, err, ErrWithdrawalPending)
+	}
+	if state, _ := respNew.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] == nil {
+		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt", respNew.Extra)
+	}
+	if signerNew.writeCalls != 0 {
+		t.Fatalf("writes = %v, want no broadcast", signerNew.writeFns)
+	}
+	if binding, _ := depsNew.DelegatedAuthStore.Get(context.Background(), channelIdNew, managedNetwork); binding != nil {
+		t.Fatal("rejected deposit must not bind the channel")
+	}
+
+	// Existing bound channel with a pending withdrawal fails with ErrWithdrawalPending and mirrors withdrawRequestedAt.
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	cfg := managedIdentityConfig(auth.addr)
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
-	withdrawAt := int64(pendingWithdrawAt)
 	signer := depositSignerWithWithdrawAt(t, &withdrawAt)
-	deps := managedDeps(t, store, store, auth, signer)
+	deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 
 	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
 	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrWithdrawalPending)
 	}
-	if state, _ := resp.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] == nil {
-		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt", resp.Extra)
-	}
 	if signer.writeCalls != 0 {
 		t.Fatalf("writes = %v, want no broadcast", signer.writeFns)
-	}
-	if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
-		t.Fatal("rejected deposit must not bind the channel")
 	}
 	got, _ := store.Get(context.Background(), channelId)
 	if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "1000" || got.ChargeCount != 0 {
@@ -3355,6 +3372,68 @@ func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
 		}
 		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); held {
 			t.Fatal("bounds rejection from authenticated caller must release the admission lock")
+		}
+	})
+
+	t.Run("unbound managed top-up deposit rejected on verify and settle without adopting channel", func(t *testing.T) {
+		auth := managedAuthorizer()
+		reqs := managedIdentityRequirements(auth.addr)
+
+		// Case 1: channel already present in voucher store (no delegated binding).
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		cfg := managedConfig(auth.addr, "c8")
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+
+		signer := depositSignerWithBalances(t, 1000, 2000)
+		deps := managedDeps(t, store, store, auth, signer)
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+		depositEnv := signedManagedDeposit(t, cfg, channelId)
+
+		vResp, err := VerifyManaged(context.Background(), deps, depositEnv, reqs, nil)
+		if err != nil || vResp.IsValid || vResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound stored top-up verify = %+v %v, want %s", vResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, ""); held {
+			t.Fatal("unbound stored top-up verify must release lock")
+		}
+		sResp, err := SettleManaged(context.Background(), deps, depositEnv, reqs, nil, nil)
+		if err != nil || sResp.Success || sResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound stored top-up settle = %+v %v, want %s", sResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if signer.writeCalls != 0 {
+			t.Fatalf("unbound stored top-up must not broadcast, writeCalls=%d", signer.writeCalls)
+		}
+		if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
+			t.Fatalf("unbound stored top-up must not adopt channel, got %+v", binding)
+		}
+
+		// Case 2: voucher store empty, but onchain channel state is already open (prior > 0).
+		emptyStore := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		cfg2 := managedConfig(auth.addr, "c9")
+		channelId2 := mustChannelId(t, cfg2)
+		signer2 := depositSignerWithBalances(t, 500, 1500)
+		deps2 := managedDeps(t, emptyStore, emptyStore, auth, signer2)
+		deps2.ResolveCallerIdentity = identityResolver("project-b")
+		depositEnv2 := signedManagedDeposit(t, cfg2, channelId2)
+
+		vResp2, err := VerifyManaged(context.Background(), deps2, depositEnv2, reqs, nil)
+		if err != nil || vResp2.IsValid || vResp2.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound onchain-open top-up verify = %+v %v, want %s", vResp2, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := emptyStore.IsHeld(context.Background(), channelId2, ""); held {
+			t.Fatal("unbound onchain-open top-up verify must release lock")
+		}
+		_, sErr2 := SettleManaged(context.Background(), deps2, depositEnv2, reqs, nil, nil)
+		var se *x402.SettleError
+		if !errors.As(sErr2, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound onchain-open top-up settle err = %v, want %s", sErr2, ErrDelegatedSettleUnauthenticated)
+		}
+		if signer2.writeCalls != 0 {
+			t.Fatalf("unbound onchain-open top-up must not broadcast, writeCalls=%d", signer2.writeCalls)
+		}
+		if binding, _ := deps2.DelegatedAuthStore.Get(context.Background(), channelId2, managedNetwork); binding != nil {
+			t.Fatalf("unbound onchain-open top-up must not adopt channel, got %+v", binding)
 		}
 	})
 }
