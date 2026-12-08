@@ -92,11 +92,14 @@ export const GET = withX402(
 );
 ```
 
-**Dynamic routes** (`/api/users/[id]`, catch-all `[...slug]`, etc.) — key the config by the route's path pattern so bazaar discovery gets the correct `routeTemplate` and path params:
+**Dynamic routes** (`/api/users/[id]`, catch-all `[...slug]`, etc.) — key the config by the route's path pattern so bazaar discovery gets the correct `routeTemplate` and path params. The handler receives the route context as usual:
 
 ```typescript
 export const GET = withX402(
-  handler,
+  async (request: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
+    const { id } = await params;
+    return NextResponse.json({ id });
+  },
   {
     "/api/users/[id]": {
       accepts: [
@@ -121,8 +124,6 @@ export const GET = withX402(
 ```
 
 For static routes that use bazaar discovery (`declareDiscoveryExtension`), you may also key by path (e.g. `{ "/api/your-endpoint": config }`) — optional, but makes the catalog URL explicit.
-
-The wrapped handler receives the route context Next.js passes, so `handler` can read `params` as usual: `async (request, { params }) => ...`.
 
 The pattern must match the request path exactly as served (including any `basePath`, no trailing slash). If a keyed pattern does not match — a typo, a missing dynamic segment — the handler runs **without** payment protection; `withX402` logs a warning once when this happens.
 
