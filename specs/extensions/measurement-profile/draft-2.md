@@ -86,6 +86,8 @@ A header-only challenge can pass. A body-only response can provide terms for a c
 
 Reference checker correction (8 December): see [Unicode and exact-count erratum](draft-2/UNICODE-ERRATUM.md). The existing JCS input boundary applies before digest/signature checks; invalid Unicode returns `invalid_unicode`. The original signed fixtures are unchanged.
 
+**Exact-count change (8 December).** The reference checker returns `malformed` for a count outside the nonnegative safe-integer range (0 through 9,007,199,254,740,991). Earlier JavaScript checks could accept an imprecise count after rounding.
+
 The draft-1 validation order remains. Before level checks, apply these additions:
 
 | Reason | Condition |
@@ -119,7 +121,7 @@ Node uses built-ins only. The separate Python implementation uses `cryptography`
 
 - This method deliberately measures an HTTP core envelope. Broader stock-client compatibility, optional extensions and scheme-specific fields require further definitions.
 - A failed-payment check needs an actual paid-call method that distinguishes terminal failure from pending settlement and unknown outcomes. No unpaid observation establishes it; this revision does not define or exercise that check.
-- The reviewer's offer to map a census is not an accepted mapping or endorsement of draft-2. Outside reproduction of this revision remains open.
+- The reviewer's offer to map a census is not an accepted mapping or endorsement of draft-2. DSHCorrectover [independently reran the corrected reference checker](https://github.com/x402-foundation/x402/pull/4563#issuecomment-7504796444). The census mapping and maintainer decision remain open.
 - Placement, names, detached Ed25519 versus JWS, trust-anchor/rotation policy and permissioned check methods remain maintainer decisions from draft-1.
 
 Credit for the absent-verifier discussion also includes DSHCorrectover's [reported edge run](https://github.com/x402-foundation/x402/issues/4127#issuecomment-7237487058), [record replay](https://github.com/x402-foundation/x402/issues/4127#issuecomment-7237538411) and [agreement](https://github.com/x402-foundation/x402/issues/4127#issuecomment-7248102082). Those are the contributors' separate reported results, not tests performed by this revision.
