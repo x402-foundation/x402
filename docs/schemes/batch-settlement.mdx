@@ -924,6 +924,10 @@ Register `BatchSvmScheme` for `solana:*`. The SDK opens or tops up the channel o
         // Optional: restrict to version-0 transactions only (e.g. for signers that
         // cannot sign version-1). Default: build the highest version the facilitator supports.
         // TransactionVersions: []int{0},
+        // Optional: priority fee on channel open and top_up transactions in microlamports.
+        // Nil uses the default (1000 microlamports); 0 pays no priority fee.
+        // The facilitator rejects a price above its MaxPriorityFeeMicroLamports.
+        // ComputeUnitPriceMicroLamports: nil,
     })
 
     x402Client := x402.Newx402Client().
