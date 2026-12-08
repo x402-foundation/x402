@@ -71,6 +71,13 @@ export function validatePayment(
     throw new Error("invalid_exact_tron_payload_asset_mismatch");
   if (normalizeAddress(accepted.payTo, true) !== normalizeAddress(requirements.payTo, true))
     throw new Error("invalid_exact_tron_payload_recipient_mismatch");
+  const acceptedExtra = record(accepted.extra ?? {});
+  if (
+    acceptedExtra.assetTransferMethod !== undefined &&
+    acceptedExtra.assetTransferMethod !== "tip3009" &&
+    acceptedExtra.assetTransferMethod !== "permit2"
+  )
+    throw new Error("invalid_exact_tron_asset_transfer_method");
   if (
     accepted.amount !== requirements.amount ||
     accepted.maxTimeoutSeconds !== requirements.maxTimeoutSeconds ||
@@ -122,4 +129,51 @@ export function validatePayment(
   if (normalizeAddress(witness.to) !== normalizeAddress(requirements.payTo))
     throw new Error("invalid_exact_tron_payload_recipient_mismatch");
   return { signature, permit2Authorization: auth as unknown as PermitAuthorization };
+}
+
+const verificationReasons = new Set([
+  "invalid_exact_tron_scheme",
+  "invalid_exact_tron_network_mismatch",
+  "invalid_exact_tron_asset_transfer_method",
+  "invalid_exact_tron_unsupported_asset_transfer_method",
+  "invalid_payload",
+  "invalid_payment_requirements",
+  "missing_tip712_domain",
+  "invalid_exact_tron_payload_signature",
+  "invalid_exact_tron_payload_recipient_mismatch",
+  "invalid_exact_tron_payload_authorization_value_mismatch",
+  "permit2_amount_mismatch",
+  "invalid_exact_tron_payload_asset_mismatch",
+  "permit2_token_mismatch",
+  "invalid_permit2_spender",
+  "invalid_exact_tron_payload_authorization_valid_before",
+  "permit2_deadline_expired",
+  "invalid_exact_tron_payload_authorization_valid_after",
+  "permit2_not_yet_valid",
+  "authorization_window_insufficient",
+  "invalid_transaction_state",
+  "insufficient_funds",
+  "permit2_allowance_required",
+  "chain_read_failed",
+  "chain_time_unavailable",
+  "simulation_reverted",
+  "facilitator_unavailable",
+  "invalid_x402_version",
+  "unexpected_verify_error",
+  "unexpected_settle_error",
+]);
+
+/** Keep implementation exceptions outside the protocol's stable reason vocabulary.
+ *
+ * @param error - Validation or adapter exception.
+ * @param fallback - Stage-specific reason for an unclassified failure.
+ * @returns A defined protocol reason, without exception details.
+ */
+export function verificationReason(
+  error: unknown,
+  fallback: "unexpected_verify_error" | "unexpected_settle_error" = "unexpected_verify_error",
+): string {
+  return error instanceof Error && verificationReasons.has(error.message)
+    ? error.message
+    : fallback;
 }

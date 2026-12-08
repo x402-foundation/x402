@@ -90,6 +90,34 @@ describe("TRON exact facilitator", () => {
       expect(s.broadcast).not.toHaveBeenCalled();
     },
   );
+  it("uses a stable reason for an unexpected signer identity failure", async () => {
+    const s = signer();
+    s.getAddresses = () => {
+      throw new Error("private operator detail");
+    };
+    const f = new ExactTronScheme(s, options());
+    expect(await f.verify(payment(), requirements)).toMatchObject({
+      isValid: false,
+      invalidReason: "unexpected_verify_error",
+    });
+    expect(await f.settle(payment(), requirements)).toMatchObject({
+      success: false,
+      transaction: "",
+      errorReason: "unexpected_verify_error",
+    });
+    expect(s.broadcast).not.toHaveBeenCalled();
+  });
+  it("does not return private adapter exception text in preparation failures", async () => {
+    const s = signer();
+    s.prepareContract.mockRejectedValue(new Error("private operator detail"));
+    const result = await new ExactTronScheme(s, options()).settle(payment(), requirements);
+    expect(result).toMatchObject({
+      success: false,
+      errorReason: "facilitator_unavailable",
+      transaction: "",
+    });
+    expect(JSON.stringify(result)).not.toContain("private operator detail");
+  });
   it("verifies both methods with trusted terms", async () => {
     const f = new ExactTronScheme(signer(), {
       ...options(),

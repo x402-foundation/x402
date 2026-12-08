@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TronWeb, utils } from "tronweb";
 import { createClientTronSigner, createFacilitatorTronSigner } from "../src/adapters";
 import { ExactTronScheme as Client } from "../src/exact/client";
@@ -58,6 +58,61 @@ describe("TronWeb adapter", () => {
     expect(
       await f.verify({ x402Version: 2, accepted: r, payload: result.payload }, r),
     ).toMatchObject({ isValid: true, payer: tw.defaultAddress.base58 });
+  });
+  it.each([
+    [2, true, 1, false],
+    [1, false, 1, false],
+    [2, true, 2, true],
+    [1, true, 1, true],
+  ])(
+    "checks owner signing weight before readiness: threshold=%s ownKey=%s weight=%s",
+    async (threshold, ownKey, weight, expected) => {
+      const tw = wallet();
+      vi.spyOn(tw.trx, "getAccount").mockResolvedValue({
+        address: String(tw.defaultAddress.hex),
+        balance: 200000000,
+        owner_permission: {
+          type: 0,
+          permission_name: "owner",
+          threshold: Number(threshold),
+          keys: [
+            {
+              address: ownKey ? String(tw.defaultAddress.hex) : "41" + "22".repeat(20),
+              weight: Number(weight),
+            },
+          ],
+        },
+      });
+      expect(await createFacilitatorTronSigner(tw, requirements.network).isReady()).toBe(expected);
+    },
+  );
+  it("does not equate an empty simulation-output list with successful execution", async () => {
+    const tw = wallet();
+    vi.spyOn(tw.fullNode, "request").mockResolvedValue({
+      result: { result: true },
+      constant_result: [],
+    });
+    const p = await new Client(
+      createClientTronSigner(tw, requirements.network),
+    ).createPaymentPayload(2, requirements);
+    expect(
+      await createFacilitatorTronSigner(tw, requirements.network).simulateContract!(
+        buildSettlementCall(p.payload as any, requirements),
+      ),
+    ).toBe("unavailable");
+  });
+  it("rejects a definite execution failure even when simulation return data is absent", async () => {
+    const tw = wallet();
+    vi.spyOn(tw.fullNode, "request").mockResolvedValue({
+      result: { result: true },
+      transaction: { ret: [{ contractRet: "REVERT" }] },
+    });
+    const client = new Client(createClientTronSigner(tw, requirements.network));
+    const p = await client.createPaymentPayload(2, requirements);
+    const call = buildSettlementCall(p.payload as any, requirements);
+    expect(
+      await createFacilitatorTronSigner(tw, requirements.network).simulateContract!(call),
+    ).toBe("reverted");
   });
   it("derives txID before submission and rejects a wallet that changes raw data", async () => {
     const tw = wallet();
@@ -122,5 +177,9 @@ describe("TronWeb adapter", () => {
       return signed;
     };
     await expect(adapter.prepareContract(call)).rejects.toThrow();
+    tw.trx.sign = async tx => utils.crypto.signTransaction("02".repeat(32), tx as any) as any;
+    await expect(adapter.prepareContract(call)).rejects.toThrow(
+      "Wallet signed with an unexpected key",
+    );
   });
 });

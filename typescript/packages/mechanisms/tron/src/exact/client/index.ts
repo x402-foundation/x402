@@ -41,7 +41,9 @@ export class ExactTronScheme implements SchemeNetworkClient {
       Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), b =>
         b.toString(16).padStart(2, "0"),
       ).join("");
-    const expiry = String(Math.floor(Date.now() / 1000) + terms.maxTimeoutSeconds);
+    const expiry = (
+      BigInt(Math.floor(Date.now() / 1000)) + BigInt(terms.maxTimeoutSeconds)
+    ).toString();
     const from = normalizeAddress(this.signer.address, true);
     const to = normalizeAddress(terms.payTo, true);
     const payload: ExactTronPayload =

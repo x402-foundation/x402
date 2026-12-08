@@ -138,3 +138,5 @@ Tests include real TIP-712 signatures and the official client/server/facilitator
 Exact ABI/type/deployment definitions were adapted from BofAI/x402 TRON SDK 2.1.6 (`69bde582`) under Apache-2.0. Runtime behavior follows the merged specification; other Boa schemes/extensions are not included.
 
 Live test configuration, the fixed-supply TIP-3009 fixture and official e2e instructions are documented in [test/integrations](test/integrations/README.md).
+
+The [specification coverage matrix](test/SPEC_CONFORMANCE.md) maps the merged binding to implementation and tests. The default TronWeb adapter uses one ordinary owner signature (permission id zero); unsupported owner weights or a wallet signature from another account fail before broadcasting.

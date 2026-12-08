@@ -66,16 +66,19 @@ export async function checkTime(
   const expiry = uint256(
     tip ? payload.authorization.validBefore : payload.permit2Authorization.deadline,
   );
-  if (
-    tip ? lower >= BigInt(t - policy.clockSkewSeconds) : lower > BigInt(t - policy.clockSkewSeconds)
-  )
+  const lowerBound = BigInt(t) - BigInt(policy.clockSkewSeconds);
+  if (tip ? lower >= lowerBound : lower > lowerBound)
     return tip ? "invalid_exact_tron_payload_authorization_valid_after" : "permit2_not_yet_valid";
   if (tip ? expiry <= BigInt(t) : expiry < BigInt(t))
     return tip
       ? "invalid_exact_tron_payload_authorization_valid_before"
       : "permit2_deadline_expired";
   if (
-    expiry <= BigInt(t + policy.clockSkewSeconds + businessSeconds + policy.inclusionMarginSeconds)
+    expiry <=
+    BigInt(t) +
+      BigInt(policy.clockSkewSeconds) +
+      BigInt(businessSeconds) +
+      BigInt(policy.inclusionMarginSeconds)
   )
     return "authorization_window_insufficient";
   return undefined;

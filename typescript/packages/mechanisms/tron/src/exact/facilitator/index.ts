@@ -29,7 +29,7 @@ import {
   chainUint256,
   withinTimeout,
 } from "../../utils";
-import { validatePayment } from "../../validation";
+import { validatePayment, verificationReason } from "../../validation";
 import { checkTime, resolveTimePolicy, type ResolvedTimePolicy } from "../../time";
 import type { SettlementRecord, SettlementStore } from "../../settlement";
 import { evaluateReceipt } from "../../receipt";
@@ -147,10 +147,10 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
       if (!verified) throw new Error("invalid_exact_tron_payload_signature");
       // The receipt contract forbids token debits from a submitting account.
       // Reject this configuration before it can move funds and then fail reconciliation.
+      const submittingAccounts = this.signer.getAddresses();
       if (
-        this.signer
-          .getAddresses()
-          .some(address => normalizeAddress(address) === normalizeAddress(from))
+        submittingAccounts.length === 0 ||
+        submittingAccounts.some(address => normalizeAddress(address) === normalizeAddress(from))
       )
         throw new Error("facilitator_unavailable");
       const timing = await checkTime(this.signer, payload, this.policy);
@@ -181,7 +181,7 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
     } catch (error) {
       return {
         isValid: false,
-        invalidReason: error instanceof Error ? error.message : "unexpected_verify_error",
+        invalidReason: verificationReason(error),
         ...(payer ? { payer } : {}),
       };
     }
@@ -221,9 +221,9 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
     } catch (error) {
       return {
         success: false,
-        network: terms.network,
+        network: this.signer.network as PaymentRequirements["network"],
         transaction: "",
-        errorReason: error instanceof Error ? error.message : "invalid_payload",
+        errorReason: verificationReason(error, "unexpected_settle_error"),
       };
     }
     const key = authorizationKey(payload, terms);
@@ -345,14 +345,14 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
         try {
           prepared = await this.signer.prepareContract(buildSettlementCall(payload, requirements));
           prepared.txID = normalizeTxID(prepared.txID);
-        } catch (error) {
+        } catch {
           await store.delete(key);
           return {
             success: false,
             network: requirements.network,
             transaction: "",
             errorReason: "facilitator_unavailable",
-            errorMessage: error instanceof Error ? error.message : "Preparation failed",
+            errorMessage: "Unable to prepare settlement transaction",
           };
         }
         // Preparing claims reveal no transaction to other workers. A failed preflight can still release this claim safely.

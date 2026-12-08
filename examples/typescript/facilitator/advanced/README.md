@@ -319,7 +319,7 @@ The all-networks entrypoint supports TRON Permit2. Set `TRON_RPC_URL`,
 or `TRON_ADDRESS` (server payee). Client and facilitator must be different accounts.
 The payer needs Nile USDT and a prior allowance to Permit2; signing a payment never
 creates approval transactions. The facilitator needs an activated account with at least
-101 test TRX under the default resource policy. See the [TRON package setup](../../../../../typescript/packages/mechanisms/tron/README.md).
+101 test TRX under the default resource policy. See the [TRON package setup](../../../../typescript/packages/mechanisms/tron/README.md).
 
 Run facilitator, server and client using each directory's `dev:all-networks` command.
 The server also needs `FACILITATOR_URL`; the client needs the resource URL configured

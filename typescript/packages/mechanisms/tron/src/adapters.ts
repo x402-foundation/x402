@@ -154,6 +154,23 @@ export function createFacilitatorTronSigner(
     async isReady() {
       const account = await tronWeb.trx.getAccount(client.address);
       if (!account.address) return false;
+      // This adapter submits one ordinary owner signature with permission id zero.
+      const owner = account.owner_permission;
+      if (owner) {
+        const signingAddress = TronWeb.address.toHex(client.address).toLowerCase();
+        if (
+          !Number.isSafeInteger(owner.threshold) ||
+          owner.threshold < 1 ||
+          !Array.isArray(owner.keys) ||
+          !owner.keys.some(
+            key =>
+              key.address.toLowerCase() === signingAddress &&
+              Number.isSafeInteger(key.weight) &&
+              key.weight >= owner.threshold,
+          )
+        )
+          return false;
+      }
       if (options.checkResources) return options.checkResources();
       return BigInt(account.balance ?? 0) >= BigInt(feeLimit) + 1000000n;
     },
@@ -195,14 +212,18 @@ export function createFacilitatorTronSigner(
       );
       if (result.result?.message) return "reverted";
       if (result.result?.result === false) return "reverted";
-      if (result.result?.result !== true || !Array.isArray(result.constant_result))
-        return "unavailable";
       if (
         (result.transaction as unknown as { ret?: { contractRet?: string }[] })?.ret?.some(
           r => r.contractRet && r.contractRet !== "SUCCESS",
         )
       )
         return "reverted";
+      if (
+        result.result?.result !== true ||
+        !Array.isArray(result.constant_result) ||
+        result.constant_result.length === 0
+      )
+        return "unavailable";
       return "success";
     },
     async prepareContract(call) {
@@ -232,6 +253,11 @@ export function createFacilitatorTronSigner(
         !/^[0-9a-fA-F]{130}$/.test(signed.signature[0])
       )
         throw new Error("Ordinary signed transaction required");
+      const recovered = TronWeb.address.fromHex(
+        utils.crypto.ecRecover(original.txID, signed.signature[0]),
+      );
+      if (normalizeAddress(recovered) !== normalizeAddress(client.address))
+        throw new Error("Wallet signed with an unexpected key");
       return { txID: original.txID, signedTransaction: signed };
     },
     async broadcast(prepared: PreparedTransaction) {
