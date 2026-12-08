@@ -609,12 +609,11 @@ func TestSettleManagedDeposit_BindingConflictFailsBeforeBroadcast(t *testing.T) 
 	}
 	deps.ResolveCallerIdentity = func(DelegatedSettleContext) (string, error) { return "owner-b", nil }
 
-	_, err := SettleManaged(context.Background(), deps,
+	resp, err := SettleManaged(context.Background(), deps,
 		signedManagedDeposit(t, cfg, channelId),
 		managedIdentityRequirements(auth.addr), nil, nil)
-	var se *x402.SettleError
-	if !errors.As(err, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
-		t.Fatalf("binding conflict must fail before broadcast, got %v", err)
+	if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("binding conflict must fail before broadcast, got %+v %v", resp, err)
 	}
 	if signer.writeCalls != 0 {
 		t.Fatalf("conflict must not broadcast, writes=%d", signer.writeCalls)
@@ -682,10 +681,9 @@ func TestSettleManagedDeposit_ServerRefundKeyBindsIdentity(t *testing.T) {
 	otherDeps := managedDeps(t, store, store, auth, managedDepositSigner(t))
 	otherDeps.DelegatedAuthStore = deps.DelegatedAuthStore
 	otherDeps.ResolveCallerIdentity = identityResolver("project-a")
-	_, otherDepositErr := SettleManaged(context.Background(), otherDeps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
-	var se *x402.SettleError
-	if !errors.As(otherDepositErr, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
-		t.Fatalf("other caller deposit err = %v, want %s", otherDepositErr, ErrDelegatedSettleUnauthenticated)
+	otherDepositResp, otherDepositErr := SettleManaged(context.Background(), otherDeps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
+	if otherDepositErr != nil || otherDepositResp.Success || otherDepositResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("other caller deposit = %+v %v, want %s", otherDepositResp, otherDepositErr, ErrDelegatedSettleUnauthenticated)
 	}
 	refundResp, refundErr := SettleManaged(context.Background(), otherDeps,
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", ""),
@@ -3290,6 +3288,29 @@ func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
 		}
 		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
 			t.Fatal("unauthorized refund must not release legitimate owner's lock")
+		}
+	})
+
+	t.Run("wrong project deposit rejected without releasing live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedIdentityConfig(auth.addr)
+		channelId := mustChannelId(t, cfg)
+		depositEnv := managedDepositEnvelope(cfg, channelId)
+		depositEnv.Payload["pendingId"] = "0xpending"
+		voucher := voucherFields(channelId, "1000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		resp, err := SettleManaged(context.Background(), deps, depositEnv, managedIdentityRequirements(auth.addr), nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("wrong project deposit = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
+			t.Fatal("unauthorized deposit must not release legitimate owner's lock")
 		}
 	})
 

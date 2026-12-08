@@ -523,6 +523,19 @@ func settleManagedDeposit(
 		}
 		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
 	}
+	if identity != "" {
+		if authErr := checkDelegatedChannelBinding(
+			withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
+			deps.DelegatedAuthStore,
+			channelId,
+			requirements.Network,
+			identity,
+			true,
+			false,
+		); authErr != "" {
+			return failSettle(requirements, authErr), nil
+		}
+	}
 
 	held := boundAdmissionOwner(raw.PendingId, raw.Voucher)
 	defer func() {
