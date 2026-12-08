@@ -31,7 +31,18 @@ const (
 // payer, the USDC-mainnet-address receiver and the devnet treasury.
 type tokenOwnerSigner struct {
 	*scriptedSigner
-	payer solana.PublicKey
+	payer         solana.PublicKey
+	simulateCalls int
+}
+
+func (s *tokenOwnerSigner) SimulateTransaction(
+	ctx context.Context,
+	tx *solana.Transaction,
+	network string,
+	opts *svm.FacilitatorSimulateTransactionOptions,
+) error {
+	s.simulateCalls++
+	return s.scriptedSigner.SimulateTransaction(ctx, tx, network, opts)
 }
 
 func newTokenOwnerSigner(keys ...solana.PrivateKey) *tokenOwnerSigner {
@@ -985,6 +996,27 @@ func TestBatchSettlementDelegatedReceiverAuthorization(t *testing.T) {
 				require.Contains(t, err.Error(), batchsettlement.ErrDelegatedUnauthenticated)
 			})
 		}
+	})
+	t.Run("rejects conflicting non-top-up open before simulateOpen", func(t *testing.T) {
+		opened := buildOpen(t, 139)
+		fixture := delegatedScheme("service-b", true)
+		_, err := fixture.storage.RecordOpen(ctx, paymentchannels.PaymentChannelRecord{
+			Network:        network,
+			ChannelID:      opened.ChannelID,
+			PayTo:          svm.USDCMainnetAddress,
+			TokenProgram:   svm.TokenProgramAddress,
+			ExpiresAt:      batchsettlement.ClientVoucherExpiresAt,
+			CallerIdentity: delegatedCaller,
+		})
+		require.NoError(t, err)
+		fixture.scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) {
+			return nil, nil
+		}
+		resp := settle(t, fixture.scheme, opened.Payload, requirements(server.PublicKey().String()))
+		require.False(t, resp.Success)
+		require.Equal(t, batchsettlement.ErrDelegatedUnauthenticated, resp.ErrorReason)
+		require.Zero(t, fixture.signer.simulateCalls, "conflicting open must fail before simulateOpen")
+		require.Empty(t, fixture.signer.sent)
 	})
 	t.Run("claim batch uses GetMany fast path and falls back to bounded-concurrency Get", func(t *testing.T) {
 		base := paymentchannels.NewInMemoryPaymentChannelStorage()

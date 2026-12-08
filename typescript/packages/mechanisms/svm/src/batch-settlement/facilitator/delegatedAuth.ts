@@ -215,7 +215,7 @@ export function createDelegatedCallerGate(
         );
         return undefined;
       }
-      return delegatedIdentityForOpen(
+      const identity = await delegatedIdentityForOpen(
         delegated,
         validated.terms.receiverAuthorizer,
         validated.channelId,
@@ -223,6 +223,17 @@ export function createDelegatedCallerGate(
         requirements,
         context,
       );
+      if (delegated) {
+        const isDelegated = isDelegatedAuthorizer(delegated, validated.terms.receiverAuthorizer);
+        await checkBinding(
+          requirements.network,
+          validated.channelId,
+          identity ?? "",
+          isDelegated,
+          false,
+        );
+      }
+      return identity;
     },
     checkClaims: async (prepared, requirements, context) => {
       if (!delegated || prepared.length === 0) return;

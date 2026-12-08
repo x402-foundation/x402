@@ -582,8 +582,11 @@ func SettleDeposit(
 					true,
 					true,
 				); authErr != "" {
-					return nil, 0, x402.NewSettleError(authErr, config.Payer, network, "",
-						"delegated deposit reconcile is unauthenticated")
+					msg := "delegated deposit reconcile is unauthenticated"
+					if authErr != ErrDelegatedSettleUnauthenticated {
+						msg = authErr
+					}
+					return nil, 0, x402.NewSettleError(authErr, config.Payer, network, "", msg)
 				}
 			}
 			// Remove before reconciling so a concurrent retry misses and falls

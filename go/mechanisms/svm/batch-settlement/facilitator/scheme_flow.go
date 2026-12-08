@@ -357,6 +357,12 @@ func (f *BatchSvmScheme) settleDeposit(ctx context.Context, payload batchsettlem
 		if err != nil {
 			return nil, err
 		}
+		if f.delegated != nil {
+			isDelegated := IsDelegatedAuthorizer(f.delegated, validated.Terms.ReceiverAuthorizer)
+			if err := checkDelegatedChannelBinding(ctx, f.channelStorage, requirements.Network, validated.ChannelID, identity, isDelegated, false); err != nil {
+				return nil, err
+			}
+		}
 		callerIdentity = identity
 		receiverAuthorizer = validated.Terms.ReceiverAuthorizer
 		if err := f.simulateOpen(ctx, validated, requirements, feePayer); err != nil {

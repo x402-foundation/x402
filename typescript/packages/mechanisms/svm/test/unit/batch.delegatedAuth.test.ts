@@ -960,6 +960,46 @@ describe("batch-settlement delegated receiver authorization", () => {
       );
     },
   );
+
+  it("rejects conflicting non-top-up open before settlementCache and simulation", async () => {
+    const opened = await buildDepositPayload({
+      blockhash: { blockhash: RECEIVER, lastValidBlockHeight: 1n },
+      depositAmount: 10_000n,
+      feePayer: feePayer.address,
+      firstCharge: 1_000n,
+      mint: MINT,
+      openSlot: 139n,
+      payer,
+      receiver: RECEIVER,
+      receiverAuthorizer: server.address,
+      salt: 0n,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      withdrawDelay: 900,
+    });
+    const { scheme, storage } = delegatedScheme("service-b");
+    await storage.recordOpen(channelRecord(opened.channelId, { callerIdentity: CALLER }));
+
+    const api = scheme as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    api.readChannel = vi.fn().mockResolvedValue(undefined);
+    api.broadcastDurably = vi.fn();
+    const cacheSpy = vi.spyOn(
+      (scheme as unknown as { settlementCache: { isDuplicate: (k: string) => boolean } })
+        .settlementCache,
+      "isDuplicate",
+    );
+
+    await expect(
+      scheme.settle(
+        { accepted: requirements(), payload: opened.payload, x402Version: 2 },
+        requirements(),
+      ),
+    ).resolves.toMatchObject({
+      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
+      success: false,
+    });
+    expect(cacheSpy).not.toHaveBeenCalled();
+    expect(api.broadcastDurably).not.toHaveBeenCalled();
+  });
 });
 
 function stubClose(scheme: BatchSvmScheme, channelId: string, live: Channel): void {

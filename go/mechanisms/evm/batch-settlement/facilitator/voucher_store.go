@@ -353,7 +353,9 @@ func checkManagedDelegatedCallerWithStatus(
 		}
 	}
 	announced, _ := requirements.Extra["refundAuthorizer"].(string)
-	requireExisting := !isDeposit && announced == ""
+	hasValidRefundAuthorizer := common.IsHexAddress(announced) &&
+		sameAddress(batchsettlement.UnpackRefundAuthorizer(channelConfig.Salt), announced)
+	requireExisting := !isDeposit && !hasValidRefundAuthorizer
 	return checkDelegatedChannelCallerWithStatus(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore, DelegatedSettleContext{
 		Ctx:                ctx,
 		Step:               step,
@@ -535,6 +537,9 @@ func settleManagedDeposit(
 	dataSuffix []byte,
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
+	if bindErr := batchsettlement.ChannelIdBindingError(raw.ChannelConfig, channelId, requirements.Network); bindErr != "" {
+		return failSettle(requirements, bindErr), nil
+	}
 	// Always bind caller identity when delegated auth is configured so managed
 	// channels with a server refundAuthorizer cannot have their binding taken over
 	// by another caller or fail delegated claim checks. Check before touching
@@ -651,10 +656,17 @@ func settleManagedRefund(
 	dataSuffix []byte,
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
+	if bindErr := batchsettlement.ChannelIdBindingError(raw.ChannelConfig, channelId, requirements.Network); bindErr != "" {
+		return failSettle(requirements, bindErr), nil
+	}
+	announced, _ := requirements.Extra["refundAuthorizer"].(string)
+	if announced != "" && (!common.IsHexAddress(announced) || !sameAddress(batchsettlement.UnpackRefundAuthorizer(raw.ChannelConfig.Salt), announced)) {
+		return failSettle(requirements, ErrRefundAuthorizerMismatch), nil
+	}
 	// Check the caller before touching the channel lock so unauthenticated
 	// callers cannot release it. checkRefundConsent re-checks under the lock.
 	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepRefund, raw.ChannelConfig, channelId, raw.Amount, payment, requirements, fctx, false, false); authErr != "" {
-		if announced, _ := requirements.Extra["refundAuthorizer"].(string); announced == "" && authErr != ErrVoucherStoreUnavailable {
+		if announced == "" && authErr == ErrDelegatedSettleUnauthenticated {
 			authErr = ErrRefundAuthorizerSignature
 		}
 		return failSettle(requirements, authErr), nil
@@ -666,9 +678,6 @@ func settleManagedRefund(
 
 	if amountError := refundAmountError(raw.Amount); amountError != "" {
 		return failSettle(requirements, amountError), nil
-	}
-	if bindErr := batchsettlement.ChannelIdBindingError(raw.ChannelConfig, channelId, requirements.Network); bindErr != "" {
-		return failSettle(requirements, bindErr), nil
 	}
 
 	var holdErr error

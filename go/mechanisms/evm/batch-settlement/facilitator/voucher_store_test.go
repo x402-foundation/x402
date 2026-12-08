@@ -3436,4 +3436,52 @@ func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
 			t.Fatalf("unbound onchain-open top-up must not adopt channel, got %+v", binding)
 		}
 	})
+
+	t.Run("spoofed extra.refundAuthorizer cannot bypass requireExisting or release lock on unbound channel", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		// Channel opened without a server refundAuthorizer (raw salt).
+		cfg := managedConfig(auth.addr, "ca")
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+
+		voucher := voucherFields(channelId, "2000", dummySig)
+		owner := boundAdmissionOwner("0xpending", voucher)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		spoofedReqs := managedRequirements(auth.addr)
+		spoofedReqs.Extra["refundAuthorizer"] = "0x3333333333333333333333333333333333333333"
+
+		// Cancel with spoofed extra.refundAuthorizer must fail without releasing the lock.
+		cancelEnv := voucherEnvelope(cfg, voucher, "0xpending")
+		cancelEnv.Payload["cancel"] = true
+		cResp, err := SettleManaged(context.Background(), deps, cancelEnv, spoofedReqs, nil, nil)
+		if err != nil || cResp.Success || cResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("spoofed refundAuthorizer cancel = %+v %v, want %s", cResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("spoofed refundAuthorizer cancel must not release live admission lock")
+		}
+
+		// Voucher settle with spoofed extra.refundAuthorizer must fail without releasing the lock.
+		vResp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), spoofedReqs, nil, nil)
+		if err != nil || vResp.Success || vResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("spoofed refundAuthorizer voucher = %+v %v, want %s", vResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("spoofed refundAuthorizer voucher must not release live admission lock")
+		}
+
+		// Refund settle with spoofed extra.refundAuthorizer must fail without releasing the lock.
+		rResp, err := SettleManaged(context.Background(), deps, refundEnvelope(cfg, voucher, "1000", "", "0xpending"), spoofedReqs, nil, nil)
+		if err != nil || rResp.Success || rResp.ErrorReason != ErrRefundAuthorizerMismatch {
+			t.Fatalf("spoofed refundAuthorizer refund = %+v %v, want %s", rResp, err, ErrRefundAuthorizerMismatch)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("spoofed refundAuthorizer refund must not release live admission lock")
+		}
+	})
 }
