@@ -511,7 +511,7 @@ func settleManagedDeposit(
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
 	// Always bind caller identity when delegated auth is configured so managed
-	// channels with a server refundAuthorizer cannot have their binding hijacked
+	// channels with a server refundAuthorizer cannot have their binding taken over
 	// by another caller or fail delegated claim checks. Check before touching
 	// the channel lock so unauthenticated callers cannot release or contend it.
 	identity, bindErr := ResolveDepositDelegatedCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore,
@@ -606,6 +606,14 @@ func settleManagedRefund(
 	dataSuffix []byte,
 ) (*x402.SettleResponse, error) {
 	channelId := raw.Voucher.ChannelId
+	// Check the caller before touching the channel lock so unauthenticated
+	// callers cannot release it. checkRefundConsent re-checks under the lock.
+	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepRefund, raw.ChannelConfig, channelId, raw.Amount, payment, requirements, fctx, false, false); authErr != "" {
+		if announced, _ := requirements.Extra["refundAuthorizer"].(string); announced == "" {
+			authErr = ErrRefundAuthorizerSignature
+		}
+		return failSettle(requirements, authErr), nil
+	}
 	held := boundAdmissionOwner(raw.PendingId, raw.Voucher)
 	defer func() {
 		_ = releaseAdmission(ctx, deps, channelId, held)

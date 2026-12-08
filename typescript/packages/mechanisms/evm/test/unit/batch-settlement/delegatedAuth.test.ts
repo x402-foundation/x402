@@ -800,8 +800,8 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     const ownDelegatedCfg = buildChannelConfig(authorizer.address, `0x${"52".repeat(32)}`);
     const ownDelegatedCid = computeChannelIdForNetwork(ownDelegatedCfg, NETWORK);
 
-    const victimDelegatedCfg = buildChannelConfig(authorizer.address, `0x${"53".repeat(32)}`);
-    const victimDelegatedCid = computeChannelIdForNetwork(victimDelegatedCfg, NETWORK);
+    const otherDelegatedCfg = buildChannelConfig(authorizer.address, `0x${"53".repeat(32)}`);
+    const otherDelegatedCid = computeChannelIdForNetwork(otherDelegatedCfg, NETWORK);
 
     await store.bind({
       channelId: ownDelegatedCid,
@@ -810,7 +810,7 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
       receiver: RECEIVER,
     });
     await store.bind({
-      channelId: victimDelegatedCid,
+      channelId: otherDelegatedCid,
       network: NETWORK,
       callerIdentity: "project-b",
       receiver: RECEIVER,
@@ -822,8 +822,8 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
       delegatedAuthStore: store,
     });
 
-    const victimClaim = {
-      voucher: { channel: victimDelegatedCfg, maxClaimableAmount: "1000" },
+    const otherClaim = {
+      voucher: { channel: otherDelegatedCfg, maxClaimableAmount: "1000" },
       signature: "0xbeef" as `0x${string}`,
       totalClaimed: "1000",
     };
@@ -837,7 +837,7 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
           amount: "500",
           refundNonce: "0",
           refundAuthorizerSignature: `0x${"22".repeat(65)}`,
-          claims: [victimClaim],
+          claims: [otherClaim],
         },
         reqs,
       ),
@@ -854,7 +854,7 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
           voucher: { channelId: ownDelegatedCid, maxClaimableAmount: "1000", signature: "0xcafe" },
           amount: "500",
           refundNonce: "0",
-          claims: [victimClaim],
+          claims: [otherClaim],
         },
         reqs,
       ),
@@ -865,24 +865,24 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     expect(signer.writeContract).not.toHaveBeenCalled();
   });
 
-  it("rejects signed self-managed refund on a delegated victim channel and preserves pending refund entry", async () => {
+  it("rejects signed self-managed refund on another project's delegated channel and preserves pending refund entry", async () => {
     const reqs = makeRequirements(authorizer.address);
     const store = new InMemoryDelegatedAuthStore();
     const pendingStore = new InMemoryPendingSettlementStore();
 
-    const victimCfg = buildChannelConfig(
+    const otherCfg = buildChannelConfig(
       authorizer.address,
       `0x${"61".repeat(32)}` as `0x${string}`,
     );
-    const victimCid = computeChannelIdForNetwork(victimCfg, NETWORK);
+    const otherCid = computeChannelIdForNetwork(otherCfg, NETWORK);
     await store.bind({
-      channelId: victimCid,
+      channelId: otherCid,
       network: NETWORK,
       callerIdentity: "project-b",
       receiver: RECEIVER,
     });
 
-    const refundKey = `batch-settlement-refund:${victimCid.toLowerCase()}:0`;
+    const refundKey = `batch-settlement-refund:${otherCid.toLowerCase()}:0`;
     const priorTx = `0x${"aa".repeat(32)}` as `0x${string}`;
     await pendingStore.set(refundKey, priorTx);
 
@@ -898,8 +898,8 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
       envelope(
         {
           type: "refund",
-          channelConfig: victimCfg,
-          voucher: { channelId: victimCid, maxClaimableAmount: "1000", signature: "0xcafe" },
+          channelConfig: otherCfg,
+          voucher: { channelId: otherCid, maxClaimableAmount: "1000", signature: "0xcafe" },
           amount: "500",
           refundNonce: "0",
           refundAuthorizerSignature: `0x${"99".repeat(65)}`,

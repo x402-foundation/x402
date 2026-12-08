@@ -677,21 +677,21 @@ func TestSettleManagedDeposit_ServerRefundKeyBindsIdentity(t *testing.T) {
 		t.Fatalf("binding = %+v %v, want project-b", binding, err)
 	}
 
-	// Attacker (project-a) cannot hijack the channel binding or trigger an unsigned
+	// A different caller (project-a) cannot take over the channel binding or trigger an unsigned
 	// managed refund by omitting extra.refundAuthorizer.
-	attackerDeps := managedDeps(t, store, store, auth, managedDepositSigner(t))
-	attackerDeps.DelegatedAuthStore = deps.DelegatedAuthStore
-	attackerDeps.ResolveCallerIdentity = identityResolver("project-a")
-	_, hijackErr := SettleManaged(context.Background(), attackerDeps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
+	otherDeps := managedDeps(t, store, store, auth, managedDepositSigner(t))
+	otherDeps.DelegatedAuthStore = deps.DelegatedAuthStore
+	otherDeps.ResolveCallerIdentity = identityResolver("project-a")
+	_, otherDepositErr := SettleManaged(context.Background(), otherDeps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
 	var se *x402.SettleError
-	if !errors.As(hijackErr, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
-		t.Fatalf("attacker hijack deposit err = %v, want %s", hijackErr, ErrDelegatedSettleUnauthenticated)
+	if !errors.As(otherDepositErr, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("other caller deposit err = %v, want %s", otherDepositErr, ErrDelegatedSettleUnauthenticated)
 	}
-	refundResp, refundErr := SettleManaged(context.Background(), attackerDeps,
+	refundResp, refundErr := SettleManaged(context.Background(), otherDeps,
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", ""),
 		managedIdentityRequirements(auth.addr), nil, nil)
 	if refundErr != nil || refundResp.Success || refundResp.ErrorReason != ErrRefundAuthorizerSignature {
-		t.Fatalf("attacker refund = %+v %v, want %s", refundResp, refundErr, ErrRefundAuthorizerSignature)
+		t.Fatalf("other caller refund = %+v %v, want %s", refundResp, refundErr, ErrRefundAuthorizerSignature)
 	}
 }
 
@@ -1259,7 +1259,7 @@ func TestSettleManaged_RefundMalformedAmount(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "nope", "", ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -1277,7 +1277,7 @@ func TestSettleManaged_RefundZeroAmount(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0", "", ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -3266,6 +3266,30 @@ func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
 		}
 		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
 			t.Fatal("unauthorized cancel must not release legitimate owner's lock")
+		}
+	})
+
+	t.Run("wrong project refund rejected without releasing live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedIdentityConfig(auth.addr)
+		channelId := mustChannelId(t, cfg)
+		voucher := voucherFields(channelId, "1000", dummySig)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		resp, err := SettleManaged(context.Background(), deps,
+			refundEnvelope(cfg, voucher, "1000", "0xpending", ""),
+			managedIdentityRequirements(auth.addr), nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrRefundAuthorizerSignature {
+			t.Fatalf("wrong project refund = %+v %v, want %s", resp, err, ErrRefundAuthorizerSignature)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
+			t.Fatal("unauthorized refund must not release legitimate owner's lock")
 		}
 	})
 

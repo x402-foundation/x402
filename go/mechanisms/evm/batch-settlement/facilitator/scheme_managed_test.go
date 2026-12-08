@@ -454,10 +454,10 @@ func TestScheme_SelfManagedRefundRejectsConfigForAnotherChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	victim := managedConfig(auth.addr, "01")
+	otherCfg := managedConfig(auth.addr, "01")
 	payload := managedEnvelope((&batchsettlement.BatchSettlementEnrichedRefundPayload{
 		Type:          "refund",
-		ChannelConfig: victim,
+		ChannelConfig: otherCfg,
 		Voucher:       voucherFields(ownedId, "0", dummySig),
 		Amount:        "1000",
 		RefundNonce:   "0",
@@ -983,7 +983,7 @@ func TestScheme_ManagedClaimSupersededReturnsChannelBusy(t *testing.T) {
 	}
 }
 
-func TestScheme_ManagedDelegatedCallerGate_CrossProjectAttackBlocked(t *testing.T) {
+func TestScheme_ManagedDelegatedCallerGate_CrossProjectCallerRejected(t *testing.T) {
 	auth := managedAuthorizer()
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	delegated := storage.NewInMemoryDelegatedAuthStore()

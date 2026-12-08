@@ -40,8 +40,10 @@ type DelegatedAuthStore interface {
 
 // DelegatedAuthBatchGetter is an optional interface that a DelegatedAuthStore may
 // implement to fetch multiple bindings in a single round-trip (e.g. a MongoDB $in
-// query). Missing channels may be omitted or mapped to nil. Callers match returned
-// map keys case-insensitively.
+// query). The result must contain every requested channel that has a stored
+// binding: an omitted entry is treated as unbound, exactly like Get returning nil.
+// Channels without a binding may be omitted or mapped to nil. Callers match
+// returned map keys case-insensitively.
 type DelegatedAuthBatchGetter interface {
 	GetMany(ctx context.Context, channelIDs []string, network string) (map[string]*DelegatedAuthBinding, error)
 }

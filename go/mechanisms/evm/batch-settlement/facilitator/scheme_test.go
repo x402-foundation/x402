@@ -424,7 +424,7 @@ func selfManagedReqs(receiverAuthorizer string) types.PaymentRequirements {
 	}
 }
 
-func TestScheme_SelfManagedDelegatedCallerGate_CrossProjectAttackBlocked(t *testing.T) {
+func TestScheme_SelfManagedDelegatedCallerGate_CrossProjectCallerRejected(t *testing.T) {
 	auth := managedAuthorizer()
 	cfg := managedConfig(auth.addr, "a1")
 	channelId := mustChannelId(t, cfg)
@@ -1024,12 +1024,12 @@ func TestScheme_SelfManagedRefundBundledClaimsRejectsCrossTenant(t *testing.T) {
 	ownDelegatedCfg := managedConfig(auth.addr, "52")
 	ownDelegatedChan := mustChannelId(t, ownDelegatedCfg)
 
-	victimDelegatedCfg := managedConfig(auth.addr, "53")
-	victimDelegatedChan := mustChannelId(t, victimDelegatedCfg)
+	otherDelegatedCfg := managedConfig(auth.addr, "53")
+	otherDelegatedChan := mustChannelId(t, otherDelegatedCfg)
 
 	authStore := storage.NewInMemoryDelegatedAuthStore()
 	bindManagedIdentity(t, authStore, ownDelegatedChan, "project-a")
-	bindManagedIdentity(t, authStore, victimDelegatedChan, "project-b")
+	bindManagedIdentity(t, authStore, otherDelegatedChan, "project-b")
 
 	scheme, err := NewBatchSettlementEvmSchemeWithConfig(newManagedSigner(t, nil), auth, &BatchSettlementEvmSchemeConfig{
 		ResolveCallerIdentity: identityResolver("project-a"),
@@ -1039,11 +1039,11 @@ func TestScheme_SelfManagedRefundBundledClaimsRejectsCrossTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	victimClaim := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xbeef", TotalClaimed: "1000"}
-	victimClaim.Voucher.Channel = victimDelegatedCfg
-	victimClaim.Voucher.MaxClaimableAmount = "1000"
+	otherClaim := batchsettlement.BatchSettlementVoucherClaim{Signature: "0xbeef", TotalClaimed: "1000"}
+	otherClaim.Voucher.Channel = otherDelegatedCfg
+	otherClaim.Voucher.MaxClaimableAmount = "1000"
 
-	t.Run("signed self-managed refund with unsigned delegated victim claim", func(t *testing.T) {
+	t.Run("signed self-managed refund with another project's unsigned delegated claim", func(t *testing.T) {
 		refundPayload := (&batchsettlement.BatchSettlementEnrichedRefundPayload{
 			Type:                      "refund",
 			ChannelConfig:             selfCfg,
@@ -1051,32 +1051,32 @@ func TestScheme_SelfManagedRefundBundledClaimsRejectsCrossTenant(t *testing.T) {
 			Amount:                    "500",
 			RefundNonce:               "0",
 			RefundAuthorizerSignature: "0x" + strings.Repeat("22", 65),
-			Claims:                    []batchsettlement.BatchSettlementVoucherClaim{victimClaim},
+			Claims:                    []batchsettlement.BatchSettlementVoucherClaim{otherClaim},
 		}).ToMap()
 		resp, err := scheme.Settle(context.Background(), managedEnvelope(refundPayload), reqs, nil)
 		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
-			t.Fatalf("signed refund + victim claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+			t.Fatalf("signed refund + other project's claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
 		}
 	})
 
-	t.Run("unsigned own delegated refund with unsigned delegated victim claim", func(t *testing.T) {
+	t.Run("unsigned own delegated refund with another project's unsigned delegated claim", func(t *testing.T) {
 		refundPayload := (&batchsettlement.BatchSettlementEnrichedRefundPayload{
 			Type:          "refund",
 			ChannelConfig: ownDelegatedCfg,
 			Voucher:       batchsettlement.BatchSettlementVoucherFields{ChannelId: ownDelegatedChan, MaxClaimableAmount: "1000", Signature: "0xcafe"},
 			Amount:        "500",
 			RefundNonce:   "0",
-			Claims:        []batchsettlement.BatchSettlementVoucherClaim{victimClaim},
+			Claims:        []batchsettlement.BatchSettlementVoucherClaim{otherClaim},
 		}).ToMap()
 		resp, err := scheme.Settle(context.Background(), managedEnvelope(refundPayload), reqs, nil)
 		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
-			t.Fatalf("unsigned own refund + victim claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+			t.Fatalf("unsigned own refund + other project's claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
 		}
 	})
 
-	t.Run("signed self-managed refund on delegated victim channel cannot bypass caller auth or reconcile pending refund", func(t *testing.T) {
+	t.Run("signed self-managed refund on another project's delegated channel cannot bypass caller auth or reconcile pending refund", func(t *testing.T) {
 		pendingStore := x402.NewInMemoryPendingSettlementStore()
-		pendingKey := refundSettlementCacheKey(victimDelegatedChan, "0")
+		pendingKey := refundSettlementCacheKey(otherDelegatedChan, "0")
 		priorTx := "0x" + strings.Repeat("aa", 32)
 		if err := pendingStore.Set(context.Background(), pendingKey, priorTx); err != nil {
 			t.Fatal(err)
@@ -1097,18 +1097,18 @@ func TestScheme_SelfManagedRefundBundledClaimsRejectsCrossTenant(t *testing.T) {
 		}
 		refundPayload := (&batchsettlement.BatchSettlementEnrichedRefundPayload{
 			Type:                      "refund",
-			ChannelConfig:             victimDelegatedCfg,
-			Voucher:                   batchsettlement.BatchSettlementVoucherFields{ChannelId: victimDelegatedChan, MaxClaimableAmount: "1000", Signature: "0xcafe"},
+			ChannelConfig:             otherDelegatedCfg,
+			Voucher:                   batchsettlement.BatchSettlementVoucherFields{ChannelId: otherDelegatedChan, MaxClaimableAmount: "1000", Signature: "0xcafe"},
 			Amount:                    "500",
 			RefundNonce:               "0",
 			RefundAuthorizerSignature: "0x" + strings.Repeat("99", 65),
 		}).ToMap()
 		resp, err := schemeWithPending.Settle(context.Background(), managedEnvelope(refundPayload), reqs, nil)
 		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
-			t.Fatalf("signed refund on delegated victim channel = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+			t.Fatalf("signed refund on another project's delegated channel = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
 		}
 		if waitCalled {
-			t.Fatal("attacker should not have triggered pending refund reconciliation")
+			t.Fatal("a mismatched caller must not trigger pending refund reconciliation")
 		}
 		if gotTx, ok, _ := pendingStore.Get(context.Background(), pendingKey); !ok || gotTx != priorTx {
 			t.Fatalf("pending refund entry was evicted or altered: ok=%v tx=%q", ok, gotTx)

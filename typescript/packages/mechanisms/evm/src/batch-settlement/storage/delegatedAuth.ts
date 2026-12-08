@@ -50,9 +50,10 @@ export interface DelegatedAuthStore {
    */
   get(channelId: string, network: string): Promise<DelegatedAuthBinding | undefined>;
   /**
-   * Optional batch lookup returning copies of stored bindings without `openToken` for all
-   * matching channels. Missing channels may be omitted. Callers match returned keys
-   * case-insensitively.
+   * Optional batch lookup returning copies of stored bindings without `openToken`. The
+   * result must contain every requested channel that has a stored binding: an omitted
+   * entry is treated as unbound, exactly like `get` returning `undefined`. Channels
+   * without a binding may be omitted. Callers match returned keys case-insensitively.
    *
    * @param channelIds - Channel identifiers to fetch.
    * @param network - CAIP-2 network identifier.

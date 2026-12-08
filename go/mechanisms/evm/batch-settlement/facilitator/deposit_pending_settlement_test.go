@@ -695,30 +695,30 @@ func TestSettleDeposit_PendingReconcileRejectsWrongDelegatedCaller(t *testing.T)
 }
 
 func TestSettleDeposit_PendingReconcileCrossChannelSignatureDoesNotEvict(t *testing.T) {
-	victimKey, victimPayload, reqs := pendingDepositPayload(t)
+	ownerKey, ownerPayload, reqs := pendingDepositPayload(t)
 	auth := newSpyDelegatedAuth()
 	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
-		ChannelId: victimPayload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
+		ChannelId: ownerPayload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Attacker owns a different channel and submits a payload carrying the victim's ERC-3009 signature
-	// paired with the attacker's own channelId.
-	attackerPayload := *victimPayload
-	attackerCfg := victimPayload.ChannelConfig
-	attackerCfg.Salt = "0x" + strings.Repeat("77", 32)
-	attackerChan := mustChannelId(t, attackerCfg)
-	attackerPayload.ChannelConfig = attackerCfg
-	attackerPayload.Voucher.ChannelId = attackerChan
+	// project-b owns a different channel and submits a payload carrying project-a's ERC-3009 signature
+	// paired with its own channelId.
+	otherPayload := *ownerPayload
+	otherCfg := ownerPayload.ChannelConfig
+	otherCfg.Salt = "0x" + strings.Repeat("77", 32)
+	otherChan := mustChannelId(t, otherCfg)
+	otherPayload.ChannelConfig = otherCfg
+	otherPayload.Voucher.ChannelId = otherChan
 	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
-		ChannelId: attackerChan, Network: testNetwork, CallerIdentity: "project-b", OpenToken: "open-b",
+		ChannelId: otherChan, Network: testNetwork, CallerIdentity: "project-b", OpenToken: "open-b",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	pending := newRecordingPendingStore()
 	txHash := "0x" + strings.Repeat("ef", 32)
-	if err := pending.Set(context.Background(), victimKey, txHash); err != nil {
+	if err := pending.Set(context.Background(), ownerKey, txHash); err != nil {
 		t.Fatal(err)
 	}
 	waitCalls := 0
@@ -726,19 +726,19 @@ func TestSettleDeposit_PendingReconcileCrossChannelSignatureDoesNotEvict(t *test
 		func(string, ...interface{}) (string, error) { return txHash, nil },
 		func(string) (*evm.TransactionReceipt, error) {
 			waitCalls++
-			return nil, errors.New("should not reconcile victim pending tx")
+			return nil, errors.New("should not reconcile project-a's pending tx")
 		},
 	)
-	attackerBinding := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
-	_, _, err := SettleDeposit(context.Background(), signer, &attackerPayload, reqs, nil, nil, nil, nil, pending, attackerBinding)
+	otherBinding := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
+	_, _, err := SettleDeposit(context.Background(), signer, &otherPayload, reqs, nil, nil, nil, nil, pending, otherBinding)
 	if err == nil {
-		t.Fatal("expected attacker deposit with victim signature to fail")
+		t.Fatal("expected project-b deposit with project-a's signature to fail")
 	}
 	if waitCalls != 0 {
-		t.Fatalf("attacker reconciled victim pending tx: waitCalls=%d", waitCalls)
+		t.Fatalf("project-b reconciled project-a's pending tx: waitCalls=%d", waitCalls)
 	}
-	gotHash, hit, _ := pending.Get(context.Background(), victimKey)
+	gotHash, hit, _ := pending.Get(context.Background(), ownerKey)
 	if !hit || gotHash != txHash {
-		t.Fatalf("attacker must not evict victim pending entry, got hit=%v hash=%q", hit, gotHash)
+		t.Fatalf("project-b must not evict project-a's pending entry, got hit=%v hash=%q", hit, gotHash)
 	}
 }

@@ -470,12 +470,12 @@ describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
 
     // Project B tries to reconcile Project A's pending deposit.
     caller = "project-b";
-    const hijacked = await facilitator.settle(payload, requirements);
-    expect(hijacked.success).toBe(false);
-    expect(hijacked.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    const crossProject = await facilitator.settle(payload, requirements);
+    expect(crossProject.success).toBe(false);
+    expect(crossProject.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
     expect(await store.get(depositKey)).toBe(pendingSig);
 
-    // Attacker strips extra.receiverAuthorizer to bypass delegated check.
+    // A request without extra.receiverAuthorizer is still checked against the binding.
     const downgradedReqs: PaymentRequirements = {
       ...requirements,
       extra: {

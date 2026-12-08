@@ -176,11 +176,11 @@ func TestSettleManaged_RefundRejectsConfigForAnotherChannel(t *testing.T) {
 	signer := newManagedSigner(t, nil)
 	deps.Signer = signer
 
-	victim := owned
-	victim.Payer = common.HexToAddress("0x9999999999999999999999999999999999999999").Hex()
+	otherPayerCfg := owned
+	otherPayerCfg.Payer = common.HexToAddress("0x9999999999999999999999999999999999999999").Hex()
 
 	resp, err := SettleManaged(context.Background(), deps,
-		refundEnvelope(victim, voucherFields(ownedId, "1000", dummySig), "1000", "", ""),
+		refundEnvelope(otherPayerCfg, voucherFields(ownedId, "1000", dummySig), "1000", "", ""),
 		managedIdentityRequirements(auth.addr), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -200,10 +200,10 @@ func TestCheckDelegatedRefundConsent_RejectsConfigForAnotherChannel(t *testing.T
 	delegated := storage.NewInMemoryDelegatedAuthStore()
 	bindManagedIdentity(t, delegated, ownedId, "svc")
 
-	victim := owned
-	victim.Payer = common.HexToAddress("0x9999999999999999999999999999999999999999").Hex()
+	otherPayerCfg := owned
+	otherPayerCfg.Payer = common.HexToAddress("0x9999999999999999999999999999999999999999").Hex()
 	raw := &batchsettlement.BatchSettlementEnrichedRefundPayload{
-		ChannelConfig: victim,
+		ChannelConfig: otherPayerCfg,
 		Voucher:       voucherFields(ownedId, "1000", dummySig),
 		Amount:        "1000",
 		RefundNonce:   "0",
@@ -241,13 +241,13 @@ func TestCheckDelegatedRefundConsent_IdentityRequiresHooks(t *testing.T) {
 }
 
 func TestSettleManaged_RefundAuthorizerCannotBypassDelegatedBinding(t *testing.T) {
-	attackerEOA := addressOfKey(t, serverRefundKeyHex)
+	packedRefundEOA := addressOfKey(t, serverRefundKeyHex)
 
 	setup := func(t *testing.T, callerIdentity string) (*storage.InMemoryChannelStorage[*FacilitatorChannel], *fakeFacilitatorSigner, VoucherStoreDeps, batchsettlement.ChannelConfig, string, string, types.PaymentRequirements) {
 		t.Helper()
 		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 		auth := managedAuthorizer()
-		cfg := managedConfigWithRefundAuthorizer(t, auth.addr, attackerEOA)
+		cfg := managedConfigWithRefundAuthorizer(t, auth.addr, packedRefundEOA)
 		channelId := mustChannelId(t, cfg)
 		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
 			ChargedCumulativeAmount: "1000",
@@ -259,7 +259,7 @@ func TestSettleManaged_RefundAuthorizerCannotBypassDelegatedBinding(t *testing.T
 		deps.ResolveCallerIdentity = identityResolver(callerIdentity)
 		_, sig := signRefundWithKey(t, serverRefundKeyHex, channelId, "1000", "0", managedNetwork)
 		reqs := managedRequirements(auth.addr)
-		reqs.Extra["refundAuthorizer"] = attackerEOA
+		reqs.Extra["refundAuthorizer"] = packedRefundEOA
 		return store, signer, deps, cfg, channelId, sig, reqs
 	}
 
