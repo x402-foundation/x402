@@ -33,7 +33,9 @@
     "express": "^4.22.3",
     "fastify": "^5.12.5",
     "hono": "^4.13.7",
-    "viem": "^2.48.11"
+    "viem": "^2.48.11",
+    "@x402/tron": "workspace:*",
+    "tronweb": "^6.5.2"
   },
   "devDependencies": {
     "@types/express": "^5.0.1",

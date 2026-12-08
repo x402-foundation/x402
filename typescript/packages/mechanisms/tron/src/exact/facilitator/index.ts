@@ -145,6 +145,14 @@ export class ExactTronScheme implements SchemeNetworkFacilitator {
         throw new Error("invalid_exact_tron_payload_signature");
       }
       if (!verified) throw new Error("invalid_exact_tron_payload_signature");
+      // The receipt contract forbids token debits from a submitting account.
+      // Reject this configuration before it can move funds and then fail reconciliation.
+      if (
+        this.signer
+          .getAddresses()
+          .some(address => normalizeAddress(address) === normalizeAddress(from))
+      )
+        throw new Error("facilitator_unavailable");
       const timing = await checkTime(this.signer, payload, this.policy);
       if (timing) throw new Error(timing);
       let ready = false;

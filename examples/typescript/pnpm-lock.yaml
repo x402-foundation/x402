@@ -1811,6 +1811,9 @@ importers:
       '@x402/svm':
         specifier: workspace:*
         version: link:../../../../typescript/packages/mechanisms/svm
+      '@x402/tron':
+        specifier: workspace:*
+        version: link:../../../../typescript/packages/mechanisms/tron
       '@x402/tvm':
         specifier: workspace:*
         version: link:../../../../typescript/packages/mechanisms/tvm
@@ -1820,6 +1823,9 @@ importers:
       dotenv:
         specifier: ^16.4.7
         version: 16.6.1
+      tronweb:
+        specifier: ^6.5.2
+        version: 6.5.2(bufferutil@4.0.9)(utf-8-validate@5.0.10)
       viem:
         specifier: ^2.48.11
         version: 2.48.11(bufferutil@4.0.9)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
@@ -2522,6 +2528,9 @@ importers:
       '@x402/svm':
         specifier: workspace:*
         version: link:../../../../typescript/packages/mechanisms/svm
+      '@x402/tron':
+        specifier: workspace:*
+        version: link:../../../../typescript/packages/mechanisms/tron
       '@x402/tvm':
         specifier: workspace:*
         version: link:../../../../typescript/packages/mechanisms/tvm
@@ -2534,6 +2543,9 @@ importers:
       express:
         specifier: ^4.22.3
         version: 4.22.3
+      tronweb:
+        specifier: ^6.5.2
+        version: 6.5.2(bufferutil@4.0.9)(utf-8-validate@5.0.10)
       viem:
         specifier: ^2.48.11
         version: 2.48.11(bufferutil@4.0.9)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
@@ -3164,6 +3176,9 @@ importers:
       '@x402/svm':
         specifier: workspace:*
         version: link:../../../../typescript/packages/mechanisms/svm
+      '@x402/tron':
+        specifier: workspace:*
+        version: link:../../../../typescript/packages/mechanisms/tron
       '@x402/tvm':
         specifier: workspace:*
         version: link:../../../../typescript/packages/mechanisms/tvm
@@ -3176,6 +3191,9 @@ importers:
       express:
         specifier: ^4.22.3
         version: 4.22.3
+      tronweb:
+        specifier: ^6.5.2
+        version: 6.5.2(bufferutil@4.0.9)(utf-8-validate@5.0.10)
     devDependencies:
       '@eslint/js':
         specifier: ^9.24.0

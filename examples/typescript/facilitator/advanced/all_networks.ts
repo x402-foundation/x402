@@ -1,3 +1,10 @@
+import { TronWeb } from "tronweb";
+import {
+  createFacilitatorTronSigner,
+  MemorySettlementStore,
+  TRON_NILE,
+} from "@x402/tron";
+import { ExactTronScheme as ExactTronFacilitatorScheme } from "@x402/tron/exact/facilitator";
 /**
  * All Networks Facilitator Example
  *
@@ -150,6 +157,7 @@ const xrplWsUrl = process.env.XRPL_WS_URL as string | undefined;
 
 // Validate at least one private key is provided
 if (
+  !process.env.TRON_PRIVATE_KEY &&
   !avmPrivateKey &&
   !cardanoMnemonic &&
   !aptosPrivateKey &&
@@ -165,7 +173,7 @@ if (
   !(hederaAccountId && hederaPrivateKey)
 ) {
   console.error(
-    "❌ At least one of AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CANTON_PARTICIPANT_URL + CANTON_TOKEN + CANTON_USER_ID + CANTON_SYNCHRONIZER_ID + CANTON_FACILITATOR_PARTY, CCD_FACILITATOR_PRIVATE_KEY + CCD_FACILITATOR_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_RELAYER_ACCOUNT_ID + NEAR_RELAYER_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, TVM_PRIVATE_KEY, or HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY is required",
+    "❌ At least one of TRON_PRIVATE_KEY, AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CANTON_PARTICIPANT_URL + CANTON_TOKEN + CANTON_USER_ID + CANTON_SYNCHRONIZER_ID + CANTON_FACILITATOR_PARTY, CCD_FACILITATOR_PRIVATE_KEY + CCD_FACILITATOR_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_RELAYER_ACCOUNT_ID + NEAR_RELAYER_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, TVM_PRIVATE_KEY, or HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY is required",
   );
   process.exit(1);
 }
@@ -427,6 +435,24 @@ if (keetaMnemonic) {
 }
 
 // Register NEAR scheme if relayer account and private key are provided
+if (process.env.TRON_PRIVATE_KEY) {
+  const network = process.env.TRON_NETWORK || TRON_NILE;
+  const wallet = new TronWeb({
+    fullHost: process.env.TRON_RPC_URL!,
+    privateKey: process.env.TRON_PRIVATE_KEY,
+  });
+  facilitator.register(
+    network as Network,
+    new ExactTronFacilitatorScheme(
+      createFacilitatorTronSigner(wallet, network),
+      {
+        store: new MemorySettlementStore(), // DEVELOPMENT ONLY; production requires shared durable storage.
+        clockSkewSeconds: 10,
+        receiptTimeoutMs: 120000,
+      },
+    ),
+  );
+}
 if (nearRelayerAccountId && nearRelayerPrivateKey) {
   const nearSigner = createFacilitatorNearSigner({
     relayers: [

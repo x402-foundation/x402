@@ -95,6 +95,8 @@ const facilitator = new x402Facilitator().register(TRON_NILE, mechanism);
 
 The caller-provided RPC and wallet must actually belong to the configured network. Configure a separate signer per network. The default supported token is USDT with Permit2 on Mainnet/Nile; other exact-safe tokens require explicit `assets: [{ address, methods: ["tip3009"] }]` or `permit2`. An allowlist entry is an operator assertion about a token's transfer semantics, not an audit performed by this SDK.
 
+Verification rejects a payer who is also a configured submitting account before preparing or broadcasting, because settlement evidence forbids token debits from submitting accounts.
+
 The TronWeb adapter checks submitting-account activation and conservatively requires liquid balance covering `feeLimit` (default 100 TRX) plus 1 TRX for bandwidth. Operators using staked/delegated Energy and Bandwidth can provide `checkResources` to establish their own sufficient-resource policy. The adapter verifies node-built contract address, owner, exact call data, zero attached value, fee limit and raw transaction identity before signing. Custom signer adapters must provide the same guarantees and must never broadcast inside `prepareContract`.
 
 ### Timing and confirmation
@@ -134,3 +136,5 @@ pnpm --filter @x402/tron test:consumer
 Tests include real TIP-712 signatures and the official client/server/facilitator registries against deterministic RPC adapters. These are not live Nile settlement evidence. Use dedicated testnet accounts, explicit allowance, a funded submitting account and a durable store for a live test; inspect the original transaction in the required node view and retain the exact Transfer receipt.
 
 Exact ABI/type/deployment definitions were adapted from BofAI/x402 TRON SDK 2.1.6 (`69bde582`) under Apache-2.0. Runtime behavior follows the merged specification; other Boa schemes/extensions are not included.
+
+Live test configuration, the fixed-supply TIP-3009 fixture and official e2e instructions are documented in [test/integrations](test/integrations/README.md).

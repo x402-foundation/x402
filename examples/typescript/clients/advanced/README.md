@@ -316,3 +316,9 @@ Native assets (XRP, CCD, KTA, ETH, SOL, HBAR) are not in `DEFAULT_ASSETS`. The `
 2. **Handle errors gracefully** — Don't throw in hooks
 3. **Log appropriately** — Use structured logging
 4. **Avoid side effects in before hooks** — Only use for validation
+
+### TRON exact (development)
+
+The all-networks entrypoint supports TRON Permit2. Set `TRON_RPC_URL`, `TRON_NETWORK=tron:3448148188` and the role's `TRON_PRIVATE_KEY` (client/facilitator) or `TRON_ADDRESS` (server payee). Client and facilitator must be different accounts. The payer needs Nile USDT and a prior allowance to Permit2; signing a payment never creates approval transactions. The facilitator needs an activated account with at least 101 test TRX under the default resource policy. See the [TRON package setup](../../../../../typescript/packages/mechanisms/tron/README.md).
+
+Run facilitator, server and client using each directory's `dev:all-networks` command. The server also needs `FACILITATOR_URL`; the client needs the resource URL configured by this example. The example explicitly uses a 10-second clock uncertainty. Bundled memory stores are for a single-process development session only; production requires operator-provided shared durable delivery and settlement stores.

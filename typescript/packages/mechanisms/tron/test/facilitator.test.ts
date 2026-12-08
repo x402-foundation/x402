@@ -67,6 +67,29 @@ const options = () => ({
 });
 
 describe("TRON exact facilitator", () => {
+  it.each(["permit2", "tip3009"])(
+    "rejects submitting-account payer before preparing %s",
+    async method => {
+      const s = signer();
+      s.getAddresses = () => [payer];
+      const input = method === "tip3009" ? tipPayload() : payment();
+      const f = new ExactTronScheme(s, {
+        ...options(),
+        assets: [{ address: requirements.asset, methods: ["permit2", "tip3009"] }],
+      });
+      expect(await f.verify(input, input.accepted)).toMatchObject({
+        isValid: false,
+        invalidReason: "facilitator_unavailable",
+      });
+      expect(await f.settle(input, input.accepted)).toMatchObject({
+        success: false,
+        transaction: "",
+        errorReason: "facilitator_unavailable",
+      });
+      expect(s.prepareContract).not.toHaveBeenCalled();
+      expect(s.broadcast).not.toHaveBeenCalled();
+    },
+  );
   it("verifies both methods with trusted terms", async () => {
     const f = new ExactTronScheme(signer(), {
       ...options(),

@@ -2370,6 +2370,9 @@ importers:
       '@x402/svm':
         specifier: workspace:*
         version: link:../../../typescript/packages/mechanisms/svm
+      '@x402/tron':
+        specifier: workspace:*
+        version: link:../../../typescript/packages/mechanisms/tron
       '@x402/tvm':
         specifier: workspace:*
         version: link:../../../typescript/packages/mechanisms/tvm
@@ -2379,6 +2382,9 @@ importers:
       axios:
         specifier: ^1.20.0
         version: 1.20.0
+      tronweb:
+        specifier: ^6.5.2
+        version: 6.5.2(bufferutil@4.0.9)(utf-8-validate@5.0.10)
       viem:
         specifier: ^2.48.11
         version: 2.48.11(bufferutil@4.0.9)(typescript@5.8.3)(utf-8-validate@5.0.10)(zod@4.6.7)
@@ -2458,6 +2464,9 @@ importers:
       '@x402/svm':
         specifier: workspace:*
         version: link:../../../typescript/packages/mechanisms/svm
+      '@x402/tron':
+        specifier: workspace:*
+        version: link:../../../typescript/packages/mechanisms/tron
       '@x402/tvm':
         specifier: workspace:*
         version: link:../../../typescript/packages/mechanisms/tvm
@@ -2470,6 +2479,9 @@ importers:
       express:
         specifier: ^4.22.3
         version: 4.22.3
+      tronweb:
+        specifier: ^6.5.2
+        version: 6.5.2(bufferutil@4.0.9)(utf-8-validate@5.0.10)
       viem:
         specifier: ^2.48.11
         version: 2.48.11(bufferutil@4.0.9)(typescript@5.8.3)(utf-8-validate@5.0.10)(zod@4.6.7)
@@ -2830,6 +2842,9 @@ importers:
       '@x402/svm':
         specifier: workspace:*
         version: link:../../../typescript/packages/mechanisms/svm
+      '@x402/tron':
+        specifier: workspace:*
+        version: link:../../../typescript/packages/mechanisms/tron
       '@x402/tvm':
         specifier: workspace:*
         version: link:../../../typescript/packages/mechanisms/tvm
@@ -2845,6 +2860,9 @@ importers:
       hono:
         specifier: ^4.13.7
         version: 4.13.14
+      tronweb:
+        specifier: ^6.5.2
+        version: 6.5.2(bufferutil@4.0.9)(utf-8-validate@5.0.10)
       viem:
         specifier: ^2.48.11
         version: 2.48.11(bufferutil@4.0.9)(typescript@5.8.3)(utf-8-validate@5.0.10)(zod@4.6.7)

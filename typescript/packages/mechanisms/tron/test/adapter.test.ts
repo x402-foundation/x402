@@ -38,7 +38,11 @@ describe("TronWeb adapter", () => {
       2,
       r,
     );
-    const signer = createFacilitatorTronSigner(tw, r.network);
+    const relayer = new TronWeb({
+      fullHost: "https://nile.trongrid.io",
+      privateKey: "02".repeat(32),
+    });
+    const signer = createFacilitatorTronSigner(relayer, r.network);
     signer.getChainTime = async () => ({
       timestamp: Math.floor(Date.now() / 1000),
       observedAt: Date.now(),

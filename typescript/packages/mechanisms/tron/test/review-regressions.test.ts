@@ -135,10 +135,22 @@ describe("independent review regressions", () => {
   });
   it("keeps the original submitting identity after wallet rotation", async () => {
     const s = signer();
-    const original = payer;
+    const original = TronWeb.address.fromHex("41" + "22".repeat(20));
     let visible = false;
     s.getAddresses = () => [original];
-    s.getReceipt = async () => (visible ? receipt() : ({} as any));
+    s.getReceipt = async () => {
+      if (!visible) return {} as any;
+      const info = receipt();
+      info.log.push({
+        ...info.log[0],
+        topics: [
+          TRANSFER_TOPIC,
+          "0".repeat(24) + normalizeAddress(original).slice(2),
+          "0".repeat(24) + normalizeAddress(payTo).slice(2),
+        ],
+      });
+      return info;
+    };
     const store = new MemorySettlementStore();
     const p = payment();
     expect(
