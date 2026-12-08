@@ -450,7 +450,7 @@ Cards have no `/verify` (§4.5), so the first `/settle` places a real hold. The 
    - known with the same terms: resume the existing PSP intent instead of opening a second hold;
    - known with different terms: `card_payment_id_conflict`;
    - known and hard-declined: `card_declined`, with no new authorization (§7.3).
-9. **Rate limit**: the authorization is within the facilitator's limits per card fingerprint and IP (§8.2). Otherwise `card_rate_limited`.
+9. **Rate limit**: the authorization is within the facilitator's limits per card fingerprint (§8.2). Otherwise `card_rate_limited`. The facilitator does not see the client's IP, so IP limits belong to the resource server.
 10. **Brand match** (SHOULD): when the PSP reports the token's card brand without placing a hold, it matches the card network in `network`. Otherwise `card_network_mismatch`.
 
 Then the facilitator authorizes at the PSP, returning `card_declined` or `card_authentication_required` on failure (§6.3). The Luhn screen of §8.1 MAY run at check 1.
