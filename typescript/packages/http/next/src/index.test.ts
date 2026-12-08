@@ -692,6 +692,30 @@ describe("withX402", () => {
     expect(response.headers.get("X-Settlement")).toBe("complete");
   });
 
+  it("passes the route context to the handler", async () => {
+    const mockServer = createMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+      },
+      { success: true, headers: {} },
+    );
+    setupMockCreateHttpServer(mockServer);
+    const handler = vi.fn(
+      async (_request: NextRequest, context: { params: Promise<{ id: string }> }) =>
+        NextResponse.json({ id: (await context.params).id }),
+    );
+    const request = createMockRequest();
+    const context = { params: Promise.resolve({ id: "42" }) };
+
+    const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
+    const response = await wrappedHandler(request, context);
+
+    expect(handler).toHaveBeenCalledWith(request, context);
+    expect(await response.json()).toEqual({ id: "42" });
+  });
+
   it("skips settlement when handler returns >= 400", async () => {
     const mockServer = createMockHttpServer({
       type: "payment-verified",
