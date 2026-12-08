@@ -1,0 +1,6 @@
+x402 TRON exact mechanism
+Copyright x402 Foundation contributors and BofAI contributors.
+
+Exact ABI, typed-data definitions and deployment constants are adapted from
+BofAI/x402 TRON SDK 2.1.6, licensed under the Apache License, Version 2.0.
+https://github.com/BofAI/x402

@@ -27,6 +27,7 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | Network | TypeScript | Go | Python |
 |---------|------------|-----|--------|
 | evm (EIP-155) | ✅ | ✅ | ✅ |
+| tron (TRON) | ✅ | ❌ | ❌ |
 | svm (Solana) | ✅ | ✅ | ✅ |
 | tvm (TON) | ✅ | ❌ | ✅ |
 | avm (Algorand) | ✅ | ❌ | ❌ |
@@ -47,6 +48,8 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 |--------|---------|------------------------|------------|-----|--------|
 | exact | evm | `eip3009` | ✅ | ✅ | ✅ |
 | exact | evm | `permit2` | ✅ | ✅ | ✅ |
+| exact | tron | `tip3009` | ✅ | ❌ | ❌ |
+| exact | tron | `permit2` | ✅ | ❌ | ❌ |
 | exact | svm | - | ✅ | ✅ | ✅ |
 | exact | avm | - | ✅ | ❌ | ❌ |
 | exact | stellar | - | ✅ | ❌ | ❌ |
