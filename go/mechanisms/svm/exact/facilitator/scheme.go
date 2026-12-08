@@ -169,6 +169,15 @@ func (f *ExactSvmScheme) maxComputeUnits() uint32 {
 	return DefaultMaxComputeUnits
 }
 
+// maxPriorityFeeMicroLamports is the static-path compute unit price ceiling:
+// the configured MaxPriorityFeeMicroLamports, or the spec maximum.
+func (f *ExactSvmScheme) maxPriorityFeeMicroLamports() uint64 {
+	if f.config.MaxPriorityFeeMicroLamports != nil {
+		return *f.config.MaxPriorityFeeMicroLamports
+	}
+	return svm.MaxComputeUnitPriceMicrolamports
+}
+
 // maxRequiredSignatures is the configured required-signature ceiling, or
 // DefaultMaxRequiredSignatures.
 func (f *ExactSvmScheme) maxRequiredSignatures() uint8 {
@@ -985,12 +994,7 @@ func (f *ExactSvmScheme) reconcilePendingSettlement(
 // verifyTransactionV1Config applies the Path 1 compute caps to a version-1
 // message config (SIMD-0385), which replaces the ComputeBudget instructions.
 func (f *ExactSvmScheme) verifyTransactionV1Config(tx *solana.Transaction) error {
-	maxComputeUnits := f.maxComputeUnits()
-	maxPrice := uint64(svm.MaxComputeUnitPriceMicrolamports)
-	if f.config.MaxPriorityFeeMicroLamports != nil {
-		maxPrice = *f.config.MaxPriorityFeeMicroLamports
-	}
-	return staticV1ConfigError(svm.ValidateTransactionV1Config(&tx.Message, maxComputeUnits, maxPrice))
+	return staticV1ConfigError(svm.ValidateTransactionV1Config(&tx.Message, f.maxComputeUnits(), f.maxPriorityFeeMicroLamports()))
 }
 
 // staticV1ConfigError maps a version-1 config violation to the Path 1 reason
@@ -1038,13 +1042,7 @@ func (f *ExactSvmScheme) verifyComputePriceInstruction(inst solana.CompiledInstr
 
 	// Decode to get microLamports
 	microLamports := binary.LittleEndian.Uint64(inst.Data[1:9])
-	max := uint64(svm.MaxComputeUnitPriceMicrolamports)
-	if f.config.MaxPriorityFeeMicroLamports != nil {
-		max = *f.config.MaxPriorityFeeMicroLamports
-	}
-	// Check if it's SetComputeUnitPrice and validate the price
-	if microLamports > max {
-		// Check if price exceeds maximum (5 lamports per compute unit = 5,000,000 microlamports)
+	if microLamports > f.maxPriorityFeeMicroLamports() {
 		return errors.New(ErrComputePriceInstructionTooHigh)
 	}
 
