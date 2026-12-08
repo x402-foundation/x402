@@ -412,6 +412,11 @@ For custom facilitator implementations, use `UptoSvmScheme` from the facilitator
         // TransactionVersions: []int{0, 1},
         // Optional: message version for facilitator-built transactions (0 or 1). Default: 1.
         // FacilitatorTransactionVersion: 1,
+        // Optional: priority fee on facilitator-built transactions (claim, cancel,
+        // rent-cleanup) in microlamports. Nil uses the default (1000 microlamports);
+        // 0 pays no priority fee. Construction panics if this value exceeds
+        // MaxPriorityFeeMicroLamports (or the 5,000,000 spec ceiling when unset).
+        // ComputeUnitPriceMicroLamports: nil,
         // Optional: override the treasury owner the payment-channels program was built with.
         // Useful when running against a custom or local program build.
         // PaymentChannelsTreasuryOwner: "YourTreasuryOwnerPubkey",
