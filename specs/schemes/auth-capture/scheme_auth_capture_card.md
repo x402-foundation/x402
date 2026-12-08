@@ -418,6 +418,55 @@ In addition to the protocol codes of the core specification, this binding define
 
 - **`card_declined`**: the issuer refused the authorization. The facilitator returns this single code for every hard decline (§7.3 and §8.2)
 - **`card_authentication_required`**: the issuer requires cardholder authentication that this version cannot carry out in the exchange (§7.2)
+- **`card_invalid_payload`**: the payload does not match the authorize or lifecycle shape
+- **`card_unsupported_payment_flow`**: `paymentFlow` is not `"escrow"`
+- **`card_invalid_payment_id`**: `paymentId` is not 16 to 128 allowed characters
+- **`card_psp_not_supported`**: the facilitator does not authorize through `extra.psp` on this network
+- **`card_payto_not_onboarded`**: `payTo` is not an account the facilitator onboarded for this resource server
+- **`card_payment_id_conflict`**: `paymentId` was used before with different terms
+- **`card_rate_limited`**: the authorization is over the facilitator's rate limit
+- **`card_network_mismatch`**: the token's card brand does not match `network`
+- **`card_payment_not_found`**: no authorization exists for this `paymentId` and merchant
+- **`card_payto_mismatch`**: the lifecycle payload names a different `payTo` than the authorization
+- **`card_payment_closed`**: the payment was already captured or voided with different content
+- **`card_invalid_capture_amount`**: the capture amount is zero or above the authorized amount
+- **`card_authorization_expired`**: the hold expired at the PSP before capture
+
+### 6.4 Settlement checks
+
+Cards have no `/verify` (§4.5), so the first `/settle` places a real hold. The facilitator MUST run the checks below in order before sending the authorization to the PSP, and MUST stop at the first one that fails and return its error code. A failed check places no hold. Checks 1 to 5 need no lookup. Checks 6 to 9 read the facilitator's own state, and check 10 reads the PSP.
+
+#### 6.4.1 Authorize settle (client payload)
+
+1. **Shape**: the payload carries `token` and `paymentId` as strings. Otherwise `card_invalid_payload`.
+2. **Scheme**: `requirements.scheme` and `payload.accepted.scheme` are both `auth-capture`. Otherwise `invalid_scheme`.
+3. **Network and flow**: `payload.accepted.network === requirements.network`, in `card:<card-network>` form, and the resolved `extra.paymentFlow` is `"escrow"`. Otherwise `invalid_network` or `card_unsupported_payment_flow`.
+4. **Requirements**: `amount` is a positive integer in minor units of `asset` (§4.3), and `captureDeadline`, when present, is later than now plus `maxTimeoutSeconds`. Otherwise `invalid_payment_requirements`.
+5. **`paymentId` format**: 16 to 128 characters, alphanumeric, hyphens and underscores (§4.4). Otherwise `card_invalid_payment_id`.
+6. **PSP supported**: `extra.psp` is in `extra.psps` for this network in the facilitator's `/supported` response. Otherwise `card_psp_not_supported`.
+7. **Merchant**: the resource server is authenticated, and `payTo` is an account the facilitator onboarded for it at `extra.psp`. Otherwise `card_payto_not_onboarded`.
+8. **`paymentId` state**, scoped to the authenticated merchant and `extra.psp` (§4.5):
+   - unknown: continue;
+   - known with the same terms: resume the existing PSP intent instead of opening a second hold;
+   - known with different terms: `card_payment_id_conflict`;
+   - known and hard-declined: `card_declined`, with no new authorization (§7.3).
+9. **Rate limit**: the authorization is within the facilitator's limits per card fingerprint and IP (§8.2). Otherwise `card_rate_limited`.
+10. **Brand match** (SHOULD): when the PSP reports the token's card brand without placing a hold, it matches the card network in `network`. Otherwise `card_network_mismatch`.
+
+Then the facilitator authorizes at the PSP, returning `card_declined` or `card_authentication_required` on failure (§6.3). The Luhn screen of §8.1 MAY run at check 1.
+
+#### 6.4.2 Lifecycle settle (`capture` or `void`)
+
+The facilitator runs checks 2, 3 and 7, then:
+
+1. **Shape**: `type` is `capture` or `void`, `paymentId` is present, and a `capture` carries `amount`. Otherwise `card_invalid_payload`.
+2. **Known payment**: `paymentId` names an authorization for this merchant and `extra.psp`. Otherwise `card_payment_not_found`.
+3. **Same `payTo`**: the authorization was made under this `payTo` (§4.6). Otherwise `card_payto_mismatch`.
+4. **Still open**: no `capture` or `void` has closed the payment. A retry with the same content is answered from the stored outcome (§4.6). Different content is `card_payment_closed`.
+5. **Amount** (`capture` only): greater than zero and at most the authorized amount (§4.5). Otherwise `card_invalid_capture_amount`.
+6. **Hold valid** (`capture` only): the authorization has not expired at the PSP. Otherwise `card_authorization_expired`.
+
+Then the facilitator captures or voids at the PSP.
 
 ## 7 Card-specific considerations
 
