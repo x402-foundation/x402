@@ -1022,6 +1022,12 @@ Register `BatchSvmScheme` for `solana:*`. The SDK opens or tops up the channel o
         // Version 1 supports up to 18 claim channels and 13 settle channels per batch;
         // version 0 supports 4 of each.
         // FacilitatorTransactionVersion: 1,
+        // Optional: priority fee on facilitator-built redemption transactions in microlamports.
+        // Nil uses the default (1000 microlamports); 0 pays no priority fee. Construction
+        // panics if this value exceeds MaxPriorityFeeMicroLamports (or the 5,000,000 spec
+        // ceiling when unset). An existing config with MaxPriorityFeeMicroLamports of 0 and
+        // an unset price will panic — set ComputeUnitPriceMicroLamports to 0 explicitly.
+        // ComputeUnitPriceMicroLamports: nil,
         // Optional: override the treasury owner the payment-channels program was built with.
         // Useful when running against a custom or local program build.
         // PaymentChannelsTreasuryOwner: "YourTreasuryOwnerPubkey",
