@@ -379,16 +379,22 @@ async function verifySharedDepositState(
  *
  * @param payload - Batch deposit payload.
  * @param transferMethod - The resolved asset transfer method.
- * @returns The pending-settlement store key, or `undefined`.
+ * @param network - CAIP-2 network identifier.
+ * @returns The pending-settlement store key scoped to `(network, channelId, signature)`, or `undefined`.
  */
 function depositSettlementCacheKey(
   payload: BatchSettlementDepositPayload,
   transferMethod: BatchSettlementAssetTransferMethod,
+  network: string,
 ): string | undefined {
-  if (transferMethod === "eip3009") {
-    return payload.deposit.authorization.erc3009Authorization?.signature;
+  const sig =
+    transferMethod === "eip3009"
+      ? payload.deposit.authorization.erc3009Authorization?.signature
+      : payload.deposit.authorization.permit2Authorization?.signature;
+  if (!sig) {
+    return undefined;
   }
-  return payload.deposit.authorization.permit2Authorization?.signature;
+  return `batch-settlement-deposit:${network}:${payload.voucher.channelId.toLowerCase()}:${sig}`;
 }
 
 /**
@@ -518,7 +524,7 @@ export async function settleDeposit(
   // that transaction instead of re-broadcasting (which would revert on replay
   // — the authorization's nonce/signature has already been consumed onchain).
   const transferMethod = resolveDepositTransferMethod(payload, requirements);
-  const cacheKey = depositSettlementCacheKey(payload, transferMethod);
+  const cacheKey = depositSettlementCacheKey(payload, transferMethod, requirements.network);
   if (cacheKey) {
     const cachedTx = await store.get(cacheKey);
     if (cachedTx) {

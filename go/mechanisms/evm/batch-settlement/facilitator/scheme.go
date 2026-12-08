@@ -636,6 +636,19 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedRefundCaller(
 		return storeErr
 	}
 	if raw.RefundAuthorizerSignature != "" {
+		if f.resolveCallerIdentity != nil && usesDelegatedAuthorizer(f.authorizerSigner, raw.ChannelConfig) {
+			return checkDelegatedChannelCaller(f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+				Ctx:                ctx,
+				Step:               DelegatedSettleStepRefund,
+				ChannelId:          raw.Voucher.ChannelId,
+				Network:            requirements.Network,
+				Payer:              raw.ChannelConfig.Payer,
+				Amount:             raw.Amount,
+				Payload:            payload,
+				Requirements:       requirements,
+				FacilitatorContext: fctx,
+			}, true, true)
+		}
 		return ""
 	}
 	if f.resolveCallerIdentity == nil {

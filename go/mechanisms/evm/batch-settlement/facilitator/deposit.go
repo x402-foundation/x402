@@ -433,26 +433,33 @@ func verifyDepositState(
 }
 
 // depositSettlementCacheKey returns the unique-per-payload key used to key the
-// PendingSettlementStore for a deposit settle: the payer's authorization
-// signature (ERC-3009 or Permit2, whichever the payload carries). Returns ""
-// when no signature is available (malformed payload), disabling the pending-
-// settlement fast path for that call — the normal broadcast path still runs
-// and surfaces the appropriate validation error.
+// PendingSettlementStore for a deposit settle: scoped by network, channelId,
+// and the payer's authorization signature (ERC-3009 or Permit2). Scoping by
+// channelId prevents another caller from pairing a victim's signature with
+// their own channelId to pass delegated-binding checks and evict the victim's
+// pending entry. Returns "" when no signature is available (malformed payload),
+// disabling the pending-settlement fast path for that call — the normal
+// broadcast path still runs and surfaces the appropriate validation error.
 func depositSettlementCacheKey(
 	payload *batchsettlement.BatchSettlementDepositPayload,
 	transferMethod batchsettlement.AssetTransferMethod,
+	network string,
 ) string {
+	var sig string
 	switch transferMethod {
 	case batchsettlement.AssetTransferMethodEip3009:
 		if auth := payload.Deposit.Authorization.Erc3009Authorization; auth != nil {
-			return auth.Signature
+			sig = auth.Signature
 		}
 	case batchsettlement.AssetTransferMethodPermit2:
 		if auth := payload.Deposit.Authorization.Permit2Authorization; auth != nil {
-			return auth.Signature
+			sig = auth.Signature
 		}
 	}
-	return ""
+	if sig == "" {
+		return ""
+	}
+	return "batch-settlement-deposit:" + network + ":" + strings.ToLower(payload.Voucher.ChannelId) + ":" + sig
 }
 
 // SettleDeposit executes a deposit onchain.
@@ -526,7 +533,7 @@ func SettleDeposit(
 		permit2Branch = branch
 	}
 
-	cacheKey := depositSettlementCacheKey(payload, transferMethod)
+	cacheKey := depositSettlementCacheKey(payload, transferMethod, networkStr)
 	receiptWaitSigner := signer
 	if permit2Branch != nil && permit2Branch.kind == permit2BranchErc20Approval {
 		receiptWaitSigner = permit2Branch.extensionSigner

@@ -521,15 +521,10 @@ func settleManagedDeposit(
 		return failSettle(requirements, boundReason), nil
 	}
 
-	var holdErr error
-	held, holdErr = holdForOnchainSettle(ctx, deps, raw.Voucher, held, storage.PendingTtlMs(requirements.MaxTimeoutSeconds))
-	if resp, settleErr := failSettleFromErr(requirements, holdErr); settleErr != nil || resp != nil {
-		return resp, settleErr
-	}
-
 	// Always bind caller identity when delegated auth is configured so managed
 	// channels with a server refundAuthorizer cannot have their binding hijacked
-	// by another caller or fail delegated claim checks.
+	// by another caller or fail delegated claim checks. Check before acquiring
+	// the channel lock so unauthenticated callers cannot contend it.
 	identity, bindErr := ResolveDepositDelegatedCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore,
 		payment, raw, requirements, fctx)
 	if bindErr != nil {
@@ -538,6 +533,12 @@ func settleManagedDeposit(
 			return failSettle(requirements, se.ErrorReason), nil
 		}
 		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
+	}
+
+	var holdErr error
+	held, holdErr = holdForOnchainSettle(ctx, deps, raw.Voucher, held, storage.PendingTtlMs(requirements.MaxTimeoutSeconds))
+	if resp, settleErr := failSettleFromErr(requirements, holdErr); settleErr != nil || resp != nil {
+		return resp, settleErr
 	}
 
 	settled, syncedAt, err := SettleDeposit(ctx, deps.Signer, raw, requirements, payment.Extensions, fctx, dataSuffix, deps.EIP6492AllowedFactories, deps.PendingStore,

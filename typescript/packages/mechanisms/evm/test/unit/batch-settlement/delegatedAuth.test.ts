@@ -681,8 +681,9 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     expect(resPending.errorReason).toBe(ErrSettlementPending);
     expect((await store2.get(channelId, NETWORK))?.callerIdentity).toBe("project-a");
 
-    const cacheKey = depositPayload.deposit.authorization.erc3009Authorization?.signature ?? "";
-    expect(cacheKey).not.toBe("");
+    const sig = depositPayload.deposit.authorization.erc3009Authorization?.signature ?? "";
+    expect(sig).not.toBe("");
+    const cacheKey = `batch-settlement-deposit:${NETWORK}:${channelId.toLowerCase()}:${sig}`;
     expect(await pendingStore.get(cacheKey)).toBe(`0x${"ef".repeat(32)}`);
 
     const waitSpy = vi.fn();
@@ -698,6 +699,28 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     const resWrong = await schemeB.settle(envelope(depositPayload, reqs), reqs);
     expect(resWrong.success).toBe(false);
     expect(resWrong.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+    expect(waitSpy).not.toHaveBeenCalled();
+    expect(await pendingStore.get(cacheKey)).toBe(`0x${"ef".repeat(32)}`);
+
+    // Cross-channel signature confusion: project-b pairs project-a's signature with project-b's own channelId.
+    const ownCfg = buildChannelConfig(
+      authorizer.address,
+      `0x${"99".repeat(32)}` as `0x${string}`,
+    );
+    const ownCid = computeChannelIdForNetwork(ownCfg, NETWORK);
+    await store2.bind({
+      channelId: ownCid,
+      network: NETWORK,
+      callerIdentity: "project-b",
+      receiver: RECEIVER,
+    });
+    const crossChannelPayload: BatchSettlementDepositPayload = {
+      ...depositPayload,
+      channelConfig: ownCfg,
+      voucher: { ...depositPayload.voucher, channelId: ownCid },
+    };
+    const resCross = await schemeB.settle(envelope(crossChannelPayload, reqs), reqs);
+    expect(resCross.success).toBe(false);
     expect(waitSpy).not.toHaveBeenCalled();
     expect(await pendingStore.get(cacheKey)).toBe(`0x${"ef".repeat(32)}`);
   });
@@ -840,5 +863,55 @@ describe("BatchSettlementEvmScheme delegated caller gate", () => {
     expect(unsignedRefundResp.success).toBe(false);
     expect(unsignedRefundResp.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
     expect(signer.writeContract).not.toHaveBeenCalled();
+  });
+
+  it("rejects signed self-managed refund on a delegated victim channel and preserves pending refund entry", async () => {
+    const reqs = makeRequirements(authorizer.address);
+    const store = new InMemoryDelegatedAuthStore();
+    const pendingStore = new InMemoryPendingSettlementStore();
+
+    const victimCfg = buildChannelConfig(
+      authorizer.address,
+      `0x${"61".repeat(32)}` as `0x${string}`,
+    );
+    const victimCid = computeChannelIdForNetwork(victimCfg, NETWORK);
+    await store.bind({
+      channelId: victimCid,
+      network: NETWORK,
+      callerIdentity: "project-b",
+      receiver: RECEIVER,
+    });
+
+    const refundKey = `batch-settlement-refund:${victimCid.toLowerCase()}:0`;
+    const priorTx = `0x${"aa".repeat(32)}` as `0x${string}`;
+    await pendingStore.set(refundKey, priorTx);
+
+    const waitSpy = vi.fn();
+    const signer = buildSigner({ waitForTransactionReceipt: waitSpy });
+    const scheme = new BatchSettlementEvmScheme(signer, authorizer, {
+      resolveCallerIdentity: () => "project-a",
+      delegatedAuthStore: store,
+      pendingSettlementStore: pendingStore,
+    });
+
+    const resp = await scheme.settle(
+      envelope(
+        {
+          type: "refund",
+          channelConfig: victimCfg,
+          voucher: { channelId: victimCid, maxClaimableAmount: "1000", signature: "0xcafe" },
+          amount: "500",
+          refundNonce: "0",
+          refundAuthorizerSignature: `0x${"99".repeat(65)}`,
+          claims: [],
+        },
+        reqs,
+      ),
+      reqs,
+    );
+    expect(resp.success).toBe(false);
+    expect(resp.errorReason).toBe(Errors.ErrDelegatedSettleUnauthenticated);
+    expect(waitSpy).not.toHaveBeenCalled();
+    expect(await pendingStore.get(refundKey)).toBe(priorTx);
   });
 });

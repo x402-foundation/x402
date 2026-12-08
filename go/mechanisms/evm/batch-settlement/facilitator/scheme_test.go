@@ -1073,6 +1073,47 @@ func TestScheme_SelfManagedRefundBundledClaimsRejectsCrossTenant(t *testing.T) {
 			t.Fatalf("unsigned own refund + victim claim = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
 		}
 	})
+
+	t.Run("signed self-managed refund on delegated victim channel cannot bypass caller auth or reconcile pending refund", func(t *testing.T) {
+		pendingStore := x402.NewInMemoryPendingSettlementStore()
+		pendingKey := refundSettlementCacheKey(victimDelegatedChan, "0")
+		priorTx := "0x" + strings.Repeat("aa", 32)
+		if err := pendingStore.Set(context.Background(), pendingKey, priorTx); err != nil {
+			t.Fatal(err)
+		}
+		waitCalled := false
+		signer := newManagedSigner(t, nil)
+		signer.waitForReceipt = func(string) (*evm.TransactionReceipt, error) {
+			waitCalled = true
+			return &evm.TransactionReceipt{Status: 1}, nil
+		}
+		schemeWithPending, err := NewBatchSettlementEvmSchemeWithConfig(signer, auth, &BatchSettlementEvmSchemeConfig{
+			ResolveCallerIdentity:  identityResolver("project-a"),
+			DelegatedAuthStore:     authStore,
+			PendingSettlementStore: pendingStore,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refundPayload := (&batchsettlement.BatchSettlementEnrichedRefundPayload{
+			Type:                      "refund",
+			ChannelConfig:             victimDelegatedCfg,
+			Voucher:                   batchsettlement.BatchSettlementVoucherFields{ChannelId: victimDelegatedChan, MaxClaimableAmount: "1000", Signature: "0xcafe"},
+			Amount:                    "500",
+			RefundNonce:               "0",
+			RefundAuthorizerSignature: "0x" + strings.Repeat("99", 65),
+		}).ToMap()
+		resp, err := schemeWithPending.Settle(context.Background(), managedEnvelope(refundPayload), reqs, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("signed refund on delegated victim channel = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if waitCalled {
+			t.Fatal("attacker should not have triggered pending refund reconciliation")
+		}
+		if gotTx, ok, _ := pendingStore.Get(context.Background(), pendingKey); !ok || gotTx != priorTx {
+			t.Fatalf("pending refund entry was evicted or altered: ok=%v tx=%q", ok, gotTx)
+		}
+	})
 }
 
 func TestCheckDelegatedChannelBindings_CancelledContextFailsClosed(t *testing.T) {

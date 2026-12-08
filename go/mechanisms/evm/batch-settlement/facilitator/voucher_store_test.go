@@ -1986,7 +1986,7 @@ func TestSettleManagedDeposit_ReconciledReplayDoesNotDoubleCharge(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009), successTxHash); err != nil {
+	if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009, managedNetwork), successTxHash); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2069,7 +2069,7 @@ func TestSettleManagedDeposit_ReconcileStampsOnlyAfterItsRead(t *testing.T) {
 				signer.readContract = func(string, ...interface{}) (interface{}, error) { return nil, errors.New("rpc down") }
 			}
 			deps := boundManagedDeps(t, store, store, auth, signer, channelId)
-			if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009), successTxHash); err != nil {
+			if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009, managedNetwork), successTxHash); err != nil {
 				t.Fatal(err)
 			}
 

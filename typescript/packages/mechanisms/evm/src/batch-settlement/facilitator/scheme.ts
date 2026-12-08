@@ -346,7 +346,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     }
 
     if (isBatchSettlementEnrichedRefundPayload(rawPayload)) {
-      if (this.delegatedAuth && !rawPayload.refundAuthorizerSignature) {
+      if (this.delegatedAuth) {
         const consentErr = await this.checkSelfManagedRefundCaller(
           payload,
           rawPayload,
@@ -553,6 +553,10 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     if (!this.delegatedAuth) {
       return undefined;
     }
+    const hasRefundSig = Boolean(raw.refundAuthorizerSignature);
+    if (hasRefundSig && !usesDelegatedAuthorizer(this.authorizerSigner, raw.channelConfig)) {
+      return undefined;
+    }
     const bindErr = channelIdBindingError(
       raw.channelConfig,
       raw.voucher.channelId,
@@ -578,7 +582,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
       true,
     );
     if (callerErr) {
-      return Errors.ErrRefundAuthorizerSignature;
+      return hasRefundSig ? callerErr : Errors.ErrRefundAuthorizerSignature;
     }
     return undefined;
   }
