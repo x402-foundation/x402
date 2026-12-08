@@ -213,6 +213,7 @@ In Algorand, signatures of _top-level transactions_ are based either on:
 - A `Ed25519` single signature scheme (`sig`);
 - A `k-of-n` threshold [multi-signature](https://dev.algorand.co/concepts/transactions/signing/#multisignatures) (`msig`);
 - A [Logic Signature](https://dev.algorand.co/concepts/smart-contracts/logic-sigs/), verified by the Algorand Virtual Machine (`lsig`);
+- A native Falcon-1024 signature (`pqsig`, scheme `f1`);
 
 ### Algorand Addresses and Public Key relationship
 
