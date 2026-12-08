@@ -84,6 +84,8 @@ A header-only challenge can pass. A body-only response can provide terms for a c
 
 ## 4. Validation additions
 
+Reference checker correction (8 December): see [Unicode and exact-count erratum](draft-2/UNICODE-ERRATUM.md). The existing JCS input boundary applies before digest/signature checks; invalid Unicode returns `invalid_unicode`. The original signed fixtures are unchanged.
+
 The draft-1 validation order remains. Before level checks, apply these additions:
 
 | Reason | Condition |

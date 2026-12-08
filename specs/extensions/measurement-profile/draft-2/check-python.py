@@ -29,15 +29,41 @@ def loads(value):
 
 
 def integer(value):
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and 0 <= value <= 9007199254740991 and int(value) == value
+    return type(value) in (int, float) and 0 <= value <= 9007199254740991 and int(value) == value
+
+
+def valid_unicode_string(value):
+    return all(not (0xd800 <= ord(c) <= 0xdfff or 0xfdd0 <= ord(c) <= 0xfdef or (ord(c) & 0xffff) >= 0xfffe) for c in value)
+
+
+def valid_unicode_tree(value):
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str) and not valid_unicode_string(item):
+            return False
+        if isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            for key, child in item.items():
+                if not valid_unicode_string(key):
+                    return False
+                stack.append(child)
+    return True
 
 
 def jcs(value):
+    if not valid_unicode_tree(value):
+        raise ValueError("invalid_unicode")
+    return serialize_jcs(value)
+
+
+def serialize_jcs(value):
     if isinstance(value, dict):
         keys = sorted(value, key=lambda key: key.encode("utf-16-be", "surrogatepass"))
-        return "{" + ",".join(jcs(key) + ":" + jcs(value[key]) for key in keys) + "}"
+        return "{" + ",".join(serialize_jcs(key) + ":" + serialize_jcs(value[key]) for key in keys) + "}"
     if isinstance(value, list):
-        return "[" + ",".join(jcs(item) for item in value) + "]"
+        return "[" + ",".join(serialize_jcs(item) for item in value) + "]"
     if isinstance(value, float):
         if not integer(value):
             raise ValueError("profile counts must be integers")
@@ -114,6 +140,8 @@ def malformed(record):
 
 def evaluate(fixture, keys):
     record, pointer = fixture["record"], fixture["pointer"]
+    if not all(valid_unicode_tree(value) for value in (record, pointer, keys)):
+        return "invalid_unicode"
     if malformed(record):
         return "malformed"
     definition = record.get("definition", {})

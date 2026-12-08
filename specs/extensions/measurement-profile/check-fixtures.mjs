@@ -44,11 +44,35 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const keySetPath = join(root, "fixtures", "key-set.json");
 
 // RFC 8785 (JCS): members sorted by UTF-16 code units, ECMAScript serialisation of
-// strings and numbers, no whitespace.
+// strings and numbers, no whitespace. Reject invalid Unicode before hashing.
+function validUnicodeString(s) {
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if ((cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0xfdd0 && cp <= 0xfdef) || (cp & 0xffff) >= 0xfffe) return false;
+  }
+  return true;
+}
+function validUnicodeTree(value) {
+  const stack = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === "string" && !validUnicodeString(v)) return false;
+    if (Array.isArray(v)) { for (const item of v) stack.push(item); }
+    else if (v !== null && typeof v === "object") {
+      for (const [key, item] of Object.entries(v)) { if (!validUnicodeString(key)) return false; stack.push(item); }
+    }
+  }
+  return true;
+}
 export function jcs(value) {
-  if (Array.isArray(value)) return `[${value.map(jcs).join(",")}]`;
+  if (!validUnicodeTree(value)) throw new TypeError("invalid_unicode");
+  return serializeJcs(value);
+}
+
+function serializeJcs(value) {
+  if (Array.isArray(value)) return `[${value.map(serializeJcs).join(",")}]`;
   if (value !== null && typeof value === "object") {
-    const members = Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${jcs(value[k])}`);
+    const members = Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${serializeJcs(value[k])}`);
     return `{${members.join(",")}}`;
   }
   return JSON.stringify(value);
@@ -56,7 +80,7 @@ export function jcs(value) {
 
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const isCount = (v) => Number.isInteger(v) && v >= 0;
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
 const isPin = (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 const hasOnly = (obj, allowed) => Object.keys(obj).every((k) => allowed.includes(k));
 const isTime = (v) =>
@@ -108,6 +132,7 @@ function isMalformed(r) {
 // Returns null for a valid record, otherwise one reason code. The rules run in
 // the order the profile states, so each record gets exactly one reason.
 export function evaluate(pointer, record, keySet) {
+  if (!validUnicodeTree(record) || !validUnicodeTree(pointer) || !validUnicodeTree(keySet)) return "invalid_unicode";
   if (isMalformed(record)) return "malformed";
 
   // Requirement 2: pin the bytes.
