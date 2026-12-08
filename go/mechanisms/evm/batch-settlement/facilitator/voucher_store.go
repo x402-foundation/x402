@@ -369,6 +369,21 @@ func checkManagedDelegatedCallerWithStatus(
 	}, true, requireExisting)
 }
 
+func managedChannelExists(
+	ctx context.Context,
+	store storage.ChannelStorage[*FacilitatorChannel],
+	channelId string,
+) (bool, string, error) {
+	stored, err := store.Get(ctx, channelId)
+	if impl := storage.RethrowLockImplementationError(err); impl != nil {
+		return false, "", impl
+	}
+	if err != nil {
+		return false, ErrVoucherStoreUnavailable, nil //nolint:nilerr // store errors map to wire ErrVoucherStoreUnavailable
+	}
+	return stored != nil, "", nil
+}
+
 func settleManagedCancel(
 	ctx context.Context,
 	deps VoucherStoreDeps,
@@ -381,7 +396,18 @@ func settleManagedCancel(
 	if err != nil {
 		return nil, x402.NewSettleError(ErrInvalidPayload, "", x402.Network(requirements.Network), "", err.Error())
 	}
-	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, channelConfig, voucher.ChannelId, "", payment, requirements, fctx, batchsettlement.IsDepositPayload(raw), true); authErr != "" {
+	isFirstOpenDeposit := false
+	if batchsettlement.IsDepositPayload(raw) {
+		exists, reason, getErr := managedChannelExists(ctx, deps.Storage, voucher.ChannelId)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if reason != "" {
+			return failSettle(requirements, reason), nil
+		}
+		isFirstOpenDeposit = !exists
+	}
+	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, channelConfig, voucher.ChannelId, "", payment, requirements, fctx, isFirstOpenDeposit, true); authErr != "" {
 		return failSettle(requirements, authErr), nil
 	}
 	pendingId, _ := raw["pendingId"].(string)
@@ -554,12 +580,12 @@ func settleManagedDeposit(
 		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
 	}
 	if identity != "" {
-		stored, getErr := deps.Storage.Get(ctx, channelId)
-		if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
-			return nil, impl
-		}
+		exists, reason, getErr := managedChannelExists(ctx, deps.Storage, channelId)
 		if getErr != nil {
-			return failSettle(requirements, ErrVoucherStoreUnavailable), nil
+			return nil, getErr
+		}
+		if reason != "" {
+			return failSettle(requirements, reason), nil
 		}
 		if authErr := checkDelegatedChannelBinding(
 			withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
@@ -567,8 +593,7 @@ func settleManagedDeposit(
 			channelId,
 			requirements.Network,
 			identity,
-			true,
-			stored != nil,
+			exists,
 		); authErr != "" {
 			return failSettle(requirements, authErr), nil
 		}

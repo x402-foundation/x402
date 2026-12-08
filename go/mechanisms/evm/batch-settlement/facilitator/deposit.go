@@ -580,7 +580,6 @@ func SettleDeposit(
 					networkStr,
 					delegated.CallerIdentity,
 					true,
-					true,
 				); authErr != "" {
 					msg := "delegated deposit reconcile is unauthenticated"
 					if authErr != ErrDelegatedSettleUnauthenticated {
@@ -662,7 +661,6 @@ func SettleDeposit(
 				channelId,
 				networkStr,
 				delegated.CallerIdentity,
-				true,
 				true,
 			); authErr != "" {
 				msg := "delegated deposit settle is unauthenticated"

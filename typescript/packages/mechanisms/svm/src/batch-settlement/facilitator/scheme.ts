@@ -292,7 +292,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
           const validated = await this.validateDeposit(payload, requirements, "exact");
           await checkCaller(
             validated.channelId,
-            validated.terms.receiverAuthorizer,
+            validated.terms?.receiverAuthorizer ?? "",
             validated.isTopUp,
           );
           return {

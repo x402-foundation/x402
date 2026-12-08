@@ -3466,6 +3466,18 @@ func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
 			t.Fatal("spoofed refundAuthorizer cancel must not release live admission lock")
 		}
 
+		// Deposit-shaped cancel on an existing unbound channel must also fail without releasing the lock.
+		depositCancelEnv := managedDepositEnvelope(cfg, channelId)
+		depositCancelEnv.Payload["cancel"] = true
+		depositCancelEnv.Payload["pendingId"] = "0xpending"
+		dcResp, err := SettleManaged(context.Background(), deps, depositCancelEnv, managedRequirements(auth.addr), nil, nil)
+		if err != nil || dcResp.Success || dcResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("deposit-shaped cancel on existing unbound channel = %+v %v, want %s", dcResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("deposit-shaped cancel on existing unbound channel must not release live admission lock")
+		}
+
 		// Voucher settle with spoofed extra.refundAuthorizer must fail without releasing the lock.
 		vResp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), spoofedReqs, nil, nil)
 		if err != nil || vResp.Success || vResp.ErrorReason != ErrDelegatedSettleUnauthenticated {

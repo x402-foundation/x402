@@ -116,10 +116,9 @@ func checkDelegatedChannelBinding(
 	channelId string,
 	network string,
 	identity string,
-	requireIdentity bool,
 	requireExisting bool,
 ) string {
-	_, reason := checkDelegatedChannelBindingWithStatus(ctx, store, channelId, network, identity, requireIdentity, requireExisting)
+	_, reason := checkDelegatedChannelBindingWithStatus(ctx, store, channelId, network, identity, true, requireExisting)
 	return reason
 }
 
@@ -157,7 +156,7 @@ func checkDelegatedChannelBindings(
 	}
 	if len(checks) == 1 {
 		c := checks[0]
-		return checkDelegatedChannelBinding(ctx, store, c.channelID, network, identity, true, c.requireExisting)
+		return checkDelegatedChannelBinding(ctx, store, c.channelID, network, identity, c.requireExisting)
 	}
 	if batchGetter, ok := store.(storage.DelegatedAuthBatchGetter); ok {
 		ids := make([]string, len(checks))
@@ -209,7 +208,7 @@ func checkDelegatedChannelBindings(
 					return
 				}
 				c := checks[idx]
-				if errReason := checkDelegatedChannelBinding(lookupCtx, store, c.channelID, network, identity, true, c.requireExisting); errReason != "" {
+				if errReason := checkDelegatedChannelBinding(lookupCtx, store, c.channelID, network, identity, c.requireExisting); errReason != "" {
 					firstOnce.Do(func() {
 						firstErr = errReason
 						cancel()
