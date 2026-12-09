@@ -288,7 +288,19 @@ The `authorization` flow remains the default. Clients prefer `authorization` whe
     register_exact_evm_client(client, EthAccountSigner(account))
 
     svm_signer = KeypairSigner.from_base58(os.getenv("SVM_PRIVATE_KEY"))
-    register_exact_svm_client(client, svm_signer)
+    register_exact_svm_client(
+        client,
+        svm_signer,
+        # Optional: set a Solana priority fee for payments built by this client.
+        # None (default) uses 1 microlamport per compute unit.
+        # 0 pays no priority fee (version 0 transactions still include SetComputeUnitPrice(0)).
+        # Maximum accepted value is 5,000,000 microlamports.
+        # compute_unit_price_micro_lamports=1000,
+        #
+        # Optional: restrict to version-0 transactions only (e.g. for signers that
+        # cannot sign version-1). Default: build the highest version the facilitator supports.
+        # transaction_versions=[0],
+    )
     ```
   </Tab>
 </Tabs>
