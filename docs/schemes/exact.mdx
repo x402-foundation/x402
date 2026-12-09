@@ -242,7 +242,12 @@ The `authorization` flow remains the default. Clients prefer `authorization` whe
 
     const client = new x402Client();
     client.register("eip155:*", new ExactEvmScheme(evmSigner));
-    client.register("solana:*", new ExactSvmScheme(svmSigner));
+    client.register("solana:*", new ExactSvmScheme(svmSigner, {
+      // Optional: set the compute-unit price (in microlamports) for SVM transactions.
+      // Unset keeps the default of 1 microlamport per compute unit.
+      // Set to 0 to pay no priority fee (version-0 transactions still include SetComputeUnitPrice(0)).
+      // computeUnitPriceMicroLamports: 1000,
+    }));
     ```
   </Tab>
   <Tab title="Go">
