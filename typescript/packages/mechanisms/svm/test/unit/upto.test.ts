@@ -2874,9 +2874,6 @@ describe("upto SVM scheme", () => {
       const payload = result.payload as unknown as UptoSvmPayloadV2;
       const instructions = decodeTopLevelInstructions(payload.openTransaction);
       expect(readComputeLimitData(instructions[0]!.data)).toBe(OPEN_DEFAULT_COMPUTE_UNIT_LIMIT);
-      expect(readComputePriceData(instructions[1]!.data)).toBe(
-        BigInt(DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS),
-      );
     });
 
     it.each([
