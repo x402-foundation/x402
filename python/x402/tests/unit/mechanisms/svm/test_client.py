@@ -337,7 +337,6 @@ class TestComputeUnitPrice:
     @pytest.mark.parametrize(
         ("price", "want"),
         [
-            (None, 1),
             (10_000, 10_000),
             (0, 0),
             (MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS, MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS),

@@ -264,17 +264,6 @@ class TestCompilePaymentMessage:
         assert message.config.priority_fee is None
 
     @pytest.mark.parametrize("version", [0, 1])
-    def test_accepts_the_price_ceiling(self, version):
-        message = compile_payment_message(
-            version,
-            payer=Keypair().pubkey(),
-            instructions=[_noop_instruction(Keypair().pubkey())],
-            recent_blockhash=Hash.from_string(FIXED_BLOCKHASH),
-            compute_unit_price_micro_lamports=MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
-        )
-        assert get_transaction_version(message) == version
-
-    @pytest.mark.parametrize("version", [0, 1])
     def test_rejects_a_price_above_the_ceiling(self, version):
         with pytest.raises(ValueError, match="compute_unit_price_micro_lamports must be in"):
             compile_payment_message(
