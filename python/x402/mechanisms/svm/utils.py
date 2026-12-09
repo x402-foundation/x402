@@ -305,7 +305,7 @@ def compile_payment_message(
     instructions: list[Instruction],
     recent_blockhash: Hash,
     compute_unit_limit: int = DEFAULT_COMPUTE_UNIT_LIMIT,
-    compute_unit_price_micro_lamports: int = DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+    compute_unit_price_micro_lamports: int | None = None,
 ) -> MessageV0 | MessageV1:
     """Compile a client payment message in the negotiated transaction version.
 
@@ -323,13 +323,26 @@ def compile_payment_message(
         recent_blockhash: Transaction lifetime.
         compute_unit_limit: Requested compute units.
         compute_unit_price_micro_lamports: Priority price per compute unit.
+            ``None`` uses the default of 1. ``0`` pays no priority fee.
 
     Returns:
         The compiled message.
 
     Raises:
-        ValueError: If this client has no builder for ``version``.
+        ValueError: If this client has no builder for ``version``, or the
+            price is not an integer in ``[0, MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS]``.
     """
+    price = compute_unit_price_micro_lamports
+    if price is None:
+        price = DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS
+    elif isinstance(price, bool) or not isinstance(price, int):
+        raise ValueError("compute_unit_price_micro_lamports must be an integer")
+    elif not 0 <= price <= MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS:
+        raise ValueError(
+            "compute_unit_price_micro_lamports must be in "
+            f"[0, {MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS}], received {price}"
+        )
+
     if version == 0:
         compute_budget_program = Pubkey.from_string(COMPUTE_BUDGET_PROGRAM_ADDRESS)
         set_cu_limit_ix = Instruction(
@@ -340,7 +353,7 @@ def compile_payment_message(
         set_cu_price_ix = Instruction(
             program_id=compute_budget_program,
             accounts=[],
-            data=bytes([3]) + compute_unit_price_micro_lamports.to_bytes(8, "little"),
+            data=bytes([3]) + price.to_bytes(8, "little"),
         )
         return MessageV0.try_compile(
             payer=payer,
@@ -349,7 +362,7 @@ def compile_payment_message(
             recent_blockhash=recent_blockhash,
         )
     if version == 1:
-        fee = priority_fee_lamports(compute_unit_limit, compute_unit_price_micro_lamports)
+        fee = priority_fee_lamports(compute_unit_limit, price)
         config = TransactionConfig(
             priority_fee=fee if fee > 0 else None,
             compute_unit_limit=compute_unit_limit,
