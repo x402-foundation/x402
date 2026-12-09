@@ -29,7 +29,7 @@ let mockAtaMap: Record<string, Address> = {};
 const mockRpc = {
   getLatestBlockhash: vi.fn(() => ({
     send: vi.fn().mockResolvedValue({
-      value: { blockhash: blockhashes[blockhashIndex++] },
+      value: { blockhash: blockhashes[blockhashIndex++], lastValidBlockHeight: 1n },
     }),
   })),
 };
@@ -745,12 +745,106 @@ describe("ExactSvmScheme compute budget", () => {
     };
   }
 
-  // The prefix is fixed by the scheme, not the caller: the facilitator
-  // verifies instruction shape and priority fee against exactly these two.
-  it("always emits the scheme's ComputeBudget defaults", async () => {
+  it("emits the scheme's ComputeBudget defaults when the price is unset", async () => {
     const { limit, price } = await buildAndDecodeComputeBudget();
 
     expect(limit).toBe(DEFAULT_COMPUTE_UNIT_LIMIT);
     expect(price).toBe(BigInt(DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS));
+  });
+
+  async function signedTransaction(options: {
+    v1?: boolean;
+    computeUnitPriceMicroLamports?: number;
+    extra?: Record<string, unknown>;
+  }) {
+    blockhashes = [FIXED_BLOCKHASH];
+    blockhashIndex = 0;
+    const { decodeTransactionFromPayload } = await import("../../src/utils");
+    const clientSigner = await createSigner();
+    const feePayer = await createSigner();
+    const payTo = await createSigner();
+    mockAtaMap = {
+      [clientSigner.address]: clientSigner.address as Address,
+      [payTo.address]: payTo.address as Address,
+    };
+    const config =
+      options.computeUnitPriceMicroLamports === undefined
+        ? undefined
+        : { computeUnitPriceMicroLamports: options.computeUnitPriceMicroLamports };
+    const payload = options.v1
+      ? await new (await import("../../src/exact/v1/client/scheme")).ExactSvmSchemeV1(
+          clientSigner,
+          config,
+        ).createPaymentPayload(1, {
+          scheme: "exact",
+          network: "solana-devnet",
+          asset: USDC_DEVNET_ADDRESS,
+          maxAmountRequired: "100000",
+          payTo: payTo.address,
+          maxTimeoutSeconds: 3600,
+          extra: { feePayer: feePayer.address, ...options.extra },
+        } as never)
+      : await new (await import("../../src/exact/client/scheme")).ExactSvmScheme(
+          clientSigner,
+          config,
+        ).createPaymentPayload(2, {
+          scheme: "exact",
+          network: SOLANA_DEVNET_CAIP2,
+          asset: USDC_DEVNET_ADDRESS,
+          amount: "100000",
+          payTo: payTo.address,
+          maxTimeoutSeconds: 3600,
+          extra: { feePayer: feePayer.address, ...options.extra },
+        });
+    const txBase64 = (payload.payload as { transaction: string }).transaction;
+    const tx = decodeTransactionFromPayload({ transaction: txBase64 });
+    return getCompiledTransactionMessageDecoder().decode(tx.messageBytes);
+  }
+
+  function version0Price(compiled: ReturnType<typeof getCompiledTransactionMessageDecoder.decode>) {
+    const instructions = decompileTransactionMessage(compiled).instructions ?? [];
+    const price = instructions.find(
+      ix => ix.programAddress.toString() === COMPUTE_BUDGET_PROGRAM_ADDRESS && ix.data?.[0] === 3,
+    );
+    return price?.data ? readComputePriceData(new Uint8Array(price.data)) : undefined;
+  }
+
+  it.each([
+    ["v2", false],
+    ["v1", true],
+  ] as const)(
+    "%s encodes a configured compute-unit price and keeps SetComputeUnitPrice(0)",
+    async (_name, v1) => {
+      const configured = await signedTransaction({
+        v1,
+        computeUnitPriceMicroLamports: 10_000,
+      });
+      expect(version0Price(configured)).toBe(10_000n);
+      const zero = await signedTransaction({ v1, computeUnitPriceMicroLamports: 0 });
+      expect(version0Price(zero)).toBe(0n);
+    },
+  );
+
+  it("rejects a compute-unit price above the spec ceiling", async () => {
+    await expect(signedTransaction({ computeUnitPriceMicroLamports: 5_000_001 })).rejects.toThrow(
+      /computeUnitPriceMicroLamports must be an integer in/,
+    );
+  });
+
+  it("puts a configured price in the version-1 priority fee and omits a zero fee", async () => {
+    const { readTransactionV1Config } = await import("../../src/transactionV1");
+    const configured = await signedTransaction({
+      computeUnitPriceMicroLamports: 10_000,
+      extra: { transactionVersions: [0, 1] },
+    });
+    expect(configured.version).toBe(1);
+    // 10_000 microlamports per CU over the 20_000 CU limit rounds up to 200 lamports.
+    expect(readTransactionV1Config(configured).priorityFeeLamports).toBe(200n);
+
+    const zero = await signedTransaction({
+      computeUnitPriceMicroLamports: 0,
+      extra: { transactionVersions: [0, 1] },
+    });
+    expect(readTransactionV1Config(zero).priorityFeeLamports).toBeUndefined();
   });
 });
