@@ -12,7 +12,7 @@ Hooks allow you to intercept and modify payment lifecycle events on clients, ser
 Register hooks on the core resource server for verification and settlement lifecycle events. Use cases include logging payments, recording analytics, implementing custom access control or recovering from transient failures.
 
 * **onBeforeVerify** — Runs before payment verification. Return `{ abort: true, reason }` to reject, or `{ skip: true, result }` to use a locally produced verification result. A throwing hook fails closed: verification is rejected before the facilitator is called with `invalid_reason: "before_verify_hook_error"` and `invalid_message: "before verify hook failed"`. The exception text is not forwarded to the payer.
-* **onAfterVerify** — Runs after verification returns a result, including a facilitator response with `isValid: false`. Return `{ skipHandler: true, response? }` to settle without invoking the resource handler, or `{ abort: true, reason, message? }` to reject the payment after verification. When a hook aborts, `onVerifiedPaymentCanceled` is dispatched so schemes can clear any reserved state. Errors thrown by this hook are isolated: they are logged and skipped so they cannot change the verify outcome.
+* **onAfterVerify** — Runs after verification returns a result, including a facilitator response with `isValid: false`. Return `{ skipHandler: true, response? }` to settle without invoking the resource handler, or `{ abort: true, reason, message? }` to reject the payment after verification. When a hook aborts, `onVerifiedPaymentCanceled` is dispatched so schemes can clear any reserved state. Errors thrown by this hook are isolated: they are logged and skipped so they cannot change the verify outcome. A hook that must gate access, such as a ledger claim, should catch its own errors and return `{ abort: true }`, because a throw is logged and the request continues.
 * **onVerifyFailure** — Runs when verification throws. It does not run for a facilitator response with `isValid: false`. Return `{ recovered: true, result }` to override. Errors thrown by this hook are isolated: they are logged and skipped.
 * **onBeforeSettle** — Runs before settlement. Return `{ abort: true, reason }` to reject, or `{ skip: true, result }` to use a locally produced settlement result. A throwing hook fails closed: settlement is rejected before the facilitator is called with `error_reason: "before_settle_hook_error"` and `error_message: "before settle hook failed"`. The exception text is not forwarded to the payer.
 * **onAfterSettle** — Runs after successful settlement. Returning an `AfterSettleAbortError` (Go: `x402.NewAfterSettleAbort(reason, message)`) fails the settle closed — the response reports `success: false` while preserving the transaction hash, amount, payer, and any onchain extra. Use this when the onchain transaction confirmed but a critical post-settle step (such as persisting a voucher) failed and you want to surface the failure to the client. All other errors from this hook are non-fatal and are logged.
@@ -82,7 +82,7 @@ These server-level hooks run for every payment regardless of which extensions ar
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402ResourceServer } from "@x402/core";
+    import { x402ResourceServer } from "@x402/core/server";
 
     const server = new x402ResourceServer(facilitatorClient);
 
@@ -133,7 +133,9 @@ These server-level hooks run for every payment regardless of which extensions ar
     ```go
     import x402 "github.com/x402-foundation/x402/go/v2"
 
-    server := x402.Newx402ResourceServer(facilitatorClient)
+    server := x402.Newx402ResourceServer(
+        x402.WithFacilitatorClient(facilitatorClient),
+    )
 
     server.OnAfterSettle(func(ctx x402.SettleResultContext) error {
         return db.RecordPayment(Payment{
@@ -159,7 +161,7 @@ Register hooks for HTTP-specific request handling before payment processing. Use
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402ResourceServer, x402HTTPResourceServer } from "@x402/core";
+    import { x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 
     const server = new x402ResourceServer(facilitatorClient);
     const httpServer = new x402HTTPResourceServer(server, routes);
@@ -237,7 +239,7 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Client } from "@x402/core";
+    import { x402Client } from "@x402/core/client";
 
     const client = new x402Client();
 
@@ -290,13 +292,13 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
 
     client := x402.Newx402Client()
 
-    client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationResult, error) {
+    client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
         maxAmount := big.NewInt(10_000_000) // 10 USDC
         requestedAmount := new(big.Int)
         requestedAmount.SetString(ctx.Requirements.Amount, 10)
 
         if requestedAmount.Cmp(maxAmount) > 0 {
-            return &x402.BeforePaymentCreationResult{
+            return &x402.BeforePaymentCreationHookResult{
                 Abort:  true,
                 Reason: "Payment exceeds spending limit",
             }, nil
@@ -318,7 +320,7 @@ Register hooks for HTTP-specific payment required handling. Use cases include tr
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Client, x402HTTPClient } from "@x402/core";
+    import { x402Client, x402HTTPClient } from "@x402/core/client";
 
     const client = new x402Client();
     const httpClient = new x402HTTPClient(client);
@@ -375,7 +377,7 @@ Register hooks on the facilitator for verification and settlement lifecycle even
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Facilitator } from "@x402/core";
+    import { x402Facilitator } from "@x402/core/facilitator";
     import { extractDiscoveryInfo } from "@x402/extensions/bazaar";
 
     const facilitator = new x402Facilitator();
@@ -516,6 +518,9 @@ Register hooks on the MCP client for payment lifecycle events specific to tool c
     receipt details remain in `raw_result` and reach `on_payment_response` hooks
     for recovery.
 
+    `structured_content` on a tool result contains the tool's structured output
+    when the MCP server returns it, for both free and paid calls.
+
     `call_tool` and `call_tool_with_payment` raise `PaymentResponseError` when
     core receipt processing fails. Its `result` retains the paid tool output and
     its `__cause__` retains the processing error. Resolve an uncertain payment
@@ -553,7 +558,9 @@ Register hooks on the MCP client for payment lifecycle events specific to tool c
 
 Register hooks in the `PaymentWrapperConfig.hooks` object when creating a payment wrapper. Use cases include rate limiting, logging tool executions or sending payment receipts.
 
-* **onBeforeExecution** — Runs after payment verification, before the tool handler executes. Return `false` to abort execution. May set the settlement amount within its verified ceiling.
+* **onBeforeExecution** — Runs before the tool handler. Return `false` when your policy denies the call. May set the settlement amount within its verified ceiling.
+
+  An `upfront` payment has already settled at this point, and an `escrow` payment has already locked funds. Apply buyer spend limits on the client before it creates a payment payload.
 * **onAfterExecution** — Runs after the tool handler returns, before settlement. May set the settlement amount within its verified ceiling.
 * **onAfterSettlement** — Runs after successful payment settlement.
 
@@ -565,11 +572,8 @@ Register hooks in the `PaymentWrapperConfig.hooks` object when creating a paymen
     const paid = createPaymentWrapper(resourceServer, {
       accepts,
       hooks: {
-        onBeforeExecution: async ({ toolName, paymentPayload }) => {
-          if (await isRateLimited(paymentPayload.payer)) {
-            return false; // Abort execution
-          }
-        },
+        onBeforeExecution: ({ toolName, arguments: args }) =>
+          isToolCallAllowed(toolName, args),
         onAfterExecution: async ({ toolName, result }) => {
           console.log(`Tool ${toolName} executed successfully`);
         },

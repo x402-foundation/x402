@@ -1,5 +1,27 @@
 # @x402/fetch Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/core@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+
 ## 2.30.0
 
 ### Minor Changes

@@ -1656,6 +1656,54 @@ func TestFacilitatorChannelManager_ClaimBisectsSimulationFailure(t *testing.T) {
 	}
 }
 
+func TestFacilitatorChannelManager_ResyncFailedClaimIgnoresStaleOnchainSyncedAt(t *testing.T) {
+	auth := managedAuthorizer()
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	ch := managerChannel(t, auth, "13", &channelFields{
+		ChargedCumulativeAmount: "7777",
+		SignedMaxClaimable:      "7777",
+		Balance:                 "10000",
+		TotalClaimed:            "0",
+		ChargeCount:             2,
+	})
+	seedManagedChannel(t, store, ch)
+	rpc := &managedRPC{resyncView: &managedChainView{
+		Balance:      big.NewInt(50),
+		TotalClaimed: big.NewInt(25),
+		WithdrawAt:   42,
+	}}
+	signer := newManagedSigner(t, rpc)
+	innerRead := signer.readContract
+	var concurrentSyncAt int64
+	var claimFailed bool
+	signer.readContract = func(functionName string, args ...interface{}) (interface{}, error) {
+		if functionName == "claimWithSignature" {
+			claimFailed = true
+			return nil, fmt.Errorf("execution reverted: ClaimExceedsBalance")
+		}
+		if claimFailed && functionName == evm.FunctionTryAggregate {
+			// Simulate a concurrent deposit landing while ReadChannelState is in flight.
+			concurrentSyncAt = time.Now().UnixMilli() + 10_000
+			_, _ = store.UpdateChannel(context.Background(), ch.ChannelId, func(cur *FacilitatorChannel) *FacilitatorChannel {
+				next := cur.Clone()
+				next.Balance = "25000"
+				next.WithdrawRequestedAt = 0
+				next.OnchainSyncedAt = concurrentSyncAt
+				return next
+			})
+		}
+		return innerRead(functionName, args...)
+	}
+	mgr := newTestManager(t, signer, store, auth, false, nil)
+	if _, err := mgr.Claim(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := store.Get(context.Background(), ch.ChannelId)
+	if got.Balance != "25000" || got.WithdrawRequestedAt != 0 || got.OnchainSyncedAt != concurrentSyncAt || got.TotalClaimed != "25" {
+		t.Fatalf("stale resync overwrote concurrent deposit: %+v", got.Channel)
+	}
+}
+
 func TestFacilitatorChannelManager_ClaimDropsFailedPreflightReads(t *testing.T) {
 	auth := managedAuthorizer()
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()

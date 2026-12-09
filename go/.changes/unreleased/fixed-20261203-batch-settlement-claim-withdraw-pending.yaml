@@ -1,0 +1,8 @@
+kind: fixed
+body: >-
+  EVM batch-settlement channel managers now always claim outstanding vouchers on
+  channels with a pending timed withdrawal. `Claim`, `GetClaimableVouchers`, and
+  the automatic claim job no longer let `IdleSecs` or `SelectClaimChannels` skip
+  those channels, so a voucher that already paid for delivered service lands
+  before `finalizeWithdraw` drains the escrow.
+time: 2026-12-03T12:00:00Z

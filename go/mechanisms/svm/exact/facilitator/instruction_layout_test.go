@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/svm"
 )
 
 // blockInstruction stands in for an arbitrary operator-configured
@@ -132,6 +133,86 @@ func TestExactSvmScheme_Path1InstructionLayout(t *testing.T) {
 			signer := &mockExactSvmSigner{addresses: []solana.PublicKey{f.facilitatorAddr}}
 			scheme := NewExactSvmScheme(signer, tt.config)
 			assert.Equal(t, tt.wantReason, verifyReason(t, scheme, f))
+		})
+	}
+}
+
+// appendInstructionAccount lists account (already in the message) as an extra
+// account of the fixture's instruction at index, then re-signs and re-encodes.
+func appendInstructionAccount(t *testing.T, f exactFixture, index int, account solana.PublicKey) exactFixture {
+	t.Helper()
+	accountIndex, err := f.tx.Message.GetAccountIndex(account)
+	require.NoError(t, err)
+	inst := &f.tx.Message.Instructions[index]
+	inst.Accounts = append(inst.Accounts, accountIndex)
+	signTransaction(t, f.tx, f.ownerKey)
+	encoded, err := svm.EncodeTransaction(f.tx)
+	require.NoError(t, err)
+	f.payload.Payload = (&svm.ExactSvmPayload{Transaction: encoded}).ToMap()
+	return f
+}
+
+func TestExactSvmScheme_ProtocolInstructionsIsolateFeePayer(t *testing.T) {
+	memoListing := func(feePayer solana.PublicKey) solana.Instruction {
+		return solana.NewInstruction(
+			solana.MustPublicKeyFromBase58(svm.MemoProgramAddress),
+			solana.AccountMetaSlice{solana.NewAccountMeta(feePayer, false, true)},
+			[]byte("nonce"),
+		)
+	}
+	withAfter := func(after func(solana.PublicKey) []solana.Instruction) func(*testing.T) exactFixture {
+		return func(t *testing.T) exactFixture {
+			return buildExactFixtureWithInstructionsFn(t, func(solana.PublicKey) []solana.Instruction { return nil }, after)
+		}
+	}
+
+	tests := []struct {
+		name       string
+		build      func(t *testing.T) exactFixture
+		wantReason string // empty means valid
+	}{
+		{
+			name: "transfer lists the fee payer as an extra signer", wantReason: ErrFeePayerTransferringFunds,
+			build: func(t *testing.T) exactFixture {
+				f := buildExactFixture(t)
+				return appendInstructionAccount(t, f, 2, f.facilitatorAddr)
+			},
+		},
+		{
+			name: "compute limit lists the fee payer", wantReason: ErrFeePayerTransferringFunds,
+			build: func(t *testing.T) exactFixture {
+				f := buildExactFixture(t)
+				return appendInstructionAccount(t, f, 0, f.facilitatorAddr)
+			},
+		},
+		{
+			name: "memo lists the fee payer", wantReason: ErrFeePayerTransferringFunds,
+			build: withAfter(func(fp solana.PublicKey) []solana.Instruction {
+				return []solana.Instruction{memoListing(fp)}
+			}),
+		},
+		{
+			name: "duplicate memo lists the fee payer", wantReason: ErrFeePayerTransferringFunds,
+			build: withAfter(func(fp solana.PublicKey) []solana.Instruction {
+				return []solana.Instruction{memoInstruction("one"), memoListing(fp)}
+			}),
+		},
+		{
+			name: "transfer lists an extra account that is not the fee payer",
+			build: func(t *testing.T) exactFixture {
+				f := buildExactFixture(t)
+				return appendInstructionAccount(t, f, 2, f.mint)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := tt.build(t)
+			signer := &mockExactSvmSigner{addresses: []solana.PublicKey{f.facilitatorAddr}}
+			assert.Equal(t, tt.wantReason, verifyReason(t, NewExactSvmScheme(signer), f))
+			if tt.wantReason != "" {
+				assert.Equal(t, 0, signer.simulateCalls)
+			}
 		})
 	}
 }

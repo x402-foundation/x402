@@ -1,0 +1,10 @@
+kind: added
+body: >-
+  The auth-capture EVM client now rejects, before signing, a server-announced
+  `captureDeadline` more than 7 days from now, so a malicious server can no
+  longer lock a payer's escrowed funds until the `uint48` maximum. Configure the
+  limit with `NewAuthCaptureEvmSchemeWithConfig` and
+  `AuthCaptureEvmSchemeConfig.MaxCaptureWindowSeconds`; `NewAuthCaptureEvmScheme`
+  keeps its signature and uses the default. Servers that advertise a capture
+  deadline beyond 7 days need clients to raise the limit.
+time: 2026-12-04T12:00:00Z

@@ -355,10 +355,9 @@ type FacilitatorConfirmedTransaction struct {
 	AccountKeys []string
 }
 
-// FacilitatorConfirmedTransactionReader is the optional read a facilitator
-// signer provides so batch payout accounting can attribute a landed sweep.
-// Assert it the same way as SmartWalletRPCCapabilities: present when the
-// facilitator settles distributions, absent on exact-only signers.
+// FacilitatorConfirmedTransactionReader is the read batch-settlement facilitator
+// signers provide so payout accounting can attribute a landed sweep, seal or
+// cooperative refund. ConfirmedTransactionEvidence builds it from an rpc.Client.
 type FacilitatorConfirmedTransactionReader interface {
 	// GetConfirmedTransaction returns the confirmed transaction, or (nil, nil)
 	// when the signature is unknown.
@@ -443,13 +442,32 @@ type AssetInfo struct {
 	Decimals int    // Token decimals
 }
 
-// ClientConfig contains optional client configuration
+// ClientConfig contains optional client configuration.
+// Valid splits distribute the quoted total among multiple recipients by default.
+// Applications can screen recipients with x402Client.OnBeforePaymentCreation.
 type ClientConfig struct {
 	RPCURL string // Custom RPC URL
 	// TransactionVersions narrows the transaction message versions this client
 	// builds (entries 0 and/or 1), for a signer that cannot sign version 1.
 	// Nil means ClientSupportedTransactionVersions.
 	TransactionVersions []int
+	// ComputeUnitPriceMicroLamports is the compute-unit price of the
+	// transactions this client builds, paid by the fee payer: exact payments
+	// and upto channel opens. Nil uses DefaultComputeUnitPriceMicrolamports. 0
+	// pays no priority fee; exact version 0 payments still carry
+	// SetComputeUnitPrice(0) because the exact verifier requires the
+	// instruction. The facilitator rejects a price above its
+	// MaxPriorityFeeMicroLamports.
+	ComputeUnitPriceMicroLamports *uint64
+}
+
+// ClientComputeUnitPrice returns the configured compute-unit price, or
+// DefaultComputeUnitPriceMicrolamports when unset.
+func (c *ClientConfig) ClientComputeUnitPrice() uint64 {
+	if c == nil || c.ComputeUnitPriceMicroLamports == nil {
+		return DefaultComputeUnitPriceMicrolamports
+	}
+	return *c.ComputeUnitPriceMicroLamports
 }
 
 // ClientTransactionVersions returns the configured client version set, or nil

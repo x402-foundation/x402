@@ -99,6 +99,36 @@ func TestSelectClaimableVouchers_SkipsInsideIdleWindow(t *testing.T) {
 	}
 }
 
+func TestSelectClaimableVouchers_IgnoresIdleWindowForPendingWithdrawal(t *testing.T) {
+	now := time.Now().UnixMilli()
+	pending := claimsBaseChannel(&Channel{LastRequestTimestamp: now - 1_000})
+	pending.WithdrawRequestedAt = 999
+	idleSecs := 60
+	got := SelectClaimableVouchers([]*Channel{pending}, &SelectClaimableOptions{Now: now, IdleSecs: &idleSecs})
+	if len(got) != 1 {
+		t.Fatalf("got %d claims, want 1", len(got))
+	}
+}
+
+func TestSelectClaimableVouchers_CapAtBalance(t *testing.T) {
+	capped := claimsBaseChannel(&Channel{ChargedCumulativeAmount: "30500", SignedMaxClaimable: "30500", TotalClaimed: "30000"})
+	capped.Balance = "30001"
+	drainedCfg := claimsBaseChannel(nil).ChannelConfig
+	drainedCfg.Salt = "0x0000000000000000000000000000000000000000000000000000000000000001"
+	drained := claimsBaseChannel(&Channel{ChannelConfig: drainedCfg, ChargedCumulativeAmount: "160000", TotalClaimed: "110000"})
+	drained.Balance = "110000"
+
+	got := SelectClaimableVouchers([]*Channel{capped, drained}, &SelectClaimableOptions{CapAtBalance: true})
+	if len(got) != 1 || got[0].TotalClaimed != "30001" || got[0].Voucher.MaxClaimableAmount != "30500" {
+		t.Fatalf("got %+v", got)
+	}
+
+	uncapped := SelectClaimableVouchers([]*Channel{capped, drained}, nil)
+	if len(uncapped) != 2 || uncapped[0].TotalClaimed != "30500" || uncapped[1].TotalClaimed != "160000" {
+		t.Fatalf("without CapAtBalance got %+v", uncapped)
+	}
+}
+
 func TestSelectClaimableVouchers_SkipsCorruptWatermarks(t *testing.T) {
 	corruptCharged := claimsBaseChannel(&Channel{ChargedCumulativeAmount: "not-a-number", TotalClaimed: "0"})
 	if got := SelectClaimableVouchers([]*Channel{corruptCharged}, nil); len(got) != 0 {

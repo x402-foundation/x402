@@ -59,6 +59,7 @@ from ...utils import (
     transaction_message_hash,
     transaction_size_exceeded,
 )
+from ..instruction_layout import _is_fee_payer_isolated
 
 
 class ExactSvmSchemeV1:
@@ -235,6 +236,15 @@ class ExactSvmSchemeV1:
                 is_valid=False, invalid_reason=ERR_NO_TRANSFER_INSTRUCTION, payer=payer
             )
 
+        # A compiled message has no per-instruction signer flag: any instruction that
+        # lists the fee payer gets it as a writable signer, so no instruction may.
+        if not _is_fee_payer_isolated(
+            static_accounts, list(instructions), Pubkey.from_string(fee_payer_str)
+        ):
+            return VerifyResponse(
+                is_valid=False, invalid_reason=ERR_FEE_PAYER_TRANSFERRING, payer=payer
+            )
+
         # Verify optional instructions (if present)
         optional_instructions = instructions[transfer_index + 1 :]
         if optional_instructions:
@@ -394,15 +404,12 @@ class ExactSvmSchemeV1:
             extra = requirements.extra or {}
             fee_payer = extra["feePayer"]
 
-            # Sign transaction with the feePayer's signer
             fully_signed_tx = self._signer.sign_transaction(
                 svm_payload.transaction, fee_payer, network
             )
 
-            # Send transaction to network
             signature = self._signer.send_transaction(fully_signed_tx, network)
 
-            # Wait for confirmation
             try:
                 self._signer.confirm_transaction(signature, network)
             except TransactionOnchainFailureError as e:

@@ -680,9 +680,11 @@ server.OnAfterSettle(func(ctx SettleResultContext) error {
 
 **Metrics:**
 ```go
-server.OnAfterVerify(func(ctx VerifyResultContext) error {
-    metrics.IncrementCounter("payments.verified")
-    return nil
+server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+    if ctx.Result.IsValid {
+        metrics.IncrementCounter("payments.verified")
+    }
+    return nil, nil
 })
 ```
 

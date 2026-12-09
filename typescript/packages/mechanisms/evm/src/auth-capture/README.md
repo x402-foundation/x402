@@ -36,6 +36,16 @@ client.register("eip155:*", new AuthCaptureEvmScheme(account));
 
 `ClientEvmSigner` only needs `address` + `signTypedData`; a bare viem `LocalAccount` satisfies the shape, no `PublicClient` required.
 
+### Capture window limit
+
+The server announces `extra.captureDeadline` in the 402, and it becomes the escrow's `authorizationExpiry`: the payer cannot reclaim uncaptured funds before then. The client therefore refuses, before signing, any requirement whose `captureDeadline` is more than `maxCaptureWindowSeconds` from now. The default is 7 days (`DEFAULT_MAX_CAPTURE_WINDOW_SECONDS`). Raise it for long escrow or delayed-delivery holds, or lower it to tighten the exposure:
+
+```typescript
+client.register("eip155:*", new AuthCaptureEvmScheme(account, { maxCaptureWindowSeconds: 30 * 24 * 60 * 60 }));
+```
+
+The value must be a positive integer, otherwise the constructor throws. This is separate from core `spendControls`, which caps amounts rather than time.
+
 ## Server Usage
 
 Register `AuthCaptureEvmScheme` with an `x402ResourceServer` and publish payment requirements with the spec-mandated `extra` fields. `paymentFlows` is static: both collectors support `"escrow"` (default) and `"authorization"`. Choose the flow and capture mode on the route's `extra`.
@@ -99,7 +109,7 @@ Either set **both** deadline windows as relative offsets (recommended) or **both
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `captureDeadlineSeconds` | `number` | Seconds-from-now. The scheme converts to `captureDeadline` (absolute) inside `enhancePaymentRequirements` per request, then strips this key from the published `extra`. |
+| `captureDeadlineSeconds` | `number` | Seconds-from-now. The scheme converts to `captureDeadline` (absolute) inside `enhancePaymentRequirements` per request, then strips this key from the published `extra`. Default clients reject a window over 7 days; see [Capture window limit](#capture-window-limit). |
 | `refundDeadlineSeconds` | `number` | Seconds-from-now. Converted to `refundDeadline` the same way. |
 | `captureDeadline` | `uint48` | Absolute Unix seconds. Use this when the deadline is tied to an external commitment (e.g., a delivery date). |
 | `refundDeadline` | `uint48` | Absolute Unix seconds. |

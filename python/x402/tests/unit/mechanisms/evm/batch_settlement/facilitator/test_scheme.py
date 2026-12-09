@@ -10,13 +10,16 @@ try:
     from x402.mechanisms.evm.batch_settlement.constants import SCHEME_BATCH_SETTLEMENT
     from x402.mechanisms.evm.batch_settlement.errors import (
         ERR_AUTHORIZER_NOT_CONFIGURED,
+        ERR_CLAIM_SIMULATION_FAILED,
         ERR_CLAIM_TRANSACTION_FAILED,
         ERR_DEPOSIT_TRANSACTION_FAILED,
         ERR_INVALID_PAYLOAD_TYPE,
         ERR_INVALID_SCHEME,
         ERR_NETWORK_MISMATCH,
+        ERR_REFUND_AUTHORIZER_SIGNATURE,
         ERR_SETTLE_TRANSACTION_FAILED,
     )
+    from x402.mechanisms.evm.batch_settlement.facilitator import claim as claim_mod
     from x402.mechanisms.evm.batch_settlement.facilitator import refund as refund_mod
     from x402.mechanisms.evm.batch_settlement.facilitator.claim import (
         execute_claim_with_signature,
@@ -35,7 +38,9 @@ try:
         EnrichedRefundPayload,
         SettlePayload,
         VoucherClaim,
+        VoucherFields,
     )
+    from x402.mechanisms.evm.batch_settlement.utils import compute_channel_id
     from x402.mechanisms.evm.constants import ERR_SETTLEMENT_PENDING, TX_STATUS_SUCCESS
     from x402.schemas import PaymentPayload, PaymentRequirements, VerifyResponse
 except ImportError:
@@ -207,6 +212,15 @@ class _SuccessfulSigner:
         return _FakeReceipt()
 
 
+class _RecordingSigner(_SuccessfulSigner):
+    def __init__(self) -> None:
+        self.write_calls = 0
+
+    def write_contract(self, *args, **kwargs):
+        self.write_calls += 1
+        return super().write_contract(*args, **kwargs)
+
+
 class TestClaimAuthorizerNotConfigured:
     def test_missing_signature_without_signer_returns_not_configured(self):
         payload = ClaimPayload(claims=[_voucher_claim()], claim_authorizer_signature=None)
@@ -239,6 +253,82 @@ class TestClaimAuthorizerNotConfigured:
         assert out.transaction == _SUCCESSFUL_TX_HASH
 
 
+class _SimulationRevertsSigner(_SignerNotExpected):
+    def read_contract(self, *args, **kwargs):
+        raise RuntimeError("execution reverted: 0x7d8242b6")
+
+
+class TestClaimSimulationFailureChannelState:
+    def _execute(self, claims: list[VoucherClaim]):
+        return execute_claim_with_signature(
+            _SimulationRevertsSigner(),
+            ClaimPayload(claims=claims, claim_authorizer_signature="0x" + "11" * 65),
+            _requirements(),
+            None,
+        )
+
+    def test_single_claim_failure_returns_onchain_channel_state(self, monkeypatch):
+        read_ids: list[str] = []
+
+        def read_state(signer, channel_id):
+            read_ids.append(channel_id)
+            return ChannelState(
+                balance=200, total_claimed=50, withdraw_requested_at=0, refund_nonce=3
+            )
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim()])
+
+        channel_id = compute_channel_id(_channel_config(), NETWORK)
+        assert out.success is False
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert read_ids == [channel_id]
+        assert out.extra == {
+            "channelState": {
+                "channelId": channel_id,
+                "balance": "200",
+                "totalClaimed": "50",
+                "withdrawRequestedAt": 0,
+                "refundNonce": "3",
+            }
+        }
+
+    def test_multi_claim_failure_omits_channel_state(self, monkeypatch):
+        def read_state(signer, channel_id):  # pragma: no cover
+            raise AssertionError("read_channel_state should not be called for multi-claim")
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim(), _voucher_claim()])
+
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+    def test_failed_state_read_still_returns_simulation_failure(self, monkeypatch):
+        def read_state(signer, channel_id):
+            raise RuntimeError("rpc down")
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim()])
+
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+    def test_failed_channel_id_computation_still_returns_simulation_failure(self, monkeypatch):
+        def bad_channel_id(channel, network):
+            raise ValueError("malformed channel config")
+
+        monkeypatch.setattr(claim_mod, "compute_channel_id", bad_channel_id)
+
+        out = self._execute([_voucher_claim()])
+
+        assert out.success is False
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+
 class TestRefundAuthorizerNotConfigured:
     def _enriched_refund(
         self, *, with_claims: bool, refund_sig: str | None
@@ -252,7 +342,41 @@ class TestRefundAuthorizerNotConfigured:
         payload.claim_authorizer_signature = None
         return payload
 
-    def test_missing_refund_signature_without_signer_returns_not_configured(self, monkeypatch):
+    @pytest.mark.parametrize("authorizer_signer", [None, _FakeAuthorizerSigner("0x" + "44" * 20)])
+    @pytest.mark.parametrize("with_claims", [False, True])
+    @pytest.mark.parametrize("refund_sig", [None, ""])
+    def test_unsigned_refund_is_rejected_without_onchain_access(
+        self, authorizer_signer, with_claims, refund_sig
+    ):
+        payload = self._enriched_refund(with_claims=with_claims, refund_sig=refund_sig)
+
+        out = execute_refund_with_signature(
+            _SignerNotExpected(),  # type: ignore[arg-type]
+            payload,
+            _requirements(),
+            authorizer_signer,  # type: ignore[arg-type]
+        )
+
+        assert out.success is False
+        assert out.error_reason == ERR_REFUND_AUTHORIZER_SIGNATURE
+        assert out.transaction == ""
+
+    def test_facilitator_settle_rejects_unsigned_refund(self):
+        fac = BatchSettlementEvmFacilitator(
+            _SignerNotExpected(),  # type: ignore[arg-type]
+            _FakeAuthorizerSigner("0x" + "44" * 20),  # type: ignore[arg-type]
+        )
+        refund = self._enriched_refund(with_claims=False, refund_sig=None)
+        refund.voucher = VoucherFields(
+            channel_id="0x" + "00" * 32, max_claimable_amount="0", signature="0x" + "22" * 65
+        )
+
+        out = fac.settle(_payload(refund.to_dict()), _requirements())
+
+        assert out.success is False
+        assert out.error_reason == ERR_REFUND_AUTHORIZER_SIGNATURE
+
+    def test_signed_refund_is_submitted_without_signer(self, monkeypatch):
         monkeypatch.setattr(
             refund_mod,
             "read_channel_state",
@@ -260,17 +384,18 @@ class TestRefundAuthorizerNotConfigured:
                 balance=1000, total_claimed=0, withdraw_requested_at=0, refund_nonce=0
             ),
         )
-        payload = self._enriched_refund(with_claims=False, refund_sig=None)
+        signer = _RecordingSigner()
+        payload = self._enriched_refund(with_claims=False, refund_sig="0x" + "11" * 65)
 
         out = execute_refund_with_signature(
-            _SignerNotExpected(),  # type: ignore[arg-type]
+            signer,  # type: ignore[arg-type]
             payload,
             _requirements(),
             None,
         )
 
-        assert out.success is False
-        assert out.error_reason == ERR_AUTHORIZER_NOT_CONFIGURED
+        assert signer.write_calls == 1
+        assert out.error_reason != ERR_REFUND_AUTHORIZER_SIGNATURE
 
     def test_missing_claim_signature_without_signer_returns_not_configured(self, monkeypatch):
         monkeypatch.setattr(
