@@ -27,10 +27,10 @@ The Client's signature commits to the token, the maximum amount, the spender (th
 
 | Requirement ([`scheme_upto.md`](https://github.com/x402-foundation/x402/blob/main/specs/schemes/upto/scheme_upto.md)) | Casper mechanism |
 | :--- | :--- |
-| Single-use authorization | Permit2 unordered nonce. Each `(owner, nonce)` pair is recorded in Permit2's `used_nonces` dictionary on the first successful transfer; a second transfer with the same pair reverts with `NonceAlreadyUsed` (38003). |
+| Single-use authorization | Permit2 unordered nonce. Each `(owner, nonce)` pair is recorded in Permit2's `used_nonces` dictionary on the first successful transfer; a second transfer with the same pair reverts with `NonceAlreadyUsed` (40503). |
 | Time-bound authorization | `deadline` is signed and enforced by Permit2 (`now <= deadline`). `validAfter` is signed inside the witness and enforced by the proxy (`now >= validAfter`). Both are Unix seconds compared against block time in seconds, `floor(block_time_ms / 1000)`. |
 | Recipient binding | `witness.to` is part of the signed digest. The proxy passes `witness.to` as the transfer recipient, so a different recipient changes the digest and fails signature verification. |
-| Maximum amount enforcement | `settlement_amount <= permitted.amount` is checked by the proxy and again by Permit2 (`AmountExceedsPermitted`, 38007). |
+| Maximum amount enforcement | `settlement_amount <= permitted.amount` is checked by the proxy and again by Permit2 (`AmountExceedsPermitted`, 40507). |
 | Phase-dependent `amount` | `PaymentRequirements.amount` is the maximum at `/verify` and the actual charge at `/settle`. The facilitator always verifies the signature against `permitted.amount`. |
 
 ---
@@ -116,7 +116,7 @@ The `payload` field MUST contain:
         "token": "010cb6f94834c60510d532b0ae077b18b4100874a4c867396d61c2b13c790ead52",
         "amount": "100000"
       },
-      "spender": "013092fce0e90825eda0c6e6398a1a1549de9e43a7f3cd11362cf629b94c887005",
+      "spender": "01d81c118c879d7977eccd505b2bdb5cad793170302ec13493dbbe81a92bd97e2d",
       "nonce": "55565645865130469434335311732180976303031322827051106972185107245794792940727",
       "deadline": "1793802207",
       "witness": {
@@ -222,7 +222,7 @@ The facilitator MUST run full verification again during settlement and MUST NOT 
       "permit2Authorization": {
         "from": "0046496b5e7422fef1a11f650abcaffbc90adf29e1c80481eb696af90600bd0a00",
         "permitted": { "token": "010cb6f94834c60510d532b0ae077b18b4100874a4c867396d61c2b13c790ead52", "amount": "100000" },
-        "spender": "013092fce0e90825eda0c6e6398a1a1549de9e43a7f3cd11362cf629b94c887005",
+        "spender": "01d81c118c879d7977eccd505b2bdb5cad793170302ec13493dbbe81a92bd97e2d",
         "nonce": "55565645865130469434335311732180976303031322827051106972185107245794792940727",
         "deadline": "1793802207",
         "witness": {
@@ -337,6 +337,7 @@ Codes are taken, in order of preference, from:
 | `invalid_upto_casper_payload_self_payment` | `from` equals `payTo`. |
 | `invalid_upto_casper_payload_deadline` | `deadline` leaves too little time to settle, or is later than `now + maxTimeoutSeconds` plus allowed skew. |
 | `invalid_upto_casper_payload_settlement_exceeds_amount` | At `/settle`, `PaymentRequirements.amount` exceeds `permitted.amount`. |
+| `invalid_upto_casper_permit2_paused` | Permit2 is paused by its admin. Permit2 reverts before using the nonce, so the same authorization can settle after `unpause` while `deadline` has not passed. |
 | `duplicate_settlement` | The authorization `(network, from, nonce)` is already tracked (see [Duplicate Settlement Mitigation](#duplicate-settlement-mitigation)): a settlement is in flight, or the authorization was already settled for zero. The SVM and XRPL `upto` profiles use the same code. |
 
 ### On-Chain Reverts
@@ -345,14 +346,15 @@ A reverted `settle`, whether simulated or executed, carries a Casper user error 
 
 | User error | Contract | `errorReason` |
 | --- | --- | --- |
-| 39000 `InvalidAmount` | Proxy | `invalid_payload` |
-| 39001 `AmountExceedsPermitted` | Proxy | `invalid_upto_casper_payload_settlement_exceeds_amount` |
-| 39002 `UnauthorizedFacilitator` | Proxy | `upto_facilitator_mismatch` |
-| 39003 `PaymentTooEarly` | Proxy | `permit2_not_yet_valid` |
-| 38000 `SignatureExpired` | Permit2 | `permit2_deadline_expired` |
-| 38001 `InvalidSignature`, 38002 `InvalidSigner` | Permit2 | `invalid_permit2_signature` |
-| 38003 `NonceAlreadyUsed` | Permit2 | `permit2_invalid_nonce` |
-| 38007 `AmountExceedsPermitted` | Permit2 | `invalid_upto_casper_payload_settlement_exceeds_amount` |
+| 40230 `InvalidAmount` | Proxy | `invalid_payload` |
+| 40231 `AmountExceedsPermitted` | Proxy | `invalid_upto_casper_payload_settlement_exceeds_amount` |
+| 40232 `UnauthorizedFacilitator` | Proxy | `upto_facilitator_mismatch` |
+| 40233 `PaymentTooEarly` | Proxy | `permit2_not_yet_valid` |
+| 40500 `SignatureExpired` | Permit2 | `permit2_deadline_expired` |
+| 40501 `InvalidSignature`, 40502 `InvalidSigner` | Permit2 | `invalid_permit2_signature` |
+| 40503 `NonceAlreadyUsed` | Permit2 | `permit2_invalid_nonce` |
+| 40507 `AmountExceedsPermitted` | Permit2 | `invalid_upto_casper_payload_settlement_exceeds_amount` |
+| 21001 `UnpausedRequired` | Permit2 | `invalid_upto_casper_permit2_paused` |
 | 60001 `InsufficientBalance` | CEP-18 | `insufficient_funds` |
 | 60002 `InsufficientAllowance` | CEP-18 | `permit2_allowance_required` |
 | 60003 `CannotTargetSelfUser` | CEP-18 | `invalid_upto_casper_payload_self_payment` |
@@ -442,6 +444,8 @@ ed25519 signs the 32-byte digest. secp256k1 signs SHA-256 of the digest, as Casp
 
 ### Permit2 Entry Point
 
+Permit2 for Casper has an admin, the deployer, who can `pause` and `unpause` it. While it is paused, transfers and new allowances revert with 21001 `UnpausedRequired` before any nonce is used; revocations such as `invalidate_unordered_nonces` keep working. Its `is_paused()` view reports the state.
+
 This scheme uses the witness variant of the signature transfer, which Permit2 for Casper implements:
 
 ```
@@ -484,14 +488,14 @@ settle(
 5. Call `Permit2.permit_witness_transfer_from(token, amount, nonce, deadline, owner, public_key, signature, to, settlement_amount, witness, WITNESS_TYPE_STRING)`, where `WITNESS_TYPE_STRING` is `"Witness witness)TokenPermissions(address token,uint256 amount)Witness(address to,address facilitator,uint256 validAfter)"`.
 6. Emit `Settled { owner, facilitator, token, to, amount, nonce, valid_after, witness }`, where `amount` is `settlement_amount` and `witness` is the hash from step 4. Permit2 emits `PermittedWitnessTransfer` in the same transaction with the same `witness`, so observers can match the two events and check the plain values against the hash Permit2 verified.
 
-The entry point SHOULD be non-reentrant. Proxy errors use the 39000 range, which does not overlap Permit2 (38000+), CEP-18 (60001 to 60003), CEP-2612 (36000+) or CEP-3009 (37000+):
+The entry point SHOULD be non-reentrant. The proxy has no admin and no pause of its own; while Permit2 is paused, `settle` reverts with Permit2's 21001 `UnpausedRequired`. Proxy errors use the 40230 range, which does not overlap Permit2 (40500 to 40508), the Odra modules' errors (including Permit2's admin and pause errors), CEP-18 (60001 to 60003), CEP-2612 (36000+) or CEP-3009 (37000+):
 
 | Code | Error |
 | --- | --- |
-| 39000 | `InvalidAmount` |
-| 39001 | `AmountExceedsPermitted` |
-| 39002 | `UnauthorizedFacilitator` |
-| 39003 | `PaymentTooEarly` |
+| 40230 | `InvalidAmount` |
+| 40231 | `AmountExceedsPermitted` |
+| 40232 | `UnauthorizedFacilitator` |
+| 40233 | `PaymentTooEarly` |
 
 ### Address Format
 
@@ -517,8 +521,8 @@ As in the [`exact` Casper spec](https://github.com/x402-foundation/x402/blob/mai
 1. **Server trust.** The server can charge anything up to `permitted.amount`, and clients trust it to meter honestly within that maximum. The maximum, recipient, and single use are enforced on chain; the metered amount is not.
 2. **Facilitator binding.** The signed payload travels in an HTTP header and may be seen by others. Binding `witness.facilitator` and checking the caller in the proxy stops a third party from settling first, for example with a tiny amount that burns the nonce and denies the server its payment.
 3. **Spender binding.** Permit2 takes the spender from the caller, which is the proxy package. A signature for this proxy cannot be used directly against Permit2 or through any other contract.
-4. **Signer binding.** EVM Permit2 recovers the signer from the signature. On Casper the caller passes `owner` and `public_key` as separate arguments, and Permit2 reverts with `InvalidSigner` (38002) unless `owner` is the account hash of `public_key`. `owner` is therefore always an account; contract packages cannot sign. Facilitators apply the same rule off chain when they verify the signature.
+4. **Signer binding.** EVM Permit2 recovers the signer from the signature. On Casper the caller passes `owner` and `public_key` as separate arguments, and Permit2 reverts with `InvalidSigner` (40502) unless `owner` is the account hash of `public_key`. `owner` is therefore always an account; contract packages cannot sign. Facilitators apply the same rule off chain when they verify the signature.
 5. **Key rotation.** A Casper account hash is derived from the account's original public key and never changes, and Permit2 accepts only that key. It keeps signing valid authorizations after it is removed from the account's associated keys, and a rotated-in key cannot sign at all. An account rotating out a key, for example after a compromise, SHOULD revoke the Permit2 allowance with `token.approve(Permit2, 0)` on each token.
 6. **Multi-key accounts.** Permit2 checks a single signature from that key and ignores the account's associated keys and action thresholds. Accounts that rely on weighted keys or multisig, such as treasuries, SHOULD NOT approve Permit2.
 7. **Replay.** The EIP-712 domain binds `chain_name` and the Permit2 package hash, and Permit2 consumes the nonce on first use, so a signature works once, on one network, against one deployment.
-8. **Reentrancy.** Permit2 calls `transfer_from` on whatever token the signed permit names; the facilitator checks it against `asset`, but Permit2 itself does not restrict it. As in Uniswap's Permit2, Permit2 marks the nonce used before the token call, so a malicious token that reenters Permit2 or the proxy with the same authorization reverts with `NonceAlreadyUsed` (38003). The proxy entry point SHOULD also be non-reentrant.
+8. **Reentrancy.** Permit2 calls `transfer_from` on whatever token the signed permit names; the facilitator checks it against `asset`, but Permit2 itself does not restrict it. As in Uniswap's Permit2, Permit2 marks the nonce used before the token call, so a malicious token that reenters Permit2 or the proxy with the same authorization reverts with `NonceAlreadyUsed` (40503). The proxy entry point SHOULD also be non-reentrant.
