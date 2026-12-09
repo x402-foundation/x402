@@ -194,6 +194,12 @@ describe("assertComputeUnitPriceWithinCap", () => {
       undefined,
       true,
     ],
+    ["a negative price", -1, undefined, true],
+    ["a negative price under a cap of zero", -1, 0, true],
+    ["a fractional price", 1.5, undefined, true],
+    ["a NaN price", Number.NaN, undefined, true],
+    ["an infinite price", Number.POSITIVE_INFINITY, undefined, true],
+    ["a price beyond the safe integer range", Number.MAX_SAFE_INTEGER + 1, undefined, true],
     [
       "a cap above the spec ceiling is clamped",
       MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
@@ -203,7 +209,7 @@ describe("assertComputeUnitPriceWithinCap", () => {
   ])("%s", (_name, price, cap, wantError) => {
     const assertWithinCap = () => assertComputeUnitPriceWithinCap(price, cap);
     if (wantError) {
-      expect(assertWithinCap).toThrow(/computeUnitPriceMicroLamports must be at most/);
+      expect(assertWithinCap).toThrow(/computeUnitPriceMicroLamports must be an integer in/);
       return;
     }
     expect(assertWithinCap).not.toThrow();

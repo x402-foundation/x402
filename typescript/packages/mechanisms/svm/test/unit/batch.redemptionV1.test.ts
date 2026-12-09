@@ -330,9 +330,14 @@ describe("batch facilitator capacity", () => {
     ).not.toThrow();
     expect(
       construct({ maxPriorityFeeMicroLamports: 2_000, computeUnitPriceMicroLamports: 2_001 }),
-    ).toThrow(/computeUnitPriceMicroLamports must be at most 2000, received 2001/);
+    ).toThrow(/computeUnitPriceMicroLamports must be an integer in \[0, 2000\], received 2001/);
+    for (const price of [-1, 1.5, Number.NaN]) {
+      expect(construct({ computeUnitPriceMicroLamports: price })).toThrow(
+        /computeUnitPriceMicroLamports must be an integer in/,
+      );
+    }
     expect(construct({ maxPriorityFeeMicroLamports: 0 })).toThrow(
-      /computeUnitPriceMicroLamports must be at most 0, received 1/,
+      /computeUnitPriceMicroLamports must be an integer in \[0, 0\], received 1/,
     );
     expect(
       construct({ maxPriorityFeeMicroLamports: 0, computeUnitPriceMicroLamports: 0 }),

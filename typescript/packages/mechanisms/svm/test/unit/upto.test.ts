@@ -1970,9 +1970,9 @@ describe("upto SVM scheme", () => {
             maxPriorityFeeMicroLamports: 2_000,
             computeUnitPriceMicroLamports: 2_001,
           }),
-      ).toThrow(/computeUnitPriceMicroLamports must be at most 2000, received 2001/);
+      ).toThrow(/computeUnitPriceMicroLamports must be an integer in \[0, 2000\], received 2001/);
       expect(() => new UptoFacilitatorScheme(signer, { maxPriorityFeeMicroLamports: 0 })).toThrow(
-        /computeUnitPriceMicroLamports must be at most 0, received 1/,
+        /computeUnitPriceMicroLamports must be an integer in \[0, 0\], received 1/,
       );
     });
 
