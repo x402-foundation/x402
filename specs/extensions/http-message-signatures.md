@@ -71,6 +71,8 @@ Establishes the cryptographic identity of the paying agent and provides informat
 
 An `ml-dsa-65` signature adds about 4.4 KB to the `Signature` header. A signer MAY send an `ed25519` and an `ml-dsa-65` signature on the same message under different labels (RFC 9421 Section 4.3).
 
+A verifier that accepts `ml-dsa-65` (for a network, one that lists it in `signatureSchemes`) MUST require a valid `ml-dsa-65` signature from any signer whose published keys, as the verifier resolves them for that signer, include an `ml-dsa-65` key. A signature with any other algorithm alone from that signer is not sufficient. This applies to a network verifying client requests and to a client verifying server-signed responses. Without this rule, an attacker who recovers the signer's Ed25519 private key could sign with `ed25519` alone under the existing `keyid`, and every verifier that still accepts `ed25519` from that signer would accept it; RFC 9421 Section 3.2.1 leaves mandating a specific algorithm to the application, which is this extension. Signers without an `ml-dsa-65` key, and verifiers that do not accept `ml-dsa-65`, are unaffected.
+
 See [Appendix: `ml-dsa-65` Test Vector](#appendix-ml-dsa-65-test-vector).
 
 ## Usage

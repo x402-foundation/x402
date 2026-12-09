@@ -880,6 +880,7 @@ The `offer` and `receipt` objects defined in this extension are designed to be u
 - Servers MUST NOT include the `signature` field in the payload being signed to avoid circularity.
 - Servers should consider replay implications of long-lived signed offers; including `validUntil` can reduce risk.
 - Receipts and offers are transferable artifacts; possession of a valid server signature is sufficient for verification. Transport-layer security (HTTPS) is essential.
+- An offer or receipt signed with a classical key (`ES256K`, `EdDSA`) gives no post-quantum assurance, even one whose `issuedAt` predates the service's move to `ML-DSA-65`. `issuedAt` is inside the signed payload, and §5.5 judges key authorization as of `issuedAt`, so whoever recovers a classical key that was once authorized can produce receipts dated to when it was. Removing the key from the service's DID document does not prevent this. Such an artifact keeps its value as evidence after a classical key is broken only if it was anchored when it was issued, for example by recording its hash in a transparency log or on chain at issuance.
 
 **11. Privacy Considerations**
 
