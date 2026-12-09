@@ -320,7 +320,7 @@ CLIENT_SVM_SERVER_SIGNED_OPERATORS=...                        # optional: base58
 CLIENT_SVM_SERVER_SIGNED_MAX_DEPOSIT=$1                       # optional USD escrow cap per server-signed channel (default asset)
 FACILITATOR_SVM_BATCH_BINDING_STORE=memory                    # optional: `memory` (default) uses in-memory receiver-authorizer store; `none` relies on RPC history reads
 SVM_ARCHIVE_RPC_URL=https://...                                 # optional: full-history RPC for receiver-binding reconstruction (archive node)
-SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS=100000                   # optional: compute-unit price (microlamports) the Go client and facilitator pay (default: 100000)
+SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS=100000                   # optional: compute-unit price (microlamports) the Go client and the Go and TypeScript facilitators pay (default: 100000)
 SVM_BATCH_SETTLEMENT_RECOVERY=true                            # test client state-loss recovery scenario (default: true)
 
 # EVM batch-settlement custody

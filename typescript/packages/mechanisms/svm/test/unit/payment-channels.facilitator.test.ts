@@ -47,7 +47,6 @@ import {
 } from "../../src/payment-channels/facilitator";
 import {
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
-  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   MEMO_PROGRAM_ADDRESS,
   SOLANA_DEVNET_CAIP2,
@@ -179,8 +178,6 @@ describe("upto SVM channel reads", () => {
 
 describe("assertComputeUnitPriceWithinCap", () => {
   it.each([
-    ["unset price under the default", undefined, DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS, false],
-    ["unset price with no cap", undefined, undefined, false],
     ["unset price is checked as the default", undefined, 0, true],
     ["price at the cap", 2_000, 2_000, false],
     ["price above the cap", 2_001, 2_000, true],

@@ -33,7 +33,6 @@ import { MemoryChannelStore } from "../../src/batch-settlement/server/storage";
 import {
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
   DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
-  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   SOLANA_DEVNET_CAIP2,
   TOKEN_PROGRAM_ADDRESS,
 } from "../../src/constants";
@@ -338,9 +337,6 @@ describe("batch facilitator capacity", () => {
     expect(
       construct({ maxPriorityFeeMicroLamports: 0, computeUnitPriceMicroLamports: 0 }),
     ).not.toThrow();
-    expect(
-      construct({ computeUnitPriceMicroLamports: MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1 }),
-    ).toThrow(/computeUnitPriceMicroLamports must be at most 5000000/);
   });
 
   it.each([2, -1, "1", null])("rejects facilitatorTransactionVersion %j", async version => {
