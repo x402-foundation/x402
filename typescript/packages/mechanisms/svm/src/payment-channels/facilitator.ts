@@ -47,6 +47,7 @@ import {
 import {
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
   DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
 } from "../constants";
 import { fetchMaybeChannel, type Channel } from "./generated/accounts/channel";
 import { AccountDiscriminator } from "./generated/types/accountDiscriminator";
@@ -585,6 +586,31 @@ export function resolveFacilitatorTransactionVersion(
     throw new Error(`facilitatorTransactionVersion must be 0 or 1, received ${String(version)}`);
   }
   return version;
+}
+
+/**
+ * Reject a facilitator's own compute-unit price above its
+ * `maxPriorityFeeMicroLamports`, or above the spec ceiling when that is unset.
+ * An unset price is checked as `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS`, so
+ * a cap of `0` rejects it.
+ *
+ * @param price - Configured `computeUnitPriceMicroLamports`, if any
+ * @param maxPriorityFee - Configured `maxPriorityFeeMicroLamports`, if any
+ */
+export function assertComputeUnitPriceWithinCap(
+  price: number | undefined,
+  maxPriorityFee: number | undefined,
+): void {
+  const effective = price ?? DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS;
+  const ceiling = Math.min(
+    maxPriorityFee ?? MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+    MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  );
+  if (effective > ceiling) {
+    throw new Error(
+      `computeUnitPriceMicroLamports must be at most ${ceiling}, received ${effective}`,
+    );
+  }
 }
 
 /** Options for {@link submitSettle}. */

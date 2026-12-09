@@ -45,6 +45,7 @@ import type {
   FacilitatorSvmSigner,
 } from "../../signer";
 import {
+  assertComputeUnitPriceWithinCap,
   broadcastOpen,
   getChannelDistributionHash,
   simulateOpenSettleDistribute,
@@ -205,6 +206,10 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     private readonly config: BatchSvmFacilitatorConfig = {},
   ) {
     assertBatchFacilitatorSigner(signer, "BatchSvmScheme");
+    assertComputeUnitPriceWithinCap(
+      config.computeUnitPriceMicroLamports,
+      config.maxPriorityFeeMicroLamports,
+    );
     if (signer.getAddresses().length === 0) {
       throw new Error("BatchSvmScheme requires at least one fee payer signer");
     }
@@ -252,6 +257,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       signer: this.signer,
       storage: this.channelStorage,
       facilitatorTransactionVersion: this.redemption.version,
+      computeUnitPriceMicroLamports: this.config.computeUnitPriceMicroLamports,
       treasuryOwner: this.config.paymentChannelsTreasuryOwner,
     });
   }
@@ -1719,6 +1725,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
         instructions,
         this.redemption.version,
         onBroadcast,
+        this.config.computeUnitPriceMicroLamports,
       ),
     );
     return broadcast.ok

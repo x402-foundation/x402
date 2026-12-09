@@ -27,6 +27,7 @@ vi.mock("../../src/payment-channels/generated/accounts/channel", async importOri
 });
 
 import {
+  assertComputeUnitPriceWithinCap,
   broadcastOpen,
   channelExists,
   ChannelBroadcastConfirmationError,
@@ -46,6 +47,8 @@ import {
 } from "../../src/payment-channels/facilitator";
 import {
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   MEMO_PROGRAM_ADDRESS,
   SOLANA_DEVNET_CAIP2,
 } from "../../src/constants";
@@ -171,6 +174,42 @@ describe("upto SVM channel reads", () => {
     const accountRpc = { getAccountInfo: vi.fn(() => ({ send })) } as never;
     await expect(channelExists(accountRpc, CHANNEL_ID)).resolves.toBe(false);
     await expect(channelExists(accountRpc, CHANNEL_ID)).resolves.toBe(true);
+  });
+});
+
+describe("assertComputeUnitPriceWithinCap", () => {
+  it.each([
+    ["unset price under the default", undefined, DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS, false],
+    ["unset price with no cap", undefined, undefined, false],
+    ["unset price is checked as the default", undefined, 0, true],
+    ["price at the cap", 2_000, 2_000, false],
+    ["price above the cap", 2_001, 2_000, true],
+    ["zero price under any cap", 0, 0, false],
+    [
+      "price at the spec ceiling with no cap",
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+      undefined,
+      false,
+    ],
+    [
+      "price above the spec ceiling with no cap",
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
+      undefined,
+      true,
+    ],
+    [
+      "a cap above the spec ceiling is clamped",
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS * 2,
+      true,
+    ],
+  ])("%s", (_name, price, cap, wantError) => {
+    const assertWithinCap = () => assertComputeUnitPriceWithinCap(price, cap);
+    if (wantError) {
+      expect(assertWithinCap).toThrow(/computeUnitPriceMicroLamports must be at most/);
+      return;
+    }
+    expect(assertWithinCap).not.toThrow();
   });
 });
 

@@ -35,6 +35,7 @@ import {
   SettlementConfirmationTimeoutError,
   simulateOpenSettleDistribute,
   submitChannelTransactionWithSigner,
+  assertComputeUnitPriceWithinCap,
   type ChannelReadPolicy,
   type ChannelRpc,
   type FacilitatorTransactionVersion,
@@ -218,7 +219,8 @@ export interface UptoSvmFacilitatorConfig {
    * Priority price (microlamports per compute unit) for facilitator-submitted
    * v1 settlement transactions. It is converted to v1's total lamport fee;
    * `0` omits the config field. Under v0 it is a `SetComputeUnitPrice`
-   * instruction instead, omitted at `0`.
+   * instruction instead, omitted at `0`. A value (the default when unset)
+   * above `maxPriorityFeeMicroLamports` throws at construction.
    *
    * Default: `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1)
    */
@@ -367,6 +369,10 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     assertLimit("computeUnitPriceMicroLamports", config.computeUnitPriceMicroLamports, 0);
     assertLimit("settleComputeUnitLimit", config.settleComputeUnitLimit, 1);
     assertLimit("settleLoadedAccountsDataSizeLimit", config.settleLoadedAccountsDataSizeLimit, 1);
+    assertComputeUnitPriceWithinCap(
+      config.computeUnitPriceMicroLamports,
+      config.maxPriorityFeeMicroLamports,
+    );
     this.facilitatorTransactionVersion = resolveFacilitatorTransactionVersion(
       config.facilitatorTransactionVersion,
     );
