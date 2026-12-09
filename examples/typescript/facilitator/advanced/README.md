@@ -311,3 +311,14 @@ Networks use [CAIP-2](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/cai
 - `cardano:preview` — Cardano Preview Testnet
 - `xrpl:1` — XRPL Testnet
 - `xrpl:0` — XRPL Mainnet
+
+### Atto all-networks setup
+
+Set `ATTO_NETWORK=atto:beta` and `ATTO_RPC_URL` to a trusted beta node.
+The payer signs and generates work, so the facilitator needs only node access.
+Use the [Atto beta faucet](https://atto.cash/faucet-beta) to fund the client account.
+The example uses a process-local settlement store. Multi-replica production
+deployments must supply a shared durable `AttoSettlementStore`, such as a Redis-
+or Postgres-backed implementation.
+
+Run `pnpm dev:all-networks` in this directory.

@@ -417,6 +417,19 @@ pnpm canton:setup
 pnpm test --testnet --min --families=canton --versions=2
 ```
 
+#### Atto
+
+Set `CLIENT_ATTO_PRIVATE_KEY` to a 32-byte Ed25519 seed for an opened, funded
+beta account and `SERVER_ATTO_ADDRESS` to a different canonical `atto://`
+address. Fund the client from the [Atto beta faucet](https://atto.cash/faucet-beta).
+Set `ATTO_TESTNET_RPC_URL` to a trusted beta node and `ATTO_WORKER_URL` to an
+Atto work server. For live runs set `ATTO_MAINNET_RPC_URL` and use funded live
+accounts. The client supplies proof-of-work and the facilitator only relays.
+
+```bash
+pnpm test --testnet --min --families=atto --versions=2
+```
+
 #### Hedera transferExecutor
 
 An authorization's format belongs to the executor. The client either signs one per payment

@@ -9,6 +9,7 @@ import { UptoSvmScheme } from "@x402/svm/upto/server";
 import { base58 } from "@scure/base";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { ExactAptosScheme } from "@x402/aptos/exact/server";
+import { ExactAttoScheme } from "@x402/atto/exact/server";
 import { ExactCasperScheme } from "@x402/casper/exact/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { ExactKeetaScheme } from "@x402/keeta/exact/server";
@@ -80,6 +81,9 @@ async function registerFamilySchemes(
   switch (family) {
     case "avm":
       server.register(pattern, new ExactAvmScheme());
+      return;
+    case "atto":
+      server.register(pattern, new ExactAttoScheme());
       return;
     case "canton":
       server.register(pattern, new ExactCantonScheme());
