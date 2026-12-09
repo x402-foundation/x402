@@ -344,6 +344,29 @@ describe("batch facilitator capacity", () => {
     ).not.toThrow();
   });
 
+  it("rejects a maxPriorityFeeMicroLamports that is not a safe non-negative integer", async () => {
+    const signer = toFacilitatorSvmSigner(await generateKeyPairSigner());
+    const construct =
+      (config: { computeUnitPriceMicroLamports?: number; maxPriorityFeeMicroLamports?: number }) =>
+      () =>
+        new BatchFacilitatorScheme(signer, config);
+
+    for (const cap of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1.5,
+      -1,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      expect(
+        construct({
+          maxPriorityFeeMicroLamports: cap,
+          computeUnitPriceMicroLamports: 10_000_000,
+        }),
+      ).toThrow(/maxPriorityFeeMicroLamports must be a safe integer >= 0/);
+    }
+  });
+
   it.each([2, -1, "1", null])("rejects facilitatorTransactionVersion %j", async version => {
     const signer = toFacilitatorSvmSigner(await generateKeyPairSigner());
     expect(

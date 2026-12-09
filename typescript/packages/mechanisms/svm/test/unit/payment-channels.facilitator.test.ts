@@ -214,6 +214,19 @@ describe("assertComputeUnitPriceWithinCap", () => {
     }
     expect(assertWithinCap).not.toThrow();
   });
+
+  it.each([
+    ["NaN", Number.NaN, 10_000_000],
+    ["NaN", Number.NaN, 1],
+    ["Infinity", Number.POSITIVE_INFINITY, 1],
+    ["fractional", 1.5, 1],
+    ["negative", -1, 0],
+    ["past the safe integer range", Number.MAX_SAFE_INTEGER + 1, 1],
+  ])("rejects a %s maxPriorityFeeMicroLamports", (_name, cap, price) => {
+    expect(() => assertComputeUnitPriceWithinCap(price, cap)).toThrow(
+      /maxPriorityFeeMicroLamports must be a safe integer >= 0/,
+    );
+  });
 });
 
 describe("payment-channel transaction submission", () => {
