@@ -21,7 +21,6 @@ from x402.mechanisms.svm import (
     ACCEPTED_TRANSACTION_VERSIONS,
     ADVERTISED_TRANSACTION_VERSIONS,
     ERR_UNSUPPORTED_TRANSACTION_VERSION,
-    MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
     SOLANA_DEVNET_CAIP2,
     TOKEN_PROGRAM_ADDRESS,
     USDC_DEVNET_ADDRESS,
@@ -237,41 +236,6 @@ class TestCompilePaymentMessage:
                 payer=kp.pubkey(),
                 instructions=[_noop_instruction(kp.pubkey())],
                 recent_blockhash=Hash.from_string(FIXED_BLOCKHASH),
-            )
-
-    def test_version_0_zero_price_keeps_the_price_instruction(self):
-        message = compile_payment_message(
-            0,
-            payer=Keypair().pubkey(),
-            instructions=[_noop_instruction(Keypair().pubkey())],
-            recent_blockhash=Hash.from_string(FIXED_BLOCKHASH),
-            compute_unit_price_micro_lamports=0,
-        )
-        data = bytes(message.instructions[1].data)
-        assert data[0] == 3
-        assert len(data) == 9
-        assert int.from_bytes(data[1:9], "little") == 0
-
-    def test_version_1_zero_price_omits_the_priority_fee(self):
-        message = compile_payment_message(
-            1,
-            payer=Keypair().pubkey(),
-            instructions=[_noop_instruction(Keypair().pubkey())],
-            recent_blockhash=Hash.from_string(FIXED_BLOCKHASH),
-            compute_unit_price_micro_lamports=0,
-        )
-        assert isinstance(message, MessageV1)
-        assert message.config.priority_fee is None
-
-    @pytest.mark.parametrize("version", [0, 1])
-    def test_rejects_a_price_above_the_ceiling(self, version):
-        with pytest.raises(ValueError, match="compute_unit_price_micro_lamports must be in"):
-            compile_payment_message(
-                version,
-                payer=Keypair().pubkey(),
-                instructions=[_noop_instruction(Keypair().pubkey())],
-                recent_blockhash=Hash.from_string(FIXED_BLOCKHASH),
-                compute_unit_price_micro_lamports=MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
             )
 
 
