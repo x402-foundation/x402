@@ -237,6 +237,12 @@ export function paymentProxyFromConfig(
   return paymentProxy(routes, ResourceServer, paywallConfig, paywall, syncFacilitatorOnStart);
 }
 
+type ExplicitResponseTypeRouteHandler<T> = (
+  request: NextRequest,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ...args: any[]
+) => Promise<NextResponse<T>>;
+
 /**
  * Wraps a Next.js App Router API route handler with x402 payment protection (HTTP server instance).
  *
@@ -268,6 +274,22 @@ export function paymentProxyFromConfig(
  * export const GET = withX402FromHTTPServer(handler, httpServer);
  * ```
  */
+export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>(
+  routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
+  httpServer: x402HTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>;
+/** @inheritdoc */
+export function withX402FromHTTPServer<T = unknown>(
+  routeHandler: ExplicitResponseTypeRouteHandler<T>,
+  httpServer: x402HTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): ExplicitResponseTypeRouteHandler<T>;
+/** @inheritdoc */
 export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>(
   routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
   httpServer: x402HTTPResourceServer,
@@ -423,6 +445,24 @@ export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>
  * );
  * ```
  */
+export function withX402<T = unknown, Args extends unknown[] = []>(
+  routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
+  routes: RoutesConfig,
+  server: x402ResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>;
+/** @inheritdoc */
+export function withX402<T = unknown>(
+  routeHandler: ExplicitResponseTypeRouteHandler<T>,
+  routes: RoutesConfig,
+  server: x402ResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): ExplicitResponseTypeRouteHandler<T>;
+/** @inheritdoc */
 export function withX402<T = unknown, Args extends unknown[] = []>(
   routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
   routes: RoutesConfig,

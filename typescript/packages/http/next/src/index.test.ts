@@ -709,9 +709,40 @@ describe("withX402", () => {
     const context = { params: Promise.resolve({ id: "42" }) };
 
     const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
-    await wrappedHandler(request, context);
+    const routeExport: (
+      request: NextRequest,
+      context: { params: Promise<{ id: string }> },
+    ) => Promise<NextResponse> = wrappedHandler;
+    await routeExport(request, context);
 
     expect(handler).toHaveBeenCalledWith(request, context);
+  });
+
+  it("accepts route context when the response type is explicit", async () => {
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+    setupMockCreateHttpServer(mockServer);
+    const handler = vi.fn<
+      (
+        request: NextRequest,
+        context: { params: Promise<{ id: string }> },
+      ) => Promise<NextResponse<{ id: string }>>
+    >(async (_request, { params }) => NextResponse.json({ id: (await params).id }));
+    const request = createMockRequest();
+    const context = { params: Promise.resolve({ id: "42" }) };
+    const wrappedHandler = withX402<{ id: string }>(
+      handler,
+      mockRouteConfig,
+      {} as unknown as x402ResourceServer,
+    );
+    const routeExport: (
+      request: NextRequest,
+      context: { params: Promise<{ id: string }> },
+    ) => Promise<NextResponse<{ id: string }>> = wrappedHandler;
+
+    const response = await routeExport(request, context);
+
+    expect(handler).toHaveBeenCalledWith(request, context);
+    expect(await response.json()).toEqual({ id: "42" });
   });
 
   it("skips settlement when handler returns >= 400", async () => {
@@ -1137,6 +1168,34 @@ describe("withX402", () => {
     expect(mockServer.registerPaywallProvider).toHaveBeenCalledWith(paywall);
     expect(handler).toHaveBeenCalled();
     expect(response.status).toBe(200);
+  });
+
+  it("withX402FromHTTPServer accepts route context when the response type is explicit", async () => {
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+    const handler = vi.fn<
+      (
+        request: NextRequest,
+        context: { params: Promise<{ id: string }> },
+      ) => Promise<NextResponse<{ id: string }>>
+    >(async (_request, { params }) => NextResponse.json({ id: (await params).id }));
+    const wrappedHandler = withX402FromHTTPServer<{ id: string }>(
+      handler,
+      mockServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const routeExport: (
+      request: NextRequest,
+      context: { params: Promise<{ id: string }> },
+    ) => Promise<NextResponse<{ id: string }>> = wrappedHandler;
+    const request = createMockRequest();
+    const context = { params: Promise.resolve({ id: "42" }) };
+
+    const response = await routeExport(request, context);
+
+    expect(handler).toHaveBeenCalledWith(request, context);
+    expect(await response.json()).toEqual({ id: "42" });
   });
 });
 
