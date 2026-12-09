@@ -720,16 +720,11 @@ export class BatchSettlementChannelManager {
         if (
           !row ||
           (row.onchainSyncedAt ?? 0) > runStartedAt ||
-          BigInt(row.chargedCumulativeAmount) <= BigInt(row.totalClaimed) ||
           BigInt(row.balance) > BigInt(row.totalClaimed)
         ) {
           continue;
         }
-        probes.push({
-          voucher: { channel: row.channelConfig, maxClaimableAmount: row.signedMaxClaimable },
-          signature: row.signature as `0x${string}`,
-          totalClaimed: row.chargedCumulativeAmount,
-        });
+        probes.push(...this.buildRefundClaims(row));
       } catch (error) {
         errors.push(error);
       }
@@ -740,9 +735,7 @@ export class BatchSettlementChannelManager {
   }
 
   /**
-   * Submits one claim batch. A batch that fails simulation is split in half and retried,
-   * so one unclaimable channel cannot block the rest. A single failing claim resyncs its
-   * row from the onchain state the facilitator returns.
+   * One rejected claim must not block the other channels in the batch.
    *
    * @param batch - Voucher claims to submit together.
    * @param results - Collects successful batch results.

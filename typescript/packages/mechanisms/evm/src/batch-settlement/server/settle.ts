@@ -19,6 +19,7 @@ import {
   maxSafeCount,
   maxTotalClaimed,
   parseRefundSettlementSnapshot,
+  readChannelStateExtra,
   readExtraNumber,
 } from "./utils";
 import { mirrorWithdrawRequestedAt } from "./verify";
@@ -531,12 +532,10 @@ export async function handleSettleFailure(
     extra = ctx.error.extra;
   }
   if (errorReason === Errors.ErrWithdrawalPending) {
-    const cs = extra?.channelState;
-    const channelState = cs && typeof cs === "object" ? (cs as Record<string, unknown>) : undefined;
     await mirrorWithdrawRequestedAt(
       scheme,
       ctx.paymentPayload,
-      readExtraNumber(channelState, "withdrawRequestedAt", 0),
+      readExtraNumber(readChannelStateExtra(extra), "withdrawRequestedAt", 0),
       "OnSettleFailure",
     );
   }
