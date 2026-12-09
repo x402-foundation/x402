@@ -1950,6 +1950,32 @@ describe("upto SVM scheme", () => {
       ).not.toThrow();
     });
 
+    it("UptoSvmFacilitatorConfig rejects a compute unit price above maxPriorityFeeMicroLamports", () => {
+      const signer = toFacilitatorSvmSigner({
+        address: address(USDC_MAINNET_ADDRESS),
+        signTransactions: vi.fn(),
+        signMessages: vi.fn(),
+      } as never);
+
+      expect(
+        () =>
+          new UptoFacilitatorScheme(signer, {
+            maxPriorityFeeMicroLamports: 2_000,
+            computeUnitPriceMicroLamports: 2_000,
+          }),
+      ).not.toThrow();
+      expect(
+        () =>
+          new UptoFacilitatorScheme(signer, {
+            maxPriorityFeeMicroLamports: 2_000,
+            computeUnitPriceMicroLamports: 2_001,
+          }),
+      ).toThrow(/computeUnitPriceMicroLamports must be an integer in \[0, 2000\], received 2001/);
+      expect(
+        () => new UptoFacilitatorScheme(signer, { maxPriorityFeeMicroLamports: 0 }),
+      ).not.toThrow();
+    });
+
     it("verifyOpenTransaction accepts payee==feePayer privilege union (upto profile)", async () => {
       const payer = await generateKeyPairSigner();
       const feePayer = await generateKeyPairSigner();

@@ -5,6 +5,7 @@
  */
 import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import {
+  decompileTransactionMessage,
   generateKeyPairSigner,
   getBase58Decoder,
   getBase64Codec,
@@ -29,7 +30,12 @@ import {
 import { BatchSvmScheme as BatchFacilitatorScheme } from "../../src/batch-settlement/facilitator/scheme";
 import { BatchChannelManager } from "../../src/batch-settlement/server/channelManager";
 import { MemoryChannelStore } from "../../src/batch-settlement/server/storage";
-import { SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS } from "../../src/constants";
+import {
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  SOLANA_DEVNET_CAIP2,
+  TOKEN_PROGRAM_ADDRESS,
+} from "../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
 import {
   DEFAULT_FACILITATOR_TRANSACTION_VERSION,
@@ -44,7 +50,7 @@ import {
 } from "../../src/payment-channels/onchain";
 import { InMemoryPaymentChannelStorage } from "../../src/payment-channels/storage";
 import { toFacilitatorSvmSigner } from "../../src/signer";
-import { readTransactionV1Config } from "../../src/transactionV1";
+import { priorityFeeLamports, readTransactionV1Config } from "../../src/transactionV1";
 
 const SIGNATURE = getBase58Decoder().decode(new Uint8Array(64).fill(7));
 
@@ -191,6 +197,61 @@ describe("submitRedemptionTransaction", () => {
     });
   });
 
+  it("prices a version-1 redemption from the configured compute unit price", async () => {
+    const claims = await claimInstructions(6);
+    const computeUnitLimit = 25_000 + 25_000 * claims.length;
+    const feeFor = async (price: number | undefined) => {
+      const signer = submitSigner();
+      await submitRedemptionTransaction(
+        await generateKeyPairSigner(),
+        signer as never,
+        SOLANA_DEVNET_CAIP2,
+        claims,
+        1,
+        async () => {},
+        price,
+      );
+      return readTransactionV1Config(compiledOf(signer.sendTransaction.mock.calls[0]![0] as string))
+        .priorityFeeLamports;
+    };
+
+    expect(await feeFor(undefined)).toBe(
+      priorityFeeLamports(computeUnitLimit, DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS),
+    );
+    expect(await feeFor(10_000)).toBe(priorityFeeLamports(computeUnitLimit, 10_000));
+    expect(await feeFor(0)).toBeUndefined();
+  });
+
+  it("prices a version-0 redemption with SetComputeUnitPrice", async () => {
+    const claims = await claimInstructions(2);
+    const priceOf = async (price: number | undefined) => {
+      const signer = submitSigner();
+      await submitRedemptionTransaction(
+        await generateKeyPairSigner(),
+        signer as never,
+        SOLANA_DEVNET_CAIP2,
+        claims,
+        0,
+        async () => {},
+        price,
+      );
+      const message = decompileTransactionMessage(
+        compiledOf(signer.sendTransaction.mock.calls[0]![0] as string),
+      );
+      const instruction = message.instructions.find(
+        ({ programAddress, data }) =>
+          programAddress === COMPUTE_BUDGET_PROGRAM_ADDRESS && data?.[0] === 3,
+      );
+      return instruction?.data
+        ? new DataView(instruction.data.buffer, instruction.data.byteOffset).getBigUint64(1, true)
+        : undefined;
+    };
+
+    expect(await priceOf(undefined)).toBe(BigInt(DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS));
+    expect(await priceOf(10_000)).toBe(10_000n);
+    expect(await priceOf(0)).toBeUndefined();
+  });
+
   it("keeps a version-0 redemption on version 0", async () => {
     const feePayer = await generateKeyPairSigner();
     const signer = submitSigner();
@@ -255,6 +316,53 @@ describe("batch facilitator capacity", () => {
         new BatchSvmRentCleanupManager({ ...config, facilitatorTransactionVersion: 0 }),
       ),
     ).toBe(0);
+  });
+
+  it("throws at construction when the compute unit price exceeds maxPriorityFeeMicroLamports", async () => {
+    const signer = toFacilitatorSvmSigner(await generateKeyPairSigner());
+    const construct =
+      (config: { computeUnitPriceMicroLamports?: number; maxPriorityFeeMicroLamports?: number }) =>
+      () =>
+        new BatchFacilitatorScheme(signer, config);
+
+    expect(
+      construct({ maxPriorityFeeMicroLamports: 2_000, computeUnitPriceMicroLamports: 2_000 }),
+    ).not.toThrow();
+    expect(
+      construct({ maxPriorityFeeMicroLamports: 2_000, computeUnitPriceMicroLamports: 2_001 }),
+    ).toThrow(/computeUnitPriceMicroLamports must be an integer in \[0, 2000\], received 2001/);
+    for (const price of [-1, 1.5, Number.NaN]) {
+      expect(construct({ computeUnitPriceMicroLamports: price })).toThrow(
+        /computeUnitPriceMicroLamports must be an integer in/,
+      );
+    }
+    expect(construct({ maxPriorityFeeMicroLamports: 0 })).not.toThrow();
+    expect(
+      construct({ maxPriorityFeeMicroLamports: 0, computeUnitPriceMicroLamports: 0 }),
+    ).not.toThrow();
+  });
+
+  it("rejects a maxPriorityFeeMicroLamports that is not a safe non-negative integer", async () => {
+    const signer = toFacilitatorSvmSigner(await generateKeyPairSigner());
+    const construct =
+      (config: { computeUnitPriceMicroLamports?: number; maxPriorityFeeMicroLamports?: number }) =>
+      () =>
+        new BatchFacilitatorScheme(signer, config);
+
+    for (const cap of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1.5,
+      -1,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      expect(
+        construct({
+          maxPriorityFeeMicroLamports: cap,
+          computeUnitPriceMicroLamports: 10_000_000,
+        }),
+      ).toThrow(/maxPriorityFeeMicroLamports must be a safe integer >= 0/);
+    }
   });
 
   it.each([2, -1, "1", null])("rejects facilitatorTransactionVersion %j", async version => {
