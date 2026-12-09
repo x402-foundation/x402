@@ -27,6 +27,10 @@
       "required": false,
       "roles": ["facilitator"]
     },
+    "SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS": {
+      "required": false,
+      "roles": ["client", "facilitator"]
+    },
     "SVM_BATCH_SETTLEMENT_RECOVERY": {
       "required": false,
       "roles": ["client"]

@@ -418,6 +418,25 @@ type SubmitSettleOptions struct {
 	OnBroadcast     func(signature string) error
 }
 
+// AssertComputeUnitPriceWithinCap rejects a facilitator's own compute-unit
+// price above its MaxPriorityFeeMicroLamports, or above the spec ceiling when
+// that is unset. An unset price is checked as
+// svm.DefaultComputeUnitPriceMicrolamports, so a cap of 0 rejects it.
+func AssertComputeUnitPriceWithinCap(price, maxPriorityFee *uint64) error {
+	effective := uint64(svm.DefaultComputeUnitPriceMicrolamports)
+	if price != nil {
+		effective = *price
+	}
+	ceiling := MaxComputeUnitPriceMicroLamports
+	if maxPriorityFee != nil && *maxPriorityFee < ceiling {
+		ceiling = *maxPriorityFee
+	}
+	if effective > ceiling {
+		return fmt.Errorf("computeUnitPriceMicroLamports must be at most %d, received %d", ceiling, effective)
+	}
+	return nil
+}
+
 // ChannelSubmitSigner is the subset of a facilitator signer a channel submission needs.
 type ChannelSubmitSigner interface {
 	GetLatestBlockhash(ctx context.Context, network string) (solana.Hash, uint64, error)

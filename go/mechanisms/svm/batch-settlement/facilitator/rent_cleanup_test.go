@@ -2,6 +2,7 @@ package facilitator
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -323,6 +324,24 @@ func TestBatchSvmRentCleanupManagerCleanup(t *testing.T) {
 				assert.Equal(t, test.wantVersion, sent[0].Message.GetVersion())
 			})
 		}
+	})
+
+	t.Run("createRentCleanupManager forwards the scheme's compute unit price", func(t *testing.T) {
+		h := newHarness(t)
+		price := uint64(10_000)
+		scheme := NewBatchSvmScheme(context.Background(), h.signer, &Config{
+			ChannelStorage:                h.storage,
+			ComputeUnitPriceMicroLamports: &price,
+		})
+		h.manager = scheme.CreateRentCleanupManager(svm.SolanaDevnetCAIP2)
+		h.seed(channelSeed{status: generated.ChannelStatus_Distributed, openSlot: openSlot, expiresAt: farFuture})
+		require.NoError(t, h.manager.Cleanup(context.Background(), CleanupOptions{MaxTxsPerSigner: 1}))
+		sent := h.signer.sentTransactions()
+		require.Len(t, sent, 1)
+		wantFee, err := svm.PriorityFeeLamports(computeLimit(t, sent[0]), price)
+		require.NoError(t, err)
+		require.NotNil(t, sent[0].Message.TransactionConfig.PriorityFee)
+		assert.Equal(t, wantFee, *sent[0].Message.TransactionConfig.PriorityFee)
 	})
 
 	t.Run("respects maxReclaimsPerTx and maxTxsPerSigner for reclaim batching", func(t *testing.T) {
@@ -938,6 +957,18 @@ func computeLimit(t *testing.T, tx *solana.Transaction) uint32 {
 	}
 	t.Fatal("transaction has no SetComputeUnitLimit instruction")
 	return 0
+}
+
+func computePrice(t *testing.T, tx *solana.Transaction) (uint64, bool) {
+	t.Helper()
+	for _, instruction := range tx.Message.Instructions {
+		program, err := tx.Message.Program(instruction.ProgramIDIndex)
+		require.NoError(t, err)
+		if program.Equals(solana.ComputeBudget) && len(instruction.Data) == 9 && instruction.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
+			return binary.LittleEndian.Uint64(instruction.Data[1:]), true
+		}
+	}
+	return 0, false
 }
 
 func maxInt(values []int) int {
