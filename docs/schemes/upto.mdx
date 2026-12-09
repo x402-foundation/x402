@@ -234,6 +234,9 @@ Register the `upto` scheme alongside `exact` if your client may call both fixed-
       // Optional: restrict to version-0 transactions only (e.g. for signers that
       // cannot sign version-1). Default: build the highest version the facilitator supports.
       // transactionVersions: [0],
+      // Optional: set the compute-unit price (in microlamports) for the channel open transaction.
+      // Unset keeps the default of 1 microlamport per compute unit. Set to 0 to omit the price instruction.
+      // computeUnitPriceMicroLamports: 1000,
     }));  // usage-based services
     ```
   </Tab>
