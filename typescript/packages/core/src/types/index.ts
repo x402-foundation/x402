@@ -40,6 +40,7 @@ export type {
   GetDefaultAsset,
   FindDefaultAsset,
 } from "./mechanisms";
+export { PaymentRequirementUnsupportedError } from "./mechanisms";
 export type { PaymentRequirementsV1, PaymentRequiredV1, PaymentPayloadV1 } from "./v1";
 export type {
   FacilitatorExtension,
