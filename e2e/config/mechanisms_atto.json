@@ -1,0 +1,44 @@
+{
+  "env": {
+    "CLIENT_ATTO_PRIVATE_KEY": {
+      "required": true,
+      "roles": [
+        "client"
+      ]
+    },
+    "ATTO_WORKER_URL": {
+      "required": true,
+      "roles": [
+        "client"
+      ]
+    },
+    "SERVER_ATTO_ADDRESS": {
+      "required": true,
+      "roles": [
+        "server"
+      ]
+    }
+  },
+  "testnet": {
+    "name": "Atto Beta",
+    "caip2": "atto:beta",
+    "rpcUrlRequired": true
+  },
+  "mainnet": {
+    "name": "Atto",
+    "caip2": "atto:live",
+    "rpcUrlRequired": true
+  },
+  "routes": {
+    "/exact/atto": {
+      "scheme": "exact",
+      "sdks": [
+        "typescript"
+      ],
+      "price": {
+        "amount": "1000000",
+        "asset": "ATTO"
+      }
+    }
+  }
+}

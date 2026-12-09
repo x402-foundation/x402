@@ -26,6 +26,8 @@ import {
   createFacilitatorCasperSigner,
 } from "@x402/casper";
 import { ExactCasperScheme } from "@x402/casper/exact/facilitator";
+import { InMemoryAttoSettlementStore } from "@x402/atto";
+import { ExactAttoScheme } from "@x402/atto/exact/facilitator";
 import { toFacilitatorAvmSigner } from "@x402/avm";
 import { ExactAvmScheme } from "@x402/avm/exact/facilitator";
 import { toFacilitatorCantonSigner } from "@x402/canton";
@@ -144,6 +146,8 @@ const EVM_NETWORK = resolveNetworkCaip2("evm");
 const SVM_NETWORK = resolveNetworkCaip2("svm");
 const APTOS_NETWORK = resolveNetworkCaip2("aptos");
 const AVM_NETWORK = resolveNetworkCaip2("avm");
+const ATTO_RPC_URL = process.env.ATTO_RPC_URL;
+const ATTO_NETWORK = resolveNetworkCaip2("atto");
 const CANTON_NETWORK = resolveNetworkCaip2("canton");
 const HEDERA_NETWORK = resolveNetworkCaip2("hedera");
 const KEETA_NETWORK = resolveNetworkCaip2("keeta");
@@ -184,6 +188,7 @@ function getEvmChain(network: string): Chain {
 console.log(`🌐 EVM Network: ${EVM_NETWORK}`);
 console.log(`🌐 SVM Network: ${SVM_NETWORK}`);
 console.log(`🌐 Aptos Network: ${APTOS_NETWORK}`);
+console.log(`🌐 Atto Network: ${ATTO_NETWORK}`);
 console.log(`🌐 Casper Network: ${CASPER_NETWORK}`);
 console.log(`🌐 AVM Network: ${AVM_NETWORK}`);
 console.log(`🌐 Hedera Network: ${HEDERA_NETWORK}`);
@@ -197,6 +202,7 @@ if (EVM_RPC_URL) console.log(`🌐 EVM RPC URL: ${EVM_RPC_URL}`);
 if (SVM_RPC_URL) console.log(`🌐 SVM RPC URL: ${SVM_RPC_URL}`);
 if (AVM_RPC_URL) console.log(`🌐 AVM RPC URL: ${AVM_RPC_URL}`);
 if (APTOS_RPC_URL) console.log(`🌐 Aptos RPC URL: ${APTOS_RPC_URL}`);
+if (ATTO_RPC_URL) console.log(`🌐 Atto RPC URL: ${ATTO_RPC_URL}`);
 if (HEDERA_RPC_URL) console.log(`🌐 Hedera Node URL: ${HEDERA_RPC_URL}`);
 if (CASPER_RPC_URL) console.log(`🌐 Casper RPC URL: ${CASPER_RPC_URL}`);
 if (STELLAR_RPC_URL) console.log(`🌐 Stellar RPC URL: ${STELLAR_RPC_URL}`);
@@ -206,6 +212,7 @@ const hasFacilitatorCredential = [
   process.env.FACILITATOR_EVM_PRIVATE_KEY,
   process.env.FACILITATOR_SVM_PRIVATE_KEY,
   process.env.FACILITATOR_APTOS_PRIVATE_KEY,
+  process.env.ATTO_RPC_URL, // keyless Atto facilitator
   process.env.FACILITATOR_CASPER_PRIVATE_KEY &&
     process.env.FACILITATOR_CASPER_PRIVATE_KEY_ALGORITHM,
   process.env.FACILITATOR_AVM_PRIVATE_KEY,
@@ -822,6 +829,15 @@ if (svmSigner) {
 }
 if (avmSigner) {
   facilitator.register(AVM_NETWORK as Network, new ExactAvmScheme(avmSigner));
+}
+if (ATTO_RPC_URL) {
+  facilitator.register(
+    ATTO_NETWORK as Network,
+    new ExactAttoScheme({
+      nodeUrl: ATTO_RPC_URL,
+      store: new InMemoryAttoSettlementStore(),
+    }),
+  );
 }
 if (cantonSigner) {
   facilitator.register(
