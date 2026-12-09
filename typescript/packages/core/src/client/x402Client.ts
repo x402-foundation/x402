@@ -1,5 +1,5 @@
 import { x402Version } from "..";
-import { DefaultAsset, SchemeNetworkClient } from "../types/mechanisms";
+import { DefaultAsset, PaymentRequirementUnsupportedError, SchemeNetworkClient } from "../types/mechanisms";
 import { PaymentPayload, PaymentRequirements } from "../types/payments";
 import {
   Money,
@@ -314,11 +314,14 @@ export interface x402ClientConfig {
   paymentRequirementsSelector?: SelectPaymentRequirements;
 
   /**
-   * When the scheme client fails to build a payload for the selected requirement
-   * (and no `onPaymentCreationFailure` hook recovers), try the next requirement that
-   * passed the same filters, spend controls and policies. Off by default.
-   * Every failed attempt still runs the failure hooks; if all candidates fail, the
-   * thrown error lists each attempt.
+   * When the scheme client rejects the selected requirement with a
+   * `PaymentRequirementUnsupportedError` (thrown before any signature, authorization
+   * or side effect is created) and no `onPaymentCreationFailure` hook recovers, try the
+   * next requirement that passed the same filters, spend controls and policies.
+   * Off by default. Any other error (hook errors, enrichment or post-creation errors,
+   * untyped scheme errors with an unknown outcome) is thrown without trying another
+   * requirement. Every failed attempt still runs the failure hooks; if all candidates
+   * are rejected, the thrown error lists each attempt.
    */
   retryNextRequirementOnCreationFailure?: boolean;
 }
@@ -352,6 +355,9 @@ export class x402Client {
   private readonly registeredExtensions: Map<string, ClientExtension> = new Map();
   private spendControls: SpendControls | false = {};
   private retryNextRequirement = false;
+  // Errors thrown by a scheme client's createPaymentPayload as a typed preflight rejection.
+  // Only these may lead to another requirement being tried.
+  private readonly preflightRejections = new WeakSet<object>();
 
   private beforePaymentCreationHooks: BeforePaymentCreationHook[] = [];
   private afterPaymentCreationHooks: AfterPaymentCreationHook[] = [];
@@ -593,13 +599,15 @@ export class x402Client {
       try {
         return await this.createPaymentPayloadFor(paymentRequired, clientSchemesByNetwork, candidate);
       } catch (error) {
-        if (error instanceof PaymentCreationAbortedError) {
+        if (!this.preflightRejections.has(error as object)) {
           throw error;
         }
         failures.push(`${candidate.scheme}/${candidate.network}: ${(error as Error)?.message ?? String(error)}`);
       }
     }
-    throw new Error(`Payment creation failed for every eligible requirement: ${failures.join("; ")}`);
+    throw new PaymentRequirementUnsupportedError(
+      `Payment creation failed for every eligible requirement: ${failures.join("; ")}`,
+    );
   }
 
   /**
@@ -638,18 +646,26 @@ export class x402Client {
         throw new Error(`No client registered for scheme: ${requirements.scheme} and network: ${requirements.network}`);
       }
 
-      const partialPayload = await schemeNetworkClient.createPaymentPayload(
-        paymentRequired.x402Version,
-        requirements,
-        {
-          extensions: paymentRequired.extensions,
-          maxAmountPerPayment: resolveAtomicSpendCap(
-            this.spendControls,
-            requirements,
-            schemeNetworkClient.findDefaultAsset?.(requirements.asset, requirements.network),
-          ),
-        },
-      );
+      let partialPayload: Awaited<ReturnType<SchemeNetworkClient["createPaymentPayload"]>>;
+      try {
+        partialPayload = await schemeNetworkClient.createPaymentPayload(
+          paymentRequired.x402Version,
+          requirements,
+          {
+            extensions: paymentRequired.extensions,
+            maxAmountPerPayment: resolveAtomicSpendCap(
+              this.spendControls,
+              requirements,
+              schemeNetworkClient.findDefaultAsset?.(requirements.asset, requirements.network),
+            ),
+          },
+        );
+      } catch (schemeError) {
+        if (this.retryNextRequirement && schemeError instanceof PaymentRequirementUnsupportedError) {
+          this.preflightRejections.add(schemeError);
+        }
+        throw schemeError;
+      }
 
       let paymentPayload: PaymentPayload;
       if (partialPayload.x402Version == 1) {
