@@ -163,8 +163,8 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
 
 | Outcome | When | Client action |
 |---|---|---|
-| `verified` | A proof lists `P`, and no hold applies (see Rotation and the hold for new addresses) | Pay. MAY show the level and `Issued` date |
-| `mismatch` | Proofs in `P`'s chain family exist and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3); or, for a verifier that keeps history, `P` is listed but still inside the hold (reported with `held`) | SHOULD NOT pay without explicit confirmation |
+| `verified` | A proof lists `P`. A verifier that keeps history adds `held` while `P` is inside the hold (see Rotation and the hold for new addresses) | Pay, unless `held`: then SHOULD NOT pay without explicit confirmation. MAY show the level and `Issued` date |
+| `mismatch` | Proofs in `P`'s chain family exist and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3). A listed address inside the hold is never a `mismatch` | SHOULD NOT pay without explicit confirmation |
 | `forwarded` | `P` isn't one of the host's own addresses but is in its validly signed forwarded list | Normal policy, as for `absent`. MUST NOT be shown as `verified` |
 | `malformed` | An `x402payto1` record or file exists but can't be parsed or names another domain | Decide as if `absent`; MAY report to the seller |
 | `absent` | No proof published, or none in `P`'s chain family | Normal policy. MUST NOT be treated as `mismatch` |
@@ -218,10 +218,12 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   compromise gives no warning to lower it first.
 - Verifiers that keep history (a monitor, or a client with persistent state) SHOULD remember the addresses a
   domain has proven, trust on first use, and hold a newly listed address for a period before it counts (for
-  example 72 hours), reporting quotes of it as `mismatch` with `held` meanwhile and alerting anyone
-  watching the seller. A planned rotation never hits the hold. A client without history can't apply the hold
-  and reports `verified` for the same address: the answers differ because one verifier knows more, and a
-  stateless client gets the hold by checking against a monitor that keeps history.
+  example 72 hours), reporting quotes of it as `verified` with `held` meanwhile and alerting anyone watching
+  the seller. The address is bound to the domain; the hold, not a failed binding, is what stops the payment, so
+  a held address MUST NOT be reported as `mismatch`. A planned rotation never hits the hold. A client without
+  history can't apply the hold and reports `verified` without `held` for the same address: the answers differ
+  because one verifier knows more, and a stateless client gets the hold by checking against a monitor that keeps
+  history.
 - A domain's first proof SHOULD be held the same way when it names an address the endpoint wasn't already
   quoting, since a hijacker could swap the address and publish a "first" proof in one move.
 
