@@ -831,6 +831,81 @@ describe("ExactSvmScheme compute budget", () => {
     );
   });
 
+  it("registerExactSvmScheme forwards rpc, versions, and the compute-unit price", async () => {
+    blockhashes = [FIXED_BLOCKHASH, FIXED_BLOCKHASH];
+    blockhashIndex = 0;
+    const { registerExactSvmScheme } = await import("../../src/exact/client/register");
+    const { x402Client } = await import("@x402/core/client");
+    const { createRpcClient, decodeTransactionFromPayload } = await import("../../src/utils");
+    const clientSigner = await createSigner();
+    const feePayer = await createSigner();
+    const payTo = await createSigner();
+    mockAtaMap = {
+      [clientSigner.address]: clientSigner.address as Address,
+      [payTo.address]: payTo.address as Address,
+    };
+    const rpcUrl = "https://rpc.example";
+    const client = new x402Client();
+    registerExactSvmScheme(client, {
+      computeUnitPriceMicroLamports: 10_000,
+      rpcUrl,
+      signer: clientSigner,
+      transactionVersions: [0],
+    });
+    const registered = client as unknown as {
+      registeredClientSchemes: Map<
+        number,
+        Map<
+          string,
+          Map<
+            string,
+            {
+              createPaymentPayload: (
+                version: number,
+                requirements: PaymentRequirements,
+              ) => Promise<{ payload: { transaction: string } }>;
+            }
+          >
+        >
+      >;
+    };
+
+    const v2 = registered.registeredClientSchemes.get(2)!.get("solana:*")!.get("exact")!;
+    const v2Payload = await v2.createPaymentPayload(2, {
+      amount: "100000",
+      asset: USDC_DEVNET_ADDRESS,
+      extra: { feePayer: feePayer.address, transactionVersions: [0, 1] },
+      maxTimeoutSeconds: 3600,
+      network: SOLANA_DEVNET_CAIP2,
+      payTo: payTo.address,
+      scheme: "exact",
+    });
+    const v2Compiled = getCompiledTransactionMessageDecoder().decode(
+      decodeTransactionFromPayload({ transaction: v2Payload.payload.transaction }).messageBytes,
+    );
+    expect(v2Compiled.version).toBe(0);
+    expect(version0Price(v2Compiled)).toBe(10_000n);
+    expect(createRpcClient).toHaveBeenCalledWith(SOLANA_DEVNET_CAIP2, rpcUrl);
+
+    blockhashIndex = 0;
+    const v1 = registered.registeredClientSchemes.get(1)!.get("solana-devnet")!.get("exact")!;
+    const v1Payload = await v1.createPaymentPayload(1, {
+      asset: USDC_DEVNET_ADDRESS,
+      extra: { feePayer: feePayer.address, transactionVersions: [0, 1] },
+      maxAmountRequired: "100000",
+      maxTimeoutSeconds: 3600,
+      network: "solana-devnet",
+      payTo: payTo.address,
+      scheme: "exact",
+    } as never);
+    const v1Compiled = getCompiledTransactionMessageDecoder().decode(
+      decodeTransactionFromPayload({ transaction: v1Payload.payload.transaction }).messageBytes,
+    );
+    expect(v1Compiled.version).toBe(0);
+    expect(version0Price(v1Compiled)).toBe(10_000n);
+    expect(createRpcClient).toHaveBeenCalledWith("solana-devnet", rpcUrl);
+  });
+
   it("puts a configured price in the version-1 priority fee and omits a zero fee", async () => {
     const { readTransactionV1Config } = await import("../../src/transactionV1");
     const configured = await signedTransaction({

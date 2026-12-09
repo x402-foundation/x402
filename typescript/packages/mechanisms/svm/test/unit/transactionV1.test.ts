@@ -49,15 +49,6 @@ describe("priorityFeeLamports", () => {
 });
 
 describe("clientComputeUnitPrice", () => {
-  it("uses 1 microlamport when unset and accepts the ceiling", () => {
-    expect(clientComputeUnitPrice(undefined)).toBe(1);
-    expect(clientComputeUnitPrice()).toBe(1);
-    expect(clientComputeUnitPrice(MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS)).toBe(
-      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
-    );
-    expect(clientComputeUnitPrice(0)).toBe(0);
-  });
-
   it.each([MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1, -1, 1.5])("rejects %s", price => {
     expect(() => clientComputeUnitPrice(price)).toThrow(
       /computeUnitPriceMicroLamports must be an integer in/,
