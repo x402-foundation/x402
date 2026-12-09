@@ -206,6 +206,11 @@ export interface BuildDepositArgs {
   authorizationExpiresAt?: number | undefined;
   /** Transaction message version of the open; defaults to `0`. */
   transactionVersion?: BuildableTransactionVersion | undefined;
+  /**
+   * Compute-unit price of the open, in microlamports per compute unit.
+   * Unset uses the open default (1). `0` omits the price.
+   */
+  computeUnitPriceMicroLamports?: number | undefined;
 }
 
 export interface BuiltDeposit {
@@ -252,6 +257,9 @@ export async function buildDepositPayload(args: BuildDepositArgs): Promise<Built
     ...(args.salt !== undefined ? { salt: args.salt } : {}),
     tokenProgram: args.tokenProgram,
     transactionVersion: args.transactionVersion,
+    ...(args.computeUnitPriceMicroLamports !== undefined
+      ? { computeUnitPriceMicroLamports: args.computeUnitPriceMicroLamports }
+      : {}),
   });
   const channelConfig: BatchChannelConfig = {
     openSlot: Number(open.openSlot),
