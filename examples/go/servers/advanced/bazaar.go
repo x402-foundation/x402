@@ -115,7 +115,7 @@ func main() {
 		Schemes: []ginmw.SchemeConfig{
 			{Network: evmNetwork, Server: evm.NewExactEvmScheme()},
 		},
-		SyncFacilitatorOnStart: true,
+		SyncFacilitatorOnStart: ginmw.BoolPtr(true),
 		Timeout:                30 * time.Second,
 	}))
 
