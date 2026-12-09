@@ -16,6 +16,7 @@ import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment
 import { discoverChannelsByPayer, type ProgramAccountScan } from "../../payment-channels/discovery";
 import { ChannelStatus } from "../../payment-channels/generated/types/channelStatus";
 import type { ClientSvmConfig } from "../../signer";
+import { clientComputeUnitPrice } from "../../transactionV1";
 import {
   createRpcClient,
   resolveBlockhash,
@@ -131,6 +132,12 @@ export interface BatchSvmClientConfig extends ClientSvmConfig {
    * accept instead when one is offered. Omit to never enter server mode.
    */
   serverSignedChannelsPolicy?: BatchServerSignedChannelsPolicy | undefined;
+  /**
+   * Compute-unit price, in microlamports per compute unit, of the `open` and
+   * `top_up` transactions this client builds. Unset keeps the default of 1.
+   * `0` omits the price. `request_close` carries no price.
+   */
+  computeUnitPriceMicroLamports?: number;
 }
 
 export class BatchSvmScheme implements SchemeNetworkClient {
@@ -276,6 +283,9 @@ export class BatchSvmScheme implements SchemeNetworkClient {
         amount: topUpAmount,
         blockhash,
         channelId: existing.tracker.channelId,
+        computeUnitPriceMicroLamports: clientComputeUnitPrice(
+          this.config.computeUnitPriceMicroLamports,
+        ),
         feePayer: terms.feePayer,
         memo: terms.memo,
         mint: requirements.asset,
@@ -344,6 +354,9 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     const built = await buildDepositPayload({
       transactionVersion,
       blockhash,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config.computeUnitPriceMicroLamports,
+      ),
       depositAmount: deposit,
       feePayer: terms.feePayer,
       firstCharge: charge,
