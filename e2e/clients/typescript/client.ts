@@ -38,6 +38,8 @@ import { ExactCardanoScheme as ExactCardanoClientScheme } from "@x402/cardano/ex
 import { toClientCardanoSigner } from "@x402/cardano";
 import { toClientCantonSigner } from "@x402/canton";
 import { ExactCantonScheme as ExactCantonClientScheme } from "@x402/canton/exact/client";
+import { toClientAttoSigner } from "@x402/atto";
+import { ExactAttoScheme } from "@x402/atto/exact/client";
 import { AccountAddress, buildBasicAccountSigner } from "@concordium/web-sdk";
 import * as KeetaNet from "@keetanetwork/keetanet-client";
 import { base58 } from "@scure/base";
@@ -464,6 +466,18 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
         process.env.XRPL_RPC_URL
           ? { wsUrlByNetwork: { [xrplNetwork]: process.env.XRPL_RPC_URL } }
           : {},
+      ),
+    });
+  }
+  if (wants("atto") && process.env.CLIENT_ATTO_PRIVATE_KEY && process.env.ATTO_RPC_URL) {
+    schemes.push({
+      network: networkCaip2Pattern("atto"),
+      client: new ExactAttoScheme(
+        toClientAttoSigner({
+          privateKey: process.env.CLIENT_ATTO_PRIVATE_KEY,
+          nodeUrl: process.env.ATTO_RPC_URL,
+          workerUrl: process.env.ATTO_WORKER_URL || undefined,
+        }),
       ),
     });
   }

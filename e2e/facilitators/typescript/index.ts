@@ -138,6 +138,8 @@ import { baseSepolia, base } from "viem/chains";
 import { resolveNetworkCaip2 } from "./catalog-network.js";
 import { toFacilitatorCardanoSigner } from "@x402/cardano";
 import { ExactCardanoScheme as ExactCardanoFacilitatorScheme } from "@x402/cardano/exact/facilitator";
+import { InMemoryAttoSettlementStore } from "@x402/atto";
+import { ExactAttoScheme } from "@x402/atto/exact/facilitator";
 import { BazaarCatalog } from "./bazaar.js";
 
 dotenv.config();
@@ -161,6 +163,8 @@ const XRPL_RPC_URL = process.env.XRPL_RPC_URL;
 const CCD_NETWORK = resolveNetworkCaip2("ccd");
 const CARDANO_NETWORK = resolveNetworkCaip2("cardano");
 const CARDANO_RPC_URL = process.env.CARDANO_RPC_URL;
+const ATTO_NETWORK = resolveNetworkCaip2("atto");
+const ATTO_RPC_URL = process.env.ATTO_RPC_URL;
 const CCD_RPC_URL =
   process.env.CCD_RPC_URL || getConcordiumGrpcUrl(CCD_NETWORK as Network);
 const EVM_RPC_URL = process.env.EVM_RPC_URL;
@@ -196,6 +200,7 @@ console.log(`🌐 Stellar Network: ${STELLAR_NETWORK}`);
 console.log(`🌐 TVM Network: ${TVM_NETWORK}`);
 console.log(`🌐 CCD Network: ${CCD_NETWORK}`);
 console.log(`🌐 Cardano Network: ${CARDANO_NETWORK}`);
+console.log(`🌐 Atto Network: ${ATTO_NETWORK}`);
 console.log(`🌐 CCD gRPC URL: ${CCD_RPC_URL}`);
 if (EVM_RPC_URL) console.log(`🌐 EVM RPC URL: ${EVM_RPC_URL}`);
 if (SVM_RPC_URL) console.log(`🌐 SVM RPC URL: ${SVM_RPC_URL}`);
@@ -204,6 +209,7 @@ if (APTOS_RPC_URL) console.log(`🌐 Aptos RPC URL: ${APTOS_RPC_URL}`);
 if (HEDERA_RPC_URL) console.log(`🌐 Hedera Node URL: ${HEDERA_RPC_URL}`);
 if (CASPER_RPC_URL) console.log(`🌐 Casper RPC URL: ${CASPER_RPC_URL}`);
 if (STELLAR_RPC_URL) console.log(`🌐 Stellar RPC URL: ${STELLAR_RPC_URL}`);
+if (ATTO_RPC_URL) console.log(`🌐 Atto RPC URL: ${ATTO_RPC_URL}`);
 console.log(`🌐 TVM Provider: ${TVM_PROVIDER}`);
 
 const hasFacilitatorCredential = [
@@ -225,6 +231,7 @@ const hasFacilitatorCredential = [
   process.env.XRPL_NETWORK, // keyless XRPL facilitator
   process.env.BLOCKFROST_PROJECT_ID, // Cardano runs provider-only without a mnemonic
   process.env.FACILITATOR_CANTON_PARTY && process.env.CANTON_PARTICIPANT_URL,
+  process.env.ATTO_RPC_URL, // keyless Atto facilitator
 ].some(Boolean);
 
 if (!hasFacilitatorCredential) {
@@ -935,6 +942,15 @@ if (cardanoSigner) {
     CARDANO_NETWORK as Network,
     new ExactCardanoFacilitatorScheme(cardanoSigner, {
       acceptMempool: process.env.CARDANO_L1_CONFIRMATIONS?.trim() === "-1",
+    }),
+  );
+}
+if (ATTO_RPC_URL) {
+  facilitator.register(
+    ATTO_NETWORK as Network,
+    new ExactAttoScheme({
+      nodeUrl: ATTO_RPC_URL,
+      store: new InMemoryAttoSettlementStore(),
     }),
   );
 }

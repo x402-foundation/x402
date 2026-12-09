@@ -11,6 +11,7 @@
     "@hono/node-server": "^1.19.15",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@x402/aptos": "workspace:*",
+    "@x402/atto": "workspace:*",
     "@x402/avm": "workspace:*",
     "@x402/canton": "workspace:*",
     "@x402/cardano": "workspace:*",

@@ -40,6 +40,7 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | ccd (Concordium) | ✅ | ❌ | ❌ |
 | xrpl | ✅ | ❌ | ❌ |
 | cardano | ✅ | ❌ | ✅ |
+| atto | ✅ | ❌ | ❌ |
 
 ## Mechanisms
 
@@ -64,6 +65,7 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | exact | cardano | `default` | ✅ | ❌ | ✅ |
 | exact | cardano | `masumi` | ✅ | ❌ | ✅ |
 | exact | cardano | `script` | ✅ | ❌ | ✅ |
+| exact | atto | `native` | ✅ | ❌ | ❌ |
 | upto | evm | `permit2` | ✅ | ✅ | ✅ |
 | upto | svm | - | ✅ | ✅ | ❌ |
 | batch-settlement | evm | `eip3009` | ✅ | ✅ | ✅ |
