@@ -1971,9 +1971,9 @@ describe("upto SVM scheme", () => {
             computeUnitPriceMicroLamports: 2_001,
           }),
       ).toThrow(/computeUnitPriceMicroLamports must be an integer in \[0, 2000\], received 2001/);
-      expect(() => new UptoFacilitatorScheme(signer, { maxPriorityFeeMicroLamports: 0 })).toThrow(
-        /computeUnitPriceMicroLamports must be an integer in \[0, 0\], received 1/,
-      );
+      expect(
+        () => new UptoFacilitatorScheme(signer, { maxPriorityFeeMicroLamports: 0 }),
+      ).not.toThrow();
     });
 
     it("verifyOpenTransaction accepts payee==feePayer privilege union (upto profile)", async () => {

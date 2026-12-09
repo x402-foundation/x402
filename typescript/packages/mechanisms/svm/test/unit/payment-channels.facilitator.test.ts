@@ -178,7 +178,8 @@ describe("upto SVM channel reads", () => {
 
 describe("assertComputeUnitPriceWithinCap", () => {
   it.each([
-    ["unset price is checked as the default", undefined, 0, true],
+    ["unset price is not compared with the cap", undefined, 0, false],
+    ["an explicit price above a cap of zero", 1, 0, true],
     ["price at the cap", 2_000, 2_000, false],
     ["price above the cap", 2_001, 2_000, true],
     ["zero price under any cap", 0, 0, false],

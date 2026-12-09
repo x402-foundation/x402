@@ -336,9 +336,7 @@ describe("batch facilitator capacity", () => {
         /computeUnitPriceMicroLamports must be an integer in/,
       );
     }
-    expect(construct({ maxPriorityFeeMicroLamports: 0 })).toThrow(
-      /computeUnitPriceMicroLamports must be an integer in \[0, 0\], received 1/,
-    );
+    expect(construct({ maxPriorityFeeMicroLamports: 0 })).not.toThrow();
     expect(
       construct({ maxPriorityFeeMicroLamports: 0, computeUnitPriceMicroLamports: 0 }),
     ).not.toThrow();

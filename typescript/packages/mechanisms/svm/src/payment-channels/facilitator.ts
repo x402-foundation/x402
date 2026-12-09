@@ -591,8 +591,9 @@ export function resolveFacilitatorTransactionVersion(
 /**
  * Reject a facilitator's own compute-unit price that is not a safe integer in
  * `[0, ceiling]`, where the ceiling is its `maxPriorityFeeMicroLamports` or the
- * spec ceiling when that is unset. An unset price is checked as
- * `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS`, so a cap of `0` rejects it.
+ * spec ceiling when that is unset. An unset price keeps
+ * `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` and is not compared with the
+ * ceiling. A cap, when set, must be a safe integer >= 0.
  *
  * @param price - Configured `computeUnitPriceMicroLamports`, if any
  * @param maxPriorityFee - Configured `maxPriorityFeeMicroLamports`, if any
@@ -601,14 +602,22 @@ export function assertComputeUnitPriceWithinCap(
   price: number | undefined,
   maxPriorityFee: number | undefined,
 ): void {
-  const effective = price ?? DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS;
+  if (
+    maxPriorityFee !== undefined &&
+    (!Number.isSafeInteger(maxPriorityFee) || maxPriorityFee < 0)
+  ) {
+    throw new Error(
+      `maxPriorityFeeMicroLamports must be a safe integer >= 0, received ${maxPriorityFee}`,
+    );
+  }
+  if (price === undefined) return;
   const ceiling = Math.min(
     maxPriorityFee ?? MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
     MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   );
-  if (!Number.isSafeInteger(effective) || effective < 0 || effective > ceiling) {
+  if (!Number.isSafeInteger(price) || price < 0 || price > ceiling) {
     throw new Error(
-      `computeUnitPriceMicroLamports must be an integer in [0, ${ceiling}], received ${effective}`,
+      `computeUnitPriceMicroLamports must be an integer in [0, ${ceiling}], received ${price}`,
     );
   }
 }

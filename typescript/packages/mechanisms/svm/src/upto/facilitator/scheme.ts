@@ -219,8 +219,9 @@ export interface UptoSvmFacilitatorConfig {
    * Priority price (microlamports per compute unit) for facilitator-submitted
    * v1 settlement transactions. It is converted to v1's total lamport fee;
    * `0` omits the config field. Under v0 it is a `SetComputeUnitPrice`
-   * instruction instead, omitted at `0`. A value (the default when unset)
-   * above `maxPriorityFeeMicroLamports` throws at construction.
+   * instruction instead, omitted at `0`. An explicit value above
+   * `maxPriorityFeeMicroLamports` throws at construction. Unset keeps the
+   * default and does not throw.
    *
    * Default: `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1)
    */
