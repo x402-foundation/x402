@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { x402Client, PaymentCreationAbortedError } from "../../../src/client/x402Client";
 import { MockSchemeNetworkClient } from "../../mocks";
 import { buildPaymentRequired, buildPaymentRequirements } from "../../mocks";
-import { Network } from "../../../src/types";
+import { Network, PaymentRequirementUnsupportedError } from "../../../src/types";
 
 const SOLANA = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp" as Network;
 const BASE = "eip155:8453" as Network;
@@ -15,7 +15,7 @@ const BASE = "eip155:8453" as Network;
 function setup() {
   const failing = new MockSchemeNetworkClient(
     "exact",
-    new Error("feePayer is required in paymentRequirements.extra"),
+    new PaymentRequirementUnsupportedError("feePayer is required in paymentRequirements.extra"),
   );
   const working = new MockSchemeNetworkClient("exact");
   const paymentRequired = buildPaymentRequired({
@@ -98,7 +98,10 @@ describe("x402Client retryNextRequirementOnCreationFailure", () => {
 
   it("only tries requirements that passed policies, and lists every attempt when all fail", async () => {
     const { failing, paymentRequired } = setup();
-    const alsoFailing = new MockSchemeNetworkClient("exact", new Error("missing EIP-712 domain"));
+    const alsoFailing = new MockSchemeNetworkClient(
+      "exact",
+      new PaymentRequirementUnsupportedError("missing EIP-712 domain"),
+    );
     const client = new x402Client()
       .register(SOLANA, failing)
       .register(BASE, alsoFailing)
@@ -118,5 +121,93 @@ describe("x402Client retryNextRequirementOnCreationFailure", () => {
       /every eligible requirement/,
     );
     expect(alsoFailing.createPaymentPayloadCalls).toHaveLength(0);
+  });
+
+  describe("fails closed on anything but a typed preflight rejection", () => {
+    /**
+     * A client with the retry on, a first scheme that fails with `firstError` and a working second scheme.
+     *
+     * @param firstError - What the first scheme client throws (undefined: it succeeds)
+     * @returns The client, both scheme clients and the PaymentRequired response
+     */
+    function enabled(firstError?: Error) {
+      const first = new MockSchemeNetworkClient("exact", firstError);
+      const second = new MockSchemeNetworkClient("exact");
+      const paymentRequired = buildPaymentRequired({
+        accepts: [
+          buildPaymentRequirements({ scheme: "exact", network: SOLANA, amount: "100" }),
+          buildPaymentRequirements({ scheme: "exact", network: BASE, amount: "100" }),
+        ],
+      });
+      const client = new x402Client()
+        .register(SOLANA, first)
+        .register(BASE, second)
+        .setRetryNextRequirementOnCreationFailure(true);
+      return { client, first, second, paymentRequired };
+    }
+
+    it("does not try another requirement when a beforePaymentCreation hook throws", async () => {
+      const { client, first, second, paymentRequired } = enabled();
+      client.onBeforePaymentCreation(async () => {
+        throw new Error("approval backend unavailable");
+      });
+
+      await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+        "approval backend unavailable",
+      );
+      expect(first.createPaymentPayloadCalls).toHaveLength(0);
+      expect(second.createPaymentPayloadCalls).toHaveLength(0);
+    });
+
+    it("does not try another requirement when a hook throws a PaymentRequirementUnsupportedError", async () => {
+      const { client, second, paymentRequired } = enabled();
+      client.onBeforePaymentCreation(async () => {
+        throw new PaymentRequirementUnsupportedError("thrown by a hook, not by the scheme");
+      });
+
+      await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+        "thrown by a hook, not by the scheme",
+      );
+      expect(second.createPaymentPayloadCalls).toHaveLength(0);
+    });
+
+    it("does not try another requirement when an afterPaymentCreation hook throws after the first payload exists", async () => {
+      const { client, first, second, paymentRequired } = enabled();
+      client.onAfterPaymentCreation(async () => {
+        throw new Error("audit log write failed");
+      });
+
+      await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+        "audit log write failed",
+      );
+      expect(first.createPaymentPayloadCalls).toHaveLength(1);
+      expect(second.createPaymentPayloadCalls).toHaveLength(0);
+    });
+
+    it("does not try another requirement when the scheme throws an untyped error (unknown outcome)", async () => {
+      const { client, first, second, paymentRequired } = enabled(
+        new Error("RPC timeout after the transaction was signed"),
+      );
+
+      await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+        "RPC timeout after the transaction was signed",
+      );
+      expect(first.createPaymentPayloadCalls).toHaveLength(1);
+      expect(second.createPaymentPayloadCalls).toHaveLength(0);
+    });
+
+    it("does not try another requirement when a failure hook throws", async () => {
+      const { client, second, paymentRequired } = enabled(
+        new PaymentRequirementUnsupportedError("feePayer is required in paymentRequirements.extra"),
+      );
+      client.onPaymentCreationFailure(async () => {
+        throw new Error("failure hook crashed");
+      });
+
+      await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+        "failure hook crashed",
+      );
+      expect(second.createPaymentPayloadCalls).toHaveLength(0);
+    });
   });
 });
