@@ -31,3 +31,5 @@ export type {
   RedisScanOptions,
   RedisSetOptions,
 } from "./redisStorage";
+export { DelegatedAuthIdentityConflictError, InMemoryDelegatedAuthStore } from "./delegatedAuth";
+export type { DelegatedAuthBinding, DelegatedAuthStore } from "./delegatedAuth";

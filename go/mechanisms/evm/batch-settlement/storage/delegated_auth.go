@@ -38,14 +38,27 @@ type DelegatedAuthStore interface {
 	RevertBind(ctx context.Context, channelId string, network string, openToken string) error
 }
 
+// DelegatedAuthBatchGetter is an optional interface that a DelegatedAuthStore may
+// implement to fetch multiple bindings in a single round-trip (e.g. a MongoDB $in
+// query). The result must contain every requested channel that has a stored
+// binding: an omitted entry is treated as unbound, exactly like Get returning nil.
+// Channels without a binding may be omitted or mapped to nil. Callers match
+// returned map keys case-insensitively.
+type DelegatedAuthBatchGetter interface {
+	GetMany(ctx context.Context, channelIDs []string, network string) (map[string]*DelegatedAuthBinding, error)
+}
+
 // InMemoryDelegatedAuthStore is a volatile DelegatedAuthStore. A multi-replica
 // facilitator must inject a shared implementation; a lost binding fails closed.
 type InMemoryDelegatedAuthStore struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	bindings map[string]DelegatedAuthBinding
 }
 
-var _ DelegatedAuthStore = (*InMemoryDelegatedAuthStore)(nil)
+var (
+	_ DelegatedAuthStore       = (*InMemoryDelegatedAuthStore)(nil)
+	_ DelegatedAuthBatchGetter = (*InMemoryDelegatedAuthStore)(nil)
+)
 
 // NewInMemoryDelegatedAuthStore creates an empty in-memory binding store.
 func NewInMemoryDelegatedAuthStore() *InMemoryDelegatedAuthStore {
@@ -71,14 +84,30 @@ func (s *InMemoryDelegatedAuthStore) Bind(_ context.Context, binding DelegatedAu
 
 // Get returns a copy without the open token.
 func (s *InMemoryDelegatedAuthStore) Get(_ context.Context, channelId string, network string) (*DelegatedAuthBinding, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	binding, ok := s.bindings[bindingKey(channelId, network)]
 	if !ok {
 		return nil, nil
 	}
 	binding.OpenToken = ""
 	return &binding, nil
+}
+
+// GetMany returns copies without open tokens for all matching channels.
+func (s *InMemoryDelegatedAuthStore) GetMany(_ context.Context, channelIDs []string, network string) (map[string]*DelegatedAuthBinding, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make(map[string]*DelegatedAuthBinding, len(channelIDs))
+	prefix := network + ":"
+	for _, channelId := range channelIDs {
+		lower := strings.ToLower(channelId)
+		if binding, ok := s.bindings[prefix+lower]; ok {
+			binding.OpenToken = ""
+			result[lower] = &binding
+		}
+	}
+	return result, nil
 }
 
 func (s *InMemoryDelegatedAuthStore) RevertBind(_ context.Context, channelId string, network string, openToken string) error {
