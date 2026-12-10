@@ -8,9 +8,8 @@ import { V1_TO_V2_NETWORK_MAP } from "../../constants";
 import { NETWORKS } from "../../v1";
 
 /**
- * Configuration options for registering SVM schemes to an x402Client.
- * `rpcUrl`, `transactionVersions`, and `computeUnitPriceMicroLamports` are
- * forwarded to the exact v1 and v2 schemes.
+ * Options for registering SVM schemes on an x402Client.
+ * `rpcUrl`, `transactionVersions`, and `computeUnitPriceMicroLamports` go to exact v1 and v2.
  */
 export interface SvmClientConfig extends ClientSvmConfig {
   /**

@@ -24,18 +24,13 @@ export class DelegatedAuthIdentityConflictError extends Error {
 }
 
 /**
- * Persists delegated caller-identity bindings for batch-settlement channels.
- *
- * The SDK removes a binding only through {@link revertBind}, after the deposit
- * that created it definitively failed. {@link bind} must be durable before
- * returning so subsequent {@link get} calls observe the row.
+ * Caller-identity bindings for batch-settlement channels.
+ * Dropped only by {@link revertBind} after deposit failure. {@link bind} is durable before return.
  */
 export interface DelegatedAuthStore {
   /**
-   * First-writer-wins insert. Returns `true` only when this call inserted the row.
-   * Same identity on an existing row returns `false` and clears its open token;
-   * a different identity throws {@link DelegatedAuthIdentityConflictError} and
-   * leaves the row untouched.
+   * First-writer-wins insert. Returns `true` only when this call created the row.
+   * Same identity returns `false` and clears the token. Others throw and leave the row.
    *
    * @param binding - Binding to store.
    * @returns `true` if a new row was created, `false` if the same identity already owned it.
@@ -50,10 +45,8 @@ export interface DelegatedAuthStore {
    */
   get(channelId: string, network: string): Promise<DelegatedAuthBinding | undefined>;
   /**
-   * Optional batch lookup returning copies of stored bindings without `openToken`. The
-   * result must contain every requested channel that has a stored binding: an omitted
-   * entry is treated as unbound, exactly like `get` returning `undefined`. Channels
-   * without a binding may be omitted. Callers match returned keys case-insensitively.
+   * Copies without `openToken`. Every stored channel is present. Omitted means unbound, like `get`.
+   * Channels with no binding may be omitted. Callers match keys case-insensitively.
    *
    * @param channelIds - Channel identifiers to fetch.
    * @param network - CAIP-2 network identifier.

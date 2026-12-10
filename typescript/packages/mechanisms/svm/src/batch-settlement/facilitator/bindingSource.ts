@@ -84,12 +84,8 @@ export interface BatchSvmFacilitatorConfig {
    */
   paymentChannelsTreasuryOwner?: string | undefined;
   /**
-   * Priority price (microlamports per compute unit) of the claim, settle,
-   * seal, refund, and rent-cleanup transactions the facilitator builds
-   * itself. It is converted to v1's total lamport fee; `0` omits the config
-   * field. Under v0 it is a `SetComputeUnitPrice` instruction instead, omitted
-   * at `0`. An explicit value above `maxPriorityFeeMicroLamports` throws at
-   * construction. Unset keeps the default and does not throw.
+   * Microlamports per compute unit. `0` omits the v1 fee and the v0 `SetComputeUnitPrice`.
+   * Above `maxPriorityFeeMicroLamports` throws at construction. Unset keeps the default.
    *
    * Default: `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1)
    */

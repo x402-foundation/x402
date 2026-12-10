@@ -60,22 +60,15 @@ export interface BatchSettlementEvmSchemeConfig {
    */
   pendingSettlementStore?: PendingSettlementStore;
   /**
-   * Declares that the host authenticates `/settle` callers out of band (for example in the
-   * HTTP layer in front of this scheme) and only forwards a refund from the service that
-   * created the channel. When `true`, the scheme advertises `delegatedRefund: true` in
-   * `/supported` and signs a refund that carries no `refundAuthorizerSignature` with
-   * `authorizerSigner`. This scheme performs no authentication itself unless
-   * `resolveCallerIdentity` and `delegatedAuthStore` are also configured: setting
-   * `delegatedRefund: true` alone lets any caller refund any channel that delegates to this
-   * facilitator. Requires `authorizerSigner`.
+   * When true, advertises `delegatedRefund: true` and signs unsigned refunds.
+   * Needs `authorizerSigner`. Caller checks need `resolveCallerIdentity` and `delegatedAuthStore`.
    *
    * @default false
    */
   delegatedRefund?: boolean;
   /**
-   * Resolves a stable caller identity for delegated verify and settle requests.
+   * Caller identity for delegated verify and settle. Requires `delegatedAuthStore`.
    * With an `authorizerSigner`, `/supported` advertises `delegatedRefund: true`.
-   * Requires `delegatedAuthStore`.
    */
   resolveCallerIdentity?: ResolveCallerIdentity;
   /**
@@ -534,7 +527,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     if (!this.delegatedAuth || claimPayload.claims.length === 0) {
       return undefined;
     }
-    let uniqueChannels: Map<string, string> | undefined;
+    const uniqueChannels = new Map<string, string>();
     let firstChecked: { channelId: `0x${string}`; payer: string; amount: string } | undefined;
 
     for (const claim of claimPayload.claims) {
@@ -557,14 +550,13 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
           amount: claim.totalClaimed,
         };
       }
-      uniqueChannels ??= new Map<string, string>();
       const key = channelId.toLowerCase();
       if (!uniqueChannels.has(key)) {
         uniqueChannels.set(key, channelId);
       }
     }
 
-    if (!firstChecked || !uniqueChannels) {
+    if (!firstChecked) {
       return undefined;
     }
 

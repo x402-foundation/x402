@@ -82,9 +82,8 @@ export interface ClientComputeBudget {
   /** Price in microlamports per compute unit; `0` omits it unless {@link ClientComputeBudget.emitZeroComputeUnitPrice} is set. */
   computeUnitPriceMicroLamports: number;
   /**
-   * Version 0 emits `SetComputeUnitPrice` even when the price is 0. Exact
-   * verifiers require the instruction. Channel opens leave this unset and omit
-   * a zero price.
+   * Version 0 emits `SetComputeUnitPrice` even at 0, which exact verifiers require.
+   * Channel opens leave this unset and omit a zero price.
    */
   emitZeroComputeUnitPrice?: boolean | undefined;
   /** Version-1 loaded-account-data budget. Defaults to {@link DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT}. */

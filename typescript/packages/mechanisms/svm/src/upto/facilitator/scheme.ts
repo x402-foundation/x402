@@ -216,12 +216,8 @@ export interface UptoSvmFacilitatorConfig {
    */
   transactionVersions?: readonly (0 | 1)[];
   /**
-   * Priority price (microlamports per compute unit) for facilitator-submitted
-   * v1 settlement transactions. It is converted to v1's total lamport fee;
-   * `0` omits the config field. Under v0 it is a `SetComputeUnitPrice`
-   * instruction instead, omitted at `0`. An explicit value above
-   * `maxPriorityFeeMicroLamports` throws at construction. Unset keeps the
-   * default and does not throw.
+   * Microlamports per compute unit on settlements. `0` omits the v1 fee and the v0 price.
+   * Above `maxPriorityFeeMicroLamports` throws at construction. Unset keeps the default.
    *
    * Default: `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1)
    */
@@ -1626,10 +1622,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
   }
 
   /**
-   * Verify that the caller is allowed to reconcile a cached pending settle for
-   * `channelId`. Runs only after a `pendingStore` hit and before deleting the
-   * pending entry, so an unauthorized caller cannot observe or evict another
-   * project's pending settlement.
+   * Whether this caller may reconcile a cached pending settle for `channelId`.
+   * After a pending hit, before the delete, so another project's row is not read or evicted.
    *
    * @param payload - The payment payload
    * @param network - The settlement network
