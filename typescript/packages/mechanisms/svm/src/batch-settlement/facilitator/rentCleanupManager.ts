@@ -60,10 +60,8 @@ export interface BatchSvmRentCleanupManagerConfig {
    */
   facilitatorTransactionVersion?: FacilitatorTransactionVersion;
   /**
-   * Priority price (microlamports per compute unit) of the cleanup
-   * transactions the facilitator builds itself; see
-   * `BatchSvmFacilitatorConfig.computeUnitPriceMicroLamports`. Defaults to
-   * `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1).
+   * Microlamports per compute unit on cleanup transactions this manager builds.
+   * See `BatchSvmFacilitatorConfig.computeUnitPriceMicroLamports`. Defaults to 1.
    */
   computeUnitPriceMicroLamports?: number;
   /** Treasury owner override for close/distribute cleanup. */

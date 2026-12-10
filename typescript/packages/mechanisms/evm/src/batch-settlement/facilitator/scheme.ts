@@ -60,22 +60,15 @@ export interface BatchSettlementEvmSchemeConfig {
    */
   pendingSettlementStore?: PendingSettlementStore;
   /**
-   * Declares that the host authenticates `/settle` callers out of band (for example in the
-   * HTTP layer in front of this scheme) and only forwards a refund from the service that
-   * created the channel. When `true`, the scheme advertises `delegatedRefund: true` in
-   * `/supported` and signs a refund that carries no `refundAuthorizerSignature` with
-   * `authorizerSigner`. This scheme performs no authentication itself unless
-   * `resolveCallerIdentity` and `delegatedAuthStore` are also configured: setting
-   * `delegatedRefund: true` alone lets any caller refund any channel that delegates to this
-   * facilitator. Requires `authorizerSigner`.
+   * When true, advertises `delegatedRefund: true` and signs unsigned refunds.
+   * Requires `authorizerSigner`. Without both options, any caller can refund a delegated channel.
    *
    * @default false
    */
   delegatedRefund?: boolean;
   /**
-   * Resolves a stable caller identity for delegated verify and settle requests.
+   * Caller identity for delegated verify and settle. Requires `delegatedAuthStore`.
    * With an `authorizerSigner`, `/supported` advertises `delegatedRefund: true`.
-   * Requires `delegatedAuthStore`.
    */
   resolveCallerIdentity?: ResolveCallerIdentity;
   /**

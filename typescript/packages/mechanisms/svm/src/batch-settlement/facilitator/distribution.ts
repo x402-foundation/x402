@@ -1,8 +1,4 @@
-/**
- * The distribution pass of batch settlement: sweeping a set of channels'
- * earnings to the receiver in one redemption transaction, and finishing it
- * once confirmed (reading the paid amount back from the transaction).
- */
+/** Sweep channel earnings to the receiver in one redemption, then read the paid amount back. */
 import { address } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import type {
@@ -93,9 +89,8 @@ export interface DistributionDependencies {
 }
 
 /**
- * Sweep the current earnings of a set of channels in one redemption: reconcile
- * a broadcast already recorded under `key`, or build, record and broadcast a
- * new one.
+ * Sweep current earnings in one redemption.
+ * Reuse a broadcast stored under `key`, or build, record, and broadcast a new one.
  *
  * @param deps - Scheme internals the pass borrows
  * @param payment - Payment payload the request arrived with
@@ -222,10 +217,8 @@ export async function distributeCurrent(
 }
 
 /**
- * Read a confirmed distribution's paid amount and channel states back from the
- * transaction, record the result, and complete the broadcast. Ambiguous payout
- * attribution releases the queue with an explicit reason; anything else
- * unanswered stays pending.
+ * Store the paid amount and channel states from a confirmed sweep, then complete the broadcast.
+ * Ambiguous attribution releases the queue with a reason. Anything else unanswered stays pending.
  *
  * @param deps - Scheme internals the pass borrows
  * @param key - Deterministic key for this sweep queue
@@ -324,10 +317,8 @@ export async function finishDistribution(
     return response;
   } catch (error) {
     if (error instanceof PayoutAttributionAmbiguousError) {
-      // The sweep landed, so holding the queue pending would only block
-      // every later sweep of these channels. Release it and answer with an
-      // explicit reason an operator can reconcile by signature; the
-      // recording callback is skipped because no amount can be attributed.
+      // The sweep already landed. Release the queue so later sweeps are not stuck.
+      // Skip the recording callback because the paid amount cannot be attributed.
       const response: SettleResponse = {
         errorMessage: error.message,
         errorReason: BatchError.PAYOUT_ATTRIBUTION_AMBIGUOUS,
