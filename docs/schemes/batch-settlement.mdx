@@ -646,7 +646,10 @@ Enable the voucher store on the facilitator. This requires an `authorizerSigner`
     from x402.mechanisms.evm.batch_settlement.facilitator import (
         BatchSettlementEvmFacilitator,
         BatchSettlementEvmFacilitatorConfig,
+        DelegatedSettleContext,
+        ResolveCallerIdentity,
     )
+    from x402.mechanisms.evm.batch_settlement.storage import InMemoryDelegatedAuthStore
     import os
 
     evm_signer = FacilitatorWeb3Signer(
@@ -657,10 +660,27 @@ Enable the voucher store on the facilitator. This requires an `authorizerSigner`
     # Required for voucher store: provide an authorizer key.
     authorizer_signer = LocalAuthorizerSigner(os.environ["EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY"])
 
-    # Optional: set delegated_refund=True to allow the facilitator to sign refunds
-    # on behalf of servers that do not supply a refund_authorizer_signer.
-    # Only enable when /settle callers are authenticated out of band.
-    config = BatchSettlementEvmFacilitatorConfig(delegated_refund=True)
+    # Optional: authenticate /settle callers so the facilitator can authorize
+    # cooperative refunds by caller identity (delegatedRefund: true).
+    # Requires delegated_auth_store.
+    # def resolve_caller_identity(ctx: DelegatedSettleContext) -> str:
+    #     # Return a stable identity string for the caller, or raise/return "" to reject.
+    #     return ctx.facilitator_context.request.headers.get("x-caller-id", "")
+    #
+    # delegated_auth_store = InMemoryDelegatedAuthStore()
+
+    config = BatchSettlementEvmFacilitatorConfig(
+        # Optional: set delegated_refund=True to allow the facilitator to sign refunds
+        # on behalf of servers that do not supply a refund_authorizer_signer.
+        # Only enable when /settle callers are authenticated out of band.
+        delegated_refund=True,
+        # Optional: enable delegated caller auth (requires delegated_auth_store).
+        # resolve_caller_identity=resolve_caller_identity,
+        # delegated_auth_store=delegated_auth_store,
+        # Optional: called with (error, network, channel_id) when the store fails
+        # to remove a binding after a definitively failed deposit.
+        # on_storage_error=lambda err, network, channel_id: print(f"store error: {err}"),
+    )
 
     facilitator = x402Facilitator()
     facilitator.register(
@@ -669,7 +689,7 @@ Enable the voucher store on the facilitator. This requires an `authorizerSigner`
     )
     ```
 
-    `delegated_refund` is `True` only when `authorizer_signer` is provided. Without it, servers must supply a `refund_authorizer_signer` for cooperative refunds.
+    `delegated_refund` is `True` only when `authorizer_signer` is provided. Without it, servers must supply a `refund_authorizer_signer` for cooperative refunds. When `resolve_caller_identity` and `delegated_auth_store` are configured, the facilitator binds each deposit caller to its channel and rejects any other caller on subsequent verify, voucher, refund, top-up, and claim steps with `invalid_batch_settlement_evm_delegated_settle_unauthenticated`; `/supported` then advertises `delegatedRefund: true` automatically.
 
     See the [Python server example](https://github.com/x402-foundation/x402/tree/main/examples/python/servers/batch-settlement) for a working pair.
   </Tab>
