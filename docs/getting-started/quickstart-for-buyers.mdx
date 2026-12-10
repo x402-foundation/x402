@@ -378,7 +378,7 @@ const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!
 
         // Create x402 client and register EVM scheme
         x402Client := x402.Newx402Client().
-            Register("eip155:*", evm.NewExactEvmScheme(evmSigner))
+            Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil))
 
         // Wrap HTTP client with payment handling
         httpClient := x402http.WrapHTTPClientWithPayment(
