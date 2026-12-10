@@ -51,6 +51,8 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
 
   private readonly settlementCache: SettlementCache;
   private readonly maxSponsoredGas: bigint;
+  /** Latest final block height from verify, used to evict expired settlement-cache entries. */
+  private lastFinalBlockHeight: bigint | undefined;
 
   /**
    * Creates an ExactNearScheme.
@@ -213,6 +215,7 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
         return this.invalid(heightResult.reason, payer);
       }
       const currentHeight = heightResult.value;
+      this.lastFinalBlockHeight = currentHeight;
 
       const timeoutBlocks = computeTimeoutBlocks(maxTimeoutSeconds);
       const remainingBlocks = delegate.maxBlockHeight - currentHeight;
@@ -351,6 +354,12 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
         verified.payer,
         verified.invalidMessage,
       );
+    }
+
+    // Drop entries whose max block height is already behind the last final height.
+    // An earlier height is a lower bound, so a live entry stays.
+    if (this.lastFinalBlockHeight !== undefined) {
+      this.settlementCache.evictExpired(this.lastFinalBlockHeight);
     }
 
     const relayerId = this.signer.getRelayerIds()[0];

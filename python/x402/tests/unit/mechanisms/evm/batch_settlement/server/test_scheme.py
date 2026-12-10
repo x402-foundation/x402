@@ -25,6 +25,7 @@ except ImportError:
 
 
 RECEIVER = "0x3333333333333333333333333333333333333333"
+CANON_ID = "0x" + "ab" * 32
 USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 USDC_BASE_SEPOLIA = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 AUTHORIZER_ADDR = "0x4444444444444444444444444444444444444444"
@@ -319,10 +320,7 @@ class TestRequestContext:
     def test_merge_and_take_round_trip(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(
-            pp,
-            BatchSettlementRequestContext(channel_id="0xabc", pending_id="p1"),
-        )
+        s.merge_request_context(pp, channel_id="0xabc", pending_id="p1")
         got = s.take_request_context(pp)
         assert got is not None
         assert got.channel_id == "0xabc"
@@ -333,11 +331,11 @@ class TestRequestContext:
     def test_merge_combines_fields(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(pp, BatchSettlementRequestContext(channel_id="0xabc"))
-        s.merge_request_context(pp, BatchSettlementRequestContext(pending_id="p1"))
-        s.merge_request_context(pp, BatchSettlementRequestContext(local_verify=True))
+        s.merge_request_context(pp, channel_id="0xabc")
+        s.merge_request_context(pp, pending_id="p1")
+        s.merge_request_context(pp, local_verify=True)
         got = s.read_request_context(pp)
-        assert got is not None
+        assert isinstance(got, BatchSettlementRequestContext)
         assert got.channel_id == "0xabc"
         assert got.pending_id == "p1"
         assert got.local_verify is True
@@ -345,9 +343,26 @@ class TestRequestContext:
     def test_read_does_not_consume(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(pp, BatchSettlementRequestContext(channel_id="x"))
+        s.merge_request_context(pp, channel_id="x")
         assert s.read_request_context(pp) is not None
         assert s.read_request_context(pp) is not None
+
+    def test_unknown_field_raises(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        with pytest.raises((TypeError, ValueError)):
+            s.merge_request_context(_payment_payload(), not_a_field=1)
+
+    def test_expired_entry_is_not_returned(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        pp = _payment_payload()
+        s.merge_request_context(pp, ttl_ms=-1, channel_id="x")
+        assert s.read_request_context(pp) is None
+
+    def test_context_is_keyed_by_payload_identity(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        pp = _payment_payload()
+        s.merge_request_context(pp, channel_id="x")
+        assert s.read_request_context(_payment_payload()) is None
 
     def test_remember_and_take_channel_snapshot(self):
         s = BatchSettlementEvmScheme(RECEIVER)
@@ -369,8 +384,37 @@ class TestClearPendingRequest:
     def test_missing_channel_id_or_pending_is_noop(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(pp, BatchSettlementRequestContext(channel_id="0xabc"))
+        s.merge_request_context(pp, channel_id="0xabc")
         s.clear_pending_request(pp)  # no pending_id → noop
+
+    def test_releases_own_lock_and_drops_context(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        lock = s.get_lock_storage()
+        assert lock is not None
+        pp = _payment_payload()
+        assert lock.acquire(CANON_ID, "p1", 60_000) is True
+        s.merge_request_context(
+            pp, channel_id=CANON_ID, pending_id="p1", reservation_committed=True
+        )
+
+        s.clear_pending_request(pp)
+
+        assert lock.is_held(CANON_ID) is False
+        assert s.read_request_context(pp) is None
+
+    def test_does_not_release_a_newer_holder(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        lock = s.get_lock_storage()
+        assert lock is not None
+        pp = _payment_payload()
+        assert lock.acquire(CANON_ID, "p2", 60_000) is True
+        s.merge_request_context(
+            pp, channel_id=CANON_ID, pending_id="p1", reservation_committed=True
+        )
+
+        s.clear_pending_request(pp)
+
+        assert lock.is_held(CANON_ID, "p2") is True
 
 
 class TestCreateChannelManager:

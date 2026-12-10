@@ -50,6 +50,7 @@ from x402.mechanisms.evm.upto import UptoEvmFacilitatorScheme
 from x402.mechanisms.evm.batch_settlement.authorizer_signer import LocalAuthorizerSigner
 from x402.mechanisms.evm.batch_settlement.facilitator import (
     BatchSettlementEvmFacilitator,
+    BatchSettlementEvmFacilitatorConfig,
 )
 from x402.mechanisms.svm import FacilitatorKeypairSigner
 from x402.mechanisms.svm.exact import register_exact_svm_facilitator
@@ -328,9 +329,15 @@ if evm_signer is not None:
     print(
         f"EVM Receiver Authorizer (batch-settlement): {batch_settlement_authorizer.address}"
     )
+    # Standard e2e servers delegate receiverAuthorizer and send unsigned refunds;
+    # only the harness calls /settle, so delegated_refund is safe here.
     facilitator.register(
         [EVM_NETWORK],
-        BatchSettlementEvmFacilitator(evm_signer, batch_settlement_authorizer),
+        BatchSettlementEvmFacilitator(
+            evm_signer,
+            batch_settlement_authorizer,
+            BatchSettlementEvmFacilitatorConfig(delegated_refund=True),
+        ),
     )
 
 # Register SVM schemes (V1 and V2)

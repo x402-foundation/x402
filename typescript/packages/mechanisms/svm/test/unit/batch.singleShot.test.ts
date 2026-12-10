@@ -5,6 +5,7 @@
  * verdicts.
  */
 import {
+  decompileTransactionMessage,
   generateKeyPairSigner,
   getBase58Encoder,
   getBase64Codec,
@@ -43,7 +44,11 @@ import {
   type BatchChannelConfig,
   type BatchPayload,
 } from "../../src/batch-settlement/types";
-import { SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS } from "../../src/constants";
+import {
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  SOLANA_DEVNET_CAIP2,
+  TOKEN_PROGRAM_ADDRESS,
+} from "../../src/constants";
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
 import { getPaymentChannelsTreasuryOwner } from "../../src/payment-channels/onchain";
 import { findPaymentChannelPda } from "../../src/payment-channels/open";
@@ -114,9 +119,22 @@ function tracked(charged: bigint, deposit: bigint): BatchTrackedChannel {
   };
 }
 
-function wireVersion(transactionBase64: string): number | string {
+function compiledMessage(transactionBase64: string) {
   const tx = getTransactionDecoder().decode(getBase64Codec().encode(transactionBase64));
-  return getCompiledTransactionMessageDecoder().decode(tx.messageBytes).version;
+  return getCompiledTransactionMessageDecoder().decode(tx.messageBytes);
+}
+
+function wireVersion(transactionBase64: string): number | string {
+  return compiledMessage(transactionBase64).version;
+}
+
+function version0ComputeUnitPrice(transactionBase64: string): bigint | undefined {
+  const price = (
+    decompileTransactionMessage(compiledMessage(transactionBase64)).instructions ?? []
+  ).find(ix => ix.programAddress === COMPUTE_BUDGET_PROGRAM_ADDRESS && ix.data?.[0] === 3);
+  if (!price?.data) return undefined;
+  const data = new Uint8Array(price.data);
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(1, true);
 }
 
 describe("batch codecs", () => {
@@ -376,6 +394,23 @@ describe("tracked-channel builders", () => {
       transactionVersions: [0],
     });
     expect(wireVersion(signerV0.deposit.transaction)).toBe(0);
+  });
+
+  it("puts a configured compute-unit price on the top-up and omits a zero price", async () => {
+    const args = {
+      blockhash: BLOCKHASH,
+      channel: tracked(3_000n, 4_000n),
+      depositAmount: 6_000n,
+      requirements: requirements(),
+      signer: payer,
+    };
+    const priced = await buildBatchTopUpPayload({
+      ...args,
+      computeUnitPriceMicroLamports: 10_000,
+    });
+    expect(version0ComputeUnitPrice(priced.deposit.transaction)).toBe(10_000n);
+    const zero = await buildBatchTopUpPayload({ ...args, computeUnitPriceMicroLamports: 0 });
+    expect(version0ComputeUnitPrice(zero.deposit.transaction)).toBeUndefined();
   });
 
   it("refuses a top-up that does not cover the next charge or adds nothing", async () => {

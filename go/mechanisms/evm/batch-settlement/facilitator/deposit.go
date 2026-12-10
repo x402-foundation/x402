@@ -82,6 +82,33 @@ func newDelegatedDepositBinding(
 	return &DelegatedDepositBinding{Store: store, CallerIdentity: callerIdentity, OnStorageError: onStorageError}
 }
 
+func isChannelAlreadyOpen(state *batchsettlement.ChannelState) bool {
+	if state == nil {
+		return false
+	}
+	return (state.Balance != nil && state.Balance.Sign() > 0) ||
+		(state.TotalClaimed != nil && state.TotalClaimed.Sign() > 0) ||
+		state.WithdrawRequestedAt != 0 ||
+		(state.RefundNonce != nil && state.RefundNonce.Sign() > 0)
+}
+
+func isVerifyExtraChannelOpen(extra map[string]interface{}) bool {
+	if extra == nil {
+		return false
+	}
+	for _, key := range []string{"balance", "totalClaimed", "refundNonce"} {
+		if s, ok := extra[key].(string); ok && s != "" {
+			if n, valid := storage.ParseUint256(s); valid && n.Sign() > 0 {
+				return true
+			}
+		}
+	}
+	if wd, ok := extraNumber(extra["withdrawRequestedAt"]); ok && wd != 0 {
+		return true
+	}
+	return false
+}
+
 // depositOpenToken lets only this deposit authorization revert the binding it
 // created. A reconcile call recomputes the same token from the same authorization.
 func depositOpenToken(cacheKey string) string {
@@ -327,6 +354,9 @@ func verifyDepositState(
 		return nil, nil, x402.NewVerifyError(ErrChannelStateReadFailed, config.Payer,
 			fmt.Sprintf("failed to read channel state: %s", err))
 	}
+	if state.WithdrawRequestedAt != 0 {
+		return nil, withdrawalPendingResponse(channelId, config.Payer, state), nil
+	}
 
 	// Validate maxClaimableAmount <= balance + deposit
 	maxClaimable, ok := new(big.Int).SetString(payload.Voucher.MaxClaimableAmount, 10)
@@ -429,27 +459,28 @@ func verifyDepositState(
 	return &depositPreState{state: state, readAt: readAt}, nil, nil
 }
 
-// depositSettlementCacheKey returns the unique-per-payload key used to key the
-// PendingSettlementStore for a deposit settle: the payer's authorization
-// signature (ERC-3009 or Permit2, whichever the payload carries). Returns ""
-// when no signature is available (malformed payload), disabling the pending-
-// settlement fast path for that call — the normal broadcast path still runs
-// and surfaces the appropriate validation error.
+// depositSettlementCacheKey keys a deposit pending entry by network, channelId, and authorization signature.
+// channelId stops a reused signature from hitting another channel. "" skips the pending fast path.
 func depositSettlementCacheKey(
 	payload *batchsettlement.BatchSettlementDepositPayload,
 	transferMethod batchsettlement.AssetTransferMethod,
+	network string,
 ) string {
+	var sig string
 	switch transferMethod {
 	case batchsettlement.AssetTransferMethodEip3009:
 		if auth := payload.Deposit.Authorization.Erc3009Authorization; auth != nil {
-			return auth.Signature
+			sig = auth.Signature
 		}
 	case batchsettlement.AssetTransferMethodPermit2:
 		if auth := payload.Deposit.Authorization.Permit2Authorization; auth != nil {
-			return auth.Signature
+			sig = auth.Signature
 		}
 	}
-	return ""
+	if sig == "" {
+		return ""
+	}
+	return "batch-settlement-deposit:" + network + ":" + strings.ToLower(payload.Voucher.ChannelId) + ":" + sig
 }
 
 // SettleDeposit executes a deposit onchain.
@@ -523,7 +554,7 @@ func SettleDeposit(
 		permit2Branch = branch
 	}
 
-	cacheKey := depositSettlementCacheKey(payload, transferMethod)
+	cacheKey := depositSettlementCacheKey(payload, transferMethod, networkStr)
 	receiptWaitSigner := signer
 	if permit2Branch != nil && permit2Branch.kind == permit2BranchErc20Approval {
 		receiptWaitSigner = permit2Branch.extensionSigner
@@ -535,6 +566,22 @@ func SettleDeposit(
 	// — the authorization's nonce/signature has already been consumed onchain).
 	if store != nil && cacheKey != "" {
 		if txHash, hit, _ := store.Get(ctx, cacheKey); hit {
+			if delegated != nil {
+				if authErr := checkDelegatedChannelBinding(
+					withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
+					delegated.Store,
+					channelId,
+					networkStr,
+					delegated.CallerIdentity,
+					true,
+				); authErr != "" {
+					msg := "delegated deposit reconcile is unauthenticated"
+					if authErr != ErrDelegatedSettleUnauthenticated {
+						msg = authErr
+					}
+					return nil, 0, x402.NewSettleError(authErr, config.Payer, network, "", msg)
+				}
+			}
 			// Remove before reconciling so a concurrent retry misses and falls
 			// through to broadcast, which rejects the consumed authorization.
 			_ = store.Delete(ctx, cacheKey)
@@ -571,6 +618,16 @@ func SettleDeposit(
 		return nil, 0, x402.NewSettleError(ErrInvalidDepositPayload, config.Payer, network, "", verifyErr.Error())
 	}
 	if invalid != nil {
+		if invalid.InvalidReason == ErrWithdrawalPending {
+			return &x402.SettleResponse{
+				Success:      false,
+				ErrorReason:  ErrWithdrawalPending,
+				ErrorMessage: invalid.InvalidMessage,
+				Payer:        config.Payer,
+				Network:      network,
+				Extra:        map[string]interface{}{"channelState": invalid.Extra},
+			}, 0, nil
+		}
 		reason := ErrInvalidDepositPayload
 		if invalid.InvalidReason != "" {
 			reason = invalid.InvalidReason
@@ -591,9 +648,26 @@ func SettleDeposit(
 	created := false
 	openToken := depositOpenToken(cacheKey)
 	if delegated != nil {
-		created, err = bindDelegatedAuthForDeposit(ctx, delegated, openToken, channelId, networkStr, config.Payer, config.Receiver)
-		if err != nil {
-			return nil, 0, err
+		if isChannelAlreadyOpen(preState.state) {
+			if authErr := checkDelegatedChannelBinding(
+				withDelegatedSettleStep(ctx, DelegatedSettleStepDeposit),
+				delegated.Store,
+				channelId,
+				networkStr,
+				delegated.CallerIdentity,
+				true,
+			); authErr != "" {
+				msg := "delegated deposit settle is unauthenticated"
+				if authErr == ErrVoucherStoreUnavailable {
+					msg = "delegated auth store is unavailable"
+				}
+				return nil, 0, x402.NewSettleError(authErr, config.Payer, network, "", msg)
+			}
+		} else {
+			created, err = bindDelegatedAuthForDeposit(ctx, delegated, openToken, channelId, networkStr, config.Payer, config.Receiver)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 	// Revert only a binding this call created, and only on a definitive failure.

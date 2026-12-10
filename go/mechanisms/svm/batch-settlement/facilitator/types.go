@@ -35,13 +35,15 @@ const (
 	VoucherModePayload      VoucherModeBinding = "payload"
 )
 
-// DelegatedSettleStep is the settle phase passed to ResolveCallerIdentity.
+// DelegatedSettleStep is the facilitator step passed to ResolveCallerIdentity.
 type DelegatedSettleStep string
 
 const (
 	DelegatedStepDeposit DelegatedSettleStep = "deposit"
 	DelegatedStepSeal    DelegatedSettleStep = "seal"
 	DelegatedStepRefund  DelegatedSettleStep = "refund"
+	DelegatedStepVerify  DelegatedSettleStep = "verify"
+	DelegatedStepClaim   DelegatedSettleStep = "claim"
 )
 
 // DelegatedSettleContext is passed to DelegatedReceiverAuth.ResolveCallerIdentity.

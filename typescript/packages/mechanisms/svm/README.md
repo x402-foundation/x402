@@ -99,23 +99,22 @@ When a channel's receiver is also its payer or the protocol treasury, aggregate 
 ]
 ```
 
-### Client Builder (`@x402/svm/client`)
+### Client Registration (`@x402/svm/exact/client`)
 
-**Convenience builder** for creating fully-configured SVM clients
+**Convenience helper** for registering SVM support on an `x402Client`
 
 **Exports:**
-- `createSvmClient(config)` - Creates x402Client with SVM support
-- `SvmClientConfig` - Configuration interface
+- `registerExactSvmScheme(client, config)` - Registers the exact SVM schemes on an x402Client
+- `SvmClientConfig` - Configuration interface (`signer`, optional `networks` and `policies`)
 
 **What it does:**
-- Automatically registers V2 wildcard scheme (`solana:*`)
-- Automatically registers all V1 networks from `NETWORKS`
+- Registers the V2 wildcard scheme (`solana:*`) and all V1 networks from `NETWORKS`, or only those matching `networks` when set
 - Optionally applies payment policies
-- Optionally uses custom payment selector
 
 **Example:**
 ```typescript
-import { createSvmClient } from "@x402/svm/client";
+import { x402Client } from "@x402/core/client";
+import { registerExactSvmScheme } from "@x402/svm/exact/client";
 import { toClientSvmSigner } from "@x402/svm";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { base58 } from "@scure/base";
@@ -125,8 +124,8 @@ const keypair = await createKeyPairSignerFromBytes(
 );
 const signer = toClientSvmSigner(keypair);
 
-const client = createSvmClient({ signer });
-// Ready to use with both V1 and V2!
+const client = new x402Client();
+registerExactSvmScheme(client, { signer });
 ```
 
 ## Version Differences
@@ -147,13 +146,15 @@ const client = createSvmClient({ signer });
 
 ## Usage Patterns
 
-### 1. Using Pre-built Builder (Recommended)
+### 1. Using the Registration Helper (Recommended)
 
 ```typescript
-import { createSvmClient } from "@x402/svm/client";
+import { x402Client } from "@x402/core/client";
+import { registerExactSvmScheme } from "@x402/svm/exact/client";
 import { wrapFetchWithPayment } from "@x402/fetch";
 
-const client = createSvmClient({ signer: mySvmSigner });
+const client = new x402Client();
+registerExactSvmScheme(client, { signer: mySvmSigner });
 const paidFetch = wrapFetchWithPayment(fetch, client);
 ```
 

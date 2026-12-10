@@ -5,10 +5,15 @@
 import { createTransactionMessage } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 
-import { COMPUTE_BUDGET_PROGRAM_ADDRESS, MEMO_PROGRAM_ADDRESS } from "../../src/constants";
+import {
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MEMO_PROGRAM_ADDRESS,
+} from "../../src/constants";
 import {
   applyTransactionV1Config,
   checkTransactionV1Budget,
+  clientComputeUnitPrice,
   computeBudgetInstructions,
   DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   getCompiledInstructions,
@@ -43,6 +48,14 @@ describe("priorityFeeLamports", () => {
   });
 });
 
+describe("clientComputeUnitPrice", () => {
+  it.each([MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1, -1, 1.5])("rejects %s", price => {
+    expect(() => clientComputeUnitPrice(price)).toThrow(
+      /computeUnitPriceMicroLamports must be an integer in/,
+    );
+  });
+});
+
 describe("computeBudgetInstructions", () => {
   it("emits the limit then the price on version 0, omitting zero values", () => {
     const both = computeBudgetInstructions(0, {
@@ -53,6 +66,16 @@ describe("computeBudgetInstructions", () => {
     expect(
       computeBudgetInstructions(0, { computeUnitLimit: 0, computeUnitPriceMicroLamports: 0 }),
     ).toEqual([]);
+  });
+
+  it("emits SetComputeUnitPrice(0) when the exact scheme requires the instruction", () => {
+    const instructions = computeBudgetInstructions(0, {
+      computeUnitLimit: 20_000,
+      computeUnitPriceMicroLamports: 0,
+      emitZeroComputeUnitPrice: true,
+    });
+    expect(instructions.map(ix => ix.data?.[0])).toEqual([2, 3]);
+    expect(instructions[1]!.data).toEqual(new Uint8Array([3, 0, 0, 0, 0, 0, 0, 0, 0]));
   });
 
   it("emits nothing on version 1", () => {

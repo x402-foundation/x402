@@ -14,15 +14,33 @@ import (
 
 // AuthCaptureEvmScheme implements SchemeNetworkClient for auth-capture EVM payments.
 type AuthCaptureEvmScheme struct {
-	signer evm.ClientEvmSigner
-	now    func() time.Time
+	signer                  evm.ClientEvmSigner
+	now                     func() time.Time
+	maxCaptureWindowSeconds uint64
+}
+
+// AuthCaptureEvmSchemeConfig is the client-side policy for AuthCaptureEvmScheme.
+type AuthCaptureEvmSchemeConfig struct {
+	// MaxCaptureWindowSeconds is the longest extra.captureDeadline this client will sign, in seconds from now.
+	// Zero selects authcapture.DefaultMaxCaptureWindowSeconds. A longer window is rejected before signing.
+	MaxCaptureWindowSeconds uint64
 }
 
 // NewAuthCaptureEvmScheme creates a client-side auth-capture scheme bound to signer.
 func NewAuthCaptureEvmScheme(signer evm.ClientEvmSigner) *AuthCaptureEvmScheme {
+	return NewAuthCaptureEvmSchemeWithConfig(signer, nil)
+}
+
+// NewAuthCaptureEvmSchemeWithConfig is NewAuthCaptureEvmScheme with an explicit config.
+func NewAuthCaptureEvmSchemeWithConfig(signer evm.ClientEvmSigner, config *AuthCaptureEvmSchemeConfig) *AuthCaptureEvmScheme {
+	maxWindow := authcapture.DefaultMaxCaptureWindowSeconds
+	if config != nil && config.MaxCaptureWindowSeconds > 0 {
+		maxWindow = config.MaxCaptureWindowSeconds
+	}
 	return &AuthCaptureEvmScheme{
-		signer: signer,
-		now:    time.Now,
+		signer:                  signer,
+		now:                     time.Now,
+		maxCaptureWindowSeconds: maxWindow,
 	}
 }
 
@@ -54,12 +72,22 @@ func (c *AuthCaptureEvmScheme) CreatePaymentPayload(
 		return types.PaymentPayload{}, fmt.Errorf("'maxTimeoutSeconds' is required in PaymentRequirements (used to derive preApprovalExpiry)")
 	}
 
+	nowSeconds := uint64(c.now().Unix())
+	if extra.CaptureDeadline > nowSeconds {
+		if window := extra.CaptureDeadline - nowSeconds; window > c.maxCaptureWindowSeconds {
+			return types.PaymentPayload{}, fmt.Errorf(
+				"'captureDeadline' is %ds from now, exceeding the maximum capture window of %ds; funds could not be reclaimed until then. Raise MaxCaptureWindowSeconds on AuthCaptureEvmSchemeConfig to allow it",
+				window, c.maxCaptureWindowSeconds,
+			)
+		}
+	}
+
 	chainID, err := evm.GetEvmChainId(string(requirements.Network))
 	if err != nil {
 		return types.PaymentPayload{}, err
 	}
 
-	preApprovalExpiry := uint64(c.now().Unix() + int64(requirements.MaxTimeoutSeconds))
+	preApprovalExpiry := nowSeconds + uint64(requirements.MaxTimeoutSeconds)
 
 	bindOn := authcapture.IsSaltBindingOn(extra)
 	saltNonce, err := authcapture.GenerateSalt()

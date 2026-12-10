@@ -235,11 +235,7 @@ export function resolveRunCommand(componentDir: string): string[] {
   }
 
   if (existsSync(join(componentDir, 'main.py'))) {
-    return [
-      'bash',
-      '-c',
-      'uv sync --reinstall-package x402 --quiet && uv run python main.py',
-    ];
+    return ['uv', 'run', '--no-sync', 'python', 'main.py'];
   }
 
   if (existsSync(join(componentDir, 'go.mod')) || existsSync(join(componentDir, 'main.go'))) {

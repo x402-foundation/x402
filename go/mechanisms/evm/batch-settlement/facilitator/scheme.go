@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -233,7 +234,18 @@ func (f *BatchSettlementEvmScheme) Verify(
 			return nil, x402.NewVerifyError(ErrInvalidDepositPayload, "",
 				fmt.Sprintf("failed to parse deposit payload: %s", err))
 		}
-		return VerifyDeposit(ctx, f.signer, depositPayload, requirements, payload.Extensions, fctx, f.config.EIP6492AllowedFactories)
+		hasBinding, authErr := f.checkSelfManagedVerifyCaller(ctx, payload, depositPayload.ChannelConfig, depositPayload.Voucher.ChannelId, depositPayload.Deposit.Amount, requirements, fctx, false)
+		if authErr != "" {
+			return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: depositPayload.ChannelConfig.Payer}, nil
+		}
+		resp, err := VerifyDeposit(ctx, f.signer, depositPayload, requirements, payload.Extensions, fctx, f.config.EIP6492AllowedFactories)
+		if err != nil || !resp.IsValid {
+			return resp, err
+		}
+		if f.resolveCallerIdentity != nil && !hasBinding && usesDelegatedAuthorizer(f.authorizerSigner, depositPayload.ChannelConfig) && isVerifyExtraChannelOpen(resp.Extra) {
+			return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrDelegatedSettleUnauthenticated, Payer: depositPayload.ChannelConfig.Payer}, nil
+		}
+		return resp, nil
 	}
 
 	if batchsettlement.IsVoucherPayload(data) {
@@ -241,6 +253,9 @@ func (f *BatchSettlementEvmScheme) Verify(
 		if err != nil {
 			return nil, x402.NewVerifyError(ErrInvalidVoucherPayload, "",
 				fmt.Sprintf("failed to parse voucher payload: %s", err))
+		}
+		if _, authErr := f.checkSelfManagedVerifyCaller(ctx, payload, voucherPayload.ChannelConfig, voucherPayload.Voucher.ChannelId, requirements.Amount, requirements, fctx, true); authErr != "" {
+			return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: voucherPayload.ChannelConfig.Payer}, nil
 		}
 		return VerifyVoucher(ctx, f.signer, voucherPayload, requirements, voucherPayload.ChannelConfig)
 	}
@@ -250,6 +265,9 @@ func (f *BatchSettlementEvmScheme) Verify(
 		if err != nil {
 			return nil, x402.NewVerifyError(ErrInvalidRefundPayload, "",
 				fmt.Sprintf("failed to parse refund payload: %s", err))
+		}
+		if _, authErr := f.checkSelfManagedVerifyCaller(ctx, payload, refundPayload.ChannelConfig, refundPayload.Voucher.ChannelId, "", requirements, fctx, true); authErr != "" {
+			return &x402.VerifyResponse{IsValid: false, InvalidReason: authErr, Payer: refundPayload.ChannelConfig.Payer}, nil
 		}
 		resp, err := VerifyRefundVoucher(ctx, f.signer, refundPayload, requirements, refundPayload.ChannelConfig)
 		if err != nil || !resp.IsValid {
@@ -300,13 +318,36 @@ func (f *BatchSettlementEvmScheme) Settle(
 			return nil, x402.NewSettleError(ErrInvalidDepositPayload, "", network, "",
 				fmt.Sprintf("failed to parse deposit payload: %s", err))
 		}
-		delegatedCaller, bindErr := ResolveDepositDelegatedCaller(ctx, f.resolveCallerIdentity, f.delegatedAuthStore,
-			payload, depositPayload, requirements, fctx)
-		if bindErr != nil {
-			return nil, bindErr
+		var delegatedBinding *DelegatedDepositBinding
+		if usesDelegatedAuthorizer(f.authorizerSigner, depositPayload.ChannelConfig) {
+			delegatedCaller, bindErr := ResolveDepositDelegatedCaller(ctx, f.resolveCallerIdentity, f.delegatedAuthStore,
+				payload, depositPayload, requirements, fctx)
+			if bindErr != nil {
+				return nil, bindErr
+			}
+			delegatedBinding = newDelegatedDepositBinding(f.delegatedAuthStore, delegatedCaller, f.onStorageError)
+		} else if f.resolveCallerIdentity != nil {
+			if bindErr := batchsettlement.ChannelIdBindingError(depositPayload.ChannelConfig, depositPayload.Voucher.ChannelId, requirements.Network); bindErr != "" {
+				return nil, x402.NewSettleError(bindErr, depositPayload.ChannelConfig.Payer, network, "",
+					"channelId does not match channelConfig")
+			}
+			if authErr := checkDelegatedChannelCaller(ctx, f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+				Ctx:                ctx,
+				Step:               DelegatedSettleStepDeposit,
+				ChannelId:          depositPayload.Voucher.ChannelId,
+				Network:            requirements.Network,
+				Payer:              depositPayload.ChannelConfig.Payer,
+				Amount:             depositPayload.Deposit.Amount,
+				Payload:            payload,
+				Requirements:       requirements,
+				FacilitatorContext: fctx,
+			}, false, false); authErr != "" {
+				return nil, x402.NewSettleError(authErr, depositPayload.ChannelConfig.Payer, network, "",
+					"delegated deposit settle is unauthenticated")
+			}
 		}
 		settled, _, err := SettleDeposit(ctx, f.signer, depositPayload, requirements, payload.Extensions, fctx, dataSuffix, f.config.EIP6492AllowedFactories, f.pendingStore,
-			newDelegatedDepositBinding(f.delegatedAuthStore, delegatedCaller, f.onStorageError))
+			delegatedBinding)
 		if err != nil {
 			return nil, err
 		}
@@ -319,15 +360,25 @@ func (f *BatchSettlementEvmScheme) Settle(
 			return nil, x402.NewSettleError(ErrInvalidClaimPayload, "", network, "",
 				fmt.Sprintf("failed to parse claim payload: %s", err))
 		}
+		claimChannelIDs, authErr := f.checkClaimDelegatedCaller(ctx, payload, claimPayload, requirements, fctx, managed)
+		if authErr != "" {
+			return failSettle(requirements, authErr), nil
+		}
 		if managed {
 			begun := make([]attestedClaim, 0, len(claimPayload.Claims))
 			counts := make([]uint64, 0, len(claimPayload.Claims))
 			now := time.Now().UnixMilli()
-			for _, claim := range claimPayload.Claims {
-				channelID, idErr := batchsettlement.ComputeChannelId(claim.Voucher.Channel, requirements.Network)
-				if idErr != nil {
-					_ = abortAttestedClaims(ctx, f.voucherStore.storage, begun)
-					return nil, idErr
+			for i, claim := range claimPayload.Claims {
+				var channelID string
+				if i < len(claimChannelIDs) {
+					channelID = claimChannelIDs[i]
+				} else {
+					var idErr error
+					channelID, idErr = batchsettlement.ComputeChannelId(claim.Voucher.Channel, requirements.Network)
+					if idErr != nil {
+						_ = abortAttestedClaims(ctx, f.voucherStore.storage, begun)
+						return nil, idErr
+					}
 				}
 				one, result, beginErr := beginAttestedClaim(ctx, f.voucherStore.storage, channelID, claim, now)
 				if beginErr != nil {
@@ -379,7 +430,7 @@ func (f *BatchSettlementEvmScheme) Settle(
 				if releaseErr != nil {
 					return nil, releaseErr
 				}
-				return settled, nil
+				return f.withFailedClaimState(ctx, settled, claimPayload.Claims, requirements.Network), nil
 			}
 			if afterErr := afterClaim(ctx, f.voucherStore.storage, claimPayload.Claims, requirements.Network, f.voucherStore.settleTargetStorage, nil, begun, claimed); afterErr != nil || releaseErr != nil {
 				f.log().Error("batch-settlement: claim landed but attested bookkeeping failed", "error", errors.Join(afterErr, releaseErr), "network", requirements.Network)
@@ -395,7 +446,7 @@ func (f *BatchSettlementEvmScheme) Settle(
 		if err != nil {
 			return nil, err
 		}
-		return settled, nil
+		return f.withFailedClaimState(ctx, settled, claimPayload.Claims, requirements.Network), nil
 	}
 
 	if batchsettlement.IsEnrichedRefundPayload(data) {
@@ -411,6 +462,14 @@ func (f *BatchSettlementEvmScheme) Settle(
 				Transaction: "",
 				Network:     network,
 			}, nil
+		}
+		if len(refundPayload.Claims) > 0 {
+			if _, claimAuthErr := f.checkClaimDelegatedCaller(ctx, payload, &batchsettlement.BatchSettlementClaimPayload{
+				Claims:                   refundPayload.Claims,
+				ClaimAuthorizerSignature: refundPayload.ClaimAuthorizerSignature,
+			}, requirements, fctx, false); claimAuthErr != "" {
+				return failSettle(requirements, claimAuthErr), nil
+			}
 		}
 		return SubmitRefund(ctx, SubmitRefundInput{
 			Network:    requirements.Network,
@@ -482,6 +541,115 @@ func (f *BatchSettlementEvmScheme) submitContext() SubmitContext {
 	}
 }
 
+func (f *BatchSettlementEvmScheme) checkSelfManagedVerifyCaller(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	channelConfig batchsettlement.ChannelConfig,
+	channelId string,
+	amount string,
+	requirements types.PaymentRequirements,
+	fctx *x402.FacilitatorContext,
+	requireExisting bool,
+) (bool, string) {
+	if f.resolveCallerIdentity == nil {
+		return false, ""
+	}
+	isDelegated := usesDelegatedAuthorizer(f.authorizerSigner, channelConfig)
+	if requireExisting && !isDelegated {
+		return false, ""
+	}
+	if bindErr := batchsettlement.ChannelIdBindingError(channelConfig, channelId, requirements.Network); bindErr != "" {
+		return false, bindErr
+	}
+	return checkDelegatedChannelCallerWithStatus(ctx, f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+		Ctx:                ctx,
+		Step:               DelegatedSettleStepVerify,
+		ChannelId:          channelId,
+		Network:            requirements.Network,
+		Payer:              channelConfig.Payer,
+		Amount:             amount,
+		Payload:            payload,
+		Requirements:       requirements,
+		FacilitatorContext: fctx,
+	}, isDelegated, requireExisting)
+}
+
+func (f *BatchSettlementEvmScheme) checkClaimDelegatedCaller(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	claimPayload *batchsettlement.BatchSettlementClaimPayload,
+	requirements types.PaymentRequirements,
+	fctx *x402.FacilitatorContext,
+	managed bool,
+) ([]string, string) {
+	if f.resolveCallerIdentity == nil || len(claimPayload.Claims) == 0 {
+		return nil, ""
+	}
+	var channelIDs []string
+	if managed {
+		channelIDs = make([]string, len(claimPayload.Claims))
+	}
+	var checks []delegatedChannelBindingCheck
+	var seen map[string]int
+	firstCheckedIdx := -1
+	firstCheckedID := ""
+	for i, claim := range claimPayload.Claims {
+		requireExisting := claimPayload.ClaimAuthorizerSignature == "" || usesDelegatedAuthorizer(f.authorizerSigner, claim.Voucher.Channel)
+		if !managed && !requireExisting {
+			continue
+		}
+		channelID, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, requirements.Network)
+		if err != nil {
+			return nil, ErrInvalidClaimPayload
+		}
+		if managed {
+			channelIDs[i] = channelID
+		}
+		if firstCheckedIdx == -1 {
+			firstCheckedIdx = i
+			firstCheckedID = channelID
+		}
+		lowerID := strings.ToLower(channelID)
+		if len(claimPayload.Claims) > 1 {
+			if seen == nil {
+				seen = make(map[string]int, len(claimPayload.Claims))
+			}
+			if idx, ok := seen[lowerID]; ok {
+				checks[idx].requireExisting = checks[idx].requireExisting || requireExisting
+				continue
+			}
+			seen[lowerID] = len(checks)
+		}
+		checks = append(checks, delegatedChannelBindingCheck{
+			channelID:       channelID,
+			lowerID:         lowerID,
+			requireExisting: requireExisting,
+		})
+	}
+	if len(checks) == 0 {
+		return channelIDs, ""
+	}
+	identity, reason := resolveDelegatedCaller(f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+		Ctx:                ctx,
+		Step:               DelegatedSettleStepClaim,
+		ChannelId:          firstCheckedID,
+		Network:            requirements.Network,
+		Payer:              claimPayload.Claims[firstCheckedIdx].Voucher.Channel.Payer,
+		Amount:             claimPayload.Claims[firstCheckedIdx].TotalClaimed,
+		Payload:            payload,
+		Requirements:       requirements,
+		FacilitatorContext: fctx,
+	}, true)
+	if reason != "" {
+		return nil, reason
+	}
+	lookupCtx := withDelegatedSettleStep(ctx, DelegatedSettleStepClaim)
+	if errReason := checkDelegatedChannelBindings(lookupCtx, f.delegatedAuthStore, checks, requirements.Network, identity); errReason != "" {
+		return nil, errReason
+	}
+	return channelIDs, ""
+}
+
 func (f *BatchSettlementEvmScheme) checkSelfManagedRefundCaller(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -499,6 +667,19 @@ func (f *BatchSettlementEvmScheme) checkSelfManagedRefundCaller(
 		return storeErr
 	}
 	if raw.RefundAuthorizerSignature != "" {
+		if f.resolveCallerIdentity != nil && usesDelegatedAuthorizer(f.authorizerSigner, raw.ChannelConfig) {
+			return checkDelegatedChannelCaller(ctx, f.resolveCallerIdentity, f.delegatedAuthStore, DelegatedSettleContext{
+				Ctx:                ctx,
+				Step:               DelegatedSettleStepRefund,
+				ChannelId:          raw.Voucher.ChannelId,
+				Network:            requirements.Network,
+				Payer:              raw.ChannelConfig.Payer,
+				Amount:             raw.Amount,
+				Payload:            payload,
+				Requirements:       requirements,
+				FacilitatorContext: fctx,
+			}, true, true)
+		}
 		return ""
 	}
 	if f.resolveCallerIdentity == nil {
