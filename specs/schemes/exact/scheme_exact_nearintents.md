@@ -260,9 +260,9 @@ There are two payloads. The quote payload has `payload.type: "quote"`. The trans
 
 - Reject a payload whose `resource.url` is not the resource advertised for this request.
 - `quote` payloads MUST be rate-limited per client (e.g., by authentication or IP): each one allocates a live deposit address.
-- Call `/settle` for both payloads, with `paymentRequirements` set to the server's own unquoted entry for `accepted.network` and `accepted.asset`, never with `accepted`. `/verify` is not used. Destination terms MUST come from the server's own configuration.
+- Call `/settle` for both payloads, with `paymentRequirements` set to the server's own unquoted near-intents entry for `accepted.network` and `accepted.asset`, never with `accepted`. `/verify` is not used. Destination terms MUST come from the server's own configuration.
 - The unquoted `amount` MAY change between responses. Do not reject a payload because the echoed value differs from the current one.
-- On a `quote` payload, `/settle` returns `requirements_unresolved`. Return a second 402 with the quoted entry built from `SettlementResponse.extra`: `depositAddress` becomes `payTo`, `amountIn` becomes `amount`, and `refundDeadline` and `operationToken` (plus `depositMemo` where present) go into `extra`. `maxTimeoutSeconds` is unchanged. This response is not a receipt: do not return it in `PAYMENT-RESPONSE`, and do not execute the route handler.
+- On a `quote` payload, `/settle` returns `requirements_unresolved`. Return a second 402 whose quoted entry is the server's unquoted entry with the quote from `SettlementResponse.extra` applied: `depositAddress` becomes `payTo`, `amountIn` becomes `amount`, and `refundDeadline` and `operationToken` (plus `depositMemo` where present) go into `extra`. All other fields stay as they are, including `maxTimeoutSeconds` and any request binding fields. This response is not a receipt: do not return it in `PAYMENT-RESPONSE`, and do not execute the route handler.
 - Keep no record of quoted operations. The token binds the quoted `payTo`, `depositMemo` and `amount` to the resource and the destination terms, and the facilitator verifies it at settlement. This is how the server matches the resolved values on retry: a quoted entry minted for another resource or other terms fails. A server that changes its destination terms SHOULD keep settling with the previous terms, when `accepted.extra.destination` equals them, until the tokens issued under them expire.
 - On a transfer payload, call `/settle` before the route handler, and execute the handler only after `success: true`. The facilitator's claim allows one success per instrument, so the server needs no executed marker of its own. On `settlement_pending`, return the pending receipt without executing the handler.
 
@@ -276,7 +276,7 @@ There are two payloads. The quote payload has `payload.type: "quote"`. The trans
 
 `/settle` with a `quote` payload mints a quote. It allocates a deposit address and moves no funds.
 
-1. **Structural**: `accepted.extra.assetTransferMethod` is `transaction-proof` and `accepted.extra.bindingMode` is `instrument`; `accepted.extra.assetDeliveryMethod` is `near-intents`; `payload.type` is `quote`; `resource.url` is present; `payload.refundTo` is a valid address on `accepted.network`; `accepted.network` and `accepted.asset` equal those of `paymentRequirements`.
+1. **Structure**: `paymentRequirements` and `accepted` both carry `scheme: "exact"`, `extra.assetTransferMethod: "transaction-proof"`, `extra.bindingMode: "instrument"`, `extra.assetDeliveryMethod: "near-intents"` and `extra.paymentFlow: "upfront"`, and the same `network`, `asset` and request binding fields, if any. `payload.type` is `quote`, `resource.url` is present, and `payload.refundTo` is a valid address on `accepted.network`. Otherwise the facilitator returns `invalid_exact_near_intents_quote_request`.
 2. **Rate limit**: facilitators MUST rate-limit quote payloads per resource server. Each quote payload mints a new quote: a facilitator MUST NOT return an issued `operationToken` to another request.
 3. **Quote**: `POST {apiBaseUrl}/v0/quote`, with origin and destination mapped to 1Click identifiers via `GET /v0/tokens`:
    - `dry: false`, `swapType: EXACT_OUTPUT`, `depositType: ORIGIN_CHAIN`, `depositMode: MEMO` for origin networks that require a memo (otherwise `SIMPLE`).
@@ -332,7 +332,11 @@ If 1Click returns no quote, the facilitator returns `success: false` with `inval
 | `expiry` | `expiry`, as a decimal string. |
 
 - `network`, `payTo`, `depositMemo` and `asset` use the canonical encodings of the origin network's `transaction-proof` binding.
-- At settlement the facilitator builds `binding` from `accepted.payTo`, `accepted.extra.depositMemo`, `accepted.amount`, `resource.url`, the token's `expiry` and, for the other members, `paymentRequirements`. It then recomputes `mac`. The token needs no storage.
+- At settlement the facilitator verifies the token. It rejects it with `invalid_exact_transaction_proof_credential` unless:
+  - `keyId` is known;
+  - `now <= expiry`;
+  - `mac` equals, in a constant-time comparison, the HMAC of `binding` built from `accepted.payTo`, `accepted.extra.depositMemo`, `accepted.amount`, `resource.url`, the token's `expiry` and, for the other members, `paymentRequirements`.
+- The token needs no storage.
 - A facilitator MUST keep a key while any token issued with it is unexpired.
 - Only the issuing facilitator, or one that shares its keys and consumption store, can redeem a token.
 - The token is opaque to clients and resource servers. It is transmitted only in the quote response, the quoted entry and the transfer payload's `accepted`. It MUST NOT appear on chain or in receipts.
@@ -341,7 +345,7 @@ If 1Click returns no quote, the facilitator returns `success: false` with `inval
 
 A transfer payload settles as [`transaction-proof`](./scheme_exact_transaction_proof.md#facilitator-settle) defines for `instrument` mode, inside `/settle` and before the resource executes, with these additions:
 
-- **Structure** (step 1): `accepted.extra.assetDeliveryMethod` is `near-intents`, and `resource.url` is present.
+- **Structure** (step 1): `paymentRequirements.extra.assetDeliveryMethod` and `accepted.extra.assetDeliveryMethod` are both `near-intents`, and `resource.url` is present.
 - **Credential** (step 2): the credential is `accepted.extra.operationToken`, verified as in [Operation Token](#operation-token).
 - **Delivery**: a further finality stage between finality on the origin network (step 4) and the claim (step 5), below.
 
@@ -468,6 +472,7 @@ The transfer leg uses the [`transaction-proof` error codes](./scheme_exact_trans
 
 | Code | Description |
 |---|---|
+| `invalid_exact_near_intents_quote_request` | A `quote` payload fails the structure check: the methods, `network`, `asset` or request binding fields differ between `accepted` and `paymentRequirements`, `resource.url` is missing, or `refundTo` is not a valid address on `accepted.network`. |
 | `invalid_exact_near_intents_quote_unavailable` | 1Click returned no quote for the requested entry. |
 | `invalid_exact_near_intents_quote_mismatch` | 1Click's `quoteRequest` does not match the server's destination terms. |
 | `invalid_exact_near_intents_payment_failed` | No delivery. `extra.status` tells whether the deposit was returned (see [Refunds](#refunds)). |
