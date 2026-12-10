@@ -158,7 +158,9 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
    every name looked up gave a clean answer with no `x402payto1` record (NOERROR with no matching record, or
    NXDOMAIN). Any inconclusive lookup (SERVFAIL, REFUSED, a timeout, an unparseable answer, a dangling CNAME) is
    `unchecked` and MUST NOT trigger the file fallback. Compare `0x` addresses case-insensitively (all 40 hex
-   digits) and other addresses as exact strings.
+   digits) and other addresses as exact strings. An address that matches a listed one only in its leading and
+   trailing characters, all a shortened display such as `0xabc…1234` shows, is a different address: `mismatch`,
+   never `verified`.
 2. Report exactly one outcome:
 
 | Outcome | When | Client action |
@@ -245,6 +247,12 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   history SHOULD alert when a host starts quoting a new family.
 - **Replay across domains:** the signed message names the domain.
 - **Lookalike domains:** a proof binds an address to a domain, not to a brand.
+- **Addresses copied from transaction history:** a proof protects a client that checks the quoted `payTo` against
+  it, not an agent, cache or script that takes an address from past transfers. Address poisoning fills those
+  histories with look-alikes (same leading and trailing characters, often the same amount, sent minutes after a
+  real payment); a measurement on #4320 found them at 19 of 24 large sellers on Base. An address seen before is
+  not a verified one: payment destinations, including a seller's own payouts, SHOULD come from a proof or another
+  verifiable source.
 - **Per-payment addresses:** sellers that quote a fresh address per payment can't use this extension as defined;
   verifiers SHOULD only flag a mismatch for an address that is stable across checks.
 - **Revocation lag:** after a seller removes an address, a client may still match it until its cached copy
