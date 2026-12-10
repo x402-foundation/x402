@@ -567,9 +567,6 @@ func Emit(result AggregateResult) {
 	fmt.Println(string(data))
 }
 
-// EmitSingle prints a single-request result. A failed request prints the step
-// (including its error) and exits non-zero so the harness fails the test
-// instead of counting a clean exit as a pass.
 func EmitSingle(step StepResult) {
 	if !step.Success {
 		data, err := json.Marshal(step)

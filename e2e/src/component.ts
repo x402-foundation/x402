@@ -235,9 +235,6 @@ export function resolveRunCommand(componentDir: string): string[] {
   }
 
   if (existsSync(join(componentDir, 'main.py'))) {
-    // Venv is prepared by setup.sh; x402 is editable. Skipping `uv sync` here avoids
-    // flaky resolves from `exclude-newer` on every process start (reinstall after
-    // pyproject/lock changes: run `pnpm setup` or `uv sync --reinstall-package x402`).
     return ['uv', 'run', '--no-sync', 'python', 'main.py'];
   }
 
