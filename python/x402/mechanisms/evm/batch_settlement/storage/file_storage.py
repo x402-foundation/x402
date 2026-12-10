@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover - non-POSIX platforms
 
 from ..storage_utils import read_json_file, resolve_within_dir, write_json_atomic
 from ..utils import normalize_channel_id
-from .channel import Channel, ChannelUpdate, ChannelUpdateResult
+from .channel import Channel, ChannelUpdate, ChannelUpdateResult, _now_ms
 
 FILE_LOCK_MAX_ATTEMPTS = 50
 FILE_LOCK_RETRY_INTERVAL_S = 0.01
@@ -32,10 +32,6 @@ _R = TypeVar("_R")
 @dataclass
 class FileChannelStorageOptions:
     directory: str
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 class FileChannelStorage:

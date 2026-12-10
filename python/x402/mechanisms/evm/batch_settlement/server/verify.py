@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +40,7 @@ from ..types import (
 )
 from ..utils import channel_id_binding_error, is_onchain_state_fresh, normalize_channel_id
 from ..voucher_store import pending_ttl_ms, request_context_ttl_ms
+from .channel_manager_common import now_ms
 from .utils import read_extra_number, read_extra_string, read_extra_uint_string
 
 if TYPE_CHECKING:
@@ -56,7 +56,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 _UINT_RE = re.compile(r"[0-9]+")
 
 _CANCEL_REASONS = (
@@ -65,10 +64,6 @@ _CANCEL_REASONS = (
     "after_verify_aborted",
     "settlement_preflight_failed",
 )
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def verification_state_unavailable() -> AbortResult:
@@ -278,7 +273,7 @@ def handle_before_verify(
             )
 
     channel_id = normalize_channel_id(str(voucher["channelId"]))
-    now = _now_ms()
+    now = now_ms()
     pending_id = create_nonce()
     scheme.merge_request_context(
         payment_payload,
@@ -426,7 +421,7 @@ def handle_after_verify(
     if request_context is None or not request_context.pending_id:
         return verification_state_unavailable()
     local_verify = request_context.local_verify
-    now = _now_ms()
+    now = now_ms()
 
     extra = result.extra or {}
     balance = read_extra_string(extra, "balance", "0")

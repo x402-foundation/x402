@@ -5,7 +5,6 @@ from __future__ import annotations
 import inspect
 import re
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any
@@ -69,7 +68,7 @@ from ..voucher_store import (
 )
 from . import managed, settle, verify
 from .channel_manager import BatchSettlementChannelManager
-from .channel_manager_common import ChannelManagerConfig, ChannelManagerConfigSync
+from .channel_manager_common import ChannelManagerConfig, ChannelManagerConfigSync, now_ms
 from .channel_manager_sync import BatchSettlementChannelManagerSync
 
 MoneyParser = Callable[[str | int | float, str], AssetAmount | None]
@@ -176,10 +175,6 @@ def _mode_mismatch() -> AbortResult:
         reason=ERR_VOUCHER_STORE_MODE_MISMATCH,
         message="Payment requirements voucherManager does not match the server voucherStoreMode",
     )
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _is_non_zero_address(value: object) -> bool:
@@ -334,7 +329,7 @@ class BatchSettlementEvmScheme:
         unknown = set(updates) - _REQUEST_CONTEXT_FIELDS
         if unknown:
             raise TypeError(f"unknown request context fields: {sorted(unknown)}")
-        now = _now_ms()
+        now = now_ms()
         key = id(payload)
         with self._request_lock:
             self._prune_expired_locked(now)
@@ -353,13 +348,13 @@ class BatchSettlementEvmScheme:
     def read_request_context(self, payload: PaymentPayload) -> BatchSettlementRequestContext | None:
         """Read batch-settlement state for the current request without clearing it."""
         with self._request_lock:
-            entry = self._live_entry_locked(payload, _now_ms())
+            entry = self._live_entry_locked(payload, now_ms())
             return entry.context if entry else None
 
     def take_request_context(self, payload: PaymentPayload) -> BatchSettlementRequestContext | None:
         """Read and clear batch-settlement state for the current request."""
         with self._request_lock:
-            entry = self._live_entry_locked(payload, _now_ms())
+            entry = self._live_entry_locked(payload, now_ms())
             if entry is not None:
                 del self._request_contexts[id(payload)]
             return entry.context if entry else None
