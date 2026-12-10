@@ -1,202 +1,411 @@
-# [DRAFT] Card acceptance on `x402`
+# Scheme: `auth-capture` on Card Networks
 
 - **Status**: Draft
-- **Version**: 0.3.0
-- **Date**: 2026-08-08
-- **Author(s)**: Stefano Amorelli ([@stefanoamorelli](https://github.com/stefanoamorelli))
-- **Contributor(s)**: Erik Reppel ([@erikreppel](https://github.com/erikreppel)), Steve Kaliski (Stripe, [@sjkaliski](https://github.com/sjkaliski)), Carson Roscoe (Coinbase, [@CarsonRoscoe](https://github.com/CarsonRoscoe)), Adam Krochak (American Express)
-- **Discussion**: `#wg-card-acceptance`
+- **Version**: 0.4.0
+- **Date**: 2026-12-10
+- **Discussion**: [#wg-card-acceptance](https://x402workspace.slack.com/archives/C0BH70XKYHL) (x402 Foundation Slack)
 
-## Open items
+## PCI DSS Notice and Disclaimer
 
-| # | Open item | What it is about | Owner | Possible options |
-|---|---|---|---|---|
-| 1 | What goes in v1 | Whether v1 is only for agents paying for requests, with card checkout for a person in a browser, agent spending permissions, bundled micropayments, bank verification (3DS), post-payment updates, statement text and refunds handled later as separate proposals (§9). | TBD | (a) agents only, extras later; (b) also support a person paying in a browser; (c) bring one of the other extras back into v1 |
-| 2 | What card token does an agent pay with? | A token usually works only with the PSP account that created it, and an agent pays many merchants it has never used before, so it needs a token each merchant's PSP account can charge (§4.2 and §4.4). | TBD | (a) network agent tokens; (b) a token the PSP shares with the merchant; (c) leave it out of the spec |
-| 3 | How do card networks recognise an agent's x402 payment? | An agent payment fits neither card-network category, cardholder-initiated (CIT) or merchant-initiated (MIT), so the spec has to say what the authorization carries for the network to handle it correctly (§4.4 and §4.7). | TBD | (a) the network agent token carries it; (b) submit it as a payment without the cardholder present (e.g. Stripe `off_session`) and let the PSP set the rest; (c) a dedicated `x402` or agent marker, once a network defines one |
+> [!WARNING]
+> **This scheme places the facilitator in scope of PCI DSS.** A facilitator that accepts card payments under this document receives cardholder data, decrypts it, and transmits it to a PSP. The [PCI Data Security Standard (PCI DSS)](https://www.pcisecuritystandards.org/standards/pci-dss/) applies to entities that store, process, or transmit cardholder data. A facilitator that processes only onchain payments enters the scope of PCI DSS when it adds support for this scheme.
+>
+> **The facilitator MUST comply with PCI DSS before it processes a card payment.** The facilitator is solely responsible for its compliance. This document does not specify how a facilitator achieves compliance. A facilitator MUST NOT present conformance to this document as evidence of PCI DSS compliance.
+>
+> **The authors, the contributors, and the x402 Foundation accept no responsibility or liability** for the PCI DSS compliance of an implementation, for its handling of card data, or for any resulting loss, to the extent that the law permits. They do not assess, certify, or endorse facilitators or wallets. This document does not provide legal, security, or compliance advice.
+>
+> [Section 10.1](#101-pci-dss-responsibilities) states the responsibilities of each party.
 
-## Motivation
+## Authors and Contributors
 
-`x402` found its popularity through micro, on-chain transactions, although its potential is much bigger than that. The protocol is payment-method agnostic by construction, and this document proposes cards as its first non-crypto binding.
-
-## Summary
-
-This document defines one thing: a card network binding for the [`auth-capture`](./scheme_auth_capture.md) scheme. The client presents an opaque PSP token, the facilitator places an authorization before the resource runs, and the resource server captures or voids it afterwards.
-
-This first version is deliberately small. Delegated authority for agents, micropayments, step-up challenges and post-settlement events are left to follow-up proposals (§9), so that they can be specified once the base binding is agreed.
-
-## 1 Scope
-
-We cover the network identifier, the payment requirements and payload, the settlement contract between client, resource server and facilitator, a high-level client and server integration, decline handling, and security provisions specific to the card rail.
-
-### 1.1 Scope decisions
-
-Card payments involve more steps than the payment exchange, although those processes are not inherently part of the `x402` protocol. `Table 0` states, per topic, what stays out of the scope of `x402` and what this binding takes in scope.
-
-**Table 0. Scope decisions**
-
-| Topic | Out of scope of `x402` | In scope of this binding |
-|---|---|---|
-| PCI DSS | PCI DSS compliance of the parties. | The prohibition on card data on the wire. Payloads MUST NOT carry the PAN, the CVC or track data (§8.1). |
-| Credential issuance and delegated authority | Which token the client holds, how it was provisioned, and whether an agent may use it. These are decided by the PSP, the card network and the issuer. | The token, carried opaque (§4.4). |
-| Cardholder authentication | SCA, 3DS and any other challenge, run by the PSP and the issuer. | A distinct error when the issuer requires authentication (§7.2). |
-| Network policy | Pricing, risk checks and dispute rules for `x402` transactions, defined by the card networks. | An `x402` indicator on the authorization, where the PSP exposes one (§4.7). |
-| Post-settlement lifecycle | Clearing, payouts, refunds and disputes, which stay with the card networks and the PSP contract. | Nothing. Refunds run through the PSP (§4.6). |
-| Merchant onboarding | KYC and the payout schedule, matters of the PSP contract. | Nothing. |
-
-## 2 Glossary
-
-**PSP** payment service provider. The entity that tokenizes card data and executes authorizations, captures and refunds against the card networks (e.g. Stripe, Adyen)
-
-**PAN** primary account number. The card number
-
-**authorization** hold placed on the cardholder's available balance for a stated amount, valid for a limited period
-
-**capture** transfer of previously authorized funds to the merchant
-
-**void** release of an authorization that will not be captured
-
-**minor unit** smallest unit of a currency a card network authorizes in, for example the cent for USD (ISO 4217 exponent)
-
-**3DS** EMV 3-D Secure. The card networks' cardholder authentication protocol, used to satisfy SCA (strong customer authentication) under PSD2
-
-## 3 Payment lifecycle comparison between on-chain and card payments
-
-At payment time the two rails run the same steps. The buyer produces a payment instrument (a signed transfer on-chain, a card token on cards), the facilitator checks it, the money moves, and the resource is delivered. `Figure 1` traces the exchange both rails share, then the tail that only cards have. An on-chain payment is final a few dozen seconds after settlement. A card payment is not: the funds reach the merchant days later, and refunds and disputes can move them for months afterwards. That tail is outside the scope of `x402` (§1.1).
-
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant S as Server
-    participant F as Facilitator
-    participant N as Chain or card network
-    C->>S: GET /api
-    S-->>C: 402 PAYMENT-REQUIRED
-    Note over C: create payment payload<br/>sign on-chain, present a token on cards
-    C->>S: GET /api with PAYMENT-SIGNATURE
-    S->>F: check before the resource runs<br/>POST /verify on-chain, POST /settle as authorize on cards
-    F->>N: check the balance on-chain, place the hold on cards
-    F-->>S: 200, funds available on-chain, funds held on cards
-    Note over S: do work
-    S->>F: POST /settle, payload.type capture on cards
-    F->>N: transfer on-chain, capture on cards
-    N-->>F: confirmed
-    F-->>S: 200 settled
-    S-->>C: 200 OK with PAYMENT-RESPONSE and content
-    Note over C,N: on-chain the payment is final seconds later and the exchange ends here
-    rect rgba(176, 136, 0, 0.18)
-        Note over S,N: card rail only, after the exchange, out of scope
-        N-->>F: clearing, one to two days
-        N-->>F: payout, within the first week
-        N-->>F: refunds and any dispute the network allows, for months
-    end
-```
-
-**Figure 1. The x402 exchange, identical on both rails, and the card-only tail that follows it**
-
-Card payments can be modeled on top of the existing `auth-capture` scheme instead of getting a scheme of their own. `Table 1` maps each on-chain step onto its card equivalent.
-
-**Table 1. On-chain and card equivalents per step**
-
-| Step | On-chain, `exact` | Card, `auth-capture` |
-|---|---|---|
-| Create the payment instrument | sign the transfer with the wallet | present a PSP token (§4.4) |
-| Check before the resource runs | `/verify`, check the signature and the balance | `/settle` as `authorize`, place a hold |
-| Move the funds | `/settle`, execute the on-chain transfer | `/settle` with `payload.type` `capture`, collect the held funds |
-| Deliver the resource | same on both rails | same on both rails |
-| After delivery | final in seconds | funds arrive in days and can keep moving for months, out of scope |
-
-## 4 Scheme binding
-
-### 4.1 General
-
-The card lifecycle (authorize, then capture or void) is the lifecycle of the `auth-capture` scheme. Cards are therefore defined as a network binding for that scheme, in the same way `exact` has EVM bindings. Selection, hooks and receipts keep working as they do for the crypto schemes, and the application code stays unaware of which method paid. `Table 5` in §4.8 maps the network requirements of the parent scheme onto the sections of this binding.
-
-### 4.2 Network identifiers
-
-Network identifiers follow CAIP-2 as `card:<card-network>`, for example `card:visa`, `card:mastercard` and `card:amex`. Interchange, surcharge rules and acceptance differ across card networks, so the reference names the network. A server that accepts several networks lists one `accepts[]` entry per network, and a client can register `card:*` for any of them.
-
-The PSP is named in `extra.psp` (§4.3), not in the identifier. A token is redeemable only at the PSP that minted it, so a client MUST NOT present a token minted by a PSP other than `extra.psp`.
-
-### 4.3 `PaymentRequirements`
-
-```json
-{
-  "x402Version": 2,
-  "accepts": [
-    {
-      "scheme": "auth-capture",
-      "network": "card:visa",
-      "amount": "100",
-      "asset": "USD",
-      "payTo": "acct_1Nxyz",
-      "maxTimeoutSeconds": 900,
-      "extra": {
-        "psp": "stripe",
-        "paymentFlow": "escrow"
-      }
-    }
-  ]
-}
-```
-
-- `asset` is an ISO 4217 alphabetic currency code.
-- `amount` is the amount to authorize, in minor units of `asset`. It is the ceiling for the capture.
-- `payTo` is the merchant's account identifier at the PSP named in `extra.psp`.
-
-**Table 2. `extra` fields**
-
-| Field | Required | Type | Description |
+| Name | Affiliation | Email | GitHub |
 |---|---|---|---|
-| `psp` | Yes | `string` | PSP that redeems the token and executes the authorization, lowercase (e.g. `"stripe"`, `"adyen"`) |
-| `paymentFlow` | Yes | `"escrow"` | MUST be `"escrow"`. Cards do not offer the `authorization` flow (§4.5) |
-| `captureDeadline` | No | `number` | Absolute Unix seconds. When absent, the PSP's authorization validity applies |
+| **Stefano Amorelli** (Working Group Chair) | | stefano@amorelli.tech | [@stefanoamorelli](https://github.com/stefanoamorelli) |
+| **Carson Roscoe** (Working Group Co-Chair) | Coinbase | carson.roscoe@coinbase.com | [@CarsonRoscoe](https://github.com/CarsonRoscoe) |
+| **Ryan Hubman** | American Express | | |
+| **Steve Reis** | Block | | |
+| **Surya Naragani** | Airwallex | | |
+| **Terry Yin** | Airwallex | | |
+| **Edson Flores** | American Express | | |
+| **Matt Bodell** | American Express | | |
+| **Adam Krochak** | American Express | | |
+| **Steve Kaliski** | Stripe | | [@sjkaliski](https://github.com/sjkaliski) |
+| **Erik Reppel** | | | [@erikreppel](https://github.com/erikreppel) |
+| **Philippe d'Argent** | Coinbase | pdargent@icloud.com | [@phdargen](https://github.com/phdargen) |
+| **Jay Mock** | PayPal | | |
 
-### 4.4 Client payload
+## Abstract
+
+This document defines how a client pays an x402 resource server with a payment card. It binds the `auth-capture` scheme to card networks. The client sends the resource server an encrypted card or a token that represents a card. The facilitator obtains an authorization from the card issuer before the resource server returns the resource. The resource server then instructs the facilitator to capture or void the payment. This scheme places the facilitator in scope of PCI DSS.
+
+## 1. Introduction
+
+The x402 protocol [[X402]] lets a resource server request payment for a resource. The `auth-capture` scheme [[AUTH-CAPTURE]] divides a payment into an authorization, which reserves funds, and a capture, which collects them. Card networks process payments in the same two steps.
+
+This document specifies the messages that a client, a resource server, and a facilitator exchange to pay by card under the `auth-capture` scheme. It defines two methods for a client to present a card:
+
+- `encrypted-card`: The client sends a card number or network token that its wallet has encrypted to the public key of the facilitator.
+- `token-reference`: The client sends a token that a token provider has issued for the payment.
+
+The facilitator processes both methods through the existing `/settle` endpoint. This document defines no additional facilitator endpoint for payments. [Section 5](#5-facilitator-encryption-keys) defines a well-known URI from which a wallet retrieves the encryption keys of a facilitator.
+
+### 1.1. Scope
+
+This document does not specify:
+
+- how a wallet obtains a card, or how a cardholder authorizes an agent to spend;
+- how a merchant stores a card or charges it for a subscription;
+- how an issuer challenges a cardholder during authentication;
+- how a merchant refunds a payment, answers a dispute, or receives a payout; or
+- how any party achieves PCI DSS compliance.
+
+[Appendix A](#appendix-a-use-cases) lists common card use cases and identifies the steps that this document covers.
+
+## 2. Conventions and Terminology
+
+### 2.1. Requirements Language
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 [[RFC2119]] [[RFC8174]] when, and only when, they appear in all capitals, as shown here.
+
+### 2.2. Terminology
+
+This document uses the terms "client", "resource server", and "facilitator" as [[X402]] defines them. It also uses the following terms:
+
+- **Authorization**: The step in which a card issuer reserves funds on the account of a cardholder for a stated amount and a limited time.
+- **Capture**: The step in which a merchant collects all or part of an authorized amount.
+- **Void**: The step in which a merchant releases an authorization without collecting funds.
+- **Cryptogram**: A single-use value that a card network issues with a network token for one transaction.
+- **Payment service provider (PSP)**: An entity that submits authorizations, captures, and voids to card networks. A facilitator can act as its own PSP.
+- **Token provider**: An entity that issues a token for a card and resolves that token to the card during a payment.
+- **Wallet**: A component that holds card data for a client and isolates that data from the agent.
+
+## 3. Protocol Overview
+
+```text
+Wallet          Client         Resource Server       Facilitator        PSP
+   |               |                  |                   |              |
+   |               |-- (A) Request -->|                   |              |
+   |               |<-- (B) Terms ----|                   |              |
+   |<- (C) Terms --|                  |                   |              |
+   |-------------------- (D) Get key -------------------->|              |
+   |<--------------------- JWK Set -----------------------|              |
+   |--- (E) JWE -->|                  |                   |              |
+   |               |-- (F) Payment -->|                   |              |
+   |               |                  |-- (G) Authorize ->|              |
+   |               |                  |                   |- Authorize ->|
+   |               |                  |                   |<- Approval --|
+   |               |                  |<---- Success -----|              |
+   |               |                  |--- (H) Capture -->|              |
+   |               |                  |                   |-- Capture -->|
+   |               |                  |                   |<- Success ---|
+   |               |                  |<---- Success -----|              |
+   |               |<- (I) Resource --|                   |              |
+   |               |                  |                   |              |
+```
+
+Figure 1: Payment with an Encrypted Card
+
+The flow illustrated in Figure 1 includes the following steps:
+
+- (A) The client requests a resource from the resource server.
+- (B) The resource server responds with its payment requirements ([Section 4](#4-payment-requirements)).
+- (C) The client passes the payment requirements to its wallet.
+- (D) The wallet retrieves the encryption keys of the facilitator, unless it has cached them ([Section 5](#5-facilitator-encryption-keys)).
+- (E) The wallet encrypts the card and returns the resulting JWE to the client ([Section 6.2](#62-encrypted-card-payload)).
+- (F) The client repeats its request and includes the payment payload.
+- (G) The resource server asks the facilitator to authorize the payment. The facilitator decrypts the card and submits an authorization to the PSP ([Section 7.1](#71-authorize)).
+- (H) The resource server prepares the resource and asks the facilitator to capture the payment. If the resource server cannot deliver the resource, it asks the facilitator to void the payment ([Section 7.2](#72-capture-and-void)).
+- (I) The resource server returns the resource to the client.
+
+A client that uses `token-reference` obtains a token from a token provider in place of steps (C) through (E).
+
+A card issuer confirms that funds are available only when it approves an authorization, and an authorization reserves those funds. This binding therefore uses the `escrow` payment flow and does not use the `/verify` endpoint.
+
+## 4. Payment Requirements
+
+### 4.1. Network Identifiers
+
+This document identifies a card network with a CAIP-2 identifier [[CAIP-2]] of the form `card:<card-network>`. For example, `card:visa`, `card:mastercard`, and `card:amex` identify the Visa, Mastercard, and American Express networks.
+
+A resource server that accepts more than one card network MUST include one `accepts` entry for each network.
+
+### 4.2. Common Members
+
+The resource server sends a `PaymentRequirements` object with the following members:
+
+- `scheme`: REQUIRED. The value MUST be `"auth-capture"`.
+- `network`: REQUIRED. The identifier of the card network ([Section 4.1](#41-network-identifiers)).
+- `amount`: REQUIRED. The amount to authorize, in minor units of the currency. The value MUST be a string that contains a positive decimal integer without leading zeros. [[ISO-4217]] defines the number of minor units for each currency. An implementation MUST NOT assume two decimal places.
+- `asset`: REQUIRED. The [[ISO-4217]] alphabetic code of the currency.
+- `payTo`: REQUIRED. The identifier that the facilitator has assigned to the merchant.
+- `maxTimeoutSeconds`: REQUIRED. The maximum time, in seconds, that the client has to complete the payment. This value also limits the lifetime of an encrypted card ([Section 6.2](#62-encrypted-card-payload)).
+- `extra`: REQUIRED. An object with the members that this section and Sections [4.3](#43-encrypted-card-members) and [4.4](#44-token-reference-members) define.
+
+The `extra` object contains the following members for both methods:
+
+- `paymentFlow`: REQUIRED. The value MUST be `"escrow"`.
+- `assetTransferMethod`: OPTIONAL. The value MUST be `"encrypted-card"` or `"token-reference"`. If the resource server omits this member, the client uses `"encrypted-card"`.
+- `facilitator`: REQUIRED. The HTTPS origin of the facilitator.
+- `captureDeadline`: OPTIONAL. The Unix time, in seconds, after which the facilitator rejects a capture. The value MUST NOT be earlier than the current time plus `maxTimeoutSeconds`.
+
+A facilitator MUST support `encrypted-card` and MAY support `token-reference`. A resource server that accepts both methods MUST include one `accepts` entry for each method. A client MUST NOT combine members from different entries.
+
+The following example requests an authorization of 1.00 USD on the Visa network:
 
 ```json
 {
-  "x402Version": 2,
-  "accepted": { "scheme": "auth-capture", "network": "card:visa", "...": "..." },
-  "payload": {
-    "token": "pm_1Nxyz",
-    "paymentId": "pay_7d5d747be160e280504c099d984bcfe0"
+  "scheme": "auth-capture",
+  "network": "card:visa",
+  "amount": "100",
+  "asset": "USD",
+  "payTo": "merchant_1Nxyz",
+  "maxTimeoutSeconds": 300,
+  "extra": {
+    "paymentFlow": "escrow",
+    "assetTransferMethod": "encrypted-card",
+    "facilitator": "https://facilitator.example",
+    "keyIds": ["key-2026-12"],
+    "proofTypes": ["cryptogram"]
   }
 }
 ```
 
-**Table 3. Client payload fields**
+### 4.3. `encrypted-card` Members
 
-| Field | Required | Description |
-|---|---|---|
-| `token` | Yes | Opaque PSP token for the card. MUST NOT be a PAN or contain card data (§8.1) |
-| `paymentId` | Yes | Client-generated identity of the logical payment, 16 to 128 characters, alphanumeric, hyphens and underscores. Reused unchanged throughout the payment lifecycle |
+For `encrypted-card`, the `extra` object also contains the following members:
 
-The token is the whole client authorization. The binding does not say how the client obtained it (hosted fields, a card on file, a wallet, a network or agentic token), nor whether an agent may use it. The PSP and the issuer decide that when they receive the authorization.
+- `keyIds`: REQUIRED. A non-empty array of the identifiers of the facilitator encryption keys. The wallet uses one of these keys ([Section 5](#5-facilitator-encryption-keys)).
+- `proofTypes`: REQUIRED. A non-empty array of the card proofs that the facilitator accepts. Each value MUST be `"cryptogram"` or `"cvv"`.
 
-NOTE: Whether the payload carries more than the token depends on open items 2 and 3. A field is added once a party that consumes it is identified.
+A facilitator that requires a cryptogram with each card advertises only `"cryptogram"`. A wallet MUST NOT send a proof of a type that `proofTypes` does not list.
 
-The client MUST generate a fresh `paymentId` for each logical payment and preserve it across retries. `paymentId` identifies the payment through its whole lifecycle: the authorization carries it on the client payload, and the resource server copies it into the corresponding `capture` or `void` payload (§4.6).
+### 4.4. `token-reference` Members
 
-### 4.5 Payment flow and settlement
+For `token-reference`, the `extra` object also contains the following members:
 
-A card network offers no read-only way to test whether funds are available. The only reliable check is the authorization itself. An authorization commits state at the issuer and holds the cardholder's funds, so it cannot sit behind `/verify`, which is read-only.
+- `tokenProvider`: REQUIRED. The identifier of a token provider whose tokens the facilitator accepts.
+- `merchantReference`: REQUIRED. The identifier that the token provider has assigned to the merchant. The client presents this value to the token provider when it requests a token.
 
-Cards therefore bind to the `escrow` payment flow, the default of the parent scheme:
+## 5. Facilitator Encryption Keys
 
-1. The first `/settle` carries the client payload and settles as `authorize`, placing a hold for `amount` before the resource runs.
-2. The resource executes.
-3. The second `/settle` carries a lifecycle payload with `payload.type` `capture` for the final amount, or `void` when the resource produced nothing to charge for.
+A facilitator MUST publish its encryption keys as a JWK Set [[RFC7517]] at the path `/.well-known/x402-card-keys` of the origin in `extra.facilitator`.
 
-`/verify` takes no part in the ordering. The `authorization` flow of the parent scheme, which relies on `/verify` before the resource and a `charge` after it, is not offered on cards, because the pre-resource check it relies on does not exist.
+This document does not require a specific key encryption algorithm. The facilitator selects the algorithm of each key, and the `alg` parameter of the key identifies it. A facilitator can therefore adopt a new algorithm without a change to this document.
 
-The resource server MAY capture during the request or later from durable state, as the parent scheme allows. Either way:
+Each key in the set MUST have the following properties:
 
-- the facilitator MUST scope `paymentId` to the authenticated merchant and the PSP named in `extra.psp`, and MUST bind it to the original authorization terms. A retry with the same `paymentId` and the same terms resumes the existing PSP intent instead of opening a second hold. Reusing the same `paymentId` with different authorization terms MUST be rejected;
-- the facilitator MUST void any authorization it will not capture, and at the latest at `captureDeadline`, since an open authorization blocks the buyer's funds. A hold nobody touches lapses at the issuer when the authorization expires. That lapse is the card equivalent of `reclaim` and needs no action from the client; and
-- the capture amount MUST NOT exceed the authorized amount. A capture for less releases the remainder of the hold.
+- The `use` parameter has the value `"enc"`.
+- The `kid` parameter has a value that no other key in the set uses.
+- The `alg` parameter identifies a public-key algorithm that the "JSON Web Signature and Encryption Algorithms" registry [[IANA-JOSE]] lists for JWE key management.
+- The algorithm resists chosen-ciphertext attacks.
+- The algorithm and the key length provide strong cryptography, as [[PCI-DSS]] defines that term.
 
-EXAMPLE `SettleResponse` for a successful `authorize`:
+For example, [[CARD-CHARGE]] encrypts network tokens with the algorithm `RSA-OAEP-256` [[RFC7518]]. A facilitator MAY publish keys for more than one algorithm. A facilitator that replaces an algorithm SHOULD publish keys for both algorithms until its wallets support the new one.
+
+Before a wallet encrypts a card, it MUST perform the following steps in order:
+
+1. The wallet checks that its trust policy permits it to send card data to the origin in `extra.facilitator`. The wallet MUST NOT infer this permission from the payment requirements or from a valid TLS certificate.
+2. The wallet retrieves the JWK Set from that origin over HTTPS, or reads it from its cache. The wallet MUST NOT follow a redirect to a different origin.
+3. The wallet finds the keys whose `kid` appears in `extra.keyIds`. If a cached set does not contain all of these keys, the wallet retrieves the set again.
+4. The wallet selects one of these keys. The key MUST have the properties that this section requires. The wallet MUST support the algorithm, and the security policy of the wallet MUST accept the algorithm and the key length.
+
+If any step fails, the wallet MUST NOT release the card. This document does not specify how a wallet establishes its trust policy.
+
+A facilitator that rotates a key MUST publish the new key before it lists that key in `keyIds`. The facilitator MUST continue to accept credentials that wallets encrypted to the previous key until those credentials expire. A facilitator MAY withdraw a compromised key immediately. It then rejects credentials encrypted to that key with the error `card_key_unavailable`.
+
+## 6. Payment Payload
+
+### 6.1. Payment Identifier
+
+The client MUST include a `paymentId` member in each payment payload. The `paymentId` identifies one payment from its authorization to its capture or void.
+
+The client MUST generate a new, unpredictable `paymentId` for each payment. The value MUST contain 16 to 128 characters from the set `A-Z`, `a-z`, `0-9`, `-`, and `_`.
+
+### 6.2. `encrypted-card` Payload
+
+For `encrypted-card`, the `payload` object contains the following members:
+
+- `paymentId`: REQUIRED. The payment identifier ([Section 6.1](#61-payment-identifier)).
+- `encryptedCard`: REQUIRED. A JWE in compact serialization [[RFC7516]].
+
+The following example shows the `payload` object:
+
+```json
+{
+  "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
+  "encryptedCard": "<compact JWE>"
+}
+```
+
+The wallet MUST create the JWE with the following protected header parameters:
+
+- `alg`: REQUIRED. The value MUST equal the `alg` parameter of the key that the wallet selected.
+- `enc`: REQUIRED unless the `alg` value specifies the content encryption. The value MUST be `"A256GCM"` [[RFC7518]].
+- `kid`: REQUIRED. The value MUST equal the `kid` parameter of the key that the wallet selected.
+
+The wallet also includes any header parameter that the `alg` value requires. The wallet MUST NOT include the `zip` parameter. The facilitator MUST NOT use a key or a URL that the header supplies.
+
+The JWE plaintext is a JSON object with the following members:
+
+- `pan`: REQUIRED. The card number or network token, as a string of 13 to 19 digits. The wallet does not indicate which of the two it sends.
+- `expiryMonth`: REQUIRED. The expiry month, as a string of two digits.
+- `expiryYear`: REQUIRED. The expiry year, as a string of four digits.
+- `proofType`: REQUIRED. The type of card proof. The value MUST appear in `extra.proofTypes`.
+- `cryptogram`: REQUIRED if `proofType` is `"cryptogram"`. The cryptogram that the card network issued for this transaction.
+- `eci`: OPTIONAL. The electronic commerce indicator that the card network returned with the cryptogram.
+- `cvv`: REQUIRED if `proofType` is `"cvv"`. The static or dynamic card verification code, as a string of three or four digits.
+- `programReferences`: OPTIONAL. An object with the references that a card network program requires with its token. Visa Intelligent Commerce and Mastercard Agent Pay are examples of such programs. The program defines the members of this object.
+- `threeDS`: OPTIONAL. The result of a 3-D Secure authentication ([Section 6.4](#64-cardholder-authentication)).
+- `paymentId`: REQUIRED. The value MUST equal `payload.paymentId`.
+- `requirementsHash`: REQUIRED. The hash of the payment requirements that the client accepted.
+- `exp`: REQUIRED. The Unix time, in seconds, at which the credential expires.
+
+The following example shows the plaintext for the payment requirements in [Section 4.2](#42-common-members):
+
+```json
+{
+  "pan": "<card number or network token>",
+  "expiryMonth": "12",
+  "expiryYear": "2029",
+  "proofType": "cryptogram",
+  "cryptogram": "<cryptogram>",
+  "eci": "05",
+  "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
+  "requirementsHash": "Inpm0Gj1MbXwA9ZX7ipMJ71BE8ny-L1p2khNBAtP1m0",
+  "exp": 1796904300
+}
+```
+
+To compute `requirementsHash`, the wallet performs the following steps:
+
+1. The wallet serializes the complete `accepted` object with the JSON Canonicalization Scheme [[RFC8785]].
+2. The wallet computes the SHA-256 digest of the result.
+3. The wallet encodes the digest as base64url without padding [[RFC4648]].
+
+The wallet MUST set `exp` to a time no later than the current time plus `maxTimeoutSeconds`.
+
+Many HTTP servers reject large header fields. The client SHOULD limit the encoded payment payload to 8 KiB.
+
+### 6.3. `token-reference` Payload
+
+For `token-reference`, the `payload` object contains the following members:
+
+- `paymentId`: REQUIRED. The payment identifier ([Section 6.1](#61-payment-identifier)).
+- `token`: REQUIRED. The token that the token provider issued to the client.
+
+The following example shows the `payload` object:
+
+```json
+{
+  "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
+  "token": "<token from the token provider>"
+}
+```
+
+The resource server can read the token. The token provider MUST restrict each token as follows:
+
+- The token is valid for one payment.
+- The token is valid only for the merchant that `extra.merchantReference` identifies.
+- The token is valid only for the currency of the payment and for an amount that does not exceed `amount`.
+- The token expires after a limited time.
+
+A client MUST NOT send a token that lacks any of these restrictions.
+
+### 6.4. Cardholder Authentication
+
+An issuer can require proof that the cardholder has completed an authentication. A wallet that has completed a 3-D Secure authentication [[EMV-3DS]] for the merchant, amount, and currency of the payment MAY include the result in the JWE plaintext. A wallet that knows that the issuer requires authentication SHOULD complete it before the client sends the payment.
+
+The `threeDS` object contains the following members:
+
+- `version`: REQUIRED. The version of the 3-D Secure protocol.
+- `authenticationValue`: REQUIRED. The authentication value that the issuer returned.
+- `eci`: REQUIRED. The electronic commerce indicator that the authentication returned.
+- `dsTransactionId`: REQUIRED. The transaction identifier that the directory server assigned.
+
+The facilitator MUST pass these values to the PSP without modification. The issuer validates them when it processes the authorization.
+
+If the issuer requires an authentication that the payment lacks, or rejects the authentication that the payment contains, the facilitator returns the error `card_authentication_required`. The client MAY then start a new payment with a new authentication result or select a different `accepts` entry.
+
+## 7. Settlement
+
+### 7.1. Authorize
+
+When the resource server receives a payment payload, it MUST check that `accepted` equals the payment requirements that it sent. The resource server MUST NOT take the amount, the currency, or the merchant from the client.
+
+The resource server then sends the payment payload to the `/settle` endpoint. It MUST NOT return the resource before the facilitator confirms the authorization.
+
+To process an authorization request, the facilitator MUST ensure the following, in order:
+
+1. The `accepted` object equals the `paymentRequirements` object that the resource server sent, and both conform to [Section 4](#4-payment-requirements). Otherwise, the facilitator returns `invalid_payment_requirements`.
+2. The payload contains the members that the `assetTransferMethod` requires. Otherwise, the facilitator returns `invalid_payload`.
+3. The facilitator has authenticated the resource server and has assigned `payTo` to it. Otherwise, the facilitator returns `card_merchant_not_recognized`.
+4. The resource server has not used the `paymentId` before. Otherwise, the facilitator returns `card_payment_id_used`.
+5. For `encrypted-card`, the facilitator holds the private key that `kid` identifies. Otherwise, the facilitator returns `card_key_unavailable`.
+6. For `encrypted-card`, the JWE and its plaintext meet all of the following conditions. Otherwise, the facilitator returns `card_credential_invalid`.
+   - The JWE header conforms to [Section 6.2](#62-encrypted-card-payload), and its `alg` parameter equals the `alg` parameter of the key.
+   - The JWE decrypts, and the plaintext conforms to [Section 6.2](#62-encrypted-card-payload).
+   - The `paymentId` in the plaintext equals `payload.paymentId`.
+   - The `requirementsHash` equals the hash that the facilitator computes from the `paymentRequirements` object that the resource server sent.
+   - The `exp` time is in the future and is no later than the current time plus `maxTimeoutSeconds`. The facilitator MAY allow up to 60 seconds of clock skew.
+   - No other payment has used the `cryptogram`.
+   - The PSP supports the program that `programReferences` describes.
+7. The card belongs to the card network in `network`. For `token-reference`, the facilitator performs this check only if the token provider reports the card network. Otherwise, the facilitator returns `card_network_mismatch`.
+8. The request does not exceed the rate limits of the facilitator ([Section 10.4](#104-card-testing)). Otherwise, the facilitator returns `card_rate_limited`.
+
+If a check fails, the facilitator MUST NOT perform the remaining checks or contact the PSP.
+
+If all checks succeed, the facilitator MUST record the `paymentId` as used in one atomic operation and then submit an authorization for `amount` to the PSP. If a concurrent request has already recorded the `paymentId`, the facilitator returns `card_payment_id_used`.
+
+For `token-reference`, if the token provider rejects the token, the facilitator returns `card_credential_invalid`. The client can then start a new payment with a new token.
+
+The facilitator MUST pass `programReferences` to the PSP without modification. The facilitator MUST NOT submit a network token as a card number.
+
+The facilitator MUST classify the transaction according to the rules of the card network. It MUST NOT infer from the use of x402, or from the presence of an agent, whether the cardholder or the merchant initiated the transaction. If the PSP supports an x402 indicator, the facilitator SHOULD set it.
+
+### 7.2. Capture and Void
+
+After a successful authorization, the resource server sends a capture request or a void request to the `/settle` endpoint. The resource server MAY send this request before or after it responds to the client.
+
+The `payload` object of the request contains the following members:
+
+- `type`: REQUIRED. The value MUST be `"capture"` or `"void"`.
+- `paymentId`: REQUIRED. The identifier of the authorized payment.
+- `amount`: REQUIRED if `type` is `"capture"`. The amount to capture, in minor units of the currency.
+
+The resource server sets `accepted` to the payment requirements of the authorized payment.
+
+The following example shows a `payload` object that captures 0.73 USD:
+
+```json
+{
+  "type": "capture",
+  "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
+  "amount": "73"
+}
+```
+
+To process a capture request or a void request, the facilitator MUST ensure the following, in order:
+
+1. The payload contains the members that this section requires. Otherwise, the facilitator returns `invalid_payload`.
+2. The facilitator has authenticated the resource server, and that resource server authorized the `paymentId` with the same `payTo`. Otherwise, the facilitator returns `card_payment_not_found`.
+3. The resource server has not captured or voided the payment. Otherwise, the facilitator returns `card_payment_closed`.
+4. For a capture, `amount` is greater than zero and does not exceed the authorized amount. Otherwise, the facilitator returns `card_invalid_capture_amount`.
+5. For a capture, the `captureDeadline` has not passed and the authorization has not expired. Otherwise, the facilitator returns `card_authorization_expired`.
+
+The resource server can capture or void a payment once. If the resource server captures less than the authorized amount, the facilitator MUST release the remainder.
+
+The resource server SHOULD void a payment as soon as it determines that it will not capture the payment. If the resource server neither captures nor voids a payment, the authorization expires and the issuer releases the funds. The client takes no action.
+
+This document does not define a refund operation. The merchant funds each refund and issues it through its PSP.
+
+### 7.3. Settlement Response
+
+The facilitator responds with a `SettlementResponse` object [[X402]]. This document defines the following members for card payments:
+
+- `transaction`: The identifier that the PSP assigned to the payment.
+- `amount`: The amount that the issuer authorized or that the facilitator captured, in minor units of the currency.
+
+The following example shows the response to a successful authorization:
 
 ```json
 {
@@ -207,270 +416,187 @@ EXAMPLE `SettleResponse` for a successful `authorize`:
 }
 ```
 
-`transaction` carries the PSP's charge or intent identifier and `amount` the amount held or captured, in minor units. A PSP that acknowledges a capture without confirming it is reported as `settlement_pending`, with the PSP identifier in `transaction`, as the core specification defines for a broadcast whose confirmation could not be established.
+If the facilitator cannot determine the outcome of an operation, it returns the error `settlement_pending` [[X402]]. The facilitator MUST NOT report an unknown outcome as a decline. The facilitator MUST determine the outcome with the PSP before it submits the same operation or a conflicting operation.
 
-### 4.6 Lifecycle payloads and server consent
+If a capture or a void fails, the authorization remains in effect. The facilitator MUST NOT report that it has released funds until the PSP confirms the release.
 
-`capture` and `void` have no client payload to build on. The resource server authors them and passes them to `POST /settle` with `payload.type` naming the operation, as the parent scheme requires.
+### 7.4. Duplicate Requests
 
-EXAMPLE Capture payload for a metered resource:
+The facilitator MUST NOT authorize a `paymentId` more than once, even if the first authorization failed or the facilitator uses a different PSP. To retry after a decline, the client MUST start a new payment with a new `paymentId` and a new credential.
+
+The facilitator MUST retain each `paymentId` until the resource server closes the payment and the credential expires.
+
+If the client receives no response, it MUST NOT assume that the issuer has not reserved funds.
+
+A client or resource server that needs to repeat a request SHOULD use the `payment-identifier` extension [[PAYMENT-ID]]. With that extension, the facilitator returns its earlier response to a repeated request. The extension identifies one request and its retries. The `paymentId` identifies one payment across its authorization, capture, and void.
+
+## 8. Facilitator Support
+
+A facilitator advertises its support for this binding in its `/supported` response. The facilitator MUST include one `kinds` entry for each card network that it supports.
+
+The `extra` object of each entry contains the following members:
+
+- `facilitator`: REQUIRED. The HTTPS origin of the facilitator.
+- `assetTransferMethods`: REQUIRED. An array of the methods that the facilitator supports.
+- `keyIds`: REQUIRED. A non-empty array of the identifiers of the current encryption keys.
+- `proofTypes`: REQUIRED. An array of the card proofs that the facilitator accepts.
+- `tokenProviders`: REQUIRED if the facilitator supports `token-reference`. An array of the token providers whose tokens the facilitator accepts.
+
+The following example shows a `/supported` response:
 
 ```json
 {
-  "x402Version": 2,
-  "accepted": { "scheme": "auth-capture", "network": "card:visa", "...": "..." },
-  "payload": {
-    "type": "capture",
-    "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
-    "amount": "73"
-  }
-}
-```
-
-**Table 4. Lifecycle payload fields**
-
-| Field | Required | Description |
-|---|---|---|
-| `type` | Yes | `capture` or `void` |
-| `paymentId` | Yes | the `paymentId` of the authorized payment |
-| `amount` | for `capture` | amount to capture in minor units, at most the authorized amount |
-
-The parent scheme requires the binding to authenticate that relayed lifecycle operations are consented to by the resource server. On cards there is no signature to check, so consent is the authenticated identity of the resource server on the settle request, through the credential the facilitator issued it at onboarding. The facilitator MUST refuse a lifecycle payload for a `paymentId` authorized under a different `payTo`.
-
-Each payment accepts one `capture` or one `void`, after which it is closed. A retried lifecycle settle with the same content is answered from the stored outcome instead of being submitted again. One with different content is rejected.
-
-Refunds are not relayed in this version. The resource server issues them through the PSP, against the `transaction` identifier, and funds them from its PSP balance. The facilitator is never a source of refund funds.
-
-### 4.7 Network identification of `x402` transactions
-
-The facilitator SHOULD identify each authorization to the network as an `x402` transaction, so that the network and the issuer can apply the policy and risk checks they define for it. The identifier travels either as a transaction-level indicator in the authorization message or through a merchant configuration reserved for `x402` traffic, whichever the PSP exposes.
-
-### 4.8 Network requirements of the parent scheme
-
-The `auth-capture` scheme lists eight things every network binding MUST specify. `Table 5` gives where this binding does so.
-
-**Table 5. Parent scheme requirements and where the card binding meets them**
-
-| Requirement | Card binding |
-|---|---|
-| Hold and settlement mechanism | PSP authorization, capture and void against the card network; the capture deadline is `captureDeadline` or the PSP's authorization validity (§4.5) |
-| Client authorization format | an opaque PSP token; the payment's identity is `paymentId` (§4.4) |
-| Operator model | the facilitator, through its PSP integration, drives every relayed operation; the resource server initiates `capture` and `void`; refunds run out of band at the PSP (§4.6) |
-| Server consent | authenticated identity of the resource server on each lifecycle settle (§4.6) |
-| Replay protection | one authorization, and then one `capture` or `void`, per authenticated merchant, PSP and `paymentId` (§4.5 and §4.6) |
-| Per-operation verification and settlement | amount ceilings and PSP calls (§4.5 and §4.6), decline classes (§7.3) |
-| Refund funding | the merchant's PSP balance, out of band (§4.6) |
-| Sync capture-and-void | a single `capture` for the final amount releases the remainder of the hold (§4.5) |
-
-### 4.9 Clarifying idempotency in spec vs extension
-
-`payload.paymentId` is required by this card binding. It identifies one logical payment across authorization, capture or void, and retries.
-
-[`payment-identifier`](../../extensions/payment_identifier.md) is a general, optional extension that resource servers or facilitators MAY support across their payment schemes. Its ID is an idempotency key for one request operation and its retries; it does not follow the payment through its lifecycle. Each lifecycle operation therefore uses a new extension ID while retaining the same `payload.paymentId`.
-
-| Operation | `payload.paymentId` | Extension ID, if included |
-| :---- | :---- | :---- |
-| Authorize \$1.00 | P | A |
-| Retry authorization | P | A |
-| Capture \$0.73 | P | B |
-| Retry capture | P | B |
-
-*P, A, and B are symbolic identifiers.*
-
-## 5 Client integration
-
-### 5.1 Registration and selection
-
-The application layer is unaffected by the addition of cards. Payment methods are scheme clients registered on the `x402Client`, so the calling code sees the same interface whichever rail ends up paying.
-
-EXAMPLE 1 Registration of the card scheme next to existing crypto schemes:
-
-```ts
-const client = x402Client.fromConfig({
-  schemes: [
-    { network: "eip155:*", client: new ExactEvmScheme(evmSigner) },
-    { network: "solana:*", client: new ExactSvmScheme(svmSigner) },
-    { network: "card:*",   client: new CardScheme({ vault, ui }) },
+  "kinds": [
+    {
+      "x402Version": 2,
+      "scheme": "auth-capture",
+      "network": "card:visa",
+      "extra": {
+        "facilitator": "https://facilitator.example",
+        "assetTransferMethods": ["encrypted-card", "token-reference"],
+        "keyIds": ["key-2026-12"],
+        "proofTypes": ["cryptogram", "cvv"],
+        "tokenProviders": ["vault.example"]
+      }
+    }
   ],
-});
-
-const payFetch = wrapFetchWithPayment(fetch, client);
-
-// Application code, identical whether a card or a chain pays:
-const res = await payFetch("https://api.example.com/report");
-```
-
-Selection between rails is declarative, so by default the client takes the first entry the server offered that it supports. A custom selector, for example, may route small amounts on-chain and larger purchases to the card.
-
-EXAMPLE 2 Amount-based routing between rails:
-
-```ts
-paymentRequirementsSelector: (v, reqs) =>
-  usdCents(reqs[0]) < 50n
-    ? reqs.find(isCrypto) ?? reqs[0]
-    : reqs.find(isCard) ?? reqs[0],
-```
-
-### 5.2 Scheme client
-
-`CardScheme` implements `SchemeNetworkClient` and registers under `card:*`. It takes a `vault` that returns a token the client already holds for a PSP, and a `ui` delegate for cardholder-present checkout. Either may be absent.
-
-EXAMPLE Core of the scheme client:
-
-```ts
-export class CardScheme implements SchemeNetworkClient {
-  readonly scheme = "auth-capture";
-
-  constructor(private deps: { vault?: CardTokenVault; ui?: CardUiDelegate }) {}
-
-  async createPaymentPayload(v: number, req: PaymentRequirements): Promise<PaymentPayloadResult> {
-    const paymentId = this.paymentIds.for(req);   // stable across retries of this payment
-
-    // A token already held for this PSP: card on file, wallet, network or agentic token.
-    const held = await this.deps.vault?.tokenFor(req.extra.psp, req);
-    if (held) return this.payloadFrom(v, req, { token: held, paymentId });
-
-    // Cardholder present. PSP hosted fields; the PAN goes browser -> PSP iframe,
-    // the client receives an opaque single-use token.
-    if (!this.deps.ui) throw new CardCheckoutUnavailable(req);
-    const tok = await this.deps.ui.collectPaymentMethod(req);   // unbounded async is permitted here
-    return this.payloadFrom(v, req, { token: tok.id, paymentId });
-  }
+  "extensions": ["payment-identifier"],
+  "signers": {}
 }
 ```
 
-NOTE: `PAYMENT-SIGNATURE` is an HTTP header, and header values reach access logs and proxies. The prohibition on card data in payloads is specified in §8.1.
+The resource server MUST copy `facilitator` and `keyIds` to its payment requirements without modification. The resource server MAY omit values from `proofTypes` but MUST NOT add values. For `token-reference`, the resource server sets `tokenProvider` to one of the values in `tokenProviders`.
 
-### 5.3 Payment flow
+## 9. Error Codes
 
-```mermaid
-sequenceDiagram
-    participant A as Client (card scheme client)
-    participant RS as Resource server
-    participant F as Facilitator (PSP adapter)
-    participant N as PSP / network / issuer
-    A->>RS: GET /resource
-    RS-->>A: 402, accepts includes auth-capture on card:visa, extra.psp stripe
-    A->>RS: retry with PAYMENT-SIGNATURE (token, paymentId)
-    RS->>F: POST /settle, client payload, settles as authorize
-    F->>N: authorization
-    alt declined
-        N-->>F: declined
-        F-->>RS: not settled, card_declined or card_authentication_required
-        RS-->>A: 402
-    else approved
-        N-->>F: approved, hold placed
-        F-->>RS: settled
-        RS->>RS: run the resource handler
-        RS->>F: POST /settle, payload.type capture, amount
-        F->>N: capture
-        RS-->>A: 200 + PAYMENT-RESPONSE with receipt
-    end
-```
+This document uses the error codes `invalid_payment_requirements`, `invalid_payload`, and `settlement_pending` from [[X402]]. It defines the following additional error codes:
 
-**Figure 2. Card payment flow**
+| Error Code | Description |
+|---|---|
+| `card_authentication_required` | The issuer requires cardholder authentication. |
+| `card_authorization_expired` | The authorization or the `captureDeadline` has expired. |
+| `card_credential_invalid` | The facilitator cannot decrypt or accept the credential. |
+| `card_declined` | The issuer or the PSP declined the authorization. |
+| `card_invalid_capture_amount` | The capture amount is zero or exceeds the authorized amount. |
+| `card_key_unavailable` | The facilitator does not hold the key that the wallet used. |
+| `card_merchant_not_recognized` | The facilitator has not assigned `payTo` to the resource server. |
+| `card_network_mismatch` | The card does not belong to the requested card network. |
+| `card_payment_closed` | The resource server has already captured or voided the payment. |
+| `card_payment_id_used` | The resource server has already used the `paymentId`. |
+| `card_payment_not_found` | The resource server has no authorized payment with the `paymentId`. |
+| `card_rate_limited` | The request exceeds a rate limit of the facilitator. |
 
-## 6 Server and facilitator
+The facilitator MUST return `card_declined` for each declined authorization, except when the issuer requires authentication. The facilitator MUST NOT include the decline reason, card data, or the PSP response in an error response.
 
-### 6.1 Route configuration
+## 10. Security Considerations
 
-EXAMPLE Mixed route configuration:
+### 10.1. PCI DSS Responsibilities
 
-```ts
-accepts: [
-  { scheme: "exact", network: "eip155:8453", payTo: PAY_TO_EVM, price: "$0.97", maxTimeoutSeconds: 60 },
-  { scheme: "auth-capture", network: "card:visa", payTo: "acct_1Nxyz",
-    price: "$1.00", maxTimeoutSeconds: 900,
-    extra: { psp: "stripe", paymentFlow: "escrow" } },
-]
-```
+PCI DSS [[PCI-DSS]] applies to entities that store, process, or transmit cardholder data. A facilitator that implements this scheme receives, decrypts, and transmits cardholder data, and is in scope of PCI DSS. The facilitator is responsible for its implementation, its PCI DSS assessment, the custody of its keys, and its service providers. A facilitator that delegates decryption to a service provider remains responsible for that provider. This document does not specify how the facilitator meets these responsibilities.
 
-Configuration order is preserved into `accepts[]`, and the default client selector takes the first supported entry. Surcharging consumer cards can be prohibited depending on jurisdiction.
+The wallet handles card data before it encrypts that data. The wallet provider is responsible for the security and the PCI DSS scope of the wallet.
 
-### 6.2 Facilitator requirements
+The agent and the resource server handle an encrypted card or a restricted token. This document does not determine whether either party is in scope of PCI DSS. Each party SHOULD confirm its scope with its assessor or acquirer.
 
-The complexity of card acceptance is mostly on the facilitator, by design. The client learns to present a token, and the resource server is unchanged. The PSP integration (idempotency, decline handling, webhook ingestion) is concentrated in the facilitator, which is where `x402` already places trust.
+### 10.2. Protection of Card Data
 
-A facilitator for a `card:<card-network>` network:
+The wallet MUST NOT disclose plaintext card data to the agent or to the resource server. The facilitator MUST NOT disclose its private keys to the agent, to the wallet, or to the resource server.
 
-- MUST scope `paymentId` to the authenticated merchant and PSP, bind it to the original authorization terms, and deduplicate authorization retries (§4.5);
-- MUST authenticate the resource server on every lifecycle settle and bind lifecycle payloads to the payment's `payTo` (§4.6);
-- MUST void any authorization it will not capture (§4.5);
-- MUST rate-limit authorizations and collapse hard-decline detail (§8.2); and
-- SHOULD identify each authorization to the network as an `x402` transaction (§4.7).
+HTTP servers and proxies often log header fields, and a header field can carry the payment payload. An implementation MUST NOT write the `encryptedCard` value or the `token` value to logs, traces, or retry queues.
 
-EXAMPLE `/supported` entry:
+After the authorization, the facilitator MUST NOT retain the `cvv` or a JWE that contains it.
 
-```json
-{
-  "x402Version": 2,
-  "scheme": "auth-capture",
-  "network": "card:visa",
-  "extra": { "psps": ["stripe", "adyen"] }
-}
-```
+A payment does not convey consent to store a card. The facilitator MUST NOT use a card for another payment unless the cardholder has agreed to that use by other means.
 
-`extra.psps` lists the PSPs the facilitator can authorize through on that card network.
+### 10.3. Key Substitution and Replay
 
-### 6.3 Error codes
+A malicious resource server can place its own origin in `extra.facilitator` to obtain card data. A wallet prevents this attack when it applies its trust policy before it retrieves a key ([Section 5](#5-facilitator-encryption-keys)).
 
-In addition to the protocol codes of the core specification, this binding defines:
+A malicious resource server can also attempt to reuse a credential, to increase the amount, or to present the credential for another merchant. The `requirementsHash` binds the credential to one set of payment requirements. The `paymentId` and `exp` members limit the credential to one payment and a short period.
 
-- **`card_declined`**: the issuer refused the authorization. The facilitator returns this single code for every hard decline (§7.3 and §8.2)
-- **`card_authentication_required`**: the issuer requires cardholder authentication that this version cannot carry out in the exchange (§7.2)
+The `requirementsHash` does not show that the client intended to pay the stated amount. The client SHOULD check the merchant and the amount before it asks the wallet for a credential.
 
-## 7 Card-specific considerations
+### 10.4. Card Testing
 
-### 7.1 Wallets
+An attacker can send stolen card numbers to a resource server to learn which cards an issuer approves. The facilitator MUST limit the rate of authorizations for each card and for each resource server. The facilitator MUST follow the retry limits of the card networks, and a new `paymentId` MUST NOT reset those limits.
 
-Apple Pay and Google Pay collapse tokenization and authentication into one sheet when the cardholder is present. The sheet needs a user gesture and a merchant domain registered with the PSP in advance, which the `402` response cannot carry. What reaches the binding is a PSP token like any other.
+The facilitator does not receive the network address of the client. A resource server SHOULD limit the rate of payment attempts from each client.
 
-### 7.2 Cardholder authentication
+### 10.5. Cryptographic Algorithms
 
-An issuer may condition an authorization on cardholder authentication. In the EU, PSD2 SCA makes this a common outcome rather than an edge case. This version defines no challenge round trip inside the `402` loop. When the issuer requires authentication, the authorization fails with `card_authentication_required` and no hold is placed. The client may pick another `accepts[]` entry, or obtain a new token while the cardholder is present, so that the PSP SDK can authenticate them during checkout.
+Cryptanalysis can weaken an algorithm after an operator deploys it. An implementation SHOULD permit its operator to add, disable, and replace key encryption algorithms without a change to its code. [[RFC7696]] provides guidance on algorithm agility.
 
-A challenge round trip over the `402` loop is proposed as a follow-up (§9).
+An attacker can record an encrypted card and decrypt it after the algorithm fails. A card number remains valid for years, but a cryptogram is valid for one transaction. A wallet SHOULD select an algorithm that resists attacks by quantum computers if `extra.keyIds` identifies a key for one. A facilitator SHOULD replace its keys regularly. It SHOULD destroy each private key after the last credential that a wallet encrypted to that key expires.
 
-### 7.3 Decline handling and retry limits
+The wallet relies on TLS to authenticate the JWK Set. An attacker who can forge a certificate for the facilitator can replace the keys and obtain card data. The facilitator and the wallet MUST follow the recommendations for TLS in BCP 195 [[RFC9325]]. A wallet MAY also pin the keys of each facilitator that its trust policy permits.
 
-Card errors divide into soft declines (retriable with backoff), hard declines (not retriable) and authentication required. Retry limits are card-network rules with fines attached, hence retry classes belong in the binding specification rather than in application code. The facilitator MUST NOT resubmit a hard-declined authorization for the same `paymentId`, and MUST cap soft-decline retries per payment at the lower of the PSP's limit and the network's rule for the transaction type.
+This document specifies AES-256-GCM for content encryption and SHA-256 for `requirementsHash`, because the wallet and the facilitator do not negotiate these algorithms.
 
-## 8 Security considerations
+## 11. References
 
-### 8.1 Cardholder data and PCI DSS scope
+### 11.1. Normative References
 
-Payloads MUST NOT contain the PAN, the CVC or track data; the payload carries PSP tokens and references only. `PAYMENT-SIGNATURE` is an HTTP header, and hence can easily reach access logs, proxies and monitoring. A single leaked PAN would contaminate every log pipeline on the path. Facilitators SHOULD reject payloads containing Luhn-valid 13- to 19-digit strings as defense in depth.
+- **\[AUTH-CAPTURE\]** x402 Foundation, ["Scheme: auth-capture"](./scheme_auth_capture.md).
+- **\[CAIP-2\]** Chain Agnostic Standards Alliance, ["Blockchain ID Specification"](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-2.md).
+- **\[EMV-3DS\]** EMVCo, ["EMV 3-D Secure Protocol and Core Functions Specification"](https://www.emvco.com/emv-technologies/3-d-secure/).
+- **\[IANA-JOSE\]** IANA, ["JSON Object Signing and Encryption (JOSE)"](https://www.iana.org/assignments/jose/).
+- **\[ISO-4217\]** ISO, ["Codes for the representation of currencies"](https://www.iso.org/iso-4217-currency-codes.html), ISO 4217.
+- **\[PAYMENT-ID\]** x402 Foundation, ["Extension: payment-identifier"](../../extensions/payment_identifier.md).
+- **\[PCI-DSS\]** PCI Security Standards Council, ["Payment Card Industry Data Security Standard (PCI DSS)"](https://www.pcisecuritystandards.org/standards/pci-dss/).
+- **\[RFC2119\]** Bradner, S., ["Key words for use in RFCs to Indicate Requirement Levels"](https://www.rfc-editor.org/rfc/rfc2119), BCP 14, RFC 2119, March 1997.
+- **\[RFC4648\]** Josefsson, S., ["The Base16, Base32, and Base64 Data Encodings"](https://www.rfc-editor.org/rfc/rfc4648), RFC 4648, October 2006.
+- **\[RFC7516\]** Jones, M. and J. Hildebrand, ["JSON Web Encryption (JWE)"](https://www.rfc-editor.org/rfc/rfc7516), RFC 7516, May 2015.
+- **\[RFC7517\]** Jones, M., ["JSON Web Key (JWK)"](https://www.rfc-editor.org/rfc/rfc7517), RFC 7517, May 2015.
+- **\[RFC7518\]** Jones, M., ["JSON Web Algorithms (JWA)"](https://www.rfc-editor.org/rfc/rfc7518), RFC 7518, May 2015.
+- **\[RFC8174\]** Leiba, B., ["Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/rfc/rfc8174), BCP 14, RFC 8174, May 2017.
+- **\[RFC8785\]** Rundgren, A., Jordan, B., and S. Erdtman, ["JSON Canonicalization Scheme (JCS)"](https://www.rfc-editor.org/rfc/rfc8785), RFC 8785, June 2020.
+- **\[RFC9325\]** Sheffer, Y., Saint-Andre, P., and T. Fossati, ["Recommendations for Secure Use of Transport Layer Security (TLS) and Datagram Transport Layer Security (DTLS)"](https://www.rfc-editor.org/rfc/rfc9325), BCP 195, RFC 9325, November 2022.
+- **\[X402\]** x402 Foundation, ["x402 Protocol Specification, Version 2"](../../x402-specification-v2.md).
 
-PCI DSS scope follows the data flow. `Table 6` lists the resulting posture per party.
+### 11.2. Informative References
 
-**Table 6. PCI DSS scope per party**
+- **\[CARD-CHARGE\]** Visa, ["Card Network Charge Intent for HTTP Payment Authentication"](https://paymentauth.org/draft-card-charge-00.html), Internet-Draft, draft-card-charge-00.
+- **\[RFC7696\]** Housley, R., ["Guidelines for Cryptographic Algorithm Agility and Selecting Mandatory-to-Implement Algorithms"](https://www.rfc-editor.org/rfc/rfc7696), BCP 201, RFC 7696, November 2015.
 
-| Party | Card data seen | PCI DSS posture |
+## Appendix A. Use Cases
+
+This appendix is informative.
+
+| Use Case | Steps That This Document Covers | Steps Outside This Document |
 |---|---|---|
-| Resource server | none, only tokens (and receipts) | SAQ A |
-| x402 client library | none, tokens only | outside the CDE |
-| Facilitator | tokens and charge ids | outside cardholder-data scope while token-only; a facilitator that proxies PANs becomes a PCI service provider requiring a full assessment |
-| PSP | PAN | Level 1 service provider |
+| A wallet that holds a card makes a one-time payment. | The client pays with `encrypted-card`. The client does not need an account with the merchant. | The wallet enrolls the card with a card network program. |
+| An agent that cannot handle card data makes a one-time payment. | The client pays with `token-reference`. | The shopper enters the card on a page that the token provider hosts. The token provider issues a token to the client. |
+| A shopper pays and saves the card. | The client pays with either method. | The shopper consents to storage, and the merchant or the token provider stores the card. |
+| A shopper or an agent pays with a saved card. | The client pays with either method, a new `paymentId`, and a new credential. | The wallet or the token provider authenticates the agent and enforces spending limits. |
+| A shopper starts a subscription. | The client makes the first payment with either method. | The shopper agrees to the recurring terms with the merchant. |
+| A merchant charges a later subscription period. | None. | The merchant charges the stored card through its PSP. |
+| An issuer requires authentication. | The facilitator returns `card_authentication_required`. The client starts a new payment that includes `threeDS`. | The issuer challenges the cardholder. |
+| An authorization fails, or the merchant cannot deliver. | The client starts a new payment after a decline. The facilitator returns `settlement_pending` for an unknown outcome. The resource server voids a payment that it cannot fulfill. | The merchant refunds a captured payment through its PSP. |
 
-### 8.2 Abuse resistance
-
-For on-chain transactions the `/verify` check costs nothing, but with cards the check before the resource runs reaches a real issuer, holds the buyer's funds and counts against the merchant's fraud ratios. The facilitator MUST rate-limit authorizations by card fingerprint and IP, MUST collapse hard-decline detail into `card_declined`, and MUST NOT authorize a single-use token more than once.
-
-## 9 Follow-up proposals
-
-The following were drafted in earlier revisions of this document and are left out of this version. Each can be proposed separately on top of the base binding, as an extension or as an additional binding.
-
-- **Credential provenance and delegated authority.** Telling the PSP, the network and the issuer where the token comes from (single-use, card on file, agentic token), who initiated the payment, and a reference to the cardholder's mandate when they require one.
-- **Micropayments.** A card binding of `batch-settlement`, with a facilitator ledger that accumulates charges below one minor unit and captures whole minor units per billing cycle.
-- **`step-up-challenge`.** A corrective `402` carrying the issuer's challenge, and a retry that resumes the same payment.
-- **`payment-events`.** A facilitator-to-resource-server channel for the card tail of `Figure 1`: payouts, refunds and dispute outcomes.
-- **Statement descriptor and line items.** A merchant-chosen dynamic descriptor and Level 2/3 consumption data on the capture.
-- **Relayed refunds and multiple captures.** `refund` as a relayed lifecycle payload, and more than one `capture` per authorization where the network allows it.
-
-## Version History
+## Appendix B. Document History
 
 | Version | Date | Changes | Authors |
 |---|---|---|---|
-| 0.3.0 | 2026-11-16 | Hardened and clarified idempotency without changing the binding: distinguished lifecycle-wide `payload.paymentId` from the per-operation `payment-identifier` extension and scoped replay protection to the authenticated merchant and PSP | @CarsonRoscoe |
-| 0.2.0 | 2026-10-06 | Reduced to the base binding. `network` stays CAIP-2 with the PSP in `extra.psp`; the payload is the token and a `paymentId`; refunds run at the PSP. Provenance, micropayments, step-up and payment events move to follow-ups (§9) | @stefanoamorelli |
-| 0.1.0 | 2026-08-08 | Initial draft | @stefanoamorelli |
+| 0.4.0 | 2026-12-10 | Added the `encrypted-card` and `token-reference` methods, facilitator key discovery, 3-D Secure results, ordered checks, error codes, use cases, and the PCI DSS notice. Required facilitators to reject duplicate requests. Removed the open items, the SDK examples, the follow-up list, and the requirement for a specific key encryption algorithm. | Stefano Amorelli, Carson Roscoe, Steve Reis, Surya Naragani |
+| 0.3.0 | 2026-11-16 | Separated the `paymentId` of a payment from the `payment-identifier` of a request. | Carson Roscoe |
+| 0.2.0 | 2026-10-06 | Reduced the document to the base binding. | Stefano Amorelli |
+| 0.1.0 | 2026-08-08 | Published the initial draft. | Stefano Amorelli |
+
+[AUTH-CAPTURE]: ./scheme_auth_capture.md
+[CAIP-2]: https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-2.md
+[CARD-CHARGE]: https://paymentauth.org/draft-card-charge-00.html
+[EMV-3DS]: https://www.emvco.com/emv-technologies/3-d-secure/
+[IANA-JOSE]: https://www.iana.org/assignments/jose/
+[ISO-4217]: https://www.iso.org/iso-4217-currency-codes.html
+[PAYMENT-ID]: ../../extensions/payment_identifier.md
+[PCI-DSS]: https://www.pcisecuritystandards.org/standards/pci-dss/
+[RFC2119]: https://www.rfc-editor.org/rfc/rfc2119
+[RFC4648]: https://www.rfc-editor.org/rfc/rfc4648
+[RFC7516]: https://www.rfc-editor.org/rfc/rfc7516
+[RFC7517]: https://www.rfc-editor.org/rfc/rfc7517
+[RFC7518]: https://www.rfc-editor.org/rfc/rfc7518
+[RFC7696]: https://www.rfc-editor.org/rfc/rfc7696
+[RFC8174]: https://www.rfc-editor.org/rfc/rfc8174
+[RFC8785]: https://www.rfc-editor.org/rfc/rfc8785
+[RFC9325]: https://www.rfc-editor.org/rfc/rfc9325
+[X402]: ../../x402-specification-v2.md
