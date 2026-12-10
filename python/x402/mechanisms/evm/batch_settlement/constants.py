@@ -31,10 +31,7 @@ DEFAULT_SETTLE_INTERVAL_SECS = 120
 DEFAULT_REFUND_INTERVAL_SECS = 180
 DEFAULT_MAX_CLAIMS_PER_BATCH = 100
 
-# Bounds for the post-transaction channel-state polling loops in refund.py and
-# deposit.py, which re-read onchain state until it reflects a just-confirmed
-# change (a pending-withdrawal cancellation or a deposit balance increase).
-# Shared so both call sites stay in lockstep.
+# Channel-state poll window and interval, in seconds.
 CHANNEL_STATE_POLL_S = 2.0
 CHANNEL_STATE_POLL_INTERVAL_S = 0.15
 

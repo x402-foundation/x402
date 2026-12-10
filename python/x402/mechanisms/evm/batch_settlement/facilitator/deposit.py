@@ -215,8 +215,8 @@ def _deposit_settlement_cache_key(
 ) -> str:
     """Return the unique-per-payload key used to key the PendingSettlementStore.
 
-    Scopes the authorization signature for the transfer method resolved from `requirements`
-    (matching Go/TS), not just whichever authorization field happens to be present, so a
+    Scopes the authorization signature for the transfer method resolved from `requirements`,
+    not just whichever authorization field happens to be present, so a
     payload carrying both shapes keys on the one requirements actually selected, to the
     network and channel. The channel scope keeps a payload that reuses another channel's
     authorization signature from hitting or evicting that channel's pending entry. Returns ""
@@ -411,11 +411,8 @@ def settle_deposit(
                         network,
                         payer,
                     )
-            # Remove before reconciling (rather than after) so a
-            # concurrent retry of the same payload misses here instead of
-            # also reconciling: it falls through to the normal broadcast
-            # path, which independently rejects it as an on-chain replay
-            # (nonce already consumed).
+            # Delete before reconciling so a concurrent retry misses the entry and fails
+            # as an onchain replay (the authorization nonce is already consumed).
             pending_store.delete(cache_key)
             receipt_waiter = _resolve_deposit_receipt_wait_signer(
                 signer, payment, payload, requirements, context
