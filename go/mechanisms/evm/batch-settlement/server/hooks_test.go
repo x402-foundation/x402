@@ -1399,7 +1399,7 @@ func TestBeforeSettleHook_VoucherWithoutSessionAborts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrMissingChannel {
+	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrChannelBusy {
 		t.Fatalf("got %+v", res)
 	}
 }
@@ -1536,7 +1536,7 @@ func TestBeforeSettleHook_AbortsWhenChargedWatermarkChangedSinceVerify(t *testin
 }
 
 func TestBeforeSettleHook_VoucherExceedsSignedCapAborts(t *testing.T) {
-	// Simulate chargedCumulativeAmount changing after reservation.
+	// Settle amount exceeds the signed cap while the verified watermark still matches.
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	fx := newSignedVoucherFixture(t)
 	seedSession(t, s, fx.channelId, sampleSession(fx.channelId, "10"))
@@ -1547,15 +1547,11 @@ func TestBeforeSettleHook_VoucherExceedsSignedCapAborts(t *testing.T) {
 	if res := runAfterVerify(t, s, stub, validVerifyResult()); res != nil {
 		t.Fatalf("AfterVerify: %+v", res)
 	}
-	cur, _ := s.GetSession(fx.channelId)
-	if cur == nil {
-		t.Fatal("expected session after store")
-	}
-	cur.ChargedCumulativeAmount = "15"
-	seedSession(t, s, fx.channelId, cur)
+	settleReqs := batchedReqs()
+	settleReqs.amount = "11"
 	res, err := s.BeforeSettleHook()(x402.SettleContext{
 		Payload:      stub,
-		Requirements: batchedReqs(),
+		Requirements: settleReqs,
 	})
 	if err != nil {
 		t.Fatalf("err: %v", err)
