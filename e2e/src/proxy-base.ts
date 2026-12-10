@@ -88,9 +88,17 @@ export abstract class BaseProxy {
         // If process exits during startup with non-zero code, reject
         if (code !== 0 && !resolved) {
           resolved = true;
+          const stderrTail = stderr.trim();
           const errorMsg = `Process exited with code ${code} during startup`;
           errorLog(`[${this.directory}] ${errorMsg}`);
-          reject(new Error(errorMsg));
+          if (stderrTail) {
+            errorLog(`[${this.directory}] stderr:\n${stderrTail}`);
+          }
+          reject(
+            new Error(
+              stderrTail ? `${errorMsg}\n${stderrTail}` : errorMsg,
+            ),
+          );
         } else if (code !== 0) {
           // Already resolved, just log for debugging
           errorLog(`[${this.directory}] Process exited with code ${code}`);
