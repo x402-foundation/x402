@@ -264,7 +264,6 @@ export async function finishDistribution(
       );
       // A sealed payout can also refund the payer or sweep treasury funds.
       // Balance evidence cannot separate those legs when beneficiaries alias.
-      const swept: PreparedDistribution[] = [];
       for (const item of prepared) {
         const [escrow] = await findAssociatedTokenPda({
           mint: address(requirements.asset),
@@ -273,7 +272,6 @@ export async function finishDistribution(
         });
         const escrowIndex = keys.indexOf(escrow);
         if (escrowIndex < 0) continue; // Already paid channel omitted from this sweep.
-        swept.push(item);
         const closed = !evidence.meta.postTokenBalances.some(
           balance => balance.accountIndex === escrowIndex,
         );

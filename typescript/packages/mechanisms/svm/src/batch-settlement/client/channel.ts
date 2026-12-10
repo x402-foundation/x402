@@ -257,9 +257,7 @@ export async function buildDepositPayload(args: BuildDepositArgs): Promise<Built
     ...(args.salt !== undefined ? { salt: args.salt } : {}),
     tokenProgram: args.tokenProgram,
     transactionVersion: args.transactionVersion,
-    ...(args.computeUnitPriceMicroLamports !== undefined
-      ? { computeUnitPriceMicroLamports: args.computeUnitPriceMicroLamports }
-      : {}),
+    computeUnitPriceMicroLamports: args.computeUnitPriceMicroLamports,
   });
   const channelConfig: BatchChannelConfig = {
     openSlot: Number(open.openSlot),

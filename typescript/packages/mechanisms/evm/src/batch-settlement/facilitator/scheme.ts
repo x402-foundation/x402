@@ -534,7 +534,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
     if (!this.delegatedAuth || claimPayload.claims.length === 0) {
       return undefined;
     }
-    let uniqueChannels: Map<string, string> | undefined;
+    const uniqueChannels = new Map<string, string>();
     let firstChecked: { channelId: `0x${string}`; payer: string; amount: string } | undefined;
 
     for (const claim of claimPayload.claims) {
@@ -557,14 +557,13 @@ export class BatchSettlementEvmScheme implements SchemeNetworkFacilitator {
           amount: claim.totalClaimed,
         };
       }
-      uniqueChannels ??= new Map<string, string>();
       const key = channelId.toLowerCase();
       if (!uniqueChannels.has(key)) {
         uniqueChannels.set(key, channelId);
       }
     }
 
-    if (!firstChecked || !uniqueChannels) {
+    if (!firstChecked) {
       return undefined;
     }
 
