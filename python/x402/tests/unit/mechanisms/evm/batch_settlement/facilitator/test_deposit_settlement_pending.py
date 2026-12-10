@@ -444,7 +444,16 @@ class TestDepositPendingSettlementStoreTerminalVerifyFailure:
 class TestDepositSettlementCacheKey:
     def test_uses_erc3009_signature_when_present(self):
         payload = _deposit_payload(signature="0x" + "77" * 65)
-        assert _deposit_settlement_cache_key(payload, _requirements()) == "0x" + "77" * 65
+        assert _deposit_settlement_cache_key(payload, _requirements()) == (
+            f"batch-settlement-deposit:{NETWORK}:{CHANNEL_ID}:" + "0x" + "77" * 65
+        )
+
+    def test_scopes_the_same_signature_to_its_channel(self):
+        other = _deposit_payload()
+        other.voucher.channel_id = "0x" + "cd" * 32
+        assert _deposit_settlement_cache_key(
+            _deposit_payload(), _requirements()
+        ) != _deposit_settlement_cache_key(other, _requirements())
 
     def test_empty_when_no_authorization_signature_available(self):
         payload = _deposit_payload()
@@ -487,4 +496,6 @@ class TestDepositSettlementCacheKey:
             extra={"assetTransferMethod": "permit2"},
         )
 
-        assert _deposit_settlement_cache_key(payload, requirements) == "0x" + "88" * 65
+        assert _deposit_settlement_cache_key(payload, requirements) == (
+            f"batch-settlement-deposit:{NETWORK}:{CHANNEL_ID}:" + "0x" + "88" * 65
+        )

@@ -11,6 +11,13 @@ from .channel import (
     raise_withdraw_requested_at,
     rethrow_lock_implementation_error,
 )
+from .delegated_auth import (
+    DelegatedAuthBatchGetter,
+    DelegatedAuthBinding,
+    DelegatedAuthIdentityConflictError,
+    DelegatedAuthStore,
+    InMemoryDelegatedAuthStore,
+)
 from .file_storage import FileChannelStorage, FileChannelStorageOptions
 
 __all__ = [
@@ -19,9 +26,14 @@ __all__ = [
     "ChannelStorage",
     "ChannelUpdate",
     "ChannelUpdateResult",
+    "DelegatedAuthBatchGetter",
+    "DelegatedAuthBinding",
+    "DelegatedAuthIdentityConflictError",
+    "DelegatedAuthStore",
     "FileChannelStorage",
     "FileChannelStorageOptions",
     "InMemoryChannelStorage",
+    "InMemoryDelegatedAuthStore",
     "is_channel_lock_storage",
     "raise_withdraw_requested_at",
     "rethrow_lock_implementation_error",

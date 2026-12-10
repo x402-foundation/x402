@@ -37,6 +37,7 @@ from ..constants import BATCH_SETTLEMENT_ADDRESS
 from ..errors import (
     ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED,
     ERR_CUMULATIVE_EXCEEDS_BALANCE,
+    ERR_DELEGATED_SETTLE_UNAUTHENTICATED,
     ERR_DEPOSIT_PAYLOAD,
     ERR_DEPOSIT_SIMULATION_FAILED,
     ERR_DEPOSIT_TRANSACTION_FAILED,
@@ -52,6 +53,15 @@ from ..errors import (
 from ..receipt_events import DepositedEvent, find_channel_events
 from ..types import ChannelState, DepositPayload
 from ..utils import coerce_bytes32
+from .delegated_auth import (
+    DelegatedDepositBinding,
+    bind_delegated_auth_for_deposit,
+    check_delegated_channel_binding,
+    deposit_may_have_landed,
+    deposit_open_token,
+    failed_settle_response,
+    revert_delegated_binding,
+)
 from .deposit_eip3009 import (
     build_eip3009_deposit_collector_data,
     get_eip3009_deposit_collector_address,
@@ -188,22 +198,43 @@ def verify_deposit(
     )
 
 
+def is_verify_extra_channel_open(extra: dict[str, Any] | None) -> bool:
+    """Whether a `verify_deposit` response's `extra` describes an already-open channel."""
+    if not extra:
+        return False
+    for key in ("balance", "totalClaimed", "refundNonce"):
+        value = extra.get(key)
+        if isinstance(value, str) and value.isdecimal() and int(value) > 0:
+            return True
+    withdraw_requested_at = extra.get("withdrawRequestedAt")
+    return isinstance(withdraw_requested_at, int) and withdraw_requested_at != 0
+
+
 def _deposit_settlement_cache_key(
     payload: DepositPayload, requirements: PaymentRequirements
 ) -> str:
     """Return the unique-per-payload key used to key the PendingSettlementStore.
 
-    Uses the authorization signature for the transfer method resolved from `requirements`
+    Scopes the authorization signature for the transfer method resolved from `requirements`
     (matching Go/TS), not just whichever authorization field happens to be present, so a
-    payload carrying both shapes keys on the one requirements actually selected. Returns ""
+    payload carrying both shapes keys on the one requirements actually selected, to the
+    network and channel. The channel scope keeps a payload that reuses another channel's
+    authorization signature from hitting or evicting that channel's pending entry. Returns ""
     when that authorization is absent (malformed payload), disabling the pending-settlement
     fast path — the normal broadcast path still runs and surfaces the validation error.
     """
-    assert payload.deposit is not None
+    assert payload.deposit is not None and payload.voucher is not None
     auth = payload.deposit.authorization
     if _resolve_deposit_transfer_method(payload, requirements) == "permit2":
-        return auth.permit2_authorization.signature if auth.permit2_authorization else ""
-    return auth.erc3009_authorization.signature if auth.erc3009_authorization else ""
+        signature = auth.permit2_authorization.signature if auth.permit2_authorization else ""
+    else:
+        signature = auth.erc3009_authorization.signature if auth.erc3009_authorization else ""
+    if not signature:
+        return ""
+    return (
+        f"batch-settlement-deposit:{requirements.network!s}:"
+        f"{payload.voucher.channel_id.lower()}:{signature}"
+    )
 
 
 def _resolve_deposit_receipt_wait_signer(
@@ -333,12 +364,16 @@ def settle_deposit(
     allowed_factories: list[str] | None = None,
     data_suffix: str | None = None,
     pending_store: PendingSettlementStore | None = None,
+    delegated: DelegatedDepositBinding | None = None,
 ) -> SettleResponse:
     """Verify then execute a deposit onchain via the appropriate collector.
 
     pending_store: Optional store letting a retried settle for the same deposit
         authorization reconcile against an already-broadcast transaction instead of
         re-verifying and re-broadcasting (see settlement_pending).
+    delegated: Optional caller identity bound to the channel before the deposit is
+        broadcast. A binding this call created is reverted when the deposit definitively
+        fails, and kept when it may have landed.
     """
     assert payload.channel_config is not None and payload.voucher is not None
     assert payload.deposit is not None
@@ -353,29 +388,56 @@ def settle_deposit(
     # re-broadcasting (which would revert on replay — the authorization's nonce/signature
     # has already been consumed onchain).
     cache_key = ""
-    if pending_store is not None:
+    if pending_store is not None or delegated is not None:
         cache_key = _deposit_settlement_cache_key(payload, requirements)
-        if cache_key:
-            cached_tx_hash = pending_store.get(cache_key)
-            if cached_tx_hash is not None:
-                # Remove before reconciling (rather than after) so a
-                # concurrent retry of the same payload misses here instead of
-                # also reconciling: it falls through to the normal broadcast
-                # path, which independently rejects it as an on-chain replay
-                # (nonce already consumed).
-                pending_store.delete(cache_key)
-                receipt_waiter = _resolve_deposit_receipt_wait_signer(
-                    signer, payment, payload, requirements, context
-                )
-                return _reconcile_pending_deposit(
-                    receipt_waiter,
-                    signer,
-                    payload,
+    if pending_store is not None and cache_key:
+        cached_tx_hash = pending_store.get(cache_key)
+        if cached_tx_hash is not None:
+            if delegated is not None:
+                auth_err = check_delegated_channel_binding(
+                    delegated.store,
+                    voucher.channel_id,
                     network,
-                    cached_tx_hash,
-                    pending_store,
-                    cache_key,
+                    delegated.caller_identity,
+                    True,
+                    True,
                 )
+                if auth_err:
+                    return failed_settle_response(
+                        auth_err,
+                        "delegated deposit reconcile is unauthenticated"
+                        if auth_err == ERR_DELEGATED_SETTLE_UNAUTHENTICATED
+                        else auth_err,
+                        network,
+                        payer,
+                    )
+            # Remove before reconciling (rather than after) so a
+            # concurrent retry of the same payload misses here instead of
+            # also reconciling: it falls through to the normal broadcast
+            # path, which independently rejects it as an on-chain replay
+            # (nonce already consumed).
+            pending_store.delete(cache_key)
+            receipt_waiter = _resolve_deposit_receipt_wait_signer(
+                signer, payment, payload, requirements, context
+            )
+            reconciled = _reconcile_pending_deposit(
+                receipt_waiter,
+                signer,
+                payload,
+                network,
+                cached_tx_hash,
+                pending_store,
+                cache_key,
+            )
+            if (
+                delegated is not None
+                and not reconciled.success
+                and not deposit_may_have_landed(reconciled)
+            ):
+                revert_delegated_binding(
+                    delegated, voucher.channel_id, network, deposit_open_token(cache_key)
+                )
+            return reconciled
 
     verified = verify_deposit(signer, payment, payload, requirements, context, allowed_factories)
     if not verified.is_valid:
@@ -391,6 +453,8 @@ def settle_deposit(
         )
 
     receipt_waiter = signer
+    open_token = ""
+    should_revert_binding = False
     try:
         execution = _resolve_deposit_execution(signer, payment, payload, requirements, context)
         if isinstance(execution, VerifyResponse):
@@ -403,6 +467,30 @@ def settle_deposit(
                 network=network,
                 payer=execution.payer,
             )
+
+        # A deposit onto an already-open channel is a top-up and must come from the bound
+        # caller. A brand-new channel is bound to the caller before anything is broadcast.
+        if delegated is not None and is_verify_extra_channel_open(verified.extra):
+            auth_err = check_delegated_channel_binding(
+                delegated.store, voucher.channel_id, network, delegated.caller_identity, True, True
+            )
+            if auth_err:
+                return failed_settle_response(
+                    auth_err,
+                    "delegated deposit settle is unauthenticated"
+                    if auth_err == ERR_DELEGATED_SETTLE_UNAUTHENTICATED
+                    else auth_err,
+                    network,
+                    payer,
+                )
+        elif delegated is not None:
+            open_token = deposit_open_token(cache_key)
+            bound = bind_delegated_auth_for_deposit(
+                delegated, open_token, voucher.channel_id, network, payer, config.receiver
+            )
+            if isinstance(bound, SettleResponse):
+                return bound
+            should_revert_binding = bound
 
         # ERC-6492 counterfactual deposit: deploy the undeployed wallet (gated by the factory
         # allowlist) before the deposit. The inner signature is validated by the verify-side
@@ -469,7 +557,7 @@ def settle_deposit(
                 },
             )
 
-        return wait_for_receipt_and_build_response(
+        settled = wait_for_receipt_and_build_response(
             receipt_waiter,
             tx,
             network,
@@ -480,6 +568,9 @@ def settle_deposit(
             pending_store=pending_store,
             pending_key=cache_key,
         )
+        if settled.success or deposit_may_have_landed(settled):
+            should_revert_binding = False
+        return settled
     except Exception as e:
         return SettleResponse(
             success=False,
@@ -489,6 +580,9 @@ def settle_deposit(
             network=network,
             payer=payer,
         )
+    finally:
+        if should_revert_binding and delegated is not None:
+            revert_delegated_binding(delegated, voucher.channel_id, network, open_token)
 
 
 def _simulate_counterfactual_deposit(
