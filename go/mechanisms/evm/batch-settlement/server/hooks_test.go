@@ -1434,6 +1434,107 @@ func TestBeforeSettleHook_VoucherSkipsAndUpdates(t *testing.T) {
 	}
 }
 
+func TestBeforeSettleHook_RepeatedSettleDoesNotChargeTwice(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	sess := sampleSession(fx.channelId, "0")
+	sess.Balance = "100000"
+	seedSession(t, s, fx.channelId, sess)
+	stub := &stubPayload{data: fx.payload(t, "10000")}
+	verifyReqs := batchedReqs()
+	verifyReqs.amount = "10000"
+	if res, err := s.BeforeVerifyHook()(x402.VerifyContext{Payload: stub, Requirements: verifyReqs}); err != nil || res != nil {
+		t.Fatalf("BeforeVerify: res=%+v err=%v", res, err)
+	}
+	verified := validVerifyResult()
+	verified.Extra["balance"] = "100000"
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{Payload: stub, Requirements: verifyReqs},
+		Result:        verified,
+	}); err != nil || res != nil {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+
+	settleReqs := batchedReqs()
+	settleReqs.amount = "700"
+	res, err := s.BeforeSettleHook()(x402.SettleContext{Payload: stub, Requirements: settleReqs})
+	if err != nil || res == nil || !res.Skip {
+		t.Fatalf("first settle: res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(fx.channelId)
+	if got == nil || got.ChargedCumulativeAmount != "700" {
+		t.Fatalf("charged = %+v", got)
+	}
+
+	// A repeated settle of the same payload must not charge a second time.
+	repeat, err := s.BeforeSettleHook()(x402.SettleContext{Payload: stub, Requirements: settleReqs})
+	if err != nil || repeat == nil || !repeat.Abort || repeat.Reason != batchsettlement.ErrChannelBusy {
+		t.Fatalf("repeat: res=%+v err=%v", repeat, err)
+	}
+	after, _ := s.GetSession(fx.channelId)
+	if after == nil || after.ChargedCumulativeAmount != "700" {
+		t.Fatalf("charged after repeat = %+v", after)
+	}
+}
+
+func TestBeforeSettleHook_AbortsWithoutVerifyContext(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	sess := sampleSession(id, "0")
+	seedSession(t, s, id, sess)
+	res, err := s.BeforeSettleHook()(x402.SettleContext{
+		Payload:      &stubPayload{data: voucherPayload(id, "100", "0xsig")},
+		Requirements: batchedReqs(),
+	})
+	if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrChannelBusy {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.ChargedCumulativeAmount != "0" {
+		t.Fatalf("charged = %+v", got)
+	}
+}
+
+func TestBeforeSettleHook_AbortsWhenChargedWatermarkChangedSinceVerify(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	sess := sampleSession(fx.channelId, "0")
+	sess.Balance = "10000"
+	seedSession(t, s, fx.channelId, sess)
+	stub := &stubPayload{data: fx.payload(t, "1000")}
+	verifyReqs := batchedReqs()
+	verifyReqs.amount = "1000"
+	if res, err := s.BeforeVerifyHook()(x402.VerifyContext{Payload: stub, Requirements: verifyReqs}); err != nil || res != nil {
+		t.Fatalf("BeforeVerify: res=%+v err=%v", res, err)
+	}
+	verified := validVerifyResult()
+	verified.Extra["balance"] = "10000"
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{Payload: stub, Requirements: verifyReqs},
+		Result:        verified,
+	}); err != nil || res != nil {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+
+	cur, _ := s.GetSession(fx.channelId)
+	if cur == nil {
+		t.Fatal("expected session after verify")
+	}
+	cur.ChargedCumulativeAmount = "500"
+	seedSession(t, s, fx.channelId, cur)
+
+	settleReqs := batchedReqs()
+	settleReqs.amount = "100"
+	res, err := s.BeforeSettleHook()(x402.SettleContext{Payload: stub, Requirements: settleReqs})
+	if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrCumulativeAmountMismatch {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(fx.channelId)
+	if got == nil || got.ChargedCumulativeAmount != "500" {
+		t.Fatalf("charged = %+v", got)
+	}
+}
+
 func TestBeforeSettleHook_VoucherExceedsSignedCapAborts(t *testing.T) {
 	// Simulate chargedCumulativeAmount changing after reservation.
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
