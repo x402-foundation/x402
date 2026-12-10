@@ -21,9 +21,8 @@ type AuthCaptureEvmScheme struct {
 
 // AuthCaptureEvmSchemeConfig is the client-side policy for AuthCaptureEvmScheme.
 type AuthCaptureEvmSchemeConfig struct {
-	// MaxCaptureWindowSeconds is the longest window, in seconds from now, the client accepts
-	// for the server-announced extra.captureDeadline. Requirements beyond it are rejected
-	// before anything is signed. Zero selects authcapture.DefaultMaxCaptureWindowSeconds (7 days).
+	// MaxCaptureWindowSeconds is the longest extra.captureDeadline this client will sign, in seconds from now.
+	// Zero selects authcapture.DefaultMaxCaptureWindowSeconds. A longer window is rejected before signing.
 	MaxCaptureWindowSeconds uint64
 }
 

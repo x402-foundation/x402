@@ -38,11 +38,8 @@ type BatchSvmClientConfig struct {
 	// signer that cannot sign version 1. Nil means
 	// svm.ClientSupportedTransactionVersions.
 	TransactionVersions []int
-	// ComputeUnitPriceMicroLamports is the compute-unit price of the open and
-	// top_up transactions this client builds, paid by the facilitator fee
-	// payer. Nil uses svm.DefaultComputeUnitPriceMicrolamports; 0 omits the
-	// price. request_close carries no price. The facilitator rejects a price
-	// above its MaxPriorityFeeMicroLamports.
+	// ComputeUnitPriceMicroLamports prices open and top_up. Nil uses
+	// svm.DefaultComputeUnitPriceMicrolamports; 0 omits the price. request_close is unpriced.
 	ComputeUnitPriceMicroLamports *uint64
 }
 
