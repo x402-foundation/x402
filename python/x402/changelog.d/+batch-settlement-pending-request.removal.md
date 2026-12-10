@@ -1,1 +1,0 @@
-**Breaking**: Removed `PendingRequest` and the `Channel.pending_request` field from the EVM batch-settlement server storage. In-flight admission now lives in `ChannelLockStorage`; use `channel_is_held` or the lock storage's `is_held` instead of reading `pending_request`. Custom storage backends no longer need to persist `pendingRequest`; a stored legacy value is ignored.
