@@ -63,7 +63,8 @@ async function inspectAdmission(
  * Lifecycle hook: runs before the facilitator settles a payment.
  *
  * Voucher payloads increment `chargedCumulativeAmount` locally and return `skip` so
- * the middleware responds without an onchain settle. Refund and deposit payloads
+ * the middleware responds without an onchain settle. The increment is pinned to the
+ * watermark recorded at verify. Refund and deposit payloads
  * fall through to facilitator settlement; their durable rows update in `afterSettle`.
  *
  * @param scheme - Owning `BatchSettlementEvmScheme` instance for storage access.
@@ -89,7 +90,18 @@ export async function handleBeforeSettle(
   const channelId = voucher.channelId;
   const requestContext = scheme.readRequestContext(paymentPayload);
   const snapshot = requestContext?.channelSnapshot;
+  const pendingId = requestContext?.pendingId;
+  if (!pendingId || snapshot === undefined) {
+    await scheme.clearPendingRequest(paymentPayload);
+    return {
+      abort: true,
+      reason: Errors.ErrChannelBusy,
+      message: "No verified request context",
+    };
+  }
+
   const localVerify = requestContext?.localVerify === true;
+  const expectedCharged = BigInt(snapshot.chargedCumulativeAmount);
   const now = Date.now();
 
   const increment = BigInt(requirements.amount);
@@ -100,20 +112,21 @@ export async function handleBeforeSettle(
     voucher,
     snapshot,
     recoverFromSnapshot: false,
+    expectedCharged,
     now,
     localVerify,
     map: channel => ({ ...channel, network: requirements.network || channel.network }),
   });
   if (
     outcome.status === "missing" &&
-    snapshot &&
-    (await inspectAdmission(scheme, channelId, requestContext?.pendingId)) === "self"
+    (await inspectAdmission(scheme, channelId, pendingId)) === "self"
   ) {
     outcome = await commitVoucherCharge(storage, channelId, {
       increment,
       signedCap,
       voucher,
       snapshot,
+      expectedCharged,
       now,
       localVerify,
       map: channel => ({ ...channel, network: requirements.network || channel.network }),
@@ -143,6 +156,14 @@ export async function handleBeforeSettle(
       abort: true,
       reason: Errors.ErrCumulativeExceedsBalance,
       message: `Charged ${outcome.charged} exceeds channel balance`,
+    };
+  }
+
+  if (outcome.status === "watermark_mismatch") {
+    return {
+      abort: true,
+      reason: Errors.ErrCumulativeAmountMismatch,
+      message: "Charged amount does not match the verified watermark",
     };
   }
 
