@@ -1,5 +1,16 @@
 # @x402/stellar Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [b7755df](https://github.com/x402-foundation/x402/commit/b7755df): `ClientStellarSigner` accepts an optional `authorizeEntry`, forwarded to `signAuthEntries`. Contract (C) accounts can now sign their own auth entries; the SDK's default resolves signers through `Keypair.fromPublicKey`, which rejects a contract address. Keypair signers are unaffected. ([#3860](https://github.com/x402-foundation/x402/pull/3860)) - Thanks [@tolgayayci](https://github.com/tolgayayci)!
+
 ## 2.33.0
 
 ### Minor Changes
