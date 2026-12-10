@@ -61,7 +61,7 @@ export interface BatchSettlementEvmSchemeConfig {
   pendingSettlementStore?: PendingSettlementStore;
   /**
    * When true, advertises `delegatedRefund: true` and signs unsigned refunds.
-   * Requires `authorizerSigner`. Without both options, any caller can refund a delegated channel.
+   * Needs `authorizerSigner`. Caller checks need `resolveCallerIdentity` and `delegatedAuthStore`.
    *
    * @default false
    */

@@ -39,8 +39,8 @@ export type ClientSvmConfig = {
    */
   transactionVersions?: readonly (0 | 1)[];
   /**
-   * Microlamports per compute unit for exact payments and upto opens. Unset uses the default (1).
-   * At `0`, exact v0 still sends `SetComputeUnitPrice(0)`. An upto open omits it. Over max throws.
+   * Exact and upto price in microlamports. Default 1. At `0`, exact v0 sends it; upto omits it.
+   * Over max throws. A facilitator can still reject a price above `maxPriorityFeeMicroLamports`.
    */
   computeUnitPriceMicroLamports?: number;
 };
