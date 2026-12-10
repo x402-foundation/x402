@@ -308,8 +308,8 @@ evmSigner, _ := evmsigners.NewClientSignerFromPrivateKey(evmKey)
 svmSigner, _ := svmsigners.NewClientSignerFromPrivateKey(svmKey)
 
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(evmSigner)).
-    Register("solana:*", svm.NewExactEvmScheme(svmSigner))
+    Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil)).
+    Register("solana:*", svm.NewExactSvmScheme(svmSigner))
 ```
 
 ### Custom HTTP Transport
@@ -417,7 +417,7 @@ func (c *x402HTTPClient) DoWithPayment(ctx context.Context, req *http.Request) (
 ```go
 // Error: "no client registered for network eip155:1 and scheme exact"
 // Solution: Register the mechanism
-client.Register("eip155:1", evm.NewExactEvmScheme(signer))
+client.Register("eip155:1", evm.NewExactEvmScheme(signer, nil))
 ```
 
 **Invalid Signer:**
@@ -470,7 +470,7 @@ signer, _ := evmsigners.NewClientSignerFromPrivateKey(os.Getenv("PRIVATE_KEY"))
 ✅ **Do** use wildcards for simplicity:
 
 ```go
-client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### 3. Reuse HTTP Clients
@@ -535,9 +535,9 @@ Complete examples are available in [`examples/go/clients/`](../examples/go/clien
 
 ```go
 // If server requires eip155:84532, client needs:
-client.Register("eip155:84532", evm.NewExactEvmScheme(signer))
+client.Register("eip155:84532", evm.NewExactEvmScheme(signer, nil))
 // OR
-client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Signature Verification Fails
@@ -601,7 +601,7 @@ func TestClientRegistration(t *testing.T) {
     signer, _ := evmsigners.NewClientSignerFromPrivateKey(testKey)
     
     client := x402.Newx402Client().
-        Register("eip155:*", evm.NewExactEvmScheme(signer))
+        Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
     
     // Test client behavior
 }
@@ -624,7 +624,7 @@ client.RegisterV1("base-sepolia", evmv1.NewExactEvmSchemeV1(signer))
 
 **V2:**
 ```go
-client.Register("eip155:84532", evm.NewExactEvmScheme(signer))
+client.Register("eip155:84532", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Network Identifiers
@@ -638,7 +638,7 @@ V2 clients can support both protocols:
 
 ```go
 client.
-    Register("eip155:*", evm.NewExactEvmScheme(signer)).      // V2
+    Register("eip155:*", evm.NewExactEvmScheme(signer, nil)).      // V2
     RegisterV1("base-sepolia", evmv1.NewExactEvmSchemeV1(signer)) // V1 fallback
 ```
 
