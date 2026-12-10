@@ -317,7 +317,7 @@ export async function runInteractiveMode(
       message: 'Select payment schemes',
       choices: schemeChoices,
       min: 1,
-      hint: 'exact = eip3009/permit2-style; upto = usage-based; batch-settlement = voucher channel',
+      hint: 'exact = eip3009/permit2; upto = usage-based; batch-settlement = voucher channel; auth-capture = escrow (sync, deferred capture, or custom operator)',
       instructions: false,
     });
 
@@ -389,7 +389,7 @@ export async function runInteractiveMode(
       message: 'Select asset transfer methods',
       choices: atmChoices,
       min: 1,
-      hint: 'eip3009, permit2 (EVM); sequence, ticketSequence (XRPL)',
+      hint: 'eip3009, permit2 (EVM); sequence, ticketSequence (XRPL); cryptoTransfer, transferExecutor (Hedera)',
       instructions: false,
     });
 

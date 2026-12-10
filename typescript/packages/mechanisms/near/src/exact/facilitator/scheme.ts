@@ -51,6 +51,8 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
 
   private readonly settlementCache: SettlementCache;
   private readonly maxSponsoredGas: bigint;
+  /** Latest final block height read by verify(); used to evict expired cache entries (§10). */
+  private lastFinalBlockHeight: bigint | undefined;
 
   /**
    * Creates an ExactNearScheme.
@@ -213,6 +215,7 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
         return this.invalid(heightResult.reason, payer);
       }
       const currentHeight = heightResult.value;
+      this.lastFinalBlockHeight = currentHeight;
 
       const timeoutBlocks = computeTimeoutBlocks(maxTimeoutSeconds);
       const remainingBlocks = delegate.maxBlockHeight - currentHeight;
@@ -349,7 +352,15 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
         verified.invalidReason || "verification_failed",
         requirements.network,
         verified.payer,
+        verified.invalidMessage,
       );
+    }
+
+    // §10 eviction trigger: an entry whose max_block_height is below the final height can no
+    // longer land. A height from an earlier verify() is still a lower bound, so this never evicts
+    // a live entry.
+    if (this.lastFinalBlockHeight !== undefined) {
+      this.settlementCache.evictExpired(this.lastFinalBlockHeight);
     }
 
     const relayerId = this.signer.getRelayerIds()[0];
@@ -442,12 +453,19 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
    * @param reason - Error reason code.
    * @param network - Network identifier.
    * @param payer - Payer account, when independently verified.
+   * @param message - Human-readable detail behind the reason code, when available.
    * @returns Settle response.
    */
-  private settleFailure(reason: string, network: Network, payer?: string): SettleResponse {
+  private settleFailure(
+    reason: string,
+    network: Network,
+    payer?: string,
+    message?: string,
+  ): SettleResponse {
     return {
       success: false,
       errorReason: reason,
+      errorMessage: message,
       transaction: "",
       network,
       payer,

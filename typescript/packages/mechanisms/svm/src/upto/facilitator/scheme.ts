@@ -35,8 +35,10 @@ import {
   SettlementConfirmationTimeoutError,
   simulateOpenSettleDistribute,
   submitChannelTransactionWithSigner,
+  assertComputeUnitPriceWithinCap,
   type ChannelReadPolicy,
   type ChannelRpc,
+  type FacilitatorTransactionVersion,
   type PaymentChannelSvmSigner,
 } from "../../payment-channels/facilitator";
 import {
@@ -49,12 +51,16 @@ import type { FacilitatorSigningCapabilities, FacilitatorSvmSigner } from "../..
 import { isUptoSvmPayload, type UptoSvmPayloadV2 } from "../../types";
 import {
   decodeTransactionFromPayload,
+  normalizeAcceptedTransactionVersions,
   recordPendingOrTerminal,
   transactionMessageHash,
   TransactionOnchainFailureError,
   validateSvmAddress,
 } from "../../utils";
-import { ErrSettlementPending } from "../../exact/facilitator/errors";
+import {
+  ErrSettlementPending,
+  ErrUnsupportedTransactionVersion,
+} from "../../exact/facilitator/errors";
 import {
   CallerIdentityConflictError,
   assertPaymentChannelStorage,
@@ -65,7 +71,10 @@ import {
   type PaymentChannelStorage,
 } from "../../payment-channels/storage";
 import { resolveUptoSvmPaymentChannelConfig, type UptoSvmPaymentChannelConfig } from "../shared";
-import { UptoSvmRentCleanupManager } from "./rentCleanupManager";
+import {
+  resolveFacilitatorTransactionVersion,
+  UptoSvmRentCleanupManager,
+} from "./rentCleanupManager";
 
 /** Scheme-specific error returned when the settlement amount exceeds the ceiling. */
 export const ERR_SETTLEMENT_EXCEEDS_AMOUNT = "invalid_upto_svm_payload_settlement_exceeds_amount";
@@ -82,6 +91,20 @@ export const ERR_CHANNEL_ALREADY_OPEN = "invalid_upto_svm_channel_already_open";
  * reached the chain and the deposit is safe to retry.
  */
 export const ERR_CHANNEL_BROADCAST = "invalid_upto_svm_channel_broadcast";
+
+/**
+ * Map unsupported client transaction versions to their stable reason code.
+ *
+ * @param error - The client-open verification error
+ * @param fallback - Reason for failures unrelated to the transaction version
+ * @returns The stable response reason
+ */
+function openTransactionFailureReason(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith(ErrUnsupportedTransactionVersion)
+    ? ErrUnsupportedTransactionVersion
+    : fallback;
+}
 
 /** `maxTimeoutSeconds` or `expiresAt` exceeds facilitator `maxChannelLifetimeSecs`. */
 export const ERR_CHANNEL_LIFETIME_EXCEEDED = "invalid_upto_svm_payload_channel_lifetime_exceeded";
@@ -183,27 +206,54 @@ export interface UptoSvmFacilitatorConfig {
    */
   maxRequiredSignatures?: number;
   /**
-   * `SetComputeUnitPrice` (microlamports per compute unit) attached to
-   * facilitator-submitted settlement transactions (claim, zero-charge cancel,
-   * and rent cleanup via {@link UptoSvmScheme.createRentCleanupManager}).
-   * `0` omits the instruction. The priority fee is charged on the requested
-   * compute-unit limit, which these transactions size statically.
+   * Transaction message versions this facilitator accepts for the client's
+   * open, advertised as `extra.transactionVersions` in `/supported`. An open
+   * of any other version is rejected with `unsupported_transaction_version`
+   * before any instruction is inspected; a legacy message is accepted exactly
+   * when version 0 is.
+   *
+   * Default: `[0, 1]`
+   */
+  transactionVersions?: readonly (0 | 1)[];
+  /**
+   * Priority price (microlamports per compute unit) for facilitator-submitted
+   * v1 settlement transactions. It is converted to v1's total lamport fee;
+   * `0` omits the config field. Under v0 it is a `SetComputeUnitPrice`
+   * instruction instead, omitted at `0`. An explicit value above
+   * `maxPriorityFeeMicroLamports` throws at construction. Unset keeps the
+   * default and does not throw.
    *
    * Default: `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1)
    */
   computeUnitPriceMicroLamports?: number;
   /**
-   * `SetComputeUnitLimit` for facilitator-submitted settlement transactions
+   * Inline v1 compute-unit limit for facilitator-submitted settlement transactions
    * (claim, zero-charge cancel, and rent-cleanup close/distribute). The
    * default (`DEFAULT_SETTLE_COMPUTE_UNIT_LIMIT` = 100k) assumes standard SPL
    * Token settlement with a single-recipient distribution; raise it for
    * compute-heavy Token-2022 extension mints (e.g. transfer hooks) or
    * unusually large distributions. Reclaim batches size themselves per
    * channel and are mint-independent, so they are not affected by this cap.
+   * Under v0 it is a `SetComputeUnitLimit` instruction instead.
    *
    * Default: `DEFAULT_SETTLE_COMPUTE_UNIT_LIMIT` (100,000)
    */
   settleComputeUnitLimit?: number;
+  /**
+   * Inline v1 loaded-account-data budget for facilitator-submitted settlement
+   * transactions. Defaults to 4 MiB, sized for mainnet Token-2022. Reclaim
+   * batches derive their own budget per channel. Ignored under v0, which has
+   * no loaded-account-data instruction.
+   */
+  settleLoadedAccountsDataSizeLimit?: number;
+  /**
+   * Message version (0 or 1) of the claim, cancel, and rent-cleanup
+   * transactions the facilitator builds and signs itself. It does not affect
+   * which client-built versions are accepted. Any other value throws.
+   *
+   * Default: `DEFAULT_FACILITATOR_TRANSACTION_VERSION` (1)
+   */
+  facilitatorTransactionVersion?: FacilitatorTransactionVersion;
   /**
    * Lets a retried deposit (open) or claim (settle_and_seal + distribute)
    * settle for the same channel reconcile against an already-broadcast
@@ -214,6 +264,14 @@ export interface UptoSvmFacilitatorConfig {
    * on a different replica still reconciles correctly.
    */
   pendingSettlementStore?: PendingSettlementStore;
+  /**
+   * Treasury owner the payment-channels program was built with, used to derive
+   * the treasury token account `distribute` pays the protocol fee to. Defaults
+   * to the deployed program's owner for the requirement's network; set it for
+   * a custom or local build (e.g. a localnet validator whose program carries
+   * the mainnet constant while requirements use devnet's CAIP-2 id).
+   */
+  paymentChannelsTreasuryOwner?: string;
   /**
    * Enables facilitator-delegated receiver authorization. Advertised as
    * `/supported` `extra.receiverAuthorizer` and used to sign claim vouchers
@@ -289,6 +347,8 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
   private readonly authorizerSigner: MessagePartialSigner | undefined;
   private readonly resolveCallerIdentity: UptoSvmFacilitatorConfig["resolveCallerIdentity"];
   private readonly signer: PaymentChannelFacilitatorSigner;
+  private readonly facilitatorTransactionVersion: FacilitatorTransactionVersion;
+  private readonly transactionVersions: readonly (0 | 1)[];
 
   private readonly getKitSigner: (feePayer: Address) => FacilitatorSigningCapabilities;
 
@@ -309,6 +369,21 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     assertLimit("maxRequiredSignatures", config.maxRequiredSignatures, 1);
     assertLimit("computeUnitPriceMicroLamports", config.computeUnitPriceMicroLamports, 0);
     assertLimit("settleComputeUnitLimit", config.settleComputeUnitLimit, 1);
+    assertLimit("settleLoadedAccountsDataSizeLimit", config.settleLoadedAccountsDataSizeLimit, 1);
+    assertComputeUnitPriceWithinCap(
+      config.computeUnitPriceMicroLamports,
+      config.maxPriorityFeeMicroLamports,
+    );
+    this.facilitatorTransactionVersion = resolveFacilitatorTransactionVersion(
+      config.facilitatorTransactionVersion,
+    );
+    if (
+      config.paymentChannelsTreasuryOwner !== undefined &&
+      !validateSvmAddress(config.paymentChannelsTreasuryOwner)
+    ) {
+      throw new Error("paymentChannelsTreasuryOwner must be a base58 Solana address");
+    }
+    this.transactionVersions = normalizeAcceptedTransactionVersions(config.transactionVersions);
     assertPaymentChannelFacilitatorSigner(signer, "UptoSvmScheme");
     this.signer = signer;
     this.getKitSigner = signer.getSigner.bind(signer);
@@ -358,8 +433,11 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       computeUnitPriceMicroLamports: this.config.computeUnitPriceMicroLamports,
       network,
       settleComputeUnitLimit: this.config.settleComputeUnitLimit,
+      settleLoadedAccountsDataSizeLimit: this.config.settleLoadedAccountsDataSizeLimit,
+      facilitatorTransactionVersion: this.facilitatorTransactionVersion,
       signer: cleanupSigner,
       storage: this.channelStorage,
+      treasuryOwner: this.config.paymentChannelsTreasuryOwner,
     });
   }
 
@@ -373,7 +451,10 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
   getExtra(_: Network): Record<string, unknown> | undefined {
     const addresses = this.signer.getAddresses();
     const randomIndex = Math.floor(Math.random() * addresses.length);
-    const extra: Record<string, unknown> = { feePayer: addresses[randomIndex] };
+    const extra: Record<string, unknown> = {
+      feePayer: addresses[randomIndex],
+      transactionVersions: [...this.transactionVersions],
+    };
     if (this.authorizerSigner) {
       extra.receiverAuthorizer = this.authorizerSigner.address;
     }
@@ -411,6 +492,17 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         invalidReason: auth.failure.reason,
         invalidMessage: auth.failure.message,
         payer: auth.failure.payer,
+      };
+    }
+    // The deposit settle refuses an open whose channel already exists, so the
+    // preflight does too: a verify that passed would otherwise promise a
+    // deposit that cannot land.
+    const channelRpc = accountFetchRpc(this.signer, requirements.network) as ChannelRpc;
+    if (await channelExists(channelRpc, auth.ctx.p.channelId)) {
+      return {
+        isValid: false,
+        invalidReason: ERR_CHANNEL_ALREADY_OPEN,
+        payer: auth.ctx.p.from,
       };
     }
     return { isValid: true, invalidReason: undefined, payer: auth.ctx.p.from };
@@ -614,7 +706,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     // `exact`'s txKey.
     let depositKey: string | undefined;
     try {
-      depositKey = `upto:deposit:${requirements.network}:${transactionMessageHash(
+      depositKey = `upto:deposit:${requirements.network}:${p.channelId}:${transactionMessageHash(
         decodeTransactionFromPayload({ transaction: p.openTransaction }),
       )}`;
     } catch {
@@ -624,6 +716,16 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     if (depositKey) {
       const cachedDepositSignature = await this.pendingStore.get(depositKey);
       if (cachedDepositSignature) {
+        if (delegated || this.authorizerSigner !== undefined) {
+          const unauthenticated = await this.checkPendingDelegatedBinding(
+            payload,
+            requirements.network,
+            p.channelId,
+            p.from,
+            depositIdentity ?? "",
+          );
+          if (unauthenticated) return unauthenticated;
+        }
         // Remove before reconciling (rather than after) so a concurrent retry
         // of the same payload misses here instead of also reconciling: it
         // falls through to the settlementCache dedup check, which
@@ -684,7 +786,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
 
     // Decoding succeeded above (validateOpenAuthorization), so this recompute
     // (only needed if the earlier attempt above failed) can't throw.
-    depositKey ??= `upto:deposit:${requirements.network}:${transactionMessageHash(
+    depositKey ??= `upto:deposit:${requirements.network}:${p.channelId}:${transactionMessageHash(
       decodeTransactionFromPayload({ transaction: p.openTransaction }),
     )}`;
 
@@ -693,6 +795,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     try {
       await simulateOpenSettleDistribute(feePayerSigner, this.signer, network, {
         openTransactionBase64: p.openTransaction,
+        acceptedTransactionVersions: this.transactionVersions,
         channel: {
           channelId: p.channelId,
           mint: requirements.asset,
@@ -702,6 +805,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
           rentPayer: feePayer,
           splits: channelConfig.splits,
           tokenProgram,
+          treasuryOwner: this.config.paymentChannelsTreasuryOwner,
         },
       });
     } catch (error) {
@@ -710,7 +814,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         success: false,
         network: payload.accepted.network,
         transaction: "",
-        errorReason: "invalid_upto_svm_settlement_simulation",
+        errorReason: openTransactionFailureReason(error, "invalid_upto_svm_settlement_simulation"),
         errorMessage: error instanceof Error ? error.message : String(error),
         payer: p.from,
       };
@@ -867,14 +971,11 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     const hasVoucher = typeof p.voucherSignature === "string" && p.voucherSignature.length > 0;
+    let delegatedClaimExpired = false;
     if (!hasVoucher) {
-      const unauthenticated = await this.authenticateDelegatedClaim(
-        payload,
-        requirements,
-        p,
-        context,
-      );
-      if (unauthenticated) return unauthenticated;
+      const auth = await this.authenticateDelegatedClaim(payload, requirements, p, context);
+      if ("error" in auth) return auth.error;
+      delegatedClaimExpired = auth.expired;
     }
 
     // Pending-settlement fast path: a prior claim settle for this exact
@@ -887,6 +988,38 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
     const settlementKey = `upto:${requirements.network}:${p.channelId}`;
     const cachedClaimSignature = await this.pendingStore.get(settlementKey);
     if (cachedClaimSignature) {
+      if (
+        hasVoucher &&
+        (this.isDelegatedSettle(requirements) || this.authorizerSigner !== undefined)
+      ) {
+        const delegated = this.isDelegatedSettle(requirements);
+        let expectedIdentity = "";
+        if (delegated) {
+          const identity = await this.resolveDelegatedCallerIdentity({
+            step: "claim",
+            channelId: p.channelId,
+            network: requirements.network,
+            payer: p.from,
+            amount: requirements.amount,
+            expiresAt: p.expiresAt,
+            payload,
+            requirements,
+            facilitatorContext: context,
+          });
+          if (!identity) {
+            return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
+          }
+          expectedIdentity = identity;
+        }
+        const unauthenticated = await this.checkPendingDelegatedBinding(
+          payload,
+          requirements.network,
+          p.channelId,
+          p.from,
+          expectedIdentity,
+        );
+        if (unauthenticated) return unauthenticated;
+      }
       // Remove before reconciling (rather than after) so a concurrent retry
       // of the same payload misses here instead of also reconciling: it
       // falls through to the settlementCache dedup check, which
@@ -909,6 +1042,10 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         amount: actual.toString(),
         payer: p.from,
       };
+    }
+
+    if (delegatedClaimExpired) {
+      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
     }
 
     let channelConfig: UptoSvmPaymentChannelConfig;
@@ -1052,6 +1189,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         rentPayer: channel.rentPayer,
         splits: channel.splits,
         tokenProgram,
+        treasuryOwner: this.config.paymentChannelsTreasuryOwner,
       });
 
       const instructions: ServerInstruction[] = [...settle, distribute];
@@ -1062,7 +1200,9 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         instructions,
         {
           computeUnitLimit: this.config.settleComputeUnitLimit,
+          loadedAccountsDataSizeLimit: this.config.settleLoadedAccountsDataSizeLimit,
           computeUnitPriceMicroLamports: this.config.computeUnitPriceMicroLamports,
+          facilitatorTransactionVersion: this.facilitatorTransactionVersion,
           latestBlockhash: prefetchedBlockhash,
         },
       );
@@ -1367,6 +1507,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         maxComputeUnits: this.config.maxComputeUnits,
         maxPriorityFeeMicroLamports: this.config.maxPriorityFeeMicroLamports,
         maxRequiredSignatures: this.config.maxRequiredSignatures,
+        acceptedTransactionVersions: this.transactionVersions,
         memo: resolveUptoSvmMemo(requirements.extra),
         mint: requirements.asset,
         openSlot,
@@ -1413,7 +1554,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       return {
         ok: false,
         failure: {
-          reason: "invalid_upto_svm_payload_open_transaction",
+          reason: openTransactionFailureReason(error, "invalid_upto_svm_payload_open_transaction"),
           message: error instanceof Error ? error.message : String(error),
           payer: p.from,
         },
@@ -1485,24 +1626,67 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
   }
 
   /**
+   * Verify that the caller is allowed to reconcile a cached pending settle for
+   * `channelId`. Runs only after a `pendingStore` hit and before deleting the
+   * pending entry, so an unauthorized caller cannot observe or evict another
+   * project's pending settlement.
+   *
+   * @param payload - The payment payload
+   * @param network - The settlement network
+   * @param channelId - Channel PDA address
+   * @param payer - Payer address for error responses
+   * @param expectedIdentity - Caller identity expected in `channelStorage` (empty for non-delegated)
+   * @returns A failure response, or undefined when the caller matches the binding
+   */
+  private async checkPendingDelegatedBinding(
+    payload: PaymentPayload,
+    network: PaymentRequirements["network"],
+    channelId: string,
+    payer: string,
+    expectedIdentity: string,
+  ): Promise<SettleResponse | undefined> {
+    let record: PaymentChannelRecord | undefined;
+    try {
+      record = await this.channelStorage.get(network, channelId);
+    } catch (error) {
+      return {
+        success: false,
+        network: payload.accepted.network,
+        transaction: "",
+        errorReason: ERR_DELEGATED_AUTH_STORE,
+        errorMessage: `failed to read delegated auth binding: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        payer,
+      };
+    }
+    const bound = record?.callerIdentity ?? "";
+    if (bound !== expectedIdentity) {
+      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, payer);
+    }
+  }
+
+  /**
    * Authenticate a delegated claim that omitted `voucherSignature`.
    * Runs before the pending-settlement fast path and any RPC.
+   * Returns `{ expired }` on success so callers can still reconcile an in-flight
+   * pending transaction for the verified owner.
    *
    * @param payload - The payment payload
    * @param requirements - Claim requirements
    * @param p - Typed upto payload
    * @param context - Facilitator extensions
-   * @returns A failure response, or undefined when the caller matches the binding
+   * @returns A failure response wrapped in `{ error }`, or `{ expired }` when ownership matches
    */
   private async authenticateDelegatedClaim(
     payload: PaymentPayload,
     requirements: PaymentRequirements,
     p: UptoSvmPayloadV2,
     context?: FacilitatorContext,
-  ): Promise<SettleResponse | undefined> {
+  ): Promise<{ expired: boolean } | { error: SettleResponse }> {
     const authorizerSigner = this.authorizerSigner;
     if (!authorizerSigner) {
-      return this.settleFailure(payload, ERR_AUTHORIZER_NOT_CONFIGURED, p.from);
+      return { error: this.settleFailure(payload, ERR_AUTHORIZER_NOT_CONFIGURED, p.from) };
     }
     const extraAuthorizer = requirements.extra?.receiverAuthorizer;
     if (
@@ -1510,7 +1694,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       p.authorizedSigner !== extraAuthorizer ||
       extraAuthorizer !== authorizerSigner.address
     ) {
-      return this.settleFailure(payload, ERR_AUTHORIZER_ADDRESS_MISMATCH, p.from);
+      return { error: this.settleFailure(payload, ERR_AUTHORIZER_ADDRESS_MISMATCH, p.from) };
     }
 
     const identity = await this.resolveDelegatedCallerIdentity({
@@ -1525,28 +1709,29 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       facilitatorContext: context,
     });
     if (!identity) {
-      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
+      return { error: this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from) };
     }
     let record: PaymentChannelRecord | undefined;
     try {
       record = await this.channelStorage.get(requirements.network, p.channelId);
     } catch (error) {
       return {
-        success: false,
-        network: payload.accepted.network,
-        transaction: "",
-        errorReason: ERR_DELEGATED_AUTH_STORE,
-        errorMessage: `failed to read delegated auth binding: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        payer: p.from,
+        error: {
+          success: false,
+          network: payload.accepted.network,
+          transaction: "",
+          errorReason: ERR_DELEGATED_AUTH_STORE,
+          errorMessage: `failed to read delegated auth binding: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          payer: p.from,
+        },
       };
     }
-    const expiresAt = record?.expiresAt ?? 0;
-    const expired = expiresAt <= Math.floor(Date.now() / 1000);
-    if (!record || expired || record.callerIdentity !== identity) {
-      return this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from);
+    if (!record || record.callerIdentity !== identity) {
+      return { error: this.settleFailure(payload, ERR_DELEGATED_SETTLE_UNAUTHENTICATED, p.from) };
     }
+    return { expired: record.expiresAt <= Math.floor(Date.now() / 1000) };
   }
 
   /**

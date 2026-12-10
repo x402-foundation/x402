@@ -1,5 +1,62 @@
 # Changelog
 
+## 2.33.0
+
+### Minor Changes
+
+- [e0db63e](https://github.com/x402-foundation/x402/commit/e0db63e): Add the `transferExecutor` asset transfer method: payers whose funds a contract controls pay `exact` quotes through an admitted `ITransferExecutor`. Clients sign with the `createTransferExecutorAuthorization` hook; facilitators enable the `transferExecutor` option, with SDK defaults (`createHederaResolveEvmAddress`, …). New exports: `Err*` codes from `@x402/hedera/exact/facilitator`, root guards `isTransferExecutorPayload` and `isCryptoTransferPayload`, and `HEDERA_*` constants. **Behavior changes:** an `extra.assetTransferMethod` this package does not define is now rejected instead of paid with `cryptoTransfer`, as the scheme spec requires. `transferExecutor` quotes may use `upfront`, and fail to build when they list an executor the facilitator does not advertise or carry `extra.splits` other than `[]` or `null`. Registering under `"hedera:*"` with executors admitted makes `/supported` throw. Against `cryptoTransfer` requirements, a payment whose `accepted` names another defined method is now rejected with `accepted_payment_requirements_mismatch`; 2.28.0 ignored the method. The server scheme's `defaultAssetTransferMethod` is now `"cryptoTransfer"` instead of `"default"`: routes that omit the method get the same flows and the same wire output. ([#4030](https://github.com/x402-foundation/x402/pull/4030)) - Thanks [@kacpers-blocky](https://github.com/kacpers-blocky) and [@skurzyp-blockydevs](https://github.com/skurzyp-blockydevs)!
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/core@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+
+## 2.30.0
+
+### Minor Changes
+
+- Updated dependencies [0f41a8d](https://github.com/x402-foundation/x402/commit/0f41a8d)
+- Updated dependencies [c349511](https://github.com/x402-foundation/x402/commit/c349511)
+- Updated dependencies [7074943](https://github.com/x402-foundation/x402/commit/7074943)
+- Updated dependencies [3c0a740](https://github.com/x402-foundation/x402/commit/3c0a740)
+  - @x402/core@2.30.0
+
+## 2.29.0
+
+### Minor Changes
+
+- Updated dependencies [636f585](https://github.com/x402-foundation/x402/commit/636f585)
+- Updated dependencies [76f2f28](https://github.com/x402-foundation/x402/commit/76f2f28)
+- Updated dependencies [732c181](https://github.com/x402-foundation/x402/commit/732c181)
+- Updated dependencies [8c2b431](https://github.com/x402-foundation/x402/commit/8c2b431)
+- Updated dependencies [3525075](https://github.com/x402-foundation/x402/commit/3525075)
+- Updated dependencies [e95b066](https://github.com/x402-foundation/x402/commit/e95b066)
+- Updated dependencies [3bd3c1d](https://github.com/x402-foundation/x402/commit/3bd3c1d)
+- Updated dependencies [bc31d3e](https://github.com/x402-foundation/x402/commit/bc31d3e)
+- Updated dependencies [db2c98e](https://github.com/x402-foundation/x402/commit/db2c98e)
+- Updated dependencies [7abd80f](https://github.com/x402-foundation/x402/commit/7abd80f)
+- Updated dependencies [fa5eb06](https://github.com/x402-foundation/x402/commit/fa5eb06)
+- Updated dependencies [3ca54cb](https://github.com/x402-foundation/x402/commit/3ca54cb)
+- Updated dependencies [b609bf5](https://github.com/x402-foundation/x402/commit/b609bf5)
+- Updated dependencies [8065278](https://github.com/x402-foundation/x402/commit/8065278)
+  - @x402/core@2.29.0
+
+### Patch Changes
+
+- [374216b](https://github.com/x402-foundation/x402/commit/374216b): Raise runtime and peer dependency floors so installs no longer resolve known-vulnerable releases of axios, express, hono, fastify, Next.js, the MCP SDK, ajv, and the Hedera SDK. ([#3981](https://github.com/x402-foundation/x402/pull/3981)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent)!
+
 ## 2.28.0
 
 ### Minor Changes

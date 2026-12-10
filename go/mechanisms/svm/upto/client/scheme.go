@@ -51,6 +51,15 @@ func (c *UptoSvmScheme) Scheme() string {
 	return svm.SchemeUpto
 }
 
+// FindDefaultAsset reverse-looks up a USD-pegged mint for spend caps.
+func (c *UptoSvmScheme) FindDefaultAsset(asset string, network x402.Network) *x402.DefaultAsset {
+	info := svm.FindDefaultAsset(asset, string(network))
+	if info == nil {
+		return nil
+	}
+	return &x402.DefaultAsset{Asset: info.Asset, Decimals: info.Decimals, Symbol: info.Symbol}
+}
+
 // CreatePaymentPayload creates a payment payload authorizing up to
 // requirements.Amount through a payment channel.
 func (c *UptoSvmScheme) CreatePaymentPayload(
@@ -111,19 +120,29 @@ func (c *UptoSvmScheme) CreatePaymentPayload(
 		return types.PaymentPayload{}, err
 	}
 
+	// Build the highest message version shared with extra.transactionVersions;
+	// refuse up front when the facilitator advertises none this client builds.
+	transactionVersion, err := svm.ResolveTransactionVersionFor(requirements.Extra, c.config.ClientTransactionVersions())
+	if err != nil {
+		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildOpen+": %w", err)
+	}
+
+	computeUnitPrice := c.config.ClientComputeUnitPrice()
 	open, err := paymentchannels.BuildOpenTransaction(paymentchannels.BuildOpenArgs{
-		Payer:            c.signer.Address(),
-		Payee:            feePayer,
-		Mint:             mint,
-		AuthorizedSigner: receiverAuthorizer,
-		FeePayer:         feePayer,
-		TokenProgram:     tokenProgram,
-		Deposit:          maxAmount,
-		Blockhash:        blockhash,
-		OpenSlot:         openSlot,
-		GracePeriod:      channelConfig.WithdrawDelay,
-		Recipients:       channelConfig.Splits,
-		Memo:             paymentchannels.ResolveUptoSvmMemo(requirements.Extra),
+		Payer:                         c.signer.Address(),
+		Payee:                         feePayer,
+		Mint:                          mint,
+		AuthorizedSigner:              receiverAuthorizer,
+		FeePayer:                      feePayer,
+		TokenProgram:                  tokenProgram,
+		Deposit:                       maxAmount,
+		Blockhash:                     blockhash,
+		OpenSlot:                      openSlot,
+		GracePeriod:                   channelConfig.WithdrawDelay,
+		Recipients:                    channelConfig.Splits,
+		Memo:                          paymentchannels.ResolveUptoSvmMemo(requirements.Extra),
+		ComputeUnitPriceMicroLamports: &computeUnitPrice,
+		TransactionVersion:            transactionVersion,
 	})
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildOpen+": %w", err)

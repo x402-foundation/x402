@@ -1,14 +1,44 @@
 import { SettleResponse, PaymentRequirements } from "@x402/core/types";
 import { getAddress } from "viem";
 import { FacilitatorEvmSigner } from "../../signer";
-import type { AuthorizerSigner, BatchSettlementClaimPayload } from "../types";
+import type {
+  AuthorizerSigner,
+  BatchSettlementChannelStateExtra,
+  BatchSettlementClaimPayload,
+} from "../types";
 import { batchSettlementABI } from "../abi";
 import { BATCH_SETTLEMENT_ADDRESS } from "../constants";
 import { signClaimBatch } from "../authorizerSigner";
 import * as Errors from "../errors";
 import { truncateErrorMessage } from "../../utils";
 import { waitAndReturnSettleResponse } from "../../shared/settleReceipt";
-import { toContractChannelConfig } from "./utils";
+import { computeChannelId } from "../utils";
+import { readChannelState, toChannelStateExtra, toContractChannelConfig } from "./utils";
+
+/**
+ * Reads onchain state for a single-claim batch that failed simulation, so the
+ * server can resync the row that cannot be claimed.
+ *
+ * @param signer - Facilitator signer for onchain reads.
+ * @param payload - Claim payload that failed simulation.
+ * @param network - CAIP-2 network used to compute the channel id.
+ * @returns Wire channel state, or undefined for multi-claim batches and failed reads.
+ */
+async function readFailedClaimChannelState(
+  signer: FacilitatorEvmSigner,
+  payload: BatchSettlementClaimPayload,
+  network: PaymentRequirements["network"],
+): Promise<BatchSettlementChannelStateExtra | undefined> {
+  if (payload.claims.length !== 1) {
+    return undefined;
+  }
+  try {
+    const channelId = computeChannelId(payload.claims[0].voucher.channel, network);
+    return toChannelStateExtra(channelId, await readChannelState(signer, channelId));
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Converts an array of {@link BatchSettlementVoucherClaim} into the onchain tuple format
@@ -89,12 +119,14 @@ export async function executeClaimWithSignature(
       args: [claimArgs, sig],
     });
   } catch (e) {
+    const channelState = await readFailedClaimChannelState(signer, payload, network);
     return {
       success: false,
       errorReason: Errors.ErrClaimSimulationFailed,
       errorMessage: e instanceof Error ? e.message : String(e),
       transaction: "",
       network,
+      ...(channelState ? { extra: { channelState } } : {}),
     };
   }
 
@@ -109,6 +141,7 @@ export async function executeClaimWithSignature(
 
     return await waitAndReturnSettleResponse(signer, tx, network, undefined, {
       failedStatusReason: Errors.ErrClaimTransactionFailed,
+      revertedReason: Errors.ErrTransactionReverted,
     });
   } catch (e) {
     return {

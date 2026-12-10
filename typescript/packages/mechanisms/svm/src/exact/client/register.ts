@@ -1,16 +1,18 @@
 import { x402Client, SelectPaymentRequirements, PaymentPolicy } from "@x402/core/client";
 import { Network } from "@x402/core/types";
 import { networkMatchesPattern } from "@x402/core/utils";
-import { ClientSvmSigner } from "../../signer";
+import { type ClientSvmConfig, type ClientSvmSigner } from "../../signer";
 import { ExactSvmScheme } from "./scheme";
 import { ExactSvmSchemeV1 } from "../v1/client/scheme";
 import { V1_TO_V2_NETWORK_MAP } from "../../constants";
 import { NETWORKS } from "../../v1";
 
 /**
- * Configuration options for registering SVM schemes to an x402Client
+ * Configuration options for registering SVM schemes to an x402Client.
+ * `rpcUrl`, `transactionVersions`, and `computeUnitPriceMicroLamports` are
+ * forwarded to the exact v1 and v2 schemes.
  */
-export interface SvmClientConfig {
+export interface SvmClientConfig extends ClientSvmConfig {
   /**
    * The SVM signer to use for creating payment payloads
    */
@@ -43,10 +45,10 @@ export function registerExactSvmScheme(client: x402Client, config: SvmClientConf
   // Register V2 scheme
   if (config.networks && config.networks.length > 0) {
     config.networks.forEach(network => {
-      client.register(network, new ExactSvmScheme(config.signer));
+      client.register(network, new ExactSvmScheme(config.signer, config));
     });
   } else {
-    client.register("solana:*", new ExactSvmScheme(config.signer));
+    client.register("solana:*", new ExactSvmScheme(config.signer, config));
   }
 
   const v1Networks =
@@ -61,7 +63,7 @@ export function registerExactSvmScheme(client: x402Client, config: SvmClientConf
       : NETWORKS;
 
   v1Networks.forEach(network => {
-    client.registerV1(network as Network, new ExactSvmSchemeV1(config.signer));
+    client.registerV1(network as Network, new ExactSvmSchemeV1(config.signer, config));
   });
 
   if (config.policies) {

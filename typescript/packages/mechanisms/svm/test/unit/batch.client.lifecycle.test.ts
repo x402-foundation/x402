@@ -1,4 +1,10 @@
-import { generateKeyPairSigner } from "@solana/kit";
+import {
+  decompileTransactionMessage,
+  generateKeyPairSigner,
+  getBase64Codec,
+  getCompiledTransactionMessageDecoder,
+  getTransactionDecoder,
+} from "@solana/kit";
 import { fetchMint } from "@solana-program/token-2022";
 import type { PaymentRequirements } from "@x402/core/types";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,9 +17,14 @@ import {
   type BatchClientChannelStorage,
 } from "../../src/batch-settlement/client/scheme";
 import type { BatchChannelConfig } from "../../src/batch-settlement/types";
-import { SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS } from "../../src/constants";
+import {
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  SOLANA_DEVNET_CAIP2,
+  TOKEN_PROGRAM_ADDRESS,
+} from "../../src/constants";
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
 import { signVoucher } from "../../src/payment-channels/voucher";
+import { readTransactionV1Config } from "../../src/transactionV1";
 import { createRpcClient, resolveBlockhash, resolveOpenSlot } from "../../src/utils";
 
 vi.mock("@solana-program/token-2022", async importOriginal => ({
@@ -97,6 +108,118 @@ type ClientInternals = {
 function internals(client: BatchSvmScheme): ClientInternals {
   return client as unknown as ClientInternals;
 }
+
+function compiledMessage(txBase64: string) {
+  const tx = getTransactionDecoder().decode(getBase64Codec().encode(txBase64));
+  return getCompiledTransactionMessageDecoder().decode(tx.messageBytes);
+}
+
+/** Microlamports of a version-0 SetComputeUnitPrice, when the transaction has one. */
+function version0ComputeUnitPrice(txBase64: string): bigint | undefined {
+  const price = (decompileTransactionMessage(compiledMessage(txBase64)).instructions ?? []).find(
+    ix => ix.programAddress === COMPUTE_BUDGET_PROGRAM_ADDRESS && ix.data?.[0] === 3,
+  );
+  if (!price?.data) return undefined;
+  const data = new Uint8Array(price.data);
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(1, true);
+}
+
+/** Total priority fee of a version-1 transaction, when its config sets one. */
+function version1PriorityFee(txBase64: string): bigint | undefined {
+  return readTransactionV1Config(compiledMessage(txBase64)).priorityFeeLamports;
+}
+
+describe("batch client compute-unit price", () => {
+  const channelConfig = (): BatchChannelConfig => ({
+    openSlot: 123,
+    payer: payer.address,
+    payerAuthorizer: payer.address,
+    receiver: RECEIVER,
+    receiverAuthorizer: receiverAuthorizer.address,
+    salt: "0",
+    token: MINT,
+    withdrawDelay: 900,
+  });
+
+  function pricedRequirements(versions: readonly number[]): PaymentRequirements {
+    return requirements({
+      extra: { ...requirements().extra, transactionVersions: [...versions] },
+    });
+  }
+
+  async function openAndTopUp(price: number, versions: readonly number[]) {
+    const req = pricedRequirements(versions);
+    const opener = new BatchSvmScheme(payer, {
+      computeUnitPriceMicroLamports: price,
+      depositAmount: 3_000n,
+      discoverChannels: false,
+    });
+    const opened = await opener.createPaymentPayload(2, req);
+    if (opened.payload.type !== "deposit") throw new Error("expected an open deposit");
+
+    const scheme = new BatchSvmScheme(payer, {
+      computeUnitPriceMicroLamports: price,
+      depositAmount: 3_000n,
+      discoverChannels: false,
+    });
+    const api = internals(scheme);
+    api.channels.set(api.channelKey(req, feePayer.address, 900), {
+      deposit: 1_000n,
+      tracker: new BatchChannelTracker(RECEIVER, channelConfig(), payer, 1_000n),
+    });
+    const topped = await scheme.createPaymentPayload(2, req);
+    if (topped.payload.type !== "deposit") throw new Error("expected a top-up deposit");
+    return {
+      open: opened.payload.deposit.transaction,
+      topUp: topped.payload.deposit.transaction,
+    };
+  }
+
+  it.each([
+    { name: "v0 configured", versions: [0], price: 10_000 },
+    { name: "v1 configured", versions: [0, 1], price: 10_000 },
+    { name: "v0 zero omits the price", versions: [0], price: 0 },
+    { name: "v1 zero omits the price", versions: [0, 1], price: 0 },
+  ])("$name", async ({ versions, price }) => {
+    const { open, topUp } = await openAndTopUp(price, versions);
+    if (versions.length === 1) {
+      const want = price === 0 ? undefined : BigInt(price);
+      expect(version0ComputeUnitPrice(open)).toBe(want);
+      expect(version0ComputeUnitPrice(topUp)).toBe(want);
+      return;
+    }
+    // 10_000 microlamports/CU over the 200_000 CU open limit is 2_000 lamports. Zero omits the fee.
+    const want = price === 0 ? undefined : 2_000n;
+    expect(version1PriorityFee(open)).toBe(want);
+    expect(version1PriorityFee(topUp)).toBe(want);
+  });
+
+  it("leaves request_close unpriced", async () => {
+    const client = new BatchSvmScheme(payer, {
+      computeUnitPriceMicroLamports: 10_000,
+      discoverChannels: false,
+    });
+    const api = internals(client);
+    const req = requirements();
+    api.channels.set(api.channelKey(req, feePayer.address, 900), {
+      deposit: 5_000n,
+      tracker: new BatchChannelTracker(RECEIVER, channelConfig(), payer, 1_000n),
+    });
+    const v0 = await client.createRefundPayload(2, req, { withTransaction: true });
+    if (v0.payload.type !== "refund" || v0.payload.transaction === undefined) {
+      throw new Error("expected a request_close transaction");
+    }
+    expect(version0ComputeUnitPrice(v0.payload.transaction)).toBeUndefined();
+
+    const v1 = await client.createRefundPayload(2, pricedRequirements([0, 1]), {
+      withTransaction: true,
+    });
+    if (v1.payload.type !== "refund" || v1.payload.transaction === undefined) {
+      throw new Error("expected a version-1 request_close transaction");
+    }
+    expect(version1PriorityFee(v1.payload.transaction)).toBeUndefined();
+  });
+});
 
 describe("batch client lifecycle", () => {
   it.each([false, true])(

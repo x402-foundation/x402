@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -335,6 +336,72 @@ func TestPaymentMiddleware_CallsNextWhenNoPaymentRequired(t *testing.T) {
 	}
 }
 
+func TestPaymentMiddleware_SendsDeclaredTextPlainPaymentErrorBody(t *testing.T) {
+	expected := "Payment required.\nPreview line 2."
+	mockClient := &mockFacilitatorClient{
+		supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
+			return x402.SupportedResponse{
+				Kinds: []x402.SupportedKind{
+					{X402Version: 2, Scheme: "exact", Network: "eip155:1"},
+				},
+				Extensions: []string{},
+				Signers:    make(map[string][]string),
+			}, nil
+		},
+	}
+
+	mockServer := &mockSchemeServer{scheme: "exact"}
+
+	routes := x402http.RoutesConfig{
+		"GET /api": x402http.RouteConfig{
+			Accepts: x402http.PaymentOptions{
+				{
+					Scheme:  "exact",
+					PayTo:   "0xtest",
+					Price:   "$1.00",
+					Network: "eip155:1",
+				},
+			},
+			Description: "API access",
+			UnpaidResponseBody: func(context.Context, x402http.HTTPRequestContext) (*x402http.UnpaidResponse, error) {
+				return &x402http.UnpaidResponse{
+					ContentType: "text/plain; charset=utf-8",
+					Body:        expected,
+				}, nil
+			},
+		},
+	}
+
+	e := createTestEcho()
+	e.Use(PaymentMiddlewareFromConfig(routes,
+		WithFacilitatorClient(mockClient),
+		WithScheme("eip155:1", mockServer),
+		WithSyncFacilitatorOnStart(true),
+		WithTimeout(5*time.Second),
+	))
+
+	e.GET("/api", func(c echo.Context) error {
+		return c.JSON(http.StatusOK, map[string]interface{}{"data": "protected"})
+	})
+
+	req := httptest.NewRequest("GET", "/api", nil)
+	req.Header.Set("Accept", "application/json")
+
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+
+	if w.Code != http.StatusPaymentRequired {
+		t.Fatalf("Expected status 402, got %d", w.Code)
+	}
+	if got := w.Body.String(); got != expected {
+		t.Fatalf("Expected raw text body %q, got %q (Content-Type %q)", expected, got, w.Header().Get("Content-Type"))
+	}
+	contentType := w.Header().Get("Content-Type")
+	if !strings.Contains(strings.ToLower(contentType), "text/plain") {
+		t.Fatalf("Expected Content-Type to contain text/plain, got %q", contentType)
+	}
+}
+
 func TestPaymentMiddleware_Returns402JSONForPaymentError(t *testing.T) {
 	mockClient := &mockFacilitatorClient{
 		supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
@@ -388,6 +455,14 @@ func TestPaymentMiddleware_Returns402JSONForPaymentError(t *testing.T) {
 
 	if w.Header().Get("PAYMENT-REQUIRED") == "" {
 		t.Error("Expected PAYMENT-REQUIRED header")
+	}
+
+	var response map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("Failed to parse response: %v", err)
+	}
+	if response["error"] != "Payment required" {
+		t.Errorf("Expected body {error: Payment required}, got %v", response)
 	}
 }
 
@@ -662,13 +737,12 @@ func TestPaymentMiddleware_Returns402WhenSettlementFails(t *testing.T) {
 		t.Errorf("Expected status 402, got %d", w.Code)
 	}
 
-	// Empty body by default on settlement failure
 	var response map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("Failed to parse response: %v", err)
 	}
-	if len(response) != 0 {
-		t.Errorf("Expected empty body {}, got %v", response)
+	if response["error"] != "settlement_failed" {
+		t.Errorf("Expected body {error: settlement_failed}, got %v", response)
 	}
 
 	// PAYMENT-RESPONSE header must be included on settlement failure
@@ -1659,4 +1733,156 @@ func TestPaymentMiddleware_LiteralRoutePercentEncodedSeparatorBypass(t *testing.
 			t.Errorf("Expected status 404 for /health, got %d", w.Code)
 		}
 	})
+}
+
+// The internal Settlement-Overrides header only applies when a settlement runs.
+// On the handler-failure path nothing settles, so the middleware must strip it
+// rather than forward it to the client. Mirrors the net/http test: this is the
+// only check that the adapter passes the same header map it writes the client
+// response to.
+func TestPaymentMiddleware_StripsSettlementOverridesOnHandlerFailure(t *testing.T) {
+	mockClient := &mockFacilitatorClient{
+		verifyFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.VerifyResponse, error) {
+			return &x402.VerifyResponse{IsValid: true, Payer: "0xpayer"}, nil
+		},
+		supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
+			return x402.SupportedResponse{
+				Kinds: []x402.SupportedKind{
+					{X402Version: 2, Scheme: "exact", Network: "eip155:1"},
+				},
+				Extensions: []string{},
+				Signers:    make(map[string][]string),
+			}, nil
+		},
+	}
+
+	routes := x402http.RoutesConfig{
+		"GET /api": x402http.RouteConfig{
+			Accepts: x402http.PaymentOptions{
+				{
+					Scheme:  "exact",
+					PayTo:   "0xtest",
+					Price:   "$1.00",
+					Network: "eip155:1",
+				},
+			},
+		},
+	}
+
+	e := createTestEcho()
+	e.Use(PaymentMiddlewareFromConfig(routes,
+		WithFacilitatorClient(mockClient),
+		WithScheme("eip155:1", &mockSchemeServer{scheme: "exact"}),
+		WithSyncFacilitatorOnStart(true),
+		WithTimeout(5*time.Second),
+	))
+	e.GET("/api", func(c echo.Context) error {
+		SetSettlementOverrides(c, &x402.SettlementOverrides{})
+		return c.NoContent(http.StatusInternalServerError)
+	})
+
+	req := httptest.NewRequest("GET", "/api", nil)
+	req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
+	req.Host = "example.com"
+
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("Expected status 500, got %d. Body: %s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get(x402http.SettlementOverridesHeader); got != "" {
+		t.Errorf("Expected Settlement-Overrides to be stripped, got %q", got)
+	}
+}
+
+func TestPaymentMiddleware_DropsHandlerHeadersWhenSettlementFails(t *testing.T) {
+	tests := []struct {
+		name   string
+		settle func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error)
+	}{
+		{
+			name: "settle returns failure",
+			settle: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error) {
+				return &x402.SettleResponse{Success: false, ErrorReason: "Insufficient funds"}, nil
+			},
+		},
+		{
+			name: "settle returns error",
+			settle: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error) {
+				return nil, errors.New("facilitator unavailable")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockClient := &mockFacilitatorClient{
+				verifyFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.VerifyResponse, error) {
+					return &x402.VerifyResponse{IsValid: true, Payer: "0xpayer"}, nil
+				},
+				settleFunc: tt.settle,
+				supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
+					return x402.SupportedResponse{
+						Kinds:      []x402.SupportedKind{{X402Version: 2, Scheme: "exact", Network: "eip155:1"}},
+						Extensions: []string{},
+						Signers:    make(map[string][]string),
+					}, nil
+				},
+			}
+
+			routes := x402http.RoutesConfig{
+				"GET /report": x402http.RouteConfig{
+					Accepts: x402http.PaymentOptions{
+						{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"},
+					},
+				},
+			}
+
+			e := createTestEcho()
+			e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+				return func(c echo.Context) error {
+					c.Response().Header().Set("Access-Control-Allow-Origin", "*")
+					return next(c)
+				}
+			})
+			e.Use(PaymentMiddlewareFromConfig(routes,
+				WithFacilitatorClient(mockClient),
+				WithScheme("eip155:1", &mockSchemeServer{scheme: "exact"}),
+				WithSyncFacilitatorOnStart(true),
+				WithTimeout(5*time.Second),
+			))
+			e.GET("/report", func(c echo.Context) error {
+				c.SetCookie(&http.Cookie{Name: "session", Value: "paid"})
+				c.Response().Header().Set("Content-Disposition", `attachment; filename="report.pdf"`)
+				return c.Blob(http.StatusOK, "application/pdf", []byte("%PDF-1.4"))
+			})
+
+			req := httptest.NewRequest("GET", "/report", nil)
+			req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
+			req.Host = "example.com"
+
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, req)
+
+			if w.Code != http.StatusPaymentRequired {
+				t.Fatalf("Expected status 402, got %d", w.Code)
+			}
+			if got := w.Header().Values("Set-Cookie"); len(got) != 0 {
+				t.Errorf("Expected no Set-Cookie on settlement failure, got %v", got)
+			}
+			if got := w.Header().Get("Content-Disposition"); got != "" {
+				t.Errorf("Expected no Content-Disposition on settlement failure, got %q", got)
+			}
+			if got := w.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+				t.Errorf("Expected Content-Type application/json, got %q", got)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+				t.Errorf("Expected pre-handler header to survive, got %q", got)
+			}
+			if w.Header().Get("PAYMENT-RESPONSE") == "" {
+				t.Error("Expected PAYMENT-RESPONSE header on settlement failure")
+			}
+		})
+	}
 }

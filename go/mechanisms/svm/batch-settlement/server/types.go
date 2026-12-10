@@ -4,11 +4,13 @@ import batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/svm/bat
 
 const (
 	// ChannelStatusOpen is a channel that can still accept vouchers.
-	ChannelStatusOpen = "open"
+	ChannelStatusOpen = batchsettlement.ChannelStatusOpen
 	// ChannelStatusClosing is a channel whose payer has started a forced close.
-	ChannelStatusClosing = "closing"
+	ChannelStatusClosing = batchsettlement.ChannelStatusClosing
+	// ChannelStatusSealed is a channel whose close has been applied onchain but whose unpaid settled amount is not yet distributed.
+	ChannelStatusSealed = batchsettlement.ChannelStatusSealed
 	// ChannelStatusDistributed is a channel that has been paid out.
-	ChannelStatusDistributed = "distributed"
+	ChannelStatusDistributed = batchsettlement.ChannelStatusDistributed
 )
 
 const (
@@ -111,6 +113,8 @@ type ReserveResult struct {
 // BatchOperationStore tracks server-mode request ids separately from channel accounting.
 type BatchOperationStore interface {
 	Get(channelID, requestID string) (*BatchOperation, error)
+	// Reserve atomically creates a request reservation unless the operation already exists.
+	// An existing operation is returned unchanged, whatever its ceiling; the scheme rejects the reuse.
 	Reserve(channelID, requestID string, ceiling uint64) (ReserveResult, error)
 	Complete(operation BatchOperation) error
 	Release(channelID, requestID string) error

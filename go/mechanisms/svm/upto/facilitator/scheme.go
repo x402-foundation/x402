@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,8 +31,17 @@ const DefaultMaxChannelLifetimeSecs = 3600
 // when checking the voucher deadline against the requirement's timeout.
 const expiresAtClockSkewSecs = 60
 
+// DefaultFacilitatorTransactionVersion is used when Config.FacilitatorTransactionVersion
+// is unset.
+const DefaultFacilitatorTransactionVersion = paymentchannels.FacilitatorTransactionVersion1
+
 // Config is the optional configuration of the SVM `upto` facilitator.
 type Config struct {
+	// PaymentChannelsTreasuryOwner overrides the treasury owner the
+	// payment-channels program was built with, used to derive the treasury
+	// token account distribute pays. The zero key uses the deployed program's
+	// owner for the requirement's network; set it for a custom or local build.
+	PaymentChannelsTreasuryOwner solana.PublicKey
 	// ChannelStorage is the one channel store for every use case: the lifecycle
 	// index, rent cleanup, and the delegated caller identity. Unset uses one
 	// in-memory instance of this same store. Pass a durable implementation
@@ -60,14 +70,20 @@ type Config struct {
 	// rule applies.
 	MaxRequiredSignatures *int
 
-	// ComputeUnitPriceMicroLamports is the SetComputeUnitPrice (microlamports
-	// per compute unit) attached to facilitator-submitted settlement
-	// transactions (claim, zero-charge cancel, and rent cleanup via
-	// NewRentCleanupManager). A value of 0 omits the instruction. Unset
-	// defaults to svm.DefaultComputeUnitPriceMicrolamports.
+	// TransactionVersions is the set of message versions this facilitator
+	// accepts for a client open and advertises as extra.transactionVersions.
+	// An open of any other version is rejected with
+	// unsupported_transaction_version before any instruction is inspected;
+	// legacy is accepted exactly when 0 is. Nil means [0, 1].
+	TransactionVersions []int
+
+	// ComputeUnitPriceMicroLamports is converted to v1's total priority fee for
+	// facilitator-submitted settlement transactions. A value of 0 omits the
+	// config field. Unset defaults to svm.DefaultComputeUnitPriceMicrolamports.
+	// A value (the default when unset) above MaxPriorityFeeMicroLamports panics at construction.
 	ComputeUnitPriceMicroLamports *uint64
 
-	// SettleComputeUnitLimit is the SetComputeUnitLimit for
+	// SettleComputeUnitLimit is the inline v1 compute limit for
 	// facilitator-submitted settlement transactions (claim, zero-charge
 	// cancel, and rent-cleanup close/distribute). The default
 	// (paymentchannels.DefaultSettleComputeUnitLimit, 100k) assumes standard SPL Token
@@ -76,6 +92,21 @@ type Config struct {
 	// distributions. Reclaim batches size themselves per channel and are
 	// mint-independent, so they are unaffected by this cap.
 	SettleComputeUnitLimit *uint32
+
+	// SettleLoadedAccountsDataSizeLimit is the inline v1 loaded-account-data
+	// budget for the same facilitator-submitted settlement transactions. The
+	// runtime counts the program-data accounts of every invoked program, so
+	// the default (DefaultSettleLoadedAccountsDataSizeLimit, 4 MiB) is sized
+	// for a mainnet Token-2022 claim; raise it only for unusually large
+	// account sets. Reclaim batches derive their own budget per channel.
+	SettleLoadedAccountsDataSizeLimit *uint32
+
+	// FacilitatorTransactionVersion is the message version (0 or 1) of the
+	// claim, cancel, and rent-cleanup transactions the facilitator builds and
+	// signs itself. It does not affect which client-built versions are
+	// accepted. Unset defaults to DefaultFacilitatorTransactionVersion; any
+	// other value panics.
+	FacilitatorTransactionVersion *int
 
 	// AuthorizerSigner enables facilitator-delegated receiver authorization.
 	// Advertised as /supported extra.receiverAuthorizer and used to sign claim
@@ -149,6 +180,7 @@ type UptoSvmScheme struct {
 	pendingStore          x402.PendingSettlementStore
 	authorizerSigner      svm.ReceiverAuthorizerSigner
 	resolveCallerIdentity ResolveCallerIdentity
+	transactionVersions   []int
 }
 
 // NewUptoSvmScheme creates a new UptoSvmScheme. The signer supplies the fee
@@ -177,8 +209,19 @@ func NewUptoSvmScheme(signer svm.FacilitatorSvmSigner, config *Config) *UptoSvmS
 	if cfg.SettleComputeUnitLimit != nil {
 		assertPositive("settleComputeUnitLimit", int64(*cfg.SettleComputeUnitLimit))
 	}
+	if cfg.SettleLoadedAccountsDataSizeLimit != nil {
+		assertPositive("settleLoadedAccountsDataSizeLimit", int64(*cfg.SettleLoadedAccountsDataSizeLimit))
+	}
+	if err := paymentchannels.AssertComputeUnitPriceWithinCap(cfg.ComputeUnitPriceMicroLamports, cfg.MaxPriorityFeeMicroLamports); err != nil {
+		panic("upto svm facilitator: " + err.Error())
+	}
+	resolveFacilitatorTransactionVersion(cfg.FacilitatorTransactionVersion) // panics on an invalid version
 	if cfg.AuthorizerSigner != nil && cfg.ResolveCallerIdentity == nil {
 		panic("upto svm facilitator: authorizerSigner requires resolveCallerIdentity")
+	}
+	transactionVersions, err := svm.NormalizeAcceptedTransactionVersions(cfg.TransactionVersions)
+	if err != nil {
+		panic("upto svm facilitator: " + err.Error())
 	}
 	if cfg.ChannelStorage == nil {
 		cfg.ChannelStorage = paymentchannels.NewInMemoryPaymentChannelStorage()
@@ -191,6 +234,7 @@ func NewUptoSvmScheme(signer svm.FacilitatorSvmSigner, config *Config) *UptoSvmS
 		pendingStore:          x402.NewInMemoryPendingSettlementStore(),
 		authorizerSigner:      cfg.AuthorizerSigner,
 		resolveCallerIdentity: cfg.ResolveCallerIdentity,
+		transactionVersions:   transactionVersions,
 	}
 }
 
@@ -210,6 +254,20 @@ func (f *UptoSvmScheme) SetPendingSettlementStore(store x402.PendingSettlementSt
 func assertPositive(name string, value int64) {
 	if value < 1 {
 		panic(fmt.Sprintf("upto svm facilitator: %s must be >= 1, received %d", name, value))
+	}
+}
+
+// resolveFacilitatorTransactionVersion applies the default to an unset version
+// and panics on anything but 0 or 1.
+func resolveFacilitatorTransactionVersion(version *int) int {
+	if version == nil {
+		return DefaultFacilitatorTransactionVersion
+	}
+	switch *version {
+	case paymentchannels.FacilitatorTransactionVersion0, paymentchannels.FacilitatorTransactionVersion1:
+		return *version
+	default:
+		panic(fmt.Sprintf("upto svm facilitator: facilitatorTransactionVersion must be 0 or 1, received %d", *version))
 	}
 }
 
@@ -234,11 +292,14 @@ func (f *UptoSvmScheme) ChannelStorage() paymentchannels.PaymentChannelStorage {
 // start: call Start or schedule Cleanup yourself.
 func (f *UptoSvmScheme) NewRentCleanupManager(network string) *RentCleanupManager {
 	return NewRentCleanupManager(RentCleanupConfig{
-		Signer:                        f.signer,
-		Storage:                       f.channelStorage,
-		Network:                       network,
-		ComputeUnitPriceMicroLamports: f.config.ComputeUnitPriceMicroLamports,
-		SettleComputeUnitLimit:        f.config.SettleComputeUnitLimit,
+		Signer:                            f.signer,
+		Storage:                           f.channelStorage,
+		Network:                           network,
+		TreasuryOwner:                     f.config.PaymentChannelsTreasuryOwner,
+		ComputeUnitPriceMicroLamports:     f.config.ComputeUnitPriceMicroLamports,
+		SettleComputeUnitLimit:            f.config.SettleComputeUnitLimit,
+		SettleLoadedAccountsDataSizeLimit: f.config.SettleLoadedAccountsDataSizeLimit,
+		FacilitatorTransactionVersion:     f.config.FacilitatorTransactionVersion,
 	})
 }
 
@@ -250,7 +311,8 @@ func (f *UptoSvmScheme) GetExtra(network x402.Network) map[string]interface{} {
 		return nil
 	}
 	extra := map[string]interface{}{
-		upto.ExtraFeePayer: addresses[rand.IntN(len(addresses))].String(),
+		upto.ExtraFeePayer:            addresses[rand.IntN(len(addresses))].String(),
+		upto.ExtraTransactionVersions: append([]int(nil), f.transactionVersions...),
 	}
 	if f.authorizerSigner != nil {
 		extra[upto.ExtraReceiverAuthorizer] = f.authorizerSigner.Address().String()
@@ -279,6 +341,18 @@ func (f *UptoSvmScheme) Verify(
 	auth, err := f.validateOpenAuthorization(ctx, payload, requirements, true)
 	if err != nil {
 		return nil, err
+	}
+	// The deposit settle refuses an open whose channel already exists, so the
+	// read-only preflight does too: a verify that passed would otherwise
+	// promise a deposit that cannot land.
+	channelRPC := paymentchannels.AccountFetchRPC(f.signer, string(requirements.Network))
+	exists, err := paymentchannels.ChannelExists(ctx, channelRPC, auth.channelID)
+	if err != nil {
+		return nil, x402.NewVerifyError(ErrChannelState, auth.payload.From, err.Error())
+	}
+	if exists {
+		return nil, x402.NewVerifyError(ErrChannelAlreadyOpen, auth.payload.From,
+			fmt.Sprintf("channel %s already exists", auth.payload.ChannelId))
 	}
 	return &x402.VerifyResponse{IsValid: true, Payer: auth.payload.From}, nil
 }
@@ -373,6 +447,7 @@ func (f *UptoSvmScheme) reconcilePendingUpto(
 	amountStr string,
 	network x402.Network,
 	networkStr string,
+	beforeReconcile func() error,
 ) (resp *x402.SettleResponse, hit bool, err error) {
 	if f.pendingStore == nil {
 		return nil, false, nil
@@ -380,6 +455,11 @@ func (f *UptoSvmScheme) reconcilePendingUpto(
 	sigStr, ok, _ := f.pendingStore.Get(ctx, cacheKey)
 	if !ok {
 		return nil, false, nil
+	}
+	if beforeReconcile != nil {
+		if err := beforeReconcile(); err != nil {
+			return nil, true, err
+		}
 	}
 	// Remove before reconciling (rather than after) so a concurrent retry of
 	// the same payload misses here instead of also reconciling: it falls
@@ -469,7 +549,15 @@ func (f *UptoSvmScheme) settleDeposit(
 	// even though the original payment is (or will be) fine.
 	if parseErr == nil {
 		depositKey := uptoDepositCacheKey(string(requirements.Network), uptoPayload.ChannelId)
-		if resp, hit, err := f.reconcilePendingUpto(ctx, depositKey, uptoPayload.From, uptoPayload.MaxAmount, network, string(requirements.Network)); hit {
+		var beforeReconcile func() error
+		if delegated || f.authorizerSigner != nil {
+			beforeReconcile = func() error {
+				return f.checkPendingDelegatedBinding(
+					ctx, network, string(requirements.Network), uptoPayload.ChannelId, uptoPayload.From, depositIdentity,
+				)
+			}
+		}
+		if resp, hit, err := f.reconcilePendingUpto(ctx, depositKey, uptoPayload.From, uptoPayload.MaxAmount, network, string(requirements.Network), beforeReconcile); hit {
 			return resp, err
 		}
 	}
@@ -510,14 +598,15 @@ func (f *UptoSvmScheme) settleDeposit(
 
 	if err := paymentchannels.SimulateOpenSettleDistribute(
 		ctx, f.signer, auth.feePayer, uptoPayload.OpenTransaction, paymentchannels.SettlementSimChannel{
-			ChannelID:    auth.channelID,
-			Mint:         auth.mint,
-			Payee:        auth.feePayer,
-			Payer:        auth.from,
-			RentPayer:    auth.feePayer,
-			TokenProgram: auth.tokenProgram,
-			Network:      string(requirements.Network),
-			Splits:       auth.channelConfig.Splits,
+			ChannelID:     auth.channelID,
+			Mint:          auth.mint,
+			Payee:         auth.feePayer,
+			Payer:         auth.from,
+			RentPayer:     auth.feePayer,
+			TokenProgram:  auth.tokenProgram,
+			Network:       string(requirements.Network),
+			Splits:        auth.channelConfig.Splits,
+			TreasuryOwner: f.config.PaymentChannelsTreasuryOwner,
 		},
 	); err != nil {
 		f.settlementCache.Delete(depositKey)
@@ -633,8 +722,11 @@ func (f *UptoSvmScheme) settleClaim(
 	network := x402.Network(payload.Accepted.Network)
 
 	hasVoucher := uptoPayload.VoucherSignature != ""
+	var delegatedClaimExpired bool
 	if !hasVoucher {
-		if err := f.authenticateDelegatedClaim(ctx, payload, requirements, uptoPayload, fctx); err != nil {
+		var err error
+		delegatedClaimExpired, err = f.authenticateDelegatedClaim(ctx, payload, requirements, uptoPayload, fctx)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -647,8 +739,40 @@ func (f *UptoSvmScheme) settleClaim(
 	// fetchAndVerifyOpenChannel's "channel is not open" check even though the
 	// original payment succeeded.
 	settlementKey := uptoClaimCacheKey(string(requirements.Network), uptoPayload.ChannelId)
-	if resp, hit, err := f.reconcilePendingUpto(ctx, settlementKey, uptoPayload.From, strconv.FormatUint(actual, 10), network, string(requirements.Network)); hit {
+	var beforeReconcile func() error
+	if hasVoucher && (f.isDelegatedSettle(requirements) || f.authorizerSigner != nil) {
+		delegated := f.isDelegatedSettle(requirements)
+		beforeReconcile = func() error {
+			expectedIdentity := ""
+			if delegated {
+				expectedIdentity = f.resolveDelegatedCallerIdentity(DelegatedSettleContext{
+					Ctx:                ctx,
+					Step:               DelegatedSettleStepClaim,
+					ChannelID:          uptoPayload.ChannelId,
+					Network:            x402.Network(requirements.Network),
+					Payer:              uptoPayload.From,
+					Amount:             requirements.Amount,
+					ExpiresAt:          uptoPayload.ExpiresAt,
+					Payload:            payload,
+					Requirements:       requirements,
+					FacilitatorContext: fctx,
+				})
+				if expectedIdentity == "" {
+					return x402.NewSettleError(ErrDelegatedSettleUnauthenticated, uptoPayload.From, network, "",
+						"delegated claim settle is unauthenticated")
+				}
+			}
+			return f.checkPendingDelegatedBinding(
+				ctx, network, string(requirements.Network), uptoPayload.ChannelId, uptoPayload.From, expectedIdentity,
+			)
+		}
+	}
+	if resp, hit, err := f.reconcilePendingUpto(ctx, settlementKey, uptoPayload.From, strconv.FormatUint(actual, 10), network, string(requirements.Network), beforeReconcile); hit {
 		return resp, err
+	}
+	if delegatedClaimExpired {
+		return nil, x402.NewSettleError(ErrDelegatedSettleUnauthenticated, uptoPayload.From, network, "",
+			"delegated claim settle is unauthenticated")
 	}
 
 	channelConfig, err := upto.ResolvePaymentChannelConfig(requirements)
@@ -828,6 +952,8 @@ type settlementChannel struct {
 	TokenProgram solana.PublicKey
 	Network      string
 	Splits       []paymentchannels.Split
+	// TreasuryOwner overrides the program's treasury owner; zero uses Network's.
+	TreasuryOwner solana.PublicKey
 }
 
 // voucherArgs carry a signed voucher into settle_and_seal via the Ed25519
@@ -865,14 +991,15 @@ func buildSettleAndDistribute(
 		return nil, err
 	}
 	distribute, err := paymentchannels.BuildDistributeInstruction(paymentchannels.DistributeInstructionArgs{
-		Channel:      channel.ChannelID,
-		Payer:        channel.Payer,
-		Payee:        channel.Payee,
-		RentPayer:    channel.RentPayer,
-		Mint:         channel.Mint,
-		TokenProgram: channel.TokenProgram,
-		Splits:       channel.Splits,
-		Network:      channel.Network,
+		Channel:       channel.ChannelID,
+		Payer:         channel.Payer,
+		Payee:         channel.Payee,
+		RentPayer:     channel.RentPayer,
+		Mint:          channel.Mint,
+		TokenProgram:  channel.TokenProgram,
+		Splits:        channel.Splits,
+		Network:       channel.Network,
+		TreasuryOwner: channel.TreasuryOwner,
 	})
 	if err != nil {
 		return nil, err
@@ -901,14 +1028,15 @@ func (f *UptoSvmScheme) submitClaim(
 	}
 
 	instructions, err := buildSettleAndDistribute(settlementChannel{
-		ChannelID:    channel.ChannelID,
-		Mint:         channel.Mint,
-		Payee:        channel.Payee,
-		Payer:        channel.Payer,
-		RentPayer:    channel.RentPayer,
-		TokenProgram: args.TokenProgram,
-		Network:      args.Network,
-		Splits:       channel.Splits,
+		ChannelID:     channel.ChannelID,
+		Mint:          channel.Mint,
+		Payee:         channel.Payee,
+		Payer:         channel.Payer,
+		RentPayer:     channel.RentPayer,
+		TokenProgram:  args.TokenProgram,
+		Network:       args.Network,
+		Splits:        channel.Splits,
+		TreasuryOwner: f.config.PaymentChannelsTreasuryOwner,
 	}, voucher)
 	if err != nil {
 		return "", err
@@ -916,7 +1044,9 @@ func (f *UptoSvmScheme) submitClaim(
 
 	opts := paymentchannels.SubmitSettleOptions{
 		ComputeUnitLimit:              f.config.SettleComputeUnitLimit,
+		LoadedAccountsDataSizeLimit:   f.config.SettleLoadedAccountsDataSizeLimit,
 		ComputeUnitPriceMicroLamports: f.config.ComputeUnitPriceMicroLamports,
+		FacilitatorTransactionVersion: resolveFacilitatorTransactionVersion(f.config.FacilitatorTransactionVersion),
 	}
 	if prefetchedBlockhash != nil {
 		opts.LatestBlockhash = prefetchedBlockhash
@@ -1070,9 +1200,10 @@ func (f *UptoSvmScheme) validateOpenAuthorization(
 		MaxComputeUnits:             f.config.MaxComputeUnits,
 		MaxPriorityFeeMicroLamports: f.config.MaxPriorityFeeMicroLamports,
 		MaxRequiredSignatures:       f.config.MaxRequiredSignatures,
+		AcceptedTransactionVersions: f.transactionVersions,
 	})
 	if err != nil {
-		return nil, x402.NewVerifyError(ErrOpenTransaction, payer, err.Error())
+		return nil, x402.NewVerifyError(openTransactionReason(err), payer, err.Error())
 	}
 	if open.ChannelID.String() != uptoPayload.ChannelId {
 		return nil, x402.NewVerifyError(ErrChannelID, payer,
@@ -1172,6 +1303,17 @@ func (f *UptoSvmScheme) resolveRecentSlot(
 
 // isDelegatedSettle reports whether this settle's extra.receiverAuthorizer is
 // this facilitator's advertised authorizer.
+// openTransactionReason maps a VerifyOpenTransaction failure to its verify
+// reason. The spec requires a message version outside the accepted set to be
+// rejected with unsupported_transaction_version rather than the generic
+// open-transaction reason.
+func openTransactionReason(err error) string {
+	if strings.HasPrefix(err.Error(), svm.ErrUnsupportedTransactionVersion) {
+		return svm.ErrUnsupportedTransactionVersion
+	}
+	return ErrOpenTransaction
+}
+
 func (f *UptoSvmScheme) isDelegatedSettle(requirements types.PaymentRequirements) bool {
 	if f.authorizerSigner == nil || requirements.Extra == nil {
 		return false
@@ -1193,25 +1335,55 @@ func (f *UptoSvmScheme) resolveDelegatedCallerIdentity(ctx DelegatedSettleContex
 	return identity
 }
 
+// checkPendingDelegatedBinding verifies that the caller is allowed to reconcile
+// a cached pending settle for channelID. It runs only after a pendingStore hit
+// and before deleting the pending entry, so an unauthorized caller cannot
+// observe or evict another project's pending settlement.
+func (f *UptoSvmScheme) checkPendingDelegatedBinding(
+	ctx context.Context,
+	network x402.Network,
+	networkStr string,
+	channelID string,
+	payer string,
+	expectedIdentity string,
+) error {
+	record, err := f.channelStorage.Get(ctx, networkStr, channelID)
+	if err != nil {
+		return x402.NewSettleError(ErrDelegatedAuthStore, payer, network, "",
+			fmt.Sprintf("failed to read delegated auth binding: %s", err.Error()))
+	}
+	bound := ""
+	if record != nil {
+		bound = record.CallerIdentity
+	}
+	if bound != expectedIdentity {
+		return x402.NewSettleError(ErrDelegatedSettleUnauthenticated, payer, network, "",
+			"delegated settle is unauthenticated")
+	}
+	return nil
+}
+
 // authenticateDelegatedClaim authenticates a delegated claim that omitted
 // voucherSignature. Runs before the pending-settlement fast path and any RPC.
+// Returns whether the stored channel record has expired so callers can still
+// reconcile an in-flight pending transaction for the verified owner.
 func (f *UptoSvmScheme) authenticateDelegatedClaim(
 	ctx context.Context,
 	payload types.PaymentPayload,
 	requirements types.PaymentRequirements,
 	uptoPayload *svm.UptoSvmPayload,
 	fctx *x402.FacilitatorContext,
-) error {
+) (bool, error) {
 	network := x402.Network(payload.Accepted.Network)
 	if f.authorizerSigner == nil {
-		return x402.NewSettleError(ErrAuthorizerNotConfigured, uptoPayload.From, network, "",
+		return false, x402.NewSettleError(ErrAuthorizerNotConfigured, uptoPayload.From, network, "",
 			"claim omitted voucherSignature and no authorizer is configured")
 	}
 	extraAuthorizer, _ := requirements.Extra[upto.ExtraReceiverAuthorizer].(string)
 	if extraAuthorizer == "" ||
 		uptoPayload.AuthorizedSigner != extraAuthorizer ||
 		extraAuthorizer != f.authorizerSigner.Address().String() {
-		return x402.NewSettleError(ErrAuthorizerAddressMismatch, uptoPayload.From, network, "",
+		return false, x402.NewSettleError(ErrAuthorizerAddressMismatch, uptoPayload.From, network, "",
 			"delegated claim authorizer is not this facilitator")
 	}
 
@@ -1228,24 +1400,19 @@ func (f *UptoSvmScheme) authenticateDelegatedClaim(
 		FacilitatorContext: fctx,
 	})
 	if identity == "" {
-		return x402.NewSettleError(ErrDelegatedSettleUnauthenticated, uptoPayload.From, network, "",
+		return false, x402.NewSettleError(ErrDelegatedSettleUnauthenticated, uptoPayload.From, network, "",
 			"delegated claim settle is unauthenticated")
 	}
 	record, err := f.channelStorage.Get(ctx, string(requirements.Network), uptoPayload.ChannelId)
 	if err != nil {
-		return x402.NewSettleError(ErrDelegatedAuthStore, uptoPayload.From, network, "",
+		return false, x402.NewSettleError(ErrDelegatedAuthStore, uptoPayload.From, network, "",
 			fmt.Sprintf("failed to read delegated auth binding: %s", err.Error()))
 	}
-	expiresAt := int64(0)
-	if record != nil {
-		expiresAt = record.ExpiresAt
-	}
-	expired := expiresAt <= time.Now().Unix()
-	if record == nil || expired || record.CallerIdentity != identity {
-		return x402.NewSettleError(ErrDelegatedSettleUnauthenticated, uptoPayload.From, network, "",
+	if record == nil || record.CallerIdentity != identity {
+		return false, x402.NewSettleError(ErrDelegatedSettleUnauthenticated, uptoPayload.From, network, "",
 			"delegated claim settle is unauthenticated")
 	}
-	return nil
+	return record.ExpiresAt <= time.Now().Unix(), nil
 }
 
 func (f *UptoSvmScheme) resolveFeePayer(

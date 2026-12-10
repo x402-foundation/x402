@@ -1,0 +1,10 @@
+kind: changed
+body: >-
+  SVM batch-settlement facilitators configured with `DelegatedReceiverAuth` now
+  also check the channel's `ChannelStorage` caller binding during `/verify`
+  (`deposit`, `voucher`, `authorization`, and `refund`) and `/settle` (top-up
+  `deposit`, open replay, and `claim`), adding `DelegatedStepVerify` and
+  `DelegatedStepClaim`. Self-managed channels (`receiverAuthorizer` other than
+  the facilitator's delegated key) continue to work without an existing binding
+  while conflicting bindings are rejected.
+time: 2026-12-07T22:58:00Z

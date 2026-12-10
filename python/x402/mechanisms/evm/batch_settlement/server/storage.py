@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -40,6 +41,7 @@ class Channel:
 
     channel_id: str
     channel_config: ChannelConfig
+    network: str | None = None
     charged_cumulative_amount: str = "0"
     signed_max_claimable: str = "0"
     signature: str = "0x"
@@ -64,6 +66,8 @@ class Channel:
             "refundNonce": self.refund_nonce,
             "lastRequestTimestamp": self.last_request_timestamp,
         }
+        if self.network is not None:
+            out["network"] = self.network
         if self.onchain_synced_at is not None:
             out["onchainSyncedAt"] = self.onchain_synced_at
         if self.pending_request is not None:
@@ -76,6 +80,7 @@ class Channel:
         return cls(
             channel_id=data["channelId"],
             channel_config=ChannelConfig.from_dict(data["channelConfig"]),
+            network=data.get("network"),
             charged_cumulative_amount=str(data.get("chargedCumulativeAmount", "0")),
             signed_max_claimable=str(data.get("signedMaxClaimable", "0")),
             signature=data.get("signature", "0x"),
@@ -94,6 +99,7 @@ class Channel:
         return Channel(
             channel_id=self.channel_id,
             channel_config=self.channel_config,
+            network=self.network,
             charged_cumulative_amount=self.charged_cumulative_amount,
             signed_max_claimable=self.signed_max_claimable,
             signature=self.signature,
@@ -182,6 +188,28 @@ class InMemoryChannelStorage:
                 return ChannelUpdateResult(channel=next_ch.copy(), status="updated")
 
 
+def raise_withdraw_requested_at(storage: ChannelStorage, channel_id: str, at: int) -> None:
+    """Raise an existing row's ``withdraw_requested_at`` to ``at`` and advance ``onchain_synced_at``.
+
+    Advancing ``onchain_synced_at`` prevents earlier in-flight verify snapshots from clobbering
+    the mirrored withdrawal. A missing row, a non-positive ``at``, or an equal or later stored
+    value is left unchanged.
+    """
+    if at <= 0:
+        return
+    now = int(time.time() * 1000)
+
+    def update(current: Channel | None) -> Channel | None:
+        if current is None or current.withdraw_requested_at >= at:
+            return current
+        next_ch = current.copy()
+        next_ch.withdraw_requested_at = at
+        next_ch.onchain_synced_at = max(current.onchain_synced_at or 0, now)
+        return next_ch
+
+    storage.update_channel(channel_id, update)
+
+
 __all__ = [
     "Channel",
     "ChannelStorage",
@@ -189,4 +217,5 @@ __all__ = [
     "ChannelUpdateResult",
     "InMemoryChannelStorage",
     "PendingRequest",
+    "raise_withdraw_requested_at",
 ]

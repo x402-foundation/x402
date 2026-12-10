@@ -253,10 +253,7 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 			Meta:      mcp.Meta{MCP_PAYMENT_META_KEY: freshPayload},
 		}
 		retryTimeout := freshPayload.Accepted.MaxTimeoutSeconds
-		if retryTimeout == 0 {
-			retryTimeout = 300
-		}
-		retryCtx, retryCancel := withTimeoutIfNone(ctx, time.Duration(retryTimeout)*time.Second)
+		retryCtx, retryCancel := withTimeoutIfNone(ctx, c.paidTimeout(retryTimeout))
 		defer retryCancel()
 
 		retryResult, err := c.caller.CallTool(retryCtx, retryParams)
@@ -444,12 +441,16 @@ func buildMCPToolCallResultFromSDK(result *mcp.CallToolResult, paymentMade bool)
 		}
 	}
 
-	return &MCPToolCallResult{
+	built := &MCPToolCallResult{
 		Content:         content,
 		IsError:         result.IsError,
 		PaymentResponse: paymentResponse,
 		PaymentMade:     paymentMade,
 	}
+	if sc, ok := result.StructuredContent.(map[string]interface{}); ok {
+		built.StructuredContent = sc
+	}
+	return built
 }
 
 // callToolResultToMCPToolResult converts *mcp.CallToolResult to MCPToolResult for hooks.

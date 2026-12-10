@@ -1,5 +1,26 @@
 import { x402Client, x402ClientConfig, x402HTTPClient } from "@x402/core/client";
+import { MAX_CONTROL_PLANE_RESPONSE_BYTES, readLimitedText } from "@x402/core/http";
 import { type PaymentRequired } from "@x402/core/types";
+
+/**
+ * Caps a 402 that will be returned to the caller. Paid resource payloads are left
+ * untouched. The body is re-materialized so callers can still read it.
+ *
+ * @param response - Fetch response from the resource server
+ * @returns The original response, or a 402 with a bounded body
+ */
+async function capReturnedPaymentRequired(response: Response): Promise<Response> {
+  if (response.status !== 402) {
+    return response;
+  }
+
+  const body = await readLimitedText(response, MAX_CONTROL_PLANE_RESPONSE_BYTES);
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
 
 /**
  * Enables the payment of APIs using the x402 payment protocol v2.
@@ -53,6 +74,8 @@ export function wrapFetchWithPayment(
       return response;
     }
 
+    const responseText = await readLimitedText(response, MAX_CONTROL_PLANE_RESPONSE_BYTES);
+
     // Parse payment requirements from response
     let paymentRequired: PaymentRequired;
     try {
@@ -62,7 +85,6 @@ export function wrapFetchWithPayment(
       // Try to get from headers first (v2), then from body (v1)
       let body: PaymentRequired | undefined;
       try {
-        const responseText = await response.text();
         if (responseText) {
           body = JSON.parse(responseText) as PaymentRequired;
         }
@@ -72,8 +94,11 @@ export function wrapFetchWithPayment(
 
       paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
     } catch (error) {
-      throw new Error(
-        `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
+      throw Object.assign(
+        new Error(
+          `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
+        ),
+        { cause: error },
       );
     }
 
@@ -89,7 +114,13 @@ export function wrapFetchWithPayment(
       if (hookResponse.status !== 402) {
         return hookResponse; // Hook succeeded
       }
+      await readLimitedText(hookResponse, MAX_CONTROL_PLANE_RESPONSE_BYTES);
       // Hook's retry got 402, fall through to payment
+    }
+
+    // Check if this is already a retry to prevent infinite loops
+    if (clonedRequest.headers.has("PAYMENT-SIGNATURE") || clonedRequest.headers.has("X-PAYMENT")) {
+      throw new Error("Payment already attempted");
     }
 
     // Create payment payload (copy extensions from PaymentRequired)
@@ -97,27 +128,21 @@ export function wrapFetchWithPayment(
     try {
       paymentPayload = await client.createPaymentPayload(paymentRequired);
     } catch (error) {
-      throw new Error(
-        `Failed to create payment payload: ${error instanceof Error ? error.message : "Unknown error"}`,
+      throw Object.assign(
+        new Error(
+          `Failed to create payment payload: ${error instanceof Error ? error.message : "Unknown error"}`,
+        ),
+        { cause: error },
       );
     }
 
     // Encode payment header
     const paymentHeaders = httpClient.encodePaymentSignatureHeader(paymentPayload);
 
-    // Check if this is already a retry to prevent infinite loops
-    if (clonedRequest.headers.has("PAYMENT-SIGNATURE") || clonedRequest.headers.has("X-PAYMENT")) {
-      throw new Error("Payment already attempted");
-    }
-
     // Add payment headers to cloned request
     for (const [key, value] of Object.entries(paymentHeaders)) {
       clonedRequest.headers.set(key, value);
     }
-    clonedRequest.headers.set(
-      "Access-Control-Expose-Headers",
-      "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-    );
 
     // Retry the request with payment
     const secondResponse = await fetch(clonedRequest.clone());
@@ -130,6 +155,9 @@ export function wrapFetchWithPayment(
     );
 
     if (result.recovered) {
+      if (secondResponse.status === 402) {
+        await readLimitedText(secondResponse, MAX_CONTROL_PLANE_RESPONSE_BYTES);
+      }
       // Hook fixed state — retry with fresh payload (bounded to one recovery)
       const freshPayload = await client.createPaymentPayload(paymentRequired);
       const retryHeaders = httpClient.encodePaymentSignatureHeader(freshPayload);
@@ -137,10 +165,6 @@ export function wrapFetchWithPayment(
       for (const [k, v] of Object.entries(retryHeaders)) {
         retryRequest.headers.set(k, v);
       }
-      retryRequest.headers.set(
-        "Access-Control-Expose-Headers",
-        "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-      );
       const retryResponse = await fetch(retryRequest);
       // Fire hooks on retry response — no further recovery to prevent loops
       await httpClient.processPaymentResult(
@@ -148,10 +172,10 @@ export function wrapFetchWithPayment(
         name => retryResponse.headers.get(name),
         retryResponse.status,
       );
-      return retryResponse;
+      return capReturnedPaymentRequired(retryResponse);
     }
 
-    return secondResponse;
+    return capReturnedPaymentRequired(secondResponse);
   };
 }
 
@@ -179,7 +203,7 @@ export type {
   SelectPaymentRequirements,
   x402ClientConfig,
 } from "@x402/core/client";
-export { decodePaymentResponseHeader } from "@x402/core/http";
+export { decodePaymentResponseHeader, ResponseBodyTooLargeError } from "@x402/core/http";
 export type {
   Network,
   PaymentPayload,
