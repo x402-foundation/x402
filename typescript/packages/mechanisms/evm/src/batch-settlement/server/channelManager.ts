@@ -429,9 +429,10 @@ export class BatchSettlementChannelManager {
         ? await signClaimBatch(authorizerSigner, claims, this.network)
         : undefined;
 
+    const requirements = this.buildPaymentRequirements(target.channelConfig.receiverAuthorizer);
     const paymentPayload: PaymentPayload = {
       x402Version: 2,
-      accepted: this.buildPaymentRequirements(),
+      accepted: requirements,
       payload: {
         type: "refund",
         channelConfig: target.channelConfig,
@@ -448,7 +449,7 @@ export class BatchSettlementChannelManager {
       },
     };
 
-    const response = await this.facilitator.settle(paymentPayload, this.buildPaymentRequirements());
+    const response = await this.facilitator.settle(paymentPayload, requirements);
     if (!response.success) {
       throw new Error(formatFacilitatorFailure("Refund", response));
     }
@@ -1122,9 +1123,11 @@ export class BatchSettlementChannelManager {
   /**
    * Builds a minimal {@link PaymentRequirements} for channel manager operations.
    *
+   * @param receiverAuthorizer - Channel receiver authorizer. Refunds pass the channel
+   * config so a facilitator can match it. Claim and settle omit it.
    * @returns Requirements describing batched operations for this manager.
    */
-  private buildPaymentRequirements(): PaymentRequirements {
+  private buildPaymentRequirements(receiverAuthorizer?: `0x${string}`): PaymentRequirements {
     return {
       scheme: BATCH_SETTLEMENT_SCHEME,
       network: this.network,
@@ -1132,7 +1135,7 @@ export class BatchSettlementChannelManager {
       amount: "0",
       payTo: this.receiver,
       maxTimeoutSeconds: 0,
-      extra: {},
+      extra: receiverAuthorizer ? { receiverAuthorizer } : {},
     };
   }
 
