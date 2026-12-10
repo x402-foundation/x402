@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,7 +20,7 @@ from .....schemas import (
     SettleResponse,
     VerifyResponse,
 )
-from ...constants import ERR_SETTLEMENT_PENDING, TX_STATUS_SUCCESS
+from ...constants import TX_STATUS_SUCCESS
 from ...erc6492 import has_deployment_info, parse_erc6492_signature
 from ...multicall import MulticallCall, multicall
 from ...settle_receipt import ReceiptWaiter, wait_for_receipt_and_build_response
@@ -34,11 +33,7 @@ from ...utils import (
     truncate_error_message,
 )
 from ..abi import BATCH_SETTLEMENT_ABI, ERC20_BALANCE_OF_ABI
-from ..constants import (
-    BATCH_SETTLEMENT_ADDRESS,
-    CHANNEL_STATE_POLL_INTERVAL_S,
-    CHANNEL_STATE_POLL_S,
-)
+from ..constants import BATCH_SETTLEMENT_ADDRESS
 from ..errors import (
     ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED,
     ERR_CUMULATIVE_EXCEEDS_BALANCE,
@@ -51,8 +46,10 @@ from ..errors import (
     ERR_INVALID_VOUCHER_SIGNATURE,
     ERR_RPC_READ_FAILED,
     ERR_SMART_WALLET_DEPLOYMENT_FAILED,
+    ERR_TRANSACTION_REVERTED,
     ERR_WITHDRAWAL_PENDING,
 )
+from ..receipt_events import DepositedEvent, find_channel_events
 from ..types import ChannelState, DepositPayload
 from ..utils import coerce_bytes32
 from .deposit_eip3009 import (
@@ -68,6 +65,8 @@ from .deposit_permit2 import (
 from .utils import (
     parse_requirements_amount,
     read_channel_state,
+    receipt_logs_unavailable_response,
+    to_channel_state_extra,
     to_contract_channel_config,
     validate_channel_config,
     verify_batch_settlement_voucher_typed_data,
@@ -229,6 +228,38 @@ def _resolve_deposit_receipt_wait_signer(
     return branch.extension_signer if branch.extension_signer is not None else signer
 
 
+def _deposited_balance_from_receipt(
+    receipt: TransactionReceipt,
+    channel_id: str,
+    amount: int,
+    tx: str,
+    network: str,
+    payer: str,
+) -> int | SettleResponse:
+    """Post-deposit balance from the receipt's last matching ``Deposited`` event.
+
+    The event proves ``deposit()`` ran, which a non-reverted receipt alone does not (e.g. an
+    extension signer that bundled only the approve).
+    """
+    if receipt.logs is None:
+        return receipt_logs_unavailable_response(tx, network, payer)
+    deposited = [
+        e
+        for e in find_channel_events(receipt.logs, channel_id)
+        if isinstance(e, DepositedEvent) and e.amount == amount
+    ]
+    if not deposited:
+        return SettleResponse(
+            success=False,
+            error_reason=ERR_DEPOSIT_TRANSACTION_FAILED,
+            error_message="receipt has no Deposited event for the channel and deposit amount",
+            transaction=tx,
+            network=network,
+            payer=payer,
+        )
+    return deposited[-1].new_balance
+
+
 def _reconcile_pending_deposit(
     receipt_waiter: ReceiptWaiter,
     signer: FacilitatorEvmSigner,
@@ -242,19 +273,10 @@ def _reconcile_pending_deposit(
 
     A prior call already broadcast tx_hash (its nonce/signature is now consumed onchain,
     so re-broadcasting is not an option) but couldn't confirm it before returning
-    settlement_pending. Unlike the normal path, there is no reliable pre-broadcast
-    channel-state snapshot available here (it lived in the earlier, now-returned call), so
-    this skips the optimistic balance-add fallback entirely: on confirmation it reports
-    whatever the RPC currently reads (a short poll only guards against read-after-write
-    lag), and on failure to confirm it re-records the pending entry and returns another
-    settlement_pending for the caller to retry again later.
-
-    Known limitation: the cache-miss path's unconfirmed-bundle-hash check (guarding against
-    a non-conforming ERC-20-approval extension signer that bundles a single hash covering
-    only approve(), never running deposit()) has no equivalent here, since it needs the
-    pre-broadcast channel state this path doesn't have — a receipt success here is trusted
-    at face value. Only affects a non-conforming extension signer combined with a
-    confirm-timeout on the original request.
+    settlement_pending. The balance comes from the receipt's ``Deposited`` event; the
+    pre-broadcast snapshot is gone, so the other fields come from a best-effort read and
+    are omitted when it fails. On failure to confirm it re-records the pending entry and
+    returns another settlement_pending for the caller to retry again later.
     """
     assert payload.channel_config is not None and payload.voucher is not None
     assert payload.deposit is not None
@@ -263,26 +285,22 @@ def _reconcile_pending_deposit(
     voucher = payload.voucher
     deposit = payload.deposit
 
-    def _build_reconciled_success(_receipt: TransactionReceipt) -> SettleResponse:
-        extra: dict[str, Any] | None = None
-        deadline = time.time() + CHANNEL_STATE_POLL_S
-        while True:
-            try:
-                state = read_channel_state(signer, voucher.channel_id)
-                extra = {
-                    "channelState": {
-                        "channelId": voucher.channel_id,
-                        "balance": str(state.balance),
-                        "totalClaimed": str(state.total_claimed),
-                        "withdrawRequestedAt": state.withdraw_requested_at,
-                        "refundNonce": str(state.refund_nonce),
-                    }
-                }
-                break
-            except Exception:
-                if time.time() >= deadline:
-                    break
-                time.sleep(CHANNEL_STATE_POLL_INTERVAL_S)
+    def _build_reconciled_success(receipt: TransactionReceipt) -> SettleResponse:
+        deposited = _deposited_balance_from_receipt(
+            receipt, voucher.channel_id, int(deposit.amount), tx_hash, network, payer
+        )
+        if isinstance(deposited, SettleResponse):
+            return deposited
+        channel_state: dict[str, Any] = {
+            "channelId": voucher.channel_id,
+            "balance": str(deposited),
+        }
+        try:
+            state = read_channel_state(signer, voucher.channel_id)
+            state.balance = deposited
+            channel_state = to_channel_state_extra(voucher.channel_id, state)
+        except Exception:
+            pass  # the event balance is enough; missing fields stay off the wire
 
         return SettleResponse(
             success=True,
@@ -290,7 +308,7 @@ def _reconcile_pending_deposit(
             network=network,
             payer=payer,
             amount=deposit.amount,
-            extra=extra,
+            extra={"channelState": channel_state},
         )
 
     return wait_for_receipt_and_build_response(
@@ -299,6 +317,7 @@ def _reconcile_pending_deposit(
         network,
         payer,
         failed_reason=ERR_DEPOSIT_TRANSACTION_FAILED,
+        reverted_reason=ERR_TRANSACTION_REVERTED,
         on_success=_build_reconciled_success,
         pending_store=pending_store,
         pending_key=cache_key,
@@ -398,10 +417,8 @@ def settle_deposit(
 
         # A single hash from the two-request (approve + deposit) send means the signer
         # bundled them atomically, but a non-conforming signer could return one hash
-        # after broadcasting only the approve. Its receipt then proves some transaction
-        # didn't revert, not that the deposit ran, so success requires the balance check
-        # in _build_deposit_success.
-        unconfirmed_bundle_hash = False
+        # after broadcasting only the approve. Success therefore requires the receipt's
+        # Deposited event, not just a non-reverted status.
         if execution.kind == "erc20Approval":
             assert execution.extension_signer is not None
             assert execution.signed_transaction is not None
@@ -415,7 +432,6 @@ def settle_deposit(
                     "expected 1 (atomic bundle) or 2 (sequential) tx hashes from "
                     f"extension signer, got {len(results)}"
                 )
-            unconfirmed_bundle_hash = len(results) == 1
             receipt_waiter = execution.extension_signer
         else:
             tx = signer.write_contract(
@@ -429,107 +445,28 @@ def settle_deposit(
                 data_suffix=data_suffix,
             )
 
-        def _build_deposit_success(_receipt: TransactionReceipt) -> SettleResponse:
+        def _build_deposit_success(receipt: TransactionReceipt) -> SettleResponse:
+            deposited = _deposited_balance_from_receipt(
+                receipt, voucher.channel_id, int(deposit.amount), tx, network, payer
+            )
+            if isinstance(deposited, SettleResponse):
+                return deposited
             verified_extra = verified.extra or {}
-            optimistic = {
-                "channelState": {
-                    "channelId": voucher.channel_id,
-                    "balance": str(
-                        int(str(verified_extra.get("balance", "0"))) + int(deposit.amount)
-                    ),
-                    "totalClaimed": str(verified_extra.get("totalClaimed", "0")),
-                    "withdrawRequestedAt": int(verified_extra.get("withdrawRequestedAt", 0)),
-                    "refundNonce": str(verified_extra.get("refundNonce", "0")),
-                }
-            }
-
-            expected_min_balance = int(optimistic["channelState"]["balance"])
-            deadline = time.time() + CHANNEL_STATE_POLL_S
-            balance_confirmed = False
-            # Set only when a read succeeds and shows the deposit missing, as opposed
-            # to a read that failed outright and leaves the balance unknown.
-            balance_read_without_confirmation = False
-            try:
-                post_state = read_channel_state(signer, voucher.channel_id)
-                while post_state.balance < expected_min_balance and time.time() < deadline:
-                    time.sleep(CHANNEL_STATE_POLL_INTERVAL_S)
-                    post_state = read_channel_state(signer, voucher.channel_id)
-
-                if post_state.balance >= expected_min_balance:
-                    balance_confirmed = True
-                    extra = {
-                        "channelState": {
-                            "channelId": voucher.channel_id,
-                            "balance": str(post_state.balance),
-                            "totalClaimed": str(post_state.total_claimed),
-                            "withdrawRequestedAt": post_state.withdraw_requested_at,
-                            "refundNonce": str(post_state.refund_nonce),
-                        }
-                    }
-                else:
-                    balance_read_without_confirmation = True
-                    extra = optimistic
-            except Exception:
-                extra = optimistic
-
-            if unconfirmed_bundle_hash and not balance_confirmed:
-                # A read showing the deposit missing is terminal; a failed read leaves it
-                # unconfirmed, so report settlement_pending for the caller to reconcile.
-                if balance_read_without_confirmation:
-                    return SettleResponse(
-                        success=False,
-                        error_reason=ERR_DEPOSIT_TRANSACTION_FAILED,
-                        error_message=(
-                            "extension signer returned a single transaction hash for the "
-                            "erc20 approval + deposit bundle, but the resulting channel "
-                            "balance does not reflect the deposit"
-                        ),
-                        transaction=tx,
-                        network=network,
-                        payer=payer,
-                    )
-                # The receipt itself succeeded (wait_for_receipt_and_build_response already
-                # cleared any pending entry before calling this on_success callback), but
-                # the deposit's effect on the channel balance couldn't be confirmed — re-mark
-                # pending so a retry reconciles against this same transaction.
-                if pending_store is not None and cache_key:
-                    try:
-                        pending_store.set(cache_key, tx)
-                    except Exception as e:
-                        # Can't guarantee a later retry will find this to reconcile
-                        # against — a blind retry could re-verify/re-broadcast and
-                        # double-send. Downgrade to terminal, preserving the
-                        # transaction hash for manual reconciliation.
-                        return SettleResponse(
-                            success=False,
-                            error_reason=ERR_DEPOSIT_TRANSACTION_FAILED,
-                            error_message=(
-                                f"settlement_pending, but failed to persist for retry: {e}"
-                            ),
-                            transaction=tx,
-                            network=network,
-                            payer=payer,
-                        )
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_SETTLEMENT_PENDING,
-                    error_message=(
-                        "extension signer returned a single transaction hash for the "
-                        "erc20 approval + deposit bundle and the post-deposit balance read "
-                        "failed, so the deposit could not be confirmed"
-                    ),
-                    transaction=tx,
-                    network=network,
-                    payer=payer,
-                )
-
             return SettleResponse(
                 success=True,
                 transaction=tx,
                 network=network,
                 payer=payer,
                 amount=deposit.amount,
-                extra=extra,
+                extra={
+                    "channelState": {
+                        "channelId": voucher.channel_id,
+                        "balance": str(deposited),
+                        "totalClaimed": str(verified_extra.get("totalClaimed", "0")),
+                        "withdrawRequestedAt": int(verified_extra.get("withdrawRequestedAt", 0)),
+                        "refundNonce": str(verified_extra.get("refundNonce", "0")),
+                    }
+                },
             )
 
         return wait_for_receipt_and_build_response(
@@ -538,6 +475,7 @@ def settle_deposit(
             network,
             payer,
             failed_reason=ERR_DEPOSIT_TRANSACTION_FAILED,
+            reverted_reason=ERR_TRANSACTION_REVERTED,
             on_success=_build_deposit_success,
             pending_store=pending_store,
             pending_key=cache_key,

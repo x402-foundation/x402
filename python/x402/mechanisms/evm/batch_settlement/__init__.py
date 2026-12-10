@@ -9,6 +9,14 @@ import them from the `server` and `facilitator` subpackages directly so that
 the client bundle stays slim.
 """
 
+from .abi import BATCH_SETTLEMENT_ABI
+from .attestation import ClaimAttestation, ClaimAttestationRow, decode_claim_attestation
+from .charge_counts import (
+    CHARGE_COUNTS_METADATA_KEY,
+    ChargeCountsMetadata,
+    charge_counts_metadata,
+    parse_charge_counts_metadata,
+)
 from .constants import (
     BATCH_SETTLEMENT_ADDRESS,
     BATCH_SETTLEMENT_DOMAIN_NAME,
@@ -24,6 +32,7 @@ from .constants import (
 )
 from .types import (
     AuthorizerSigner,
+    BatchSettlementVoucherManager,
     ChannelConfig,
     ChannelState,
     ChannelStateExtra,
@@ -52,11 +61,28 @@ from .types import (
     is_voucher_payload,
 )
 from .utils import (
+    ChannelSalt,
     compute_channel_id,
     get_batch_settlement_eip712_domain,
+    normalize_channel_salt,
+    pack_refund_authorizer_salt,
+    unpack_refund_authorizer,
 )
 
 __all__ = [
+    "BATCH_SETTLEMENT_ABI",
+    "BatchSettlementVoucherManager",
+    "CHARGE_COUNTS_METADATA_KEY",
+    "ChargeCountsMetadata",
+    "ChannelSalt",
+    "ClaimAttestation",
+    "ClaimAttestationRow",
+    "charge_counts_metadata",
+    "decode_claim_attestation",
+    "normalize_channel_salt",
+    "pack_refund_authorizer_salt",
+    "parse_charge_counts_metadata",
+    "unpack_refund_authorizer",
     "SCHEME_BATCH_SETTLEMENT",
     "BATCH_SETTLEMENT_ADDRESS",
     "ERC3009_DEPOSIT_COLLECTOR_ADDRESS",

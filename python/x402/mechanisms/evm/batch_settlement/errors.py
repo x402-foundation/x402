@@ -58,6 +58,8 @@ ERR_REFUND_AUTHORIZER_SIGNATURE = "invalid_batch_settlement_evm_refund_authorize
 ERR_REFUND_AMOUNT_INVALID = "invalid_batch_settlement_evm_refund_amount_invalid"
 ERR_REFUND_NO_BALANCE = "invalid_batch_settlement_evm_refund_no_balance"
 ERR_REFUNDED_EVENT_MISMATCH = "invalid_batch_settlement_evm_refunded_event_mismatch"
+ERR_RECEIPT_LOGS_UNAVAILABLE = "invalid_batch_settlement_evm_receipt_logs_unavailable"
+ERR_REFUND_AUTHORIZER_MISMATCH = "invalid_batch_settlement_evm_refund_authorizer_mismatch"
 
 ERR_VALID_AFTER_IN_FUTURE = "invalid_batch_settlement_evm_payload_authorization_valid_after"
 ERR_VALID_BEFORE_EXPIRED = "invalid_batch_settlement_evm_payload_authorization_valid_before"
@@ -102,3 +104,10 @@ ERR_CHARGE_EXCEEDS_SIGNED_CUMULATIVE = (
 )
 ERR_MISSING_CHANNEL = "invalid_batch_settlement_evm_missing_channel"
 ERR_VOUCHER_STORE_UNAVAILABLE = "invalid_batch_settlement_evm_voucher_store_unavailable"
+ERR_VOUCHER_STORE_MODE_MISMATCH = "invalid_batch_settlement_evm_voucher_store_mode_mismatch"
+ERR_UNEXPECTED_PENDING_ID = "invalid_batch_settlement_evm_unexpected_pending_id"
+ERR_UNEXPECTED_CANCEL = "invalid_batch_settlement_evm_unexpected_cancel"
+ERR_PENDING_ID_MISMATCH = "invalid_batch_settlement_evm_pending_id_mismatch"
+ERR_DELEGATED_SETTLE_UNAUTHENTICATED = (
+    "invalid_batch_settlement_evm_delegated_settle_unauthenticated"
+)

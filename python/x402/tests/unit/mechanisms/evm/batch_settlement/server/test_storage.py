@@ -11,11 +11,13 @@ import pytest
 
 try:
     from x402.mechanisms.evm.batch_settlement.errors import ERR_INVALID_CHANNEL_ID
-    from x402.mechanisms.evm.batch_settlement.server.storage import (
+    from x402.mechanisms.evm.batch_settlement.storage import (
         Channel,
+        FileChannelStorage,
+        FileChannelStorageOptions,
         InMemoryChannelStorage,
-        PendingRequest,
     )
+    from x402.mechanisms.evm.batch_settlement.storage.channel import is_channel_lock_storage
     from x402.mechanisms.evm.batch_settlement.types import ChannelConfig
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
@@ -177,13 +179,10 @@ class TestChannelDataclass:
 
     def test_round_trip(self):
         ch = _sample_channel()
-        ch.pending_request = PendingRequest(
-            pending_id="pid", signed_max_claimable="1000", expires_at=1000
-        )
         ch.onchain_synced_at = 500
         ch.network = "eip155:8453"
         d = ch.to_dict()
-        assert "pendingRequest" in d
+        assert "pendingRequest" not in d
         assert "onchainSyncedAt" in d
         assert d["network"] == "eip155:8453"
         assert Channel.from_dict(d) == ch
@@ -204,14 +203,58 @@ class TestChannelDataclass:
         ch.network = "eip155:8453"
         assert ch.copy().network == "eip155:8453"
 
+    def test_legacy_pending_request_field_is_ignored(self):
+        d = _sample_channel().to_dict()
+        d["pendingRequest"] = {"pendingId": "p", "signedMaxClaimable": "1", "expiresAt": 9}
+        assert Channel.from_dict(d) == _sample_channel()
 
-class TestPendingRequest:
-    def test_round_trip(self):
-        pr = PendingRequest(pending_id="p", signed_max_claimable="1000", expires_at=999)
-        d = pr.to_dict()
-        assert d == {
-            "pendingId": "p",
-            "signedMaxClaimable": "1000",
-            "expiresAt": 999,
-        }
-        assert PendingRequest.from_dict(d) == pr
+
+@pytest.fixture(params=["memory", "file"])
+def lock_storage(request, tmp_path):
+    if request.param == "memory":
+        return InMemoryChannelStorage()
+    return FileChannelStorage(FileChannelStorageOptions(directory=str(tmp_path)))
+
+
+class TestChannelLockStorage:
+    def test_implements_lock_protocol(self, lock_storage):
+        assert is_channel_lock_storage(lock_storage)
+
+    def test_acquire_is_exclusive_until_release(self, lock_storage):
+        assert lock_storage.acquire(TEST_CH_A, "p1", 60_000) is True
+        assert lock_storage.acquire(TEST_CH_A, "p2", 60_000) is False
+        assert lock_storage.is_held(TEST_CH_A) is True
+        assert lock_storage.is_held(TEST_CH_A, "p1") is True
+        assert lock_storage.is_held(TEST_CH_A, "p2") is False
+
+        lock_storage.release(TEST_CH_A, "p1")
+
+        assert lock_storage.is_held(TEST_CH_A) is False
+        assert lock_storage.acquire(TEST_CH_A, "p2", 60_000) is True
+
+    def test_release_by_other_holder_is_noop(self, lock_storage):
+        assert lock_storage.acquire(TEST_CH_A, "p1", 60_000) is True
+        lock_storage.release(TEST_CH_A, "p2")
+        assert lock_storage.is_held(TEST_CH_A, "p1") is True
+
+    def test_expired_hold_can_be_taken_over(self, lock_storage):
+        assert lock_storage.acquire(TEST_CH_A, "p1", -1) is True
+        assert lock_storage.is_held(TEST_CH_A) is False
+        assert lock_storage.acquire(TEST_CH_A, "p2", 60_000) is True
+
+    def test_holds_are_per_channel(self, lock_storage):
+        assert lock_storage.acquire(TEST_CH_A, "p1", 60_000) is True
+        assert lock_storage.acquire(TEST_CH_B, "p2", 60_000) is True
+
+    def test_channel_id_is_case_insensitive(self, lock_storage):
+        assert lock_storage.acquire(TEST_CH_A, "p1", 60_000) is True
+        assert lock_storage.is_held(TEST_CH_A.upper().replace("0X", "0x")) is True
+
+    def test_malformed_channel_id_raises(self, lock_storage):
+        with pytest.raises(ValueError, match=ERR_INVALID_CHANNEL_ID):
+            lock_storage.acquire("missing", "p1", 60_000)
+
+    def test_hold_is_not_a_channel_row(self, lock_storage):
+        assert lock_storage.acquire(TEST_CH_A, "p1", 60_000) is True
+        assert lock_storage.get(TEST_CH_A) is None
+        assert lock_storage.list() == []

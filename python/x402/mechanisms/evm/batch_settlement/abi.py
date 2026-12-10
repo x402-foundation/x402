@@ -199,6 +199,42 @@ BATCH_SETTLEMENT_ABI: list[dict[str, Any]] = [
     },
     {
         "type": "event",
+        "name": "ChannelClosed",
+        "inputs": [
+            {"name": "channelId", "type": "bytes32", "indexed": True},
+            {
+                "name": "config",
+                "type": "tuple",
+                "components": CHANNEL_CONFIG_COMPONENTS,
+                "indexed": False,
+            },
+        ],
+        "anonymous": False,
+    },
+    {
+        "type": "event",
+        "name": "Deposited",
+        "inputs": [
+            {"name": "channelId", "type": "bytes32", "indexed": True},
+            {"name": "sender", "type": "address", "indexed": True},
+            {"name": "amount", "type": "uint128", "indexed": False},
+            {"name": "newBalance", "type": "uint128", "indexed": False},
+        ],
+        "anonymous": False,
+    },
+    {
+        "type": "event",
+        "name": "Claimed",
+        "inputs": [
+            {"name": "channelId", "type": "bytes32", "indexed": True},
+            {"name": "sender", "type": "address", "indexed": True},
+            {"name": "claimAmount", "type": "uint128", "indexed": False},
+            {"name": "newTotalClaimed", "type": "uint128", "indexed": False},
+        ],
+        "anonymous": False,
+    },
+    {
+        "type": "event",
         "name": "Settled",
         "inputs": [
             {"name": "receiver", "type": "address", "indexed": True},
