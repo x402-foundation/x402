@@ -1389,7 +1389,7 @@ func TestBeforeSettleHook_DepositPassThrough(t *testing.T) {
 	}
 }
 
-func TestBeforeSettleHook_VoucherWithoutSessionAborts(t *testing.T) {
+func TestBeforeSettleHook_MissingSessionWithoutVerifyContextAbortsBusy(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	id := testChannelId(t)
 	res, err := s.BeforeSettleHook()(x402.SettleContext{
