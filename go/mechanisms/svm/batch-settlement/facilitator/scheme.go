@@ -93,13 +93,8 @@ type Config struct {
 	// for a network without transaction v1 (SIMD-0385), lowers the advertised
 	// maxClaimChannels and maxSettleChannels to 4.
 	FacilitatorTransactionVersion *int
-	// ComputeUnitPriceMicroLamports is the compute-unit price of the claim,
-	// settle, seal, cooperative refund, and rent-cleanup transactions the
-	// facilitator builds itself: the SetComputeUnitPrice instruction on version
-	// 0, the total priority fee on version 1. A value of 0 omits it. Unset
-	// defaults to svm.DefaultComputeUnitPriceMicrolamports. A value (the
-	// default when unset) above MaxPriorityFeeMicroLamports panics at
-	// construction.
+	// ComputeUnitPriceMicroLamports prices facilitator-built transactions. Nil uses the default; 0 omits it.
+	// A value above MaxPriorityFeeMicroLamports, including that default, panics at construction.
 	ComputeUnitPriceMicroLamports *uint64
 }
 

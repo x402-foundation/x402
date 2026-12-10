@@ -566,10 +566,8 @@ func settleManagedDeposit(
 	if bindErr := batchsettlement.ChannelIdBindingError(raw.ChannelConfig, channelId, requirements.Network); bindErr != "" {
 		return failSettle(requirements, bindErr), nil
 	}
-	// Always bind caller identity when delegated auth is configured so managed
-	// channels with a server refundAuthorizer cannot have their binding taken over
-	// by another caller or fail delegated claim checks. Check before touching
-	// the channel lock so unauthenticated callers cannot release or contend it.
+	// Bind the caller before the channel lock so an unauthenticated caller cannot
+	// release it or take over a managed channel's identity.
 	identity, bindErr := ResolveDepositDelegatedCaller(ctx, deps.ResolveCallerIdentity, deps.DelegatedAuthStore,
 		payment, raw, requirements, fctx)
 	if bindErr != nil {
