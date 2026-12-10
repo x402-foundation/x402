@@ -638,6 +638,41 @@ Enable the voucher store on the facilitator. This requires an `authorizerSigner`
 
     See the [Go facilitator example](https://github.com/x402-foundation/x402/tree/main/examples/go/facilitator/batch-settlement) and [Go server example](https://github.com/x402-foundation/x402/tree/main/examples/go/servers/batch-settlement) for a working pair.
   </Tab>
+  <Tab title="Python">
+    ```python
+    from x402 import x402Facilitator
+    from x402.mechanisms.evm import FacilitatorWeb3Signer
+    from x402.mechanisms.evm.batch_settlement.authorizer_signer import LocalAuthorizerSigner
+    from x402.mechanisms.evm.batch_settlement.facilitator import (
+        BatchSettlementEvmFacilitator,
+        BatchSettlementEvmFacilitatorConfig,
+    )
+    import os
+
+    evm_signer = FacilitatorWeb3Signer(
+        private_key=os.environ["EVM_PRIVATE_KEY"],
+        rpc_url=os.environ.get("EVM_RPC_URL", "https://sepolia.base.org"),
+    )
+
+    # Required for voucher store: provide an authorizer key.
+    authorizer_signer = LocalAuthorizerSigner(os.environ["EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY"])
+
+    # Optional: set delegated_refund=True to allow the facilitator to sign refunds
+    # on behalf of servers that do not supply a refund_authorizer_signer.
+    # Only enable when /settle callers are authenticated out of band.
+    config = BatchSettlementEvmFacilitatorConfig(delegated_refund=True)
+
+    facilitator = x402Facilitator()
+    facilitator.register(
+        ["eip155:84532"],
+        BatchSettlementEvmFacilitator(evm_signer, authorizer_signer, config=config),
+    )
+    ```
+
+    `delegated_refund` is `True` only when `authorizer_signer` is provided. Without it, servers must supply a `refund_authorizer_signer` for cooperative refunds.
+
+    See the [Python server example](https://github.com/x402-foundation/x402/tree/main/examples/python/servers/batch-settlement) for a working pair.
+  </Tab>
 </Tabs>
 
 ### Facilitator Setup
