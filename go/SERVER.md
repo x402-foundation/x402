@@ -452,7 +452,10 @@ Query facilitator capabilities during startup:
 
 ```go
 r.Use(ginmw.X402Payment(ginmw.Config{
-    SyncFacilitatorOnStart: true,  // Query /supported endpoint on start
+    // Omit to keep the default: query /supported on start when a facilitator is configured.
+    // Set it explicitly when the answer matters — the field is a *bool so that "unset" and
+    // "switched off" are distinguishable.
+    SyncFacilitatorOnStart: ginmw.BoolPtr(true),  // Query /supported endpoint on start
     // ...
 }))
 ```
