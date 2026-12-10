@@ -99,6 +99,17 @@ export interface PaymentChannelStorage {
    */
   get(network: Network, channelId: string): Promise<PaymentChannelRecord | undefined>;
   /**
+   * Optional batch lookup of stored rows on `network`. The result must contain
+   * every requested channel that has a stored row, keyed by the channelId exactly
+   * as requested: an omitted entry is treated as an absent row, exactly like
+   * `get` returning `undefined`. Channels without a row may be omitted.
+   *
+   * @param network - CAIP-2 network
+   * @param channelIds - Channel PDAs to fetch
+   * @returns Map of channelId to stored row
+   */
+  getMany?(network: Network, channelIds: string[]): Promise<Map<string, PaymentChannelRecord>>;
+  /**
    * Every row on `network`, in any order. Rent cleanup sorts before scanning.
    *
    * @param network - CAIP-2 network
@@ -329,6 +340,19 @@ export class InMemoryPaymentChannelStorage implements PaymentChannelStorage {
   async get(network: Network, channelId: string): Promise<PaymentChannelRecord | undefined> {
     const existing = this.channels.get(channelKey(network, channelId));
     return existing ? { ...existing.record } : undefined;
+  }
+
+  /** @inheritdoc */
+  async getMany(
+    network: Network,
+    channelIds: string[],
+  ): Promise<Map<string, PaymentChannelRecord>> {
+    const records = new Map<string, PaymentChannelRecord>();
+    for (const channelId of channelIds) {
+      const existing = this.channels.get(channelKey(network, channelId));
+      if (existing) records.set(channelId, { ...existing.record });
+    }
+    return records;
   }
 
   /** @inheritdoc */

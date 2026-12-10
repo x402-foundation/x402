@@ -30,7 +30,7 @@ func TestVerifyManaged_RejectsWhenAdmissionLockHeld(t *testing.T) {
 		t.Fatalf("acquire: %v %v", ok, err)
 	}
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""),
 		managedRequirements(auth.addr), nil)
 	if err != nil {
@@ -47,7 +47,7 @@ func TestVerifyManaged_ConcurrentSameSignatureBusy(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
-	deps := managedDeps(t, store, store, auth, nil)
+	deps := boundManagedDeps(t, store, store, auth, nil, channelId)
 	payload := voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), "")
 	reqs := managedRequirements(auth.addr)
 
@@ -96,7 +96,7 @@ func TestSettleManaged_ReleasesLockWhenPendingIdEchoed(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	voucher := voucherFields(channelId, "2000", dummySig)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
-	deps := managedDeps(t, store, store, auth, nil)
+	deps := boundManagedDeps(t, store, store, auth, nil, channelId)
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
@@ -130,7 +130,7 @@ func TestSettleManaged_ZeroActualChargeIncrementsChargeCount(t *testing.T) {
 		SignedMaxClaimable: "2000",
 		ChargeCount:        2,
 	}))
-	deps := managedDeps(t, store, store, auth, nil)
+	deps := boundManagedDeps(t, store, store, auth, nil, channelId)
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
@@ -159,7 +159,7 @@ func TestSettleManaged_ZeroPriceVoucherIncrementsChargeCount(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	voucher := voucherFields(channelId, "1000", dummySig)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{ChargeCount: 2}))
-	deps := managedDeps(t, store, store, auth, nil)
+	deps := boundManagedDeps(t, store, store, auth, nil, channelId)
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "0"
 	verifyPayload := voucherEnvelope(cfg, voucher, "")
@@ -263,7 +263,7 @@ func TestVerifyManaged_StoreReadFailure(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""),
 		managedRequirements(auth.addr), nil)
 	if err != nil {
@@ -300,7 +300,7 @@ func TestVerifyManaged_StoreReadFailureRefund(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "5000", dummySig), "0", "", ""),
 		managedRequirements(auth.addr), nil)
 	if err != nil {
@@ -319,7 +319,7 @@ func TestSettleManaged_ChargeCommitStorageError(t *testing.T) {
 	seedManagedChannel(t, inner, storedManagedChannel(cfg, channelId, nil))
 	store := &hookStore{inner: inner, updateErr: errors.New("storage write failed")}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -351,7 +351,7 @@ func TestSettleManaged_InvalidSignatureWithoutLock(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	signer := newManagedSigner(t, &managedRPC{invalidSig: true})
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -412,7 +412,7 @@ func TestSettleManaged_EmptyStoreBootstrapsFromOnchain(t *testing.T) {
 	rpc := &managedRPC{totalClaimed: bigInt(0)}
 	signer := newManagedSigner(t, rpc)
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
@@ -432,7 +432,7 @@ func TestVerifyManaged_MismatchWithoutRowOmitsVoucherState(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "5000", dummySig), ""), reqs, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -455,7 +455,7 @@ func TestVerifyManaged_CorruptStoredWatermarkIsMismatch(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -475,7 +475,7 @@ func TestVerifyManaged_NonceFailureIsVoucherStoreUnavailable(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""),
 		managedRequirements(auth.addr), nil)
 	if err != nil {
@@ -609,12 +609,11 @@ func TestSettleManagedDeposit_BindingConflictFailsBeforeBroadcast(t *testing.T) 
 	}
 	deps.ResolveCallerIdentity = func(DelegatedSettleContext) (string, error) { return "owner-b", nil }
 
-	_, err := SettleManaged(context.Background(), deps,
+	resp, err := SettleManaged(context.Background(), deps,
 		signedManagedDeposit(t, cfg, channelId),
 		managedIdentityRequirements(auth.addr), nil, nil)
-	var se *x402.SettleError
-	if !errors.As(err, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
-		t.Fatalf("binding conflict must fail before broadcast, got %v", err)
+	if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("binding conflict must fail before broadcast, got %+v %v", resp, err)
 	}
 	if signer.writeCalls != 0 {
 		t.Fatalf("conflict must not broadcast, writes=%d", signer.writeCalls)
@@ -657,18 +656,14 @@ func TestSettleManagedDeposit_SameIdentityRebindsIdempotently(t *testing.T) {
 	}
 }
 
-func TestSettleManagedDeposit_ServerRefundKeyDoesNotBindIdentity(t *testing.T) {
+func TestSettleManagedDeposit_ServerRefundKeyBindsIdentity(t *testing.T) {
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()
 	serverEOA := addressOfKey(t, serverRefundKeyHex)
 	cfg := managedConfigWithRefundAuthorizer(t, auth.addr, serverEOA)
 	channelId := mustChannelId(t, cfg)
 	deps := managedDeps(t, store, store, auth, managedDepositSigner(t))
-	resolved := false
-	deps.ResolveCallerIdentity = func(DelegatedSettleContext) (string, error) {
-		resolved = true
-		return "svc", nil
-	}
+	deps.ResolveCallerIdentity = identityResolver("project-b")
 	reqs := managedRequirements(auth.addr)
 	reqs.Extra["refundAuthorizer"] = serverEOA
 
@@ -676,11 +671,25 @@ func TestSettleManagedDeposit_ServerRefundKeyDoesNotBindIdentity(t *testing.T) {
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
 	}
-	if resolved {
-		t.Fatal("identity must not be resolved when the 402 names a server refund key")
+	binding, err := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork)
+	if err != nil || binding == nil || binding.CallerIdentity != "project-b" {
+		t.Fatalf("binding = %+v %v, want project-b", binding, err)
 	}
-	if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
-		t.Fatalf("unexpected binding %+v", binding)
+
+	// A different caller (project-a) cannot take over the channel binding or trigger an unsigned
+	// managed refund by omitting extra.refundAuthorizer.
+	otherDeps := managedDeps(t, store, store, auth, managedDepositSigner(t))
+	otherDeps.DelegatedAuthStore = deps.DelegatedAuthStore
+	otherDeps.ResolveCallerIdentity = identityResolver("project-a")
+	otherDepositResp, otherDepositErr := SettleManaged(context.Background(), otherDeps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
+	if otherDepositErr != nil || otherDepositResp.Success || otherDepositResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+		t.Fatalf("other caller deposit = %+v %v, want %s", otherDepositResp, otherDepositErr, ErrDelegatedSettleUnauthenticated)
+	}
+	refundResp, refundErr := SettleManaged(context.Background(), otherDeps,
+		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "1000", "", ""),
+		managedIdentityRequirements(auth.addr), nil, nil)
+	if refundErr != nil || refundResp.Success || refundResp.ErrorReason != ErrRefundAuthorizerSignature {
+		t.Fatalf("other caller refund = %+v %v, want %s", refundResp, refundErr, ErrRefundAuthorizerSignature)
 	}
 }
 
@@ -691,7 +700,7 @@ func TestSettleManaged_SubstitutedVoucherPendingIdMismatch(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	voucher := voucherFields(channelId, "2000", dummySig)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
-	deps := managedDeps(t, store, store, auth, nil)
+	deps := boundManagedDeps(t, store, store, auth, nil, channelId)
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
@@ -740,7 +749,7 @@ func TestSettleManaged_OmittedPendingIdWhileReservationLive(t *testing.T) {
 	acquireBound(t, store, "0xother", voucher)
 	rpc := &managedRPC{}
 	rpcSigner := newManagedSigner(t, rpc)
-	deps := managedDeps(t, store, store, auth, rpcSigner)
+	deps := boundManagedDeps(t, store, store, auth, rpcSigner, channelId)
 
 	result, err := SettleManaged(context.Background(), deps,
 		voucherEnvelope(cfg, voucher, ""),
@@ -767,7 +776,7 @@ func TestSettleManaged_HeldPathRequirementMismatches(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	voucher := voucherFields(channelId, "2000", dummySig)
 	payload := voucherEnvelope(cfg, voucher, "0xpending")
-	deps := managedDeps(t, store, store, auth, nil)
+	deps := boundManagedDeps(t, store, store, auth, nil, channelId)
 
 	acquireBound(t, store, "0xpending", voucher)
 	assetReqs := managedRequirements(auth.addr)
@@ -811,7 +820,7 @@ func TestSettleManaged_FallsThroughWhenPendingIdLockGone(t *testing.T) {
 	rpc := &managedRPC{}
 	signer := newManagedSigner(t, rpc)
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0xpending"),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
@@ -832,7 +841,7 @@ func TestSettleManaged_LockLostManagedRequirementMismatch(t *testing.T) {
 
 	authReqs := managedRequirements(auth.addr)
 	authReqs.Extra["receiverAuthorizer"] = "0x1111111111111111111111111111111111111111"
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0xstale"),
 		authReqs, nil, nil)
 	if err != nil || resp.Success {
@@ -847,7 +856,7 @@ func TestSettleManaged_LockLostManagedRequirementMismatch(t *testing.T) {
 
 	delayReqs := managedRequirements(auth.addr)
 	delayReqs.Extra["withdrawDelay"] = 600
-	delay, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	delay, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0xstale"),
 		delayReqs, nil, nil)
 	if err != nil || delay.Success {
@@ -876,7 +885,7 @@ func TestVerifyManaged_SkipsOnchainWhenCachedEOAFresh(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), reqs, nil)
 	if err != nil || !resp.IsValid {
 		t.Fatalf("got %+v %v", resp, err)
@@ -903,7 +912,7 @@ func TestVerifyManaged_StaleCacheFallsBackToOnchain(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), reqs, nil)
 	if err != nil || !resp.IsValid {
 		t.Fatalf("got %+v %v", resp, err)
@@ -923,7 +932,7 @@ func TestVerifyManaged_ZeroTtlAlwaysReadsOnchain(t *testing.T) {
 	}))
 	rpc := &managedRPC{}
 	signer := newManagedSigner(t, rpc)
-	deps := managedDeps(t, store, store, auth, signer)
+	deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 	zero := int64(0)
 	deps.OnchainStateTtlMs = &zero
 	reqs := managedRequirements(auth.addr)
@@ -968,7 +977,7 @@ func TestVerifyManaged_RethrowsLockImplementationError(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 
-	_, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	_, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""),
 		managedRequirements(auth.addr), nil)
 	if err == nil {
@@ -983,7 +992,7 @@ func TestSettleManaged_ChargeCommitConflict(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -1009,7 +1018,7 @@ func TestSettleManaged_ChargeExceedsSignedCap(t *testing.T) {
 	payload := voucherEnvelope(cfg, voucher, "0xpending")
 	payload.Accepted.Amount = "500"
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		payload, reqs, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1059,7 +1068,7 @@ func TestSettleManaged_ConcurrentSamePayloadChargesOnce(t *testing.T) {
 	payload.Accepted.Amount = "100"
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "40"
-	deps := managedDeps(t, store, alwaysHeldLock{}, auth, nil)
+	deps := boundManagedDeps(t, store, alwaysHeldLock{}, auth, nil, channelId)
 
 	var wg sync.WaitGroup
 	results := make([]*x402.SettleResponse, 2)
@@ -1177,7 +1186,7 @@ func heldDynamicVoucher(t *testing.T, maxClaimable, charged, accepted, actual st
 	payload.Accepted.Amount = accepted
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = actual
-	return store, managedDeps(t, store, store, auth, nil), payload, reqs, channelId
+	return store, boundManagedDeps(t, store, store, auth, nil, channelId), payload, reqs, channelId
 }
 
 func cfgFromPayload(t *testing.T, payload types.PaymentPayload) batchsettlement.ChannelConfig {
@@ -1211,7 +1220,7 @@ func TestSettleManaged_IncrementsChargeCount(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), reqs, nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1248,7 +1257,7 @@ func TestSettleManaged_RefundMalformedAmount(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "nope", "", ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -1266,7 +1275,7 @@ func TestSettleManaged_RefundZeroAmount(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "0", "", ""),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil {
@@ -1354,8 +1363,8 @@ func TestSettleManaged_RefundDelegatedAuthLookupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Success || resp.ErrorReason != ErrRefundAuthorizerSignature {
-		t.Fatalf("got %+v", resp)
+	if resp.Success || resp.ErrorReason != ErrVoucherStoreUnavailable {
+		t.Fatalf("got %+v, want %s", resp, ErrVoucherStoreUnavailable)
 	}
 }
 
@@ -1390,7 +1399,7 @@ func TestSettleManaged_CancelReleasesLock(t *testing.T) {
 	voucher := voucherFields(channelId, "2000", dummySig)
 	acquireBound(t, store, "0xpending", voucher)
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		cancelEnvelope(cfg, voucher, "0xpending"),
 		managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
@@ -1414,7 +1423,7 @@ func TestSettleManaged_ContinuesWhenLockReleaseFails(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), reqs, nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1469,7 +1478,7 @@ func TestVerifyManaged_MismatchIncludesVoucherState(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "1000"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "5000", dummySig), ""), reqs, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1599,7 +1608,7 @@ func TestVerifyManaged_RefundMatchesWatermark(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "0"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, nil),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "", "", ""), reqs, nil)
 	if err != nil || !resp.IsValid {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1646,7 +1655,7 @@ func TestSettleManaged_HeldFreshMirrorSkipsRead(t *testing.T) {
 	acquireBound(t, store, "0xpending", voucher)
 	rpc := &managedRPC{balance: bigInt(7777)}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1670,7 +1679,7 @@ func TestSettleManaged_HeldFreshMirrorWithPendingWithdrawalReadsChain(t *testing
 	acquireBound(t, store, "0xpending", voucher)
 	rpc := &managedRPC{balance: bigInt(7777)}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1692,7 +1701,7 @@ func TestSettleManaged_HeldStaleMirrorReadsOnceAndStampsSample(t *testing.T) {
 	rpc := &managedRPC{balance: bigInt(7777), totalClaimed: bigInt(300)}
 
 	before := time.Now().UnixMilli()
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	after := time.Now().UnixMilli()
 	if err != nil || !resp.Success {
@@ -1714,7 +1723,7 @@ func TestSettleManaged_HeldZeroTtlReadsEverySettle(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: time.Now().UnixMilli() - 60_000}))
 	rpc := &managedRPC{balance: bigInt(7777)}
-	deps := managedDeps(t, store, store, auth, newManagedSigner(t, rpc))
+	deps := boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId)
 	zero := int64(0)
 	deps.OnchainStateTtlMs = &zero
 	reqs := managedRequirements(auth.addr)
@@ -1745,7 +1754,7 @@ func TestSettleManaged_HeldReadErrorChargesExistingRow(t *testing.T) {
 	acquireBound(t, store, "0xpending", voucher)
 	rpc := &managedRPC{readFail: true}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1765,7 +1774,7 @@ func TestSettleManaged_HeldReadErrorWithoutRowFails(t *testing.T) {
 	acquireBound(t, store, "0xpending", voucher)
 	rpc := &managedRPC{readFail: true}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1788,7 +1797,7 @@ func TestSettleManaged_HeldMissingRowCreatedInOneCommit(t *testing.T) {
 	rpc := &managedRPC{balance: bigInt(7777), totalClaimed: bigInt(500)}
 
 	before := time.Now().UnixMilli()
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	after := time.Now().UnixMilli()
 	if err != nil || !resp.Success {
@@ -1824,7 +1833,7 @@ func TestSettleManaged_HeldReadLosesToNewerRowStamp(t *testing.T) {
 		return read(functionName, args...)
 	}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
@@ -1844,7 +1853,7 @@ func TestSettleManaged_UnheldAcquiresFreshOwnerAndMirrorsVerifyRead(t *testing.T
 	voucher := voucherFields(channelId, "2000", dummySig)
 	rpc := &managedRPC{balance: bigInt(7777)}
 	signer := newManagedSigner(t, rpc)
-	deps := managedDeps(t, store, store, auth, signer)
+	deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 	reqs := managedRequirements(auth.addr)
 	probed := false
 	var during *x402.VerifyResponse
@@ -1885,7 +1894,7 @@ func TestSettleManaged_UnheldAcquireErrorFailsBeforeVerify(t *testing.T) {
 	seedManagedChannel(t, inner, storedManagedChannel(cfg, channelId, nil))
 	rpc := &managedRPC{}
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, rpc)),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), managedRequirements(auth.addr), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1919,7 +1928,7 @@ func TestSettleManagedDeposit_DepositedEventStampsVerifyRead(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		return wait(txHash)
 	}
-	deps := managedDeps(t, store, store, auth, signer)
+	deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 
 	before := time.Now().UnixMilli()
 	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedRequirements(auth.addr), nil, nil)
@@ -1940,7 +1949,7 @@ func TestSettleManagedDeposit_KeepsHigherRefundNonceAndWithdrawRequestedAt(t *te
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
 		ChargedCumulativeAmount: "0", Balance: "500", RefundNonce: 5, WithdrawRequestedAt: 77,
 	}))
-	deps := managedDeps(t, store, store, auth, depositSignerWithBalances(t, 500, 1500))
+	deps := boundManagedDeps(t, store, store, auth, depositSignerWithBalances(t, 500, 1500), channelId)
 
 	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
@@ -1975,7 +1984,7 @@ func TestSettleManagedDeposit_ReconciledReplayDoesNotDoubleCharge(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009), successTxHash); err != nil {
+	if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009, managedNetwork), successTxHash); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2057,8 +2066,8 @@ func TestSettleManagedDeposit_ReconcileStampsOnlyAfterItsRead(t *testing.T) {
 			if tc.readFails {
 				signer.readContract = func(string, ...interface{}) (interface{}, error) { return nil, errors.New("rpc down") }
 			}
-			deps := managedDeps(t, store, store, auth, signer)
-			if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009), successTxHash); err != nil {
+			deps := boundManagedDeps(t, store, store, auth, signer, channelId)
+			if err := deps.PendingStore.Set(context.Background(), depositSettlementCacheKey(dp, batchsettlement.AssetTransferMethodEip3009, managedNetwork), successTxHash); err != nil {
 				t.Fatal(err)
 			}
 
@@ -2093,7 +2102,7 @@ func TestVerifyManaged_ClearedEoaVoucherSkipsTypedDataCheck(t *testing.T) {
 	rpc := &managedRPC{}
 	signer := chainIdFailingSigner{newManagedSigner(t, rpc)}
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), managedRequirements(auth.addr), nil)
 	if err != nil || !resp.IsValid {
 		t.Fatalf("got %+v %v", resp, err)
@@ -2276,7 +2285,7 @@ func TestVerifyManaged_ClearedEoaRefundSkipsTypedDataCheck(t *testing.T) {
 	payload.Accepted.Amount = "0"
 	signer := chainIdFailingSigner{newManagedSigner(t, &managedRPC{})}
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, signer), payload, reqs, nil)
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId), payload, reqs, nil)
 	if err != nil || !resp.IsValid {
 		t.Fatalf("got %+v %v", resp, err)
 	}
@@ -2322,7 +2331,7 @@ func TestManaged_UnclearedVouchersRunTypedDataCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 			signer := chainIdFailingSigner{newManagedSigner(t, nil)}
-			reason, err := tc.run(managedDeps(t, store, store, auth, signer))
+			reason, err := tc.run(boundManagedDeps(t, store, store, auth, signer, eoaId, zeroId))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2893,7 +2902,7 @@ func TestVerifyManaged_PendingWithdrawalRejectsMirrorsAndRecovers(t *testing.T) 
 			}))
 			withdrawAt := int64(pendingWithdrawAt)
 			signer := tc.signer(t, &withdrawAt)
-			deps := managedDeps(t, store, store, auth, signer)
+			deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 
 			resp, err := VerifyManaged(context.Background(), deps, tc.payload(t), managedRequirements(auth.addr), nil)
 			if err != nil || resp.IsValid || resp.InvalidReason != ErrWithdrawalPending || pendingIdFrom(resp) != "" {
@@ -2931,7 +2940,7 @@ func TestVerifyManaged_RefundAllowedWithPendingWithdrawal(t *testing.T) {
 	reqs := managedRequirements(auth.addr)
 	reqs.Amount = "0"
 
-	resp, err := VerifyManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt})),
+	resp, err := VerifyManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt}), channelId),
 		refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "", "", ""), reqs, nil)
 	if err != nil || !resp.IsValid {
 		t.Fatalf("got %+v %v", resp, err)
@@ -2948,7 +2957,7 @@ func TestSettleManagedVoucher_UnheldRejectsPendingWithdrawal(t *testing.T) {
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt})),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt}), channelId),
 		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), managedRequirements(auth.addr), nil, nil)
 	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
 		t.Fatalf("got %+v %v", resp, err)
@@ -2971,7 +2980,7 @@ func TestSettleManagedVoucher_HeldStaleMirrorRejectsPendingWithdrawal(t *testing
 	voucher := voucherFields(channelId, "2000", dummySig)
 	acquireBound(t, store, "0xpending", voucher)
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt})),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{withdrawAt: pendingWithdrawAt}), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
 		t.Fatalf("got %+v %v", resp, err)
@@ -2994,7 +3003,7 @@ func TestSettleManagedVoucher_HeldPendingWithdrawalFailsClosedOnReadError(t *tes
 	voucher := voucherFields(channelId, "2000", dummySig)
 	acquireBound(t, store, "0xpending", voucher)
 
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true})),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true}), channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrRpcReadFailed {
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrRpcReadFailed)
@@ -3016,7 +3025,7 @@ func TestSettleManagedVoucher_HeldStaleBalanceShortfallRejected(t *testing.T) {
 
 	// Onchain balance fell below the new charge (e.g. withdrawal already finalized, so withdrawAt=0).
 	signer := newManagedSigner(t, &managedRPC{balance: big.NewInt(1500), totalClaimed: big.NewInt(0)})
-	resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, signer),
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
 		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrMaxClaimableExceedsBal {
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrMaxClaimableExceedsBal)
@@ -3039,7 +3048,7 @@ func TestSettleManagedVoucher_HeldFreshInsufficientCachedBalanceRefreshesOnchain
 	}))
 	voucher := voucherFields(channelId, "2000", dummySig)
 	rpc := &managedRPC{balance: big.NewInt(10_000), totalClaimed: big.NewInt(0)}
-	deps := managedDeps(t, store, store, auth, newManagedSigner(t, rpc))
+	deps := boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId)
 	reqs := managedRequirements(auth.addr)
 
 	verified, err := VerifyManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, ""), reqs, nil)
@@ -3077,7 +3086,7 @@ func TestSettleManagedVoucher_HeldFreshInsufficientCachedBalanceRpcFailureReturn
 	voucher := voucherFields(channelId, "2000", dummySig)
 	acquireBound(t, store, "0xpending", voucher)
 
-	deps := managedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true}))
+	deps := boundManagedDeps(t, store, store, auth, newManagedSigner(t, &managedRPC{readFail: true}), channelId)
 	resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
 	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrRpcReadFailed {
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrRpcReadFailed)
@@ -3089,30 +3098,402 @@ func TestSettleManagedVoucher_HeldFreshInsufficientCachedBalanceRpcFailureReturn
 }
 
 func TestSettleManagedDeposit_PendingWithdrawalFailsBeforeBindingOrBroadcast(t *testing.T) {
-	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()
+	withdrawAt := int64(pendingWithdrawAt)
+
+	// Unseeded channel with a pending withdrawal fails with ErrWithdrawalPending without binding or broadcasting.
+	emptyStore := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	cfgNew := managedIdentityConfig(auth.addr)
+	channelIdNew := mustChannelId(t, cfgNew)
+	signerNew := depositSignerWithWithdrawAt(t, &withdrawAt)
+	depsNew := managedDeps(t, emptyStore, emptyStore, auth, signerNew)
+
+	respNew, err := SettleManaged(context.Background(), depsNew, signedManagedDeposit(t, cfgNew, channelIdNew), managedIdentityRequirements(auth.addr), nil, nil)
+	if err != nil || respNew.Success || respNew.ErrorReason != ErrWithdrawalPending {
+		t.Fatalf("got %+v %v, want %s", respNew, err, ErrWithdrawalPending)
+	}
+	if state, _ := respNew.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] == nil {
+		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt", respNew.Extra)
+	}
+	if signerNew.writeCalls != 0 {
+		t.Fatalf("writes = %v, want no broadcast", signerNew.writeFns)
+	}
+	if binding, _ := depsNew.DelegatedAuthStore.Get(context.Background(), channelIdNew, managedNetwork); binding != nil {
+		t.Fatal("rejected deposit must not bind the channel")
+	}
+
+	// Existing bound channel with a pending withdrawal fails with ErrWithdrawalPending and mirrors withdrawRequestedAt.
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	cfg := managedIdentityConfig(auth.addr)
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
-	withdrawAt := int64(pendingWithdrawAt)
 	signer := depositSignerWithWithdrawAt(t, &withdrawAt)
-	deps := managedDeps(t, store, store, auth, signer)
+	deps := boundManagedDeps(t, store, store, auth, signer, channelId)
 
 	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedIdentityRequirements(auth.addr), nil, nil)
 	if err != nil || resp.Success || resp.ErrorReason != ErrWithdrawalPending {
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrWithdrawalPending)
 	}
-	if state, _ := resp.Extra["channelState"].(map[string]interface{}); state["withdrawRequestedAt"] == nil {
-		t.Fatalf("extra = %+v, want channelState with withdrawRequestedAt", resp.Extra)
-	}
 	if signer.writeCalls != 0 {
 		t.Fatalf("writes = %v, want no broadcast", signer.writeFns)
-	}
-	if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
-		t.Fatal("rejected deposit must not bind the channel")
 	}
 	got, _ := store.Get(context.Background(), channelId)
 	if got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "1000" || got.ChargeCount != 0 {
 		t.Fatalf("stored %+v, want the charge rejected and withdrawRequestedAt mirrored", got)
 	}
+}
+
+func TestVerifyManaged_DelegatedCallerGate(t *testing.T) {
+	t.Run("unbound voucher and refund rejected before lock when refundAuthorizer omitted", func(t *testing.T) {
+		inner := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		store := &hookStore{inner: inner}
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c1")
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, inner, storedManagedChannel(cfg, channelId, nil))
+		deps := managedDeps(t, store, store, auth, nil)
+		reqs := managedRequirements(auth.addr)
+
+		vResp, err := VerifyManaged(context.Background(), deps, voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil)
+		if err != nil || vResp.IsValid || vResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound voucher verify = %+v %v", vResp, err)
+		}
+		reqs.Amount = "0"
+		rResp, err := VerifyManaged(context.Background(), deps, refundEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "", "", ""), reqs, nil)
+		if err != nil || rResp.IsValid || rResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound refund verify = %+v %v", rResp, err)
+		}
+		if store.acquireCalls != 0 {
+			t.Fatalf("acquireCalls = %d, want 0", store.acquireCalls)
+		}
+	})
+
+	t.Run("wrong project deposit verify rejected before lock", func(t *testing.T) {
+		inner := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		store := &hookStore{inner: inner}
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c2")
+		channelId := mustChannelId(t, cfg)
+		deps := managedDeps(t, store, store, auth, managedDepositSigner(t))
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		resp, err := VerifyManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedRequirements(auth.addr), nil)
+		if err != nil || resp.IsValid || resp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("wrong project deposit verify = %+v %v", resp, err)
+		}
+		if store.acquireCalls != 0 {
+			t.Fatalf("acquireCalls = %d, want 0", store.acquireCalls)
+		}
+	})
+
+	t.Run("server refundAuthorizer allows unbound but rejects conflicting binding", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		refundAuth := "0x3333333333333333333333333333333333333333"
+		cfg := managedConfigWithRefundAuthorizer(t, auth.addr, refundAuth)
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+
+		reqs := managedRequirements(auth.addr)
+		reqs.Extra["refundAuthorizer"] = refundAuth
+
+		deps := managedDeps(t, store, store, auth, nil)
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		okResp, err := VerifyManaged(context.Background(), deps, voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil)
+		if err != nil || !okResp.IsValid {
+			t.Fatalf("server refundAuthorizer unbound verify = %+v %v, want valid", okResp, err)
+		}
+		_ = store.Release(context.Background(), channelId, boundAdmissionOwner(pendingIdFrom(okResp), voucherFields(channelId, "2000", dummySig)))
+
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		badResp, err := VerifyManaged(context.Background(), deps, voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil)
+		if err != nil || badResp.IsValid || badResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("server refundAuthorizer conflict verify = %+v %v", badResp, err)
+		}
+	})
+
+	t.Run("delegated auth store error fails closed", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c3")
+		channelId := mustChannelId(t, cfg)
+		deps := managedDeps(t, store, store, auth, nil)
+		deps.DelegatedAuthStore = failingDelegatedAuth{}
+
+		resp, err := VerifyManaged(context.Background(), deps, voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), managedRequirements(auth.addr), nil)
+		if err != nil || resp.IsValid || resp.InvalidReason != ErrVoucherStoreUnavailable {
+			t.Fatalf("store error verify = %+v %v", resp, err)
+		}
+	})
+}
+
+func TestSettleManaged_DelegatedCallerGate(t *testing.T) {
+	t.Run("wrong project voucher settle rejected without releasing live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c4")
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+		voucher := voucherFields(channelId, "2000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		var gotStep DelegatedSettleStep
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = func(c DelegatedSettleContext) (string, error) {
+			gotStep = c.Step
+			return "project-b", nil
+		}
+
+		resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("wrong project voucher settle = %+v %v", resp, err)
+		}
+		if gotStep != DelegatedSettleStepVoucher {
+			t.Fatalf("step = %q, want %q", gotStep, DelegatedSettleStepVoucher)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
+			t.Fatal("unauthorized settle must not release legitimate owner's lock")
+		}
+		got, _ := store.Get(context.Background(), channelId)
+		if got.ChargedCumulativeAmount != "1000" {
+			t.Fatalf("charged = %q, want 1000", got.ChargedCumulativeAmount)
+		}
+	})
+
+	t.Run("wrong project cancel rejected without releasing live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c5")
+		channelId := mustChannelId(t, cfg)
+		voucher := voucherFields(channelId, "2000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		resp, err := SettleManaged(context.Background(), deps, cancelEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("wrong project cancel = %+v %v", resp, err)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
+			t.Fatal("unauthorized cancel must not release legitimate owner's lock")
+		}
+	})
+
+	t.Run("wrong project refund rejected without releasing live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedIdentityConfig(auth.addr)
+		channelId := mustChannelId(t, cfg)
+		voucher := voucherFields(channelId, "1000", dummySig)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		resp, err := SettleManaged(context.Background(), deps,
+			refundEnvelope(cfg, voucher, "1000", "0xpending", ""),
+			managedIdentityRequirements(auth.addr), nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrRefundAuthorizerSignature {
+			t.Fatalf("wrong project refund = %+v %v, want %s", resp, err, ErrRefundAuthorizerSignature)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
+			t.Fatal("unauthorized refund must not release legitimate owner's lock")
+		}
+	})
+
+	t.Run("wrong project deposit rejected without releasing live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedIdentityConfig(auth.addr)
+		channelId := mustChannelId(t, cfg)
+		depositEnv := managedDepositEnvelope(cfg, channelId)
+		depositEnv.Payload["pendingId"] = "0xpending"
+		voucher := voucherFields(channelId, "1000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		resp, err := SettleManaged(context.Background(), deps, depositEnv, managedIdentityRequirements(auth.addr), nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("wrong project deposit = %+v %v, want %s", resp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); !held {
+			t.Fatal("unauthorized deposit must not release legitimate owner's lock")
+		}
+	})
+
+	t.Run("unbound deposit cancel allowed for authenticated caller", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c6")
+		channelId := mustChannelId(t, cfg)
+		depositEnv := managedDepositEnvelope(cfg, channelId)
+		depositEnv.Payload["cancel"] = true
+		depositEnv.Payload["pendingId"] = "0xpending"
+		voucher := voucherFields(channelId, "1000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		resp, err := SettleManaged(context.Background(), deps, depositEnv, managedRequirements(auth.addr), nil, nil)
+		if err != nil || !resp.Success {
+			t.Fatalf("unbound deposit cancel = %+v %v, want success", resp, err)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, ""); held {
+			t.Fatal("expected lock released")
+		}
+	})
+
+	t.Run("bounds rejection from authenticated caller releases live lock", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		cfg := managedConfig(auth.addr, "c7")
+		channelId := mustChannelId(t, cfg)
+		voucher := voucherFields(channelId, "2000", dummySig)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "project-a")
+		deps.ResolveCallerIdentity = identityResolver("project-a")
+
+		reqs := managedRequirements(auth.addr)
+		reqs.Amount = "9999" // exceeds Accepted.Amount ("1000")
+		resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), reqs, nil, nil)
+		if err != nil || resp.Success || resp.ErrorReason != ErrChargeExceedsSignedCumulative {
+			t.Fatalf("bounds rejection = %+v %v, want %s", resp, err, ErrChargeExceedsSignedCumulative)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, boundAdmissionOwner("0xpending", voucher)); held {
+			t.Fatal("bounds rejection from authenticated caller must release the admission lock")
+		}
+	})
+
+	t.Run("unbound managed top-up deposit rejected on verify and settle without adopting channel", func(t *testing.T) {
+		auth := managedAuthorizer()
+		reqs := managedIdentityRequirements(auth.addr)
+
+		// Case 1: channel already present in voucher store (no delegated binding).
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		cfg := managedConfig(auth.addr, "c8")
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+
+		signer := depositSignerWithBalances(t, 1000, 2000)
+		deps := managedDeps(t, store, store, auth, signer)
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+		depositEnv := signedManagedDeposit(t, cfg, channelId)
+
+		vResp, err := VerifyManaged(context.Background(), deps, depositEnv, reqs, nil)
+		if err != nil || vResp.IsValid || vResp.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound stored top-up verify = %+v %v, want %s", vResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, ""); held {
+			t.Fatal("unbound stored top-up verify must release lock")
+		}
+		sResp, err := SettleManaged(context.Background(), deps, depositEnv, reqs, nil, nil)
+		if err != nil || sResp.Success || sResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound stored top-up settle = %+v %v, want %s", sResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if signer.writeCalls != 0 {
+			t.Fatalf("unbound stored top-up must not broadcast, writeCalls=%d", signer.writeCalls)
+		}
+		if binding, _ := deps.DelegatedAuthStore.Get(context.Background(), channelId, managedNetwork); binding != nil {
+			t.Fatalf("unbound stored top-up must not adopt channel, got %+v", binding)
+		}
+
+		// Case 2: voucher store empty, but onchain channel state is already open (prior > 0).
+		emptyStore := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		cfg2 := managedConfig(auth.addr, "c9")
+		channelId2 := mustChannelId(t, cfg2)
+		signer2 := depositSignerWithBalances(t, 500, 1500)
+		deps2 := managedDeps(t, emptyStore, emptyStore, auth, signer2)
+		deps2.ResolveCallerIdentity = identityResolver("project-b")
+		depositEnv2 := signedManagedDeposit(t, cfg2, channelId2)
+
+		vResp2, err := VerifyManaged(context.Background(), deps2, depositEnv2, reqs, nil)
+		if err != nil || vResp2.IsValid || vResp2.InvalidReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound onchain-open top-up verify = %+v %v, want %s", vResp2, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := emptyStore.IsHeld(context.Background(), channelId2, ""); held {
+			t.Fatal("unbound onchain-open top-up verify must release lock")
+		}
+		_, sErr2 := SettleManaged(context.Background(), deps2, depositEnv2, reqs, nil, nil)
+		var se *x402.SettleError
+		if !errors.As(sErr2, &se) || se.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("unbound onchain-open top-up settle err = %v, want %s", sErr2, ErrDelegatedSettleUnauthenticated)
+		}
+		if signer2.writeCalls != 0 {
+			t.Fatalf("unbound onchain-open top-up must not broadcast, writeCalls=%d", signer2.writeCalls)
+		}
+		if binding, _ := deps2.DelegatedAuthStore.Get(context.Background(), channelId2, managedNetwork); binding != nil {
+			t.Fatalf("unbound onchain-open top-up must not adopt channel, got %+v", binding)
+		}
+	})
+
+	t.Run("spoofed extra.refundAuthorizer cannot bypass requireExisting or release lock on unbound channel", func(t *testing.T) {
+		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+		auth := managedAuthorizer()
+		// Channel opened without a server refundAuthorizer (raw salt).
+		cfg := managedConfig(auth.addr, "ca")
+		channelId := mustChannelId(t, cfg)
+		seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, nil))
+
+		voucher := voucherFields(channelId, "2000", dummySig)
+		owner := boundAdmissionOwner("0xpending", voucher)
+		acquireBound(t, store, "0xpending", voucher)
+
+		deps := managedDeps(t, store, store, auth, nil)
+		deps.ResolveCallerIdentity = identityResolver("project-b")
+
+		spoofedReqs := managedRequirements(auth.addr)
+		spoofedReqs.Extra["refundAuthorizer"] = "0x3333333333333333333333333333333333333333"
+
+		// Cancel with spoofed extra.refundAuthorizer must fail without releasing the lock.
+		cancelEnv := voucherEnvelope(cfg, voucher, "0xpending")
+		cancelEnv.Payload["cancel"] = true
+		cResp, err := SettleManaged(context.Background(), deps, cancelEnv, spoofedReqs, nil, nil)
+		if err != nil || cResp.Success || cResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("spoofed refundAuthorizer cancel = %+v %v, want %s", cResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("spoofed refundAuthorizer cancel must not release live admission lock")
+		}
+
+		// Deposit-shaped cancel on an existing unbound channel must also fail without releasing the lock.
+		depositCancelEnv := managedDepositEnvelope(cfg, channelId)
+		depositCancelEnv.Payload["cancel"] = true
+		depositCancelEnv.Payload["pendingId"] = "0xpending"
+		dcResp, err := SettleManaged(context.Background(), deps, depositCancelEnv, managedRequirements(auth.addr), nil, nil)
+		if err != nil || dcResp.Success || dcResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("deposit-shaped cancel on existing unbound channel = %+v %v, want %s", dcResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("deposit-shaped cancel on existing unbound channel must not release live admission lock")
+		}
+
+		// Voucher settle with spoofed extra.refundAuthorizer must fail without releasing the lock.
+		vResp, err := SettleManaged(context.Background(), deps, voucherEnvelope(cfg, voucher, "0xpending"), spoofedReqs, nil, nil)
+		if err != nil || vResp.Success || vResp.ErrorReason != ErrDelegatedSettleUnauthenticated {
+			t.Fatalf("spoofed refundAuthorizer voucher = %+v %v, want %s", vResp, err, ErrDelegatedSettleUnauthenticated)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("spoofed refundAuthorizer voucher must not release live admission lock")
+		}
+
+		// Refund settle with spoofed extra.refundAuthorizer must fail without releasing the lock.
+		rResp, err := SettleManaged(context.Background(), deps, refundEnvelope(cfg, voucher, "1000", "", "0xpending"), spoofedReqs, nil, nil)
+		if err != nil || rResp.Success || rResp.ErrorReason != ErrRefundAuthorizerMismatch {
+			t.Fatalf("spoofed refundAuthorizer refund = %+v %v, want %s", rResp, err, ErrRefundAuthorizerMismatch)
+		}
+		if held, _ := store.IsHeld(context.Background(), channelId, owner); !held {
+			t.Fatal("spoofed refundAuthorizer refund must not release live admission lock")
+		}
+	})
 }

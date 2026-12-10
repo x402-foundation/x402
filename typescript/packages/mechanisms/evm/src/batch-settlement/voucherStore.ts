@@ -1,6 +1,7 @@
 import type { PaymentRequirements } from "@x402/core/types";
 import type { BatchSettlementPaymentResponseExtra, BatchSettlementVoucherManager } from "./types";
 import type { Channel, ChannelStorage } from "./storage/channel";
+import { maxTotalClaimed } from "./server/utils";
 
 const MIN_PENDING_TTL_MS = 5_000;
 const MAX_PENDING_TTL_MS = 10 * 60 * 1000;
@@ -239,10 +240,7 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
       ...(mirror
         ? {
             balance: mirror.balance,
-            totalClaimed:
-              BigInt(mirror.totalClaimed) > BigInt(base.totalClaimed)
-                ? mirror.totalClaimed
-                : base.totalClaimed,
+            totalClaimed: maxTotalClaimed(base.totalClaimed, mirror.totalClaimed),
             withdrawRequestedAt: mirror.withdrawRequestedAt,
             refundNonce: mirror.refundNonce,
             onchainSyncedAt:

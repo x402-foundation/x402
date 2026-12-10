@@ -375,7 +375,7 @@ func (f *BatchSvmScheme) DiscoverChannels(ctx context.Context, network x402.Netw
 }
 
 // Verify checks a client payload without broadcasting.
-func (f *BatchSvmScheme) Verify(ctx context.Context, payload types.PaymentPayload, requirements types.PaymentRequirements, _ *x402.FacilitatorContext) (*x402.VerifyResponse, error) {
+func (f *BatchSvmScheme) Verify(ctx context.Context, payload types.PaymentPayload, requirements types.PaymentRequirements, fctx *x402.FacilitatorContext) (*x402.VerifyResponse, error) {
 	record, ok := payloadRecord(payload.Payload)
 	if !ok || !batchsettlement.IsBatchPayload(record) {
 		return VerifyFailure(batchsettlement.ErrPayloadType, "", ""), nil
@@ -388,7 +388,11 @@ func (f *BatchSvmScheme) Verify(ctx context.Context, payload types.PaymentPayloa
 	if reason := EnvelopeFailure(payload.Accepted, requirements); reason != "" {
 		return VerifyFailure(reason, payer, ""), nil
 	}
-	response, err := f.verifyParsed(ctx, record, parsed, requirements)
+	var facilitatorContext any
+	if fctx != nil {
+		facilitatorContext = fctx
+	}
+	response, err := f.verifyParsed(ctx, record, parsed, requirements, facilitatorContext)
 	if err != nil {
 		if reason, ok := classifyKnownError(err); ok {
 			return VerifyFailure(reason, payer, err.Error()), nil
@@ -434,11 +438,14 @@ func recordPayer(record map[string]any) string {
 	return payer
 }
 
-func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any, parsed batchsettlement.ParsedBatchPayload, requirements types.PaymentRequirements) (*x402.VerifyResponse, error) {
+func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any, parsed batchsettlement.ParsedBatchPayload, requirements types.PaymentRequirements, facilitatorContext any) (*x402.VerifyResponse, error) {
 	switch parsed.Type {
 	case batchsettlement.PayloadTypeDeposit:
 		validated, err := f.validateDeposit(ctx, parsed, requirements, ProofAmountExact)
 		if err != nil {
+			return nil, err
+		}
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, validated.ChannelID, validated.Terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, validated.Existing != nil, facilitatorContext); err != nil {
 			return nil, err
 		}
 		return &x402.VerifyResponse{
@@ -458,6 +465,9 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if parsed.Voucher.ChannelID != channelID {
 			return VerifyFailure(batchsettlement.ErrChannelIDMismatch, parsed.ChannelConfig.Payer, ""), nil
 		}
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
+			return nil, err
+		}
 		channel, err := f.validateVoucherOnly(ctx, parsed, requirements, terms, channelID)
 		if err != nil {
 			return nil, err
@@ -474,6 +484,9 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		}
 		channelID, err := f.deriveChannelID(ctx, parsed.ChannelConfig, terms.FeePayer)
 		if err != nil {
+			return nil, err
+		}
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
 			return nil, err
 		}
 		if err := f.assertServerModeProof(parsed, channelID, requirements, ProofAmountExact); err != nil {
@@ -505,7 +518,7 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if _, ok := record["amount"]; ok {
 			return nil, fmt.Errorf("%s: refund returns the full unused escrow", batchsettlement.ErrCloseAmountUnsupported)
 		}
-		response, err := f.verifyRefund(ctx, parsed, requirements)
+		response, err := f.verifyRefund(ctx, parsed, requirements, facilitatorContext)
 		if err != nil {
 			return nil, err
 		}
@@ -552,7 +565,7 @@ func (f *BatchSvmScheme) settleParsed(ctx context.Context, record map[string]any
 		if err != nil {
 			return nil, err
 		}
-		return f.settleClaims(ctx, claim, requirements)
+		return f.settleClaimsWithContext(ctx, claim, requirements, facilitatorContext)
 	case batchsettlement.PayloadTypeSettle:
 		settle, err := decodeAs[batchsettlement.BatchSettlePayload](record)
 		if err != nil {

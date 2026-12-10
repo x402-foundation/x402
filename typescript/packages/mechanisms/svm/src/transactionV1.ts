@@ -10,7 +10,11 @@ import {
   getSetComputeUnitLimitInstruction,
   getSetComputeUnitPriceInstruction,
 } from "@solana-program/compute-budget";
-import { COMPUTE_BUDGET_PROGRAM_ADDRESS } from "./constants";
+import {
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+} from "./constants";
 
 /** Serialized size limit of a legacy or version-0 transaction. */
 export const V0_MAX_TRANSACTION_SIZE = 1_232;
@@ -75,10 +79,32 @@ export function priorityFeeLamports(computeUnitLimit: number, microLamports: num
 export interface ClientComputeBudget {
   /** Compute unit limit; `0` omits it on version 0 and is rejected on version 1. */
   computeUnitLimit: number;
-  /** Price in microlamports per compute unit; `0` omits it. */
+  /** Price in microlamports per compute unit; `0` omits it unless {@link ClientComputeBudget.emitZeroComputeUnitPrice} is set. */
   computeUnitPriceMicroLamports: number;
+  /**
+   * Version 0 emits `SetComputeUnitPrice` even when the price is 0. Exact
+   * verifiers require the instruction. Channel opens leave this unset and omit
+   * a zero price.
+   */
+  emitZeroComputeUnitPrice?: boolean | undefined;
   /** Version-1 loaded-account-data budget. Defaults to {@link DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT}. */
   loadedAccountsDataSizeLimit?: number | undefined;
+}
+
+/**
+ * The compute-unit price a client requested, or the default when unset.
+ *
+ * @param computeUnitPriceMicroLamports - Configured price, or undefined for the default
+ * @returns Price in microlamports per compute unit
+ */
+export function clientComputeUnitPrice(computeUnitPriceMicroLamports?: number): number {
+  const price = computeUnitPriceMicroLamports ?? DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS;
+  if (!Number.isSafeInteger(price) || price < 0 || price > MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS) {
+    throw new Error(
+      `computeUnitPriceMicroLamports must be an integer in [0, ${MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS}], received ${price}`,
+    );
+  }
+  return price;
 }
 
 /**
@@ -94,11 +120,13 @@ export function computeBudgetInstructions(
   budget: ClientComputeBudget,
 ) {
   if (version === 1) return [];
+  const emitPrice =
+    budget.computeUnitPriceMicroLamports > 0 || budget.emitZeroComputeUnitPrice === true;
   return [
     ...(budget.computeUnitLimit > 0
       ? [getSetComputeUnitLimitInstruction({ units: budget.computeUnitLimit })]
       : []),
-    ...(budget.computeUnitPriceMicroLamports > 0
+    ...(emitPrice
       ? [getSetComputeUnitPriceInstruction({ microLamports: budget.computeUnitPriceMicroLamports })]
       : []),
   ];

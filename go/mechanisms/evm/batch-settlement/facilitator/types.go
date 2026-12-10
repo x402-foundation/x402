@@ -44,12 +44,15 @@ func (c *FacilitatorChannel) Clone() *FacilitatorChannel {
 
 var _ storage.ChannelRecord[*FacilitatorChannel] = (*FacilitatorChannel)(nil)
 
-// DelegatedSettleStep is the settle step that requests a caller identity.
+// DelegatedSettleStep is the facilitator step that requests a caller identity.
 type DelegatedSettleStep string
 
 const (
 	DelegatedSettleStepDeposit DelegatedSettleStep = "deposit"
 	DelegatedSettleStepRefund  DelegatedSettleStep = "refund"
+	DelegatedSettleStepVerify  DelegatedSettleStep = "verify"
+	DelegatedSettleStepVoucher DelegatedSettleStep = "voucher"
+	DelegatedSettleStepClaim   DelegatedSettleStep = "claim"
 )
 
 // DelegatedSettleContext is passed to ResolveCallerIdentity.

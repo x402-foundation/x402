@@ -145,3 +145,53 @@ func TestInMemoryDelegatedAuthStore_ConflictKeepsToken(t *testing.T) {
 		t.Fatalf("creator could not revert after a conflicting bind: %+v", row)
 	}
 }
+
+func TestInMemoryDelegatedAuthStore_GetMany(t *testing.T) {
+	store := NewInMemoryDelegatedAuthStore()
+	chanB := "0xabc1230000000000000000000000000000000000000000000000000000000002"
+	chanMissing := "0xabc1230000000000000000000000000000000000000000000000000000000003"
+	if _, err := store.Bind(context.Background(), DelegatedAuthBinding{
+		ChannelId:      delegatedChannelId,
+		Network:        delegatedNetwork,
+		CallerIdentity: "tenant-a",
+		OpenToken:      "tok-a",
+	}); err != nil {
+		t.Fatalf("Bind A: %v", err)
+	}
+	if _, err := store.Bind(context.Background(), DelegatedAuthBinding{
+		ChannelId:      chanB,
+		Network:        delegatedNetwork,
+		CallerIdentity: "tenant-b",
+		OpenToken:      "tok-b",
+	}); err != nil {
+		t.Fatalf("Bind B: %v", err)
+	}
+
+	got, err := store.GetMany(context.Background(), []string{
+		"0xABC1230000000000000000000000000000000000000000000000000000000001",
+		chanB,
+		chanMissing,
+	}, delegatedNetwork)
+	if err != nil {
+		t.Fatalf("GetMany: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2: %+v", len(got), got)
+	}
+	rowA := got[delegatedChannelId]
+	if rowA == nil || rowA.CallerIdentity != "tenant-a" || rowA.OpenToken != "" {
+		t.Fatalf("rowA = %+v", rowA)
+	}
+	rowB := got[chanB]
+	if rowB == nil || rowB.CallerIdentity != "tenant-b" || rowB.OpenToken != "" {
+		t.Fatalf("rowB = %+v", rowB)
+	}
+	if got[chanMissing] != nil {
+		t.Fatalf("missing channel unexpectedly returned: %+v", got[chanMissing])
+	}
+	rowA.CallerIdentity = "mutated"
+	again, err := store.Get(context.Background(), delegatedChannelId, delegatedNetwork)
+	if err != nil || again == nil || again.CallerIdentity != "tenant-a" {
+		t.Fatalf("stored row mutated: %+v %v", again, err)
+	}
+}

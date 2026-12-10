@@ -59,6 +59,13 @@ export interface BatchSvmRentCleanupManagerConfig {
    * v0 caps reclaim batches at `MAX_SAFE_RECLAIMS_PER_TX`. Defaults to 1.
    */
   facilitatorTransactionVersion?: FacilitatorTransactionVersion;
+  /**
+   * Priority price (microlamports per compute unit) of the cleanup
+   * transactions the facilitator builds itself; see
+   * `BatchSvmFacilitatorConfig.computeUnitPriceMicroLamports`. Defaults to
+   * `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1).
+   */
+  computeUnitPriceMicroLamports?: number;
   /** Treasury owner override for close/distribute cleanup. */
   treasuryOwner?: string;
 }
