@@ -1,5 +1,19 @@
 # @x402/express Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+- Updated dependencies [f9f4604](https://github.com/x402-foundation/x402/commit/f9f4604)
+  - @x402/core@2.34.0
+  - @x402/paywall@2.34.0
+  - @x402/extensions@2.34.0
+
+### Patch Changes
+
+- [d56ff1c](https://github.com/x402-foundation/x402/commit/d56ff1c): Strip the internal settlement overrides header from error responses when protected request handlers throw. ([#4614](https://github.com/x402-foundation/x402/pull/4614)) - Thanks [@tahzeer](https://github.com/tahzeer)!
+
 ## 2.33.0
 
 ### Minor Changes

@@ -1,5 +1,16 @@
 # @x402/paywall Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [f9f4604](https://github.com/x402-foundation/x402/commit/f9f4604): The paywall now links to Circle's faucet on six more testnets whose default asset is Circle USDC: Ethereum Sepolia (`eip155:11155111`), OP Sepolia (`eip155:11155420`), Polygon Amoy (`eip155:80002`), Avalanche Fuji (`eip155:43113`), World Chain Sepolia (`eip155:4801`) and XDC Apothem (`eip155:51`). They used to show "No faucet configured." ([#4596](https://github.com/x402-foundation/x402/pull/4596)) - Thanks [@oeduardoal](https://github.com/oeduardoal)!
+
 ## 2.33.0
 
 ### Minor Changes
