@@ -506,11 +506,11 @@ Use facilitator-managed custody when you want to centralize channel operations a
 
 #### Server configuration
 
-Set `voucherStoreMode: "facilitator"` (TypeScript) or `VoucherStoreMode: server.VoucherStoreModeFacilitator` (Go). The server no longer runs a channel manager for claims or refunds. `storage` / `Storage` is a post-settle replica only — it is never read on the hot path.
+Set `voucherStoreMode: "facilitator"` (TypeScript) or `VoucherStoreMode: server.VoucherStoreModeFacilitator` (Go) or `voucher_store_mode="facilitator"` (Python). The server no longer runs a channel manager for claims or refunds. `storage` / `Storage` is a post-settle replica only — it is never read on the hot path.
 
 For cooperative refunds, choose one of:
 
-- **`refundAuthorizerSigner` / `RefundAuthorizerSigner`** — the server's own refund EOA. The 402 carries `extra.refundAuthorizer`; the client packs it into the channel salt; the facilitator verifies the server's signature before executing the refund.
+- **`refundAuthorizerSigner` / `RefundAuthorizerSigner` / `refund_authorizer_signer`** — the server's own refund EOA. The 402 carries `extra.refundAuthorizer`; the client packs it into the channel salt; the facilitator verifies the server's signature before executing the refund.
 - **Facilitator `delegatedRefund`** — omit the refund signer and rely on the facilitator advertising `delegatedRefund: true` in `/supported`. The 402 omits `extra.refundAuthorizer` and the facilitator authenticates the caller identity instead.
 
 <Tabs>
@@ -554,6 +554,41 @@ For cooperative refunds, choose one of:
     <Callout type="warning">
     `ReceiverAuthorizerSigner` cannot be combined with `VoucherStoreMode: "facilitator"`. The facilitator owns the `receiverAuthorizer` in this mode.
     </Callout>
+  </Tab>
+  <Tab title="Python">
+    ```python
+    from eth_account import Account
+    from x402.mechanisms.evm.batch_settlement.authorizer_signer import LocalAuthorizerSigner
+    from x402.mechanisms.evm.batch_settlement.server import (
+        BatchSettlementEvmScheme,
+        BatchSettlementEvmSchemeServerConfig,
+        FileChannelStorage,
+    )
+    import os
+
+    # Optional: server-owned refund key. Omit when relying on facilitator delegatedRefund.
+    refund_authorizer_pk = os.environ.get("EVM_REFUND_AUTHORIZER_PRIVATE_KEY")
+    refund_authorizer_signer = (
+        LocalAuthorizerSigner(refund_authorizer_pk) if refund_authorizer_pk else None
+    )
+
+    scheme = BatchSettlementEvmScheme(
+        receiver_address,
+        BatchSettlementEvmSchemeServerConfig(
+            voucher_store_mode="facilitator",
+            refund_authorizer_signer=refund_authorizer_signer,  # omit when relying on facilitator delegatedRefund
+            storage=FileChannelStorage("./channels"),  # replica only
+        ),
+    )
+    ```
+
+    <Callout type="warning">
+    `receiver_authorizer_signer`, `withdraw_delay`, and `lock_storage` cannot be combined with `voucher_store_mode="facilitator"`. The facilitator owns the `receiverAuthorizer` in this mode.
+    </Callout>
+
+    The server validates facilitator support at startup (`initialize()`). It fails if the facilitator does not advertise `voucherManager` including `"facilitator"`, a non-zero `receiverAuthorizer`, and an in-range `withdrawDelay`. It also fails if no refund consent path is available (no `refund_authorizer_signer` and the facilitator does not advertise `delegatedRefund: true`).
+
+    In facilitator-managed mode, no channel manager is needed — the facilitator's channel manager handles batched claims, settlements, and refunds. Cooperative refunds are handled by the facilitator or by client-initiated cancel settles.
   </Tab>
 </Tabs>
 
