@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-import time
 from typing import TYPE_CHECKING, Any, Literal
 
 from .....schemas import AfterSettleAbortError, SettleError, SettleResponse
@@ -33,8 +31,9 @@ from ..types import (
 )
 from ..utils import compute_channel_id
 from ..voucher_store import channel_state_extra, commit_voucher_charge, payment_response_extra
+from .channel_manager_common import now_ms
 from .utils import parse_refund_settlement_snapshot, read_channel_state_extra, read_extra_number
-from .verify import mirror_withdraw_requested_at
+from .verify import _UINT_RE, mirror_withdraw_requested_at
 
 if TYPE_CHECKING:
     from .....schemas.hooks import (
@@ -45,13 +44,7 @@ if TYPE_CHECKING:
     from .scheme import BatchSettlementEvmScheme
 
 
-_UINT_RE = re.compile(r"[0-9]+")
-
 AdmissionHold = Literal["self", "other", "none"]
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _max_total_claimed(stored: str, settled: str | None) -> str:
@@ -115,7 +108,7 @@ def handle_before_settle(
     pending_id = request_context.pending_id
     local_verify = request_context.local_verify
     expected_charged = int(snapshot.charged_cumulative_amount)
-    now = _now_ms()
+    now = now_ms()
     storage = scheme.get_storage()
 
     increment = int(requirements.amount)
@@ -324,7 +317,7 @@ def _after_refund_settle(
     request_context = scheme.read_request_context(payment_payload)
     pending_id = request_context.pending_id if request_context else None
     recovered = request_context.channel_snapshot if request_context else None
-    now = _now_ms()
+    now = now_ms()
 
     hold = inspect_admission(scheme, channel_id, pending_id)
     if hold == "other":
@@ -379,7 +372,7 @@ def _after_deposit_settle(
     pending_id = request_context.pending_id if request_context else None
     recovered = request_context.channel_snapshot if request_context else None
     verify_started_at = request_context.verify_started_at if request_context else None
-    now = _now_ms()
+    now = now_ms()
 
     # Only AfterSettleAbortError fails the settle closed; any other exception would leave a
     # successful settle without a recorded charge.

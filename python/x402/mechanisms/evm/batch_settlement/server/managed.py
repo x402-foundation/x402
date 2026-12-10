@@ -23,8 +23,9 @@ from ..storage import Channel
 from ..types import ChannelConfig, is_batch_settlement_payload, is_refund_payload
 from ..voucher_store import request_context_ttl_ms
 from .settle import build_refund_settlement_fields
-from .utils import read_channel_state_extra, read_extra_uint_string
+from .utils import _MAX_SAFE_INTEGER, read_channel_state_extra, read_extra_uint_string
 from .verify import (
+    _CANCEL_REASONS,
     abort_if_below_min_deposit,
     abort_if_channel_unbound,
     abort_if_unexpected_server_authored_settle_fields,
@@ -46,15 +47,6 @@ if TYPE_CHECKING:
         VerifyResultContext,
     )
     from .scheme import BatchSettlementEvmScheme
-
-_MAX_SAFE_INTEGER = 2**53 - 1
-
-_CANCEL_REASONS = (
-    "handler_failed",
-    "handler_threw",
-    "after_verify_aborted",
-    "settlement_preflight_failed",
-)
 
 
 @dataclass

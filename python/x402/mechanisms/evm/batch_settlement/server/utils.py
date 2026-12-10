@@ -54,8 +54,8 @@ def read_extra_number(extra: Mapping[str, Any] | None, key: str, fallback: int) 
 def read_extra_uint_string(extra: Mapping[str, Any] | None, key: str) -> str | None:
     """Strictly read a non-negative integer (as a decimal string) from ``extra``.
 
-    Canonical rule shared across SDKs: a plain decimal string with no leading zeros (``"0"`` is
-    the only string starting with ``0``), or a JSON number that is a non-negative safe integer.
+    A plain decimal string with no leading zeros (``"0"`` is the only string starting with
+    ``0``), or a JSON number that is a non-negative safe integer.
     """
     if not extra:
         return None

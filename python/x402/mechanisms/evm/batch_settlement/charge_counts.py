@@ -12,7 +12,6 @@ from typing import Any
 
 CHARGE_COUNTS_METADATA_KEY = "x402ChargeCounts"
 
-# Settlement metadata carrying one charge-count delta per claim row.
 ChargeCountsMetadata = Mapping[str, Any]
 
 _MAX_SAFE_INTEGER = 2**53 - 1
