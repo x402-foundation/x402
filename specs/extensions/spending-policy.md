@@ -109,11 +109,13 @@ A server that declared the extension MUST reject payments that omit it. A paymen
 
 Every code this extension defines, with the section that specifies it.
 
+Codes marked * are defined by the core specification and reused here rather than redefined.
+
 | Code | Raised when | Section |
 |---|---|---|
 | `policy_invalid` | A policy document is not valid on the wire. | §2 |
 | `negative_amount` | The amount is negative (signed representations only). | §3 |
-| `expired` | `now >= expiry`. | §3 |
+| `policy_expired` | `now >= expiry`. | §3 |
 | `payee_denied` | The payee is on `denyList`. | §3 |
 | `payee_not_allowed` | `allowList` is set and the payee is not on it. | §3 |
 | `per_tx_exceeded` | The amount exceeds `perTxMax` without escalation. | §3 |
@@ -126,16 +128,16 @@ Every code this extension defines, with the section that specifies it.
 | `escalated_for_that_account` | An escalation is presented for an account other than the payer. | §4.2 |
 | `payee_in_tree` | The payee is an account in the paying account's own tree. | §4.3 |
 | `escalation_invalid` | A co-signature is absent, unbound, expired or replayed. | §5 |
-| `invalid_x402_version` | `x402Version` is not 2. | §7.2 |
-| `malformed_payment` | The payment's shape, fields or grammar are invalid. | §7.2 |
-| `unsupported_scheme` | The scheme is not `exact`. | §7.2 |
+| `invalid_x402_version` * | `x402Version` is not 2. | §7.2 |
+| `invalid_payload` * | The payment's shape, fields or grammar are invalid. | §7.2 |
+| `unsupported_scheme` * | The scheme is not `exact`. | §7.2 |
 | `unsupported_asset_transfer_method` | The asset transfer method is outside this binding (e.g. `erc7710`). | §7.2 |
 | `requirements_mismatch` | `accepted` disagrees with separately supplied requirements. | §7.2 |
 | `spender_mismatch` | The authorized spender is not the expected one. | §7.2 |
 | `asset_mismatch` | The payment's asset disagrees with the requirements. | §7.2 |
 | `asset_not_covered` | The policy binds an `asset` and the spend is in another. | §2, §7.2 |
-| `payee_mismatch` | The payment's payee disagrees with `payTo`. | §7.2 |
-| `amount_mismatch` | The authorized value disagrees with `accepted.amount`. | §7.2 |
+| `invalid_exact_evm_payload_recipient_mismatch` * | The payment's payee disagrees with `payTo`. | §7.2 |
+| `invalid_exact_evm_payload_authorization_value_mismatch` * | The authorized value disagrees with `accepted.amount`. | §7.2 |
 | `payer_mismatch` | The payer does not resolve to the claimed account. | §7.2 |
 | `copy_stale` | The evaluator read a copy older than one it has already applied. | §7.4 |
 | `authority_unreachable` | A reservation authority could not be reached. | §7.4 |
@@ -195,7 +197,7 @@ The checks MUST be applied in this order, and the first failure is the result. T
 | # | Condition | Reason code |
 |---|---|---|
 | 1 | `amount < 0` (only possible in signed representations) | `negative_amount` |
-| 2 | `expiry` is not `null` and `now >= expiry` | `expired` |
+| 2 | `expiry` is not `null` and `now >= expiry` | `policy_expired` |
 | 3 | `payee ∈ denyList` | `payee_denied` |
 | 4 | `allowList` is not `null` and `payee ∉ allowList` | `payee_not_allowed` |
 | 5 | `amount > perTxMax` and not `escalated` | `per_tx_exceeded` |
@@ -261,14 +263,14 @@ A transaction may also fail after a successful simulation because a §3 conditio
 
 | Policy input | From the x402 payment |
 |---|---|
-| `amount` | `accepted.amount`. Amount strings MUST match `^(0|[1-9][0-9]*)$`, else `malformed_payment`. MUST equal the payload's authorized value (`authorization.value` for EIP-3009, `permit2Authorization.permitted.amount` for Permit2); otherwise `amount_mismatch`. |
-| `payee` | `payTo`, canonicalized. MUST equal the payload's recipient (`authorization.to` or `permit2Authorization.witness.to`); otherwise `payee_mismatch`. |
+| `amount` | `accepted.amount`. Amount strings MUST match `^(0|[1-9][0-9]*)$`, else `invalid_payload`. MUST equal the payload's authorized value (`authorization.value` for EIP-3009, `permit2Authorization.permitted.amount` for Permit2); otherwise `invalid_exact_evm_payload_authorization_value_mismatch`. |
+| `payee` | `payTo`, canonicalized. MUST equal the payload's recipient (`authorization.to` or `permit2Authorization.witness.to`); otherwise `invalid_exact_evm_payload_recipient_mismatch`. |
 | spender (Permit2 only) | `permit2Authorization.spender` MUST be the x402 Permit2 proxy for the network; otherwise `spender_mismatch`. A permit naming any other spender grants that contract the tokens whatever `witness.to` says, so the payee would be meaningless. |
 | asset | `asset`, canonicalized; MUST equal the Permit2 token where present (`asset_mismatch`). Where the policy binds an asset (§2), a spend in any other asset MUST be refused with `asset_not_covered`. See §8.1. |
 | payer | `authorization.from` / `permit2Authorization.from`, canonicalized. An evaluator that knows which account it is evaluating MUST reject a payer that is not that account's payment address (`payer_mismatch`); otherwise a payer could charge another account's window, or escape its own. |
 | `now` | The evaluator's clock at evaluation. Not `validAfter`/`validBefore`, which bound the settlement transaction, not the decision. |
 
-Shape errors are `malformed_payment`; a scheme other than `exact` is `unsupported_scheme`; `accepted` disagreeing with separately supplied requirements is `requirements_mismatch`, where "disagreeing" compares `scheme`, `network`, `asset`, `amount`, `payTo` and `extra` (which carries the EIP-712 domain, so it changes what the signature covers) and ignores `maxTimeoutSeconds` and resource metadata. Precedence, first failure reported: `invalid_x402_version` → `malformed_payment` (shape, then fields and grammar) → `unsupported_scheme` → `unsupported_asset_transfer_method` → `requirements_mismatch` → `spender_mismatch` → `asset_mismatch` → `payee_mismatch` → `amount_mismatch` → `payer_mismatch` → `copy_stale` (§7.4, only where the evaluator reads a copy) → the §3 codes. A payment that is not a well-formed exact payment is never evaluated against the policy.
+Shape errors are `invalid_payload`; a scheme other than `exact` is `unsupported_scheme`; `accepted` disagreeing with separately supplied requirements is `requirements_mismatch`, where "disagreeing" compares `scheme`, `network`, `asset`, `amount`, `payTo` and `extra` (which carries the EIP-712 domain, so it changes what the signature covers) and ignores `maxTimeoutSeconds` and resource metadata. Precedence, first failure reported: `invalid_x402_version` → `invalid_payload` (shape, then fields and grammar) → `unsupported_scheme` → `unsupported_asset_transfer_method` → `requirements_mismatch` → `spender_mismatch` → `asset_mismatch` → `invalid_exact_evm_payload_recipient_mismatch` → `invalid_exact_evm_payload_authorization_value_mismatch` → `payer_mismatch` → `copy_stale` (§7.4, only where the evaluator reads a copy) → the §3 codes. A payment that is not a well-formed exact payment is never evaluated against the policy.
 
 Where the check runs:
 
