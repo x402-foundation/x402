@@ -244,7 +244,7 @@ Notes. `escalated` MUST be false when `escalation` is `null`; an evaluator hande
 | 4 | `parent.denyList ⊄ child.denyList` | `child_deny_narrower` |
 | 5 | `parent.expiry` is not `null` and (`child.expiry` is `null` or `child.expiry > parent.expiry`) | `child_expiry_later` |
 
-`windowSecs` and `escalation` are deliberately not compared: a child may meter over a different window than its parent (the parent's window still binds the subtree by 4.2), and a child's co-signer lifts only the child's own `perTxMax` (§5). `within` is checked at delegation and whenever a policy is replaced (`setPolicy`); it is a convenience for administrators, not the safety property. The safety property is 4.2.
+`windowSecs` and `escalation` are deliberately not compared: a child may meter over a different window than its parent (the parent's window still binds the subtree by 4.2), and a child's co-signer lifts only the child's own `perTxMax` (§5). An implementation SHOULD enforce `within`, and one that does MUST apply it both when a child is created and whenever a policy is replaced (`setPolicy`), MUST use the conditions and reason codes above, and MUST reject rather than adjust a policy that fails. An implementation that does not enforce it is still bound by 4.2, and skips the `within` vectors under the rule in 10; what it gives up is only that a child's stated caps may exceed anything the child can actually spend. `within` is a convenience for administrators, not the safety property. The safety property is 4.2.
 
 **4.2 Every ancestor checks and records.** A spend from account *A* with ancestors *P₁ … Pₙ* (parent first, root last) is evaluated as:
 
