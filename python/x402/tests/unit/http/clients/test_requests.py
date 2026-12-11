@@ -969,6 +969,17 @@ class TestErrorHandlingWithFixtures:
             with pytest.raises(PaymentError, match="Failed to handle payment"):
                 adapter.send(_create_request())
 
+    def test_empty_timeout_message_names_exception_type(self, adapter):
+        """A timeout whose message is empty still names the exception type."""
+        adapter._client.create_payment_payload = MagicMock(
+            side_effect=requests.exceptions.ReadTimeout()
+        )
+        mock_402 = _create_response(402, b"{}")
+
+        with patch("requests.adapters.HTTPAdapter.send", return_value=mock_402):
+            with pytest.raises(PaymentError, match="ReadTimeout"):
+                adapter.send(_create_request())
+
     def test_should_propagate_payment_error(self, adapter):
         """Should propagate PaymentError from client."""
         adapter._client.create_payment_payload = MagicMock(

@@ -1133,6 +1133,29 @@ class TestErrorHandlingTransport:
             await transport.handle_async_request(_create_httpx_request())
 
     @pytest.mark.asyncio
+    async def test_empty_timeout_message_names_exception_type(self):
+        """A timeout whose message is empty still names the exception type."""
+        mock_client = MagicMock()
+        mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(""))
+
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[make_payment_requirements()],
+        )
+        encoded = encode_payment_required_header(payment_required)
+
+        mock_402 = _create_mock_response(402, b"{}")
+        mock_402.headers = {"PAYMENT-REQUIRED": encoded}
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(return_value=mock_402)
+
+        transport = x402AsyncTransport(mock_client, mock_transport)
+
+        with pytest.raises(PaymentError, match="ReadTimeout"):
+            await transport.handle_async_request(_create_httpx_request())
+
+    @pytest.mark.asyncio
     async def test_should_propagate_payment_error(self):
         """Should propagate PaymentError from client."""
         mock_client = MagicMock()
