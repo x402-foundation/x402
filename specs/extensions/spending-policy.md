@@ -20,7 +20,12 @@ A resource server whose facilitator supports the extension advertises the regist
     "spending-policy": {
       "info": {
         "registry": "eip155:84532:0x1234567890abcdef1234567890abcdef12345678",
-        "version": "0.1"
+        "version": "0.1",
+        "limits": {
+          "maxWindowSecs": 2592000,
+          "maxListLength": 256,
+          "maxTreeDepth": 8
+        }
       },
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -35,7 +40,17 @@ A resource server whose facilitator supports the extension advertises the regist
             "properties": {
               "registry": { "type": "string", "minLength": 1 },
               "account": { "type": "string", "minLength": 1 },
-              "version": { "type": "string", "const": "0.1" }
+              "version": { "type": "string", "const": "0.1" },
+              "limits": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "maxWindowSecs": { "type": "integer", "minimum": 1 },
+                  "maxAmount": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$" },
+                  "maxListLength": { "type": "integer", "minimum": 0 },
+                  "maxTreeDepth": { "type": "integer", "minimum": 1 }
+                }
+              }
             }
           },
           "schema": { "type": "object" }
@@ -46,7 +61,7 @@ A resource server whose facilitator supports the extension advertises the regist
 }
 ```
 
-`registry` is a CAIP-2 network id and the address of the account registry, or the URL of a policy service. A facilitator that does not implement this extension MUST reject requirements that carry it, rather than ignoring them.
+`registry` is a CAIP-2 network id and the address of the account registry, or the URL of a policy service. `limits` states the bounds this facilitator applies to a policy (§2); each member is optional, and an absent member means no bound beyond the wire form's. A facilitator that does not implement this extension MUST reject requirements that carry it, rather than ignoring them.
 
 ---
 
@@ -71,7 +86,17 @@ The client echoes the extension and names the paying account:
             "properties": {
               "registry": { "type": "string", "minLength": 1 },
               "account": { "type": "string", "minLength": 1 },
-              "version": { "type": "string", "const": "0.1" }
+              "version": { "type": "string", "const": "0.1" },
+              "limits": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "maxWindowSecs": { "type": "integer", "minimum": 1 },
+                  "maxAmount": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$" },
+                  "maxListLength": { "type": "integer", "minimum": 0 },
+                  "maxTreeDepth": { "type": "integer", "minimum": 1 }
+                }
+              }
             }
           },
           "schema": { "type": "object" }
@@ -173,14 +198,16 @@ Requirement words (MUST, SHOULD, MAY) are as in RFC 2119.
 |---|---|---|
 | `perTxMax` | uint, decimal string | Largest single spend. |
 | `perWindowMax` | uint, decimal string | Largest sum of spends in any window. |
-| `windowSecs` | uint32, ≥ 1 | Window length in seconds. Implementations MAY bound it above and MUST document the bound. |
+| `windowSecs` | uint32, ≥ 1 | Window length in seconds. An evaluator MAY bound it above and MUST advertise the bound as `limits.maxWindowSecs`. |
 | `allowList` | array of address, or `null` | If not `null`, the only payees that may be paid. `[]` means no payee. |
 | `denyList` | array of address | Payees that may never be paid. Checked before `allowList`. |
 | `expiry` | uint64 unix seconds ≥ 1, or `null` | The policy permits nothing at or after this time. `null` means never. `0` is invalid on the wire: a binary encoding MAY use 0 for `null` internally, so a wire-form `0` MUST be rejected by the decoder rather than passed through. |
 | `escalation` | address or key, or `null` | A co-signer whose signature over a spend lifts `perTxMax` (§5). The all-zero address is invalid for the same reason as `expiry` 0. |
 | `asset` | CAIP-19 asset id, or `null` | The asset the policy's amounts are denominated in. When set, a spend in any other asset is refused (`asset_not_covered`). `null` leaves the policy nominal, and its caps bound units rather than value (§8.1, §9). |
 
-Amounts are decimal strings matching `^(0|[1-9][0-9]*)$` (no sign, no leading zeros, ASCII digits only), so that JSON implementations without 64-bit integers are safe. The wire form sets no upper limit; an implementation MAY bound amounts and MUST document the bound and reject, never truncate, what it cannot represent (both references: 2¹²⁸ − 1, so `policy-006` is schema-valid and rejected by both). A policy that fails any rule in this section is **invalid**, reported as `policy_invalid` at the point it is loaded; it is never evaluated. Implementations MAY also bound tree depth and list length and MUST document those bounds.
+Amounts are decimal strings matching `^(0|[1-9][0-9]*)$` (no sign, no leading zeros, ASCII digits only), so that JSON implementations without 64-bit integers are safe. The wire form sets no upper limit; an evaluator MAY bound amounts and MUST reject, never truncate, what it cannot represent. A policy that fails any rule in this section is **invalid**, reported as `policy_invalid` at the point it is loaded; it is never evaluated. An evaluator MAY also bound tree depth and list length.
+
+An evaluator that applies any of these bounds MUST advertise them, as `limits` in the extension's `info` (see `PaymentRequired`). An absent `limits` field, or an absent member of it, means that evaluator applies no bound beyond the wire form's: a server MUST NOT advertise, and a client MUST NOT assume, a bound the evaluator has not stated. A policy outside an advertised bound is rejected at load like any other invalid policy (`policy_invalid`), so a bound that is never advertised is a policy that is accepted by one evaluator in a tree and refused by another.
 
 **2.1 Addresses.** An address is a string. Two addresses are equal when their canonical forms are equal. For EVM addresses the canonical form is `0x` followed by 40 lowercase hex digits; other chains define their own. Implementations MUST canonicalize every address on input — policy lists when a policy is loaded, and the payee when a spend is evaluated — and compare canonical forms. (Vectors `check-030` and `check-031` give a payee and a list entry in mixed case for this reason.)
 
