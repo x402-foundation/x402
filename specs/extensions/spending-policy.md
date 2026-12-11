@@ -1,10 +1,146 @@
-# Agent Spending Policy — specification, draft 0.1
+# Extension: `spending-policy`
 
-**Status:** draft for comment. **Vectors and schema:** `vectors.json` and `spending-policy.schema.json`, published with this draft.
+## Summary
 
-This document specifies a spending policy for agent accounts: a small, chain-agnostic object that bounds what an account may pay, a rule for arranging accounts in a tree so that a crew shares one bound, and the exact evaluation an implementation must perform. It is written so that a wallet, a payment facilitator and a ledger can each evaluate the same policy and agree; the conformance vectors are the test of that agreement.
+The `spending-policy` extension bounds what an agent may spend. Each paying account carries a policy — a per-transaction cap, a cap over a trailing window, payee allow and deny lists, an expiry and an optional co-signer — and accounts form a tree. A spend is checked against the paying account's policy *and every ancestor's*, and recorded in every ancestor's window, so a principal is bounded in aggregate across many agents rather than one agent at a time.
 
-The policy is independent of how payments are settled. §7 binds it to the x402 `exact` scheme, where every payment is a spend, and to schemes in which committing a deposit is the spend. Nothing in §§2–6 depends on either.
+The policy object is chain-agnostic and independent of how payments settle; §§2–6 specify it and the evaluation an implementation MUST perform. §7 binds it to the x402 `exact` scheme, where every payment is a spend, and to schemes in which committing a deposit is the spend. The policy can be enforced by the wallet that signs, the facilitator that verifies, or the ledger that settles; this extension specifies the facilitator binding, and the conformance vectors (§10) are the test that the three agree.
+
+**Status:** draft 0.1, for comment. **Vectors and schema:** `vectors.json` and `spending-policy.schema.json`, published with this draft.
+
+---
+
+## `PaymentRequired`
+
+A resource server whose facilitator supports the extension advertises the registry that holds the account tree:
+
+```json
+{
+  "extensions": {
+    "spending-policy": {
+      "info": {
+        "registry": "eip155:43113:0xDB6940FBD9Dcf8AAD1aBB521B4b6790D0b579c92",
+        "version": "0.1"
+      },
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["info", "schema"],
+        "additionalProperties": false,
+        "properties": {
+          "info": {
+            "type": "object",
+            "required": ["registry"],
+            "additionalProperties": false,
+            "properties": {
+              "registry": { "type": "string", "minLength": 1 },
+              "account": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "const": "0.1" }
+            }
+          },
+          "schema": { "type": "object" }
+        }
+      }
+    }
+  }
+}
+```
+
+`registry` is a CAIP-2 network id and the address of the account registry, or the URL of a policy service. A facilitator that does not implement this extension MUST reject requirements that carry it, rather than ignoring them.
+
+---
+
+## `PaymentPayload`
+
+The client echoes the extension and names the paying account:
+
+```json
+{
+  "extensions": {
+    "spending-policy": {
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["info", "schema"],
+        "additionalProperties": false,
+        "properties": {
+          "info": {
+            "type": "object",
+            "required": ["registry"],
+            "additionalProperties": false,
+            "properties": {
+              "registry": { "type": "string", "minLength": 1 },
+              "account": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "const": "0.1" }
+            }
+          },
+          "schema": { "type": "object" }
+        }
+      },
+      "info": {
+        "registry": "eip155:43113:0xDB6940FBD9Dcf8AAD1aBB521B4b6790D0b579c92",
+        "account": "0xab11b6bdceae89bde9cb3ac4fbfa1c88d9a09e21ef8f422fd7205586814477ac",
+        "version": "0.1"
+      }
+    }
+  }
+}
+```
+
+`info.account` is advisory. The facilitator MUST resolve the paying account from the payload's payer address through `registry` and MUST NOT trust `info.account` alone; a disagreement is `payer_mismatch`.
+
+---
+
+## Facilitator Behavior
+
+For a payment whose requirements carry this extension, a facilitator that implements it MUST:
+
+1. Resolve the paying account from the payer address through `info.registry` (`payer_mismatch` if it disagrees with `info.account`).
+2. Extract the spend from the payment as §7.2 specifies, reporting that section's codes in its precedence order.
+3. Evaluate the spend against the account's policy and every ancestor's (§4.2), reporting the first failing code walking from the account to the root.
+4. Record the spend in every ancestor's window if and only if it accepted the payment, and release the record if the payment does not settle (§7.3).
+5. Return the reason code in `invalidReason`.
+
+A server that declared the extension MUST reject payments that omit it. A payment to a server that does not declare the extension is never evaluated against the policy, so this binding bounds an account only across the servers that declare it (§9).
+
+---
+
+## Error Codes
+
+Every code this extension defines, with the section that specifies it.
+
+| Code | Raised when | Section |
+|---|---|---|
+| `policy_invalid` | A policy document is not valid on the wire. | §2 |
+| `negative_amount` | The amount is negative (signed representations only). | §3 |
+| `expired` | `now >= expiry`. | §3 |
+| `payee_denied` | The payee is on `denyList`. | §3 |
+| `payee_not_allowed` | `allowList` is set and the payee is not on it. | §3 |
+| `per_tx_exceeded` | The amount exceeds `perTxMax` without escalation. | §3 |
+| `per_window_exceeded` | The window sum would exceed `perWindowMax`. | §3 |
+| `child_per_tx_wider` | A child's `perTxMax` exceeds its parent's. | §4.1 |
+| `child_per_window_wider` | A child's `perWindowMax` exceeds its parent's. | §4.1 |
+| `child_allow_wider` | A child's `allowList` admits a payee its parent's does not. | §4.1 |
+| `child_deny_narrower` | A child's `denyList` omits an entry of its parent's. | §4.1 |
+| `child_expiry_later` | A child's `expiry` is later than its parent's. | §4.1 |
+| `escalated_for_that_account` | An escalation is presented for an account other than the payer. | §4.2 |
+| `payee_in_tree` | The payee is an account in the paying account's own tree. | §4.3 |
+| `escalation_invalid` | A co-signature is absent, unbound, expired or replayed. | §5 |
+| `invalid_x402_version` | `x402Version` is not 2. | §7.2 |
+| `malformed_payment` | The payment's shape, fields or grammar are invalid. | §7.2 |
+| `unsupported_scheme` | The scheme is not `exact`. | §7.2 |
+| `unsupported_asset_transfer_method` | The asset transfer method is outside this binding (e.g. `erc7710`). | §7.2 |
+| `requirements_mismatch` | `accepted` disagrees with separately supplied requirements. | §7.2 |
+| `spender_mismatch` | The authorized spender is not the expected one. | §7.2 |
+| `asset_mismatch` | The payment's asset disagrees with the requirements. | §7.2 |
+| `asset_not_covered` | The policy binds an `asset` and the spend is in another. | §2, §7.2 |
+| `payee_mismatch` | The payment's payee disagrees with `payTo`. | §7.2 |
+| `amount_mismatch` | The authorized value disagrees with `accepted.amount`. | §7.2 |
+| `payer_mismatch` | The payer does not resolve to the claimed account. | §7.2 |
+| `copy_stale` | The evaluator read a copy older than one it has already applied. | §7.4 |
+| `authority_unreachable` | A reservation authority could not be reached. | §7.4 |
+
+---
 
 ## 1. Terms
 
@@ -137,7 +273,7 @@ Shape errors are `malformed_payment`; a scheme other than `exact` is `unsupporte
 Where the check runs:
 
 - *Wallet / signer side* (the account decides whether to sign the authorization). The wallet holds its own window and its ancestors' policies, or asks a policy service that does. This is where an agent framework's budget middleware belongs. A signer that evaluates only its own policy leaves the ancestors to the ledger.
-- *Facilitator side* (the facilitator decides whether to verify/settle). x402 v2 extensions are declared by the resource server in `PaymentRequired.extensions` as `{"<key>": {"info": {…}, "schema": {…}}}` and echoed by the client in `PaymentPayload.extensions` with `info` filled in. This draft reserves the key `spending-policy`, declared by a server whose facilitator supports it, with `info` `{"registry": "<CAIP-2 network>:<contract address or URL of the account registry>"}` from the server and `{"account": "<account id>"}` added by the client; the JSON schema is `spending-policy.extension.schema.json`, published with this draft. A facilitator that recognises the registry MUST map the payload's payer address to the account (never trust the client's `account` alone; `payer_mismatch` otherwise), evaluate §4.2 against the registry, and return a §3 or §7.2 reason code in `invalidReason` when it rejects. A facilitator that does not implement this extension MUST reject requirements that carry it, rather than ignoring them; a server that declared it MUST reject payments that omit it. A payment to a server that does not declare the extension is never evaluated against the policy, so this binding bounds an account only across the servers that declare it (§9).
+- *Facilitator side* (the facilitator decides whether to verify/settle). The extension envelope, the registry and the facilitator's obligations are specified above, under `PaymentRequired`, `PaymentPayload` and Facilitator Behavior; the JSON schema is `spending-policy.extension.schema.json`, published with this draft.
 - *Ledger side* (settlement itself is policy-checked). This is the contract path and is not available to plain `exact` settlement, which is why the other two exist.
 
 **7.3 Recording.** Whichever side evaluates, the spend MUST be in its windows if and only if the payment was accepted at that side (signed, or verified): record on acceptance, or record provisionally before releasing the signature or verification and roll back on rejection; a spend that was merely evaluated MUST NOT remain recorded. Recording SHOULD happen before the signature or verification is released, so a concurrent evaluation sees it. A record made before settlement MUST be released if the payment does not settle — on an explicit non-settlement signal, and at the latest when the payment's own validity expires (for `exact`, `validBefore`). A handler that declines a verified payment, or a settlement that fails, therefore returns the capacity rather than consuming a window for value that never moved. A reservation held at a remote authority (§7.4 (c)) uses the same provisional record and release; §7.4 sets its deadline.
