@@ -250,7 +250,7 @@ class x402AsyncTransport(AsyncBaseTransport):
         except ResponseBodyTooLargeError:
             raise
         except Exception as e:
-            raise PaymentError(f"Failed to handle payment: {e}") from e
+            raise PaymentError(f"Failed to handle payment: {type(e).__name__}: {e}") from e
 
     async def aclose(self) -> None:
         """Close the underlying transport."""
