@@ -6,7 +6,7 @@ The `spending-policy` extension bounds what an agent may spend. Each paying acco
 
 The policy object is chain-agnostic and independent of how payments settle; §§2–6 specify it and the evaluation an implementation MUST perform. §7 binds it to the x402 `exact` scheme, where every payment is a spend, and to schemes in which committing a deposit is the spend. The policy can be enforced by the wallet that signs, the facilitator that verifies, or the ledger that settles; this extension specifies the facilitator binding, and the conformance vectors (§10) are the test that the three agree.
 
-**Status:** draft 0.1, for comment. **Vectors and schema:** `vectors.json` and `spending-policy.schema.json`, published with this draft.
+**Status:** draft 0.1, for comment. **Vectors and schema:** [`vectors.json`](https://github.com/gazoy/foliant/blob/main/docs/spec/vectors.json) and [`spending-policy.schema.json`](https://github.com/gazoy/foliant/blob/main/docs/spec/spending-policy.schema.json), versioned with this draft.
 
 ---
 
@@ -19,7 +19,7 @@ A resource server whose facilitator supports the extension advertises the regist
   "extensions": {
     "spending-policy": {
       "info": {
-        "registry": "eip155:43113:0xDB6940FBD9Dcf8AAD1aBB521B4b6790D0b579c92",
+        "registry": "eip155:84532:0x1234567890abcdef1234567890abcdef12345678",
         "version": "0.1"
       },
       "schema": {
@@ -78,7 +78,7 @@ The client echoes the extension and names the paying account:
         }
       },
       "info": {
-        "registry": "eip155:43113:0xDB6940FBD9Dcf8AAD1aBB521B4b6790D0b579c92",
+        "registry": "eip155:84532:0x1234567890abcdef1234567890abcdef12345678",
         "account": "0xab11b6bdceae89bde9cb3ac4fbfa1c88d9a09e21ef8f422fd7205586814477ac",
         "version": "0.1"
       }
@@ -273,7 +273,7 @@ Shape errors are `malformed_payment`; a scheme other than `exact` is `unsupporte
 Where the check runs:
 
 - *Wallet / signer side* (the account decides whether to sign the authorization). The wallet holds its own window and its ancestors' policies, or asks a policy service that does. This is where an agent framework's budget middleware belongs. A signer that evaluates only its own policy leaves the ancestors to the ledger.
-- *Facilitator side* (the facilitator decides whether to verify/settle). The extension envelope, the registry and the facilitator's obligations are specified above, under `PaymentRequired`, `PaymentPayload` and Facilitator Behavior; the JSON schema is `spending-policy.extension.schema.json`, published with this draft.
+- *Facilitator side* (the facilitator decides whether to verify/settle). The extension envelope, the registry and the facilitator's obligations are specified above, under `PaymentRequired`, `PaymentPayload` and Facilitator Behavior; the JSON schema is [`spending-policy.extension.schema.json`](https://github.com/gazoy/foliant/blob/main/docs/spec/spending-policy.extension.schema.json), versioned with this draft.
 - *Ledger side* (settlement itself is policy-checked). This is the contract path and is not available to plain `exact` settlement, which is why the other two exist.
 
 **7.3 Recording.** Whichever side evaluates, the spend MUST be in its windows if and only if the payment was accepted at that side (signed, or verified): record on acceptance, or record provisionally before releasing the signature or verification and roll back on rejection; a spend that was merely evaluated MUST NOT remain recorded. Recording SHOULD happen before the signature or verification is released, so a concurrent evaluation sees it. A record made before settlement MUST be released if the payment does not settle — on an explicit non-settlement signal, and at the latest when the payment's own validity expires (for `exact`, `validBefore`). A handler that declines a verified payment, or a settlement that fails, therefore returns the capacity rather than consuming a window for value that never moved. A reservation held at a remote authority (§7.4 (c)) uses the same provisional record and release; §7.4 sets its deadline.
@@ -301,7 +301,7 @@ A copy SHOULD carry the time of the state it reflects. An evaluator MAY refuse w
 
 *Reservation (c).* A reservation names the account, the amount, the ledger and a deadline. The authority evaluates it under §4.2 and records it provisionally, as in §7.3. It becomes a spend when the authority observes the payment settle, and it is released at the deadline if the payment hasn't settled. The deadline MUST be no earlier than the end of the payment's own validity (for `exact`, `validBefore`); otherwise a payment could settle after its reservation was released. The authority's duty to record observed settlements still applies to a payment whose reservation was released. If the authority can't be reached, the evaluator MUST refuse with `authority_unreachable`, which is retryable and distinct from a policy result. Because a reservation holds its full amount until the payment settles or the deadline passes, the capacity held at any moment is the sum of the payments in flight, each for up to its validity (§9). For an account making many small payments, that held capacity can refuse more than (b)'s excess would let through, so an implementer choosing between (b) and (c) should weigh the two.
 
-*Vectors.* `copy-001` to `copy-003` in `copy-vectors.draft.json`, published with this draft, exercise rules 1 to 3 under a new vector kind, `copy`, whose format the file states. They are outside the conformance set in §10 while §7.4 is a draft.
+*Vectors.* `copy-001` to `copy-003` in [`copy-vectors.draft.json`](https://github.com/gazoy/foliant/blob/main/docs/spec/copy-vectors.draft.json), exercise rules 1 to 3 under a new vector kind, `copy`, whose format the file states. They are outside the conformance set in §10 while §7.4 is a draft.
 
 
 
@@ -325,7 +325,7 @@ A copy SHOULD carry the time of the state it reflects. An evaluator MAY refuse w
 
 ## 10. Conformance
 
-An implementation conforms to this draft if it passes every vector in `vectors.json` whose `kind` it implements: `policy` (§2 validity), `id` (§2.2), `check` (§3), `within` (§4.1), `window` (§6.1, or §6.2 with the implementation's bound), `tree` (§4.2-4.4) and `x402-exact` (§7.2). The vector file format is described at its head. The `copy` vectors for §7.4 are in `copy-vectors.draft.json` and are not part of this set while §7.4 is a draft. An implementation that skips a vector MUST state why; the reasons this draft anticipates are that it has no counterpart to the construct the vector exercises, that it checks windows against the §6.2 bounds rather than an exact figure, or that it refuses an encoding before the policy is reached, where the rejection belongs to its decoder rather than to this specification. The requirement in §6.3 is not covered by any vector: it concerns what a client does with a transaction's resource limit, which the vectors do not model, so it is a requirement on implementations rather than a conformance test.
+An implementation conforms to this draft if it passes every vector in [`vectors.json`](https://github.com/gazoy/foliant/blob/main/docs/spec/vectors.json) whose `kind` it implements: `policy` (§2 validity), `id` (§2.2), `check` (§3), `within` (§4.1), `window` (§6.1, or §6.2 with the implementation's bound), `tree` (§4.2-4.4) and `x402-exact` (§7.2). The vector file format is described at its head. The `copy` vectors for §7.4 are in [`copy-vectors.draft.json`](https://github.com/gazoy/foliant/blob/main/docs/spec/copy-vectors.draft.json) and are not part of this set while §7.4 is a draft. An implementation that skips a vector MUST state why; the reasons this draft anticipates are that it has no counterpart to the construct the vector exercises, that it checks windows against the §6.2 bounds rather than an exact figure, or that it refuses an encoding before the policy is reached, where the rejection belongs to its decoder rather than to this specification. The requirement in §6.3 is not covered by any vector: it concerns what a client does with a transaction's resource limit, which the vectors do not model, so it is a requirement on implementations rather than a conformance test.
 
 ## 11. Relation to other work
 
