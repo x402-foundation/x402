@@ -128,6 +128,19 @@ def test_payment_header_decoders_reject_non_object_json(decode_header, json_valu
         decode_header(header)
 
 
+@pytest.mark.parametrize(
+    "decode_header",
+    [decode_payment_signature_header, decode_payment_required_header],
+)
+@pytest.mark.parametrize("version", [True, False, "1", "2", 1.5, None])
+def test_payment_header_decoders_reject_non_number_version(decode_header, version):
+    # True == 1 in Python, so this must be rejected before the v1/v2 branch
+    header = safe_base64_encode(json.dumps({"x402Version": version}))
+
+    with pytest.raises(ValueError, match="Invalid x402Version"):
+        decode_header(header)
+
+
 class TestPaymentSignatureHeader:
     """Tests for payment signature header encoding/decoding."""
 

@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from x402.schemas.payments import PaymentPayload, PaymentRequired, PaymentRequirements
-from x402.schemas.responses import VerifyRequest
+from x402.schemas.responses import SettleRequest, VerifyRequest
 from x402.schemas.v1 import PaymentRequirementsV1
 
 VALID_PAYMENT_REQUIREMENTS_V2 = {
@@ -137,4 +137,16 @@ class TestVerifyRequestVersion:
     @pytest.mark.parametrize("version", [2, 2.0])
     def test_accepts_whole_number_float(self, version: object) -> None:
         result = VerifyRequest.model_validate(_verify_request(version))
+        assert result.x402_version == 2
+
+
+class TestSettleRequestVersion:
+    @pytest.mark.parametrize("version", [True, False, "2", 1.5, None])
+    def test_rejects_non_number_x402_version(self, version: object) -> None:
+        with pytest.raises(ValidationError):
+            SettleRequest.model_validate(_verify_request(version))
+
+    @pytest.mark.parametrize("version", [2, 2.0])
+    def test_accepts_whole_number_float(self, version: object) -> None:
+        result = SettleRequest.model_validate(_verify_request(version))
         assert result.x402_version == 2

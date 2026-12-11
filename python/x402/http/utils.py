@@ -41,8 +41,8 @@ def decode_payment_signature_header(
     if not isinstance(data, dict):
         raise ValueError("Payment signature header must decode to a JSON object")
 
-    # Detect version
-    version = data.get("x402Version", 2)
+    # Detect version; reject non-number versions (e.g. true == 1 in Python)
+    version = coerce_x402_version(data.get("x402Version", 2))
     if version == 1:
         return PaymentPayloadV1.model_validate(data)
     return PaymentPayload.model_validate(data)
@@ -64,8 +64,8 @@ def decode_payment_required_header(
     if not isinstance(data, dict):
         raise ValueError("Payment required header must decode to a JSON object")
 
-    # Detect version
-    version = data.get("x402Version", 2)
+    # Detect version; reject non-number versions (e.g. true == 1 in Python)
+    version = coerce_x402_version(data.get("x402Version", 2))
     if version == 1:
         return PaymentRequiredV1.model_validate(data)
     return PaymentRequired.model_validate(data)
