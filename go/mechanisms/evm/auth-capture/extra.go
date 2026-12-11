@@ -118,7 +118,7 @@ func ReconstructPaymentInfo(
 func JSONNumberToUint64(value interface{}) (uint64, bool) {
 	switch v := value.(type) {
 	case float64:
-		if v < 0 || v != math.Trunc(v) || v > math.MaxUint64 {
+		if v < 0 || v != math.Trunc(v) || v >= math.MaxUint64 {
 			return 0, false
 		}
 		return uint64(v), true

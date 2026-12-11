@@ -296,6 +296,37 @@ def find_schemes_by_network(
     return None
 
 
+def find_by_network_and_scheme(
+    schemes: dict[Network, dict[str, T]],
+    scheme: str,
+    network: Network,
+) -> T | None:
+    """Resolve one scheme for a network. An exact registration of that scheme wins.
+
+    A scheme registered only under a pattern still resolves beside a different
+    scheme's exact registration.
+
+    Args:
+        schemes: Map of network -> (scheme -> implementation).
+        scheme: Scheme identifier to resolve.
+        network: Specific network (e.g., "eip155:8453").
+
+    Returns:
+        The registered implementation, or None if not found.
+    """
+    exact = schemes.get(network)
+    if exact is not None and scheme in exact:
+        return exact[scheme]
+
+    for pattern, scheme_map in schemes.items():
+        if matches_network_pattern(network, pattern):
+            found = scheme_map.get(scheme)
+            if found is not None:
+                return found
+
+    return None
+
+
 class ParsedMoney(TypedDict, total=False):
     """Result of :func:`parse_money`."""
 

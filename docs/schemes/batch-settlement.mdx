@@ -506,11 +506,11 @@ Use facilitator-managed custody when you want to centralize channel operations a
 
 #### Server configuration
 
-Set `voucherStoreMode: "facilitator"` (TypeScript) or `VoucherStoreMode: server.VoucherStoreModeFacilitator` (Go). The server no longer runs a channel manager for claims or refunds. `storage` / `Storage` is a post-settle replica only — it is never read on the hot path.
+Set `voucherStoreMode: "facilitator"` (TypeScript) or `VoucherStoreMode: server.VoucherStoreModeFacilitator` (Go) or `voucher_store_mode="facilitator"` (Python). The server no longer runs a channel manager for claims or refunds. `storage` / `Storage` is a post-settle replica only — it is never read on the hot path.
 
 For cooperative refunds, choose one of:
 
-- **`refundAuthorizerSigner` / `RefundAuthorizerSigner`** — the server's own refund EOA. The 402 carries `extra.refundAuthorizer`; the client packs it into the channel salt; the facilitator verifies the server's signature before executing the refund.
+- **`refundAuthorizerSigner` / `RefundAuthorizerSigner` / `refund_authorizer_signer`** — the server's own refund EOA. The 402 carries `extra.refundAuthorizer`; the client packs it into the channel salt; the facilitator verifies the server's signature before executing the refund.
 - **Facilitator `delegatedRefund`** — omit the refund signer and rely on the facilitator advertising `delegatedRefund: true` in `/supported`. The 402 omits `extra.refundAuthorizer` and the facilitator authenticates the caller identity instead.
 
 <Tabs>
@@ -555,11 +555,46 @@ For cooperative refunds, choose one of:
     `ReceiverAuthorizerSigner` cannot be combined with `VoucherStoreMode: "facilitator"`. The facilitator owns the `receiverAuthorizer` in this mode.
     </Callout>
   </Tab>
+  <Tab title="Python">
+    ```python
+    from eth_account import Account
+    from x402.mechanisms.evm.batch_settlement.authorizer_signer import LocalAuthorizerSigner
+    from x402.mechanisms.evm.batch_settlement.server import (
+        BatchSettlementEvmScheme,
+        BatchSettlementEvmSchemeServerConfig,
+        FileChannelStorage,
+    )
+    import os
+
+    # Optional: server-owned refund key. Omit when relying on facilitator delegatedRefund.
+    refund_authorizer_pk = os.environ.get("EVM_REFUND_AUTHORIZER_PRIVATE_KEY")
+    refund_authorizer_signer = (
+        LocalAuthorizerSigner(refund_authorizer_pk) if refund_authorizer_pk else None
+    )
+
+    scheme = BatchSettlementEvmScheme(
+        receiver_address,
+        BatchSettlementEvmSchemeServerConfig(
+            voucher_store_mode="facilitator",
+            refund_authorizer_signer=refund_authorizer_signer,  # omit when relying on facilitator delegatedRefund
+            storage=FileChannelStorage("./channels"),  # replica only
+        ),
+    )
+    ```
+
+    <Callout type="warning">
+    `receiver_authorizer_signer`, `withdraw_delay`, and `lock_storage` cannot be combined with `voucher_store_mode="facilitator"`. The facilitator owns the `receiverAuthorizer` in this mode.
+    </Callout>
+
+    The server validates facilitator support at startup (`initialize()`). It fails if the facilitator does not advertise `voucherManager` including `"facilitator"`, a non-zero `receiverAuthorizer`, and an in-range `withdrawDelay`. It also fails if no refund consent path is available (no `refund_authorizer_signer` and the facilitator does not advertise `delegatedRefund: true`).
+
+    In facilitator-managed mode, no channel manager is needed — the facilitator's channel manager handles batched claims, settlements, and refunds. Cooperative refunds are handled by the facilitator or by client-initiated cancel settles.
+  </Tab>
 </Tabs>
 
 #### Facilitator configuration
 
-Enable the voucher store on the facilitator. This requires an `authorizerSigner`. The facilitator then advertises `voucherManager: ["server", "facilitator"]` and `delegatedRefund` in `/supported`.
+Enable the voucher store on the facilitator. This requires an `authorizerSigner` / `authorizer_signer`. The facilitator then advertises `voucherManager: ["server", "facilitator"]` and `delegatedRefund` in `/supported`.
 
 <Tabs>
   <Tab title="Go">
@@ -602,6 +637,61 @@ Enable the voucher store on the facilitator. This requires an `authorizerSigner`
     `delegatedRefund` is `true` only when `ResolveCallerIdentity` is configured. Without it, servers must supply a `RefundAuthorizerSigner` for cooperative refunds.
 
     See the [Go facilitator example](https://github.com/x402-foundation/x402/tree/main/examples/go/facilitator/batch-settlement) and [Go server example](https://github.com/x402-foundation/x402/tree/main/examples/go/servers/batch-settlement) for a working pair.
+  </Tab>
+  <Tab title="Python">
+    ```python
+    from x402 import x402Facilitator
+    from x402.mechanisms.evm import FacilitatorWeb3Signer
+    from x402.mechanisms.evm.batch_settlement.authorizer_signer import LocalAuthorizerSigner
+    from x402.mechanisms.evm.batch_settlement.facilitator import (
+        BatchSettlementEvmFacilitator,
+        BatchSettlementEvmFacilitatorConfig,
+        DelegatedSettleContext,
+        ResolveCallerIdentity,
+    )
+    from x402.mechanisms.evm.batch_settlement.storage import InMemoryDelegatedAuthStore
+    import os
+
+    evm_signer = FacilitatorWeb3Signer(
+        private_key=os.environ["EVM_PRIVATE_KEY"],
+        rpc_url=os.environ.get("EVM_RPC_URL", "https://sepolia.base.org"),
+    )
+
+    # Required for voucher store: provide an authorizer key.
+    authorizer_signer = LocalAuthorizerSigner(os.environ["EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY"])
+
+    # Optional: authenticate /settle callers so the facilitator can authorize
+    # cooperative refunds by caller identity (delegatedRefund: true).
+    # Requires delegated_auth_store.
+    # def resolve_caller_identity(ctx: DelegatedSettleContext) -> str:
+    #     # Return a stable identity string for the caller, or raise/return "" to reject.
+    #     return ctx.facilitator_context.request.headers.get("x-caller-id", "")
+    #
+    # delegated_auth_store = InMemoryDelegatedAuthStore()
+
+    config = BatchSettlementEvmFacilitatorConfig(
+        # Optional: set delegated_refund=True to allow the facilitator to sign refunds
+        # on behalf of servers that do not supply a refund_authorizer_signer.
+        # Only enable when /settle callers are authenticated out of band.
+        delegated_refund=True,
+        # Optional: enable delegated caller auth (requires delegated_auth_store).
+        # resolve_caller_identity=resolve_caller_identity,
+        # delegated_auth_store=delegated_auth_store,
+        # Optional: called with (error, network, channel_id) when the store fails
+        # to remove a binding after a definitively failed deposit.
+        # on_storage_error=lambda err, network, channel_id: print(f"store error: {err}"),
+    )
+
+    facilitator = x402Facilitator()
+    facilitator.register(
+        ["eip155:84532"],
+        BatchSettlementEvmFacilitator(evm_signer, authorizer_signer, config=config),
+    )
+    ```
+
+    `delegated_refund` is `True` only when `authorizer_signer` is provided. Without it, servers must supply a `refund_authorizer_signer` for cooperative refunds. When `resolve_caller_identity` and `delegated_auth_store` are configured, the facilitator binds each deposit caller to its channel and rejects any other caller on subsequent verify, voucher, refund, top-up, and claim steps with `invalid_batch_settlement_evm_delegated_settle_unauthenticated`; `/supported` then advertises `delegatedRefund: true` automatically.
+
+    See the [Python server example](https://github.com/x402-foundation/x402/tree/main/examples/python/servers/batch-settlement) for a working pair.
   </Tab>
 </Tabs>
 
@@ -824,7 +914,7 @@ Start `BatchChannelManager` outside the request path to claim batches and distri
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const manager = batchSvmScheme.createChannelManager(facilitatorClient, requirements, {
+    const manager = batchSvmScheme.createChannelManager(facilitatorClient, SVM_NETWORK, {
       rpcUrl: process.env.SVM_RPC_URL,
       onClaim: r => console.log(`Claimed ${r.vouchers} vouchers (tx: ${r.transaction})`),
       onSettle: r => console.log(`Distributed to payTo (tx: ${r.transaction})`),
@@ -836,13 +926,33 @@ Start `BatchChannelManager` outside the request path to claim batches and distri
   </Tab>
   <Tab title="Go">
     ```go
-    manager, err := scheme.CreateChannelManager(facilitatorClient, requirements, batchserver.BatchChannelManagerConfig{
+    manager := scheme.CreateChannelManager(facilitatorClient, svmNetwork, batchsvmserver.BatchChannelManagerConfig{
         RPCURL: os.Getenv("SVM_RPC_URL"),
+        OnClaim: func(r batchsvmserver.ClaimResult) {
+            fmt.Printf("[SVM] Claimed %d vouchers (tx: %s)\n", r.Vouchers, r.Transaction)
+        },
+        OnSettle: func(r batchsvmserver.SettleResult) {
+            fmt.Printf("[SVM] Settled (tx: %s)\n", r.Transaction)
+        },
+        OnSeal: func(r batchsvmserver.SealResult) {
+            fmt.Printf("[SVM] Sealed channel %s (tx: %s)\n", r.Channel, r.Transaction)
+        },
+        OnError: func(err error) {
+            fmt.Printf("[SVM] Settlement error: %v\n", err)
+        },
     })
-    // requirements must include extra.feePayer from the facilitator's supported kind
+    manager.Start(60) // seconds between passes
     ```
   </Tab>
 </Tabs>
+
+The worker derives redemption terms per channel from the stored `ChannelState` (fee payer, receiver, mint, token program, withdraw delay, receiver authorizer) and groups batches by those terms, so channels opened under different facilitator fee payers redeem in one pass. Batch capacity comes from the facilitator's `/supported` response.
+
+**Watermark reads and resync.** When a claim or distribute response is lost (e.g. due to an RPC timeout), the facilitator attaches `extra.channelStates[]` to the rejection so the manager can resync without resubmitting. The manager adopts those states when they name exactly the submitted channels, records already-applied channels, and re-claims the rest once. When `extra.channelStates[]` is absent or unusable, the manager falls back to `rpcUrl`, `readSettledWatermark`, or `readPayoutWatermark`. **The manager never reads from the network's public Solana RPC endpoint.** If none of these are configured and the facilitator does not return `extra.channelStates`, distributed channels stay payable until a later pass resolves them.
+
+<Callout type="warning">
+**Migration:** if your facilitator does not return `extra.channelStates` on claim and distribute responses, set `rpcUrl` or `readPayoutWatermark` on the channel manager; otherwise distributed channels stay payable indefinitely.
+</Callout>
 
 Claim promptly: if the facilitator or payer forces a close before your latest voucher is claimed, unclaimed value returns to the payer. Set `withdrawDelay` comfortably above your claim cadence.
 
@@ -961,7 +1071,17 @@ Register `BatchSvmScheme` for `solana:*`. The SDK opens or tops up the channel o
 
     // Reclaim PDA rent from abandoned channels
     const rentCleanup = scheme.createRentCleanupManager("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1");
-    rentCleanup.start({ intervalSecs: 60, abandonGraceSecs: 120 });
+    rentCleanup.start({
+      intervalSecs: 60,
+      abandonGraceSecs: 120,
+      // Optional: called before each abandon-close or distribute within
+      // maxClosesPerRun. Throwing skips the channel; the error is reported
+      // through onError and does not consume a maxClosesPerRun slot.
+      // Reclaim never calls this hook.
+      // beforeCloseOrDistribute: async ({ channelId, payer, payTo, action }) => {
+      //   console.log(`closing channel ${channelId} (action: ${action})`);
+      // },
+    });
     ```
   </Tab>
   <Tab title="Go">
@@ -997,6 +1117,21 @@ Register `BatchSvmScheme` for `solana:*`. The SDK opens or tops up the channel o
 
     // Reclaim PDA rent from abandoned channels
     cleanup := scheme.CreateRentCleanupManager(svmmech.SolanaDevnetCAIP2)
+    cleanup.Start(ctx, batchfacilitator.StartConfig{
+        Interval:          5 * time.Minute,
+        DiscoveryInterval: 24 * time.Hour,
+        CleanupOptions: batchfacilitator.CleanupOptions{
+            // Optional: called before each abandon-close or distribute within
+            // MaxClosesPerRun. Return a non-nil error to skip the channel; the
+            // error is reported through OnError and does not consume a
+            // MaxClosesPerRun slot. Reclaim never calls this hook.
+            // BeforeCloseOrDistribute: func(ctx context.Context, c batchfacilitator.CloseCandidate) error {
+            //     log.Printf("closing channel %s (action: %s)", c.ChannelID, c.Action)
+            //     return nil
+            // },
+        },
+    })
+    defer cleanup.Stop()
     ```
   </Tab>
 </Tabs>

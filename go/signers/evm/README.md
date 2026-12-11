@@ -17,7 +17,7 @@ if err != nil {
 }
 
 // Use with ExactEvmScheme
-evmScheme := evmclient.NewExactEvmScheme(signer)
+evmScheme := evmclient.NewExactEvmScheme(signer, nil)
 ```
 
 ## API

@@ -216,6 +216,11 @@ describe("AuthCaptureEvmScheme", () => {
       const result = await scheme.createPaymentPayload(2, {
         ...mockRequirements,
         maxTimeoutSeconds: 600,
+        extra: {
+          ...mockRequirements.extra,
+          captureDeadline: 1700000000 + 86400,
+          refundDeadline: 1700000000 + 2 * 86400,
+        },
       });
       const payload = result.payload as unknown as Eip3009Payload;
       expect(payload.authorization.validBefore).toBe("1700000600");
@@ -273,6 +278,75 @@ describe("AuthCaptureEvmScheme", () => {
         mockRequirements.asset.toLowerCase(),
       );
     });
+  });
+
+  describe("maxCaptureWindowSeconds", () => {
+    const fakeNowSeconds = 1700000000;
+    const sevenDays = 7 * 24 * 60 * 60;
+
+    const withDeadline = (captureDeadline: number, extra: Record<string, unknown> = {}) => ({
+      ...mockRequirements,
+      extra: {
+        ...mockRequirements.extra,
+        captureDeadline,
+        refundDeadline: captureDeadline + 86400,
+        ...extra,
+      },
+    });
+
+    beforeEach(() => {
+      vi.spyOn(Date, "now").mockReturnValue(fakeNowSeconds * 1000);
+    });
+
+    it.each([
+      { name: "accepts exactly 7 days", deadline: fakeNowSeconds + sevenDays },
+      {
+        name: "accepts 30 days when raised",
+        options: { maxCaptureWindowSeconds: 30 * 86400 },
+        deadline: fakeNowSeconds + 30 * 86400,
+      },
+      {
+        name: "rejects 7 days plus one second",
+        deadline: fakeNowSeconds + sevenDays + 1,
+        error: "maximum capture window of 604800s",
+      },
+      { name: "rejects the uint48 max", deadline: 2 ** 48 - 1, error: "maximum capture window" },
+      {
+        name: "rejects the uint48 max on Permit2",
+        deadline: 2 ** 48 - 1,
+        extra: { assetTransferMethod: "permit2" },
+        error: "maximum capture window",
+      },
+      {
+        name: "rejects sooner when lowered",
+        options: { maxCaptureWindowSeconds: 3600 },
+        deadline: fakeNowSeconds + 3601,
+        error: "maximum capture window of 3600s",
+      },
+      {
+        name: "rejects a NaN deadline",
+        deadline: Number.NaN,
+        error: "'captureDeadline' is required",
+      },
+    ])("$name", async ({ options, deadline, extra, error }) => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner, options);
+      const result = scheme.createPaymentPayload(2, withDeadline(deadline, extra));
+      if (error === undefined) {
+        await expect(result).resolves.toBeDefined();
+        return;
+      }
+      await expect(result).rejects.toThrow(error);
+      expect(mockSigner.signTypedData).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+      "throws in the constructor for invalid maxCaptureWindowSeconds %s",
+      value => {
+        expect(
+          () => new AuthCaptureEvmScheme(mockSigner, { maxCaptureWindowSeconds: value }),
+        ).toThrow("maxCaptureWindowSeconds must be a positive integer");
+      },
+    );
   });
 
   describe("createPaymentPayload — Permit2", () => {

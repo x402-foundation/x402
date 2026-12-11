@@ -128,7 +128,7 @@ func TestExactSvmScheme_GetExtraAdvertisesTransactionVersions(t *testing.T) {
 
 	extra := scheme.GetExtra(x402.Network(svm.SolanaDevnetCAIP2))
 	assert.Equal(t, addr.String(), extra["feePayer"])
-	assert.Equal(t, []int{0, 1}, extra[svm.ExtraTransactionVersions])
+	assert.Equal(t, svm.AdvertisedTransactionVersions, extra[svm.ExtraTransactionVersions])
 }
 
 func TestExactSvmScheme_VerifyRejectsUnknownTransactionVersionBeforeSignatureChecks(t *testing.T) {
@@ -380,5 +380,40 @@ func TestExactSvmScheme_VerifyEnforcesTheSizeLimitOfTheMessageVersion(t *testing
 		require.True(t, errors.As(err, &verifyErr), "version %d, %d bytes: %v", test.version, test.size, err)
 		assert.Equal(t, ErrTransactionSizeExceeded, verifyErr.InvalidReason)
 		assert.Zero(t, signer.simulateCalls)
+	}
+}
+
+func TestExactSvmScheme_VerifyAcceptsAZeroComputeUnitPriceFromTheClientBuilder(t *testing.T) {
+	for _, version := range []solana.MessageVersion{solana.MessageVersionV0, solana.MessageVersionV1} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			f := buildExactFixture(t)
+			owner := f.ownerKey.PublicKey()
+			sourceATA, _, err := solana.FindAssociatedTokenAddress(owner, f.mint)
+			require.NoError(t, err)
+			transferIx, err := token.NewTransferCheckedInstructionBuilder().
+				SetAmount(1000).
+				SetDecimals(6).
+				SetSourceAccount(sourceATA).
+				SetMintAccount(f.mint).
+				SetDestinationAccount(f.destATA).
+				SetOwnerAccount(owner).
+				ValidateAndBuild()
+			require.NoError(t, err)
+
+			tx, err := svm.BuildClientTransactionWithPriceInstruction(
+				version, f.facilitatorAddr, f.tx.Message.RecentBlockhash,
+				[]solana.Instruction{transferIx, memoInstruction("nonce")},
+				svm.DefaultComputeUnitLimit, 0,
+			)
+			require.NoError(t, err)
+			signTransaction(t, tx, f.ownerKey)
+			encoded, err := svm.EncodeTransaction(tx)
+			require.NoError(t, err)
+			f.payload.Payload = (&svm.ExactSvmPayload{Transaction: encoded}).ToMap()
+
+			resp, _, err := verifyFixture(t, f)
+			require.NoError(t, err)
+			assert.True(t, resp.IsValid)
+		})
 	}
 }

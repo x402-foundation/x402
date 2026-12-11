@@ -94,8 +94,11 @@ export function wrapFetchWithPayment(
 
       paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
     } catch (error) {
-      throw new Error(
-        `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
+      throw Object.assign(
+        new Error(
+          `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
+        ),
+        { cause: error },
       );
     }
 
@@ -115,32 +118,31 @@ export function wrapFetchWithPayment(
       // Hook's retry got 402, fall through to payment
     }
 
+    // Check if this is already a retry to prevent infinite loops
+    if (clonedRequest.headers.has("PAYMENT-SIGNATURE") || clonedRequest.headers.has("X-PAYMENT")) {
+      throw new Error("Payment already attempted");
+    }
+
     // Create payment payload (copy extensions from PaymentRequired)
     let paymentPayload;
     try {
       paymentPayload = await client.createPaymentPayload(paymentRequired);
     } catch (error) {
-      throw new Error(
-        `Failed to create payment payload: ${error instanceof Error ? error.message : "Unknown error"}`,
+      throw Object.assign(
+        new Error(
+          `Failed to create payment payload: ${error instanceof Error ? error.message : "Unknown error"}`,
+        ),
+        { cause: error },
       );
     }
 
     // Encode payment header
     const paymentHeaders = httpClient.encodePaymentSignatureHeader(paymentPayload);
 
-    // Check if this is already a retry to prevent infinite loops
-    if (clonedRequest.headers.has("PAYMENT-SIGNATURE") || clonedRequest.headers.has("X-PAYMENT")) {
-      throw new Error("Payment already attempted");
-    }
-
     // Add payment headers to cloned request
     for (const [key, value] of Object.entries(paymentHeaders)) {
       clonedRequest.headers.set(key, value);
     }
-    clonedRequest.headers.set(
-      "Access-Control-Expose-Headers",
-      "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-    );
 
     // Retry the request with payment
     const secondResponse = await fetch(clonedRequest.clone());
@@ -163,10 +165,6 @@ export function wrapFetchWithPayment(
       for (const [k, v] of Object.entries(retryHeaders)) {
         retryRequest.headers.set(k, v);
       }
-      retryRequest.headers.set(
-        "Access-Control-Expose-Headers",
-        "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-      );
       const retryResponse = await fetch(retryRequest);
       // Fire hooks on retry response — no further recovery to prevent loops
       await httpClient.processPaymentResult(

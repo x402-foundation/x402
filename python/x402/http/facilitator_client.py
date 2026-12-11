@@ -7,13 +7,14 @@ implementations for communicating with remote facilitator services.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from pydantic import ValidationError
 
 from ..schemas import (
     PaymentPayload,
     PaymentRequirements,
+    SettleError,
     SettleResponse,
     SupportedResponse,
     VerifyResponse,
@@ -97,6 +98,33 @@ def _parse_facilitator_response(
 
 def _decode_error_body(body: bytes) -> str:
     return body.decode("utf-8", errors="replace")
+
+
+def _raise_settle_http_error(status_code: int, body: bytes) -> NoReturn:
+    """Raise SettleError for structured JSON settle failures, else ValueError."""
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        data = None
+
+    if isinstance(data, dict):
+        reason = data.get("errorReason") or data.get("error_reason")
+        if isinstance(reason, str) and reason:
+            error_message = data.get("errorMessage") or data.get("error_message")
+            transaction = data.get("transaction")
+            payer = data.get("payer")
+            network = data.get("network")
+            extra = data.get("extra")
+            raise SettleError(
+                reason,
+                message=error_message if isinstance(error_message, str) else None,
+                transaction=transaction if isinstance(transaction, str) else None,
+                payer=payer if isinstance(payer, str) else None,
+                network=network if isinstance(network, str) else None,
+                extra=extra if isinstance(extra, dict) else None,
+            )
+
+    raise ValueError(f"Facilitator settle failed ({status_code}): {_decode_error_body(body)}")
 
 
 def _load_requirements(requirements_bytes: bytes) -> dict[str, Any]:
@@ -370,9 +398,7 @@ class HTTPFacilitatorClient(HTTPFacilitatorClientBase):
         body = await _read_async_response_body(response)
 
         if response.status_code != 200:
-            raise ValueError(
-                f"Facilitator settle failed ({response.status_code}): {_decode_error_body(body)}"
-            )
+            _raise_settle_http_error(response.status_code, body)
 
         result = _parse_facilitator_response(body, SettleResponse, "settle")
         return _attach_extension_responses(result, response)
@@ -592,9 +618,7 @@ class HTTPFacilitatorClientSync(HTTPFacilitatorClientBase):
         body = _read_sync_response_body(response)
 
         if response.status_code != 200:
-            raise ValueError(
-                f"Facilitator settle failed ({response.status_code}): {_decode_error_body(body)}"
-            )
+            _raise_settle_http_error(response.status_code, body)
 
         result = _parse_facilitator_response(body, SettleResponse, "settle")
         return _attach_extension_responses(result, response)

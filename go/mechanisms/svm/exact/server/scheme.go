@@ -252,6 +252,18 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 		}
 	}
 
+	// Reject splits the selected facilitator does not advertise (§5.5)
+	// before the client signs.
+	if svm.UsesSplitTerms(requirements) {
+		legs, err := svm.ParsePaymentLegs(requirements)
+		if err != nil {
+			return requirements, err
+		}
+		if err := svm.AssertWithinCapabilities(legs, svm.GetSplitCapabilities(supportedKind.Extra)); err != nil {
+			return requirements, err
+		}
+	}
+
 	s.enrichRecentBlockhash(ctx, requirements.Extra)
 
 	// Copy extensions from supportedKind if provided

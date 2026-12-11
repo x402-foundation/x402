@@ -1,4 +1,4 @@
-import type { SettleResponse } from "@x402/core/types";
+import { SettleError, type SettleResponse } from "@x402/core/types";
 import { AfterSettleAbortError } from "@x402/core/server";
 import type { SettleContext, SettleFailureContext, SettleResultContext } from "@x402/core/server";
 import { signClaimBatch, signRefund } from "../authorizerSigner";
@@ -16,11 +16,13 @@ import type { BatchSettlementEvmScheme } from "./scheme";
 import type { Channel } from "./storage";
 import { rethrowLockImplementationError } from "./storage";
 import {
+  maxSafeCount,
+  maxTotalClaimed,
   parseRefundSettlementSnapshot,
   readChannelStateExtra,
   readExtraNumber,
-  readExtraString,
 } from "./utils";
+import { mirrorWithdrawRequestedAt } from "./verify";
 
 type AdmissionHold = "self" | "other" | "none";
 
@@ -61,7 +63,8 @@ async function inspectAdmission(
  * Lifecycle hook: runs before the facilitator settles a payment.
  *
  * Voucher payloads increment `chargedCumulativeAmount` locally and return `skip` so
- * the middleware responds without an onchain settle. Refund and deposit payloads
+ * the middleware responds without an onchain settle. The increment is pinned to the
+ * watermark recorded at verify. Refund and deposit payloads
  * fall through to facilitator settlement; their durable rows update in `afterSettle`.
  *
  * @param scheme - Owning `BatchSettlementEvmScheme` instance for storage access.
@@ -87,7 +90,18 @@ export async function handleBeforeSettle(
   const channelId = voucher.channelId;
   const requestContext = scheme.readRequestContext(paymentPayload);
   const snapshot = requestContext?.channelSnapshot;
+  const pendingId = requestContext?.pendingId;
+  if (!pendingId || snapshot === undefined) {
+    await scheme.clearPendingRequest(paymentPayload);
+    return {
+      abort: true,
+      reason: Errors.ErrChannelBusy,
+      message: "No verified request context",
+    };
+  }
+
   const localVerify = requestContext?.localVerify === true;
+  const expectedCharged = BigInt(snapshot.chargedCumulativeAmount);
   const now = Date.now();
 
   const increment = BigInt(requirements.amount);
@@ -98,20 +112,21 @@ export async function handleBeforeSettle(
     voucher,
     snapshot,
     recoverFromSnapshot: false,
+    expectedCharged,
     now,
     localVerify,
     map: channel => ({ ...channel, network: requirements.network || channel.network }),
   });
   if (
     outcome.status === "missing" &&
-    snapshot &&
-    (await inspectAdmission(scheme, channelId, requestContext?.pendingId)) === "self"
+    (await inspectAdmission(scheme, channelId, pendingId)) === "self"
   ) {
     outcome = await commitVoucherCharge(storage, channelId, {
       increment,
       signedCap,
       voucher,
       snapshot,
+      expectedCharged,
       now,
       localVerify,
       map: channel => ({ ...channel, network: requirements.network || channel.network }),
@@ -133,6 +148,22 @@ export async function handleBeforeSettle(
       abort: true,
       reason: Errors.ErrChargeExceedsSignedCumulative,
       message: `Charged ${outcome.charged} exceeds signed max ${signedCap.toString()}`,
+    };
+  }
+
+  if (outcome.status === "balance_exceeded") {
+    return {
+      abort: true,
+      reason: Errors.ErrCumulativeExceedsBalance,
+      message: `Charged ${outcome.charged} exceeds channel balance`,
+    };
+  }
+
+  if (outcome.status === "watermark_mismatch") {
+    return {
+      abort: true,
+      reason: Errors.ErrCumulativeAmountMismatch,
+      message: "Charged amount does not match the verified watermark",
     };
   }
 
@@ -341,26 +372,36 @@ export async function handleAfterSettle(
     const pendingId = scheme.readRequestContext(paymentPayload)?.pendingId;
     const now = Date.now();
 
-    const snapshot = parseRefundSettlementSnapshot(result.extra);
     const recovered = scheme.readRequestContext(paymentPayload)?.channelSnapshot;
     const hold = await inspectAdmission(scheme, channelId, pendingId);
     if (hold === "other") {
       throw new Error(Errors.ErrChannelBusy);
     }
     try {
+      const snapshot = parseRefundSettlementSnapshot(result.extra);
+      if (!snapshot) {
+        return;
+      }
       const updateResult = await storage.updateChannel(channelId, current => {
         const existing = current ?? (hold === "self" ? recovered : undefined);
         if (!existing) {
           return current;
         }
-        if (BigInt(snapshot.balance) <= BigInt(existing.chargedCumulativeAmount)) {
+        if (
+          snapshot.balance !== undefined &&
+          BigInt(snapshot.balance) <= BigInt(existing.chargedCumulativeAmount)
+        ) {
           return undefined;
         }
         return {
           ...existing,
-          ...snapshot,
+          balance: snapshot.balance ?? existing.balance,
+          totalClaimed: maxTotalClaimed(existing.totalClaimed, snapshot.totalClaimed),
+          withdrawRequestedAt: snapshot.withdrawRequestedAt ?? existing.withdrawRequestedAt,
+          refundNonce: maxSafeCount(existing.refundNonce, snapshot.refundNonce),
           network: requirements.network || existing.network,
-          onchainSyncedAt: now,
+          // Omitted balance is still the pre-refund figure, so the next voucher must re-read.
+          onchainSyncedAt: snapshot.balance === undefined ? 0 : now,
           lastRequestTimestamp: now,
         };
       });
@@ -392,7 +433,6 @@ export async function handleAfterSettle(
     const channelId = raw.voucher.channelId;
     const pendingId = scheme.readRequestContext(paymentPayload)?.pendingId;
     const ex = result.extra ?? {};
-    const channelState = readChannelStateExtra(ex);
     const config = raw.channelConfig;
     const signedMaxClaimable = raw.voucher.maxClaimableAmount;
     const now = Date.now();
@@ -411,11 +451,14 @@ export async function handleAfterSettle(
     if (hold === "other") {
       throw new AfterSettleAbortError(Errors.ErrChannelBusy);
     }
-    const recovered = scheme.readRequestContext(paymentPayload)?.channelSnapshot;
+    const requestContext = scheme.readRequestContext(paymentPayload);
+    const recovered = requestContext?.channelSnapshot;
+    const verifyStartedAt = requestContext?.verifyStartedAt;
     let missingRow = false;
     let abortReason: string | undefined;
     let abortMessage: string | undefined;
     try {
+      const snapshot = parseRefundSettlementSnapshot(ex);
       const updateResult = await storage.updateChannel(channelId, current => {
         const existing = current ?? (hold === "self" ? recovered : undefined);
         if (!existing) {
@@ -425,6 +468,15 @@ export async function handleAfterSettle(
         const chargedActual = (
           BigInt(existing.chargedCumulativeAmount) + BigInt(requirements.amount)
         ).toString();
+        const reportedCounters =
+          snapshot?.totalClaimed !== undefined && snapshot?.withdrawRequestedAt !== undefined;
+        const stale =
+          (snapshot?.refundNonce !== undefined && snapshot.refundNonce < existing.refundNonce) ||
+          (verifyStartedAt !== undefined && (existing.onchainSyncedAt ?? 0) > verifyStartedAt);
+        const withdrawRequestedAt =
+          snapshot?.withdrawRequestedAt !== undefined && !stale
+            ? snapshot.withdrawRequestedAt
+            : maxSafeCount(existing.withdrawRequestedAt, snapshot?.withdrawRequestedAt);
         return {
           channelId,
           channelConfig: config,
@@ -432,15 +484,12 @@ export async function handleAfterSettle(
           chargedCumulativeAmount: chargedActual,
           signedMaxClaimable,
           signature: raw.voucher.signature,
-          balance: readExtraString(channelState, "balance", existing.balance),
-          totalClaimed: readExtraString(channelState, "totalClaimed", existing.totalClaimed),
-          withdrawRequestedAt: readExtraNumber(
-            channelState,
-            "withdrawRequestedAt",
-            existing.withdrawRequestedAt,
-          ),
-          refundNonce: readExtraNumber(channelState, "refundNonce", existing.refundNonce),
-          onchainSyncedAt: now,
+          balance: snapshot?.balance ?? existing.balance,
+          totalClaimed: maxTotalClaimed(existing.totalClaimed, snapshot?.totalClaimed),
+          withdrawRequestedAt,
+          refundNonce: maxSafeCount(existing.refundNonce, snapshot?.refundNonce),
+          // An omitted counter or stale snapshot does not refresh the sync timestamp.
+          onchainSyncedAt: reportedCounters && !stale ? now : existing.onchainSyncedAt,
           lastRequestTimestamp: now,
         };
       });
@@ -463,8 +512,12 @@ export async function handleAfterSettle(
         }
       }
     } catch (err) {
-      abortReason = Errors.ErrVoucherStoreUnavailable;
-      abortMessage = err instanceof Error ? err.message : String(err);
+      if (err instanceof Error && err.message === Errors.ErrRefundPayload) {
+        abortReason = Errors.ErrRefundPayload;
+      } else {
+        abortReason = Errors.ErrVoucherStoreUnavailable;
+        abortMessage = err instanceof Error ? err.message : String(err);
+      }
     } finally {
       if (hold === "self") {
         try {
@@ -490,6 +543,23 @@ export async function handleSettleFailure(
   scheme: BatchSettlementEvmScheme,
   ctx: SettleFailureContext,
 ): Promise<void> {
+  let errorReason: string | undefined;
+  let extra: Record<string, unknown> | undefined;
+  if (ctx.result && !ctx.result.success) {
+    errorReason = ctx.result.errorReason;
+    extra = ctx.result.extra as Record<string, unknown> | undefined;
+  } else if (ctx.error instanceof SettleError) {
+    errorReason = ctx.error.errorReason;
+    extra = ctx.error.extra;
+  }
+  if (errorReason === Errors.ErrWithdrawalPending) {
+    await mirrorWithdrawRequestedAt(
+      scheme,
+      ctx.paymentPayload,
+      readExtraNumber(readChannelStateExtra(extra), "withdrawRequestedAt", 0),
+      "OnSettleFailure",
+    );
+  }
   await scheme.clearPendingRequest(ctx.paymentPayload);
 }
 

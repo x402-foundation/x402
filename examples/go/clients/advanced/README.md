@@ -25,6 +25,10 @@ EVM_PRIVATE_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff
 
 # Optional
 SERVER_URL=http://localhost:4021/weather
+
+# Optional, used by all-networks to pay on Casper Testnet
+CASPER_PRIVATE_KEY=<your-casper-private-key-hex>
+CASPER_PRIVATE_KEY_ALGORITHM=ed25519 # ed25519 (default) or secp256k1
 ```
 
 ## Available Examples
@@ -71,7 +75,7 @@ import (
 signer, _ := evmsigners.NewClientSignerFromPrivateKey(os.Getenv("EVM_PRIVATE_KEY"))
 
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(signer))
+    Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 
 // OnBeforePaymentCreation: validation before payment
 client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
@@ -114,11 +118,11 @@ Configure network-specific signers with wildcard fallback:
 ```go
 client := x402.Newx402Client().
     // Specific networks (highest priority)
-    Register("eip155:1", evm.NewExactEvmScheme(mainnetSigner)).
-    Register("eip155:8453", evm.NewExactEvmScheme(baseSigner)).
-    Register("eip155:84532", evm.NewExactEvmScheme(testnetSigner)).
+    Register("eip155:1", evm.NewExactEvmScheme(mainnetSigner, nil)).
+    Register("eip155:8453", evm.NewExactEvmScheme(baseSigner, nil)).
+    Register("eip155:84532", evm.NewExactEvmScheme(testnetSigner, nil)).
     // Wildcard fallback (lowest priority)
-    Register("eip155:*", evm.NewExactEvmScheme(defaultSigner))
+    Register("eip155:*", evm.NewExactEvmScheme(defaultSigner, nil))
 ```
 
 More specific registrations always override wildcards.

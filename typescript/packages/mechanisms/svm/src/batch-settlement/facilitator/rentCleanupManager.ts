@@ -34,6 +34,7 @@ export {
   resolveFacilitatorTransactionVersion,
 } from "../../payment-channels/facilitator";
 export type {
+  RentCleanupCloseCandidate,
   RentCleanupCloseResult,
   RentCleanupOptions,
   RentCleanupReclaimResult,
@@ -58,6 +59,11 @@ export interface BatchSvmRentCleanupManagerConfig {
    * v0 caps reclaim batches at `MAX_SAFE_RECLAIMS_PER_TX`. Defaults to 1.
    */
   facilitatorTransactionVersion?: FacilitatorTransactionVersion;
+  /**
+   * Microlamports per compute unit on cleanup transactions this manager builds.
+   * See `BatchSvmFacilitatorConfig.computeUnitPriceMicroLamports`. Defaults to 1.
+   */
+  computeUnitPriceMicroLamports?: number;
   /** Treasury owner override for close/distribute cleanup. */
   treasuryOwner?: string;
 }

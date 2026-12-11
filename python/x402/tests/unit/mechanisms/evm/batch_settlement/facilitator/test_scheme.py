@@ -10,13 +10,16 @@ try:
     from x402.mechanisms.evm.batch_settlement.constants import SCHEME_BATCH_SETTLEMENT
     from x402.mechanisms.evm.batch_settlement.errors import (
         ERR_AUTHORIZER_NOT_CONFIGURED,
+        ERR_CLAIM_SIMULATION_FAILED,
         ERR_CLAIM_TRANSACTION_FAILED,
         ERR_DEPOSIT_TRANSACTION_FAILED,
         ERR_INVALID_PAYLOAD_TYPE,
         ERR_INVALID_SCHEME,
         ERR_NETWORK_MISMATCH,
+        ERR_REFUND_AUTHORIZER_SIGNATURE,
         ERR_SETTLE_TRANSACTION_FAILED,
     )
+    from x402.mechanisms.evm.batch_settlement.facilitator import claim as claim_mod
     from x402.mechanisms.evm.batch_settlement.facilitator import refund as refund_mod
     from x402.mechanisms.evm.batch_settlement.facilitator.claim import (
         execute_claim_with_signature,
@@ -26,6 +29,7 @@ try:
     )
     from x402.mechanisms.evm.batch_settlement.facilitator.scheme import (
         BatchSettlementEvmFacilitator,
+        BatchSettlementEvmFacilitatorConfig,
     )
     from x402.mechanisms.evm.batch_settlement.facilitator.settle import execute_settle
     from x402.mechanisms.evm.batch_settlement.types import (
@@ -35,9 +39,13 @@ try:
         EnrichedRefundPayload,
         SettlePayload,
         VoucherClaim,
+        VoucherFields,
     )
+    from x402.mechanisms.evm.batch_settlement.utils import compute_channel_id
     from x402.mechanisms.evm.constants import ERR_SETTLEMENT_PENDING, TX_STATUS_SUCCESS
     from x402.schemas import PaymentPayload, PaymentRequirements, VerifyResponse
+
+    from ..receipt_logs import deposited_log
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
 
@@ -84,7 +92,26 @@ class TestFacilitatorMetadata:
             _FakeFacilitatorSigner(),  # type: ignore[arg-type]
             _FakeAuthorizerSigner("0xauth"),  # type: ignore[arg-type]
         )
-        assert fac.get_extra(NETWORK) == {"receiverAuthorizer": "0xauth"}
+        assert fac.get_extra(NETWORK) == {
+            "receiverAuthorizer": "0xauth",
+            "delegatedRefund": False,
+        }
+
+    def test_get_extra_advertises_delegated_refund_when_enabled(self):
+        fac = BatchSettlementEvmFacilitator(
+            _FakeFacilitatorSigner(),  # type: ignore[arg-type]
+            _FakeAuthorizerSigner("0xauth"),  # type: ignore[arg-type]
+            BatchSettlementEvmFacilitatorConfig(delegated_refund=True),
+        )
+        assert fac.get_extra(NETWORK) == {"receiverAuthorizer": "0xauth", "delegatedRefund": True}
+
+    def test_delegated_refund_requires_authorizer_signer(self):
+        with pytest.raises(ValueError, match="authorizer_signer"):
+            BatchSettlementEvmFacilitator(
+                _FakeFacilitatorSigner(),  # type: ignore[arg-type]
+                None,
+                BatchSettlementEvmFacilitatorConfig(delegated_refund=True),
+            )
 
     def test_get_extra_returns_none_without_authorizer(self):
         fac = BatchSettlementEvmFacilitator(_FakeFacilitatorSigner())  # type: ignore[arg-type]
@@ -190,7 +217,9 @@ class _SignerNotExpected:
 
 
 class _FakeReceipt:
-    status = TX_STATUS_SUCCESS
+    def __init__(self, logs: list | None = None) -> None:
+        self.status = TX_STATUS_SUCCESS
+        self.logs = logs
 
 
 _SUCCESSFUL_TX_HASH = "0x" + "ab" * 32
@@ -205,6 +234,15 @@ class _SuccessfulSigner:
 
     def wait_for_transaction_receipt(self, tx):
         return _FakeReceipt()
+
+
+class _RecordingSigner(_SuccessfulSigner):
+    def __init__(self) -> None:
+        self.write_calls = 0
+
+    def write_contract(self, *args, **kwargs):
+        self.write_calls += 1
+        return super().write_contract(*args, **kwargs)
 
 
 class TestClaimAuthorizerNotConfigured:
@@ -239,6 +277,82 @@ class TestClaimAuthorizerNotConfigured:
         assert out.transaction == _SUCCESSFUL_TX_HASH
 
 
+class _SimulationRevertsSigner(_SignerNotExpected):
+    def read_contract(self, *args, **kwargs):
+        raise RuntimeError("execution reverted: 0x7d8242b6")
+
+
+class TestClaimSimulationFailureChannelState:
+    def _execute(self, claims: list[VoucherClaim]):
+        return execute_claim_with_signature(
+            _SimulationRevertsSigner(),
+            ClaimPayload(claims=claims, claim_authorizer_signature="0x" + "11" * 65),
+            _requirements(),
+            None,
+        )
+
+    def test_single_claim_failure_returns_onchain_channel_state(self, monkeypatch):
+        read_ids: list[str] = []
+
+        def read_state(signer, channel_id):
+            read_ids.append(channel_id)
+            return ChannelState(
+                balance=200, total_claimed=50, withdraw_requested_at=0, refund_nonce=3
+            )
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim()])
+
+        channel_id = compute_channel_id(_channel_config(), NETWORK)
+        assert out.success is False
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert read_ids == [channel_id]
+        assert out.extra == {
+            "channelState": {
+                "channelId": channel_id,
+                "balance": "200",
+                "totalClaimed": "50",
+                "withdrawRequestedAt": 0,
+                "refundNonce": "3",
+            }
+        }
+
+    def test_multi_claim_failure_omits_channel_state(self, monkeypatch):
+        def read_state(signer, channel_id):  # pragma: no cover
+            raise AssertionError("read_channel_state should not be called for multi-claim")
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim(), _voucher_claim()])
+
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+    def test_failed_state_read_still_returns_simulation_failure(self, monkeypatch):
+        def read_state(signer, channel_id):
+            raise RuntimeError("rpc down")
+
+        monkeypatch.setattr(claim_mod, "read_channel_state", read_state)
+
+        out = self._execute([_voucher_claim()])
+
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+    def test_failed_channel_id_computation_still_returns_simulation_failure(self, monkeypatch):
+        def bad_channel_id(channel, network):
+            raise ValueError("malformed channel config")
+
+        monkeypatch.setattr(claim_mod, "compute_channel_id", bad_channel_id)
+
+        out = self._execute([_voucher_claim()])
+
+        assert out.success is False
+        assert out.error_reason == ERR_CLAIM_SIMULATION_FAILED
+        assert not out.extra
+
+
 class TestRefundAuthorizerNotConfigured:
     def _enriched_refund(
         self, *, with_claims: bool, refund_sig: str | None
@@ -252,7 +366,41 @@ class TestRefundAuthorizerNotConfigured:
         payload.claim_authorizer_signature = None
         return payload
 
-    def test_missing_refund_signature_without_signer_returns_not_configured(self, monkeypatch):
+    @pytest.mark.parametrize("authorizer_signer", [None, _FakeAuthorizerSigner("0x" + "44" * 20)])
+    @pytest.mark.parametrize("with_claims", [False, True])
+    @pytest.mark.parametrize("refund_sig", [None, ""])
+    def test_unsigned_refund_is_rejected_without_onchain_access(
+        self, authorizer_signer, with_claims, refund_sig
+    ):
+        payload = self._enriched_refund(with_claims=with_claims, refund_sig=refund_sig)
+
+        out = execute_refund_with_signature(
+            _SignerNotExpected(),  # type: ignore[arg-type]
+            payload,
+            _requirements(),
+            authorizer_signer,  # type: ignore[arg-type]
+        )
+
+        assert out.success is False
+        assert out.error_reason == ERR_REFUND_AUTHORIZER_SIGNATURE
+        assert out.transaction == ""
+
+    def test_facilitator_settle_rejects_unsigned_refund(self):
+        fac = BatchSettlementEvmFacilitator(
+            _SignerNotExpected(),  # type: ignore[arg-type]
+            _FakeAuthorizerSigner("0x" + "44" * 20),  # type: ignore[arg-type]
+        )
+        refund = self._enriched_refund(with_claims=False, refund_sig=None)
+        refund.voucher = VoucherFields(
+            channel_id="0x" + "00" * 32, max_claimable_amount="0", signature="0x" + "22" * 65
+        )
+
+        out = fac.settle(_payload(refund.to_dict()), _requirements())
+
+        assert out.success is False
+        assert out.error_reason == ERR_REFUND_AUTHORIZER_SIGNATURE
+
+    def test_signed_refund_is_submitted_without_signer(self, monkeypatch):
         monkeypatch.setattr(
             refund_mod,
             "read_channel_state",
@@ -260,17 +408,18 @@ class TestRefundAuthorizerNotConfigured:
                 balance=1000, total_claimed=0, withdraw_requested_at=0, refund_nonce=0
             ),
         )
-        payload = self._enriched_refund(with_claims=False, refund_sig=None)
+        signer = _RecordingSigner()
+        payload = self._enriched_refund(with_claims=False, refund_sig="0x" + "11" * 65)
 
         out = execute_refund_with_signature(
-            _SignerNotExpected(),  # type: ignore[arg-type]
+            signer,  # type: ignore[arg-type]
             payload,
             _requirements(),
             None,
         )
 
-        assert out.success is False
-        assert out.error_reason == ERR_AUTHORIZER_NOT_CONFIGURED
+        assert signer.write_calls == 1
+        assert out.error_reason != ERR_REFUND_AUTHORIZER_SIGNATURE
 
     def test_missing_claim_signature_without_signer_returns_not_configured(self, monkeypatch):
         monkeypatch.setattr(
@@ -331,13 +480,13 @@ class _MalformedReceiptSigner:
 
 
 class TestSettleReceiptWait:
-    def test_deposit_single_hash_without_balance_increase_fails(self, monkeypatch):
+    def test_deposit_single_hash_without_deposited_event_fails(self, monkeypatch):
         """A single extension-signer hash is not blindly trusted as an atomic bundle.
 
         If the hash's receipt succeeds (e.g. because it is only the approve
-        transaction from a non-conforming sequential signer) but the channel
-        balance never reflects the deposit, settlement must fail rather than report
-        success without funds moving.
+        transaction from a non-conforming sequential signer) but carries no
+        Deposited event, settlement must fail rather than report success without
+        funds moving.
         """
         from x402.mechanisms.evm.batch_settlement.facilitator import deposit as deposit_mod
 
@@ -350,7 +499,7 @@ class TestSettleReceiptWait:
                 return [_SUCCESSFUL_TX_HASH]
 
             def wait_for_transaction_receipt(self, tx_hash):
-                return _FakeReceipt()
+                return _FakeReceipt(logs=[])
 
         payload = SimpleNamespace(
             channel_config=SimpleNamespace(payer="0xpayer"),
@@ -376,16 +525,6 @@ class TestSettleReceiptWait:
         monkeypatch.setattr(
             deposit_mod, "_build_deposit_write_call", lambda *args, **kwargs: object()
         )
-        # Balance never reflects the deposit — e.g. because the single hash only
-        # broadcast the approve and the deposit call never ran.
-        monkeypatch.setattr(
-            deposit_mod,
-            "read_channel_state",
-            lambda *args: SimpleNamespace(
-                balance=0, total_claimed=0, withdraw_requested_at=0, refund_nonce=0
-            ),
-        )
-
         out = deposit_mod.settle_deposit(
             BaseSigner(),
             SimpleNamespace(),
@@ -395,15 +534,13 @@ class TestSettleReceiptWait:
 
         assert out.success is False
         assert out.error_reason == ERR_DEPOSIT_TRANSACTION_FAILED
+        assert out.transaction == _SUCCESSFUL_TX_HASH
 
-    def test_deposit_single_hash_with_read_error_returns_settlement_pending(self, monkeypatch):
-        """A single extension-signer hash whose deposit cannot be confirmed is not
-        reported as success. The bundle receipt only proves some transaction did not
-        revert, not that the deposit landed; when the confirming balance read fails we
-        cannot distinguish a landed deposit from a non-conforming approve-only broadcast,
-        so settlement is pending with the broadcast hash for the caller to reconcile.
-        """
+    def test_deposit_single_hash_with_deposited_event_succeeds_without_reads(self, monkeypatch):
+        """The bundle receipt's Deposited event proves the deposit ran; no read is needed."""
         from x402.mechanisms.evm.batch_settlement.facilitator import deposit as deposit_mod
+
+        channel_id = "0x" + "11" * 32
 
         class BaseSigner:
             def wait_for_transaction_receipt(self, tx_hash):
@@ -414,7 +551,7 @@ class TestSettleReceiptWait:
                 return [_SUCCESSFUL_TX_HASH]
 
             def wait_for_transaction_receipt(self, tx_hash):
-                return _FakeReceipt()
+                return _FakeReceipt(logs=[deposited_log(channel_id, 100, 100)])
 
         payload = SimpleNamespace(
             channel_config=SimpleNamespace(payer="0xpayer"),
@@ -443,7 +580,7 @@ class TestSettleReceiptWait:
         monkeypatch.setattr(
             deposit_mod,
             "read_channel_state",
-            lambda *args: (_ for _ in ()).throw(RuntimeError("rpc read failed")),
+            lambda *args: (_ for _ in ()).throw(AssertionError("must not read channel state")),
         )
 
         out = deposit_mod.settle_deposit(
@@ -453,9 +590,9 @@ class TestSettleReceiptWait:
             _requirements(),  # type: ignore[arg-type]
         )
 
-        assert out.success is False
-        assert out.error_reason == ERR_SETTLEMENT_PENDING
+        assert out.success is True
         assert out.transaction == _SUCCESSFUL_TX_HASH
+        assert out.extra["channelState"]["balance"] == "100"
 
     def test_receipt_wait_failure_returns_settlement_pending(self):
         payload = SettlePayload(

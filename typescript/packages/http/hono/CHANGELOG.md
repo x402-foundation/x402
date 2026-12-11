@@ -1,5 +1,50 @@
 # @x402/hono Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+- Updated dependencies [f9f4604](https://github.com/x402-foundation/x402/commit/f9f4604)
+  - @x402/core@2.34.0
+  - @x402/paywall@2.34.0
+  - @x402/extensions@2.34.0
+
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [a7ed5d4](https://github.com/x402-foundation/x402/commit/a7ed5d4)
+- Updated dependencies [1c86317](https://github.com/x402-foundation/x402/commit/1c86317)
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/paywall@2.33.0
+  - @x402/extensions@2.33.0
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [17f6f4f](https://github.com/x402-foundation/x402/commit/17f6f4f): Fixed settled null-body responses (204, 205, 304) returning 402 instead of preserving their status and settlement headers. ([#4375](https://github.com/x402-foundation/x402/pull/4375)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [bf3908f](https://github.com/x402-foundation/x402/commit/bf3908f)
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/extensions@2.32.0
+  - @x402/core@2.32.0
+  - @x402/paywall@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+  - @x402/paywall@2.31.0
+  - @x402/extensions@2.31.0
+
 ## 2.30.0
 
 ### Minor Changes

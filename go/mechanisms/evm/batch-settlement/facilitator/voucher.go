@@ -134,7 +134,13 @@ func verifyVoucherFields(
 		}
 	}
 
-	state, err := ReadChannelState(ctx, signer, voucher.ChannelId)
+	maxClaimable, ok := new(big.Int).SetString(voucher.MaxClaimableAmount, 10)
+	if !ok {
+		return nil, x402.NewVerifyError(ErrInvalidVoucherPayload, channelConfig.Payer,
+			"invalid maxClaimableAmount")
+	}
+
+	state, err := readChannelStateCovering(ctx, signer, voucher.ChannelId, maxClaimable)
 	if err != nil {
 		return nil, x402.NewVerifyError(ErrChannelStateReadFailed, channelConfig.Payer,
 			fmt.Sprintf("failed to read channel state: %s", err))
@@ -146,10 +152,8 @@ func verifyVoucherFields(
 			fmt.Sprintf("channel %s not found or fully drained (balance=0)", voucher.ChannelId))
 	}
 
-	maxClaimable, ok := new(big.Int).SetString(voucher.MaxClaimableAmount, 10)
-	if !ok {
-		return nil, x402.NewVerifyError(ErrInvalidVoucherPayload, channelConfig.Payer,
-			"invalid maxClaimableAmount")
+	if !isRefund && state.WithdrawRequestedAt != 0 {
+		return withdrawalPendingResponse(voucher.ChannelId, channelConfig.Payer, state), nil
 	}
 
 	// Refund vouchers are zero-charge and may equal totalClaimed; non-refund
@@ -175,4 +179,14 @@ func verifyVoucherFields(
 		Payer:   channelConfig.Payer,
 		Extra:   BuildVerifyExtra(voucher.ChannelId, state),
 	}, nil
+}
+
+func withdrawalPendingResponse(channelId, payer string, state *batchsettlement.ChannelState) *x402.VerifyResponse {
+	return &x402.VerifyResponse{
+		IsValid:        false,
+		InvalidReason:  ErrWithdrawalPending,
+		InvalidMessage: fmt.Sprintf("channel %s has a pending withdrawal (withdrawRequestedAt=%d)", channelId, state.WithdrawRequestedAt),
+		Payer:          payer,
+		Extra:          BuildVerifyExtra(channelId, state),
+	}
 }
