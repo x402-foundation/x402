@@ -86,12 +86,8 @@ type PaymentChannelStorage interface {
 	Delete(ctx context.Context, network, channelID string) error
 }
 
-// PaymentChannelBatchGetter is an optional interface that a PaymentChannelStorage
-// may implement to fetch multiple channel rows in a single round-trip. The result
-// must contain every requested channel that has a stored row, keyed by the
-// channelID exactly as requested: an omitted entry is treated as an absent row,
-// exactly like Get returning nil. Channels without a row may be omitted or mapped
-// to nil.
+// PaymentChannelBatchGetter fetches many channel rows in one round trip.
+// Keys are the requested channelIDs. An omitted or nil entry is absent, like Get.
 type PaymentChannelBatchGetter interface {
 	GetMany(ctx context.Context, network string, channelIDs []string) (map[string]*PaymentChannelRecord, error)
 }

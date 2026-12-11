@@ -1335,10 +1335,8 @@ func (f *UptoSvmScheme) resolveDelegatedCallerIdentity(ctx DelegatedSettleContex
 	return identity
 }
 
-// checkPendingDelegatedBinding verifies that the caller is allowed to reconcile
-// a cached pending settle for channelID. It runs only after a pendingStore hit
-// and before deleting the pending entry, so an unauthorized caller cannot
-// observe or evict another project's pending settlement.
+// checkPendingDelegatedBinding allows reconcile only for the bound caller.
+// It runs after a pendingStore hit and before delete, so a stranger cannot evict the entry.
 func (f *UptoSvmScheme) checkPendingDelegatedBinding(
 	ctx context.Context,
 	network x402.Network,

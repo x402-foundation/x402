@@ -51,7 +51,7 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
 
   private readonly settlementCache: SettlementCache;
   private readonly maxSponsoredGas: bigint;
-  /** Latest final block height read by verify(); used to evict expired cache entries (§10). */
+  /** Latest final block height from verify, used to evict expired settlement-cache entries. */
   private lastFinalBlockHeight: bigint | undefined;
 
   /**
@@ -356,9 +356,8 @@ export class ExactNearScheme implements SchemeNetworkFacilitator {
       );
     }
 
-    // §10 eviction trigger: an entry whose max_block_height is below the final height can no
-    // longer land. A height from an earlier verify() is still a lower bound, so this never evicts
-    // a live entry.
+    // Drop entries whose max block height is already behind the last final height.
+    // An earlier height is a lower bound, so a live entry stays.
     if (this.lastFinalBlockHeight !== undefined) {
       this.settlementCache.evictExpired(this.lastFinalBlockHeight);
     }

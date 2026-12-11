@@ -42,12 +42,9 @@ func StripAuthorizerSignatures(payload *batchsettlement.BatchSettlementEnrichedR
 // Consent is selected by the 402's extra.refundAuthorizer:
 //   - Absent: the server relies on the facilitator's delegatedRefund. The /settle caller must
 //     resolve to the identity bound to the channel at deposit. No signature is expected.
-//   - Present: when caller-identity resolution is configured, the /settle caller must still be
-//     authenticated and match any existing channel binding (preventing a buyer who packed their
-//     own key into salt from bypassing a delegatedRefund channel's binding). Then let R be the
-//     refund authorizer unpacked from channelConfig.salt. R must equal extra.refundAuthorizer
-//     (ErrRefundAuthorizerMismatch), and refundAuthorizerSignature must recover to R over the
-//     EIP-712 Refund digest.
+//   - Present: with caller-identity resolution, the /settle caller must match any existing
+//     channel binding. Then R, unpacked from channelConfig.salt, must equal extra.refundAuthorizer
+//     (ErrRefundAuthorizerMismatch), and refundAuthorizerSignature must recover to R over the Refund digest.
 func CheckDelegatedRefundConsent(
 	ctx context.Context,
 	deps RefundConsentDeps,

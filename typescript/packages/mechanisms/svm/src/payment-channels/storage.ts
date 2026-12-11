@@ -99,10 +99,8 @@ export interface PaymentChannelStorage {
    */
   get(network: Network, channelId: string): Promise<PaymentChannelRecord | undefined>;
   /**
-   * Optional batch lookup of stored rows on `network`. The result must contain
-   * every requested channel that has a stored row, keyed by the channelId exactly
-   * as requested: an omitted entry is treated as an absent row, exactly like
-   * `get` returning `undefined`. Channels without a row may be omitted.
+   * Rows on `network`, keyed by the requested channelId. An omitted entry is absent, like `get`.
+   * Every stored channel is present. Channels with no row may be omitted.
    *
    * @param network - CAIP-2 network
    * @param channelIds - Channel PDAs to fetch

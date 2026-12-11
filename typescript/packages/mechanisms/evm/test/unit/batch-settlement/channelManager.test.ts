@@ -13,7 +13,10 @@ import {
   type Channel,
   type ChannelLockStorage,
 } from "../../../src/batch-settlement/server/storage";
-import { computeChannelId as computeChannelIdForNetwork } from "../../../src/batch-settlement/utils";
+import {
+  computeChannelId as computeChannelIdForNetwork,
+  validateChannelConfig,
+} from "../../../src/batch-settlement/utils";
 import { EVM_NETWORK_CHAIN_ID_MAP } from "../../../src/constants";
 import type { ChannelConfig, AuthorizerSigner } from "../../../src/batch-settlement/types";
 import * as Errors from "../../../src/batch-settlement/errors";
@@ -1292,6 +1295,34 @@ describe("BatchSettlementChannelManager — refund()", () => {
     expect(payload.type).toBe("refund");
     expect(payload.amount).toBe("9000");
     expect(payload.chargedCumulativeAmount).toBeUndefined();
+  });
+
+  it("includes the channel receiverAuthorizer when a delegated refund is settled", async () => {
+    const { manager, storage, facilitator } = buildManager();
+    const channelConfig = {
+      ...buildChannelConfig("03"),
+      receiverAuthorizer: "0x4444444444444444444444444444444444444444" as `0x${string}`,
+    };
+    const session = buildSession({
+      channelConfig,
+      channelId: computeChannelId(channelConfig),
+      balance: "500",
+      chargedCumulativeAmount: "100",
+    });
+    await storeChannel(storage, session);
+
+    const result = await manager.refund();
+
+    expect(result).toEqual([{ channel: session.channelId, transaction: "0xtx" }]);
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+    const [paymentPayload, requirements] = facilitator.settle.mock.calls[0];
+    expect(requirements.extra?.receiverAuthorizer).toBe(session.channelConfig.receiverAuthorizer);
+    expect(paymentPayload.accepted.extra?.receiverAuthorizer).toBe(
+      session.channelConfig.receiverAuthorizer,
+    );
+    expect(
+      validateChannelConfig(session.channelConfig, session.channelId, requirements),
+    ).toBeUndefined();
   });
 
   it("includes outstanding voucher claims and deletes session on success", async () => {

@@ -459,14 +459,8 @@ func verifyDepositState(
 	return &depositPreState{state: state, readAt: readAt}, nil, nil
 }
 
-// depositSettlementCacheKey returns the unique-per-payload key used to key the
-// PendingSettlementStore for a deposit settle: scoped by network, channelId,
-// and the payer's authorization signature (ERC-3009 or Permit2). The channelId
-// scope keeps a payload that reuses another channel's authorization signature
-// from hitting or evicting that channel's pending entry. Returns "" when no
-// signature is available (malformed payload),
-// disabling the pending-settlement fast path for that call — the normal
-// broadcast path still runs and surfaces the appropriate validation error.
+// depositSettlementCacheKey keys a deposit pending entry by network, channelId, and authorization signature.
+// channelId stops a reused signature from hitting another channel. "" skips the pending fast path.
 func depositSettlementCacheKey(
 	payload *batchsettlement.BatchSettlementDepositPayload,
 	transferMethod batchsettlement.AssetTransferMethod,

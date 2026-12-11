@@ -133,9 +133,8 @@ export interface BatchSvmClientConfig extends ClientSvmConfig {
    */
   serverSignedChannelsPolicy?: BatchServerSignedChannelsPolicy | undefined;
   /**
-   * Compute-unit price, in microlamports per compute unit, of the `open` and
-   * `top_up` transactions this client builds. Unset keeps the default of 1.
-   * `0` omits the price. `request_close` carries no price.
+   * Microlamports per compute unit on `open` and `top_up` transactions this client builds.
+   * Unset keeps the default of 1. `0` omits the price. `request_close` carries no price.
    */
   computeUnitPriceMicroLamports?: number;
 }

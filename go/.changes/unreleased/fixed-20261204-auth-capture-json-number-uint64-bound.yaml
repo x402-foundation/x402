@@ -1,7 +1,0 @@
-kind: fixed
-body: >-
-  The auth-capture EVM `JSONNumberToUint64` now rejects a float64 equal to 2^64,
-  which previously passed the range check and could wrap to 0 when converted to
-  `uint64`, so an out-of-range `captureDeadline` or other `extra` number is
-  refused instead of read as 0.
-time: 2026-12-04T12:00:00Z

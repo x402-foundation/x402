@@ -408,6 +408,34 @@ class TestBuildChannelConfig:
         assert config.payer.lower() == signer.address.lower()
         assert config.token.lower() == TOKEN.lower()
 
+    def _managed_extra(self, **extra) -> dict:
+        return {"receiverAuthorizer": RECEIVER_AUTHORIZER, "voucherManager": "facilitator", **extra}
+
+    def test_managed_refund_authorizer_is_packed_into_salt(self):
+        refund_authorizer = "0x" + "ab" * 20
+        s = BatchSettlementEvmScheme(_signer(), BatchSettlementEvmSchemeOptions(salt=5))
+        config = s.build_channel_config(
+            _requirements(extra=self._managed_extra(refundAuthorizer=refund_authorizer))
+        )
+        assert config.salt == "0x" + "00" * 11 + "05" + "ab" * 20
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"receiverAuthorizer": RECEIVER_AUTHORIZER, "refundAuthorizer": "0x" + "ab" * 20},
+            {"receiverAuthorizer": RECEIVER_AUTHORIZER, "voucherManager": "facilitator"},
+            {
+                "receiverAuthorizer": RECEIVER_AUTHORIZER,
+                "voucherManager": "facilitator",
+                "refundAuthorizer": "0x" + "00" * 20,
+            },
+        ],
+    )
+    def test_salt_is_unpacked_without_managed_refund_authorizer(self, extra):
+        s = BatchSettlementEvmScheme(_signer(), BatchSettlementEvmSchemeOptions(salt=5))
+        config = s.build_channel_config(_requirements(extra=extra))
+        assert config.salt == "0x" + "00" * 31 + "05"
+
 
 class TestDepositPolicyConstruction:
     def test_policy_alone_accepted(self):

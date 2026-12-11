@@ -39,14 +39,8 @@ export type ClientSvmConfig = {
    */
   transactionVersions?: readonly (0 | 1)[];
   /**
-   * Compute-unit price, in microlamports per compute unit, of the exact
-   * payments and upto channel opens this client builds. Unset keeps
-   * `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1). `0` pays no priority fee.
-   * An exact version-0 payment still includes `SetComputeUnitPrice(0)`; an
-   * upto open omits the instruction. A value above
-   * `MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS` is rejected when the transaction is
-   * built. The facilitator may still reject a lower price against its own
-   * `maxPriorityFeeMicroLamports`.
+   * Exact and upto price in microlamports. Default 1. At `0`, exact v0 sends it; upto omits it.
+   * Over max throws. A facilitator can still reject a price above `maxPriorityFeeMicroLamports`.
    */
   computeUnitPriceMicroLamports?: number;
 };
