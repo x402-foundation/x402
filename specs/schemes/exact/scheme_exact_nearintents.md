@@ -334,7 +334,7 @@ If 1Click returns no quote, the facilitator returns `success: false` with `inval
 - `network`, `payTo`, `depositMemo` and `asset` use the canonical encodings of the origin network's `transaction-proof` binding.
 - At settlement the facilitator verifies the token. It rejects it with `invalid_exact_transaction_proof_credential` unless:
   - `keyId` is known;
-  - `now <= expiry`;
+  - `now <= expiry`, checked again at the claim;
   - `mac` equals, in a constant-time comparison, the HMAC of `binding` built from `accepted.payTo`, `accepted.extra.depositMemo`, `accepted.amount`, `resource.url`, the token's `expiry` and, for the other members, `paymentRequirements`.
 - The token needs no storage.
 - A facilitator MUST keep a key while any token issued with it is unexpired.
@@ -358,7 +358,7 @@ The consumption key is the instrument's: `<network>:<payTo>[:<depositMemo>]`, ta
 - `REFUNDED`, `FAILED` and `KYT_BLOCKED` are terminal failures: the facilitator returns `invalid_exact_near_intents_payment_failed`, with the status in `extra.status` (see [Refunds](#refunds)).
 - `SUCCESS` means the merchant received `destination.amount`. A later refund of unused value does not change that. The facilitator goes on to the claim.
 
-Nothing is recorded before the claim. A pending or failed settlement leaves no state, and a later presentation runs again from step 1. The claim atomically inserts the consumption key. If the key exists, the facilitator returns `duplicate_settlement`. Of two concurrent presentations, exactly one succeeds.
+Nothing is recorded before the claim. A pending or failed settlement leaves no state, and a later presentation runs again from step 1. The claim checks `now <= expiry` again, then atomically inserts the consumption key. If the key exists, the facilitator returns `duplicate_settlement`. Of two concurrent presentations, exactly one succeeds.
 
 **Not yet final:** `settlement_pending` carries `transaction` = `payload.transactionId` and `network` = `accepted.network`. A facilitator MAY poll within one `/settle` call, up to its settlement window, before returning it. The client retries with the same quoted entry until the token's `expiry`, and MUST NOT fund a new quote while this operation is pending.
 
@@ -417,7 +417,7 @@ Returned in `PAYMENT-RESPONSE`. Under `upfront` the receipt is returned even whe
 
 ### Retention
 
-The facilitator stores only the consumption key of each redeemed instrument, inserted at the claim. As `transaction-proof` requires for `instrument` mode, it keeps each key until at least the token's `expiry` plus skew. After that the token fails step 2, so a dropped key cannot be replayed.
+The facilitator stores only the consumption key of each redeemed instrument, inserted at the claim. As `transaction-proof` requires for `instrument` mode, it keeps each key until at least the token's `expiry` plus skew. After that, step 2 and the claim both reject the token, so a dropped key cannot be replayed.
 
 ---
 
