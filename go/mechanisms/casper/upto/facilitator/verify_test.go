@@ -585,7 +585,7 @@ func TestVerify_SimulateSettle(t *testing.T) {
 		payment, err := paymentArg.Value()
 		require.NoError(t, err)
 		assert.Equal(t, "7000000000", payment.UI512.Value().String())
-		assert.Equal(t, 2*time.Minute, time.Duration(f.signer.capturedDeploy.Header.TTL), "simulation deploy is short-lived")
+		assert.Equal(t, 16*time.Second, time.Duration(f.signer.capturedDeploy.Header.TTL), "simulation deploy is short-lived")
 	})
 	t.Run("revert maps to its reason", func(t *testing.T) {
 		f := newEd25519Fixture(t)

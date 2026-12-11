@@ -584,7 +584,7 @@ describe("upto facilitator verify", () => {
       const deploy = simulatedDeploy();
       expect(deploy.header.chainName).toBe("casper-test");
       expect(deploy.header.account!.toHex()).toBe(facilitatorKey.publicKey.toHex());
-      expect(deploy.header.ttl.toMilliseconds()).toBe(120_000);
+      expect(deploy.header.ttl.toMilliseconds()).toBe(16_000);
       const stored = deploy.session.storedVersionedContractByHash!;
       expect(JSON.parse(JSON.stringify(stored.hash))).toBe(CONTRACTS.proxyPackage);
       expect(stored.entryPoint).toBe("settle");
@@ -610,7 +610,7 @@ describe("upto facilitator verify", () => {
       expect(deploy.payment.moduleBytes!.args.args.get("amount")!.ui512!.toString()).toBe(
         "7000000000",
       );
-      expect(deploy.header.ttl.toMilliseconds()).toBe(120_000);
+      expect(deploy.header.ttl.toMilliseconds()).toBe(16_000);
     });
 
     it("maps a listed revert to its reason", async () => {

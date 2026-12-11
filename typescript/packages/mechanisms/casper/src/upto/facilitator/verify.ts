@@ -71,7 +71,7 @@ export type VerifyResult =
 export const MIN_SETTLE_WINDOW_SECONDS = 8n;
 
 /** TTL of the simulation deploy: it is fully signed, so keep it short-lived. */
-const SIMULATION_TTL_MS = 2 * 60_000;
+const SIMULATION_TTL_MS = 16_000;
 
 /** TTL of the settle TransactionV1. */
 const SETTLE_TRANSACTION_TTL_MS = 15 * 60_000;
@@ -522,7 +522,7 @@ function settlingPublicKey(deps: VerifyDeps, v: Verified): PublicKey {
 /**
  * Builds the unsigned call to the proxy package's settle entry point for
  * v.transferAmount, from the facilitator account: a legacy deploy for
- * simulation (TTL 2 minutes) or a TransactionV1 to settle (TTL 15 minutes).
+ * simulation (TTL 16 seconds) or a TransactionV1 to settle (TTL 15 minutes).
  *
  * @param deps - Scheme internals.
  * @param v - Verified payment.

@@ -35,6 +35,9 @@ const (
 // matching Casper's block time.
 const minSettleWindowSeconds = 8
 
+// simulationTTL is the TTL of the signed speculative-execution deploy.
+const simulationTTL = 16 * time.Second
+
 // verified is a payload that passed every Phase 3 check, with each field
 // parsed once so settlement never re-parses it.
 type verified struct {
@@ -359,7 +362,7 @@ func (f *UptoCasperScheme) buildSettleDeploy(ctx context.Context, v *verified) (
 	header := caspertypes.DefaultDeployHeader()
 	// The simulation deploy is fully signed and settles the full permitted
 	// amount at /verify; keep it short-lived in case it is ever rebroadcast.
-	header.TTL = caspertypes.Duration(2 * time.Minute)
+	header.TTL = caspertypes.Duration(simulationTTL)
 	header.Account = publicKey
 	header.ChainName = casper.ChainNameFromNetwork(v.networkConfig.ChainName)
 	header.GasPrice = 1
