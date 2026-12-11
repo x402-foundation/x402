@@ -891,6 +891,48 @@ class TestOriginBinding:
                 "https://api.example.com/resource",
             )
 
+    @pytest.mark.parametrize(
+        ("response_url", "domain", "uri"),
+        [
+            (
+                "https://API.Example.com/resource",
+                "api.example.com",
+                "https://api.example.com/resource",
+            ),
+            (
+                "https://api.example.com:443/resource",
+                "api.example.com",
+                "https://api.example.com:443/resource",
+            ),
+            (
+                "https://bücher.example/resource",
+                "xn--bcher-kva.example",
+                "https://bücher.example/resource",
+            ),
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_canonicalizes_hosts(
+        self, response_url: str, domain: str, uri: str
+    ) -> None:
+        assert_siwx_challenge_bound_to_origin({"domain": domain, "uri": uri}, response_url)
+
+    def test_assert_siwx_challenge_bound_to_origin_rejects_foreign_host(self) -> None:
+        with pytest.raises(ValueError, match="domain.*does not match"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": "evil.example.com", "uri": "https://evil.example.com/resource"},
+                "https://api.example.com/resource",
+            )
+
+    def test_assert_siwx_challenge_bound_to_origin_rejects_port_mismatch(self) -> None:
+        with pytest.raises(ValueError, match="domain.*does not match"):
+            assert_siwx_challenge_bound_to_origin(
+                {
+                    "domain": "api.example.com:8443",
+                    "uri": "https://api.example.com:8443/resource",
+                },
+                "https://api.example.com/resource",
+            )
+
     @pytest.mark.asyncio
     async def test_client_hook_does_not_sign_when_origin_is_mismatched(self):
         account = Account.create()
