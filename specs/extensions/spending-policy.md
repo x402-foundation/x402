@@ -342,6 +342,8 @@ A copy SHOULD carry the time of the state it reflects. An evaluator MAY refuse w
 
 **8.3 Streams.** A rate-based channel update (`rate × elapsed`) is a spend that grows with time; how the window should account for it is not specified here.
 
+**8.4 The record lifecycle is unvectored.** §7.3 is normative, but every vector kind in §10 tests policy evaluation; none covers when a provisional record is made, held or released. The release rule in §7.3 was wrong in this draft and neither reference implementation detected it, because nothing tests it. A `record` kind — a sequence of accept, decline, settle and expiry events against an expected window — would close that, and is not in this draft.
+
 ## 9. Security considerations
 
 - The window cap is the loss bound for the asset the policy covers. `perTxMax` limits the size of one mistake; `perWindowMax` limits the total, and nothing lifts it. Where `asset` is `null` the caps bound nominal units rather than value, so an account that spends in more than one asset is not bounded in value by this policy (§8.1); an owner who needs a value bound MUST set `asset`. Set `perWindowMax` from what the operator can afford to lose in a window, not from expected usage.
