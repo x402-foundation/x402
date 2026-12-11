@@ -9,11 +9,15 @@ export const MEMO_PROGRAM_ADDRESS = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr
 
 /**
  * Phantom/Solflare Lighthouse program address
- * Phantom and Solflare wallets inject Lighthouse instructions for user protection on mainnet transactions.
- * - Phantom adds 1 Lighthouse instruction (4th instruction)
- * - Solflare adds 2 Lighthouse instructions (4th and 5th instructions)
- * We allow these as optional instructions to support these wallets.
+ * Phantom and Solflare wallets inject Lighthouse assertion instructions for
+ * user protection on mainnet transactions. The facilitator treats only
+ * assertion variants as guards; other Lighthouse variants can mutate state.
+ * Guards are allowed anywhere in the instruction list (before, after, or
+ * interspersed among the protocol instructions), rather than assuming a
+ * fixed count or position. Wallets do not guarantee a stable instruction
+ * count or position for these; treat any such assumption as unsupported.
  * See: https://github.com/x402-foundation/x402/issues/828
+ *  and: https://github.com/x402-foundation/x402/issues/2097
  */
 export const LIGHTHOUSE_PROGRAM_ADDRESS = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
 
@@ -49,6 +53,19 @@ export const DEFAULT_MAX_COMPUTE_UNITS = 400_000;
  */
 export const DEFAULT_MAX_REQUIRED_SIGNATURES = 2;
 export const MAX_MEMO_BYTES = 256;
+
+/**
+ * Multi-payee splits (scheme_exact_svm.md §5)
+ */
+export const MAX_SPLITS = 8;
+export const MAX_SPLIT_MEMO_BYTES = 566;
+export const ASSOCIATED_TOKEN_PROGRAM_ADDRESS = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+export const SYSTEM_PROGRAM_ADDRESS = "11111111111111111111111111111111";
+// Compute units added on top of DEFAULT_COMPUTE_UNIT_LIMIT per extra
+// TransferChecked and per CreateIdempotent. Sized for Token-2022, which costs
+// more than SPL Token on both.
+export const SPLIT_TRANSFER_COMPUTE_UNITS = 15_000;
+export const ATA_CREATION_COMPUTE_UNITS = 40_000;
 
 /**
  * Transaction message versions the SVM verifiers accept. Version 0 carries its

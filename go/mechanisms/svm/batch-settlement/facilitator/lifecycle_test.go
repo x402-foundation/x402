@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,7 +187,46 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 			s.keys = nil
 			NewBatchSvmScheme(ctx, s, nil)
 		})
+		require.PanicsWithValue(t, "BatchSvmScheme requires GetConfirmedTransaction on the signer", func() {
+			NewBatchSvmScheme(ctx, withoutConfirmedReads{newScriptedSigner(t, 1)}, nil)
+		})
 	})
+
+	// assertAccounts runs the settlement-account preflight for the test payer.
+	assertAccounts := func(ctx context.Context, scheme *BatchSvmScheme, deposit uint64) error {
+		readCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return scheme.startSettlementAccountsRead(readCtx, requirements(), payer.Address().String(), svm.TokenProgramAddress).result(ctx, deposit)
+	}
+
+	// settlementATA is the settlement token account of owner for the test mint.
+	settlementATA := func(t *testing.T, owner solana.PublicKey) solana.PublicKey {
+		t.Helper()
+		ata, err := paymentchannels.FindATA(owner, solana.MustPublicKeyFromBase58(mint), solana.TokenProgramID)
+		require.NoError(t, err)
+		return ata
+	}
+	settlementOwners := func() []solana.PublicKey {
+		return []solana.PublicKey{
+			payer.Address(),
+			solana.MustPublicKeyFromBase58(receiver),
+			paymentchannels.ResolveTreasuryOwner(solana.PublicKey{}, network),
+		}
+	}
+	// missingATAs serves every settlement ATA as healthy except the listed owners'.
+	missingATAs := func(t *testing.T, signer *lifecycleSigner, missing ...solana.PublicKey) {
+		t.Helper()
+		gone := map[solana.PublicKey]bool{}
+		for _, owner := range missing {
+			gone[settlementATA(t, owner)] = true
+		}
+		signer.accountFn = func(account solana.PublicKey) *rpc.GetAccountInfoResult {
+			if gone[account] {
+				return &rpc.GetAccountInfoResult{}
+			}
+			return &rpc.GetAccountInfoResult{Value: healthyTokenAccount(account, signer.ataMint, solana.TokenProgramID, signer.ataOwners...)}
+		}
+	}
 
 	for _, tc := range []struct {
 		label string
@@ -199,29 +238,199 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 	} {
 		label, missingIndex := tc.label, tc.index
 		t.Run(fmt.Sprintf("identifies a missing %s settlement ATA", label), func(t *testing.T) {
-			var readIndex int
 			signer := newSigner(t)
-			signer.accountFn = func(account solana.PublicKey) *rpc.GetAccountInfoResult {
-				exists := readIndex != missingIndex
-				readIndex++
-				if !exists {
-					return &rpc.GetAccountInfoResult{}
-				}
-				return &rpc.GetAccountInfoResult{Value: healthyTokenAccount(account, signer.ataMint, solana.TokenProgramID, signer.ataOwners...)}
-			}
+			missingATAs(t, signer, settlementOwners()[missingIndex])
 			scheme := newScheme(t, signer, nil)
-			err := scheme.assertSettlementAccounts(ctx, requirements(), payer.Address().String(), svm.TokenProgramAddress, 1)
+			err := assertAccounts(ctx, scheme, 1)
 			require.ErrorContains(t, err, "missing "+label+" ATA")
-			require.Equal(t, missingIndex+1, len(signer.accountCalls()))
+			require.Len(t, signer.accountCalls(), 3, "the three ATAs are read concurrently")
 		})
 	}
+
+	t.Run("reports settlement ATA failures in payer, recipient, treasury order", func(t *testing.T) {
+		owners := settlementOwners()
+		for _, tc := range []struct {
+			missing []solana.PublicKey
+			want    string
+		}{
+			{owners, "missing payer ATA"},
+			{owners[1:], "missing recipient ATA"},
+			{owners[2:], "missing payment-channel treasury ATA"},
+		} {
+			signer := newSigner(t)
+			missingATAs(t, signer, tc.missing...)
+			// The earlier owners answer last, so a first-finished-wins join would report the wrong one.
+			inner := signer.accountFn
+			signer.accountFn = func(account solana.PublicKey) *rpc.GetAccountInfoResult {
+				for i, owner := range owners {
+					if account.Equals(settlementATA(t, owner)) {
+						time.Sleep(time.Duration(len(owners)-i) * 30 * time.Millisecond)
+					}
+				}
+				return inner(account)
+			}
+			err := assertAccounts(ctx, newScheme(t, signer, nil), 1)
+			require.ErrorContains(t, err, tc.want)
+		}
+	})
+
+	t.Run("reads the settlement ATAs at the same time", func(t *testing.T) {
+		signer := &gatedAccountSigner{lifecycleSigner: newSigner(t), want: 3, all: make(chan struct{})}
+		err := assertAccounts(ctx, newScheme(t, signer, nil), 1)
+		require.NoError(t, err)
+		require.True(t, signer.released.Load(), "all three reads were in flight together")
+	})
+
+	t.Run("returns promptly when the context is cancelled mid-read", func(t *testing.T) {
+		for _, honorsContext := range []bool{true, false} {
+			stuck := &stuckAccountSigner{lifecycleSigner: newSigner(t), honorsContext: honorsContext, release: make(chan struct{})}
+			scheme := newScheme(t, stuck, nil)
+			cancelCtx, cancel := context.WithCancel(ctx)
+			errs := make(chan error, 1)
+			go func() {
+				errs <- assertAccounts(cancelCtx, scheme, 1)
+			}()
+			require.Eventually(t, func() bool { return stuck.started.Load() == 3 }, 2*time.Second, 5*time.Millisecond)
+			cancel()
+			select {
+			case err := <-errs:
+				require.ErrorContains(t, err, batchsettlement.ErrSettlementSimulation)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("assertSettlementAccounts did not return after cancel (honorsContext=%v)", honorsContext)
+			}
+			close(stuck.release)
+		}
+	})
+
+	t.Run("overlaps the settlement ATA reads with the channel read", func(t *testing.T) {
+		signer := newSigner(t)
+		scheme := newScheme(t, signer, nil)
+		var overlapped bool
+		scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) {
+			// One mint read from resolveTerms plus the three settlement ATAs.
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if len(signer.accountCalls()) >= 4 {
+					overlapped = true
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return nil, nil
+		}
+		req := requirements()
+		result, err := scheme.Verify(ctx, payment(actualDeposit, req), req, nil)
+		require.NoError(t, err)
+		require.True(t, overlapped, "settlement ATA reads must start before the channel read returns")
+		require.True(t, result.IsValid, "message=%s", result.InvalidMessage)
+	})
+
+	t.Run("does not read settlement accounts for a request rejected locally", func(t *testing.T) {
+		signer := newSigner(t)
+		scheme := newScheme(t, signer, nil)
+		req := requirements()
+		bad := payment(actualDeposit, req)
+		delete(bad.Payload, "voucher")
+		result, err := scheme.Verify(ctx, bad, req, nil)
+		require.NoError(t, err)
+		require.False(t, result.IsValid)
+		for _, call := range signer.accountCalls() {
+			for _, owner := range settlementOwners() {
+				require.False(t, call.account.Equals(settlementATA(t, owner)), "no ATA read before local checks pass")
+			}
+		}
+	})
+
+	t.Run("caches only a positive mint owner match", func(t *testing.T) {
+		mintKey := solana.MustPublicKeyFromBase58(mint)
+		mintReads := func(signer *lifecycleSigner) int {
+			count := 0
+			for _, call := range signer.accountCalls() {
+				if call.account.Equals(mintKey) {
+					count++
+				}
+			}
+			return count
+		}
+		resolve := func(scheme *BatchSvmScheme) error {
+			_, err := scheme.resolveTerms(ctx, channelConfig, requirements(), VoucherModeRequirements)
+			return err
+		}
+
+		signer := newSigner(t)
+		scheme := newScheme(t, signer, nil)
+		now := int64(1_000)
+		scheme.now = func() int64 { return now }
+
+		require.NoError(t, resolve(scheme))
+		require.NoError(t, resolve(scheme))
+		require.Equal(t, 1, mintReads(signer), "warm path makes no mint read")
+
+		now += mintOwnerTTLSeconds - 1
+		require.NoError(t, resolve(scheme))
+		require.Equal(t, 1, mintReads(signer), "still cached just inside the TTL")
+
+		now += 1
+		require.NoError(t, resolve(scheme))
+		require.Equal(t, 2, mintReads(signer), "an expired entry is re-read")
+
+		// A different token program hint is a different cache key.
+		token2022 := requirements(func(r *types.PaymentRequirements) {
+			r.Extra = map[string]any{
+				batchsettlement.ExtraFeePayer:           feePayerKey.PublicKey().String(),
+				batchsettlement.ExtraReceiverAuthorizer: receiverAuthorizerAddr,
+				batchsettlement.ExtraTokenProgram:       solana.Token2022ProgramID.String(),
+				batchsettlement.ExtraWithdrawDelay:      900,
+			}
+		})
+		_, err := scheme.resolveTerms(ctx, channelConfig, token2022, VoucherModeRequirements)
+		require.ErrorContains(t, err, batchsettlement.ErrTokenProgram)
+		_, err = scheme.resolveTerms(ctx, channelConfig, token2022, VoucherModeRequirements)
+		require.ErrorContains(t, err, batchsettlement.ErrTokenProgram)
+		require.Equal(t, 4, mintReads(signer), "a mismatch is never cached")
+
+		failing := newSigner(t)
+		failing.exist = false
+		failScheme := newScheme(t, failing, nil)
+		require.ErrorContains(t, resolve(failScheme), batchsettlement.ErrTokenProgram)
+		require.ErrorContains(t, resolve(failScheme), batchsettlement.ErrTokenProgram)
+		require.Equal(t, 2, mintReads(failing), "a failed read is never cached")
+		failing.exist = true
+		require.NoError(t, resolve(failScheme))
+		require.Equal(t, 3, mintReads(failing))
+	})
+
+	t.Run("bounds the mint owner cache", func(t *testing.T) {
+		var cache mintOwnerCache
+		now := int64(1_000)
+
+		for i := 0; i < mintOwnerCacheMaxEntries; i++ {
+			cache.remember(fmt.Sprintf("expired-%d", i), now)
+		}
+		require.Len(t, cache.verified, mintOwnerCacheMaxEntries)
+
+		now += mintOwnerTTLSeconds
+		cache.remember("fresh", now)
+		require.True(t, cache.fresh("fresh", now), "expired entries are swept to make room")
+		require.Len(t, cache.verified, 1)
+
+		for i := 0; i < 2*mintOwnerCacheMaxEntries; i++ {
+			cache.remember(fmt.Sprintf("live-%d", i), now)
+		}
+		require.LessOrEqual(t, len(cache.verified), mintOwnerCacheMaxEntries, "live entries never exceed the cap")
+		require.True(t, cache.fresh("fresh", now), "a full cache keeps its existing entries")
+		require.False(t, cache.fresh(fmt.Sprintf("live-%d", 2*mintOwnerCacheMaxEntries-1), now), "a full cache skips new entries")
+
+		cache.remember("fresh", now+1)
+		require.Equal(t, now+1+mintOwnerTTLSeconds, cache.verified["fresh"], "refreshing an existing key works when full")
+	})
 
 	t.Run("identifies a settlement ATA owned by the wrong token program", func(t *testing.T) {
 		signer := newSigner(t, func(s *lifecycleSigner) {
 			s.owner = solana.Token2022ProgramID
 		})
 		scheme := newScheme(t, signer, nil)
-		err := scheme.assertSettlementAccounts(ctx, requirements(), payer.Address().String(), svm.TokenProgramAddress, 1)
+		err := assertAccounts(ctx, scheme, 1)
 		require.ErrorContains(t, err, "is not owned by "+svm.TokenProgramAddress)
 		require.ErrorContains(t, err, "payer ATA ")
 	})
@@ -233,19 +442,15 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 	})
 
 	t.Run("rejects a deposit during verify when its settlement path is unavailable", func(t *testing.T) {
-		var ataReads int
 		signer := newSigner(t)
+		missingATAs(t, signer, settlementOwners()[1])
+		ataFn := signer.accountFn
 		mintKey := solana.MustPublicKeyFromBase58(mint)
 		signer.accountFn = func(account solana.PublicKey) *rpc.GetAccountInfoResult {
 			if account.Equals(mintKey) {
 				return &rpc.GetAccountInfoResult{Value: &rpc.Account{Owner: solana.TokenProgramID}}
 			}
-			// Settlement ATA preflight: first present, second missing (same as the TS mock sequence).
-			ataReads++
-			if ataReads == 1 {
-				return &rpc.GetAccountInfoResult{Value: &rpc.Account{Owner: solana.TokenProgramID}}
-			}
-			return &rpc.GetAccountInfoResult{}
+			return ataFn(account)
 		}
 		scheme := newScheme(t, signer, nil)
 		scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return nil, nil }
@@ -455,15 +660,68 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		}
 		stale := payment(batchsettlement.BatchVoucherPayload{
 			Type: batchsettlement.PayloadTypeVoucher, ChannelConfig: channelConfig, Voucher: voucher,
-		}, requirements(withExtra(batchsettlement.ExtraRecentSlot, "1")))
-		fresh := requirements(withExtra(batchsettlement.ExtraRecentSlot, "2"), withExtra(batchsettlement.ExtraRecentBlockhash, "fresh"))
+		}, requirements(withExtra(batchsettlement.ExtraRecentSlot, "1"), withExtra(batchsettlement.ExtraLastValidBlockHeight, "1")))
+		fresh := requirements(
+			withExtra(batchsettlement.ExtraRecentSlot, "2"),
+			withExtra(batchsettlement.ExtraRecentBlockhash, "fresh"),
+			withExtra(batchsettlement.ExtraLastValidBlockHeight, "2"),
+		)
 		result, err = scheme.Verify(ctx, stale, fresh, nil)
 		require.NoError(t, err)
 		require.True(t, result.IsValid, result.InvalidReason)
+		// Neither is the facilitator's redemption capacity, which each server
+		// process copies from /supported at its own time.
+		larger := requirements(withExtra(batchsettlement.ExtraMaxClaimChannels, 18), withExtra(batchsettlement.ExtraMaxSettleChannels, 13))
+		for _, held := range []types.PaymentRequirements{
+			requirements(),
+			requirements(withExtra(batchsettlement.ExtraMaxClaimChannels, 4), withExtra(batchsettlement.ExtraMaxSettleChannels, 4)),
+		} {
+			voucherPayload := batchsettlement.BatchVoucherPayload{
+				Type: batchsettlement.PayloadTypeVoucher, ChannelConfig: channelConfig, Voucher: voucher,
+			}
+			result, err = scheme.Verify(ctx, payment(voucherPayload, held), larger, nil)
+			require.NoError(t, err)
+			require.True(t, result.IsValid, result.InvalidReason)
+			result, err = scheme.Verify(ctx, payment(voucherPayload, larger), held, nil)
+			require.NoError(t, err)
+			require.True(t, result.IsValid, result.InvalidReason)
+		}
 		require.Empty(t, EnvelopeFailure(
 			requirements(func(r *types.PaymentRequirements) { r.Extra = nil }),
 			requirements(func(r *types.PaymentRequirements) { r.Extra = map[string]any{} }),
 		))
+	})
+
+	t.Run("settle rejects a scheme or network that differs from the requirements before any work", func(t *testing.T) {
+		scheme := newScheme(t, newSigner(t), nil)
+		req := requirements()
+		voucher := batchsettlement.BatchVoucher{ChannelID: channelID, ExpiresAt: 0, MaxClaimableAmount: "1", Signature: "x"}
+		claim := batchsettlement.BatchClaimPayload{Type: batchsettlement.PayloadTypeClaim, Claims: []batchsettlement.BatchVoucherClaim{{
+			ChannelConfig: channelConfig, ChannelID: channelID, Voucher: voucher,
+		}}}
+		matching := payment(claim, req)
+
+		for name, tamper := range map[string]func(*types.PaymentPayload){
+			"network": func(p *types.PaymentPayload) { p.Accepted.Network = "solana:other" },
+			"scheme":  func(p *types.PaymentPayload) { p.Accepted.Scheme = "exact" },
+		} {
+			t.Run(name, func(t *testing.T) {
+				tampered := matching
+				tamper(&tampered)
+
+				result, err := scheme.Settle(ctx, tampered, req, nil)
+
+				require.NoError(t, err)
+				require.False(t, result.Success)
+				wantReason := InvalidPaymentRequirements
+				if name == "scheme" {
+					wantReason = "unsupported_scheme"
+				}
+				require.Equal(t, wantReason, result.ErrorReason)
+				require.Empty(t, result.Transaction)
+				require.Equal(t, x402.Network(tampered.Accepted.Network), result.Network)
+			})
+		}
 	})
 
 	t.Run("maps setup-transaction failures to their spec codes", func(t *testing.T) {
@@ -481,15 +739,27 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		garbage.Deposit.Transaction = "AAAA"
 		require.Equal(t, batchsettlement.ErrSetupTransaction, verifyDeposit(garbage))
 
-		// An open transaction submitted against an existing channel is not a top_up.
-		scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) {
-			return channel(func(c *generated.Channel) {
-				c.AuthorizedSigner = payer.Address()
-				c.OpenSlot = 123
-				c.Salt = mustParseU64(t, actualDeposit.ChannelConfig.Salt)
-			}), nil
+		// An open against an existing channel is a retry only with a pending signature,
+		// exactly the channel's deposit and nothing settled; otherwise it is judged as a top_up.
+		existing := func(overrides ...func(*generated.Channel)) {
+			scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) {
+				return channel(append([]func(*generated.Channel){func(c *generated.Channel) {
+					c.AuthorizedSigner = payer.Address()
+					c.OpenSlot = 123
+					c.Salt = mustParseU64(t, actualDeposit.ChannelConfig.Salt)
+				}}, overrides...)...), nil
+			}
 		}
+		existing(func(c *generated.Channel) { c.Deposit = 20_000 })
 		require.Equal(t, batchsettlement.ErrSetupTransaction, verifyDeposit(actualDeposit))
+		existing(func(c *generated.Channel) { c.Settlement.Settled = 1_000 })
+		require.Equal(t, batchsettlement.ErrCumulativeAmountMismatch, verifyDeposit(actualDeposit))
+		existing()
+		require.Equal(t, batchsettlement.ErrSetupTransaction, verifyDeposit(actualDeposit))
+		require.NoError(t, scheme.pendingStore.Set(ctx, depositKey(network, actualChannelID), fixedSigStr))
+		replayed, err := scheme.Verify(ctx, payment(actualDeposit, req), req, nil)
+		require.NoError(t, err)
+		require.True(t, replayed.IsValid, replayed.InvalidReason)
 
 		for _, tc := range []struct {
 			err    error
@@ -636,10 +906,12 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 			return ValidatedDeposit{}, errors.New("plain validation failure")
 		}
 		result, err = scheme.Verify(ctx, payment(deposit, req), req, nil)
-		require.NoError(t, err)
-		require.False(t, result.IsValid)
-		require.Equal(t, "transaction_failed", result.InvalidReason)
-		require.Equal(t, "plain validation failure", result.InvalidMessage)
+		require.Nil(t, result)
+		require.EqualError(t, err, "plain validation failure")
+		require.Equal(t, UnexpectedSettleError, ClassifyError(err))
+		require.Equal(t, UnexpectedSettleError, ClassifyError(errors.New("http 429 too many requests")))
+		require.Equal(t, UnexpectedSettleError, ClassifyError(errors.New("http 503 service unavailable")))
+		require.Equal(t, "transaction_failed", ClassifyError(&svm.TransactionOnchainFailureError{Message: "reverted"}))
 
 		result, err = scheme.Verify(ctx, types.PaymentPayload{
 			X402Version: 2, Accepted: req, Payload: map[string]any{"nope": true},
@@ -1010,7 +1282,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 				return &rpc.GetAccountInfoResult{Value: healthyTokenAccount(account, signer.ataMint, solana.TokenProgramID, signer.ataOwners...)}
 			}
 			scheme := newScheme(t, signer, nil)
-			err = scheme.assertSettlementAccounts(ctx, requirements(), payer.Address().String(), svm.TokenProgramAddress, 10_000)
+			err = assertAccounts(ctx, scheme, 10_000)
 			require.ErrorContains(t, err, batchsettlement.ErrSettlementSimulation)
 			require.ErrorContains(t, err, message)
 		})
@@ -1102,7 +1374,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 
 		scheme.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
 			return ValidatedDeposit{
-				ChannelID: channelID, Deposit: 1, ExpectedDeposit: 10_000, IsTopUp: false,
+				ChannelID: channelID, Deposit: 1, ExpectedDeposit: 10_000, IsTopUp: false, Existing: channel(),
 				Payload: batchsettlement.BatchDepositPayload{
 					Type: batchsettlement.PayloadTypeDeposit, ChannelConfig: channelConfig,
 					Deposit: batchsettlement.BatchDeposit{Amount: "1", Transaction: "x"}, Voucher: &voucherStub,
@@ -1116,6 +1388,10 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		scheme.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) {
 			return channel(), nil
 		}
+		scheme.hooks.reconcileBroadcast = func(context.Context, string, string, string, string) (durableResult, error) {
+			return durableResult{OK: true, Signature: fixedSigStr}, nil
+		}
+		require.NoError(t, scheme.pendingStore.Set(ctx, depositKey(req.Network, channelID), fixedSigStr))
 		depositResult, err := scheme.Settle(ctx, payment(batchsettlement.BatchDepositPayload{
 			Type: batchsettlement.PayloadTypeDeposit, ChannelConfig: channelConfig,
 			Deposit: batchsettlement.BatchDeposit{Amount: "1", Transaction: "x"}, Voucher: &voucherStub,
@@ -1130,11 +1406,20 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.False(t, voucherResult.Success)
 		require.Equal(t, batchsettlement.ErrPayloadType, voucherResult.ErrorReason)
 
-		// Error conversion through deposit settle path (voucher settle is terminal PAYLOAD_TYPE in Go).
 		scheme.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
 			return ValidatedDeposit{}, errors.New("rpc down")
 		}
 		failed, err := scheme.Settle(ctx, payment(batchsettlement.BatchDepositPayload{
+			Type: batchsettlement.PayloadTypeDeposit, ChannelConfig: channelConfig,
+			Deposit: batchsettlement.BatchDeposit{Amount: "1", Transaction: "x"}, Voucher: &voucherStub,
+		}, req), req, nil)
+		require.Nil(t, failed)
+		require.EqualError(t, err, "rpc down")
+
+		scheme.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
+			return ValidatedDeposit{}, &svm.TransactionOnchainFailureError{Message: "tx failed onchain"}
+		}
+		failed, err = scheme.Settle(ctx, payment(batchsettlement.BatchDepositPayload{
 			Type: batchsettlement.PayloadTypeDeposit, ChannelConfig: channelConfig,
 			Deposit: batchsettlement.BatchDeposit{Amount: "1", Transaction: "x"}, Voucher: &voucherStub,
 		}, req), req, nil)
@@ -1203,16 +1488,6 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 
 	t.Run("settles top-ups, idempotent opens, vouchers, and refunds", func(t *testing.T) {
 		facilitatorSigner := newSigner(t)
-		var simulated []string
-		facilitatorSigner.simulateFn = func(_ context.Context, tx *solana.Transaction, _ string) error {
-			wire, err := svm.EncodeTransaction(tx)
-			if err == nil {
-				simulated = append(simulated, wire)
-			} else {
-				simulated = append(simulated, "setup")
-			}
-			return nil
-		}
 		storage := paymentchannels.NewInMemoryPaymentChannelStorage()
 		scheme := newScheme(t, facilitatorSigner, &Config{ChannelStorage: storage})
 		voucher, err := batchclient.SignBatchVoucher(ctx, payer, channelID, 1_000, 0)
@@ -1261,23 +1536,33 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.True(t, topUp.Success)
 		require.Equal(t, "1000", topUp.Amount)
 		require.Equal(t, fixedSigStr, topUp.Transaction)
-		require.NotEmpty(t, simulated)
 
 		scheme.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
 			return ValidatedDeposit{
-				ChannelID: channelID, Deposit: 1_000, ExpectedDeposit: 10_000, IsTopUp: false,
+				ChannelID: channelID, Deposit: 1_000, ExpectedDeposit: 10_000, IsTopUp: false, Existing: channel(),
 				Payload: batchsettlement.BatchDepositPayload{
 					Type: deposit.Type, ChannelConfig: channelConfig, Deposit: *deposit.Deposit, Voucher: &voucher,
 				},
 				Terms: defaultTerms,
 			}, nil
 		}
-		scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return channel(), nil }
 		scheme.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) { return channel(), nil }
-		idempotent, err := scheme.settleDeposit(ctx, deposit, req, nil)
+		scheme.hooks.reconcileBroadcast = func(context.Context, string, string, string, string) (durableResult, error) {
+			return durableResult{OK: true, Signature: fixedSigStr}, nil
+		}
+		openKey := depositKey(network, channelID)
+		_, err = scheme.settleDeposit(ctx, deposit, req, nil)
+		require.ErrorContains(t, err, ChannelBusy, "an open replay without a pending signature is a duplicate")
+		require.NoError(t, scheme.pendingStore.Set(ctx, openKey, fixedSigStr))
+		replayed, err := scheme.settleDeposit(ctx, deposit, req, nil)
 		require.NoError(t, err)
-		require.True(t, idempotent.Success)
-		require.Equal(t, "", idempotent.Transaction)
+		require.True(t, replayed.Success)
+		require.Equal(t, fixedSigStr, replayed.Transaction)
+		_, stillPending, err := scheme.pendingStore.Get(ctx, openKey)
+		require.NoError(t, err)
+		require.False(t, stillPending)
+		_, err = scheme.settleDeposit(ctx, deposit, req, nil)
+		require.ErrorContains(t, err, ChannelBusy, "the pending signature answers one retry")
 
 		voucherSettle, err := scheme.Settle(ctx, payment(batchsettlement.BatchVoucherPayload{
 			Type: batchsettlement.PayloadTypeVoucher, ChannelConfig: channelConfig, Voucher: voucher,
@@ -1300,21 +1585,11 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 					c.Status = uint8(generated.ChannelStatus_Closing)
 				}), nil
 			}
-			deps.ReadChannel = func(context.Context, string, string) (*generated.Channel, error) {
-				return channel(func(c *generated.Channel) {
-					c.ClosureStartedAt = 20
-					c.Status = uint8(generated.ChannelStatus_Closing)
-				}), nil
-			}
 			return deps
 		}
 		closing, err := scheme.settleRefund(ctx, refund, req, nil)
-		require.NoError(t, err)
-		require.True(t, closing.Success)
-		require.Equal(t, "", closing.Transaction)
-		state, ok := closing.Extra["channelState"].(batchsettlement.BatchChannelState)
-		require.True(t, ok)
-		require.Equal(t, int64(20), state.WithdrawRequestedAt)
+		require.ErrorContains(t, err, batchsettlement.ErrReceiverBindingUnavailable, "an unauthenticated refund does not learn that the channel is closing")
+		require.Nil(t, closing)
 
 		require.NoError(t, storage.Delete(ctx, network, channelID))
 		blockhash := solana.MustHashFromBase58(svm.USDCMainnetAddress)
@@ -1377,37 +1652,10 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.ErrorContains(t, err, batchsettlement.ErrReceiverBindingUnavailable)
 	})
 
-	t.Run("serializes opens by channel and releases the lock before broadcast failures", func(t *testing.T) {
-		facilitatorSigner := newSigner(t)
-		scheme := newScheme(t, facilitatorSigner, nil)
+	t.Run("holds no reservation after a top-up fails before broadcast", func(t *testing.T) {
 		voucher, err := batchclient.SignBatchVoucher(ctx, payer, channelID, 1_000, 0)
 		require.NoError(t, err)
-		deposit := batchsettlement.ParsedBatchPayload{
-			Type: batchsettlement.PayloadTypeDeposit, ChannelConfig: channelConfig,
-			Deposit: &batchsettlement.BatchDeposit{Amount: "1000", Transaction: "open-a"}, Voucher: &voucher,
-		}
-		scheme.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
-			return ValidatedDeposit{
-				ChannelID: channelID, Deposit: 1_000, ExpectedDeposit: 1_000, IsTopUp: false,
-				Payload: batchsettlement.BatchDepositPayload{
-					Type: deposit.Type, ChannelConfig: channelConfig, Deposit: *deposit.Deposit, Voucher: &voucher,
-				},
-				Terms: defaultTerms,
-			}, nil
-		}
-		scheme.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return nil, nil }
-		key := "batch:deposit:" + network + ":" + channelID
-		require.False(t, scheme.settlementCache.IsDuplicate(key)) // seed pending
 		req := requirements()
-		for _, transaction := range []string{"open-a", "open-b"} {
-			payload := deposit
-			payload.Deposit = &batchsettlement.BatchDeposit{Amount: "1000", Transaction: transaction}
-			result, err := scheme.settleDeposit(ctx, payload, req, nil)
-			require.NoError(t, err)
-			require.False(t, result.Success)
-			require.Equal(t, ChannelBusy, result.ErrorReason)
-		}
-
 		simSigner := newSigner(t)
 		simSigner.simulateFn = func(context.Context, *solana.Transaction, string) error {
 			return errors.New("bad simulation")
@@ -1444,9 +1692,16 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		simulation.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return nil, nil }
 		_, err = simulation.settleDeposit(ctx, topUpPayload, req, nil)
 		require.ErrorContains(t, err, batchsettlement.ErrSettlementSimulation)
-		topKey := "batch:topup:" + network + ":" + openWire
-		_, held := simulation.settlementCache.Entries()[topKey]
-		require.False(t, held)
+		_, openHash, err := decodeWithMessageHash(openWire)
+		require.NoError(t, err)
+		topKey := "batch:topup:" + network + ":" + openHash
+		requireNotReserved := func(scheme *BatchSvmScheme) {
+			t.Helper()
+			holder, reserved, err := scheme.duplicateStore.Reserve(ctx, topKey, "probe", ReservationTTL)
+			require.NoError(t, err)
+			require.True(t, reserved, "held by %q", holder)
+		}
+		requireNotReserved(simulation)
 
 		classifiedSigner := newSigner(t)
 		classifiedSigner.simulateFn = func(context.Context, *solana.Transaction, string) error {
@@ -1465,8 +1720,76 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		indexing.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return nil, nil }
 		_, err = indexing.settleDeposit(ctx, topUpPayload, req, nil)
 		require.ErrorContains(t, err, "storage unavailable")
-		_, held = indexing.settlementCache.Entries()[topKey]
-		require.False(t, held)
+		requireNotReserved(indexing)
+	})
+
+	t.Run("reconciles a pending top-up before simulating it", func(t *testing.T) {
+		voucher, err := batchclient.SignBatchVoucher(ctx, payer, channelID, 1_000, 0)
+		require.NoError(t, err)
+		req := requirements()
+		tx, err := solana.NewTransaction(
+			[]solana.Instruction{solana.NewInstruction(solana.MustPublicKeyFromBase58(svm.MemoProgramAddress), nil, []byte("top-up"))},
+			solana.MustHashFromBase58("11111111111111111111111111111111"),
+			solana.TransactionPayer(feePayerKey.PublicKey()),
+		)
+		require.NoError(t, err)
+		_, err = tx.Sign(func(key solana.PublicKey) *solana.PrivateKey {
+			if key.Equals(feePayerKey.PublicKey()) {
+				return &feePayerKey
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		topUpWire, err := svm.EncodeTransaction(tx)
+		require.NoError(t, err)
+		_, hash, err := decodeWithMessageHash(topUpWire)
+		require.NoError(t, err)
+		topUpPayload := batchsettlement.ParsedBatchPayload{
+			Type: batchsettlement.PayloadTypeDeposit, ChannelConfig: channelConfig,
+			Deposit: &batchsettlement.BatchDeposit{Amount: "1000", Transaction: topUpWire}, Voucher: &voucher,
+		}
+		scheme := func(signer *lifecycleSigner) *BatchSvmScheme {
+			s := newScheme(t, signer, nil)
+			s.hooks.validateDeposit = func(context.Context, batchsettlement.ParsedBatchPayload, types.PaymentRequirements, ProofAmountBound) (ValidatedDeposit, error) {
+				return ValidatedDeposit{
+					ChannelID: channelID, Deposit: 1_000, ExpectedDeposit: 11_000, IsTopUp: true,
+					Payload: batchsettlement.BatchDepositPayload{
+						Type: topUpPayload.Type, ChannelConfig: channelConfig, Deposit: *topUpPayload.Deposit, Voucher: &voucher,
+					},
+					Terms: defaultTerms,
+				}, nil
+			}
+			s.hooks.readChannel = func(context.Context, string, string) (*generated.Channel, error) { return nil, nil }
+			s.hooks.fetchChannel = func(context.Context, string, string) (*generated.Channel, error) {
+				return channel(func(c *generated.Channel) { c.Deposit = 11_000 }), nil
+			}
+			return s
+		}
+		topKey := topUpKey(network, hash)
+
+		pendingSigner := newSigner(t)
+		pendingSigner.simulateFn = func(context.Context, *solana.Transaction, string) error {
+			return errors.New("AlreadyProcessed")
+		}
+		pending := scheme(pendingSigner)
+		require.NoError(t, pending.pendingStore.Set(ctx, topKey, fixedSigStr))
+		response, err := pending.settleDeposit(ctx, topUpPayload, req, nil)
+		require.NoError(t, err)
+		require.True(t, response.Success)
+		require.Equal(t, fixedSigStr, response.Transaction)
+		require.Zero(t, pendingSigner.simulateN, "a recorded top-up is not simulated again")
+		require.Empty(t, pendingSigner.sentTransactions())
+		_, kept, err := pending.pendingStore.Get(ctx, topKey)
+		require.NoError(t, err)
+		require.False(t, kept, "the record is cleared once the top-up is confirmed")
+
+		freshSigner := newSigner(t)
+		fresh := scheme(freshSigner)
+		response, err = fresh.settleDeposit(ctx, topUpPayload, req, nil)
+		require.NoError(t, err)
+		require.True(t, response.Success)
+		require.Equal(t, 1, freshSigner.simulateN, "a top-up with no record is simulated once before it is sent")
+		require.Len(t, freshSigner.sentTransactions(), 1)
 	})
 
 	t.Run("prepares and confirms a voucher claim batch", func(t *testing.T) {
@@ -1551,16 +1874,26 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		_, err = settle(mismatch, claim())
 		require.ErrorContains(t, err, batchsettlement.ErrChannelIDMismatch)
 
-		for _, value := range []uint64{0, 10_001} {
-			bounds := configured(t)
-			v, err := batchclient.SignBatchVoucher(ctx, payer, channelID, value, 0)
-			require.NoError(t, err)
-			_, err = settle(bounds, claim(func(voucher *batchsettlement.BatchVoucher) {
-				voucher.MaxClaimableAmount = fmt.Sprintf("%d", value)
-				voucher.Signature = v.Signature
-			}))
-			require.ErrorContains(t, err, batchsettlement.ErrCumulativeAmountMismatch)
-		}
+		exceeding := configured(t)
+		overDeposit, err := batchclient.SignBatchVoucher(ctx, payer, channelID, 10_001, 0)
+		require.NoError(t, err)
+		_, err = settle(exceeding, claim(func(voucher *batchsettlement.BatchVoucher) {
+			voucher.MaxClaimableAmount = "10001"
+			voucher.Signature = overDeposit.Signature
+		}))
+		require.ErrorContains(t, err, batchsettlement.ErrCumulativeAmountMismatch)
+
+		applied := configured(t)
+		zero, err := batchclient.SignBatchVoucher(ctx, payer, channelID, 0, 0)
+		require.NoError(t, err)
+		result, err := settle(applied, claim(func(voucher *batchsettlement.BatchVoucher) {
+			voucher.MaxClaimableAmount = "0"
+			voucher.Signature = zero.Signature
+		}))
+		require.NoError(t, err)
+		require.False(t, result.Success)
+		require.Equal(t, batchsettlement.ErrCumulativeAmountMismatch, result.ErrorReason)
+		require.Contains(t, result.Extra, batchsettlement.ExtraChannelStates)
 		signature := configured(t)
 		_, err = settle(signature, claim(func(v *batchsettlement.BatchVoucher) { v.MaxClaimableAmount = "1001" }))
 		require.ErrorContains(t, err, batchsettlement.ErrVoucherSignature)
@@ -1569,7 +1902,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		rejected.hooks.submitRedemption = func(context.Context, string, string, []solana.Instruction, string, string) (durableResult, error) {
 			return durableResult{Response: &x402.SettleResponse{ErrorReason: string(x402.ErrSettlementPending), Success: false}}, nil
 		}
-		result, err := settle(rejected, claim())
+		result, err = settle(rejected, claim())
 		require.NoError(t, err)
 		require.False(t, result.Success)
 		require.Equal(t, string(x402.ErrSettlementPending), result.ErrorReason)
@@ -1768,10 +2101,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.Equal(t, fixedSigStr, first.Signature)
 
 		pendingStore := &scriptedPendingStore{
-			get: func(_ context.Context, key string) (string, bool, error) {
-				if strings.HasSuffix(key, CompletedBroadcastSuffix) {
-					return "", false, nil
-				}
+			get: func(context.Context, string) (string, bool, error) {
 				return fixedSigStr, true, nil
 			},
 		}
@@ -1790,7 +2120,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.NotEmpty(t, calls)
 		require.NotNil(t, calls[0].opts)
 		require.True(t, calls[0].opts.SearchTransactionHistory)
-		require.Zero(t, pendingStore.deletes)
+		require.Equal(t, 1, pendingStore.deletes, "the pending record is cleared once the reconcile finds the transaction landed")
 	})
 
 	t.Run("distinguishes pre-broadcast, pending, and onchain-terminal failures", func(t *testing.T) {
@@ -1808,11 +2138,19 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.Equal(t, string(x402.ErrSettlementPending), pending.Response.ErrorReason)
 		require.Equal(t, fixedSigStr, pending.Response.Transaction)
 
+		onchain := &paymentchannels.ChannelBroadcastConfirmationError{Signature: fixedSigStr, Err: &svm.TransactionOnchainFailureError{Message: "reverted"}}
+		_, found := PendingSignatureOf(onchain)
+		require.False(t, found, "a transaction that failed onchain has no outcome left to wait for")
+		_, err = scheme.broadcastDurably(ctx, "onchain", network, payer.Address().String(), func(func(string, string) error) (string, error) {
+			return "", onchain
+		})
+		require.Equal(t, "transaction_failed", ClassifyError(err))
+		_, recorded, getErr := scheme.pendingStore.Get(ctx, "onchain")
+		require.NoError(t, getErr)
+		require.False(t, recorded, "no pending record is kept for a broadcast that failed onchain")
+
 		terminalStore := &scriptedPendingStore{
-			get: func(_ context.Context, key string) (string, bool, error) {
-				if strings.HasSuffix(key, CompletedBroadcastSuffix) {
-					return "", false, nil
-				}
+			get: func(context.Context, string) (string, bool, error) {
 				return fixedSigStr, true, nil
 			},
 		}
@@ -1837,10 +2175,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 		require.NotZero(t, terminalStore.deletes)
 
 		retryStore := &scriptedPendingStore{
-			get: func(_ context.Context, key string) (string, bool, error) {
-				if strings.HasSuffix(key, CompletedBroadcastSuffix) {
-					return "", false, nil
-				}
+			get: func(context.Context, string) (string, bool, error) {
 				return fixedSigStr, true, nil
 			},
 			deleteErr: errors.New("delete failed"),
@@ -1889,6 +2224,57 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 	})
 }
 
+// gatedAccountSigner holds each settlement ATA read until `want` of them are in
+// flight, so the reads only finish if they were issued concurrently.
+type gatedAccountSigner struct {
+	*lifecycleSigner
+	want     int32
+	arrived  atomic.Int32
+	released atomic.Bool
+	all      chan struct{}
+	once     sync.Once
+}
+
+func (s *gatedAccountSigner) GetAccountInfo(ctx context.Context, account solana.PublicKey, network string, opts *rpc.GetAccountInfoOpts) (*rpc.GetAccountInfoResult, error) {
+	if healthyTokenAccount(account, s.ataMint, s.owner, s.ataOwners...) != nil {
+		if s.arrived.Add(1) == s.want {
+			s.released.Store(true)
+			s.once.Do(func() { close(s.all) })
+		}
+		select {
+		case <-s.all:
+		case <-time.After(2 * time.Second):
+			return nil, errors.New("settlement ATA reads were not concurrent")
+		}
+	}
+	return s.lifecycleSigner.GetAccountInfo(ctx, account, network, opts)
+}
+
+// stuckAccountSigner never answers settlement ATA reads until released.
+type stuckAccountSigner struct {
+	*lifecycleSigner
+	honorsContext bool
+	release       chan struct{}
+	started       atomic.Int32
+}
+
+func (s *stuckAccountSigner) GetAccountInfo(ctx context.Context, account solana.PublicKey, network string, opts *rpc.GetAccountInfoOpts) (*rpc.GetAccountInfoResult, error) {
+	if healthyTokenAccount(account, s.ataMint, s.owner, s.ataOwners...) == nil {
+		return s.lifecycleSigner.GetAccountInfo(ctx, account, network, opts)
+	}
+	s.started.Add(1)
+	if s.honorsContext {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.release:
+		}
+	} else {
+		<-s.release
+	}
+	return nil, errors.New("released")
+}
+
 type lifecycleSigner struct {
 	*scriptedSigner
 	owner solana.PublicKey
@@ -1922,6 +2308,11 @@ func (s *lifecycleSigner) SimulateTransaction(ctx context.Context, tx *solana.Tr
 		return s.simulateFn(ctx, tx, network)
 	}
 	return s.scriptedSigner.SimulateTransaction(ctx, tx, network, opts)
+}
+
+// withoutConfirmedReads hides every method of its signer beyond the payment-channel set.
+type withoutConfirmedReads struct {
+	paymentchannels.PaymentChannelFacilitatorSigner
 }
 
 type addressesOnlySigner struct {

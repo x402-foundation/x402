@@ -31,7 +31,7 @@ func ValidateEip2612PermitForPayment(info *eip2612gassponsor.Info, payer string,
 	// Use a 6-second buffer consistent with Permit2's on-chain deadline check.
 	now := time.Now().Unix()
 	deadline, ok := new(big.Int).SetString(info.Deadline, 10)
-	if !ok || deadline.Int64() < now+Permit2DeadlineBuffer {
+	if !ok || deadline.Cmp(big.NewInt(now+Permit2DeadlineBuffer)) < 0 {
 		return "eip2612_deadline_expired"
 	}
 
@@ -53,6 +53,9 @@ func SplitEip2612Signature(signature string) (uint8, [32]byte, [32]byte, error) 
 	copy(r[:], sigBytes[0:32])
 	copy(s[:], sigBytes[32:64])
 	v := sigBytes[64]
+	if v < 27 {
+		v += 27
+	}
 
 	return v, r, s, nil
 }

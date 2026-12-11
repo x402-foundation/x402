@@ -42,6 +42,7 @@ export { BatchSettlementEvmScheme } from "./batch-settlement";
 // Batch-settlement types
 export type {
   AuthorizerSigner,
+  BatchSettlementFacilitatorEvmSigner,
   ChannelConfig,
   ChannelState,
   BatchSettlementDepositPayload,
@@ -50,6 +51,8 @@ export type {
   BatchSettlementVoucherFields,
   BatchSettlementErc3009Authorization,
   BatchSettlementClaimPayload,
+  BatchSettlementEnrichedDepositPayload,
+  BatchSettlementEnrichedVoucherPayload,
   BatchSettlementEnrichedRefundPayload,
   BatchSettlementVoucherClaim,
   BatchSettlementPayload,

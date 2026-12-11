@@ -26,7 +26,6 @@ export const REDEMPTION_COMPUTE_UNIT_BASE = 25_000;
 /** Compute units budgeted per redemption instruction. */
 export const REDEMPTION_COMPUTE_UNIT_PER_INSTRUCTION = 25_000;
 
-/** Per-transaction compute unit ceiling. */
 const MAX_TRANSACTION_COMPUTE_UNITS = 1_400_000;
 
 /** Batch capacity the facilitator advertises as `maxClaimChannels` / `maxSettleChannels`. */
@@ -103,6 +102,8 @@ export function redemptionSubmitOptions(
  * @param instructions - The batch's channel instructions
  * @param version - Message version to build
  * @param onPrepared - Called with the signature and wire before broadcast
+ * @param computeUnitPriceMicroLamports - Priority price per compute unit;
+ * unset keeps the default and `0` omits it
  * @returns The confirmed signature
  */
 export async function submitRedemptionTransaction(
@@ -112,8 +113,13 @@ export async function submitRedemptionTransaction(
   instructions: readonly ServerInstruction[],
   version: FacilitatorTransactionVersion,
   onPrepared: (signature: string, wire: string) => Promise<void>,
+  computeUnitPriceMicroLamports?: number,
 ): Promise<Signature> {
-  const options = { ...redemptionSubmitOptions(version, instructions.length), onPrepared };
+  const options = {
+    ...redemptionSubmitOptions(version, instructions.length),
+    computeUnitPriceMicroLamports,
+    onPrepared,
+  };
   if (
     options.facilitatorTransactionVersion === 1 &&
     !facilitatorV1TransactionFits(feePayer, instructions, options)

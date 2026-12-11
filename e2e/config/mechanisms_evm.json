@@ -163,6 +163,11 @@
       "scheme": "batch-settlement",
       "assetTransferMethod": "eip3009",
       "sdks": [
+        "typescript",
+        "go",
+        "python"
+      ],
+      "facilitatorSdks": [
         "go"
       ],
       "schemeOptions": {
@@ -179,6 +184,11 @@
       "scheme": "batch-settlement",
       "assetTransferMethod": "permit2",
       "sdks": [
+        "typescript",
+        "go",
+        "python"
+      ],
+      "facilitatorSdks": [
         "go"
       ],
       "schemeOptions": {
@@ -198,6 +208,11 @@
       "scheme": "batch-settlement",
       "assetTransferMethod": "permit2",
       "sdks": [
+        "typescript",
+        "go",
+        "python"
+      ],
+      "facilitatorSdks": [
         "go"
       ],
       "schemeOptions": {
@@ -217,6 +232,11 @@
       "scheme": "batch-settlement",
       "assetTransferMethod": "permit2",
       "sdks": [
+        "typescript",
+        "go",
+        "python"
+      ],
+      "facilitatorSdks": [
         "go"
       ],
       "schemeOptions": {

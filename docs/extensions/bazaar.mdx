@@ -426,7 +426,8 @@ For discovered MCP tools, use the x402 MCP client to call the tool after paying:
     // Connect the x402 MCP client to the tool's server
     const x402Mcp = createx402MCPClient({
       name: "my-mcp-client",
-      schemes: [{ network: "eip155:8453", scheme: new ExactEvmScheme(account) }],
+      version: "1.0.0",
+      schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }],
     });
 
     // selectedTool.resource is an identifier like mcp://tool/get_weather, not a transport URL
@@ -803,7 +804,8 @@ To make paid MCP tools discoverable, pass the discovery extension in your paymen
   </Tab>
   <Tab title="Python">
     ```python
-    from x402.mcp import create_payment_wrapper
+    from x402.mcp import create_payment_wrapper, PaymentWrapperConfig
+    from x402.schemas import ResourceInfo
     from x402.extensions.bazaar import DeclareMcpDiscoveryConfig, declare_mcp_discovery_extension
 
     weather_discovery = declare_mcp_discovery_extension(
@@ -821,12 +823,14 @@ To make paid MCP tools discoverable, pass the discovery extension in your paymen
 
     weather_wrapper = create_payment_wrapper(
         resource_server,
-        accepts=weather_accepts,
-        resource=ResourceInfo(
-            url="mcp://tool/get_weather",
-            description="Get current weather for a city",
+        PaymentWrapperConfig(
+            accepts=weather_accepts,
+            resource=ResourceInfo(
+                url="mcp://tool/get_weather",
+                description="Get current weather for a city",
+            ),
+            extensions=weather_discovery,
         ),
-        extensions=weather_discovery,
     )
 
     @mcp.tool(name="get_weather", description="Get current weather ($0.001)")

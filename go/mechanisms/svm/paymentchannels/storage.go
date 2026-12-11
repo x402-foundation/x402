@@ -86,6 +86,12 @@ type PaymentChannelStorage interface {
 	Delete(ctx context.Context, network, channelID string) error
 }
 
+// PaymentChannelBatchGetter fetches many channel rows in one round trip.
+// Keys are the requested channelIDs. An omitted or nil entry is absent, like Get.
+type PaymentChannelBatchGetter interface {
+	GetMany(ctx context.Context, network string, channelIDs []string) (map[string]*PaymentChannelRecord, error)
+}
+
 // OnStorageError is called when reverting a failed open fails. It must not
 // replace the settle error.
 type OnStorageError func(err error, network, channelID string)
@@ -192,10 +198,15 @@ func ReportStorageError(onStorageError OnStorageError, err error, network, chann
 // existing row rotates it and returns an empty token, so the creator's revert
 // no longer matches. A conflicting open leaves the row and token untouched.
 type InMemoryPaymentChannelStorage struct {
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	channels  map[string]memoryChannelRow
 	nextToken uint64
 }
+
+var (
+	_ PaymentChannelStorage     = (*InMemoryPaymentChannelStorage)(nil)
+	_ PaymentChannelBatchGetter = (*InMemoryPaymentChannelStorage)(nil)
+)
 
 type memoryChannelRow struct {
 	record      PaymentChannelRecord
@@ -265,8 +276,8 @@ func (s *InMemoryPaymentChannelStorage) RecordActivity(_ context.Context, record
 
 // Get returns a stored channel, or nil when the channel is not tracked.
 func (s *InMemoryPaymentChannelStorage) Get(_ context.Context, network, channelID string) (*PaymentChannelRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	existing, ok := s.channels[channelStorageKey(network, channelID)]
 	if !ok {
 		return nil, nil
@@ -275,10 +286,24 @@ func (s *InMemoryPaymentChannelStorage) Get(_ context.Context, network, channelI
 	return &record, nil
 }
 
+// GetMany returns copies of all stored channels matching channelIDs on network.
+func (s *InMemoryPaymentChannelStorage) GetMany(_ context.Context, network string, channelIDs []string) (map[string]*PaymentChannelRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	records := make(map[string]*PaymentChannelRecord, len(channelIDs))
+	for _, channelID := range channelIDs {
+		if existing, ok := s.channels[channelStorageKey(network, channelID)]; ok {
+			record := existing.record
+			records[channelID] = &record
+		}
+	}
+	return records, nil
+}
+
 // List returns every stored channel on network.
 func (s *InMemoryPaymentChannelStorage) List(_ context.Context, network string) ([]PaymentChannelRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	records := make([]PaymentChannelRecord, 0, len(s.channels))
 	for _, row := range s.channels {
 		if row.record.Network == network {

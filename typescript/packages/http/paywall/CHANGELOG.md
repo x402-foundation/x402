@@ -1,5 +1,56 @@
 # @x402/paywall Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [f9f4604](https://github.com/x402-foundation/x402/commit/f9f4604): The paywall now links to Circle's faucet on six more testnets whose default asset is Circle USDC: Ethereum Sepolia (`eip155:11155111`), OP Sepolia (`eip155:11155420`), Polygon Amoy (`eip155:80002`), Avalanche Fuji (`eip155:43113`), World Chain Sepolia (`eip155:4801`) and XDC Apothem (`eip155:51`). They used to show "No faucet configured." ([#4596](https://github.com/x402-foundation/x402/pull/4596)) - Thanks [@oeduardoal](https://github.com/oeduardoal)!
+
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [a7ed5d4](https://github.com/x402-foundation/x402/commit/a7ed5d4): The paywall no longer labels Solana testnet as "Solana Mainnet". `getNetworkDisplayName` now returns "Solana Testnet" for it, and `isTestnetNetwork` treats it as a testnet, so the faucet hint shows up. ([#4503](https://github.com/x402-foundation/x402/pull/4503)) - Thanks [@studiokvc](https://github.com/studiokvc) and [@claude](https://github.com/claude)!
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/core@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+
+## 2.30.0
+
+### Minor Changes
+
+- Updated dependencies [0f41a8d](https://github.com/x402-foundation/x402/commit/0f41a8d)
+- Updated dependencies [c349511](https://github.com/x402-foundation/x402/commit/c349511)
+- Updated dependencies [7074943](https://github.com/x402-foundation/x402/commit/7074943)
+- Updated dependencies [3c0a740](https://github.com/x402-foundation/x402/commit/3c0a740)
+  - @x402/core@2.30.0
+
+### Patch Changes
+
+- [6f1a533](https://github.com/x402-foundation/x402/commit/6f1a533): The Solana paywall now asks for a version-1 transaction only when the connected wallet lists `1` in the `supportedTransactionVersions` of its `solana:signTransaction` feature. Other wallets, including those that do not declare their versions, keep paying with version 0 when the facilitator advertises `extra.transactionVersions` `[0, 1]`. The paywall now depends on `@solana/kit` 8, which encodes and decodes version-1 transactions, and on `@solana/wallet-standard-features` 1.5, which adds version `1` to `SolanaTransactionVersion`. The regenerated paywall templates ship the change to the Python and Go SDKs. ([#3971](https://github.com/x402-foundation/x402/pull/3971)) - Thanks [@lgalabru](https://github.com/lgalabru)!
+
 ## 2.29.0
 
 ### Minor Changes
