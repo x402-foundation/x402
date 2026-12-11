@@ -167,7 +167,8 @@ A copy SHOULD carry the time of the state it reflects. An evaluator MAY refuse w
 
 *Reservation (c).* A reservation names the account, the amount, the ledger and a deadline. The authority evaluates it under §4.2 and records it provisionally, as in §7.3. It becomes a spend when the authority observes the payment settle, and it is released at the deadline if the payment hasn't settled. The deadline MUST be no earlier than the end of the payment's own validity (for `exact`, `validBefore`); otherwise a payment could settle after its reservation was released. The authority's duty to record observed settlements still applies to a payment whose reservation was released. If the authority can't be reached, the evaluator MUST refuse. Because a reservation holds its full amount until the payment settles or the deadline passes, the capacity held at any moment is the sum of the payments in flight, each for up to its validity (§9). For an account making many small payments, that held capacity can refuse more than (b)'s excess would let through, so an implementer choosing between (b) and (c) should weigh the two.
 
-*Vectors.* `copy-001` to `copy-003` in `copy-vectors.draft.json` (this directory) exercise rules 1 to 3 under a new vector kind, `copy`, whose format the file states. No reference implementation runs them yet, so they are not part of the conformance set in §10.
+*Vectors.* `copy-001` to `copy-003` in `copy-vectors.draft.json`, published with this draft, exercise rules 1 to 3 under a new vector kind, `copy`, whose format the file states. They are outside the conformance set in §10 while §7.4 is a draft.
+
 
 
 ## 8. Open issues in this draft
