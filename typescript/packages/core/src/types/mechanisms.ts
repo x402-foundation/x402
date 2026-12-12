@@ -87,6 +87,25 @@ export type FindDefaultAsset<T extends DefaultAsset = DefaultAsset> = (
   network: Network,
 ) => T | undefined;
 
+/**
+ * Thrown by a scheme client's `createPaymentPayload` when it rejects a payment requirement
+ * before creating any signature, authorization, transaction or other side effect
+ * (for example a required `extra` field is missing). Only this error lets
+ * `x402Client` try another requirement when `retryNextRequirementOnCreationFailure` is on;
+ * every other error is treated as an unknown outcome and is not retried.
+ */
+export class PaymentRequirementUnsupportedError extends Error {
+  /**
+   * Creates the error.
+   *
+   * @param message - Why the requirement cannot be built
+   */
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentRequirementUnsupportedError";
+  }
+}
+
 export interface SchemeNetworkClient {
   readonly scheme: string;
   readonly schemeHooks?: SchemeClientHooks;

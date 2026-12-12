@@ -16,6 +16,7 @@ import {
   type Address,
 } from "@solana/kit";
 import type { PaymentPayload, PaymentRequirements, SchemeNetworkClient } from "@x402/core/types";
+import { PaymentRequirementUnsupportedError } from "@x402/core/types";
 import {
   ATA_CREATION_COMPUTE_UNITS,
   DEFAULT_COMPUTE_UNIT_LIMIT,
@@ -100,7 +101,9 @@ export class ExactSvmScheme implements SchemeNetworkClient {
     // Facilitator must provide feePayer to cover transaction fees
     const feePayer = paymentRequirements.extra?.feePayer as Address;
     if (!feePayer) {
-      throw new Error("feePayer is required in paymentRequirements.extra for SVM transactions");
+      throw new PaymentRequirementUnsupportedError(
+        "feePayer is required in paymentRequirements.extra for SVM transactions",
+      );
     }
 
     // One TransferChecked per leg: the primary remainder to payTo, then each
