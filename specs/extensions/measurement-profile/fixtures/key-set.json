@@ -11,6 +11,12 @@
       "crv": "Ed25519",
       "x": "AE87csmUCz3Ufv4Jf1y8Ngb-HoKZHqMB3W_GG0ENU9g",
       "kty": "OKP"
+    },
+    {
+      "kid": "did:web:correctover.com#x402-census-stress-2026",
+      "crv": "Ed25519",
+      "x": "ACF_IxXEEz-TDmOEVstReL0_21IEx1odELXF1p1T690",
+      "kty": "OKP"
     }
   ]
 }
