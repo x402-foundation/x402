@@ -1,0 +1,1 @@
+Fixed SIWX origin canonicalization for both configured origins and client-side challenge binding: default ports are dropped, hosts are lowercased, and IDN hosts are converted to punycode, matching the TypeScript SDK.

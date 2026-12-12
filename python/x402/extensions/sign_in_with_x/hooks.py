@@ -16,6 +16,7 @@ from x402.schemas.hooks import (
     PaymentRequiredHeadersResult,
 )
 
+from ._origin import canonical_netloc
 from .client import create_siwx_payload
 from .encode import encode_siwx_header
 from .parse import parse_siwx_header
@@ -28,7 +29,11 @@ SIWxHookEvent = dict[str, Any]
 
 
 def normalize_configured_origin(origin: str) -> str:
-    """Normalize and validate a configured SIWX origin."""
+    """Normalize and validate a configured SIWX origin.
+
+    Mirrors the TypeScript SDK, which uses the WHATWG URL parser: the host is
+    lowercased, a default port is dropped, and an IDN host becomes punycode.
+    """
     parsed = urlparse(origin)
 
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -44,7 +49,7 @@ def normalize_configured_origin(origin: str) -> str:
             f'Invalid SIWX origin: "{origin}" must not include a path, query, or fragment'
         )
 
-    return f"{parsed.scheme}://{parsed.netloc}"
+    return f"{parsed.scheme.lower()}://{canonical_netloc(parsed, origin)}"
 
 
 @dataclass(kw_only=True)
