@@ -346,11 +346,7 @@ func (s *x402ResourceServer) GetRegisteredScheme(network Network, scheme string)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	networkSchemes, ok := s.schemes[network]
-	if !ok {
-		return nil
-	}
-	return networkSchemes[scheme]
+	return findByNetworkAndScheme(s.schemes, scheme, network)
 }
 
 // GetPaymentFlow resolves the payment flow name for requirements from the
@@ -601,16 +597,16 @@ func (s *x402ResourceServer) OnVerifiedPaymentCanceled(hook OnVerifiedPaymentCan
 	return s
 }
 
-// matchedSchemeHooks returns the per-(network, scheme) hook handles for the
-// scheme that matched the current request, or nil when no scheme is registered
-// for that pair. Caller must hold s.mu (read).
+// matchedSchemeHooks returns the serving registration's hook handles, or nil.
+// Caller must hold s.mu (read).
 func (s *x402ResourceServer) matchedSchemeHooks(network Network, scheme string) *hookAdapterHandles {
-	if byScheme, ok := s.schemeHookAdapters[network]; ok {
-		if h, ok := byScheme[scheme]; ok {
-			return h
-		}
+	// Resolve the scheme registration. A registration without hooks has no hook
+	// entry, so a hook-map lookup would use a different network's hooks.
+	registeredNetwork, ok := findRegisteredNetwork(s.schemes, scheme, network)
+	if !ok {
+		return nil
 	}
-	return nil
+	return s.schemeHookAdapters[registeredNetwork][scheme]
 }
 
 // orderedHooks returns the hooks for `phase` in the canonical execution order:
@@ -853,7 +849,7 @@ func (s *x402ResourceServer) BuildPaymentRequirements(
 	scheme := config.Scheme
 	network := config.Network
 
-	schemeServer := s.schemes[network][scheme]
+	schemeServer := findByNetworkAndScheme(s.schemes, scheme, network)
 	if schemeServer == nil {
 		return types.PaymentRequirements{}, &PaymentError{
 			Code:    ErrCodeUnsupportedScheme,
@@ -1472,7 +1468,9 @@ func settleResponseToError(result *SettleResponse) error {
 	if reason == "" {
 		reason = "Settlement failed"
 	}
-	return NewSettleError(reason, result.Payer, result.Network, result.Transaction, result.ErrorMessage)
+	settleErr := NewSettleError(reason, result.Payer, result.Network, result.Transaction, result.ErrorMessage)
+	settleErr.Extra = result.Extra
+	return settleErr
 }
 
 // applyAfterSettleAbort flips an onchain successful settle to success:false
@@ -1629,7 +1627,7 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	// avoids mutating the caller's object so a second settle (escrow) can
 	// re-enrich the same keys.
 	s.mu.RLock()
-	matchedSchemeServer := s.schemes[network][scheme]
+	matchedSchemeServer := findByNetworkAndScheme(s.schemes, scheme, network)
 	s.mu.RUnlock()
 	settlePayload := payload
 	if enricher, ok := matchedSchemeServer.(EnrichSettlementPayloadProvider); ok {
@@ -1690,7 +1688,11 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	// as settled. Route it through onSettleFailure like a thrown error so
 	// hooks get a chance to recover, matching the Python SDK.
 	if settleResult != nil && !settleResult.Success {
-		failureCtx := SettleFailureContext{SettleContext: hookCtx, Error: settleResponseToError(settleResult)}
+		failureCtx := SettleFailureContext{
+			SettleContext: hookCtx,
+			Error:         settleResponseToError(settleResult),
+			Result:        settleResult,
+		}
 		for _, lh := range settleFailureHooks {
 			result, _ := lh.Hook(failureCtx)
 			if result != nil && result.Recovered {
@@ -1798,14 +1800,7 @@ func (s *x402ResourceServer) CreatePaymentRequiredResponseWithPayload(
 	defer s.mu.RUnlock()
 
 	for i := range requirements {
-		networkSchemes, ok := s.schemes[Network(requirements[i].Network)]
-		if !ok {
-			continue
-		}
-		scheme, ok := networkSchemes[requirements[i].Scheme]
-		if !ok {
-			continue
-		}
+		scheme := findByNetworkAndScheme(s.schemes, requirements[i].Scheme, Network(requirements[i].Network))
 		enricher, ok := scheme.(PaymentRequiredEnricher)
 		if !ok {
 			continue
@@ -1829,7 +1824,7 @@ func (s *x402ResourceServer) BuildPaymentRequirementsFromConfig(ctx context.Cont
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	schemeServer := s.schemes[config.Network][config.Scheme]
+	schemeServer := findByNetworkAndScheme(s.schemes, config.Scheme, config.Network)
 	if schemeServer == nil {
 		return nil, fmt.Errorf("no scheme server for %s on %s", config.Scheme, config.Network)
 	}

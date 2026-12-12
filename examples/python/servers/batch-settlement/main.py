@@ -14,8 +14,15 @@ Environment variables:
     FACILITATOR_URL                        Required. Batch-settlement-aware facilitator URL.
     EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY    Optional. Local receiver-authorizer signer
                                            (when unset, falls back to the facilitator).
+                                           Incompatible with VOUCHER_STORE_MODE=facilitator.
+    VOUCHER_STORE_MODE                     Optional. "facilitator" for facilitator-managed
+                                           custody; default is self-managed.
+    EVM_REFUND_AUTHORIZER_PRIVATE_KEY      Optional. Managed mode only: signs cooperative
+                                           refunds when the facilitator does not advertise
+                                           delegatedRefund: true.
     STORAGE_DIR                            Optional. Persist channel state across restarts.
-    DEFERRED_WITHDRAW_DELAY_SECONDS        Optional. Channel withdraw delay (default 86400).
+    DEFERRED_WITHDRAW_DELAY_SECONDS        Optional. Self-managed channel withdraw delay
+                                           (default 86400); ignored in managed mode.
 """
 
 from __future__ import annotations
@@ -51,6 +58,12 @@ MAX_PRICE = "$0.01"
 EVM_ADDRESS = os.getenv("EVM_ADDRESS")
 FACILITATOR_URL = os.getenv("FACILITATOR_URL")
 RECEIVER_AUTH_KEY = os.getenv("EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY")
+REFUND_AUTH_KEY = os.getenv("EVM_REFUND_AUTHORIZER_PRIVATE_KEY", "").strip()
+VOUCHER_STORE_MODE = (
+    "facilitator"
+    if os.getenv("VOUCHER_STORE_MODE", "").strip().lower() == "facilitator"
+    else "self"
+)
 STORAGE_DIR = os.getenv("STORAGE_DIR")
 WITHDRAW_DELAY = int(os.getenv("DEFERRED_WITHDRAW_DELAY_SECONDS", "86400"))
 
@@ -60,35 +73,52 @@ if not EVM_ADDRESS:
 if not FACILITATOR_URL:
     print("Missing required FACILITATOR_URL")
     sys.exit(1)
+if VOUCHER_STORE_MODE == "facilitator" and RECEIVER_AUTH_KEY:
+    print("VOUCHER_STORE_MODE=facilitator cannot be combined with EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY")
+    sys.exit(1)
 
-scheme_config = BatchSettlementEvmSchemeServerConfig(
-    withdraw_delay=WITHDRAW_DELAY,
-    receiver_authorizer_signer=(
-        LocalAuthorizerSigner(RECEIVER_AUTH_KEY) if RECEIVER_AUTH_KEY else None
-    ),
-    enforce_min_deposit=False,
-    storage=FileChannelStorage(STORAGE_DIR) if STORAGE_DIR else None,
-)
+storage = FileChannelStorage(STORAGE_DIR) if STORAGE_DIR else None
+if VOUCHER_STORE_MODE == "facilitator":
+    scheme_config = BatchSettlementEvmSchemeServerConfig(
+        voucher_store_mode="facilitator",
+        refund_authorizer_signer=(
+            LocalAuthorizerSigner(REFUND_AUTH_KEY) if REFUND_AUTH_KEY else None
+        ),
+        enforce_min_deposit=False,
+        storage=storage,
+    )
+else:
+    scheme_config = BatchSettlementEvmSchemeServerConfig(
+        withdraw_delay=WITHDRAW_DELAY,
+        receiver_authorizer_signer=(
+            LocalAuthorizerSigner(RECEIVER_AUTH_KEY) if RECEIVER_AUTH_KEY else None
+        ),
+        enforce_min_deposit=False,
+        storage=storage,
+    )
 scheme = BatchSettlementEvmScheme(EVM_ADDRESS, scheme_config)
 
 facilitator = HTTPFacilitatorClient(FacilitatorConfig(url=FACILITATOR_URL))
 server = x402ResourceServer(facilitator)
 server.register(EVM_NETWORK, scheme)
 
-manager = scheme.create_channel_manager(facilitator, EVM_NETWORK)
+# In facilitator-managed mode the facilitator owns claim/settle/refund scheduling.
+manager = (
+    scheme.create_channel_manager(facilitator, EVM_NETWORK)
+    if VOUCHER_STORE_MODE == "self"
+    else None
+)
 
 _auto_settle_config = AutoSettlementConfig(
     claim_interval_secs=60,
     settle_interval_secs=120,
     refund_interval_secs=180,
     max_claims_per_batch=100,
-    # Refund channels idle for > 3 minutes.
+    # Refund channels idle for > 3 minutes; channels with an in-flight request are skipped.
     select_refund_channels=lambda channels, ctx: [
         c
         for c in channels
-        if c.balance not in ("", "0")
-        and (c.pending_request is None or c.pending_request.expires_at <= ctx.now)
-        and ctx.now - c.last_request_timestamp >= 180_000
+        if c.balance not in ("", "0") and ctx.now - c.last_request_timestamp >= 180_000
     ],
     on_claim=lambda r: print(f"Claimed {r.vouchers} vouchers (tx: {r.transaction})"),
     on_settle=lambda r: print(f"Settled to {EVM_ADDRESS} (tx: {r.transaction})"),
@@ -99,6 +129,9 @@ _auto_settle_config = AutoSettlementConfig(
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if manager is None:
+        yield
+        return
     manager.start(_auto_settle_config)
     yield
     print("Shutting down — flushing pending claims…")
@@ -144,7 +177,15 @@ if __name__ == "__main__":
 
     print(f"Batch-settlement server listening at http://localhost:{PORT}")
     print("  GET /weather")
-    if scheme_config.receiver_authorizer_signer is not None:
+    if VOUCHER_STORE_MODE == "facilitator":
+        print("  Voucher custody: facilitator-managed (pass-through verify/settle)")
+        if scheme_config.refund_authorizer_signer is not None:
+            print(
+                f"  Refund authorizer: local signer {scheme_config.refund_authorizer_signer.address}"
+            )
+        else:
+            print("  Refund authorizer: facilitator delegatedRefund (402 omits refundAuthorizer)")
+    elif scheme_config.receiver_authorizer_signer is not None:
         print(
             f"  Receiver authorizer: local signer "
             f"{scheme_config.receiver_authorizer_signer.address}"

@@ -1,0 +1,14 @@
+{
+  "scheme": "clearing",
+  "network": "eip155:84532",
+  "amount": "1000",
+  "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "payTo": "0x9016f819dB4A918024fa45Cebaa6BbF2D3A5493c",
+  "maxTimeoutSeconds": 300,
+  "extra": {
+    "tier": "gold",
+    "operator": "0xBCa9eDcB7a1929006CFD80AacDDF8bd1f8965A5c",
+    "feeAccount": "0xdAe9B270DE0B9101De8f4d59Dd06F95f954B5d2D",
+    "paymentFlow": "upfront"
+  }
+}

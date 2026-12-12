@@ -119,6 +119,7 @@ export interface BatchSettlementRequestContext {
   pendingId?: string;
   channelSnapshot?: Channel;
   localVerify?: boolean;
+  verifyStartedAt?: number;
   reservationCommitted?: boolean;
   correctiveChannelState?: BatchSettlementChannelStateExtra;
   correctiveVoucherState?: BatchSettlementVoucherStateExtra;

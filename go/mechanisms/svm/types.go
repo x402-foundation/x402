@@ -355,10 +355,9 @@ type FacilitatorConfirmedTransaction struct {
 	AccountKeys []string
 }
 
-// FacilitatorConfirmedTransactionReader is the optional read a facilitator
-// signer provides so batch payout accounting can attribute a landed sweep.
-// Assert it the same way as SmartWalletRPCCapabilities: present when the
-// facilitator settles distributions, absent on exact-only signers.
+// FacilitatorConfirmedTransactionReader is the read batch-settlement facilitator
+// signers provide so payout accounting can attribute a landed sweep, seal or
+// cooperative refund. ConfirmedTransactionEvidence builds it from an rpc.Client.
 type FacilitatorConfirmedTransactionReader interface {
 	// GetConfirmedTransaction returns the confirmed transaction, or (nil, nil)
 	// when the signature is unknown.
@@ -443,13 +442,27 @@ type AssetInfo struct {
 	Decimals int    // Token decimals
 }
 
-// ClientConfig contains optional client configuration
+// ClientConfig contains optional client configuration.
+// Valid splits distribute the quoted total among multiple recipients by default.
+// Applications can screen recipients with x402Client.OnBeforePaymentCreation.
 type ClientConfig struct {
 	RPCURL string // Custom RPC URL
 	// TransactionVersions narrows the transaction message versions this client
 	// builds (entries 0 and/or 1), for a signer that cannot sign version 1.
 	// Nil means ClientSupportedTransactionVersions.
 	TransactionVersions []int
+	// ComputeUnitPriceMicroLamports prices exact payments and upto opens.
+	// Nil uses DefaultComputeUnitPriceMicrolamports. Exact version 0 still emits SetComputeUnitPrice(0).
+	ComputeUnitPriceMicroLamports *uint64
+}
+
+// ClientComputeUnitPrice returns the configured compute-unit price, or
+// DefaultComputeUnitPriceMicrolamports when unset.
+func (c *ClientConfig) ClientComputeUnitPrice() uint64 {
+	if c == nil || c.ComputeUnitPriceMicroLamports == nil {
+		return DefaultComputeUnitPriceMicrolamports
+	}
+	return *c.ComputeUnitPriceMicroLamports
 }
 
 // ClientTransactionVersions returns the configured client version set, or nil

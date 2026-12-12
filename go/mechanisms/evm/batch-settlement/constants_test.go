@@ -129,6 +129,7 @@ func TestErrorCodes(t *testing.T) {
 		ErrWithdrawDelayMismatch,
 		ErrWithdrawDelayOutOfRange,
 		ErrCumulativeExceedsBalance,
+		ErrWithdrawalPending,
 	} {
 		if !strings.HasPrefix(code, wirePrefix) {
 			t.Fatalf("error reason must start with %q, got %q", wirePrefix, code)

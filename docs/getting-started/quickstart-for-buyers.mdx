@@ -378,7 +378,7 @@ const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!
 
         // Create x402 client and register EVM scheme
         x402Client := x402.Newx402Client().
-            Register("eip155:*", evm.NewExactEvmScheme(evmSigner))
+            Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil))
 
         // Wrap HTTP client with payment handling
         httpClient := x402http.WrapHTTPClientWithPayment(
@@ -626,7 +626,7 @@ You can register multiple payment schemes to handle different networks:
 
     // Create client with multiple schemes
     x402Client := x402.Newx402Client().
-        Register("eip155:*", evm.NewExactEvmScheme(evmSigner)).
+        Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil)).
         Register("solana:*", svm.NewExactSvmScheme(svmSigner))
 
     // Wrap HTTP client with payment handling
@@ -760,6 +760,16 @@ By default, the x402 client only pays recognized USD-pegged assets (e.g. USDC) a
 
 Spend controls run before any custom policies and before the payment payload is signed. For interactive approval flows (e.g. prompting the user), use [`onBeforePaymentCreation`](/advanced-concepts/lifecycle-hooks) hooks instead.
 
+#### What spend controls do not check
+
+Spend controls are a ceiling, not a price check. Under the ceiling, the client authorizes the amount the server's `402` declares.
+
+* **The cap is not a price expectation.** The selected requirement's amount (`amount` in v2, `maxAmountRequired` in v1) is accepted as given. The cap does not compare it with an earlier quote for the same resource, a catalog listing, or what your application expected, so a misconfigured or dishonest server can charge up to `maxAmountPerPayment` on every call.
+* **Per payment, not cumulative.** The cap limits one payment, not the number of payments or their total.
+* **Per client instance.** Two processes, or two agents sharing a wallet, do not share a limit.
+
+If you know what a resource should cost, compare the selected requirement's amount with it in an [`onBeforePaymentCreation`](/advanced-concepts/lifecycle-hooks#client-hooks) hook and abort on a mismatch. An offer above the cap never reaches that hook: it is filtered out first, and if none is left the client fails before any hook runs. Limits on totals, across restarts, or across processes need state outside a single call: keep it in your own hook.
+
 ### Payment Schemes
 
 The examples above use the simplest fixed-price scheme. If a resource advertises a different scheme in its 402 response, register that scheme for the same network namespace:
@@ -767,6 +777,40 @@ The examples above use the simplest fixed-price scheme. If a resource advertises
 * [`exact`](/schemes/exact): fixed-price payments.
 * [`upto`](/schemes/upto): usage-based payments where you authorize a maximum and the seller charges actual usage.
 * [`batch-settlement`](/schemes/batch-settlement): high-volume payments where the client deposits into escrow, signs off-chain vouchers, and the seller claims value onchain in batches.
+* [`auth-capture`](/schemes/overview#specs): refundable escrow payments where funds are held and released (captured, voided, or refunded) after the resource is served. Register `AuthCaptureEvmScheme` for EVM networks:
+
+<Tabs>
+  <Tab title="TypeScript">
+    ```typescript
+    import { AuthCaptureEvmScheme } from "@x402/evm/auth-capture/client";
+
+    client.register("eip155:*", new AuthCaptureEvmScheme(signer));
+
+    // The client rejects any server-announced captureDeadline more than 7 days
+    // from now by default. Raise the limit for long escrow holds:
+    client.register("eip155:*", new AuthCaptureEvmScheme(signer, {
+      maxCaptureWindowSeconds: 30 * 24 * 60 * 60, // 30 days
+    }));
+    ```
+  </Tab>
+  <Tab title="Go">
+    ```go
+    import (
+        authcaptureclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/client"
+    )
+
+    // Default: rejects captureDeadline more than 7 days from now
+    client.Register("eip155:*", authcaptureclient.NewAuthCaptureEvmScheme(evmSigner))
+
+    // Raise the limit for long escrow holds:
+    client.Register("eip155:*", authcaptureclient.NewAuthCaptureEvmSchemeWithConfig(evmSigner, &authcaptureclient.AuthCaptureEvmSchemeConfig{
+        MaxCaptureWindowSeconds: 30 * 24 * 60 * 60, // 30 days
+    }))
+    ```
+  </Tab>
+</Tabs>
+
+The `maxCaptureWindowSeconds` option (TypeScript) / `MaxCaptureWindowSeconds` field (Go) caps how far in the future the server can set the `captureDeadline`. The default is 7 days. A server that advertises a longer window is rejected before anything is signed, protecting the payer from having funds locked in escrow for an unexpectedly long period.
 
 
 ### 4. Discover Available Services (Optional)

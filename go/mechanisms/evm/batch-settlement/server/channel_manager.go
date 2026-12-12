@@ -14,6 +14,7 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/facilitator"
 )
 
 // ChannelManagerConfig wires the channel manager to its dependencies.
@@ -41,7 +42,9 @@ type AutoSettlementContext struct {
 // ClaimChannelSelector picks the channel set the manager should consider for
 // claiming on each pass. Returning a subset of `channels` is the supported way
 // to express custom claim policy (e.g. only channels with non-trivial pending
-// amounts).
+// amounts). Channels with a pending timed withdrawal are always claimed, even
+// when the selector drops them: their outstanding vouchers must land before the
+// withdraw delay elapses or the delivered service goes unpaid.
 type ClaimChannelSelector func(channels []*ChannelSession, ctx AutoSettlementContext) ([]*ChannelSession, error)
 
 // ShouldSettleFunc decides whether a settle pass should fire for this tick.
@@ -57,7 +60,8 @@ type ClaimOptions struct {
 	// Defaults to 100.
 	MaxClaimsPerBatch int
 	// IdleSecs filters out channels that received a request within the last
-	// `IdleSecs` seconds. Zero means "no idle filter".
+	// `IdleSecs` seconds, except channels with a pending timed withdrawal.
+	// Zero means "no idle filter".
 	IdleSecs int
 	// SelectClaimChannels narrows the channel set considered for claiming.
 	SelectClaimChannels ClaimChannelSelector
@@ -135,6 +139,7 @@ type BatchSettlementChannelManager struct {
 	pendingSettle    bool
 	pendingJobs      map[autoJob]struct{}
 	pendingJobsCh    chan struct{}
+	quarantined      map[string]claimQuarantine
 }
 
 // NewBatchSettlementChannelManager creates a new channel manager.
@@ -225,7 +230,7 @@ func (m *BatchSettlementChannelManager) Claim(ctx context.Context, opts *ClaimOp
 // Settle transfers claimed funds to the receiver via a `settle(receiver, token)` call.
 func (m *BatchSettlementChannelManager) Settle(ctx context.Context) (*SettleResult, error) {
 	payload := m.buildSettlePaymentPayloadMap()
-	resp, err := m.facilitatorSettle(ctx, payload)
+	resp, err := m.facilitatorSettle(ctx, payload, "")
 	if err != nil {
 		return nil, err
 	}
@@ -609,7 +614,20 @@ func (m *BatchSettlementChannelManager) selectClaimTargets(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("selectClaimChannels: %w", err)
 	}
-	return out, nil
+	selected := make(map[string]struct{}, len(out))
+	for _, c := range out {
+		if c != nil {
+			selected[strings.ToLower(c.ChannelId)] = struct{}{}
+		}
+	}
+	withdrawPending := make([]*ChannelSession, 0)
+	for _, c := range channels {
+		if _, ok := selected[strings.ToLower(c.ChannelId)]; ok || c.WithdrawRequestedAt <= 0 {
+			continue
+		}
+		withdrawPending = append(withdrawPending, c)
+	}
+	return append(withdrawPending, out...), nil
 }
 
 // inNetwork reports whether a session is bound to this manager's network.
@@ -640,11 +658,22 @@ func (m *BatchSettlementChannelManager) filterInNetwork(channels []*ChannelSessi
 }
 
 func (m *BatchSettlementChannelManager) collectClaimsFromChannels(channels []*ChannelSession, idleSecs int) []batchsettlement.BatchSettlementVoucherClaim {
-	opts := &SelectClaimableOptions{Now: time.Now().UnixMilli()}
+	opts := &SelectClaimableOptions{Now: time.Now().UnixMilli(), CapAtBalance: true}
 	if idleSecs > 0 {
 		opts.IdleSecs = &idleSecs
 	}
 	return SelectClaimableVouchers(m.filterInNetwork(channels), opts)
+}
+
+// claimableAfterQuarantine drops channels currently quarantined from claim runs.
+func (m *BatchSettlementChannelManager) claimableAfterQuarantine(channels []*ChannelSession) []*ChannelSession {
+	out := make([]*ChannelSession, 0, len(channels))
+	for _, c := range channels {
+		if c == nil || !m.isQuarantined(c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // claimFromChannels submits claim batches independently. A failed batch leaves
@@ -656,10 +685,13 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 	maxClaimsPerBatch int,
 	idleSecs int,
 ) ([]ClaimResult, error) {
-	all := m.collectClaimsFromChannels(channels, idleSecs)
+	runStartedAt := time.Now().UnixMilli()
+	targets := m.claimableAfterQuarantine(channels)
+	all := m.collectClaimsFromChannels(targets, idleSecs)
 	if len(all) == 0 {
 		return nil, nil
 	}
+	capped := m.balanceCappedChannelIds(targets)
 	results := make([]ClaimResult, 0)
 	var batchErrors []error
 	for i := 0; i < len(all); i += maxClaimsPerBatch {
@@ -667,19 +699,13 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 		if end > len(all) {
 			end = len(all)
 		}
-		batch := all[i:end]
-		res, err := m.submitClaim(ctx, batch)
-		if err != nil {
-			batchErrors = append(batchErrors, err)
-			if ctx.Err() != nil {
-				break
-			}
-			continue
+		m.claimBisecting(ctx, all[i:end], &results, &batchErrors, false)
+		if ctx.Err() != nil {
+			break
 		}
-		results = append(results, *res)
-		if err := m.updateClaimedSessions(ctx, batch); err != nil {
-			log.Printf("[batched] post-claim storage update failed: %v", err)
-		}
+	}
+	if ctx.Err() == nil {
+		m.probeCappedChannels(ctx, capped, runStartedAt, maxClaimsPerBatch, &results, &batchErrors)
 	}
 	if len(results) > 0 {
 		m.mu.Lock()
@@ -688,6 +714,241 @@ func (m *BatchSettlementChannelManager) claimFromChannels(
 	}
 	return results, errors.Join(batchErrors...)
 }
+
+// balanceCappedChannelIds returns the ids of channels whose claim is capped at the stored
+// balance because it is below the charged amount.
+func (m *BatchSettlementChannelManager) balanceCappedChannelIds(channels []*ChannelSession) []string {
+	var ids []string
+	for _, c := range m.filterInNetwork(channels) {
+		claimed := bigOrZero(c.TotalClaimed)
+		balance := bigOrZero(c.Balance)
+		if claimed.Cmp(balance) < 0 && balance.Cmp(bigOrZero(c.ChargedCumulativeAmount)) < 0 {
+			ids = append(ids, c.ChannelId)
+		}
+	}
+	return ids
+}
+
+// probeCappedChannels re-checks rows whose claim was capped at a cached balance. A capped claim
+// that succeeds leaves the row with balance == totalClaimed, which claim selection skips, even
+// if the onchain balance rose since the snapshot (for example after a top-up this process never
+// saw). Each such row gets one uncapped claim, submitted in batches. If the contract rejects it,
+// the failure is expected and only resyncs the row from chain, so the row stays skipped until
+// its balance changes. A rejected probe is not reported as a claim error.
+func (m *BatchSettlementChannelManager) probeCappedChannels(
+	ctx context.Context,
+	channelIds []string,
+	runStartedAt int64,
+	maxClaimsPerBatch int,
+	results *[]ClaimResult,
+	batchErrors *[]error,
+) {
+	var probes []batchsettlement.BatchSettlementVoucherClaim
+	for _, channelId := range channelIds {
+		row, err := m.scheme.GetStorage().Get(ctx, channelId)
+		if err != nil {
+			*batchErrors = append(*batchErrors, err)
+			continue
+		}
+		if row == nil || row.OnchainSyncedAt > runStartedAt {
+			continue
+		}
+		claimed := bigOrZero(row.TotalClaimed)
+		if bigOrZero(row.ChargedCumulativeAmount).Cmp(claimed) <= 0 || bigOrZero(row.Balance).Cmp(claimed) > 0 {
+			continue
+		}
+		probes = append(probes, SelectClaimableVouchers([]*ChannelSession{row}, &SelectClaimableOptions{Now: time.Now().UnixMilli()})...)
+	}
+	for i := 0; i < len(probes); i += maxClaimsPerBatch {
+		end := i + maxClaimsPerBatch
+		if end > len(probes) {
+			end = len(probes)
+		}
+		m.claimBisecting(ctx, probes[i:end], results, batchErrors, true)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// claimBisecting submits a batch and splits it when simulation fails. With probe set, a single
+// claim rejected at simulation only resyncs its row: it is neither reported nor retried, because
+// the claim was a speculative uncapped attempt.
+func (m *BatchSettlementChannelManager) claimBisecting(
+	ctx context.Context,
+	batch []batchsettlement.BatchSettlementVoucherClaim,
+	results *[]ClaimResult,
+	batchErrors *[]error,
+	probe bool,
+) {
+	claimStartedAt := time.Now().UnixMilli()
+	res, err := m.submitClaim(ctx, batch)
+	if err == nil {
+		*results = append(*results, *res)
+		if err := m.updateClaimedSessions(ctx, batch); err != nil {
+			log.Printf("[batched] post-claim storage update failed: %v", err)
+		}
+		return
+	}
+	var rejected *claimRejectedError
+	if ctx.Err() != nil || !errors.As(err, &rejected) || rejected.response.ErrorReason != facilitator.ErrClaimSimulationFailed {
+		*batchErrors = append(*batchErrors, err)
+		return
+	}
+	if len(batch) > 1 {
+		mid := len(batch) / 2
+		m.claimBisecting(ctx, batch[:mid], results, batchErrors, probe)
+		if ctx.Err() != nil {
+			return
+		}
+		m.claimBisecting(ctx, batch[mid:], results, batchErrors, probe)
+		return
+	}
+	if probe {
+		if _, _, syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response, claimStartedAt); syncErr != nil {
+			*batchErrors = append(*batchErrors, syncErr)
+		}
+		return
+	}
+	*batchErrors = append(*batchErrors, err)
+	synced, unavailable, syncErr := m.syncUnclaimableChannel(ctx, batch[0], rejected.response, claimStartedAt)
+	if syncErr != nil {
+		*batchErrors = append(*batchErrors, syncErr)
+	}
+	if unavailable {
+		m.quarantineChannel(ctx, batch[0])
+		return
+	}
+	if synced != nil {
+		m.retryCappedClaim(ctx, synced, results, batchErrors)
+	}
+}
+
+// retryCappedClaim submits the part of a resynced row that is still claimable
+// after its claim failed simulation, capped at the onchain balance. It runs
+// once per failed claim and is not resynced or retried again if it fails.
+func (m *BatchSettlementChannelManager) retryCappedClaim(
+	ctx context.Context,
+	channel *ChannelSession,
+	results *[]ClaimResult,
+	batchErrors *[]error,
+) {
+	claims := m.collectClaimsFromChannels([]*ChannelSession{channel}, 0)
+	if len(claims) == 0 {
+		return
+	}
+	res, err := m.submitClaim(ctx, claims)
+	if err != nil {
+		*batchErrors = append(*batchErrors, err)
+		return
+	}
+	*results = append(*results, *res)
+	if err := m.updateClaimedSessions(ctx, claims); err != nil {
+		log.Printf("[batched] post-claim storage update failed: %v", err)
+	}
+}
+
+// syncUnclaimableChannel writes the onchain state returned with a failed
+// single-claim simulation onto the stored row. It returns the resynced row, or
+// unavailable=true when the response carried no usable state to resync from.
+func (m *BatchSettlementChannelManager) syncUnclaimableChannel(
+	ctx context.Context,
+	claim batchsettlement.BatchSettlementVoucherClaim,
+	resp *x402.SettleResponse,
+	claimStartedAt int64,
+) (synced *ChannelSession, unavailable bool, err error) {
+	state, err := parseSettleChannelState(resp.Extra)
+	if err != nil || state == nil || !state.balanceSet || !state.claimedSet {
+		return nil, true, err
+	}
+	channelId, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, string(m.network))
+	if err != nil {
+		return nil, false, err
+	}
+	applied := false
+	result, err := m.scheme.GetStorage().UpdateChannel(ctx, channelId, func(current *ChannelSession) *ChannelSession {
+		applied = false
+		if current == nil {
+			return current
+		}
+		if (state.nonceSet && state.refundNonce.Cmp(big.NewInt(int64(current.RefundNonce))) < 0) ||
+			current.OnchainSyncedAt > claimStartedAt {
+			return current
+		}
+		next := current.Clone()
+		applySettleChannelState(next, state, true)
+		next.OnchainSyncedAt = claimStartedAt
+		applied = true
+		return next
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if applied && result != nil && result.Status == ChannelUpdated {
+		synced = result.Channel
+	}
+	return synced, false, nil
+}
+
+// quarantineChannel skips a channel in claim runs for a while after its claim
+// failed with no onchain state to resync from. The entry lapses on expiry or
+// when the row changes. Rows with a pending withdrawal are never quarantined.
+func (m *BatchSettlementChannelManager) quarantineChannel(ctx context.Context, claim batchsettlement.BatchSettlementVoucherClaim) {
+	channelId, err := batchsettlement.ComputeChannelId(claim.Voucher.Channel, string(m.network))
+	if err != nil {
+		return
+	}
+	row, err := m.scheme.GetStorage().Get(ctx, channelId)
+	if err != nil || row == nil || row.WithdrawRequestedAt != 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.quarantined == nil {
+		m.quarantined = make(map[string]claimQuarantine)
+	}
+	m.quarantined[strings.ToLower(channelId)] = claimQuarantine{
+		until:                   time.Now().Add(claimQuarantineDuration),
+		chargedCumulativeAmount: row.ChargedCumulativeAmount,
+		onchainSyncedAt:         row.OnchainSyncedAt,
+	}
+}
+
+// isQuarantined reports whether claim runs skip the channel, clearing lapsed
+// or outdated entries.
+func (m *BatchSettlementChannelManager) isQuarantined(c *ChannelSession) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := strings.ToLower(c.ChannelId)
+	entry, ok := m.quarantined[key]
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(entry.until) ||
+		c.WithdrawRequestedAt != 0 ||
+		c.ChargedCumulativeAmount != entry.chargedCumulativeAmount ||
+		c.OnchainSyncedAt != entry.onchainSyncedAt {
+		delete(m.quarantined, key)
+		return false
+	}
+	return true
+}
+
+// claimQuarantineDuration is how long a row is skipped after its claim failed
+// with no onchain state to resync from.
+const claimQuarantineDuration = 5 * time.Minute
+
+type claimQuarantine struct {
+	until                   time.Time
+	chargedCumulativeAmount string
+	onchainSyncedAt         int64
+}
+
+type claimRejectedError struct {
+	response *x402.SettleResponse
+}
+
+func (e *claimRejectedError) Error() string { return formatFacilitatorFailure("Claim", e.response) }
 
 // submitClaim sends a single claim batch to the facilitator.
 func (m *BatchSettlementChannelManager) submitClaim(ctx context.Context, claims []batchsettlement.BatchSettlementVoucherClaim) (*ClaimResult, error) {
@@ -699,12 +960,26 @@ func (m *BatchSettlementChannelManager) submitClaim(ctx context.Context, claims 
 		}
 		claim.ClaimAuthorizerSignature = evm.BytesToHex(sig)
 	}
-	resp, err := m.facilitatorSettle(ctx, claim.ToMap())
+	resp, err := m.facilitatorSettle(ctx, claim.ToMap(), "")
 	if err != nil {
+		var settleErr *x402.SettleError
+		if errors.As(err, &settleErr) && settleErr.ErrorReason != "" {
+			return nil, &claimRejectedError{
+				response: &x402.SettleResponse{
+					Success:      false,
+					ErrorReason:  settleErr.ErrorReason,
+					ErrorMessage: settleErr.ErrorMessage,
+					Payer:        settleErr.Payer,
+					Transaction:  settleErr.Transaction,
+					Network:      settleErr.Network,
+					Extra:        settleErr.Extra,
+				},
+			}
+		}
 		return nil, err
 	}
 	if !resp.Success {
-		return nil, fmt.Errorf("%s", formatFacilitatorFailure("Claim", resp))
+		return nil, &claimRejectedError{response: resp}
 	}
 	return &ClaimResult{Vouchers: len(claims), Transaction: resp.Transaction}, nil
 }
@@ -796,7 +1071,7 @@ func (m *BatchSettlementChannelManager) refundChannel(ctx context.Context, targe
 		}
 	}
 
-	resp, err := m.facilitatorSettle(ctx, refund.ToMap())
+	resp, err := m.facilitatorSettle(ctx, refund.ToMap(), target.ChannelConfig.ReceiverAuthorizer)
 	if err != nil {
 		return nil, fmt.Errorf("refund settle for %s: %w", normalizedId, err)
 	}
@@ -884,16 +1159,17 @@ func (m *BatchSettlementChannelManager) buildSettlePaymentPayloadMap() map[strin
 
 // facilitatorSettle marshals the (payload, requirements) pair this manager uses
 // for its claim/settle/refund calls and forwards them to the facilitator.
-func (m *BatchSettlementChannelManager) facilitatorSettle(ctx context.Context, payloadMap map[string]interface{}) (*x402.SettleResponse, error) {
+func (m *BatchSettlementChannelManager) facilitatorSettle(ctx context.Context, payloadMap map[string]interface{}, receiverAuthorizer string) (*x402.SettleResponse, error) {
+	requirements := m.requirementsMap(receiverAuthorizer)
 	payloadBytes, err := json.Marshal(map[string]interface{}{
 		"x402Version": 2,
 		"payload":     payloadMap,
-		"accepted":    m.requirementsMap(),
+		"accepted":    requirements,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal payload: %w", err)
 	}
-	requirementsBytes, err := json.Marshal(m.requirementsMap())
+	requirementsBytes, err := json.Marshal(requirements)
 	if err != nil {
 		return nil, fmt.Errorf("marshal requirements: %w", err)
 	}
@@ -902,7 +1178,11 @@ func (m *BatchSettlementChannelManager) facilitatorSettle(ctx context.Context, p
 
 // requirementsMap returns the minimal PaymentRequirements shape used for the
 // manager's own facilitator calls.
-func (m *BatchSettlementChannelManager) requirementsMap() map[string]interface{} {
+func (m *BatchSettlementChannelManager) requirementsMap(receiverAuthorizer string) map[string]interface{} {
+	extra := map[string]interface{}{}
+	if receiverAuthorizer != "" {
+		extra["receiverAuthorizer"] = receiverAuthorizer
+	}
 	return map[string]interface{}{
 		"scheme":            batchsettlement.SchemeBatched,
 		"network":           string(m.network),
@@ -910,6 +1190,6 @@ func (m *BatchSettlementChannelManager) requirementsMap() map[string]interface{}
 		"amount":            "0",
 		"payTo":             m.receiver,
 		"maxTimeoutSeconds": 0,
-		"extra":             map[string]interface{}{},
+		"extra":             extra,
 	}
 }

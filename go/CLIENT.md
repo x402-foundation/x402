@@ -240,23 +240,23 @@ Hooks allow you to run custom logic during payment creation.
 ### Available Hooks
 
 ```go
-client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationResult, error) {
+client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
     // Called before payment creation
-    // Can abort by returning: &BeforePaymentCreationResult{Abort: true, Reason: "..."}
-    fmt.Printf("Creating payment for %s\n", ctx.Requirements.Network)
+    // Can abort by returning: &x402.BeforePaymentCreationHookResult{Abort: true, Reason: "..."}
+    fmt.Printf("Creating payment for %s\n", ctx.SelectedRequirements.GetNetwork())
     return nil, nil
 })
 
-client.OnAfterPaymentCreation(func(ctx x402.PaymentCreationResultContext) error {
+client.OnAfterPaymentCreation(func(ctx x402.PaymentCreatedContext) error {
     // Called after successful payment creation
     // Use for logging, metrics, etc.
-    fmt.Printf("Payment created: %d bytes\n", len(ctx.PayloadBytes))
+    fmt.Printf("Payment created: %s on %s\n", ctx.Payload.GetScheme(), ctx.Payload.GetNetwork())
     return nil
 })
 
-client.OnPaymentCreationFailure(func(ctx x402.PaymentCreationFailureContext) (*x402.PaymentCreationFailureResult, error) {
+client.OnPaymentCreationFailure(func(ctx x402.PaymentCreationFailureContext) (*x402.PaymentCreationFailureHookResult, error) {
     // Called when payment creation fails
-    // Can recover by returning: &PaymentCreationFailureResult{Recovered: true, Payload: ...}
+    // Can recover by returning: &x402.PaymentCreationFailureHookResult{Recovered: true, Payload: ...}
     fmt.Printf("Payment failed: %v\n", ctx.Error)
     return nil, nil
 })
@@ -266,18 +266,18 @@ client.OnPaymentCreationFailure(func(ctx x402.PaymentCreationFailureContext) (*x
 
 **Logging:**
 ```go
-client.OnAfterPaymentCreation(func(ctx PaymentCreationResultContext) error {
-    log.Printf("Payment created for %s: %s", ctx.Requirements.Network, ctx.Requirements.Scheme)
+client.OnAfterPaymentCreation(func(ctx x402.PaymentCreatedContext) error {
+    log.Printf("Payment created for %s: %s", ctx.SelectedRequirements.GetNetwork(), ctx.SelectedRequirements.GetScheme())
     return nil
 })
 ```
 
 **Metrics:**
 ```go
-client.OnAfterPaymentCreation(func(ctx PaymentCreationResultContext) error {
+client.OnAfterPaymentCreation(func(ctx x402.PaymentCreatedContext) error {
     metrics.IncrementCounter("payments.created", map[string]string{
-        "network": string(ctx.Requirements.Network),
-        "scheme": ctx.Requirements.Scheme,
+        "network": ctx.SelectedRequirements.GetNetwork(),
+        "scheme": ctx.SelectedRequirements.GetScheme(),
     })
     return nil
 })
@@ -285,10 +285,10 @@ client.OnAfterPaymentCreation(func(ctx PaymentCreationResultContext) error {
 
 **Aborting Payments:**
 ```go
-client.OnBeforePaymentCreation(func(ctx PaymentCreationContext) (*BeforePaymentCreationResult, error) {
+client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
     // Don't pay for resources over a certain price
-    if exceedsLimit(ctx.Requirements.Amount) {
-        return &BeforePaymentCreationResult{
+    if exceedsLimit(ctx.SelectedRequirements.GetAmount()) {
+        return &x402.BeforePaymentCreationHookResult{
             Abort: true,
             Reason: "Price exceeds user limit",
         }, nil
@@ -308,8 +308,8 @@ evmSigner, _ := evmsigners.NewClientSignerFromPrivateKey(evmKey)
 svmSigner, _ := svmsigners.NewClientSignerFromPrivateKey(svmKey)
 
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(evmSigner)).
-    Register("solana:*", svm.NewExactEvmScheme(svmSigner))
+    Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil)).
+    Register("solana:*", svm.NewExactSvmScheme(svmSigner))
 ```
 
 ### Custom HTTP Transport
@@ -417,7 +417,7 @@ func (c *x402HTTPClient) DoWithPayment(ctx context.Context, req *http.Request) (
 ```go
 // Error: "no client registered for network eip155:1 and scheme exact"
 // Solution: Register the mechanism
-client.Register("eip155:1", evm.NewExactEvmScheme(signer))
+client.Register("eip155:1", evm.NewExactEvmScheme(signer, nil))
 ```
 
 **Invalid Signer:**
@@ -442,7 +442,7 @@ if err != nil {
 Use hooks to implement custom error recovery:
 
 ```go
-client.OnPaymentCreationFailure(func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureResult, error) {
+client.OnPaymentCreationFailure(func(ctx x402.PaymentCreationFailureContext) (*x402.PaymentCreationFailureHookResult, error) {
     // Log error
     log.Printf("Payment failed: %v", ctx.Error)
     
@@ -470,7 +470,7 @@ signer, _ := evmsigners.NewClientSignerFromPrivateKey(os.Getenv("PRIVATE_KEY"))
 ✅ **Do** use wildcards for simplicity:
 
 ```go
-client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### 3. Reuse HTTP Clients
@@ -535,9 +535,9 @@ Complete examples are available in [`examples/go/clients/`](../examples/go/clien
 
 ```go
 // If server requires eip155:84532, client needs:
-client.Register("eip155:84532", evm.NewExactEvmScheme(signer))
+client.Register("eip155:84532", evm.NewExactEvmScheme(signer, nil))
 // OR
-client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Signature Verification Fails
@@ -601,7 +601,7 @@ func TestClientRegistration(t *testing.T) {
     signer, _ := evmsigners.NewClientSignerFromPrivateKey(testKey)
     
     client := x402.Newx402Client().
-        Register("eip155:*", evm.NewExactEvmScheme(signer))
+        Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
     
     // Test client behavior
 }
@@ -624,7 +624,7 @@ client.RegisterV1("base-sepolia", evmv1.NewExactEvmSchemeV1(signer))
 
 **V2:**
 ```go
-client.Register("eip155:84532", evm.NewExactEvmScheme(signer))
+client.Register("eip155:84532", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Network Identifiers
@@ -638,7 +638,7 @@ V2 clients can support both protocols:
 
 ```go
 client.
-    Register("eip155:*", evm.NewExactEvmScheme(signer)).      // V2
+    Register("eip155:*", evm.NewExactEvmScheme(signer, nil)).      // V2
     RegisterV1("base-sepolia", evmv1.NewExactEvmSchemeV1(signer)) // V1 fallback
 ```
 

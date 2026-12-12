@@ -118,6 +118,44 @@ describe("resolveProtocolLayout", () => {
     );
   });
 
+  describe("protocol instruction fee-payer isolation", () => {
+    const OTHER = "Other11111111111111111111111111111111111111";
+    const transferWith = (...accounts: string[]) =>
+      ix(TOKEN_PROGRAM_ADDRESS, [12, 0, 0, 0, 0, 0, 0, 0, 0, 6], accounts);
+    const transferAccounts = [SETUP, OTHER, FINISH];
+
+    it.each([
+      [
+        "a transfer with the fee payer as an extra signer account",
+        [limit, price, transferWith(...transferAccounts, OTHER, FEE_PAYER)],
+      ],
+      [
+        "a transfer whose authority is the fee payer",
+        [limit, price, transferWith(...transferAccounts, FEE_PAYER)],
+      ],
+      [
+        "a memo listing the fee payer",
+        [...protocol, ix(MEMO_PROGRAM_ADDRESS, [0x61], [FEE_PAYER])],
+      ],
+      [
+        "a duplicate memo listing the fee payer",
+        [...protocol, memo, ix(MEMO_PROGRAM_ADDRESS, [0x61], [FEE_PAYER])],
+      ],
+      [
+        "a compute limit listing the fee payer",
+        [ix(COMPUTE_BUDGET_PROGRAM_ADDRESS, [2, 0, 0, 0, 0], [FEE_PAYER]), price, transfer],
+      ],
+    ])("rejects %s", (_name, instructions) => {
+      expect(reason(layout(instructions))).toBe(Errors.ErrFeePayerTransferringFunds);
+    });
+
+    it("accepts a transfer with an extra account that is not the fee payer", () => {
+      expect(
+        reason(layout([limit, price, transferWith(...transferAccounts, OTHER, OTHER)])),
+      ).toBeUndefined();
+    });
+  });
+
   it("finds protocol instructions regardless of guard placement", () => {
     const result = layout([guard, limit, guard, price, transfer, guard, memo]);
     expect(result).toMatchObject({ memoCount: 1 });
