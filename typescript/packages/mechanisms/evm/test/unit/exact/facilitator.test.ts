@@ -2621,14 +2621,14 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
   });
 
-  describe("non-canonical required amount", () => {
+  describe("required amount validation", () => {
     const amounts = ["1e4", "10000.0", "0x2710", "0.01", "1_000", "+1000", " 1000 "];
 
-    async function signedPayload(assetTransferMethod?: "permit2") {
+    async function signedPayload(assetTransferMethod?: "permit2", amount = "1000") {
       const requirements: PaymentRequirements = {
         scheme: "exact",
         network: "eip155:84532",
-        amount: "1000",
+        amount,
         asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
         payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
         maxTimeoutSeconds: 300,
@@ -2673,6 +2673,20 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const result = await facilitator.settle(fullPayload, { ...requirements, amount });
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe("invalid_exact_evm_required_amount");
+    });
+
+    it("rejects a one-unit Permit2 underpayment above Number.MAX_SAFE_INTEGER", async () => {
+      const permitted = 2n ** 53n;
+      const { requirements, fullPayload } = await signedPayload("permit2", permitted.toString());
+
+      const result = await facilitator.settle(fullPayload, {
+        ...requirements,
+        amount: (permitted + 1n).toString(),
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("permit2_amount_mismatch");
+      expect(mockFacilitatorSigner.writeContract).not.toHaveBeenCalled();
     });
   });
 });
