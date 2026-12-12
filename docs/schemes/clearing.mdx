@@ -1,0 +1,151 @@
+---
+title: "Clearing"
+description: "Offchain micropayments settled through Base's clearing operator with netted onchain epoch closes. Available on Base (EVM)."
+---
+
+The `clearing` scheme settles payments offchain through Base's clearing operator using dual-epoch EIP-712 states. The operator nets payments across payers and posts epoch closes onchain every 60 seconds. It uses the `upfront` payment flow — the operator commits the payment before the resource handler runs.
+
+Use `clearing` for high-frequency micropayments on Base where you want low per-request latency without waiting for individual onchain transactions.
+
+### How It Works
+
+1. **Deposit:** the buyer funds a positive spendable balance in the deployment's settlement contract by approving USDC and calling `deposit(amount)`.
+2. **Prepare:** the client calls the clearing operator's `POST /v1/payments:prepare` to get dual-epoch EIP-712 typed data.
+3. **Sign:** the client signs both the current-epoch and fallback next-epoch states with EIP-712.
+4. **Pay:** the signed pay request is forwarded to the operator, which countersigns and returns a receipt.
+5. **Settle:** the operator nets payments across payers and posts epoch closes onchain every ~60 seconds.
+6. **Receipt:** the operator returns a Merkle-opening receipt (`entryReceipt`) that the resource server verifies before serving the response.
+
+### Testnet Setup (Base Sepolia)
+
+Before paying through `clearing`, the buyer wallet must hold a positive spendable balance in the deployment's settlement contract:
+
+1. Fund the wallet with Base Sepolia ETH for gas ([Base network faucets](https://docs.base.org/chain/network-faucets)) and Base Sepolia USDC ([Circle testnet faucet](https://faucet.circle.com)).
+2. Approve at least 1 USDC and call `deposit(uint64 amount)` (minimum 1 USDC, which credits `msg.sender`) on the settlement contract returned by `GET /v1/deployment` (see the [Base Micropayments quickstart](https://sepolia.micropayments.base.org/docs/quickstart.md)).
+3. Wait until `GET /v1/accounts/<address>` reports a positive `open.spendable` balance (typically 1–2 minutes).
+
+### Server Setup
+
+Register `ClearingEvmScheme` with a resource server and protect routes with `scheme: "clearing"`.
+
+```typescript
+import { x402ResourceServer } from "@x402/core/server";
+import { paymentMiddleware } from "@x402/express";
+import { ClearingEvmScheme, fetchClearingDeployment } from "@x402/base/clearing/server";
+
+const deployment = await fetchClearingDeployment("eip155:84532");
+
+const server = new x402ResourceServer(facilitatorClient).register(
+  deployment.network,
+  new ClearingEvmScheme(deployment),
+);
+
+app.use(paymentMiddleware({
+  "GET /quote": {
+    accepts: {
+      scheme: "clearing",
+      price: "$0.001",
+      network: deployment.network,
+      payTo: "0xYourEvmAddress",
+    },
+    description: "Price quote",
+    mimeType: "application/json",
+  },
+}, server));
+
+app.get("/quote", (req, res) => {
+  res.json({ price: 42.0 });
+});
+```
+
+`ClearingEvmScheme` on the resource server pins the deployment and verifies the payer signature and operator countersigned `entryReceipt` (`cumulative >= amount`) in `onAfterSettle` before the resource handler executes, failing closed on missing or invalid receipts.
+
+<Callout type="info">
+Manual `onAfterSettle` hooks registered on `x402ResourceServer` execute before scheme hooks. Side-effecting hooks (such as granting reusable access) should run in the handler or after scheme validation.
+</Callout>
+
+### Client Setup
+
+Register `ClearingEvmScheme` with an `x402Client` and use it with any x402-wrapped HTTP client.
+
+```typescript
+import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { ClearingEvmScheme, fetchClearingDeployment } from "@x402/base/clearing/client";
+
+const signer = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
+
+// Defaults to the canonical Base Sepolia operator URL.
+// Pass { operatorUrl } to override for dev/staging.
+const deployment = await fetchClearingDeployment("eip155:84532");
+
+const client = new x402Client().register(
+  deployment.network,
+  new ClearingEvmScheme({
+    signer,
+    deployment,
+    maxPerPayment: "10000", // atomic cap covering amount + operator fee ($0.01 USDC)
+  }),
+);
+
+const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+const res = await fetchWithPayment("https://api.example.com/quote");
+```
+
+#### Preferring `clearing` over `exact`
+
+When a seller advertises both `exact` (authorization flow) and `clearing` (upfront flow), register a policy to prefer `clearing`:
+
+```typescript
+client.registerPolicy((_version, accepts) => {
+  const clearing = accepts.filter(a => a.scheme === "clearing");
+  return clearing.length > 0 ? clearing : accepts;
+});
+```
+
+### Configuration
+
+#### `ClearingClientConfig`
+
+| Option | Type | Required | Description |
+|--------|------|----------|-------------|
+| `signer` | `ClientEvmSigner` | ✅ | EVM signer providing `address` and EIP-712 `signTypedData`. |
+| `maxPerPayment` | `bigint \| string` | ✅ | Maximum spend per payment in atomic USDC units, inclusive of the operator fee. |
+| `deployment` | `ClearingDeployment` | — | Single pinned operator deployment. |
+| `deployments` | `Record<Network, ClearingDeployment>` | — | Pinned deployments keyed by CAIP-2 network. Use instead of `deployment` for multi-network clients. |
+| `operatorUrl` | `string` | — | Operator base URL override for dev/staging. Defaults to `CLEARING_CANONICAL_OPERATOR_URLS[network]`. |
+| `accessKey` | `string \| () => string \| Promise<string>` | — | Static access key or async supplier sent as `Micropayments-Key`. |
+| `inFlightLimitMs` | `number` | — | Milliseconds before an unanswered payment becomes unresolved. Default: `60000`. |
+| `operatorTimeoutMs` | `number` | — | HTTP timeout for operator requests. Default: `15000`. |
+| `onReceiptError` | `(error: Error, requestDigest: string) => void` | — | Callback invoked when a settled response carries an invalid or missing operator receipt. |
+
+`maxPerPayment` caps `amount + fee`. If `@x402/core` also configures `maxAmountPerPayment` via spend controls, the tighter cap applies.
+
+#### `operatorUrl` security
+
+Remote `operatorUrl` endpoints must use `https://`. Plain `http://` is permitted only for local loopback development (`localhost`, `127.0.0.1`, `[::1]`).
+
+### In-Flight Payment Behavior
+
+Each buyer key signs sequential cumulative states and runs one payment in flight at a time:
+
+- Non-success responses (including `settlement_pending`) fail closed to unresolved so a retry payload is never attached to a different concurrent request.
+- The client refuses to issue a new payment whose prepared state matches any still-open unresolved authorization.
+- Once 16 open unresolved authorizations exist, signing pauses until reconciliation or epoch expiry frees a slot.
+
+### Operator Deployment
+
+`fetchClearingDeployment(network)` fetches the canonical deployment parameters from the operator's `GET /v1/deployment` endpoint. The canonical operator URL for each network is:
+
+| Network | Operator URL |
+|---------|-------------|
+| `eip155:84532` (Base Sepolia) | `https://sepolia.micropayments.base.org` |
+
+Pass `{ operatorUrl }` as a second argument to `fetchClearingDeployment` to override the operator URL for dev or staging environments.
+
+### See Also
+
+- [Payment schemes overview](/schemes/overview)
+- [Exact](/schemes/exact)
+- [Batch settlement](/schemes/batch-settlement)
+- [SDK Features](/sdk-features)
