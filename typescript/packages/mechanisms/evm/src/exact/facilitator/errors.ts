@@ -25,6 +25,9 @@ export const ErrInvalidRequiredAmount = "invalid_exact_evm_required_amount";
 export const ErrUndeployedSmartWallet = "invalid_exact_evm_payload_undeployed_smart_wallet";
 export const ErrTransactionFailed = "invalid_exact_evm_transaction_failed";
 export const ErrTransferEventMismatch = "invalid_exact_evm_transfer_event_mismatch";
+/** The facilitator's native balance cannot pay the gas for the settlement transaction. */
+export const ErrFacilitatorInsufficientBalance =
+  "invalid_exact_evm_facilitator_insufficient_balance";
 
 // EIP-3009 verify errors
 export const ErrEip3009TokenNameMismatch = "invalid_exact_evm_token_name_mismatch";
