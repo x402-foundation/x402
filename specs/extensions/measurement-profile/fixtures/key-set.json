@@ -1,0 +1,22 @@
+{
+  "keys": [
+    {
+      "kid": "did:web:publisher.example#test-key-1",
+      "crv": "Ed25519",
+      "x": "UOqbJk2fJV4mQfQ7SDM0gf_qdrNxEneyvRp6z-207-8",
+      "kty": "OKP"
+    },
+    {
+      "kid": "did:web:publisher.example#test-key-2",
+      "crv": "Ed25519",
+      "x": "AE87csmUCz3Ufv4Jf1y8Ngb-HoKZHqMB3W_GG0ENU9g",
+      "kty": "OKP"
+    },
+    {
+      "kid": "did:web:correctover.com#x402-census-stress-2026",
+      "crv": "Ed25519",
+      "x": "ACF_IxXEEz-TDmOEVstReL0_21IEx1odELXF1p1T690",
+      "kty": "OKP"
+    }
+  ]
+}

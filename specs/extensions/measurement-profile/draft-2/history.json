@@ -1,0 +1,73 @@
+{
+  "original_revision": "8ff6bb24eed81419ed645285911dc046d0cce34b",
+  "original_fixture_count": 10,
+  "original_files_unchanged": true,
+  "files": [
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/digest-not-canonical.json",
+      "git_blob_sha1": "4d366d66648e4da304cbb2f0533dfc328ee55e50",
+      "bytes": 1764,
+      "sha256": "92e05d1b42e44fc45e452272b388d7eac1f2744914b49618488f4e70490fb5b4"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-not-in-set.json",
+      "git_blob_sha1": "225e465ac697f9078ecec2fe82cc8423b1250c6a",
+      "bytes": 1555,
+      "sha256": "aa5442a733c8ca8c90409581b6b839a106efd20f0c9afa8a5ec6b1827f234fbb"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-not-named.json",
+      "git_blob_sha1": "a8dea804aa641f03734387c23b85d4daa4ba987f",
+      "bytes": 1555,
+      "sha256": "2df888fbf478690bcdca7267716ce476f751ca90337a382dc7ab669ff2e3c641"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-set.json",
+      "git_blob_sha1": "e77f60b38d9fc3b9d7ee347b6d35b15fb7256c9f",
+      "bytes": 353,
+      "sha256": "03ebf74e43187570d4e4391d13883c6f56e0a460a6fb527ceebe1beb809ff2b9"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/mislabelled-check.json",
+      "git_blob_sha1": "120a3f75441dc1e1dc2ac4c499e0d1abc32f3634",
+      "bytes": 1575,
+      "sha256": "bd398d2ea04b6e9c8ef14b19b94751e35bc33d0832227c36a978faf03b9cd4e6"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/overclaiming-record.json",
+      "git_blob_sha1": "58341ca6b95233272b313d74796e18e7e427fb46",
+      "bytes": 1650,
+      "sha256": "16aa2d14d8bb6a8beb5095c60d20f48844504f458ba2a3f7204d9d7e78cfba73"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/pass-not-measured.json",
+      "git_blob_sha1": "82ef7e1d6dc56425580463f752d139ac9ddf0ecb",
+      "bytes": 1678,
+      "sha256": "03c3f1c0ee22501f7bdfe915ec5ac1d35d252ef52ae99a91c5b640b1a2db31bd"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/population-not-pinned.json",
+      "git_blob_sha1": "0e330eefc82603f853688b243c6fa479fff4397a",
+      "bytes": 1488,
+      "sha256": "5ec82db416669bf5797942ff7a7fee51e2c44493a3dc97c7cd201adeef4289bc"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/population-undated.json",
+      "git_blob_sha1": "969e9681bc2f18685c83741a7c50d566cf7c6cfc",
+      "bytes": 1509,
+      "sha256": "d495925068366a0b5c86b264f2bfeb4ea678740d3cbba6a800ebccd56ca6fe38"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/undefined-check.json",
+      "git_blob_sha1": "be6c02997a6d7d959952d985a5947dc5eb0a15dd",
+      "bytes": 1620,
+      "sha256": "c96b8989008a1bc8cfe4c5ca10c4ff5694adbd1b38d5c24eec8db48fac8bba23"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/wrong-key-named.json",
+      "git_blob_sha1": "60085256bbba2a3689a942bf779875b7730cea6a",
+      "bytes": 1645,
+      "sha256": "b29e49029985f60af97d53185859b5fd97c8089365c31a3f22880521f15905b6"
+    }
+  ]
+}
