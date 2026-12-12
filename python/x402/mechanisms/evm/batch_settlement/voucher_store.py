@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from .storage.channel import Channel, ChannelStorage
-from .types import BatchSettlementVoucherManager
+from .types import BatchSettlementVoucherManager, ChannelStateExtra
 
 MIN_PENDING_TTL_MS = 5_000
 MAX_PENDING_TTL_MS = 10 * 60 * 1000
@@ -72,16 +72,14 @@ def channel_state_extra(
     channel: Channel, charged_cumulative_amount: str | None = None
 ) -> dict[str, Any]:
     """Convert a stored channel into the public response snapshot shape."""
-    out: dict[str, Any] = {
-        "channelId": channel.channel_id,
-        "balance": channel.balance,
-        "totalClaimed": channel.total_claimed,
-        "withdrawRequestedAt": channel.withdraw_requested_at,
-        "refundNonce": str(channel.refund_nonce),
-    }
-    if charged_cumulative_amount is not None:
-        out["chargedCumulativeAmount"] = charged_cumulative_amount
-    return out
+    return ChannelStateExtra(
+        channel_id=channel.channel_id,
+        balance=channel.balance,
+        total_claimed=channel.total_claimed,
+        withdraw_requested_at=channel.withdraw_requested_at,
+        refund_nonce=str(channel.refund_nonce),
+        charged_cumulative_amount=charged_cumulative_amount,
+    ).to_dict()
 
 
 def payment_response_extra(

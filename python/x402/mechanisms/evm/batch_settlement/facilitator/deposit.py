@@ -51,7 +51,7 @@ from ..errors import (
     ERR_WITHDRAWAL_PENDING,
 )
 from ..receipt_events import DepositedEvent, find_channel_events
-from ..types import ChannelState, DepositPayload
+from ..types import ChannelState, ChannelStateExtra, DepositPayload
 from ..utils import coerce_bytes32
 from .delegated_auth import (
     DelegatedDepositBinding,
@@ -544,13 +544,13 @@ def settle_deposit(
                 payer=payer,
                 amount=deposit.amount,
                 extra={
-                    "channelState": {
-                        "channelId": voucher.channel_id,
-                        "balance": str(deposited),
-                        "totalClaimed": str(verified_extra.get("totalClaimed", "0")),
-                        "withdrawRequestedAt": int(verified_extra.get("withdrawRequestedAt", 0)),
-                        "refundNonce": str(verified_extra.get("refundNonce", "0")),
-                    }
+                    "channelState": ChannelStateExtra(
+                        channel_id=voucher.channel_id,
+                        balance=str(deposited),
+                        total_claimed=str(verified_extra.get("totalClaimed", "0")),
+                        withdraw_requested_at=int(verified_extra.get("withdrawRequestedAt", 0)),
+                        refund_nonce=str(verified_extra.get("refundNonce", "0")),
+                    ).to_dict(),
                 },
             )
 

@@ -222,11 +222,10 @@ class InMemoryChannelStorage:
 
 
 def raise_withdraw_requested_at(storage: ChannelStorage, channel_id: str, at: int) -> None:
-    """Raise an existing row's ``withdraw_requested_at`` to ``at`` and advance ``onchain_synced_at``.
+    """Raise ``withdraw_requested_at`` to ``at`` and advance ``onchain_synced_at``.
 
-    Advancing ``onchain_synced_at`` prevents earlier in-flight verify snapshots from clobbering
-    the mirrored withdrawal. A missing row, a non-positive ``at``, or an equal or later stored
-    value is left unchanged.
+    Older snapshots cannot clobber the mirrored withdrawal. No-op when the row is
+    missing, ``at`` is not positive, or the stored timestamp is already at least ``at``.
     """
     if at <= 0:
         return
