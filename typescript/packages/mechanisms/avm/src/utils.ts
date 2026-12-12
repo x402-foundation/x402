@@ -9,7 +9,12 @@ import {
   decodeTransaction as decodeUnsignedTxn,
   decodeSignedTransaction as decodeSignedTxn,
 } from "@algorandfoundation/algokit-utils/transact";
-import { isValidAddress } from "@algorandfoundation/algokit-utils/common";
+import {
+  arrayEqual,
+  decodeMsgpack,
+  isValidAddress,
+  stringToBytes,
+} from "@algorandfoundation/algokit-utils/common";
 import type { Network } from "@x402/core/types";
 import { ALGORAND_MAINNET_CAIP2, ALGORAND_TESTNET_CAIP2 } from "./constants";
 
@@ -229,6 +234,26 @@ export function getTransactionId(signedTxnBytes: Uint8Array): string {
   return signedTxn.txn.txId();
 }
 
+const PQSIG_KEY = stringToBytes("pqsig");
+
+/**
+ * True when the encoded signed transaction map contains `pqsig`.
+ *
+ * The signed-transaction decoder omits that key, so a Falcon signature is not on the decoded object.
+ *
+ * @param signedTxnBytes - Signed transaction bytes
+ * @returns True if the raw msgpack map has a `pqsig` key
+ */
+export function hasPqsig(signedTxnBytes: Uint8Array): boolean {
+  const encoded = decodeMsgpack(signedTxnBytes);
+  for (const key of encoded.keys()) {
+    if (key instanceof Uint8Array && arrayEqual(key, PQSIG_KEY)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Checks if a signed transaction has a valid signature
  *
@@ -238,7 +263,10 @@ export function getTransactionId(signedTxnBytes: Uint8Array): string {
 export function hasSignature(signedTxnBytes: Uint8Array): boolean {
   const signedTxn = decodeSignedTxn(signedTxnBytes);
   return (
-    signedTxn.sig !== undefined || signedTxn.lsig !== undefined || signedTxn.msig !== undefined
+    signedTxn.sig !== undefined ||
+    signedTxn.lsig !== undefined ||
+    signedTxn.msig !== undefined ||
+    hasPqsig(signedTxnBytes)
   );
 }
 

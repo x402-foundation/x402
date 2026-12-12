@@ -32,20 +32,57 @@ import {
   toClientAvmSigner,
 } from "../../src";
 import type { PaymentRequirements } from "@x402/core/types";
-import { decodeAddress } from "@algorandfoundation/algokit-utils/common";
+import {
+  decodeAddress,
+  decodeMsgpack,
+  encodeMsgpack,
+  stringToBytes,
+} from "@algorandfoundation/algokit-utils/common";
 import {
   Transaction,
   groupTransactions,
   encodeTransactionRaw,
   encodeSignedTransaction,
+  decodeTransaction as decodeTxn,
 } from "@algorandfoundation/algokit-utils/transact";
 import { AlgorandClient } from "@algorandfoundation/algokit-utils/algorand-client";
+import type { ClientAvmSigner } from "../../src";
 
 const CLIENT_KEY =
   "mZHHvLfOqJrIxIMTYPFdGWxfZy1MtaT3J6aJny+4yW1jkF6o6oKpKU7m5JfNdghc26oLTvRnEEBkDjY14WU3Cw==";
 const FACIL_KEY =
   "4f3r4kJFn4a1l7ZdHdKQ6S9NSfXs2-8TRIKRwFiBLU4TPTtroT7kFdGQlQ0QryHbYq3AlGpDx6NlNnZOFg8yGw==";
 const PAY_TO = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY5HFKQ";
+
+/** Signed-transaction bytes with a Falcon-1024 `pqsig` envelope and no ed25519 sig. */
+function attachPqsig(unsignedTxn: Uint8Array): Uint8Array {
+  const wrapped = encodeSignedTransaction({ txn: decodeTxn(unsignedTxn) });
+  const map = decodeMsgpack(wrapped);
+  map.set(
+    stringToBytes("pqsig"),
+    new Map<Uint8Array, Uint8Array>([
+      [stringToBytes("sch"), stringToBytes("f1")],
+      [stringToBytes("sig"), new Uint8Array([1])],
+    ]),
+  );
+  return encodeMsgpack(map);
+}
+
+function cachedTestNetClient(): AlgorandClient {
+  return AlgorandClient.testNet().setSuggestedParamsCache(
+    {
+      consensusVersion: "test",
+      fee: 0n,
+      flatFee: false,
+      firstValid: 1000n,
+      lastValid: 2000n,
+      genesisHash: new Uint8Array(Buffer.from(ALGORAND_TESTNET_GENESIS_HASH, "base64")),
+      genesisId: "testnet-v1.0",
+      minFee: 1000n,
+    },
+    new Date(Date.now() + 60_000),
+  );
+}
 
 describe("@x402/avm", () => {
   describe("ExactAvmScheme paymentFlows", () => {
@@ -263,6 +300,62 @@ describe("@x402/avm", () => {
       expect(payload.paymentIndex).toBe(1);
     });
 
+    it("prices an ed25519 sponsored group at two base fees", async () => {
+      const clientSigner = toClientAvmSigner(CLIENT_KEY);
+      const facilitator = toClientAvmSigner(FACIL_KEY);
+      const scheme = new ExactAvmClientScheme(clientSigner, {
+        algorandClient: cachedTestNetClient(),
+      });
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: ALGORAND_TESTNET_CAIP2,
+        asset: USDC_TESTNET_ASA_ID,
+        amount: "1000",
+        payTo: PAY_TO,
+        maxTimeoutSeconds: 3600,
+        extra: { feePayer: facilitator.address },
+      };
+
+      const result = await scheme.createPaymentPayload(2, requirements);
+      const payload = result.payload as { paymentGroup: string[] };
+      const feeTxn = decodeTxn(decodeTransaction(payload.paymentGroup[0]!));
+      expect(feeTxn.fee).toBe(2000n);
+    });
+
+    it("prices a Falcon pqsig payer at the base fee plus two extra base fees", async () => {
+      const payer = toClientAvmSigner(CLIENT_KEY);
+      const facilitator = toClientAvmSigner(FACIL_KEY);
+      const falcon: ClientAvmSigner = {
+        address: payer.address,
+        signTransactions: async (txns, indexesToSign) =>
+          txns.map((txn, i) => {
+            if (indexesToSign && !indexesToSign.includes(i)) {
+              return null;
+            }
+            return attachPqsig(txn);
+          }),
+      };
+      const scheme = new ExactAvmClientScheme(falcon, {
+        algorandClient: cachedTestNetClient(),
+      });
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: ALGORAND_TESTNET_CAIP2,
+        asset: USDC_TESTNET_ASA_ID,
+        amount: "1000",
+        payTo: PAY_TO,
+        maxTimeoutSeconds: 3600,
+        extra: { feePayer: facilitator.address },
+      };
+
+      const result = await scheme.createPaymentPayload(2, requirements);
+      const payload = result.payload as { paymentGroup: string[]; paymentIndex: number };
+      const feeTxn = decodeTxn(decodeTransaction(payload.paymentGroup[0]!));
+      expect(payload.paymentIndex).toBe(1);
+      expect(feeTxn.fee).toBe(4000n);
+      expect(hasSignature(decodeTransaction(payload.paymentGroup[1]!))).toBe(true);
+    });
+
     it(
       "creates a non-sponsored payment payload and resolves numeric asset ids",
       { timeout: 20000 },
@@ -394,6 +487,33 @@ describe("@x402/avm", () => {
         }),
       });
       expect(hasSignature(emptySig)).toBe(false);
+    });
+
+    it("accepts a Falcon-1024 pqsig when the decoder drops it", () => {
+      const payer = toClientAvmSigner(CLIENT_KEY);
+      const pqsigTxn = attachPqsig(
+        encodeTransactionRaw(
+          new Transaction({
+            type: "axfer",
+            sender: decodeAddress(payer.address),
+            fee: 0n,
+            firstValid: 1000n,
+            lastValid: 2000n,
+            genesisHash: Buffer.from(ALGORAND_TESTNET_GENESIS_HASH, "base64"),
+            genesisId: "testnet-v1.0",
+            assetTransfer: {
+              assetId: BigInt(USDC_TESTNET_ASA_ID),
+              amount: 1000n,
+              receiver: decodeAddress(PAY_TO),
+            },
+          }),
+        ),
+      );
+      const decoded = decodeSignedTransaction(encodeTransaction(pqsigTxn));
+      expect(decoded.sig).toBeUndefined();
+      expect(decoded.lsig).toBeUndefined();
+      expect(decoded.msig).toBeUndefined();
+      expect(hasSignature(pqsigTxn)).toBe(true);
     });
   });
 });
