@@ -230,7 +230,13 @@ class x402HTTPAdapter(HTTPAdapter):
         except ResponseBodyTooLargeError:
             raise
         except Exception as e:
-            raise PaymentError(f"Failed to handle payment: {type(e).__name__}: {e}") from e
+            detail = str(e)
+            label = type(e).__name__
+            if detail.strip():
+                message = f"Failed to handle payment: {label}: {detail}"
+            else:
+                message = f"Failed to handle payment: {label}"
+            raise PaymentError(message) from e
 
 
 def x402_http_adapter(
