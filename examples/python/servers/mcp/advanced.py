@@ -16,9 +16,9 @@ import sys
 from typing import Any
 
 from dotenv import load_dotenv
-from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import CallToolResult
 
+from mcp_adapter import Context, call_paid_tool, create_server, run_sse
 from x402.http import FacilitatorConfig, HTTPFacilitatorClientSync
 from x402.mcp import (
     MCPToolResult,
@@ -55,35 +55,14 @@ def get_weather_data(city: str) -> dict[str, Any]:
     return {"city": city, "weather": weather, "temperature": temperature}
 
 
-def call_paid_tool(
-    paid_tool: Any,
-    tool_name: str,
-    arguments: dict[str, Any],
-    ctx: Context,
-) -> CallToolResult:
-    """Call a sync payment wrapper from a FastMCP tool.
-
-    ``extra["_meta"]`` carries the payment payload from the request metadata.
-    """
-    request_meta = ctx.request_context.meta
-    meta = dict(request_meta.model_extra or {}) if request_meta is not None else {}
-    result = paid_tool(arguments, {"_meta": meta, "toolName": tool_name})
-    return CallToolResult(
-        content=result.content,
-        isError=result.is_error,
-        structuredContent=result.structured_content,
-        _meta=result.meta,
-    )
-
-
 def run_advanced() -> None:
     """Main entry point - demonstrates hooks with payment wrapper using REAL MCP SDK."""
     print("\n Using Payment Wrapper with Hooks and REAL MCP SDK\n")
 
     # ========================================================================
-    # STEP 1: Create REAL MCP server using FastMCP
+    # STEP 1: Create REAL MCP server using the MCP SDK
     # ========================================================================
-    mcp_server = FastMCP("x402-mcp-server-advanced", host="0.0.0.0", port=PORT)
+    mcp_server = create_server("x402-mcp-server-advanced", PORT)
 
     # ========================================================================
     # STEP 2: Set up x402 resource server
@@ -208,4 +187,4 @@ def run_advanced() -> None:
     print("   - ping (free)")
     print(f"\nConnect via SSE: http://localhost:{PORT}/sse\n")
 
-    mcp_server.run(transport="sse")
+    run_sse(mcp_server, PORT)

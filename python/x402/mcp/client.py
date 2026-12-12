@@ -28,6 +28,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
+from importlib.metadata import version
 from typing import Any
 
 from ..client import x402Client, x402ClientSync
@@ -37,6 +38,7 @@ from ..schemas.responses import SettleResponse
 from .constants import MCP_PAYMENT_META_KEY
 from .types import (
     AfterPaymentContext,
+    MCPToolResult,
     PaymentRequiredContext,
     PaymentRequiredError,
     PaymentResponseError,
@@ -106,6 +108,19 @@ class x402MCPSession:
             max_request_timeout_seconds
         )
 
+        # SDK 2.x changed the timeout unit. Custom transports still get timedelta.
+        try:
+            from mcp import ClientSession
+        except ImportError:
+            self._timeout_in_seconds = False
+        else:
+            self._timeout_in_seconds = isinstance(session, ClientSession) and version(
+                "mcp"
+            ).startswith("2.")
+
+    def _session_timeout(self, timeout: timedelta) -> timedelta | float:
+        return timeout.total_seconds() if self._timeout_in_seconds else timeout
+
     async def initialize(self) -> None:
         """Initialize the MCP session."""
         await self._session.initialize()
@@ -141,18 +156,13 @@ class x402MCPSession:
         result = await self._session.call_tool(
             name=name,
             arguments=arguments or {},
-            read_timeout_seconds=probe_timeout,
+            read_timeout_seconds=self._session_timeout(probe_timeout),
         )
 
-        if not result.isError:
-            return self._build_result(result, payment_made=False)
-
-        payment_required = self._extract_payment_required(result)
-        if payment_required is None:
-            return self._build_result(result, payment_made=False)
-
-        if not self._auto_payment:
-            return self._build_result(result, payment_made=False)
+        converted = convert_mcp_result(result)
+        payment_required = self._extract_payment_required(converted)
+        if payment_required is None or not self._auto_payment:
+            return self._build_result(result, converted, payment_made=False)
 
         payment_payload = await self._x402_client.create_payment_payload(payment_required)
         for attempt in range(2):
@@ -166,10 +176,11 @@ class x402MCPSession:
                 name=name,
                 arguments=arguments or {},
                 meta={MCP_PAYMENT_META_KEY: payment_payload.model_dump(by_alias=True)},
-                read_timeout_seconds=paid_timeout,
+                read_timeout_seconds=self._session_timeout(paid_timeout),
             )
-            response = self._build_result(result, payment_made=True)
-            corrective = self._extract_payment_required(result) if result.isError else None
+            converted = convert_mcp_result(result)
+            response = self._build_result(result, converted, payment_made=True)
+            corrective = self._extract_payment_required(converted)
             hook = getattr(self._x402_client, "handle_payment_response", None)
             recovered = None
             if callable(hook):
@@ -178,9 +189,7 @@ class x402MCPSession:
                         PaymentResponseContext(
                             payment_payload=payment_payload,
                             requirements=accepted,
-                            settle_response=extract_payment_response_from_result(
-                                convert_mcp_result(result)
-                            ),
+                            settle_response=extract_payment_response_from_result(converted),
                             payment_required=corrective,
                         )
                     )
@@ -206,13 +215,14 @@ class x402MCPSession:
 
         return response
 
-    def _build_result(self, result: Any, payment_made: bool) -> MCPToolCallResult:
-        """Convert MCP result to MCPToolCallResult."""
-        converted = convert_mcp_result(result)
+    def _build_result(
+        self, result: Any, converted: MCPToolResult, payment_made: bool
+    ) -> MCPToolCallResult:
+        """Keep the raw SDK response alongside its version-independent fields."""
         payment_response = extract_payment_response_from_result(converted)
         return MCPToolCallResult(
             content=list(result.content) if result.content else [],
-            is_error=getattr(result, "isError", False),
+            is_error=converted.is_error,
             payment_response=payment_response
             if payment_response and payment_response.success
             else None,
@@ -221,25 +231,24 @@ class x402MCPSession:
             structured_content=converted.structured_content,
         )
 
-    def _extract_payment_required(self, result: Any) -> Any:
+    def _extract_payment_required(self, result: MCPToolResult) -> Any:
         """Extract PaymentRequired (x402 v1 or v2) from an error result.
 
         Prefers ``structuredContent`` (per spec), falls back to parsing
         ``content[0].text`` as JSON.  Also handles FastMCP-wrapped error
         formats via regex fallback. Version-aware so v1 servers are detected too.
         """
-        # Preferred path: check structuredContent first (per MCP x402 spec)
-        if hasattr(result, "structuredContent") and result.structuredContent:
-            sc = result.structuredContent
-            if isinstance(sc, dict) and "accepts" in sc:
-                pr = _extract_payment_required_from_object(sc)
-                if pr is not None:
-                    return pr
-
-        # Fallback: parse content[].text as JSON
-        if not hasattr(result, "content") or not result.content:
+        if not result.is_error:
             return None
 
+        # Preferred path: check structuredContent first (per MCP x402 spec)
+        sc = result.structured_content
+        if isinstance(sc, dict) and "accepts" in sc:
+            pr = _extract_payment_required_from_object(sc)
+            if pr is not None:
+                return pr
+
+        # Fallback: parse content[].text as JSON
         for item in result.content:
             if not hasattr(item, "text"):
                 continue
