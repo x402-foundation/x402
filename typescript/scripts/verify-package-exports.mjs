@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Verifies that every `"types"` condition target in every workspace package's
- * `package.json` `"exports"` map actually exists on disk, post-build.
+ * `package.json` `"exports"` map exists on disk after the build. Also checks the
+ * top-level runtime entry points of current packages.
  *
  * This is a safety net for build-config changes like `mirror-cjs-dts.mjs`
  * (typescript/scripts/mirror-cjs-dts.mjs): a script or tsup config mistake there could
@@ -108,7 +109,7 @@ function collectTypesTargets(node, inTypesKey = false, found = []) {
 }
 
 /**
- * Verifies one package's `exports.*.types` targets exist on disk. Returns `null`
+ * Verifies a package's type and runtime entry points. Returns `null`
  * (skip) for a package with no `dist` directory at all: a scoped build (e.g. `turbo
  * run build --filter=site...`) only builds a subset of the workspace, so an unbuilt
  * sibling package here is expected, not a missing-types regression. A package that
@@ -121,15 +122,19 @@ function collectTypesTargets(node, inTypesKey = false, found = []) {
  */
 function verifyPackage(packageDir) {
   const pkg = readPackageJson(packageDir)
-  if (!pkg.exports) return []
   if (!existsSync(join(packageDir, 'dist'))) return null
 
   const targets = collectTypesTargets(pkg.exports)
+  if (dirname(packageDir) !== join(TYPESCRIPT_ROOT, 'packages/legacy')) {
+    for (const entry of [pkg.main, pkg.module]) {
+      if (typeof entry === 'string') targets.push(entry)
+    }
+  }
   return targets.filter((target) => !existsSync(join(packageDir, target)))
 }
 
 /**
- * Verifies every workspace package's `exports.*.types` targets.
+ * Verifies workspace packages' entry points.
  *
  * @returns Nothing; prints a report and exits 1 if any target is missing
  */
@@ -155,14 +160,16 @@ function main() {
       missingCount += missing.length
       const name = readPackageJson(packageDir).name
       for (const target of missing) {
-        console.error(`[verify-package-exports] ${name}: missing "${target}" (declared in exports)`)
+        console.error(
+          `[verify-package-exports] ${name}: missing "${target}" (declared in package.json)`,
+        )
       }
     }
   }
 
   if (missingCount > 0) {
     console.error(
-      `[verify-package-exports] ${missingCount} missing types target(s) across ${checkedCount} built package(s) (${skippedCount} unbuilt package(s) skipped).`,
+      `[verify-package-exports] ${missingCount} missing entry point(s) across ${checkedCount} built package(s) (${skippedCount} unbuilt package(s) skipped).`,
     )
     process.exit(1)
   }
@@ -177,7 +184,7 @@ function main() {
   }
 
   console.log(
-    `[verify-package-exports] All exports.*.types targets exist (${checkedCount} built package(s) checked, ${skippedCount} unbuilt package(s) skipped).`,
+    `[verify-package-exports] All checked entry points exist (${checkedCount} built package(s) checked, ${skippedCount} unbuilt package(s) skipped).`,
   )
 }
 
