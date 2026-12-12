@@ -1129,14 +1129,16 @@ class TestErrorHandlingTransport:
 
         transport = x402AsyncTransport(mock_client, mock_transport)
 
-        with pytest.raises(PaymentError, match="Failed to handle payment"):
+        with pytest.raises(PaymentError) as raised:
             await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: Exception: Client error"
 
     @pytest.mark.asyncio
-    async def test_empty_timeout_message_names_exception_type(self):
-        """A timeout whose message is empty still names the exception type."""
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_empty_timeout_message_names_exception_type(self, blank: str):
+        """A blank or whitespace timeout message names only the exception type."""
         mock_client = MagicMock()
-        mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(""))
+        mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(blank))
 
         payment_required = PaymentRequired(
             x402_version=2,
@@ -1152,8 +1154,9 @@ class TestErrorHandlingTransport:
 
         transport = x402AsyncTransport(mock_client, mock_transport)
 
-        with pytest.raises(PaymentError, match="ReadTimeout"):
+        with pytest.raises(PaymentError) as raised:
             await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: ReadTimeout"
 
     @pytest.mark.asyncio
     async def test_should_propagate_payment_error(self):
