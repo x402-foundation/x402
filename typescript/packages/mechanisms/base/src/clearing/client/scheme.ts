@@ -1,0 +1,765 @@
+import type {
+  Network,
+  PaymentPayloadContext,
+  PaymentPayloadResult,
+  PaymentRequirements,
+  SchemeClientHooks,
+  SchemeNetworkClient,
+} from "@x402/core/types";
+import { bytesToHex, hexToBytes } from "viem";
+import { findDefaultAsset } from "@x402/evm";
+import type { ClientEvmSigner } from "@x402/evm";
+import {
+  CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS,
+  CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
+  CLEARING_EMPTY_ROOT,
+  CLEARING_MAX_TIMEOUT_MS,
+  CLEARING_MAX_UNRESOLVED,
+  CLEARING_SCHEME,
+} from "../constants";
+import { payRequestDigest } from "../encoding";
+import { ClearingOperatorClient } from "../operator";
+import { nextStateForRequest, statesEqual } from "../receipt";
+import { buildStateTypedData, recoverStateSigner, validateDeployment } from "../signature";
+import {
+  type ClearingDeployment,
+  type ClearingEntry,
+  type ClearingPayRequest,
+  type ClearingState,
+  type PrepareResponse,
+  type PreviousState,
+  type ResolvedClearingDeployment,
+  decodePayRequestPayload,
+  parseStrictAddress,
+  parseU64String,
+  validateSignatureBytes,
+} from "../types";
+import {
+  type CountersignedState,
+  checkPrepare,
+  checkPrepareEnvelope,
+  countersignedMatchesPrevious,
+  parseRequirements,
+  verifySettlementExtra,
+} from "./checks";
+
+const NON_NEGATIVE_INT_RE = /^[0-9]+$/;
+
+/** Error thrown when a caller starts a new clearing payment while another is still in flight. */
+export class PaymentInFlightError extends Error {
+  /** Remaining milliseconds before the in-flight payment transitions to unresolved. */
+  readonly retryAfterMs: number;
+
+  /**
+   * Creates a `PaymentInFlightError` error instance.
+   *
+   * @param retryAfterMs - Remaining milliseconds before the in-flight lock expires
+   */
+  constructor(retryAfterMs = 0) {
+    super("clearing client: a payment is in flight");
+    this.name = "PaymentInFlightError";
+    this.retryAfterMs = Math.max(0, Math.ceil(retryAfterMs));
+  }
+}
+
+/** Configuration for the EVM `clearing` client scheme. */
+export interface ClearingClientConfig {
+  /** EVM signer providing `address` and EIP-712 `signTypedData` (including domain `salt`). */
+  signer: ClientEvmSigner;
+  /** Single pinned operator deployment (shorthand for single-network clients). */
+  deployment?: ClearingDeployment;
+  /** Pinned operator deployments keyed by CAIP-2 network (e.g. `eip155:84532`). */
+  deployments?: Partial<Record<Network, ClearingDeployment>>;
+  /**
+   * Optional operator base URL override for single-network dev/staging setups.
+   * Defaults to `deployment.operatorUrl` or `CLEARING_CANONICAL_OPERATOR_URLS[network]`.
+   */
+  operatorUrl?: string;
+  /**
+   * Required maximum spend per payment in atomic USDC base units, inclusive of the operator fee.
+   * When `@x402/core` also supplies `context.maxAmountPerPayment`, the smaller cap applies to `amount + fee`.
+   */
+  maxPerPayment: bigint | string;
+  /** Optional static access key or async supplier sent as `Micropayments-Key`. */
+  accessKey?: string | (() => string | Promise<string>);
+  /** Optional custom `fetch` implementation for operator calls. */
+  fetch?: typeof globalThis.fetch;
+  /** Optional maximum milliseconds before an unanswered payment becomes unresolved (default 60,000, must be > 0). */
+  inFlightLimitMs?: number;
+  /** Optional operator HTTP request timeout in milliseconds (default 15,000). */
+  operatorTimeoutMs?: number;
+  /** Optional callback invoked when a settled response carries an invalid or missing operator receipt. */
+  onReceiptError?: (error: Error, requestDigest: `0x${string}`) => void;
+}
+
+/** Counters tracking payment outcomes since client construction. */
+export interface ClearingClientStats {
+  /** Payments whose operator receipt verified. */
+  paid: number;
+  /** Payments taken by the operator whose resource request did not succeed. */
+  chargedNotServed: number;
+  /** Payments that could no longer settle before their outcome was observed. */
+  unknown: number;
+  /** Settled responses whose operator receipt failed verification without discarding the response. */
+  receiptErrors: number;
+}
+
+type PaymentPhase = "idle" | "inFlight" | "unresolved";
+type UnresolvedOutcome = "open" | "taken" | "dropped" | "unknown";
+
+interface SignedRequestRecord {
+  req: ClearingPayRequest;
+  digest: `0x${string}`;
+  entries: ClearingEntry[];
+}
+
+interface AccountState {
+  deployment: ResolvedClearingDeployment;
+  operator: ClearingOperatorClient;
+  lock: Promise<void>;
+  last: CountersignedState | null;
+  pending: SignedRequestRecord | null;
+  phase: PaymentPhase;
+  sinceMs: number;
+  unresolved: SignedRequestRecord[];
+}
+
+interface UnresolvedResolutionPlan {
+  nextLast: CountersignedState | null;
+  expectedPreviousRoot: `0x${string}` | null;
+  nextUnresolved: SignedRequestRecord[];
+  nextPending: SignedRequestRecord | null;
+  nextPhase: PaymentPhase;
+  chargedNotServedDelta: number;
+  unknownDelta: number;
+}
+
+/**
+ * Builds the current-epoch `CountersignedState` view for a signed request.
+ *
+ * @param record - Signed request record
+ * @returns Current-epoch countersigned state
+ */
+function currentCountersigned(record: SignedRequestRecord): CountersignedState {
+  return {
+    state: record.req.payerState,
+    signature: record.req.signature,
+    entries: record.entries,
+  };
+}
+
+/**
+ * Builds the fallback next-epoch `CountersignedState` view for a signed request.
+ *
+ * @param record - Signed request record
+ * @returns Fallback next-epoch countersigned state
+ */
+function nextCountersigned(record: SignedRequestRecord): CountersignedState {
+  return {
+    state: nextStateForRequest(record.req),
+    signature: record.req.nextSignature,
+    entries: record.req.credits.map(c => ({ recipient: c.recipient, cumulative: c.amount })),
+  };
+}
+
+/**
+ * Resolves the status of one unresolved signed request against a newer prepare response.
+ *
+ * @param record - Unresolved signed request
+ * @param msg - Current open-epoch state from prepare
+ * @param prev - Previous state from prepare
+ * @returns Classified outcome (`open`, `taken`, `dropped`, or `unknown`)
+ */
+function classifyOutcome(
+  record: SignedRequestRecord,
+  msg: ClearingState,
+  prev: PreviousState,
+): UnresolvedOutcome {
+  const reqEpoch = BigInt(record.req.payerState.epoch);
+  const msgEpoch = BigInt(msg.epoch);
+  const cur = currentCountersigned(record);
+  const next = nextCountersigned(record);
+
+  if (msgEpoch < reqEpoch) {
+    return "open";
+  }
+  if (msgEpoch === reqEpoch) {
+    return countersignedMatchesPrevious(cur, prev) ? "taken" : "open";
+  }
+  if (msgEpoch === reqEpoch + 1n) {
+    if (
+      countersignedMatchesPrevious(next, prev) ||
+      msg.previous.toLowerCase() === record.req.payerState.payments.toLowerCase()
+    ) {
+      return "taken";
+    }
+    if (msg.previous.toLowerCase() === record.req.latest.toLowerCase()) {
+      return "open";
+    }
+    return "dropped";
+  }
+  if (msgEpoch === reqEpoch + 2n) {
+    if (msg.previous.toLowerCase() === next.state.payments.toLowerCase()) {
+      return "taken";
+    }
+  }
+  return "unknown";
+}
+
+/**
+ * Parses and validates the required positive u64 `maxPerPayment` configuration value.
+ *
+ * @param raw - Caller-provided bigint or decimal string
+ * @returns Positive `bigint` cap in atomic USDC units
+ */
+function parseMaxPerPayment(raw: bigint | string): bigint {
+  let cap: bigint;
+  if (typeof raw === "bigint") {
+    cap = raw;
+  } else {
+    cap = parseU64String(raw);
+  }
+  if (cap <= 0n || cap > (1n << 64n) - 1n) {
+    throw new Error("clearing client: maxPerPayment must be a positive u64");
+  }
+  return cap;
+}
+
+/**
+ * Client-side EVM implementation of the x402 `clearing` scheme.
+ *
+ * Prepares dual-epoch payment states with the pinned clearing operator, verifies every field
+ * before signing, serializes in-flight payments per deployment, fails closed to unresolved on
+ * non-success outcomes (including `settlement_pending`), and reconciles unanswered payments
+ * against subsequent prepares.
+ */
+export class ClearingEvmScheme implements SchemeNetworkClient {
+  readonly scheme = CLEARING_SCHEME;
+  readonly schemeHooks: SchemeClientHooks;
+  findDefaultAsset = findDefaultAsset;
+
+  private readonly signer: ClientEvmSigner;
+  private readonly payer: `0x${string}`;
+  private readonly maxPerPayment: bigint;
+  private readonly inFlightLimitMs: number;
+  private readonly onReceiptError?: (error: Error, requestDigest: `0x${string}`) => void;
+  private readonly deployments: Map<Network, ResolvedClearingDeployment>;
+  private readonly accounts: Map<Network, AccountState>;
+
+  private paidCount = 0;
+  private chargedNotServedCount = 0;
+  private unknownCount = 0;
+  private receiptErrorCount = 0;
+
+  /**
+   * Constructs a `ClearingEvmScheme` client bound to `config.signer` and pinned deployments.
+   *
+   * @param config - Signer, pinned deployments, and required per-payment cap
+   */
+  constructor(config: ClearingClientConfig) {
+    if (!config.signer) {
+      throw new Error("clearing client: no signer");
+    }
+    this.signer = config.signer;
+    try {
+      this.payer = parseStrictAddress(config.signer.address);
+    } catch {
+      throw new Error("clearing client: the signer's address is invalid");
+    }
+    this.maxPerPayment = parseMaxPerPayment(config.maxPerPayment);
+    this.inFlightLimitMs = config.inFlightLimitMs ?? CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS;
+    if (
+      !Number.isInteger(this.inFlightLimitMs) ||
+      this.inFlightLimitMs <= 0 ||
+      this.inFlightLimitMs > CLEARING_MAX_TIMEOUT_MS
+    ) {
+      throw new Error("clearing client: invalid inFlightLimitMs");
+    }
+    const operatorTimeoutMs = config.operatorTimeoutMs ?? CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS;
+    if (
+      !Number.isInteger(operatorTimeoutMs) ||
+      operatorTimeoutMs <= 0 ||
+      operatorTimeoutMs > CLEARING_MAX_TIMEOUT_MS
+    ) {
+      throw new Error("clearing client: invalid operatorTimeoutMs");
+    }
+    this.onReceiptError = config.onReceiptError;
+
+    const rawDeployments: Array<[Network, ClearingDeployment]> = [];
+    if (config.deployment) {
+      rawDeployments.push([config.deployment.network, config.deployment]);
+    }
+    if (config.deployments) {
+      for (const [network, rawDeployment] of Object.entries(config.deployments) as Array<
+        [Network, ClearingDeployment | undefined]
+      >) {
+        if (!rawDeployment) {
+          continue;
+        }
+        if (rawDeployment.network !== network) {
+          throw new Error("clearing client: a deployment is keyed by another network");
+        }
+        rawDeployments.push([network, rawDeployment]);
+      }
+    }
+    if (config.operatorUrl !== undefined && rawDeployments.length > 1) {
+      throw new Error(
+        "clearing client: config.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
+      );
+    }
+
+    this.deployments = new Map();
+    this.accounts = new Map();
+
+    for (const [network, rawDeployment] of rawDeployments) {
+      if (this.deployments.has(network)) {
+        throw new Error("clearing client: duplicate deployment for network");
+      }
+      const deployment = validateDeployment(
+        config.operatorUrl !== undefined
+          ? { ...rawDeployment, operatorUrl: config.operatorUrl }
+          : rawDeployment,
+      );
+      this.deployments.set(network, deployment);
+      this.accounts.set(network, {
+        deployment,
+        operator: new ClearingOperatorClient(
+          deployment.operatorUrl,
+          config.accessKey,
+          config.fetch,
+          operatorTimeoutMs,
+        ),
+        lock: Promise.resolve(),
+        last: null,
+        pending: null,
+        phase: "idle",
+        sinceMs: 0,
+        unresolved: [],
+      });
+    }
+
+    if (this.accounts.size === 0) {
+      throw new Error("clearing client: no deployments");
+    }
+
+    this.schemeHooks = {
+      onPaymentResponse: async ctx => {
+        const { deployment, payment } = parseRequirements(
+          ctx.requirements,
+          this.deployments,
+          this.payer,
+        );
+        const account = this.accounts.get(deployment.network)!;
+        const req = decodePayRequestPayload(ctx.paymentPayload.payload);
+        const digest = payRequestDigest(req);
+
+        return this.withAccountLock(account, async () => {
+          const isPending = account.pending !== null && account.pending.digest === digest;
+          const settle = ctx.settleResponse;
+
+          if (settle?.success) {
+            let countersigned: ClearingState;
+            try {
+              countersigned = await verifySettlementExtra(
+                deployment,
+                req,
+                payment,
+                settle.transaction,
+                settle.extra,
+              );
+            } catch (err) {
+              if (isPending) {
+                account.phase = "unresolved";
+              }
+              this.receiptErrorCount += 1;
+              const error = err instanceof Error ? err : new Error(String(err));
+              try {
+                this.onReceiptError?.(error, digest);
+              } catch {
+                // Never discard a paid response because an observability callback threw.
+              }
+              return;
+            }
+            if (isPending && account.pending) {
+              this.paidCount += 1;
+              this.acceptState(account, this.selectCountersigned(account.pending, countersigned));
+            } else {
+              const found = account.unresolved.find(r => r.digest === digest);
+              if (found) {
+                this.paidCount += 1;
+                this.acceptState(account, this.selectCountersigned(found, countersigned));
+              }
+            }
+            return;
+          }
+
+          if (!isPending) {
+            return;
+          }
+
+          // Fail closed on any non-success outcome (including settlement_pending): without
+          // transport request-binding in PaymentPayloadContext, caching a payload for resend
+          // could attach it to a different concurrent request to the same merchant and price.
+          account.phase = "unresolved";
+        });
+      },
+    };
+  }
+
+  /**
+   * Returns payment outcome counters observed since construction.
+   *
+   * @returns Snapshot of client payment statistics
+   */
+  stats(): ClearingClientStats {
+    return {
+      paid: this.paidCount,
+      chargedNotServed: this.chargedNotServedCount,
+      unknown: this.unknownCount,
+      receiptErrors: this.receiptErrorCount,
+    };
+  }
+
+  /**
+   * Prepares, checks, and signs a dual-epoch `clearing` payment payload.
+   *
+   * @param x402Version - Protocol version (must be `2`)
+   * @param paymentRequirements - Server-advertised payment requirements
+   * @param context - Optional payload creation context carrying spend-control caps
+   * @returns Signed `PaymentPayloadResult`
+   */
+  async createPaymentPayload(
+    x402Version: number,
+    paymentRequirements: PaymentRequirements,
+    context?: PaymentPayloadContext,
+  ): Promise<PaymentPayloadResult> {
+    if (x402Version !== 2) {
+      throw new Error(`Unsupported x402Version: ${x402Version}. Only version 2 is supported.`);
+    }
+
+    const { deployment, payment } = parseRequirements(
+      paymentRequirements,
+      this.deployments,
+      this.payer,
+    );
+    const effectiveCap = this.resolveEffectiveCap(context?.maxAmountPerPayment);
+    if (payment.amount > effectiveCap) {
+      throw new Error("clearing client: amount and fee exceed maxPerPayment");
+    }
+
+    const account = this.accounts.get(deployment.network)!;
+    return this.withAccountLock(account, async () => {
+      if (account.pending !== null && account.phase === "inFlight") {
+        const elapsedMs = Date.now() - account.sinceMs;
+        if (elapsedMs >= this.inFlightLimitMs) {
+          account.phase = "unresolved";
+        } else {
+          throw new PaymentInFlightError(this.inFlightLimitMs - elapsedMs);
+        }
+      }
+
+      const prep = await account.operator.prepare(this.payer, [
+        { recipient: payment.payTo, amount: payment.amount.toString() },
+      ]);
+      checkPrepareEnvelope(prep, deployment, this.payer, account.last);
+      const resolution = this.planUnresolvedResolution(account, prep);
+      await checkPrepare(
+        prep,
+        deployment,
+        this.payer,
+        payment,
+        effectiveCap,
+        resolution.nextLast,
+        resolution.expectedPreviousRoot,
+      );
+
+      const latest = prep.previous.payments ?? CLEARING_EMPTY_ROOT;
+      const baseReq: Omit<ClearingPayRequest, "signature" | "nextSignature"> = {
+        payerState: prep.typedData.message,
+        credits: prep.credits,
+        latest,
+      };
+      const nextState: ClearingState = {
+        epoch: (BigInt(baseReq.payerState.epoch) + 1n).toString(),
+        account: baseReq.payerState.account,
+        payments: prep.next.typedData.message.payments,
+        previous: latest,
+      };
+
+      // Refuse to emit a payment whose current or fallback state matches any still-open
+      // unresolved authorization (prevents deterministic signers from reproducing an identical
+      // requestDigest for a different resource request while the prior one can still settle).
+      for (const open of resolution.nextUnresolved) {
+        const openNext = nextStateForRequest(open.req);
+        if (
+          statesEqual(open.req.payerState, baseReq.payerState) ||
+          statesEqual(openNext, baseReq.payerState) ||
+          statesEqual(open.req.payerState, nextState) ||
+          statesEqual(openNext, nextState)
+        ) {
+          throw new Error(
+            "clearing client: prepared payment conflicts with an open unresolved authorization",
+          );
+        }
+      }
+
+      if (resolution.nextUnresolved.length >= CLEARING_MAX_UNRESOLVED) {
+        throw new Error("clearing client: too many open unresolved authorizations");
+      }
+
+      this.commitUnresolvedResolution(account, resolution);
+
+      const signature = await this.signState(deployment, baseReq.payerState);
+      const nextSignature = await this.signState(deployment, nextState);
+      const req: ClearingPayRequest = {
+        payerState: baseReq.payerState,
+        signature,
+        credits: baseReq.credits,
+        nextSignature,
+        latest: baseReq.latest,
+      };
+
+      const payload: Record<string, unknown> = JSON.parse(
+        JSON.stringify({ payRequest: req }),
+      ) as Record<string, unknown>;
+      const record: SignedRequestRecord = {
+        req,
+        digest: payRequestDigest(req),
+        entries: prep.entries,
+      };
+      account.pending = record;
+      account.phase = "inFlight";
+      account.sinceMs = Date.now();
+
+      return {
+        x402Version: 2,
+        payload,
+      };
+    });
+  }
+
+  /**
+   * Computes the tighter of `config.maxPerPayment` and an optional core spend-control atomic cap.
+   *
+   * @param coreMaxAmount - Optional atomic cap string passed by `@x402/core`
+   * @returns Effective cap for `amount + fee`
+   */
+  private resolveEffectiveCap(coreMaxAmount?: string): bigint {
+    if (coreMaxAmount === undefined) {
+      return this.maxPerPayment;
+    }
+    if (!NON_NEGATIVE_INT_RE.test(coreMaxAmount)) {
+      throw new Error("clearing client: invalid maxAmountPerPayment");
+    }
+    const coreCap = BigInt(coreMaxAmount);
+    return coreCap < this.maxPerPayment ? coreCap : this.maxPerPayment;
+  }
+
+  /**
+   * Serializes all state transitions and prepare calls for one deployment account.
+   *
+   * @param account - Per-network account state
+   * @param fn - Async critical section
+   * @returns Result of `fn`
+   */
+  private async withAccountLock<T>(account: AccountState, fn: () => Promise<T>): Promise<T> {
+    const prev = account.lock;
+    let release!: () => void;
+    account.lock = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Signs `state` via `ClientEvmSigner.signTypedData`, normalizes `v`, and verifies recovery.
+   *
+   * @param deployment - Pinned clearing deployment
+   * @param state - State to sign
+   * @returns Canonical 65-byte signature hex string
+   */
+  private async signState(
+    deployment: ClearingDeployment,
+    state: ClearingState,
+  ): Promise<`0x${string}`> {
+    const typedData = buildStateTypedData(deployment, state);
+    const rawSig = await this.signer.signTypedData({
+      domain: { ...typedData.domain },
+      types: { State: [...typedData.types.State] },
+      primaryType: typedData.primaryType,
+      message: { ...typedData.message },
+    });
+
+    if (typeof rawSig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(rawSig)) {
+      throw new Error("clearing client: the signer's signature does not recover to it");
+    }
+    const bytes = hexToBytes(rawSig as `0x${string}`);
+    if (bytes[64] === 0 || bytes[64] === 1) {
+      bytes[64] += 27;
+    }
+    try {
+      validateSignatureBytes(bytes);
+    } catch {
+      throw new Error("clearing client: the signer's signature does not recover to it");
+    }
+
+    const sig = bytesToHex(bytes);
+    let recovered: `0x${string}`;
+    try {
+      recovered = await recoverStateSigner(deployment, state, sig);
+    } catch {
+      throw new Error("clearing client: the signer's signature does not recover to it");
+    }
+    if (recovered.toLowerCase() !== this.payer.toLowerCase()) {
+      throw new Error("clearing client: the signer's signature does not recover to it");
+    }
+    return sig;
+  }
+
+  /**
+   * Computes candidate state and counter updates for unresolved payments against `prep`
+   * without mutating `account` or stats until `checkPrepare` succeeds.
+   *
+   * @param account - Per-network account state
+   * @param prep - Operator prepare response
+   * @returns Pure reconciliation plan ready to commit after validation
+   */
+  private planUnresolvedResolution(
+    account: AccountState,
+    prep: PrepareResponse,
+  ): UnresolvedResolutionPlan {
+    const candidates =
+      account.phase === "unresolved" && account.pending !== null
+        ? [...account.unresolved, account.pending]
+        : [...account.unresolved];
+    let nextPending = account.phase === "unresolved" ? null : account.pending;
+    let nextPhase: PaymentPhase = account.phase === "unresolved" ? "idle" : account.phase;
+
+    const msg = prep.typedData.message;
+    const kept: SignedRequestRecord[] = [];
+    let latest: CountersignedState | null = null;
+    let chargedNotServedDelta = 0;
+    let unknownDelta = 0;
+
+    for (const record of candidates) {
+      const outcome = classifyOutcome(record, msg, prep.previous);
+      if (outcome === "open") {
+        kept.push(record);
+      } else if (outcome === "taken") {
+        chargedNotServedDelta += 1;
+        for (const candidate of [currentCountersigned(record), nextCountersigned(record)]) {
+          if (
+            candidate.state.epoch === msg.epoch &&
+            candidate.state.previous.toLowerCase() === msg.previous.toLowerCase() &&
+            countersignedMatchesPrevious(candidate, prep.previous)
+          ) {
+            latest = candidate;
+          }
+        }
+      } else if (outcome === "unknown") {
+        unknownDelta += 1;
+      }
+    }
+
+    let nextUnresolved = kept;
+
+    let nextLast = account.last;
+    let expectedPreviousRoot: `0x${string}` | null = null;
+    if (account.last !== null && BigInt(msg.epoch) === BigInt(account.last.state.epoch) + 1n) {
+      expectedPreviousRoot = account.last.state.payments;
+      for (const record of candidates) {
+        if (
+          BigInt(record.req.payerState.epoch) === BigInt(account.last.state.epoch) &&
+          msg.previous.toLowerCase() === record.req.payerState.payments.toLowerCase()
+        ) {
+          expectedPreviousRoot = record.req.payerState.payments;
+        }
+      }
+    }
+    if (latest !== null) {
+      if (nextPending !== null) {
+        const cur = currentCountersigned(nextPending).state;
+        const next = nextCountersigned(nextPending).state;
+        if (statesEqual(cur, latest.state) || statesEqual(next, latest.state)) {
+          nextPending = null;
+          nextPhase = "idle";
+        }
+      }
+      if (nextLast === null || BigInt(latest.state.epoch) >= BigInt(nextLast.state.epoch)) {
+        nextLast = latest;
+      }
+      nextUnresolved = [];
+    }
+
+    return {
+      nextLast,
+      expectedPreviousRoot,
+      nextUnresolved,
+      nextPending,
+      nextPhase,
+      chargedNotServedDelta,
+      unknownDelta,
+    };
+  }
+
+  /**
+   * Commits a previously planned unresolved-payment reconciliation after `checkPrepare` passes.
+   *
+   * @param account - Per-network account state
+   * @param plan - Validated reconciliation plan
+   */
+  private commitUnresolvedResolution(account: AccountState, plan: UnresolvedResolutionPlan): void {
+    account.last = plan.nextLast;
+    account.unresolved = plan.nextUnresolved;
+    account.pending = plan.nextPending;
+    account.phase = plan.nextPhase;
+    this.chargedNotServedCount += plan.chargedNotServedDelta;
+    this.unknownCount += plan.unknownDelta;
+  }
+
+  /**
+   * Selects whichever of a signed request's two states matches `countersigned`.
+   *
+   * @param record - Signed request record
+   * @param countersigned - Verified state from the operator receipt
+   * @returns Matching `CountersignedState`
+   */
+  private selectCountersigned(
+    record: SignedRequestRecord,
+    countersigned: ClearingState,
+  ): CountersignedState {
+    if (statesEqual(countersigned, record.req.payerState)) {
+      return currentCountersigned(record);
+    }
+    return nextCountersigned(record);
+  }
+
+  /**
+   * Advances `account.last` to `countersigned` and clears stale pending/unresolved entries.
+   *
+   * @param account - Per-network account state
+   * @param countersigned - Verified countersigned state
+   */
+  private acceptState(account: AccountState, countersigned: CountersignedState): void {
+    if (account.pending !== null) {
+      const cur = currentCountersigned(account.pending).state;
+      const next = nextCountersigned(account.pending).state;
+      if (statesEqual(cur, countersigned.state) || statesEqual(next, countersigned.state)) {
+        account.pending = null;
+        account.phase = "idle";
+      }
+    }
+    if (
+      account.last === null ||
+      BigInt(countersigned.state.epoch) >= BigInt(account.last.state.epoch)
+    ) {
+      account.last = countersigned;
+    }
+    account.unresolved = [];
+  }
+}
