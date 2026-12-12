@@ -90,7 +90,7 @@ r.Use(ginmw.PaymentMiddleware(routes, server))
 - `WithFacilitatorClient(client)` - Add a facilitator client
 - `WithScheme(network, server)` - Register a payment scheme
 - `WithPaywallConfig(config)` - Configure paywall UI
-- `WithSyncFacilitatorOnStart(bool)` - Sync with facilitator on startup (default: true)
+- `WithSyncFacilitatorOnStart(bool)` - Sync with facilitator on startup (default: true). Note this option takes a plain `bool`; the `Config.SyncFacilitatorOnStart` **field** is a `*bool`, so use `BoolPtr(false)` there to switch startup syncing off explicitly.
 - `WithTimeout(duration)` - Set payment operation timeout (default: 30s)
 - `WithErrorHandler(handler)` - Custom error handler
 - `WithSettlementHandler(handler)` - Settlement callback
