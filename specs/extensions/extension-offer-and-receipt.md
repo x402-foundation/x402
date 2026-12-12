@@ -101,8 +101,17 @@ For JWS format, the header MUST include:
 
 | Field | Type   | Required | Description                                 |
 | ----- | ------ | -------- | ------------------------------------------- |
-| `alg` | string | Yes      | Signing algorithm (e.g., `ES256K`, `EdDSA`) |
+| `alg` | string | Yes      | Signing algorithm (e.g., `ES256K`, `EdDSA`, `ML-DSA-65`) |
 | `kid` | string | Yes      | Key identifier (DID URL) for key lookup     |
+
+**3.3.1 ML-DSA-65**
+
+`alg` MAY be `ML-DSA-65` as defined in [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html): pure ML-DSA-65 ([FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)) with an empty context string over the JWS Signing Input, with the 3309-byte signature base64url-encoded.
+
+- `kid` MUST resolve to a JWK with `kty` `"AKP"`, `alg` `"ML-DSA-65"` and `pub` set to the base64url-encoded 1952-byte public key. The published key MUST NOT contain `priv`.
+- Verifiers MUST reject the signature if the key's `alg` differs from the JWS header `alg`.
+
+See Appendix A for a test vector.
 
 
 **4. Signed Offer**
@@ -871,6 +880,7 @@ The `offer` and `receipt` objects defined in this extension are designed to be u
 - Servers MUST NOT include the `signature` field in the payload being signed to avoid circularity.
 - Servers should consider replay implications of long-lived signed offers; including `validUntil` can reduce risk.
 - Receipts and offers are transferable artifacts; possession of a valid server signature is sufficient for verification. Transport-layer security (HTTPS) is essential.
+- An offer or receipt signed with a classical key (`ES256K`, `EdDSA`) gives no post-quantum assurance, even one whose `issuedAt` predates the service's move to `ML-DSA-65`. `issuedAt` is inside the signed payload, and §5.5 judges key authorization as of `issuedAt`, so whoever recovers a classical key that was once authorized can produce receipts dated to when it was. Removing the key from the service's DID document does not prevent this. Such an artifact keeps its value as evidence after a classical key is broken only if it was anchored when it was issued, for example by recording its hash in a transparency log or on chain at issuance.
 
 **11. Privacy Considerations**
 
@@ -884,9 +894,40 @@ The `offer` and `receipt` objects defined in this extension are designed to be u
 
 | Version | Date       | Changes                                                        | Author     |
 | ------- | ---------- | -------------------------------------------------------------- | ---------- |
+| 0.7     | 2026-12-05 | Allow `ML-DSA-65` (RFC 9964) for JWS. Add Appendix A.          | John Edward Romo Sanchez |
 | 0.6     | 2026-02-04 | Make EIP-712 chain-agnostic: chainId=1, payTo type=string.     | Alfred Tom |
 | 0.5     | 2026-01-29 | First approved release.                                        | Alfred Tom |
 | 0.4     | 2026-01-26 | Add acceptIndex as unsigned envelope field.                    | Alfred Tom |
 | 0.3     | 2026-01-22 | Add validUntil for offer expiration. Move version to payload.  | Alfred Tom |
 | 0.2     | 2026-01-20 | Move offers/receipt to extensions. Add network to receipt.     | Alfred Tom |
 | 0.1     | 2025-12-22 | Initial extension draft.                                       | Alfred Tom |
+
+**Appendix A. ML-DSA-65 JWS Test Vector**
+
+A receipt signed with `alg` `ML-DSA-65` (§3.3.1). The key is generated from the 32-byte seed `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` (FIPS 204 `ML-DSA.KeyGen_internal`), and the signature uses the deterministic variant of FIPS 204 signing.
+
+`kid` resolves to the public key (JWK):
+
+```json
+{
+  "kty": "AKP",
+  "alg": "ML-DSA-65",
+  "pub": "SGg9kZeOMes93biwRzSC0riKX2JZSf2PWKVh5pa9TCfQWzjbsu3wHmZO_YG-HqiTaIzmiqLVHFlY-LvG606J7mfSwDIJVNVyEsrHIp_x1urwOSi9UVEfjYjYR3NsfeJzDVl45UEHExYJeIZ3Eb9VOaC_xMNQwr5XK68O4uL7Fsz-oIAo2ZrEmuu3WTfdzhEc2rYv_zzqi6IjPR5W-8XFoecm3mP63SrwFrEZF3-j2XGi2Sdxc_zlW2d0WvC3wh1Zfb65Pmoy80HEmlqL6eglCI0fKqRRVdbIrhU2fk6wA7j994UQcZSXOfn_8JAj6vRRBNKoSkWQbu1GcaRNwo0nmHu1XfaenoVh9hqApyaZUDhl_tm37nKo4XoZxAgUT0spr-9wMcOm2FcWELQsn0ISRaiPGX4WgSsDEVm2W5aH5bPpNMUiWumKebpz0rOZ1zUQ7_rRnlO4RQ8LqPzhAS_ZjSYKdKqqE_riSaAGscNPW6C4gvJjeCIvs28ig8JD8P_rXxu0FKCnDVXj1ApWtsvIiuHwO3sogtmN7qKOFFyd7f2OrxzvLtlKiwUPiWT0bR6g0MKkPg3aYYKtv09u0XW2dCJXhZvyLzpBfs8fnYkxe15TnVh68WueExPgRRT_pkuos_8rgyH4gRyz-wIsj2ROcKS4Ci-_7mBKu3N5CR6o5sXHTfwCg2ZrQMB5OHACggShNr9dqVaOt5jTSQOL2wwR4DRF54R8tQacdc8orGAcd5nZWCEN28siblGv758d5HsHOHPW0_l0Vr7eCFCC50opiyzUj0swkxVfNmyPpgHGr4WN-jLAhJGyopiH-QM1lJpdbtqmeYgqOpXWv22XCiIfS509jL84SvgarJXisylOBHiayDcnpdwEVZ-Wr0HYoFNRb-7uvFJ0brarKBngkQhxDYNfAR-mMGWHKtM01c3_srIxBQfpL8mTrjF9qX9PMJza8PZ-2Z2QIVV2CDhJ-VOyRtf-2z_bZ2eYUKWtQE5kFH-3z09q7d0Fr7S4NJaNH-iAFJYNzl2UIjZSbhKkeNaeX75pcDELMIwGhFAYz8eyq0MKE6axrHuwLMy7PZEawvEQaGE_vgKb_c4Cz1zTiVDtcsg5RO37x1YVr4f4ZMBR88VUVsVBKGOkDAbR2rVivf8FcbjTw5F7vTAIgLul6Zgjm5X6kbfWQW1POYs6280wmD7TWStNnvfUI2_QD1DZiqU6I1rEFycg932WFyZymAz-j_elpwJ4PtwroxsiWQFaES_H9GipwvlGQDkALTDvZ4tMt5i8EWIWv3qafBi6A7e1j9B1FdMRUEnTYUvnoH50QwB1DfHSxYdTOJBZ6vw9eFzN0xwHZIvtwDpcO4rUbQZNWcE9VzdHKfxOKVNi4qUZEgRTBCi8FSKvoo_1_hZV4wTKW8jCetDgxqOd1N8olWwUs4zJNoLO_kArvV6C0pxGTkTrXTe0j8Vo3-DMbo4WuuoF5RNVkPGSlOc-g2ewIW27gVAwud5VkT8IA5xCNRxZ5VFd1a-OCJoV5iXo9t7mOThsRkl9eiYyiHdN5YGn3pYptBtEJBQfl4-4MxII797DxuDeObxXBj89zWxHA3PAiJHqKcvHzG1kg7iIkIOs6GqntRscLP5uKtGNl842-8VupC-ul-anrBFIZEeMNm3x67HnsRqQmFBP1Zdb3x9J3HAAK2PBc5qdJj-61Ac_ap9sK4r0tMMyoQOgz_pd7rLQYso8IV_TYAJr58UWT0pEJO90lIgE1m9GSHcyyCAseVR4ZHtOpx1ifAhgJMyjVKQfCHezjxmzd0rSCVyNpTsGniHHauLSAH4WcZ7UAIDTNPfaUun1pZkEOcrwg6lbgz8CrRCgjBptDyYMAHKFvUovR3A6Wu9GUofSU7GKwiUUMWIQ_1ZoFLEPh6KT1vGZ08OVmZDQwSaLT1DV-fzvu_I3vQwouAGC1mWXQfFPEL-7IbuhKrYgqiOW9WwGhrTqkBeZAiQhay_orXbEqRSO75qGo2Naaqd7wdz7b7pZp339qbdTDcDKhkjI2XNzjgG6uPCLSQXoSqRkG9YCQQzZdSAmXy8jHys14V6y-gTSvZTVp3q68eDhYQEKmQCH9bRuqYiyvAUS_aD6kj2t1sRcUwHQlINnMmW1qy4Q9LpSD2u61WSlw9Xie9sID30g4TKWoxgZVMOcZJyUPr4X31wfeq4Kj-EmxHdYWl1NZIoNAItq9ejNMb5pqSltTz_SXthvIh5Lk_ZfWSmWdTNiS5I1dQwwcHVQtYU20QmnExxaW75KVxVWfBJTSux2YHYe67n64okcd0WJuA5WatVX3e9zZxlrcifqmHDvCd3-x51rkxmmh5tSBddr96ulrPM6-1nRf8VOaDg9a-Wgjptm2lPc3gCLspS4WCvRMs3MSZWf28IeUnIYgMitA1LHnwOkO72ExM39xsUpAF4efNmjSacWijVWm6XeqBiWjVqRRmvW5k4gv2JBcZivxOgcKN137UAoIyOYtS-96GvIT0dbkBZxDOKqvBGga026yQHsFs82XKPy1TgTlIppOg-T55xGyl1abco9KMpQrRi9E_ylUFndmxhfefnEcZak6BshBLxGCgUeAvLoRE8"
+}
+```
+
+JWS header and JCS payload:
+
+```json
+{"alg":"ML-DSA-65","kid":"did:web:api.example.com#key-1"}
+{"issuedAt":1703123456,"network":"eip155:8453","payer":"0x857b06519E91e3A54538791bDbb0E22373e36b66","resourceUrl":"https://api.example.com/premium-data","version":1}
+```
+
+Receipt:
+
+```json
+{
+  "format": "jws",
+  "signature": "eyJhbGciOiJNTC1EU0EtNjUiLCJraWQiOiJkaWQ6d2ViOmFwaS5leGFtcGxlLmNvbSNrZXktMSJ9.eyJpc3N1ZWRBdCI6MTcwMzEyMzQ1NiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwicGF5ZXIiOiIweDg1N2IwNjUxOUU5MWUzQTU0NTM4NzkxYkRiYjBFMjIzNzNlMzZiNjYiLCJyZXNvdXJjZVVybCI6Imh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL3ByZW1pdW0tZGF0YSIsInZlcnNpb24iOjF9.TZxtG4fqGPDWXRGszWWfExobi93MRCyyyle2rZmaNgY_MQNjcbOKtSJN-gsc1j_jbmiQWkNlLDheVo4-J4l5Ld-B5e5451QWNyekJKwB5bdFO5bCSPIizGs3doiAah74FRI5uaIcVxeFwA2zhDbJ0C4E25C-67HjLAwZj38a1KLIyiuUNCnpwj_6_yUiegAk_sezpiXljLaTGTej4WHvt9n5GopIDCB-AuvZNVbdImw3p6cW51-iDZVLH3faqLavCFJ3Y0BexBWB5Wbmt2ZxLzhuVOMBefm07k7X0bmwb3dW2nHj-H6bijy-AhxNUkjBN4R4UIAKYL1Oon3gkRBf7ne_aZFETS3wFEc2EYsT4BA3O05fEc__i8kUXgGqX0V1kcpMOQV0k_ohMVZAbQ7AeNRIqTBtC9w9dI1eNMW28uiSyMeEGc3T7e7BZ3-o7o-3WYYokRNLdSh3xoNwx0uEvMUlcDguDJ7UFh0ApH_rIiDRtLSjTADHkbY7xGNApM9H5BQJIgsfvkrLGyTFSYyNaP8YNdnBhmgZBpRJ7b_K0u38DsEGbOnziUV1ksTj_2BSy-1ONVJqk4mmfWsRj62E33-xHoZ3icA8bBVBhmZa9PlIq8lftZNGtNqBj8lx_OWknmX29UHZn7aRCnzEzgWx8Fa2tn2-wMDlV05mjXmydLN-RMQgKgcfmEJSIHvpk9Fwu21ugcKhLkPIVqMwC8ClSe4bhKk2DbYgilVu43_AJ1G-fytK_V-1CbdRRkZKADcX1lkNLnL-gBtYB08fTjdRM8apJU_XH3NA39DJe63QrCe-RDFbEme7GZYugQVRwEWgG84SH2iHsJQwUeDG1kosLOKW0vr7XhTL3ySOT9zQlMTcg0KjdQqJd71f3LYtZLs9l3JeZnI2Ifcr0rK8OtwpoFzgyK2ashZBNB2YOVIX2vBkZThV3cpckGrOL3bWNO8bW0FmkgTJC5I4-gvOfSzrR3i8p1LPUXj2ym2nADCZLHec8vmqq0ycfWg3qj2AHf9W75hxpPMIDTffkX2I-Oaa-0ukaEswyjI-Yklgeotr4Qn_SOdoVVC4y7U4xMzIvWxaALwBl8WaHFKVK8z4o1oWVXqPo7CRbcrraNBa7ue3Pkqu80Y9C-Vce5Aw-kBQIzVrwzOn5CE_hSm9MLNwKt-X6itvNwjMjSL4CtZs7z_kQ--4PpqjfWpL0JkOPla-7B6kUPI2uxmXAHKWN7uvVQUn_RyYUJfqti052-Q2hSe5x9lG4i94PI-eAc_B_ZB8LvseUlynIjxRuz08y47kf82IOWKyH2f_WNhCYIpzb370q4bQ8bxYW-aStYqi-X4OfmJ6hH5F2inC7JGtiNOKSNpn-Z_EkIWbKXk1j1HInwtEL8BNb6j5PAGiR3butWM7rQ0dsAWiKx3dIxwnOFy2upabY35ri8S9BPOWg2we-joFqQKYw2JrscmQrCJosnLY8C6CEkSb0Jppl-6K98OX5Ur-wTPUMH-5uLp5U77zMmR2pDynSBaCjO22Ibtm26PQgo8x4WD8ND2Hhqf6-PEr8C6b6eV1zkWiTsD3gk_kWC9vNuuvRiFRNCaz2-LvsICIuBF-PnETJGX35T1Z0Ar4fB5cweB1LcPfLYgqdpJ2GIx_LhNSf0I1SbwZTxoAgz0uEWgnPjala3asH_H0KkG5W7OZTcenVrIeW4_X0EvHfZlswTcrOei6pgWNVyQDg-TT8TzxkRN0AZFIw8BtLK_saeMHh-qFBW-O2ScxYRyqVPy2pVrX1vitoK2gtZQfECczhhIBlGJUC6GcJ06b0llLG2ffevvfYQ_bXasxRRBWBv6GVWbUHLYZgGZyYQCCGBsB-LcM3Ax0e4YxE0uqGQR5L9z8jnrjIA5EeC_7-ukqMeFQFzgvxBM3qsyxlD_PASzeZxKz7GrSbeE3y9oDaqIPHNqpj4BinZ9i0VqNIwkkB3noTP1XA1lTWQW3FxGuKEgjiScxXyVA6fGIU-IEDAtFqTX64VQlomn_qrJWnKmgLfEtzYKiJGsM7uWG1lpGZxxZ61GYrScNsorCZ9eU3sD-kCx9ZqSurltEKIGcpU6xiwf1KQlKvnuZ7JoZZctGN5UoF7cfHRGDEp46SCqt9yTj3AhHwy1-qdRfxfyvKaEh1y7DFDVAmwGd8wsroz0_l7_IXW0UA23xraFhiMjQs7t2-FuVvWUXYnOb0rLJyE1CFYg4PrExzcCsOfBO4GQMxMq-sfDs5Aab3AiK6lhy17CbyHrDCfZys8PlkJwZZ-jweIFuo5_4698fGCA7ERFTYJpodeiNHTIBY_ZHAbYGq_jzT3QriRVGzgzfp6wPtzbAWry4Ymk7AndsBVpOw0yFrZpWccIa7y8xFaCb9tD-tP5PoOiaSanvWJEHxqbaQ_DtHYNErATGa8q3_vgj2m3CPr5ZD2F3g2t71zlF5qNeW57q0joEOBSBOl0pnJAAXXD3SzH2sbL5d4VpgZh1pdUYGyNkkccnDPhEfsEkPyosbGjusdbfg3JSIshDEHQDUe-awS0-MtFaf-ywPrf6_1-0F2MCYHpSjhvy6qeRNxk3UkVNnJSNzJLVbQMR-uQgZMp5NqLwdMuvjPHp04viqNPqbMFDH4_MNrFEY0b3xEitdbO0mFI5S-NRR8xjLtjywM98NBkJsT3qKeQ0FAEV6N0vI3snye0RlH1WQvnGmn47StILxyvB0mMqOTrfU7ZKOwFCeZpyoXK6jiEm0UvEE9eKXaB-8fMlRs0fr7Igx91pMdFkaNlq5cfk6mysM4Njfm1cP3l82ypKsvoLOzGfePrURHVG01MeWWMC1Ftcg9E-iZ55ztzUNiQ9fHdXphZnNv04hNo1oMs8OlmypIz9J69ghl8xv5NYkGVIJw8yynXhuqgPKuI6DyxLySw1M5t3ix0ivC7-DE2rUim0NNI-iHgW8lsauTdfPqVZiO-DNm9lefcvHOg3NOKrzMb0Uv1ueFVHSoj5Jb7xekSAa8IoHpGk9VW6i8oVTWDMLZ68mloKNctHGJfPIhw5fNPakldsnVXKW6tk3UDxxuL8GNSfjAbL-qgA7ky_82J4DHF6jzE96j9K3rvu8hAhy2MxCcxd6-Pv_3fc0oOmRhpghcms5Osgo7_IdrBGRroh5QPY7HUqJbn7YGtrVO1EZ8ws7Wn4SoTr7JkB5Qg5IT3WboW4f9x1LGfcpDQ7S0YSE3UbqcM3IjdMwWCk_57PfrbbKyreqVbVOAJmmICVznXq3w7mMDXcOhdgqfZ0mApnJmkr9TH-73LRwz31t8PRkV8PP6D7iTmdmpovMdGhFQhKtg_OFmx4MYtAxN313ifZRwQTbcoY-bVKQXvg7LEWCcH13nMpePG6Ck0MDEIUjYrF2ssXBOg02uZKLS2nNQzkcY6RmSK-rsTTXilcHHnPsw2BaYLP14w6LobBGOzYgckeibi5O86htJdGwUeNhhvE_rQ-K9ihScBMEMFppaXiX-5l29aWdDxuSbMNRz_ual2opley99crunOp_EsHKBfpU2HIVWUk3m9czkRnS1yoNWzG7mwFxWf3hs_o07cwMCQx2QowuXt-4Xq7gqt7mymQ8GmTrHygQy8-y7tmEQIxEGvypghmMnweQuqQVmo3Sg80lnH8EMq6SgGm3zZDCSiJLK7iBgzZlfwH04bpESNYv-ERsQLtkGaMUNrNMG3vWncItpDHZK_ZoItdI1k0UDKEyHuKiWAfxtYAm0T4ZEB_tv4f352b6yWIFn7GTIh8Zqb1J4Y57L3ltrETFqCq1xsXBTtPaCtqkhXTsaUV4ESaKzlgwqdbiuR_PUkMLWXnVKU-RiOmDONNJPjnIiED0jVEEGHYjNAMZRJ4G3vqDFtr8vf7T52RUvEzlqsZjL043D2mVkXHLs38cag8EkwrmXYTiuax3ktVXfDoTCkGN7sKvqKVt6xXgi2nsZf2TdgcFH3B-7WdPKriAR_GZaI3BfSJRMx824qH7PFwuDQiFnmQGOGP-D2r8YHerlNI8BFqwEA8YFvpzwY8itjCScqGMnBkxQsXrOR8wKKCVGNPndEjxM8k6K7XwdYgxllWJbuIvZhTRaOYzI-bKY1HwKiBG-qUYP3VCsB8NmiEzx3Ihq8ixiKwvVv3VsIQxN9YmSWm4Wta_8u0AEgc-25O8pqY8WJC-3FQowvjD8znDpSHSLFnDYzbdWGJONxbuESIKcjuFsQYFgDtHF5NsCUMukBIU3o-7-NJcV4wjFsLHQtOpfYjJVQL3qA29jlIks-hxZTDk6UYOTPuPh0nd646ZPpS-ptrZ2sp_aIcyr0MKRjA-bukZ2C4BmRKP9KAUSEVSCwbj5MJU2CcN6kiNK7N7iA8XsvQ0-gLFlR5fobc-gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwcJDhUd"
+}
+```
