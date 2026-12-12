@@ -269,6 +269,11 @@ client.on_after_payment_creation(after_payment)
 client.on_payment_creation_failure(on_failure)
 ```
 
+In `client.on_payment_response` hooks, `ctx.http_status` is the status of the paid
+HTTP response. When a receipt is present, check `ctx.settle_response.success`
+separately. With upfront settlement, the handler can return HTTP 500 after
+payment succeeded. MCP calls leave `ctx.http_status` as `None`.
+
 ### Server Hooks
 
 ```python
