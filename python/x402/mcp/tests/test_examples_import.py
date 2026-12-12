@@ -4,9 +4,10 @@ import importlib.util
 import sys
 import types
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+
+from x402.tests.mcp_session import connect_mcp_server
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[4] / "examples" / "python" / "servers" / "mcp"
 CLIENT_EXAMPLES_DIR = EXAMPLES_DIR.parents[1] / "clients" / "mcp"
@@ -25,6 +26,7 @@ def _load_example(
     monkeypatch.setenv("EVM_ADDRESS", "0x0000000000000000000000000000000000000001")
     monkeypatch.setenv("EVM_PRIVATE_KEY", "0x" + "11" * 32)
 
+    monkeypatch.syspath_prepend(str(directory))
     path = directory / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"_example_{name}", path)
     assert spec is not None and spec.loader is not None
@@ -77,29 +79,34 @@ def test_async_server_has_no_broken_fastmcp_bridge() -> None:
     assert not hasattr(server_async, "wrap_fastmcp_tool")
 
 
-def test_simple_example_answers_unpaid_call_with_payment_required(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "entrypoint"),
+    [("simple", "run_simple"), ("advanced", "run_advanced"), ("existing_server", "run_existing")],
+)
+async def test_example_answers_unpaid_call_with_payment_required(
+    monkeypatch: pytest.MonkeyPatch, name: str, entrypoint: str
 ) -> None:
-    """An unpaid ``get_weather`` call returns the wrapper's payment-required result."""
-    from mcp.server.fastmcp import FastMCP
+    """Call a registered example tool through the SDK without contacting a facilitator."""
+    from x402.schemas import SupportedKind, SupportedResponse
 
-    built: dict[str, FastMCP] = {}
-    monkeypatch.setattr(FastMCP, "run", lambda self, *a, **k: built.setdefault("mcp", self))
-
-    module = _load_example(monkeypatch, "simple")
-    module.run_simple()
-    server = built["mcp"]
-    tool = server._tool_manager.get_tool("get_weather")  # type: ignore[attr-defined]
-    assert tool is not None
-
-    context = SimpleNamespace(
-        request_context=SimpleNamespace(meta=SimpleNamespace(model_extra={})),
+    module = _load_example(monkeypatch, name)
+    supported = SupportedResponse(
+        kinds=[SupportedKind(x402_version=2, scheme="exact", network="eip155:84532")],
+        extensions=[],
+        signers={},
     )
-    result = tool.fn(city="SF", ctx=context)
+    monkeypatch.setattr(module.HTTPFacilitatorClientSync, "get_supported", lambda self: supported)
+    built = []
+    monkeypatch.setattr(module, "run_sse", lambda app, port: built.append(app))
+    getattr(module, entrypoint)()
+    async with connect_mcp_server(built[0]) as session:
+        result = await session.call_tool("get_weather", {"city": "SF"})
 
-    assert result.isError is True
-    assert result.structuredContent["error"] == "Payment required to access this tool"
-    requirement = result.structuredContent["accepts"][0]
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"] is True
+    assert wire["structuredContent"]["error"] == "Payment required to access this tool"
+    requirement = wire["structuredContent"]["accepts"][0]
     assert requirement["amount"] == "1000"
     assert requirement["network"] == "eip155:84532"
 

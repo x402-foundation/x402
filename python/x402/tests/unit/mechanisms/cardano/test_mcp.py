@@ -1,16 +1,15 @@
-"""Exercise the actual e2e FastMCP registration with an offline facilitator."""
+"""Exercise the actual e2e MCP registration with an offline facilitator."""
 
 import importlib.util
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from mcp.server.fastmcp import Context, FastMCP
 
 from x402.mcp.constants import MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY
 from x402.mechanisms.cardano.exact.masumi.verify import verify_masumi_authorization
 from x402.schemas import PaymentRequirements, SettleResponse, VerifyResponse
+from x402.tests.mcp_session import MCPServer, connect_mcp_server
 from x402.tests.unit.mechanisms.cardano.test_server import (
     NETWORK,
     Facilitator,
@@ -40,14 +39,12 @@ def e2e_tools(monkeypatch):
     monkeypatch.syspath_prepend(str(root / "e2e/servers/python"))
     import catalog
     import config
-    import mcp.server.fastmcp
     import uvicorn
 
     import x402.http
 
-    app = FastMCP("offline-cardano")
+    app = MCPServer("offline-cardano")
     facilitator = OfflineFacilitator()
-    monkeypatch.setattr(mcp.server.fastmcp, "FastMCP", lambda *args, **kwargs: app)
     monkeypatch.setattr(x402.http, "HTTPFacilitatorClient", lambda *args: facilitator)
     applications = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: applications.append(app))
@@ -78,6 +75,7 @@ def e2e_tools(monkeypatch):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "MCPServer", lambda name: app)
     module.main()
     return (
         app,
@@ -87,37 +85,34 @@ def e2e_tools(monkeypatch):
     )
 
 
-def context(app, payload=None):
-    meta = {} if payload is None else {MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)}
-    return Context(
-        request_context=SimpleNamespace(meta=SimpleNamespace(model_extra=meta)),
-        fastmcp=app,
-    )
-
-
 @pytest.mark.asyncio
 async def test_e2e_mcp_issues_signed_quote_and_reuses_it_on_paid_retry(e2e_tools):
     app, facilitator, names, _ = e2e_tools
-    tool = app._tool_manager.get_tool(names[0])
-    assert await app._tool_manager.get_tool("ping").run({}) == "pong"
-    # Context must be injected by FastMCP, without adding a public tool argument.
-    assert tool.parameters["properties"] == {}
-    unpaid = await tool.run({}, context=context(app))
-    assert unpaid.isError
-    issued = PaymentRequirements.model_validate(unpaid.structuredContent["accepts"][0])
-    assert verify_masumi_authorization(issued.extra, issued).ok
-    assert facilitator.verified == facilitator.settled == []
+    async with connect_mcp_server(app) as session:
+        tools = (await session.list_tools()).tools
+        tool = next(item for item in tools if item.name == names[0])
+        assert (await session.call_tool("ping", {})).content[0].text == "pong"
+        # The SDK must inject Context without adding a public tool argument.
+        assert tool.model_dump(by_alias=True)["inputSchema"]["properties"] == {}
+        unpaid = (await session.call_tool(names[0], {})).model_dump(by_alias=True)
+        assert unpaid["isError"]
+        issued = PaymentRequirements.model_validate(unpaid["structuredContent"]["accepts"][0])
+        assert verify_masumi_authorization(issued.extra, issued).ok
+        assert facilitator.verified == facilitator.settled == []
 
-    paid = await tool.run({}, context=context(app, payment(issued)))
-    assert not paid.isError
-    assert json.loads(paid.content[0].text)["message"] == "Protected endpoint accessed successfully"
-    assert paid.meta[MCP_PAYMENT_RESPONSE_META_KEY]["success"]
-    assert facilitator.verified == facilitator.settled == [issued]
+        meta = {MCP_PAYMENT_META_KEY: payment(issued).model_dump(by_alias=True)}
+        paid = await session.call_tool(names[0], {}, meta=meta)
+        assert not paid.model_dump(by_alias=True)["isError"]
+        assert (
+            json.loads(paid.content[0].text)["message"]
+            == "Protected endpoint accessed successfully"
+        )
+        assert paid.meta[MCP_PAYMENT_RESPONSE_META_KEY]["success"]
+        assert facilitator.verified == facilitator.settled == [issued]
 
-    other = app._tool_manager.get_tool(names[1])
-    rejected = await other.run({}, context=context(app, payment(issued)))
-    assert rejected.isError
-    assert facilitator.verified == facilitator.settled == [issued]
+        rejected = await session.call_tool(names[1], {}, meta=meta)
+        assert rejected.model_dump(by_alias=True)["isError"]
+        assert facilitator.verified == facilitator.settled == [issued]
 
 
 @pytest.mark.asyncio

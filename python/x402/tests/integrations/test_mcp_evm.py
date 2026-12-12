@@ -18,13 +18,13 @@ import os
 import socket
 import threading
 import time
+from functools import partial
 
 import pytest
 from web3 import Web3
 
 mcp = pytest.importorskip("mcp", reason="mcp package not available")
 from mcp.client.streamable_http import streamable_http_client  # noqa: E402
-from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from mcp import ClientSession  # noqa: E402
 from mcp.types import TextContent  # noqa: E402
@@ -61,6 +61,19 @@ pytestmark = pytest.mark.skipif(
     not CLIENT_PRIVATE_KEY or not FACILITATOR_PRIVATE_KEY,
     reason="EVM_CLIENT_EOA_PRIVATE_KEY (or EVM_CLIENT_PRIVATE_KEY) and EVM_FACILITATOR_PRIVATE_KEY environment variables required for MCP EVM integration tests",
 )
+
+
+def make_mcp_server(port: int):
+    """Configure streamable HTTP at construction (1.x) or startup (2.x)."""
+    try:
+        from mcp.server.mcpserver import MCPServer
+    except ModuleNotFoundError:
+        from mcp.server.fastmcp import FastMCP
+
+        app = FastMCP("x402-test-server", json_response=True, port=port)
+        return app, partial(app.run, transport="streamable-http")
+    app = MCPServer("x402-test-server")
+    return app, partial(app.run, transport="streamable-http", json_response=True, port=port)
 
 
 def wait_for_pending_transactions(
@@ -162,16 +175,15 @@ class MCPClientAdapter:
             else:
                 content.append({"type": getattr(item, "type", "text"), "text": str(item)})
 
+        wire = result.model_dump(by_alias=True)
         return type(
             "MCPResult",
             (),
             {
                 "content": content,
-                "isError": result.isError,  # MCP SDK uses camelCase
+                "isError": wire["isError"],
                 "_meta": result.meta if hasattr(result, "meta") and result.meta else {},
-                "structuredContent": (
-                    result.structuredContent if hasattr(result, "structuredContent") else None
-                ),
+                "structuredContent": wire.get("structuredContent"),
             },
         )()
 
@@ -232,8 +244,7 @@ class TestMCPEVMIntegration:
 
     def test_free_tool_works_without_payment(self):
         """Test that free tools work without payment."""
-        # Create FastMCP server with port configuration
-        mcp_server = FastMCP("x402-test-server", json_response=True, port=TEST_PORT_FREE)
+        mcp_server, run_server = make_mcp_server(TEST_PORT_FREE)
 
         # Register free tool
         @mcp_server.tool()
@@ -243,7 +254,7 @@ class TestMCPEVMIntegration:
 
         # Start server in background
         server_thread = threading.Thread(
-            target=lambda: mcp_server.run(transport="streamable-http"),
+            target=run_server,
             daemon=True,
         )
         server_thread.start()
@@ -273,7 +284,7 @@ class TestMCPEVMIntegration:
                 async with streamable_http_client(f"http://localhost:{TEST_PORT_FREE}/mcp") as (
                     read_stream,
                     write_stream,
-                    _,
+                    *_,
                 ):
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
@@ -345,8 +356,7 @@ class TestMCPEVMIntegration:
             ),
         )
 
-        # Create FastMCP server with port configuration
-        mcp_server = FastMCP("x402-test-server", json_response=True, port=TEST_PORT_PAID)
+        mcp_server, run_server = make_mcp_server(TEST_PORT_PAID)
 
         # Register free tool
         @mcp_server.tool()
@@ -366,7 +376,7 @@ class TestMCPEVMIntegration:
 
         # Start server in background
         server_thread = threading.Thread(
-            target=lambda: mcp_server.run(transport="streamable-http"),
+            target=run_server,
             daemon=True,
         )
         server_thread.start()
@@ -396,7 +406,7 @@ class TestMCPEVMIntegration:
                 async with streamable_http_client(f"http://localhost:{TEST_PORT_PAID}/mcp") as (
                     read_stream,
                     write_stream,
-                    _,
+                    *_,
                 ):
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
