@@ -31,8 +31,11 @@ export const SETTLEMENT_OVERRIDES_HEADER = "Settlement-Overrides";
 
 export const PAYMENT_REQUIRED_CACHE_CONTROL = "no-store";
 
-// Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects
-// header values over 8,190 bytes; Node.js fetch (undici) rejects over 16 KB of headers.
+// Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects a
+// single header value over 8,190 bytes. Node.js fetch (undici) fails once the names and
+// values of all response headers together reach 16 KB. Only this one header is visible
+// here, so the second threshold is a proxy: cookies, CORS and caching headers can push a
+// response with a smaller PAYMENT-REQUIRED header over that limit too.
 const PAYMENT_REQUIRED_HEADER_WARN_BYTES = 8190;
 const PAYMENT_REQUIRED_HEADER_MAX_BYTES = 16 * 1024;
 
@@ -1450,6 +1453,8 @@ export class x402HTTPResourceServer {
     }
     this.paymentRequiredHeaderWarnings.set(routeKey, threshold);
 
+    // A guide to which field to shorten, not exact shares: each value is encoded on its
+    // own here, while the header encodes the whole object once.
     const { extensions, ...fields } = paymentRequired;
     const largestFields = [
       ...Object.entries(fields),
@@ -1463,8 +1468,10 @@ export class x402HTTPResourceServer {
       .join(", ");
     const impact =
       threshold === PAYMENT_REQUIRED_HEADER_MAX_BYTES
-        ? "Node.js fetch clients fail with UND_ERR_HEADERS_OVERFLOW and never see the 402"
-        : "Python aiohttp clients reject header values over 8190 bytes";
+        ? "Node.js fetch (undici) fails with UND_ERR_HEADERS_OVERFLOW once all response headers " +
+          "together reach 16384 bytes, and never sees the 402"
+        : "Python aiohttp clients reject a header value over 8190 bytes, and Node.js fetch fails " +
+          "once all response headers together reach 16384 bytes";
 
     console.warn(
       `[x402] Route "${routeKey}": PAYMENT-REQUIRED header is ${header.length} bytes encoded, ` +

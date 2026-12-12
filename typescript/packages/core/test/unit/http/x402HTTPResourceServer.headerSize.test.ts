@@ -137,10 +137,13 @@ describe("x402HTTPResourceServer PAYMENT-REQUIRED header size", () => {
     expect(warnSpy).toHaveBeenCalledTimes(2);
     const [first, second] = warnSpy.mock.calls.map(([message]) => message as string);
     expect(first).not.toContain("UND_ERR_HEADERS_OVERFLOW");
+    expect(first).toContain("reject a header value over 8190 bytes");
+    expect(first).toContain("once all response headers together reach 16384 bytes");
     expect(second).toContain(
       `PAYMENT-REQUIRED header is ${header.length} bytes encoded, over 16384`,
     );
     expect(second).toContain("UND_ERR_HEADERS_OVERFLOW");
+    expect(second).toContain("once all response headers together reach 16384 bytes");
     expect(second).toMatch(/Largest fields: resource \(\d+ bytes\), extensions\.bazaar/);
   });
 
