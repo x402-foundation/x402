@@ -38,7 +38,11 @@ import {
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
-import { type AuthorizerSigner, toFacilitatorEvmSigner } from "@x402/evm";
+import {
+  BATCH_SETTLEMENT_ADDRESS,
+  type AuthorizerSigner,
+  toFacilitatorEvmSigner,
+} from "@x402/evm";
 import { BatchSettlementEvmScheme } from "@x402/evm/batch-settlement/facilitator";
 import {
   AuthCaptureEvmScheme,
@@ -665,8 +669,6 @@ function extractPayloadAction(paymentPayload: PaymentPayload): string {
 }
 
 // Minimal ABI fragment for reading channel state from the BatchSettlement contract
-const BATCH_SETTLEMENT_ADDRESS =
-  "0x4020e07E964De72a79367828c9C6140fcaE00003" as const;
 const channelsAbi = [
   {
     type: "function",
