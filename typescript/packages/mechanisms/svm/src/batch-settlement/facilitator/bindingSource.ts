@@ -16,7 +16,8 @@ import {
   type PaymentChannelRecord,
   type PaymentChannelStorage,
 } from "../../payment-channels/storage";
-import type { BatchPendingSettlementStore } from "./recovery";
+import type { PendingSettlementStore } from "@x402/core/facilitator";
+import type { DuplicateSettlementStore } from "./recovery";
 
 import { BatchError } from "../errors";
 import { readReceiverBindingFromOpen } from "../receiverBinding";
@@ -31,16 +32,21 @@ import { BINDING_HISTORY_PAGE_LIMIT } from "./constants";
 /** Optional configuration for the batch-settlement SVM facilitator. */
 export interface BatchSvmFacilitatorConfig {
   /**
-   * Durable record of pending signatures and completed operation outcomes, so
-   * retries — including after a restart — reconcile instead of rebroadcasting.
-   * Defaults to an in-memory store. Production deployments should supply a
-   * shared durable store whose TTL covers their client retry window.
+   * Unresolved transactions only. Defaults to the core in-memory store.
+   * Share a durable store across replicas and retain entries through the retry window.
    */
-  pendingSettlementStore?: BatchPendingSettlementStore | undefined;
+  pendingSettlementStore?: PendingSettlementStore | undefined;
+  /** Atomic broadcast reservations. Share one across all facilitator replicas. */
+  duplicateSettlementStore?: DuplicateSettlementStore | undefined;
+  /**
+   * Confirmed payouts awaiting onDistributionConfirmed. Keep each record until
+   * the hook succeeds. Defaults to process-local storage without expiration.
+   */
+  payoutStore?: PendingSettlementStore | undefined;
   /**
    * Called before completing a payout. Implementations must atomically
    * deduplicate by transaction, including concurrent calls from separate
-   * processes and retries after a crash before the recording marker is saved.
+   * processes and retries after a crash before the payout record is removed.
    */
   onDistributionConfirmed?: (
     response: SettleResponse,
