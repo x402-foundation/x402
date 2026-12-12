@@ -1,6 +1,7 @@
 import { x402Client, x402ClientConfig, x402HTTPClient } from "@x402/core/client";
 import { MAX_CONTROL_PLANE_RESPONSE_BYTES, readLimitedText } from "@x402/core/http";
 import { type PaymentRequired } from "@x402/core/types";
+import { httpPaymentCall } from "./paymentCall";
 
 /**
  * Caps a 402 that will be returned to the caller. Paid resource payloads are left
@@ -67,6 +68,9 @@ export function wrapFetchWithPayment(
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const clonedRequest = request.clone();
+    // Captured before any payment header is added. The body is only cloned and
+    // read if a scheme asks for it, from the copy that has not been sent yet.
+    const call = httpPaymentCall(request, () => clonedRequest.clone());
 
     const response = await fetch(request);
 
@@ -126,7 +130,7 @@ export function wrapFetchWithPayment(
     // Create payment payload (copy extensions from PaymentRequired)
     let paymentPayload;
     try {
-      paymentPayload = await client.createPaymentPayload(paymentRequired);
+      paymentPayload = await client.createPaymentPayload(paymentRequired, { call });
     } catch (error) {
       throw Object.assign(
         new Error(
@@ -159,7 +163,7 @@ export function wrapFetchWithPayment(
         await readLimitedText(secondResponse, MAX_CONTROL_PLANE_RESPONSE_BYTES);
       }
       // Hook fixed state — retry with fresh payload (bounded to one recovery)
-      const freshPayload = await client.createPaymentPayload(paymentRequired);
+      const freshPayload = await client.createPaymentPayload(paymentRequired, { call });
       const retryHeaders = httpClient.encodePaymentSignatureHeader(freshPayload);
       const retryRequest = clonedRequest;
       for (const [k, v] of Object.entries(retryHeaders)) {
@@ -210,4 +214,6 @@ export type {
   PaymentRequired,
   PaymentRequirements,
   SchemeNetworkClient,
+  PaymentCall,
+  HttpPaymentCall,
 } from "@x402/core/types";
