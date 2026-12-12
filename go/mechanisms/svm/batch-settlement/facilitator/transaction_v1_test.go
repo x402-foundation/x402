@@ -21,6 +21,19 @@ func TestResolveFacilitatorTransactionVersion(t *testing.T) {
 	assert.Equal(t, 1, resolveFacilitatorTransactionVersion(intPtr(paymentchannels.FacilitatorTransactionVersion1)))
 }
 
+func TestComputeUnitPriceAboveTheCapPanicsAtConstruction(t *testing.T) {
+	ceiling := uint64(2_000)
+	atCeiling := uint64(2_000)
+	above := uint64(2_001)
+
+	assert.NotPanics(t, func() {
+		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{MaxPriorityFeeMicroLamports: &ceiling, ComputeUnitPriceMicroLamports: &atCeiling})
+	})
+	assert.Panics(t, func() {
+		NewBatchSvmScheme(context.Background(), newScriptedSigner(t, 1), &Config{MaxPriorityFeeMicroLamports: &ceiling, ComputeUnitPriceMicroLamports: &above})
+	}, "a price above MaxPriorityFeeMicroLamports")
+}
+
 func TestInvalidFacilitatorTransactionVersionPanicsAtConstruction(t *testing.T) {
 	for _, version := range []int{-1, 2, 3} {
 		assert.Panics(t, func() {
@@ -144,6 +157,43 @@ func TestBatchRedemptionsTransactionV1(t *testing.T) {
 			}
 		}
 		assert.True(t, hasBudget, "version 0 carries ComputeBudget instructions")
+	})
+
+	t.Run("prices a version-1 redemption from ComputeUnitPriceMicroLamports", func(t *testing.T) {
+		instructions := claimInstructions(t, 6)
+		limit := RedemptionComputeUnitLimit(instructions)
+
+		defaultFee, err := svm.PriorityFeeLamports(limit, svm.DefaultComputeUnitPriceMicrolamports)
+		require.NoError(t, err)
+		tx := submit(t, nil, instructions)
+		require.NotNil(t, tx.Message.TransactionConfig.PriorityFee)
+		assert.Equal(t, defaultFee, *tx.Message.TransactionConfig.PriorityFee, "unset keeps the default price")
+
+		price := uint64(10_000)
+		fee, err := svm.PriorityFeeLamports(limit, price)
+		require.NoError(t, err)
+		tx = submit(t, &Config{ComputeUnitPriceMicroLamports: &price}, instructions)
+		require.NotNil(t, tx.Message.TransactionConfig.PriorityFee)
+		assert.Equal(t, fee, *tx.Message.TransactionConfig.PriorityFee)
+	})
+
+	t.Run("omits the version-1 priority fee when the price is zero", func(t *testing.T) {
+		price := uint64(0)
+		tx := submit(t, &Config{ComputeUnitPriceMicroLamports: &price}, claimInstructions(t, 2))
+		assert.Nil(t, tx.Message.TransactionConfig.PriorityFee)
+	})
+
+	t.Run("prices a version-0 redemption with SetComputeUnitPrice", func(t *testing.T) {
+		version := intPtr(paymentchannels.FacilitatorTransactionVersion0)
+
+		price := uint64(10_000)
+		got, ok := computePrice(t, submit(t, &Config{FacilitatorTransactionVersion: version, ComputeUnitPriceMicroLamports: &price}, claimInstructions(t, 2)))
+		require.True(t, ok)
+		assert.Equal(t, price, got)
+
+		zero := uint64(0)
+		_, ok = computePrice(t, submit(t, &Config{FacilitatorTransactionVersion: version, ComputeUnitPriceMicroLamports: &zero}, claimInstructions(t, 2)))
+		assert.False(t, ok, "a zero price omits SetComputeUnitPrice")
 	})
 
 	t.Run("fails a redemption that does not fit instead of truncating it", func(t *testing.T) {

@@ -63,7 +63,7 @@ id := paymentidentifier.GeneratePaymentID("order_")
 
 ```go
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(signer))
+    Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 
 paymentID := paymentidentifier.GeneratePaymentID("")
 

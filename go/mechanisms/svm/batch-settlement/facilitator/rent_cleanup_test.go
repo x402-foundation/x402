@@ -2,6 +2,7 @@ package facilitator
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -325,6 +326,24 @@ func TestBatchSvmRentCleanupManagerCleanup(t *testing.T) {
 		}
 	})
 
+	t.Run("createRentCleanupManager forwards the scheme's compute unit price", func(t *testing.T) {
+		h := newHarness(t)
+		price := uint64(10_000)
+		scheme := NewBatchSvmScheme(context.Background(), h.signer, &Config{
+			ChannelStorage:                h.storage,
+			ComputeUnitPriceMicroLamports: &price,
+		})
+		h.manager = scheme.CreateRentCleanupManager(svm.SolanaDevnetCAIP2)
+		h.seed(channelSeed{status: generated.ChannelStatus_Distributed, openSlot: openSlot, expiresAt: farFuture})
+		require.NoError(t, h.manager.Cleanup(context.Background(), CleanupOptions{MaxTxsPerSigner: 1}))
+		sent := h.signer.sentTransactions()
+		require.Len(t, sent, 1)
+		wantFee, err := svm.PriorityFeeLamports(computeLimit(t, sent[0]), price)
+		require.NoError(t, err)
+		require.NotNil(t, sent[0].Message.TransactionConfig.PriorityFee)
+		assert.Equal(t, wantFee, *sent[0].Message.TransactionConfig.PriorityFee)
+	})
+
 	t.Run("respects maxReclaimsPerTx and maxTxsPerSigner for reclaim batching", func(t *testing.T) {
 		h := newHarness(t)
 		for i := 0; i < 3; i++ {
@@ -408,6 +427,33 @@ func TestBatchSvmRentCleanupManagerCleanup(t *testing.T) {
 		assert.Zero(t, closes)
 		require.NotEmpty(t, messages)
 		assert.Contains(t, messages[0], "payTo")
+	})
+
+	t.Run("skips a channel the beforeCloseOrDistribute hook rejects and reports it", func(t *testing.T) {
+		h := newHarness(t)
+		record := h.seed(channelSeed{status: generated.ChannelStatus_Sealed, expiresAt: farFuture})
+		var candidates []CloseCandidate
+		var reported error
+		require.NoError(t, h.manager.Cleanup(context.Background(), CleanupOptions{
+			BeforeCloseOrDistribute: func(_ context.Context, candidate CloseCandidate) error {
+				candidates = append(candidates, candidate)
+				return errString("blocked")
+			},
+			OnClose: func(CloseResult) { t.Error("a rejected channel must not close") },
+			OnError: func(err error, channelID string) {
+				reported = err
+				assert.Equal(t, record.ChannelID, channelID)
+			},
+		}))
+		assert.Equal(t, []CloseCandidate{{
+			ChannelID: record.ChannelID,
+			Payer:     h.payer.String(),
+			PayTo:     h.payTo.String(),
+			Action:    CloseActionDistribute,
+		}}, candidates)
+		assert.EqualError(t, reported, "blocked")
+		assert.Empty(t, h.signer.sentTransactions())
+		assert.True(t, h.exists(record.ChannelID))
 	})
 
 	t.Run("still reclaims when the close budget is spent", func(t *testing.T) {
@@ -911,6 +957,18 @@ func computeLimit(t *testing.T, tx *solana.Transaction) uint32 {
 	}
 	t.Fatal("transaction has no SetComputeUnitLimit instruction")
 	return 0
+}
+
+func computePrice(t *testing.T, tx *solana.Transaction) (uint64, bool) {
+	t.Helper()
+	for _, instruction := range tx.Message.Instructions {
+		program, err := tx.Message.Program(instruction.ProgramIDIndex)
+		require.NoError(t, err)
+		if program.Equals(solana.ComputeBudget) && len(instruction.Data) == 9 && instruction.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
+			return binary.LittleEndian.Uint64(instruction.Data[1:]), true
+		}
+	}
+	return 0, false
 }
 
 func maxInt(values []int) int {

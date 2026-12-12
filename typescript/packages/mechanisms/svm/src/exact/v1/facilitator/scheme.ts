@@ -53,6 +53,7 @@ import {
 } from "../../../transactionV1";
 import { staticTransferIndex } from "../../facilitator/scheme";
 import { verifyRequiredSignatures } from "../../facilitator/signatureVerification";
+import { assertFeePayerIsolatedFromInstructions } from "../../facilitator/smartWalletVerification";
 
 const compiledMessageDecoder = getCompiledTransactionMessageDecoder();
 
@@ -360,6 +361,18 @@ export class ExactSvmSchemeV1 implements SchemeNetworkFacilitator {
       return {
         isValid: false,
         invalidReason: "invalid_exact_svm_payload_no_transfer_instruction",
+        payer,
+      };
+    }
+
+    // A compiled message has no per-instruction signer flag: any instruction that
+    // lists the fee payer gets it as a writable signer, so no instruction may.
+    try {
+      assertFeePayerIsolatedFromInstructions(instructions, requirementsV1.extra.feePayer);
+    } catch {
+      return {
+        isValid: false,
+        invalidReason: "invalid_exact_svm_payload_transaction_fee_payer_transferring_funds",
         payer,
       };
     }

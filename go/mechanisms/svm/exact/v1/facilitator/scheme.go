@@ -239,6 +239,15 @@ func (f *ExactSvmSchemeV1) Verify(
 		return nil, x402.NewVerifyError(ErrNoTransferInstruction, payer, err.Error())
 	}
 
+	// A compiled message has no per-instruction signer flag: any instruction that
+	// lists the fee payer gets it as a writable signer, so no instruction may.
+	feePayer := tx.Message.AccountKeys[0]
+	for _, inst := range tx.Message.Instructions {
+		if exactv2.ReferencesFeePayer(tx, inst, feePayer) {
+			return nil, x402.NewVerifyError(ErrFeePayerTransferringFunds, payer, "fee payer appears in an instruction")
+		}
+	}
+
 	// Step 4: Verify Transfer Instruction
 	if err := f.verifyTransferInstruction(tx, tx.Message.Instructions[transferIndex], requirements, signerAddressStrs); err != nil {
 		return nil, x402.NewVerifyError(err.Error(), payer, err.Error())

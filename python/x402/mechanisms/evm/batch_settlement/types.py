@@ -18,6 +18,9 @@ from .constants import (
     PAYLOAD_TYPE_VOUCHER,
 )
 
+# Who owns the authoritative offchain voucher store for a channel.
+BatchSettlementVoucherManager = Literal["server", "facilitator"]
+
 
 @dataclass
 class ChannelConfig:
@@ -67,6 +70,9 @@ class ChannelState:
     total_claimed: int
     withdraw_requested_at: int = 0
     refund_nonce: int = 0
+    # Pending withdrawal amount and the Unix time (ms) taken immediately before the read.
+    withdraw_amount: int = 0
+    read_at: int = 0
 
 
 @dataclass
@@ -454,6 +460,11 @@ def is_refund_payload(payload: dict[str, Any]) -> bool:
     )
 
 
+def is_batch_settlement_payload(payload: dict[str, Any]) -> bool:
+    """True for client-signed deposit, voucher, or refund payloads."""
+    return is_deposit_payload(payload) or is_voucher_payload(payload) or is_refund_payload(payload)
+
+
 def is_claim_payload(payload: dict[str, Any]) -> bool:
     return (
         isinstance(payload, dict)
@@ -549,6 +560,10 @@ class PaymentRequirementsExtra:
     min_deposit: str | None = None
     channel_state: ChannelStateExtra | None = None
     voucher_state: VoucherStateExtra | None = None
+    # Omitted means "server" (self-managed voucher store).
+    voucher_manager: BatchSettlementVoucherManager | None = None
+    # Server-owned refund authorizer packed into the channel salt (managed mode only).
+    refund_authorizer: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -561,6 +576,10 @@ class PaymentRequirementsExtra:
             out["assetTransferMethod"] = self.asset_transfer_method
         if self.min_deposit is not None:
             out["minDeposit"] = self.min_deposit
+        if self.voucher_manager is not None:
+            out["voucherManager"] = self.voucher_manager
+        if self.refund_authorizer is not None:
+            out["refundAuthorizer"] = self.refund_authorizer
         if self.channel_state is not None:
             out["channelState"] = self.channel_state.to_dict()
         if self.voucher_state is not None:
@@ -580,6 +599,8 @@ class PaymentRequirementsExtra:
             min_deposit=str(data["minDeposit"]) if data.get("minDeposit") is not None else None,
             channel_state=ChannelStateExtra.from_dict(cs) if cs else None,
             voucher_state=VoucherStateExtra.from_dict(vs) if vs else None,
+            voucher_manager=data.get("voucherManager"),
+            refund_authorizer=data.get("refundAuthorizer"),
         )
 
 
@@ -590,6 +611,8 @@ class PaymentResponseExtra:
     charged_amount: str | None = None
     channel_state: ChannelStateExtra | None = None
     voucher_state: VoucherStateExtra | None = None
+    # Facilitator-managed charge index; absent for self-managed settles.
+    charge_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -599,16 +622,20 @@ class PaymentResponseExtra:
             out["channelState"] = self.channel_state.to_dict()
         if self.voucher_state is not None:
             out["voucherState"] = self.voucher_state.to_dict()
+        if self.charge_count is not None:
+            out["chargeCount"] = self.charge_count
         return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PaymentResponseExtra:
         cs = data.get("channelState")
         vs = data.get("voucherState")
+        cc = data.get("chargeCount")
         return cls(
             charged_amount=str(data["chargedAmount"]) if "chargedAmount" in data else None,
             channel_state=ChannelStateExtra.from_dict(cs) if cs else None,
             voucher_state=VoucherStateExtra.from_dict(vs) if vs else None,
+            charge_count=int(cc) if cc is not None else None,
         )
 
 
@@ -617,11 +644,11 @@ class PaymentResponseExtra:
 
 @runtime_checkable
 class AuthorizerSigner(Protocol):
-    """EIP-712 signer for ClaimBatch / Refund typed-data digests.
+    """EIP-712 signer for ClaimBatch and Refund typed-data digests.
 
     Wraps the receiver-authorizer key. The facilitator uses this protocol to
-    auto-sign claim and refund authorizations when the server delegates that
-    key to the facilitator; otherwise the server's own signer fills these in.
+    sign missing claim authorizations. The server supplies refund
+    authorizations. A refund without `refundAuthorizerSignature` is rejected.
     """
 
     @property
