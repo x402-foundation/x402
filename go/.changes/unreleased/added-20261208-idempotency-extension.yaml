@@ -1,0 +1,8 @@
+kind: added
+body: >-
+  Add the opt-in idempotency extension for facilitators. Wrapping a facilitator
+  with idempotency.Wrap deduplicates Settle calls, keyed by the payment-identifier
+  ID when present and the payload hash otherwise, so a client retry or concurrent
+  duplicate joins the in-flight settlement instead of submitting a second
+  transaction. The in-memory store can be swapped for a shared one.
+time: 2026-12-08T12:00:00Z
