@@ -279,35 +279,31 @@ describe("ambiguous payout attribution", () => {
       transaction: signature,
     });
     expect(record).not.toHaveBeenCalled();
-    // The queue is released: nothing pending, the outcome recorded by signature.
+    // The terminal failure leaves neither pending nor replayable state.
     expect(await store.get(key)).toBeUndefined();
-    expect(JSON.parse((await store.get(`${key}:result`))!)).toMatchObject({
-      errorReason: BatchError.PAYOUT_ATTRIBUTION_AMBIGUOUS,
-    });
+    expect(await store.get(`${key}:result`)).toBeUndefined();
   });
 });
 
 describe("wire records", () => {
-  it("drops the bytes written by a broadcast that lost its reservation", async () => {
-    const signer = transport();
+  it("never writes or sends a losing reservation's bytes", async () => {
     const store = new InMemoryBatchPendingSettlementStore();
-    await store.set(KEY, "other-signature");
-    const scheme = new BatchSvmScheme(signer as never, {
+    const scheme = new BatchSvmScheme(transport() as never, {
       channelStorage: new InMemoryPaymentChannelStorage(),
       pendingSettlementStore: store,
+      duplicateSettlementStore: { reserve: async () => false, release: vi.fn() },
     });
-    const api = scheme as unknown as Internals & { reconcileBroadcast: unknown };
-    api.reconcileBroadcast = vi
-      .fn()
-      .mockResolvedValue({ ok: true, replayed: false, signature: "other-signature" });
-
-    await api.broadcastDurably(KEY, NETWORK, "", async onPrepared => {
+    const api = scheme as unknown as Internals;
+    const sent = vi.fn();
+    const result = await api.broadcastDurably(KEY, NETWORK, "", async onPrepared => {
       await onPrepared(signature, wire);
+      sent();
       return signature;
     });
-
+    expect(result).toMatchObject({ ok: false, response: { errorReason: "duplicate_settlement" } });
+    expect(sent).not.toHaveBeenCalled();
     expect(await store.get(wireKey())).toBeUndefined();
-    expect(await store.get(KEY)).toBe("other-signature");
+    expect(await store.get(KEY)).toBeUndefined();
   });
 });
 

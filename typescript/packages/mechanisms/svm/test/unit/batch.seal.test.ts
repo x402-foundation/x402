@@ -6,7 +6,10 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { signCloseAuthorization } from "../../src/batch-settlement/closeAuthorization";
 import { BatchError } from "../../src/batch-settlement/errors";
 import { CHANNEL_READ_ATTEMPTS } from "../../src/batch-settlement/facilitator/constants";
-import { InMemoryBatchPendingSettlementStore } from "../../src/batch-settlement/facilitator/recovery";
+import {
+  InMemoryBatchPendingSettlementStore,
+  InMemoryDuplicateSettlementStore,
+} from "../../src/batch-settlement/facilitator/recovery";
 import { InMemoryPaymentChannelStorage } from "../../src/payment-channels/storage";
 import { BatchSvmScheme } from "../../src/batch-settlement/facilitator/scheme";
 import { encodeReceiverBindingMemo } from "../../src/batch-settlement/receiverBinding";
@@ -184,6 +187,8 @@ async function facilitator(
     confirmed?: () => FacilitatorConfirmedTransaction | null;
     onDistributionConfirmed?: ReturnType<typeof vi.fn>;
     pendingSettlementStore?: InMemoryBatchPendingSettlementStore;
+    duplicateSettlementStore?: InMemoryDuplicateSettlementStore;
+    payoutStore?: InMemoryBatchPendingSettlementStore;
   } = {},
 ) {
   const pending = options.pendingSettlementStore ?? new InMemoryBatchPendingSettlementStore();
@@ -205,6 +210,8 @@ async function facilitator(
     channelStorage: store,
     onDistributionConfirmed: options.onDistributionConfirmed,
     pendingSettlementStore: pending,
+    duplicateSettlementStore: options.duplicateSettlementStore,
+    payoutStore: options.payoutStore ?? pending,
   });
   const api = scheme as unknown as Internals;
   api.resolveTerms = vi.fn().mockResolvedValue({
@@ -223,11 +230,7 @@ async function facilitator(
     data: new Uint8Array([9]),
     programAddress: address(RECEIVER),
   });
-  api.submitRedemption = vi.fn(async (_feePayer, _network, _instructions, key: string) => {
-    // A broadcast stays recorded under its key until its close is completed.
-    await pending.set(key, SIGNATURE);
-    return { ok: true, replayed: false, signature: SIGNATURE };
-  });
+  api.submitRedemption = vi.fn().mockResolvedValue({ ok: true, signature: SIGNATURE });
   if (options.confirmed) {
     api.waitForChannelRead = vi.fn().mockResolvedValue(undefined);
   } else {
@@ -288,10 +291,12 @@ describe("batch-settlement seal", () => {
     expect(record).toHaveBeenCalledWith(response, requirements());
     expect(api.readChannel).not.toHaveBeenCalled();
 
-    // The same close replays from the recorded result without a second broadcast.
+    // The close is now final. Only a server may replay its previously returned result.
+    api.fetchChannel.mockResolvedValue(channel({ status: ChannelStatus.Distributed }));
     await expect(settle(scheme, await sealPayload(3_000n))).resolves.toMatchObject({
-      amount: "2500",
-      success: true,
+      errorReason: BatchError.CLOSE_STATE,
+      success: false,
+      extra: { channelStates: [{ status: "distributed" }] },
     });
     expect(api.submitRedemption).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledOnce();
@@ -317,7 +322,11 @@ describe("batch-settlement seal", () => {
     });
     expect(api.submitRedemption).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledTimes(2);
-    await expect(settle(scheme, payload)).resolves.toMatchObject({ success: true });
+    api.fetchChannel.mockResolvedValue(channel({ status: ChannelStatus.Distributed }));
+    await expect(settle(scheme, payload)).resolves.toMatchObject({
+      success: false,
+      errorReason: BatchError.CLOSE_STATE,
+    });
     expect(record).toHaveBeenCalledTimes(2);
   });
 
@@ -327,7 +336,7 @@ describe("batch-settlement seal", () => {
     { intent: "seal", fail: true },
     { intent: "refund", fail: true },
   ] as const)(
-    "coalesces overlapping $intent accounting across schemes (callback failure: $fail)",
+    "rejects overlapping $intent accounting across schemes (callback failure: $fail)",
     async ({ intent, fail }) => {
       const pendingSettlementStore = new InMemoryBatchPendingSettlementStore();
       let release!: () => void;
@@ -346,6 +355,8 @@ describe("batch-settlement seal", () => {
             : channel(),
         onDistributionConfirmed: record,
         pendingSettlementStore,
+        duplicateSettlementStore: new InMemoryDuplicateSettlementStore(),
+        payoutStore: new InMemoryBatchPendingSettlementStore(),
       };
       const first = await facilitator(options);
       const second = await facilitator(options);
@@ -357,34 +368,11 @@ describe("batch-settlement seal", () => {
       const original = first.scheme.settle(payment, requirements());
       await callbackEntered;
 
-      // Start a retry from another scheme while the original callback is blocked.
-      let read!: () => void;
-      const replayRead = new Promise<void>(resolve => (read = resolve));
-      const get = pendingSettlementStore.get.bind(pendingSettlementStore);
-      vi.spyOn(pendingSettlementStore, "get").mockImplementation(async key => {
-        const result = await get(key);
-        if (key === `batch:${intent}:${NETWORK}:${channelId}:3000:result`) read();
-        return result;
-      });
-      let finished = false;
-      const overlapping = Promise.all([
-        original,
-        second.scheme.settle(payment, requirements()).then(response => {
-          finished = true;
-          return response;
-        }),
-      ]);
-      await replayRead;
-      await new Promise<void>(resolve => setImmediate(resolve));
-      const callsWhilePending = record.mock.calls.length;
-      const finishedBeforeAccounting = finished;
+      const duplicate = await second.scheme.settle(payment, requirements());
       release();
-      const responses = await overlapping;
-
-      expect(callsWhilePending).toBe(1);
-      expect(finishedBeforeAccounting).toBe(false);
-      expect(responses[0]).toEqual(responses[1]);
-      expect(responses[0]).toMatchObject(
+      expect(duplicate).toMatchObject({ success: false, errorReason: "duplicate_settlement" });
+      expect(record).toHaveBeenCalledOnce();
+      expect(await original).toMatchObject(
         fail
           ? { errorReason: "settlement_pending", success: false, transaction: SIGNATURE }
           : { amount: intent === "refund" ? "7000" : "2500", success: true },
@@ -395,17 +383,25 @@ describe("batch-settlement seal", () => {
       // A new scheme can retry a failed callback, or skip one durably recorded.
       record.mockResolvedValue(undefined);
       const restarted = await facilitator(options);
-      const recovered = await restarted.scheme.settle(payment, requirements());
-      expect(recovered).toMatchObject({
-        amount: intent === "refund" ? "7000" : "2500",
-        extra: { paidToReceiver: "2500" },
-        success: true,
-        transaction: SIGNATURE,
+      restarted.api.fetchChannel.mockResolvedValue(channel({ status: ChannelStatus.Distributed }));
+      if (fail) {
+        const recovered = await restarted.scheme.settle(payment, requirements());
+        expect(recovered).toMatchObject({
+          amount: intent === "refund" ? "7000" : "2500",
+          extra: { paidToReceiver: "2500" },
+          success: true,
+          transaction: SIGNATURE,
+        });
+        expect(record).toHaveBeenLastCalledWith({ ...recovered, amount: "2500" }, requirements());
+      }
+      expect(
+        await options.payoutStore.get(`batch:${intent}:${NETWORK}:${channelId}:3000:payout`),
+      ).toBeUndefined();
+      await expect(restarted.scheme.settle(payment, requirements())).resolves.toMatchObject({
+        success: false,
+        errorReason: BatchError.CLOSE_STATE,
       });
-      expect(record).toHaveBeenCalledTimes(fail ? 2 : 1);
-      expect(record).toHaveBeenLastCalledWith({ ...recovered, amount: "2500" }, requirements());
       expect(restarted.api.submitRedemption).not.toHaveBeenCalled();
-      await expect(restarted.scheme.settle(payment, requirements())).resolves.toEqual(recovered);
       expect(record).toHaveBeenCalledTimes(fail ? 2 : 1);
     },
   );
@@ -607,14 +603,17 @@ describe("batch-settlement seal", () => {
     });
     expect(record).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledWith({ ...above.response, amount: "2500" }, requirements());
-    // Voucher bounds and closing-state reads before the broadcast; none after it.
-    expect(above.api.readChannel).toHaveBeenCalledTimes(2);
+    // Check live voucher bounds once, only after ruling out recovery.
+    expect(above.api.readChannel).not.toHaveBeenCalled();
+    expect(above.api.fetchChannel).toHaveBeenCalledOnce();
     const [, , instructions, key] = above.api.submitRedemption.mock.calls[0]!;
     expect(instructions).toHaveLength(3);
     expect(key).toBe(`batch:refund:${NETWORK}:${channelId}:3000`);
-    await expect(above.scheme.settle(above.payment, requirements())).resolves.toEqual(
-      above.response,
-    );
+    above.api.fetchChannel.mockResolvedValue(channel({ status: ChannelStatus.Distributed }));
+    await expect(above.scheme.settle(above.payment, requirements())).resolves.toMatchObject({
+      success: false,
+      errorReason: BatchError.CLOSE_STATE,
+    });
     expect(above.api.submitRedemption).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledOnce();
 
@@ -675,7 +674,11 @@ describe("batch-settlement seal", () => {
     expect(record).toHaveBeenLastCalledWith({ ...recovered, amount: "2500" }, requirements());
     expect(record).toHaveBeenCalledTimes(2);
     expect(api.submitRedemption).toHaveBeenCalledOnce();
-    await expect(scheme.settle(payment, requirements())).resolves.toEqual(recovered);
+    api.fetchChannel.mockResolvedValue(channel({ status: ChannelStatus.Distributed }));
+    await expect(scheme.settle(payment, requirements())).resolves.toMatchObject({
+      success: false,
+      errorReason: BatchError.CLOSE_STATE,
+    });
     expect(record).toHaveBeenCalledTimes(2);
   });
 
@@ -722,8 +725,8 @@ describe("batch-settlement seal", () => {
     };
 
     const stored = async (pending: InMemoryBatchPendingSettlementStore, key: string) => {
-      const record = await pending.get(`${key}:result`);
-      return record === undefined ? undefined : (JSON.parse(record) as SettleResponse);
+      const record = await pending.get(`${key}:payout`);
+      return record === undefined ? undefined : (JSON.parse(record).response as SettleResponse);
     };
 
     it.each(["seal", "refund"] as const)(
@@ -826,10 +829,11 @@ describe("batch-settlement seal", () => {
         expect(confirmed).toHaveBeenCalledTimes(CHANNEL_READ_ATTEMPTS);
         expect(record).not.toHaveBeenCalled();
         expect(await pending.get(key)).toBe(SIGNATURE);
-        expect(await pending.get(`${key}:result`)).toBeUndefined();
+        expect(await pending.get(`${key}:payout`)).toBeUndefined();
 
         evidence = await closeEvidence();
         api.fetchChannel.mockRejectedValue(new Error("the closed channel is not read"));
+        api.readChannel.mockRejectedValue(new Error("channel no longer readable"));
         api.reconcileBroadcast = vi.fn().mockResolvedValue({
           ok: true,
           replayed: false,
@@ -867,7 +871,7 @@ describe("batch-settlement seal", () => {
         });
         expect(record).not.toHaveBeenCalled();
         expect(await pending.get(key)).toBeUndefined();
-        expect(await pending.get(`${key}:result`)).toBeUndefined();
+        expect(await pending.get(`${key}:payout`)).toBeUndefined();
       },
     );
   });

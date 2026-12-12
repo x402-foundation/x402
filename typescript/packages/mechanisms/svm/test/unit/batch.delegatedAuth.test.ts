@@ -961,7 +961,7 @@ describe("batch-settlement delegated receiver authorization", () => {
     },
   );
 
-  it("rejects conflicting non-top-up open before settlementCache and simulation", async () => {
+  it("rejects conflicting non-top-up open before reservation and simulation", async () => {
     const opened = await buildDepositPayload({
       blockhash: { blockhash: RECEIVER, lastValidBlockHeight: 1n },
       depositAmount: 10_000n,
@@ -983,9 +983,9 @@ describe("batch-settlement delegated receiver authorization", () => {
     api.readChannel = vi.fn().mockResolvedValue(undefined);
     api.broadcastDurably = vi.fn();
     const cacheSpy = vi.spyOn(
-      (scheme as unknown as { settlementCache: { isDuplicate: (k: string) => boolean } })
-        .settlementCache,
-      "isDuplicate",
+      (scheme as unknown as { recovery: { duplicates: { reserve: () => Promise<boolean> } } })
+        .recovery.duplicates,
+      "reserve",
     );
 
     await expect(
