@@ -484,6 +484,7 @@ Servers should bind each payment ID to a normalized fingerprint of the request b
 
 - `scheme`, `network`, `asset`, `amount`, `payTo`
 - Resource path and HTTP method
+- Scheme-declared `extra` terms, minus any keys that are regenerated per request (such as a fresh nonce)
 - Application-level operation or order identifier (when available)
 
 Store the first observed fingerprint with the payment ID. Later requests with the same ID and the same fingerprint can return the cached response. Later requests with the same ID but a different fingerprint should return `409 Conflict` — not a cached response or a second execution.
@@ -586,6 +587,48 @@ import { extractPaymentIdentifier } from "@x402/extensions/payment-identifier";
 const paymentId = extractPaymentIdentifier(paymentPayload);
 if (paymentId) {
   // Check cache, implement idempotency logic
+}
+```
+
+#### `computeRequestFingerprint(payload, context?)`
+
+Computes a deterministic SHA-256 fingerprint of the terms that make a paid operation unique — `scheme`, `network`, `asset`, `amount`, `payTo`, the resource URL, and `accepted.extra` — for binding to a payment ID per [Request Binding](#request-binding). `payTo` and `asset` are compared case-insensitively when they look like `0x`-prefixed hex addresses, so a checksum-casing difference alone does not change the fingerprint; other identifiers (e.g. Solana addresses) are left as-is.
+
+```typescript
+import { computeRequestFingerprint } from "@x402/extensions/payment-identifier";
+
+const fingerprint = computeRequestFingerprint(paymentPayload, {
+  method: "GET", // optional: HTTP method of the protected route
+  operationId: "order_123", // optional: an application-level order/operation id
+  dynamicExtraFields: ["nonce"], // optional: scheme `extra` keys regenerated per request, excluded from the fingerprint
+});
+```
+
+`accepted.extra` is included because this SDK already treats `extra` as part of the binding payment terms (see `paymentRequirementsMatchAccepted`). Pass any scheme-regenerated `extra` keys (such as a fresh nonce) as `dynamicExtraFields` so they don't force a false mismatch on an otherwise-identical request.
+
+#### `isRequestBindingConflict(storedFingerprint, currentFingerprint)`
+
+Compares the fingerprint stored for a payment ID against the fingerprint of an incoming request reusing that same ID. Returns `true` when the ID is being reused for a different operation — respond with `409 Conflict` instead of a cached response or a second execution — and `false` when it is safe to serve the cache.
+
+```typescript
+import {
+  extractPaymentIdentifier,
+  computeRequestFingerprint,
+  isRequestBindingConflict,
+} from "@x402/extensions/payment-identifier";
+
+const paymentId = extractPaymentIdentifier(paymentPayload);
+if (paymentId) {
+  const fingerprint = computeRequestFingerprint(paymentPayload);
+  const stored = idempotencyCache.get(paymentId);
+
+  if (stored) {
+    if (isRequestBindingConflict(stored.fingerprint, fingerprint)) {
+      return res.status(409).json({ error: "payment id reused for a different request" });
+    }
+    return res.status(200).json(stored.response); // cached response, no payment re-processed
+  }
+  // first use of this payment id: process payment, then cache { fingerprint, response }
 }
 ```
 
