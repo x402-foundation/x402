@@ -248,13 +248,13 @@ func (out *collectOutcome) checkState(after *customSnapshot) *outcomeViolation {
 	return nil
 }
 
-// checkTransition requires the authorize or charge state and every watched balance to move by
-// exactly the expected delta. The submitter may only gain.
-func (f *AuthCaptureEvmScheme) checkTransition(out *collectOutcome, expected map[string]*big.Int, before, after *customSnapshot) *outcomeViolation {
+// checkTransition requires the authorize or charge state and the expected balance deltas, allowing the submitter a gas-token fee.
+func (f *AuthCaptureEvmScheme) checkTransition(out *collectOutcome, expected map[string]*big.Int, before, after *customSnapshot, receipt *evm.TransactionReceipt) *outcomeViolation {
 	if v := out.checkState(after); v != nil {
 		return v
 	}
 	submitter := addressKey(f.submitterAddress())
+	allowance := gasTokenFeeAllowance(string(out.network), out.paymentInfo.Token, receipt)
 	for address, balanceBefore := range before.balances {
 		delta := new(big.Int).Sub(after.balances[address], balanceBefore)
 		want := expected[address]
@@ -262,14 +262,36 @@ func (f *AuthCaptureEvmScheme) checkTransition(out *collectOutcome, expected map
 			want = new(big.Int)
 		}
 		if address == submitter {
-			if delta.Cmp(want) < 0 {
+			limit := want
+			if allowance != nil {
+				limit = new(big.Int).Sub(want, allowance)
+			}
+			if delta.Cmp(limit) < 0 {
 				return violation(ErrUnexpectedPaymentState, "custom operator call reduced the facilitator's token balance")
 			}
-		} else if delta.Cmp(want) != 0 {
+			continue
+		}
+		if delta.Cmp(want) != 0 {
 			return violation(ErrUnexpectedPaymentState, "token balance of %s moved by %s, expected %s", address, delta, want)
 		}
 	}
 	return nil
+}
+
+func gasTokenFeeAllowance(network, token string, receipt *evm.TransactionReceipt) *big.Int {
+	if receipt == nil || receipt.GasUsed == nil || receipt.EffectiveGasPrice == nil || receipt.EffectiveGasPrice.Sign() <= 0 {
+		return nil
+	}
+	gasToken, ok := evm.NativeGasTokens[network]
+	if !ok || !strings.EqualFold(gasToken, token) {
+		return nil
+	}
+	const nativeDecimals = 18
+	const gasTokenDecimals = 6
+	fee := new(big.Int).Mul(new(big.Int).SetUint64(*receipt.GasUsed), receipt.EffectiveGasPrice)
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(nativeDecimals-gasTokenDecimals), nil)
+	fee.Add(fee, new(big.Int).Sub(scale, big.NewInt(1)))
+	return fee.Div(fee, scale)
 }
 
 func (f *AuthCaptureEvmScheme) customTokenStore(ctx context.Context, out *collectOutcome) (string, error) {
@@ -345,7 +367,7 @@ func (f *AuthCaptureEvmScheme) simulateCustomCollect(ctx context.Context, pre *c
 	if before.collected {
 		return x402.NewVerifyError(ErrPaymentAlreadyCollected, out.payer, "payment was already collected")
 	}
-	if v := f.checkTransition(out, f.expectedDeltas(out, tokenStore), before, after); v != nil {
+	if v := f.checkTransition(out, f.expectedDeltas(out, tokenStore), before, after, nil); v != nil {
 		return x402.NewVerifyError(v.reason, out.payer, v.message)
 	}
 	return nil
@@ -469,7 +491,7 @@ func (f *AuthCaptureEvmScheme) customReceiptCheck(out *collectOutcome, before *c
 		if before == nil {
 			v = out.checkState(after)
 		} else {
-			v = f.checkTransition(out, f.expectedDeltas(out, tokenStore), before, after)
+			v = f.checkTransition(out, f.expectedDeltas(out, tokenStore), before, after, receipt)
 		}
 		if v != nil {
 			return rejected(v)
