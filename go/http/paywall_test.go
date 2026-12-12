@@ -273,6 +273,18 @@ func TestRegisterPaywallProvider(t *testing.T) {
 		}
 	})
 
+	t.Run("no provider writes the request URL as a JS string", func(t *testing.T) {
+		server := Newx402HTTPResourceServer(routes)
+		req := makePaymentRequired("eip155:8453")
+		req.Resource.URL = "https://api.example.com/weather?city=NYC&units=metric"
+
+		got := server.generatePaywallHTMLV2(req, nil, "")
+		want := `currentUrl: "https://api.example.com/weather?city=NYC\u0026units=metric"`
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %s in built-in template output", want)
+		}
+	})
+
 	t.Run("no provider passes RPCURLs to the built-in template", func(t *testing.T) {
 		server := Newx402HTTPResourceServer(routes)
 		network := "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
@@ -320,11 +332,26 @@ func TestInjectPaywallConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("escapes HTML in config values", func(t *testing.T) {
+	t.Run("does not let config values close the script tag", func(t *testing.T) {
 		config := &PaywallConfig{AppName: `<script>alert("xss")</script>`}
 		got := injectPaywallConfig(template, paymentReq, config)
 		if strings.Contains(got, `<script>alert("xss")</script>`) {
-			t.Error("expected HTML-escaped appName, got raw script tag")
+			t.Error("expected escaped appName, got raw script tag")
+		}
+	})
+
+	t.Run("writes config strings as JS strings", func(t *testing.T) {
+		req := makePaymentRequired("eip155:8453")
+		req.Resource.URL = "https://api.example.com/weather?city=NYC&units=metric"
+		config := &PaywallConfig{AppName: `Tom & Jerry's "Shop"`}
+		got := injectPaywallConfig(template, req, config)
+		for _, want := range []string{
+			`currentUrl: "https://api.example.com/weather?city=NYC\u0026units=metric"`,
+			`appName: "Tom \u0026 Jerry's \"Shop\""`,
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("expected %s in output, got %q", want, got)
+			}
 		}
 	})
 
