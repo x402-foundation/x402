@@ -399,6 +399,19 @@ func (s *x402HTTPResourceServer) Initialize(ctx context.Context) error {
 
 // validateRouteConfiguration checks that all configured routes have matching scheme registrations
 // and facilitator support. Returns a RouteConfigurationError if any mismatches are found.
+// hasRouteFacilitatorSupport reports whether a facilitator supports any route's
+// payment option.
+func (s *x402HTTPResourceServer) hasRouteFacilitatorSupport() bool {
+	for _, route := range s.compiledRoutes {
+		for _, option := range route.Config.Accepts {
+			if s.HasFacilitatorSupport(option.Network, option.Scheme) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *x402HTTPResourceServer) validateRouteConfiguration() error {
 	var errors []RouteValidationError
 

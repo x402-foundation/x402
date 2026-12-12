@@ -595,6 +595,57 @@ func TestPaymentMiddleware_SettlesWithPrivateCacheControlMergedFromHandler(t *te
 	}
 }
 
+func TestPaymentMiddleware_RetriesInitializationAfterStartupFailure(t *testing.T) {
+	supportedCalls := 0
+	mockClient := &mockFacilitatorClient{
+		supportedFunc: func(ctx context.Context) (x402.SupportedResponse, error) {
+			supportedCalls++
+			if supportedCalls <= 2 {
+				return x402.SupportedResponse{}, errors.New("facilitator unavailable")
+			}
+			return x402.SupportedResponse{
+				Kinds:      []x402.SupportedKind{{X402Version: 2, Scheme: "exact", Network: "eip155:1"}},
+				Extensions: []string{},
+				Signers:    make(map[string][]string),
+			}, nil
+		},
+	}
+
+	routes := x402http.RoutesConfig{
+		"POST /api": x402http.RouteConfig{
+			Accepts: x402http.PaymentOptions{
+				{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"},
+			},
+		},
+	}
+
+	var middleware func(http.Handler) http.Handler
+	captureStdout(func() {
+		middleware = PaymentMiddlewareFromConfig(routes,
+			WithFacilitatorClient(mockClient),
+			WithScheme("eip155:1", &mockSchemeServer{scheme: "exact"}),
+		)
+	})
+	handler := middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for i, want := range []int{http.StatusInternalServerError, http.StatusOK, http.StatusOK} {
+		req := httptest.NewRequest("POST", "/api", nil)
+		req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+
+		if w.Code != want {
+			t.Fatalf("Request %d: expected status %d, got %d. Body: %s", i+1, want, w.Code, w.Body.String())
+		}
+	}
+
+	if supportedCalls != 3 {
+		t.Errorf("Expected 3 /supported calls, got %d", supportedCalls)
+	}
+}
+
 func TestPaymentMiddleware_SkipsSettlementWhenHandlerReturns400OrHigher(t *testing.T) {
 	settleCalled := false
 

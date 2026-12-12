@@ -1,9 +1,13 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 )
@@ -45,4 +49,91 @@ func HandleBackgroundInitError(err error) {
 	}
 	fmt.Fprintln(os.Stderr, err)
 	processExit(1)
+}
+
+// StartupInitializer retries a startup Initialize that left no route with
+// facilitator support, so a facilitator that was briefly unreachable at startup
+// does not leave the server unable to accept payments until it restarts.
+type StartupInitializer struct {
+	server   *HTTPServer
+	timeout  time.Duration
+	done     atomic.Bool
+	mu       sync.Mutex
+	inflight chan struct{}
+	err      error
+	fatal    error
+}
+
+// InitializeOnStart runs Initialize when an adapter is built. Failures go
+// through HandleBackgroundInitError.
+func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitializer {
+	startup := &StartupInitializer{server: server, timeout: timeout}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := server.Initialize(ctx)
+	if err != nil {
+		HandleBackgroundInitError(err)
+	}
+	startup.done.Store(err == nil || server.hasRouteFacilitatorSupport())
+	return startup
+}
+
+// Ensure retries Initialize while no route has facilitator support. Concurrent
+// callers share one attempt, bounded by the startup timeout. It returns the
+// attempt's error, or ctx's error if ctx ends first. A capability or route
+// error is returned for every later call without retrying.
+func (i *StartupInitializer) Ensure(ctx context.Context) error {
+	if i == nil || i.done.Load() {
+		return nil
+	}
+
+	i.mu.Lock()
+	if i.fatal != nil {
+		i.mu.Unlock()
+		return i.fatal
+	}
+	attempt := i.inflight
+	if attempt == nil {
+		attempt = make(chan struct{})
+		i.inflight = attempt
+		// The attempt is shared by every caller, so one caller's cancellation
+		// must not cut it short.
+		go i.retry(context.WithoutCancel(ctx), attempt)
+	}
+	i.mu.Unlock()
+
+	select {
+	case <-attempt:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	if i.done.Load() {
+		return nil
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.fatal != nil {
+		return i.fatal
+	}
+	return i.err
+}
+
+func (i *StartupInitializer) retry(ctx context.Context, attempt chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, i.timeout)
+	defer cancel()
+	err := i.server.Initialize(ctx)
+
+	i.mu.Lock()
+	switch {
+	case IsFatalStartupInitError(err):
+		i.fatal = err
+	case err == nil || i.server.hasRouteFacilitatorSupport():
+		i.done.Store(true)
+	default:
+		i.err = err
+	}
+	i.inflight = nil
+	i.mu.Unlock()
+	close(attempt)
 }
