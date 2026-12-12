@@ -4,6 +4,7 @@ import {
   CLEARING_DOMAIN_TYPE_FIELDS,
   CLEARING_DOMAIN_VERSION,
   CLEARING_EMPTY_ROOT,
+  CLEARING_MAX_EPOCH_RECIPIENTS,
   CLEARING_MAX_U64,
   CLEARING_SCHEME,
   CLEARING_STATE_PRIMARY_TYPE,
@@ -281,13 +282,27 @@ async function checkPrevious(
       throw new Error("clearing client: prepared epoch is before the last countersigned one");
     }
     if (msgEpoch === lastEpoch) {
-      if (
-        !countersignedMatchesPrevious(last, prev) ||
-        msg.previous.toLowerCase() !== last.state.previous.toLowerCase()
-      ) {
+      if (msg.previous.toLowerCase() !== last.state.previous.toLowerCase()) {
         throw new Error("clearing client: previous state is not the last countersigned one");
       }
-      return;
+      if (countersignedMatchesPrevious(last, prev)) {
+        return;
+      }
+      // Allow another device with the same key to advance state monotonically in the same epoch,
+      // provided every recipient in last.entries stays present with non-decreasing cumulative and
+      // the payer's own EIP-712 signature verifies below.
+      if (prev.entries.length === 0) {
+        throw new Error("clearing client: previous state is not the last countersigned one");
+      }
+      const prevMap = new Map(
+        prev.entries.map(e => [e.recipient.toLowerCase(), BigInt(e.cumulative)]),
+      );
+      for (const entry of last.entries) {
+        const nextCum = prevMap.get(entry.recipient.toLowerCase());
+        if (nextCum === undefined || nextCum < BigInt(entry.cumulative)) {
+          throw new Error("clearing client: previous state is not the last countersigned one");
+        }
+      }
     }
   }
 
@@ -468,6 +483,31 @@ export async function checkPrepare(
     );
   }
   return totalSpend;
+}
+
+/**
+ * Applies `credits` onto sorted `entries`, maintaining strict recipient order, enforcing the
+ * 64-recipient per-epoch limit, and rejecting `uint64` overflow.
+ *
+ * @param entries - Existing sorted cumulative entries in the epoch
+ * @param credits - New credits to add (sorted by recipient)
+ * @returns Updated sorted entries
+ */
+export function advanceLocalEntries(
+  entries: readonly ClearingEntry[],
+  credits: readonly ClearingCredit[],
+): ClearingEntry[] {
+  const next = advanceEntries(entries, credits);
+  if (next === null) {
+    throw new Error("clearing client: recipient cumulative debit overflows u64");
+  }
+  if (next.length > CLEARING_MAX_EPOCH_RECIPIENTS) {
+    throw new Error("clearing client: epoch recipient limit exceeded");
+  }
+  if (sumDebit(next) === null) {
+    throw new Error("clearing client: total epoch debit overflows u64");
+  }
+  return next;
 }
 
 /**

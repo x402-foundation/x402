@@ -65,8 +65,25 @@ export const CLEARING_ZERO_BYTES32: `0x${string}` =
 /** Operator HTTP route for preparing dual-epoch payment states. */
 export const CLEARING_PREPARE_PATH = "/v1/payments:prepare";
 
+/** Operator HTTP route for reading the current open epoch and fee rule. */
+export const CLEARING_CURRENT_EPOCH_PATH = "/v1/epochs/current";
+
 /** Operator HTTP route for reading deployment parameters. */
 export const CLEARING_DEPLOYMENT_PATH = "/v1/deployment";
+
+/** Protocol fee rule limits matching Base's operator (`crates/protocol/src/fee.rs`). */
+export const CLEARING_FEE_RULE_VERSION = 1;
+export const CLEARING_MICRO_PER_UNIT = 1_000_000n;
+export const CLEARING_MAX_FLAT_MICRO = 1_000_000_000n;
+export const CLEARING_MAX_RATE_PPM = 200_000;
+export const CLEARING_MAX_MIN_MICRO = 1_000_000_000n;
+export const CLEARING_MAX_MAX_MICRO = 10_000_000_000n;
+
+/** Maximum recipients per payer in one epoch (63 sellers plus fee account). */
+export const CLEARING_MAX_EPOCH_RECIPIENTS = 64;
+
+/** Maximum age in milliseconds before cached epoch state refreshes proactively via TLS before signing. */
+export const CLEARING_SYNC_FRESHNESS_MS = 50_000;
 
 /** Optional access key header sent to operators that require one. */
 export const CLEARING_KEY_HEADER = "Micropayments-Key";
