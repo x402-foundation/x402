@@ -21,6 +21,12 @@ amount and memo against the payment requirements, binds the transaction to
 those requirements and records it. The facilitator never holds funds, keys or
 signing authority and never submits a transaction.
 
+Where the bb84 goods-and-services fee falls due, the requirement shows it as the
+one entry of `extra.splits` (see
+[Goods-and-services fee split](#goods-and-services-fee-split)): the payer pays
+`amount`, `payTo` receives `amount` less the fee, and the chain moves both legs in
+the same transaction.
+
 `memo-transfer` supports only the `upfront` payment flow. The resource server
 processes the request only after `/settle` has succeeded.
 
@@ -100,11 +106,18 @@ The protocol sequence is:
 - **Memo**: the server-issued per-request reference in `extra.memo`.
 - **Payment type byte**: the byte after the 68-byte ERC-20 calldata, `0x00` for a
   friends-and-family payment and `0x01` for a goods-and-services payment.
-- **Goods-and-services fee**: on a goods-and-services payment the chain forwards
-  `feeBps / 10000` of the amount (currently 0.5 %) from the recipient to a fee
-  collector in the same transaction, so the recipient is credited less than the
-  declared amount. Payments to a registered merchant MUST be goods-and-services
-  payments (bb84 protocol §7.3).
+- **Goods-and-services fee**: on a goods-and-services payment the chain splits
+  the payer's transfer in the same transaction: `declared − fee` to the recipient
+  and `fee = floor(declared × feeBps / 10000)` to the fee collector, as two
+  `Transfer` events from the same sender. `feeBps` and the collector are read from
+  the chain's `PaymentFeeConfig` (bb84 protocol §1); `feeBps` is currently 50
+  (0.5 %). A goods-and-services transaction pays both legs or reverts. Payments to a
+  registered merchant MUST be goods-and-services payments (bb84 protocol §7.3).
+- **Fee split**: the one entry of `extra.splits` that shows the goods-and-services
+  fee of a requirement (see
+  [Goods-and-services fee split](#goods-and-services-fee-split)).
+- **Fee leg**: the `Transfer` of `asset` from the payment's sender to the fee
+  collector.
 - **Binding**: the tuple (`network`, `payTo`, `asset`, `amount`, normalized memo)
   a settled transaction is recorded with.
 - **Binding store**: storage that atomically records settled transactions with
@@ -126,31 +139,90 @@ User-facing SDKs MAY accept dollar-string prices for USDC and euro-string prices
 for EURC (`"$0.10"`, `"€0.10"`) and MUST use exact decimal arithmetic. A bare
 numeric price MUST NOT resolve to EURC.
 
-Let `declared` be the amount in the transfer calldata and `credited` the sum of
-the `Transfer` events of `asset` that credit `payTo` and originate from the payer
-(see [Facilitator Validation](#facilitator-validation)). A payment satisfies
+Let `declared` be the amount in the transfer calldata, `credited` the sum of the
+`Transfer` events of `asset` that credit `payTo` and originate from the payer, and
+`feeLeg` the sum of those that credit the fee collector from the same sender (see
+[Facilitator Validation](#facilitator-validation)).
+
+For a requirement with the fee split of amount `fee`, a payment satisfies
 `amount` when
 
-- `credited >= amount`, or
-- the payment type byte is `0x01`, `declared >= amount` and
-  `credited >= floor(amount * 99 / 100)`.
+- the payment type byte is `0x01`,
+- `declared == amount`,
+- `credited >= amount − fee`, and
+- `feeLeg == fee`.
 
-The second rule admits the goods-and-services fee. The fee is `feeBps` as read
-from the chain's `PaymentFeeConfig` (bb84 protocol §1); facilitators MUST NOT
-accept a shortfall larger than 1 % under this rule even if `feeBps` is raised.
+`declared` MUST equal `amount` because the chain derives the fee from `declared`:
+a larger `declared` makes the fee leg larger than the split. A friends-and-family
+payment (`0x00`) pays no fee and MUST NOT satisfy a requirement with the fee
+split.
+
+For a requirement without splits, which is valid only where no fee falls due, a
+payment satisfies `amount` when `credited >= amount`.
 
 The settled amount reported in `SettlementResponse.amount` is
-`PaymentRequirements.amount`. Overpayment is accepted and grants no additional
-resource or credit. Underpayment is rejected with
-`invalid_exact_bb84_amount_insufficient`. This method defines no return path:
+`PaymentRequirements.amount`. For a requirement without splits, overpayment is
+accepted and grants no additional resource or credit. Underpayment is rejected
+with `invalid_exact_bb84_amount_insufficient`. This method defines no return path:
 a rejected or excess payment stays with `payTo`, and any refund is a separate
 arrangement between the resource server and the payer. Clients MUST NOT assume a
 refund is available.
 
+## Goods-and-services fee split
+
+bb84 charges its goods-and-services fee to the payee: the payer pays `amount`,
+and `payTo` receives `amount` less the fee. A requirement shows the fee with the
+`extra.splits` extension of
+[`scheme_exact.md`](scheme_exact.md#multi-payee-splits-optional-extension), as its
+only split. The facilitator advertises the fee schedule in `/supported`
+(`extra.goodsServicesFee`, see [Facilitator `/supported`](#facilitator-supported)).
+
+Let `fee = floor(amount × bps / 10000)`, with `bps` and `collector` from that
+schedule.
+
+- When `fee > 0`, the resource server MUST put exactly one split into the
+  requirement: `payTo` set to `collector` and `amount` set to `fee` as a decimal
+  string (see [Amounts](#amounts)). It MAY add `memo`, a label of at most 100
+  characters; `"bb84 goods-and-services fee"` is RECOMMENDED. The split has no
+  other fields.
+- When `fee == 0`, because no fee is configured or because `amount` is too small
+  (below 200 base units at 50 bps), `extra.splits` MUST be absent or empty.
+- No other split exists on this network: the chain splits off the fee and
+  nothing else. `maxSplits` is therefore 1, and a facilitator MUST reject any
+  other split.
+- `payTo` MUST NOT be the fee collector.
+- The split's `payTo` is compared case-insensitively.
+
+For 0.01 USDC at 50 bps the requirement carries
+`"splits": [{"payTo": "0x50d2e4bda4620106a51e8d4f0529015f0bf74008", "amount": "50", "memo": "bb84 goods-and-services fee"}]`.
+The payer pays 10000 base units, `payTo` receives 9950 and the collector 50.
+
+The fee is part of `amount`, not a surcharge on top of it. A resource server that
+wants to receive a fixed net amount raises `amount` itself; this document does not
+regulate prices.
+
+**How the facilitator knows the split is the fee.** On a goods-and-services
+payment the chain itself moves the fee, only to the collector of its
+`PaymentFeeConfig` and only in the amount it computes with the `feeBps` in force
+when the payment executes. The facilitator therefore compares the split with the
+payment's own fee leg rather than with the schedule it currently advertises: a
+split naming another address finds no matching leg, and a split of another
+amount does not equal it. It needs no fee schedule of the past, and a payment
+made before a change of `feeBps` still validates after it.
+
+**Fee changes.** A requirement issued under a different `feeBps` than the one in
+force when it is paid fails: before payment the client refuses it, because its
+split no longer matches the chain's `PaymentFeeConfig`, and a payment made anyway
+has a fee leg that differs from the split (`invalid_exact_bb84_fee_leg_mismatch`).
+Operators SHOULD announce a change of `feeBps` or of the collector in advance, by
+at least the longest `maxTimeoutSeconds` their resource servers use. Resource
+servers SHOULD refresh the schedule they issue splits from at least every 60
+seconds.
+
 ## `PaymentRequirements`
 
 The resource server MUST issue a fresh memo for every payment challenge and
-place it in `extra.memo`.
+place it in `extra.memo`. Where a fee falls due, it MUST add the fee split.
 
 ```json
 {
@@ -163,7 +235,14 @@ place it in `extra.memo`.
   "extra": {
     "assetTransferMethod": "memo-transfer",
     "paymentFlow": "upfront",
-    "memo": "x402:5f1c0a9e3b7d2c4e6a80.9c1e7b3a5d2f4e6c8a01"
+    "memo": "x402:5f1c0a9e3b7d2c4e6a80.9c1e7b3a5d2f4e6c8a01",
+    "splits": [
+      {
+        "payTo": "0x50d2e4bda4620106a51e8d4f0529015f0bf74008",
+        "amount": "50",
+        "memo": "bb84 goods-and-services fee"
+      }
+    ]
   }
 }
 ```
@@ -175,6 +254,7 @@ The `extra` fields are:
 | `extra.assetTransferMethod` | Yes | MUST be `"memo-transfer"`. |
 | `extra.paymentFlow` | Yes | MUST be `"upfront"`. |
 | `extra.memo` | Yes | Fresh per-request reference the payer puts into the transaction calldata. |
+| `extra.splits` | Where a fee falls due | The fee split; see [Goods-and-services fee split](#goods-and-services-fee-split). Absent or empty otherwise. |
 
 `maxTimeoutSeconds` MUST be a positive integer. It is the time after issuance
 for which the resource server commits to accept a payment that carries this memo.
@@ -279,7 +359,14 @@ including the memo:
     "extra": {
       "assetTransferMethod": "memo-transfer",
       "paymentFlow": "upfront",
-      "memo": "x402:5f1c0a9e3b7d2c4e6a80.9c1e7b3a5d2f4e6c8a01"
+      "memo": "x402:5f1c0a9e3b7d2c4e6a80.9c1e7b3a5d2f4e6c8a01",
+      "splits": [
+        {
+          "payTo": "0x50d2e4bda4620106a51e8d4f0529015f0bf74008",
+          "amount": "50",
+          "memo": "bb84 goods-and-services fee"
+        }
+      ]
     }
   },
   "payload": {
@@ -309,19 +396,25 @@ Before paying, a client MUST:
 3. Require `extra.memo` to satisfy [Memo format](#memo-format). A memo that the
    client cannot put on chain unchanged MUST cause rejection, not truncation: a
    truncated memo buys nothing.
-4. Perform the recipient checks of the bb84 protocol §7.2. A deleted or locked
+4. If `extra.splits` is present and not empty, require it to be the fee split for
+   `amount` under the chain's `PaymentFeeConfig` (bb84 protocol §1): exactly one
+   entry, whose `payTo` is the fee collector and whose `amount` is
+   `floor(amount × feeBps / 10000)`, which MUST be greater than zero. Any other
+   split MUST cause rejection. Clients SHOULD show the fee with the collector
+   address as part of the price, not as a charge on top of it.
+5. Perform the recipient checks of the bb84 protocol §7.2. A deleted or locked
    recipient MUST NOT be paid. An unregistered recipient needs a registration
    step before the transfer (bb84 protocol §7.4).
-5. Build one spend step whose reveal transaction has `to = asset`, `value = 0`
+6. Build one spend step whose reveal transaction has `to = asset`, `value = 0`
    and the calldata of [On-chain memo and the payer's
    addition](#on-chain-memo-and-the-payers-addition) with `declared = amount`.
-   The payment type byte MUST be `0x01` when `payTo` is a registered merchant,
-   and MAY be `0x01` otherwise. The client MUST NOT put the memo anywhere but in
-   the calldata.
-6. Submit the step and wait for the reveal transaction's receipt with
+   The payment type byte MUST be `0x01` when the requirement carries the fee
+   split or `payTo` is a registered merchant, and MAY be `0x01` otherwise. The
+   client MUST NOT put the memo anywhere but in the calldata.
+7. Submit the step and wait for the reveal transaction's receipt with
    `status == 0x1` (bb84 protocol §7.5). A reveal whose EVM call reverted still
    consumes a chain step but is not a payment; the client MUST NOT present it.
-7. Construct the `PaymentPayload` with the reveal transaction hash.
+8. Construct the `PaymentPayload` with the reveal transaction hash.
 
 A client that holds no bb84 account secret, for example an assistant inside a
 chat, cannot submit the payment itself. It MAY hand the requirement to the
@@ -353,17 +446,29 @@ The checks, in order:
    `extra.paymentFlow == "upfront"` (`invalid_exact_bb84_payment_flow`).
 5. Require `extra.memo` to be present (`invalid_exact_bb84_memo_missing`) and to
    satisfy [Memo format](#memo-format) (`invalid_exact_bb84_memo_malformed`).
-6. When `accepted` is present, require its `scheme`, `network`, `asset`,
+6. Validate the form of `extra.splits`: when present and not empty, it MUST be
+   an array of exactly one object with no fields other than `payTo`, `amount`
+   and `memo`; `payTo` a well-formed address other than the requirement's
+   `payTo`; `amount` a decimal string as in [Amounts](#amounts) with
+   `0 < amount < PaymentRequirements.amount`; `memo`, if present, a string of at
+   most 100 characters (`invalid_exact_bb84_fee_split`). Whether the split is the
+   fee is established in step 12 from the payment's fee leg. Where the
+   requirement carries no split and a fee falls due on `amount` under the
+   schedule the facilitator advertises, return
+   `invalid_exact_bb84_fee_split_missing`; if the facilitator cannot read the
+   schedule for this check, it MUST fail with
+   `invalid_exact_bb84_fee_config_unavailable`, which is not final.
+7. When `accepted` is present, require its `scheme`, `network`, `asset`,
    `payTo` and `amount` to equal the requirements
    (`invalid_exact_bb84_accepted_mismatch`). `accepted.extra.memo` MAY differ
    from the requirement memo; the requirement memo is authoritative.
-7. Require `payload.transaction` to be `0x` and 64 hexadecimal characters
+8. Require `payload.transaction` to be `0x` and 64 hexadecimal characters
    (`invalid_exact_bb84_transaction_hash_malformed`).
-8. Fetch the transaction and its receipt. If either is unknown, return
+9. Fetch the transaction and its receipt. If either is unknown, return
    `invalid_exact_bb84_transaction_not_found`. This result is not final: the
    transaction may still be included, and the caller MAY retry.
-9. Require `receipt.status == 0x1` (`invalid_exact_bb84_transaction_failed`).
-10. Require the recipient named in the calldata to equal `payTo`
+10. Require `receipt.status == 0x1` (`invalid_exact_bb84_transaction_failed`).
+11. Require the recipient named in the calldata to equal `payTo`
     (`invalid_exact_bb84_recipient_mismatch`). The calldata names the recipient
     in a transfer `0xa9059cbb ‖ pad32(recipient) ‖ u256be(declared)` sent to
     `asset`, or in a credit-line draw
@@ -373,25 +478,38 @@ The checks, in order:
     credits `payTo` is not sufficient on its own: a goods-and-services payment
     also emits a `Transfer` to the fee collector, and a payment requirement
     naming the fee collector as `payTo` MUST NOT be satisfied by it.
-11. Sum the `Transfer` events (`topic0 =
+12. Sum the `Transfer` events (`topic0 =
     0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef`) emitted
-    by `asset` whose `to` is `payTo`. For a credit-line draw count only events
-    whose `from` is the credit-line contract. If no such event exists, return
-    `invalid_exact_bb84_recipient_mismatch`. Apply the rule of
-    [Amounts](#amounts) with the payment type byte and `declared` from the
-    calldata (`invalid_exact_bb84_amount_insufficient`). The `from` of the
+    by `asset` whose `to` is `payTo` (`credited`). For a credit-line draw count
+    only events whose `from` is the credit-line contract. If no such event
+    exists, return `invalid_exact_bb84_recipient_mismatch`. The `from` of the
     counted events is the `payer`; for a credit-line draw the `payer` is the
-    transaction sender.
-12. Decode the on-chain memo: the bytes after the calldata head (68 bytes for a
+    transaction sender. For a requirement with the fee split, let `fee` be the
+    split's `amount` and `feeLeg` the sum of the events emitted by `asset` whose
+    `to` is the split's `payTo` and whose `from` is the sender of the counted
+    events. Then apply the rule of [Amounts](#amounts) with the payment type byte
+    and `declared` from the calldata, in this order:
+    - a payment type byte other than `0x01` returns
+      `invalid_exact_bb84_payment_type`;
+    - `declared < amount` returns `invalid_exact_bb84_amount_insufficient`;
+    - `declared > amount` or `feeLeg != fee` returns
+      `invalid_exact_bb84_fee_leg_mismatch`;
+    - `credited < amount − fee` returns `invalid_exact_bb84_amount_insufficient`.
+
+    The fee leg is checked before `credited`, so that a change of `feeBps`
+    between the requirement and the payment reports the fee, not a shortfall.
+    Without splits, `credited < amount` returns
+    `invalid_exact_bb84_amount_insufficient`.
+13. Decode the on-chain memo: the bytes after the calldata head (68 bytes for a
     transfer, 100 bytes for a credit-line draw) and the payment type byte, as
     UTF-8 with replacement of invalid sequences. Require it to match
     `extra.memo` under [Normalization and matching](#normalization-and-matching)
     (`invalid_exact_bb84_memo_mismatch`). A transaction without a payment type
     byte has no memo and fails this check.
-13. Require the timestamp of the transaction's block to be no older than the
+14. Require the timestamp of the transaction's block to be no older than the
     maximum proof age of 180 days at validation time
     (`invalid_exact_bb84_transaction_too_old`).
-14. Look the transaction up in the binding store. If it is recorded with a
+15. Look the transaction up in the binding store. If it is recorded with a
     binding whose `payTo`, `asset` or normalized memo differs from this
     request's, return `invalid_exact_bb84_transaction_already_bound`. A read
     error of the store MUST fail the check; it MUST NOT be read as "not
@@ -408,6 +526,8 @@ transfers from the escrow to `recipient` and carries the payment type byte and
 memo after the 100-byte call. Facilitators MUST accept such a draw under the
 rules above. The escrow's token is not in the calldata, so only `Transfer`
 events emitted by `asset` with `from` equal to the credit-line contract count.
+The fee leg of a draw is likewise a `Transfer` from the credit-line contract to
+the fee collector.
 
 ## Settlement and Replay Protection
 
@@ -432,7 +552,9 @@ After the checks above pass, the facilitator MUST, under a lock on the key:
    store MUST be restart-durable and MUST be shared by every process serving
    `/settle` for this network.
 3. Return `success: true` with `payer`, `transaction`, `network` and
-   `amount` equal to `PaymentRequirements.amount`.
+   `amount` equal to `PaymentRequirements.amount`. For a requirement with the fee
+   split, `extensions.goodsServicesFee` SHOULD report the fee leg:
+   `{"amount": fee, "asset": asset, "payTo": collector}`.
 
 A repeated `/settle` with an identical binding MUST return success again. The
 transaction hash and the memo are public on the chain, so any observer can call
@@ -461,7 +583,14 @@ hash and `payer` is the payer account:
   "payer": "0xb4b030d0d7d47943e039a6eddc5b711f8827efe4",
   "transaction": "0x8f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0",
   "network": "eip155:42069000",
-  "amount": "10000"
+  "amount": "10000",
+  "extensions": {
+    "goodsServicesFee": {
+      "amount": "50",
+      "asset": "0x50590EE131EdC98a7213c91Ae82e3e8987B9b5eE",
+      "payTo": "0x50d2e4bda4620106a51e8d4f0529015f0bf74008"
+    }
+  }
 }
 ```
 
@@ -500,6 +629,13 @@ A facilitator for this network MUST advertise the method in the `extra` of its
           "EURC": "0x47dbBf8233cd91C16360bDb69e325f771FD9A667"
         },
         "memoMaxLength": 100,
+        "maxSplits": 1,
+        "goodsServicesFee": {
+          "bps": 50,
+          "collector": "0x50d2e4bda4620106a51e8d4f0529015f0bf74008",
+          "label": "bb84 goods-and-services fee",
+          "splitRequired": true
+        },
         "documentation": "https://bb84.com/developers#x402"
       }
     }
@@ -515,9 +651,16 @@ A facilitator for this network MUST advertise the method in the `extra` of its
 | `extra.paymentFlow` | Yes | `"upfront"`. |
 | `extra.assets` | Yes | Symbol to token address for every `asset` the facilitator accepts. |
 | `extra.memoMaxLength` | Yes | Maximum memo length in Unicode scalar values that the facilitator and the bb84 wallets carry unchanged. |
+| `extra.maxSplits` | When a fee is configured | `1`: the fee split. Absent means 0, that is, no fee is configured and requirements MUST NOT carry splits. |
+| `extra.goodsServicesFee.bps` | With `maxSplits` | `feeBps` of the chain's `PaymentFeeConfig`, 1 to 10000. |
+| `extra.goodsServicesFee.collector` | With `maxSplits` | The fee collector of the chain's `PaymentFeeConfig`. |
+| `extra.goodsServicesFee.label` | No | Label for the split's `memo`. |
+| `extra.goodsServicesFee.splitRequired` | No | Absent or `true`: requirements without the fee split are rejected where a fee falls due. `false` only during a transition the operator announces, in which the facilitator still validates such requirements by the earlier draft of this document. |
 | `extra.documentation` | No | Human-readable documentation of the deployment. |
 
-`signers` is empty: the facilitator submits nothing.
+`signers` is empty: the facilitator submits nothing. The facilitator reads the
+fee schedule from the chain; while it cannot, it omits `maxSplits` and
+`goodsServicesFee`.
 
 ## Error Vocabulary
 
@@ -535,12 +678,17 @@ Facilitators MUST use the following stable strings in `invalidReason` and
 | `invalid_exact_bb84_payment_flow` | `extra.paymentFlow` is missing or not `upfront`. |
 | `invalid_exact_bb84_memo_missing` | `extra.memo` is absent or empty. |
 | `invalid_exact_bb84_memo_malformed` | `extra.memo` violates the memo format. |
+| `invalid_exact_bb84_fee_split` | `extra.splits` is malformed, has more than one entry, or its split names the requirement's `payTo`. |
+| `invalid_exact_bb84_fee_split_missing` | A fee falls due on `amount`, but the requirement carries no fee split. |
+| `invalid_exact_bb84_fee_config_unavailable` | The facilitator cannot read the fee schedule from the chain. Not final. |
 | `invalid_exact_bb84_accepted_mismatch` | A core field of `accepted` differs from the requirements. |
 | `invalid_exact_bb84_transaction_hash_malformed` | `payload.transaction` is not `0x` and 64 hexadecimal characters. |
 | `invalid_exact_bb84_transaction_not_found` | The node knows no transaction or no receipt for the hash yet. Not final. |
 | `invalid_exact_bb84_transaction_failed` | The receipt status is not `0x1`. |
 | `invalid_exact_bb84_recipient_mismatch` | The calldata names another recipient, or no `Transfer` of `asset` credits `payTo`. |
-| `invalid_exact_bb84_amount_insufficient` | The credited amount does not satisfy `amount`. |
+| `invalid_exact_bb84_amount_insufficient` | The credited amount does not satisfy `amount`, or `declared` is less than `amount` for a requirement with the fee split. |
+| `invalid_exact_bb84_payment_type` | The requirement carries the fee split, but the payment is not a goods-and-services payment. |
+| `invalid_exact_bb84_fee_leg_mismatch` | `declared` exceeds `amount`, or the payment's fee leg differs from the split in recipient or amount, including a split where the chain charged no fee. |
 | `invalid_exact_bb84_memo_mismatch` | The on-chain memo does not match `extra.memo`. |
 | `invalid_exact_bb84_transaction_too_old` | The transaction's block is older than the maximum proof age. |
 | `invalid_exact_bb84_transaction_already_bound` | The transaction is recorded with a different binding. |
@@ -590,6 +738,18 @@ A goods-and-services payment emits two `Transfer` events: one to the recipient
 and one to the fee collector. The facilitator MUST take the recipient from the
 calldata, not from an event, so that a requirement naming the fee collector as
 `payTo` is not satisfied by the fee leg of someone else's payment.
+
+### Fee split
+
+Without the fee split, a payment type byte of `0x00` would move the full `amount`
+to `payTo` and no fee, and it would satisfy `credited >= amount`. The fee split
+makes the fee part of the payment terms: the facilitator rejects a payment that
+skips it, a client cannot pay another fee than the chain charges, and the payer
+sees the fee and its recipient before paying. The facilitator does not trust the
+split: it accepts it only when the chain's own fee leg, which goes only to the
+collector of `PaymentFeeConfig` in the amount the chain computes, equals it. A
+resource server cannot use the split to divert part of a payment to another
+address: no payment satisfies such a split.
 
 ### Bystander settlement and idempotency
 
@@ -670,21 +830,31 @@ The requirement memo is `x402:5f1c0a9e3b7d2c4e6a80.9c1e7b3a5d2f4e6c8a01`.
 
 ### C. Settlement cases
 
-Each case starts with an empty binding store and a successfully included
-goods-and-services transfer `T` of 10000 USDC base units to `payTo` with the
-requirement memo `M`.
+Each case starts with an empty binding store, a fee schedule of 50 bps and a
+successfully included goods-and-services transfer `T` with `declared = 10000` USDC
+base units to `payTo` and the requirement memo `M`: 9950 to `payTo` and 50 to the
+fee collector. Unless a case says otherwise, the requirement is for
+`amount = "10000"` with the fee split of 50.
 
 | Case | Expected result |
 |---|---|
-| Settle `T` against the requirement with memo `M`. | Success. |
+| Settle `T` against the requirement with memo `M`. | Success; `extensions.goodsServicesFee.amount` is `"50"`. |
 | Settle `T` again with the same requirement. | Success; the record is unchanged. |
 | Settle `T` concurrently twice with the same requirement. | Both succeed; the resource server's memo claim serves one. |
 | Settle `T` against a requirement with the same `payTo` and `asset` but memo `M'`. | `invalid_exact_bb84_memo_mismatch`. |
-| Settle `T` with memo `M` for `amount = "20000"`. | `invalid_exact_bb84_amount_insufficient`. |
-| Settle `T` with memo `M` and `payTo` set to the fee collector. | `invalid_exact_bb84_recipient_mismatch`. |
+| Settle `T` with memo `M` for `amount = "20000"` with the split of 100. | `invalid_exact_bb84_amount_insufficient`. |
+| Settle `T` with memo `M` and `payTo` set to the fee collector. | `invalid_exact_bb84_fee_split` (the split names `payTo`). |
 | Settle `T` with memo `M` and `asset` set to EURC. | `invalid_exact_bb84_recipient_mismatch`. |
-| `T` is a friends-and-family transfer of 9950 base units. | `invalid_exact_bb84_amount_insufficient`. |
-| `T` is a goods-and-services transfer with `declared = 10000` and `credited = 9950`. | Success. |
+| The requirement carries no split. | `invalid_exact_bb84_fee_split_missing`. |
+| The split's `amount` is `"49"`. | `invalid_exact_bb84_fee_leg_mismatch`. |
+| The split's `payTo` is another address than the fee collector. | `invalid_exact_bb84_fee_leg_mismatch`. |
+| The requirement carries a second split. | `invalid_exact_bb84_fee_split`. |
+| `T` is a friends-and-family transfer of 10000 base units to `payTo`. | `invalid_exact_bb84_payment_type`. |
+| `T` is a goods-and-services transfer with `declared = 20000`. | `invalid_exact_bb84_fee_leg_mismatch`. |
+| `feeBps` was 60 when `T` executed (fee leg 60). | `invalid_exact_bb84_fee_leg_mismatch`. |
+| `feeBps` was raised to 60 after `T` executed. | Success. |
+| The requirement is for `amount = "100"` without splits and `T` a friends-and-family transfer of 100. | Success (no fee falls due). |
+| The requirement is for `amount = "100"` without splits and `T` a friends-and-family transfer of 99. | `invalid_exact_bb84_amount_insufficient`. |
 | `T` is included with `status == 0x0`. | `invalid_exact_bb84_transaction_failed`. |
 | `T` is 181 days old. | `invalid_exact_bb84_transaction_too_old`. |
 

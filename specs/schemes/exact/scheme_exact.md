@@ -101,7 +101,8 @@ While implementation details vary by network, facilitators MUST enforce security
 
 - Recipient from calldata: the recipient named in the transfer or credit-line-draw calldata MUST equal `payTo`. A `Transfer` event crediting `payTo` is not sufficient on its own, because a goods-and-services payment also emits a fee-collector leg.
 - Request binding: the on-chain memo MUST match `extra.memo` after normalization, and the resource server MUST accept only memos it issued for these terms.
-- Amount: the `Transfer` events of `asset` to `payTo` MUST sum to at least `amount`, or to at least 99 % of it for a goods-and-services payment whose declared amount is at least `amount`.
+- Fee split: where the chain's goods-and-services fee falls due on `amount`, the requirement MUST carry it as its only `extra.splits` entry (fee collector, `floor(amount × feeBps / 10000)`), and only a goods-and-services payment with declared amount equal to `amount` satisfies it: the `Transfer` to the fee collector MUST equal the split and the `Transfer` events to `payTo` MUST sum to at least the remainder. Any other split MUST be rejected.
+- Amount without splits: valid only where no fee falls due; the `Transfer` events of `asset` to `payTo` MUST sum to at least `amount`.
 - Proof age and binding: a transaction older than 180 days MUST be rejected; a transaction already bound to another `payTo`, `asset` or memo MUST be rejected, and an identical binding MUST settle idempotently (the proof is public).
 
 Network-specific rules are in per-network documents: `scheme_exact_svm.md` (Solana), `scheme_exact_stellar.md` (Stellar), `scheme_exact_evm.md` (EVM), `scheme_exact_sui.md` (SUI), `scheme_exact_ton.md` (TON), `scheme_exact_starknet.md` (Starknet), `scheme_exact_lnbtc.md` (Bitcoin Lightning), `scheme_exact_hedera.md` (Hedera), `scheme_exact_tron.md` (TRON), `scheme_exact_bb84.md` (bb84).
@@ -120,4 +121,4 @@ The extension is network-agnostic in shape but network-specific in encoding and 
 
 When `extra.splits` is absent or empty, the scheme behaves as a single-payee `exact` payment. Networks that do not implement the extension MUST reject requirements that carry a non-empty `splits` array rather than silently ignoring it (which would misdirect the merchant's expected distribution).
 
-Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5). Other networks MAY specify their own encoding of the same model.
+Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5). Other networks MAY specify their own encoding of the same model. bb84 uses the model for one split only, the chain's goods-and-services fee, in `scheme_exact_bb84.md`.
