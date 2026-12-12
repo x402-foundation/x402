@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@x402/aptos": "workspace:*",
+    "@x402/atto": "workspace:*",
     "@x402/avm": "workspace:*",
     "@x402/canton": "workspace:*",
     "@x402/cardano": "workspace:*",

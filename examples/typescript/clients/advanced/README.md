@@ -316,3 +316,9 @@ Native assets (XRP, CCD, KTA, ETH, SOL, HBAR) are not in `DEFAULT_ASSETS`. The `
 2. **Handle errors gracefully** — Don't throw in hooks
 3. **Log appropriately** — Use structured logging
 4. **Avoid side effects in before hooks** — Only use for validation
+
+### Atto all-networks setup
+
+Set `ATTO_PRIVATE_KEY` to the 32-byte Ed25519 seed of an opened, funded payer. Set `ATTO_RPC_URL` to a trusted Atto node, and `ATTO_WORKER_URL` to an Atto work server for non-local networks. Use the [Atto beta faucet](https://atto.cash/faucet-beta) and open the payer account in the wallet before paying.
+
+Run `pnpm dev:all-networks` in this directory.

@@ -16,6 +16,8 @@ import { UptoSvmScheme } from "@x402/svm/upto/client";
 import { ExactSvmSchemeV1 } from "@x402/svm/v1";
 import { ExactAptosScheme } from "@x402/aptos/exact/client";
 import { Account, Ed25519PrivateKey, PrivateKey, PrivateKeyVariants } from "@aptos-labs/ts-sdk";
+import { toClientAttoSigner } from "@x402/atto";
+import { ExactAttoScheme } from "@x402/atto/exact/client";
 import { ExactCasperScheme } from "@x402/casper/exact/client";
 import { ClientCasperSigner, createClientCasperSigner } from "@x402/casper";
 import { createClientHederaSigner, PrivateKey as HederaPrivateKey } from "@x402/hedera";
@@ -354,6 +356,18 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     schemes.push({
       network: networkCaip2Pattern("aptos"),
       client: new ExactAptosScheme(aptosAccount),
+    });
+  }
+  if (wants("atto") && process.env.CLIENT_ATTO_PRIVATE_KEY && process.env.ATTO_RPC_URL) {
+    schemes.push({
+      network: networkCaip2Pattern("atto"),
+      client: new ExactAttoScheme(
+        toClientAttoSigner({
+          privateKey: process.env.CLIENT_ATTO_PRIVATE_KEY,
+          nodeUrl: process.env.ATTO_RPC_URL,
+          workerUrl: process.env.ATTO_WORKER_URL || undefined,
+        }),
+      ),
     });
   }
   if (casperClientSigner) {

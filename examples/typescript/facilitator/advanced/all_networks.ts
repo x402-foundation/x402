@@ -17,6 +17,8 @@ import {
 import * as KeetaNet from "@keetanetwork/keetanet-client";
 import { toFacilitatorAptosSigner } from "@x402/aptos";
 import { ExactAptosScheme } from "@x402/aptos/exact/facilitator";
+import { InMemoryAttoSettlementStore, isAttoNetwork } from "@x402/atto";
+import { ExactAttoScheme } from "@x402/atto/exact/facilitator";
 import { toFacilitatorAvmSigner } from "@x402/avm";
 import { ExactAvmScheme } from "@x402/avm/exact/facilitator";
 import { toFacilitatorCardanoSigner } from "@x402/cardano";
@@ -101,6 +103,7 @@ const blockfrostBaseUrl = process.env.BLOCKFROST_PREPROD_URL;
 const blockfrostProjectId = process.env.BLOCKFROST_PROJECT_ID;
 const aptosPrivateKey = process.env.APTOS_PRIVATE_KEY as string | undefined;
 const aptosRpcUrl = process.env.APTOS_RPC_URL as string | undefined;
+const attoRpcUrl = process.env.ATTO_RPC_URL;
 const casperPrivateKey = process.env.CASPER_PRIVATE_KEY as string | undefined;
 const casperRpcUrl = process.env.CASPER_RPC_URL as string | undefined;
 // Canton: a hosted participant + the facilitator's own relaying party.
@@ -153,6 +156,7 @@ if (
   !avmPrivateKey &&
   !cardanoMnemonic &&
   !aptosPrivateKey &&
+  !attoRpcUrl &&
   !casperPrivateKey &&
   !cantonConfigured &&
   !(ccdFacilitatorPrivateKey && ccdFacilitatorAddress) &&
@@ -165,7 +169,7 @@ if (
   !(hederaAccountId && hederaPrivateKey)
 ) {
   console.error(
-    "❌ At least one of AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CANTON_PARTICIPANT_URL + CANTON_TOKEN + CANTON_USER_ID + CANTON_SYNCHRONIZER_ID + CANTON_FACILITATOR_PARTY, CCD_FACILITATOR_PRIVATE_KEY + CCD_FACILITATOR_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_RELAYER_ACCOUNT_ID + NEAR_RELAYER_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, TVM_PRIVATE_KEY, or HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY is required",
+    "❌ At least one of AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, ATTO_RPC_URL, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CANTON_PARTICIPANT_URL + CANTON_TOKEN + CANTON_USER_ID + CANTON_SYNCHRONIZER_ID + CANTON_FACILITATOR_PARTY, CCD_FACILITATOR_PRIVATE_KEY + CCD_FACILITATOR_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_RELAYER_ACCOUNT_ID + NEAR_RELAYER_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, TVM_PRIVATE_KEY, or HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY is required",
   );
   process.exit(1);
 }
@@ -174,6 +178,7 @@ if (
 const AVM_NETWORK = "algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe"; // Algorand Testnet
 const CARDANO_NETWORK = cardanoNetwork; // Cardano Preprod Testnet (default)
 const APTOS_NETWORK = (process.env.APTOS_NETWORK || "aptos:2") as Network; // Aptos Testnet
+const ATTO_NETWORK = process.env.ATTO_NETWORK || "atto:beta";
 const CASPER_NETWORK = (process.env.CASPER_NETWORK ||
   "casper:casper-test") as Network; // Casper Testnet
 // Canton CAIP-2 tier (canton:mainnet | canton:devnet); the synchronizer/domain
@@ -235,6 +240,22 @@ if (aptosPrivateKey) {
   console.info(
     `Aptos Facilitator account: ${aptosAccount.accountAddress.toStringLong()} on ${APTOS_NETWORK}`,
   );
+}
+
+if (attoRpcUrl) {
+  if (!isAttoNetwork(ATTO_NETWORK)) {
+    console.error(`❌ Unsupported ATTO_NETWORK: ${ATTO_NETWORK}`);
+    process.exit(1);
+  }
+  facilitator.register(
+    ATTO_NETWORK,
+    // Multi-replica production deployments must use a shared durable store.
+    new ExactAttoScheme({
+      nodeUrl: attoRpcUrl,
+      store: new InMemoryAttoSettlementStore(),
+    }),
+  );
+  console.info(`Atto facilitator enabled on ${ATTO_NETWORK}`);
 }
 
 // Register Cardano scheme if a mnemonic and Blockfrost connection are provided

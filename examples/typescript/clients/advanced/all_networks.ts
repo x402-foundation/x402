@@ -18,6 +18,8 @@ import { config } from "dotenv";
 import type { Network } from "@x402/core/types";
 import { x402Client, wrapFetchWithPayment, x402HTTPClient } from "@x402/fetch";
 import { ExactAptosScheme } from "@x402/aptos/exact/client";
+import { toClientAttoSigner } from "@x402/atto";
+import { ExactAttoScheme } from "@x402/atto/exact/client";
 import { toClientAvmSigner } from "@x402/avm";
 import { ExactAvmScheme } from "@x402/avm/exact/client";
 import { toClientCardanoSigner } from "@x402/cardano";
@@ -64,6 +66,8 @@ const cardanoNetwork = process.env.CARDANO_NETWORK || "cardano:preprod";
 const blockfrostBaseUrl = process.env.BLOCKFROST_PREPROD_URL;
 const blockfrostProjectId = process.env.BLOCKFROST_PROJECT_ID;
 const aptosPrivateKey = process.env.APTOS_PRIVATE_KEY as string | undefined;
+const attoPrivateKey = process.env.ATTO_PRIVATE_KEY;
+const attoRpcUrl = process.env.ATTO_RPC_URL;
 const casperPrivateKey = process.env.CASPER_PRIVATE_KEY as string | undefined;
 // Canton: the payer's hosted participant + SV Scan + self-custody key.
 // Network id is the CAIP-2 tier (canton:mainnet | canton:devnet); the
@@ -141,6 +145,7 @@ async function main(): Promise<void> {
     !avmPrivateKey &&
     !cardanoMnemonic &&
     !aptosPrivateKey &&
+    !attoPrivateKey &&
     !casperPrivateKey &&
     !(ccdPrivateKey && ccdAddress) &&
     !evmPrivateKey &&
@@ -153,13 +158,14 @@ async function main(): Promise<void> {
     !xrplSeed
   ) {
     console.error(
-      "❌ At least one of AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CCD_PRIVATE_KEY + CCD_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_ACCOUNT_ID + NEAR_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY, TVM_PRIVATE_KEY, or XRPL_SEED is required",
+      "❌ At least one of AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, ATTO_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CCD_PRIVATE_KEY + CCD_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_ACCOUNT_ID + NEAR_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY, TVM_PRIVATE_KEY, or XRPL_SEED is required",
     );
     process.exit(1);
   }
 
   const client = new x402Client().setSpendControls({
     allowedAssets: [
+      { network: "atto:*", asset: "ATTO" },
       { network: "xrpl:*", asset: "XRP" },
       { network: "ccd:*", asset: "CCD" },
     ],
@@ -181,6 +187,20 @@ async function main(): Promise<void> {
     const account = Account.fromPrivateKey({ privateKey: new Ed25519PrivateKey(formattedKey) });
     client.register("aptos:*", new ExactAptosScheme(account));
     console.log(`Initialized Aptos account: ${account.accountAddress.toStringLong()}`);
+  }
+
+  if (attoPrivateKey) {
+    if (!attoRpcUrl) {
+      console.error("❌ ATTO_PRIVATE_KEY requires ATTO_RPC_URL");
+      process.exit(1);
+    }
+    const signer = toClientAttoSigner({
+      privateKey: attoPrivateKey,
+      nodeUrl: attoRpcUrl,
+      workerUrl: process.env.ATTO_WORKER_URL || undefined,
+    });
+    client.register("atto:*", new ExactAttoScheme(signer));
+    console.log(`Initialized Atto account: ${signer.address}`);
   }
 
   // Register Cardano scheme if a mnemonic and Blockfrost connection are provided
