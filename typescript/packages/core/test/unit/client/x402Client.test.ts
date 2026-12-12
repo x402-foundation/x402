@@ -1507,6 +1507,146 @@ describe("x402Client", () => {
       ).rejects.toThrow(/maxAmountPerPayment/);
     });
 
+    describe("non-USD default assets", () => {
+      const jpyc = {
+        asset: "0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29",
+        decimals: 18,
+        symbol: "JPYC",
+        currency: "JPY",
+      };
+      const jpycRequirement = (amount: string) =>
+        buildPaymentRequirements({ scheme: "exact", network, asset: jpyc.asset, amount });
+      const tokens = (n: string) => `${n}${"0".repeat(18)}`;
+
+      function clientWithAssets(
+        entries: Array<{ asset: string; decimals: number; symbol: string; currency?: string }>,
+        controls?: Parameters<x402Client["setSpendControls"]>[0],
+      ) {
+        const mockClient = new MockSchemeNetworkClient("exact");
+        mockClient.setFindDefaultAsset(asset =>
+          entries.find(entry => entry.asset.toLowerCase() === asset.toLowerCase()),
+        );
+        const client = new x402Client();
+        client.register(network, mockClient);
+        if (controls !== undefined) {
+          client.setSpendControls(controls);
+        }
+        return { client, mockClient };
+      }
+
+      it("rejects a non-USD default asset when its currency has no cap", async () => {
+        const { client, mockClient } = clientWithAssets([jpyc]);
+        await expect(
+          client.createPaymentPayload(buildPaymentRequired({ accepts: [jpycRequirement("1")] })),
+        ).rejects.toThrow(/maxAmountPerPaymentByCurrency\.JPY/);
+        expect(mockClient.createPaymentPayloadCalls).toHaveLength(0);
+      });
+
+      it("is not capped by the USD limit once its currency has a cap", async () => {
+        // 100 JPYC is far above "$1" read as 1 token; the JPY cap is what applies.
+        const { client, mockClient } = clientWithAssets([jpyc], {
+          maxAmountPerPaymentByCurrency: { JPY: "150" },
+        });
+        await client.createPaymentPayload(
+          buildPaymentRequired({ accepts: [jpycRequirement(tokens("100"))] }),
+        );
+        expect(mockClient.createPaymentPayloadCalls).toHaveLength(1);
+        expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBe(
+          tokens("150"),
+        );
+      });
+
+      it("allows exactly the currency cap and rejects one atomic unit above it", async () => {
+        const { client, mockClient } = clientWithAssets([jpyc], {
+          maxAmountPerPaymentByCurrency: { jpy: 150 },
+        });
+        await client.createPaymentPayload(
+          buildPaymentRequired({ accepts: [jpycRequirement(tokens("150"))] }),
+        );
+        expect(mockClient.createPaymentPayloadCalls).toHaveLength(1);
+        await expect(
+          client.createPaymentPayload(
+            buildPaymentRequired({ accepts: [jpycRequirement(`${tokens("150").slice(0, -1)}1`)] }),
+          ),
+        ).rejects.toThrow(/maxAmountPerPaymentByCurrency\.JPY \(150 JPY, including JPYC\)/);
+      });
+
+      it("leaves the currency uncapped when its cap is false", async () => {
+        const { client, mockClient } = clientWithAssets([jpyc], {
+          maxAmountPerPaymentByCurrency: { JPY: false },
+        });
+        await client.createPaymentPayload(
+          buildPaymentRequired({ accepts: [jpycRequirement(tokens("1000000"))] }),
+        );
+        expect(
+          mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment,
+        ).toBeUndefined();
+      });
+
+      it("lets an atomic allowedAssets cap take priority over the currency rule", async () => {
+        const { client, mockClient } = clientWithAssets([jpyc], {
+          allowedAssets: [{ network, asset: jpyc.asset, maxAmountPerPayment: "5" }],
+        });
+        await client.createPaymentPayload(
+          buildPaymentRequired({ accepts: [jpycRequirement("5")] }),
+        );
+        expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBe("5");
+        await expect(
+          client.createPaymentPayload(buildPaymentRequired({ accepts: [jpycRequirement("6")] })),
+        ).rejects.toThrow(/allowedAssets maxAmountPerPayment/);
+      });
+
+      it("skips an uncapped non-USD option and pays with the USD default next to it", async () => {
+        const { client, mockClient } = clientWithAssets([usdc, jpyc]);
+        const usdcRequirement = buildPaymentRequirements({
+          scheme: "exact",
+          network,
+          asset: usdc.asset,
+          amount: "100000",
+        });
+        await client.createPaymentPayload(
+          buildPaymentRequired({ accepts: [jpycRequirement(tokens("15")), usdcRequirement] }),
+        );
+        expect(mockClient.createPaymentPayloadCalls[0].requirements.asset).toBe(usdc.asset);
+      });
+
+      it("keeps the USD path unchanged for an explicit currency of USD", async () => {
+        const { client } = clientWithAssets([{ ...usdc, currency: "usd" }], {
+          maxAmountPerPaymentByCurrency: { JPY: "150" },
+        });
+        await expect(
+          client.createPaymentPayload(
+            buildPaymentRequired({
+              accepts: [
+                buildPaymentRequirements({
+                  scheme: "exact",
+                  network,
+                  asset: usdc.asset,
+                  amount: "1000001",
+                }),
+              ],
+            }),
+          ),
+        ).rejects.toThrow(/spendControls\.maxAmountPerPayment \(\$1, including USDC\)/);
+      });
+
+      it("rejects malformed currency caps when they are set", () => {
+        const client = new x402Client();
+        expect(() =>
+          client.setSpendControls({ maxAmountPerPaymentByCurrency: { USD: "2" } }),
+        ).toThrow(/must not contain USD/);
+        expect(() =>
+          client.setSpendControls({ maxAmountPerPaymentByCurrency: { JPY: "$100" } }),
+        ).toThrow(/in JPY units, not dollars/);
+        expect(() =>
+          client.setSpendControls({ maxAmountPerPaymentByCurrency: { JP: "100" } }),
+        ).toThrow(/ISO 4217/);
+        expect(() =>
+          client.setSpendControls({ maxAmountPerPaymentByCurrency: { JPY: "100 EUR" } }),
+        ).toThrow(/plain amount/);
+      });
+    });
+
     it("rejects unrecognized assets by default and schemes without findDefaultAsset", async () => {
       const { client } = clientWithDefaultAsset();
       await expect(

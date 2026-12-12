@@ -63,13 +63,18 @@ export interface SchemeClientHooks {
   onPaymentResponse?: OnPaymentResponseHook;
 }
 
-/** USD-pegged asset for money strings and client spend caps. See DEFAULT_ASSETS.md. */
+/** Default asset for money strings and client spend caps. See DEFAULT_ASSETS.md. */
 export interface DefaultAsset {
   /** Asset id as advertised in payment requirements. */
   asset: string;
   decimals: number;
   /** Ticker for suffixed prices (e.g. `"0.10 USDC"`). */
   symbol: string;
+  /**
+   * ISO 4217 code the asset tracks. Omitted means `"USD"`. A non-USD asset is
+   * capped by `SpendControls.maxAmountPerPaymentByCurrency`, never by the USD cap.
+   */
+  currency?: string;
 }
 
 /** Per-network default assets; index 0 is the bare `"$0.10"` default. */

@@ -183,6 +183,14 @@ export interface SpendControls {
    */
   maxAmountPerPayment?: Money | false;
   /**
+   * Per-payment caps for default assets whose `currency` is not USD, keyed by
+   * ISO 4217 code, in that currency's units (e.g. `{ JPY: "150" }`). `false`
+   * leaves that currency uncapped. A non-USD default asset with no entry here is
+   * rejected: there is no default cap outside USD. USD always uses
+   * `maxAmountPerPayment`, so a `USD` key is an error.
+   */
+  maxAmountPerPaymentByCurrency?: Record<string, Money | false>;
+  /**
    * Opt-in non-default assets.
    * - omit: default assets only
    * - `true`: allow any asset (USD cap still applies to defaults)
@@ -230,6 +238,72 @@ function findSpendControlAssetEntry(
   });
 }
 
+const USD = "USD";
+
+/**
+ * Returns the ISO 4217 code a default asset tracks.
+ *
+ * @param defaultAsset - Default-asset lookup result
+ * @returns Uppercase currency code, `"USD"` when unset
+ */
+function currencyOf(defaultAsset: DefaultAsset): string {
+  return (defaultAsset.currency ?? USD).toUpperCase();
+}
+
+/**
+ * Validates `maxAmountPerPaymentByCurrency`.
+ *
+ * @param controls - Spend controls to validate
+ */
+function validateCurrencyCaps(controls: SpendControls | false): void {
+  if (controls === false || controls.maxAmountPerPaymentByCurrency == null) {
+    return;
+  }
+  for (const [code, limit] of Object.entries(controls.maxAmountPerPaymentByCurrency)) {
+    if (!/^[A-Za-z]{3}$/.test(code)) {
+      throw new Error(
+        `spendControls.maxAmountPerPaymentByCurrency keys must be ISO 4217 codes; got ${JSON.stringify(code)}`,
+      );
+    }
+    if (code.toUpperCase() === USD) {
+      throw new Error(
+        `spendControls.maxAmountPerPaymentByCurrency must not contain USD; use spendControls.maxAmountPerPayment`,
+      );
+    }
+    if (limit === false) {
+      continue;
+    }
+    if (typeof limit === "string" && limit.trim().startsWith("$")) {
+      throw new Error(
+        `spendControls.maxAmountPerPaymentByCurrency.${code} is in ${code} units, not dollars; got ${JSON.stringify(limit)}`,
+      );
+    }
+    const { symbol } = parseMoney(limit);
+    if (symbol !== undefined && symbol !== code.toUpperCase()) {
+      throw new Error(
+        `spendControls.maxAmountPerPaymentByCurrency.${code} must be a plain amount; got ${JSON.stringify(limit)}`,
+      );
+    }
+  }
+}
+
+/**
+ * Resolves the money limit for a default asset in its own currency.
+ *
+ * @param controls - Client spend controls
+ * @param defaultAsset - Default-asset lookup result
+ * @returns The limit, `false` when uncapped, or `null` when a non-USD currency has no cap (reject)
+ */
+function resolveMoneyLimit(controls: SpendControls, defaultAsset: DefaultAsset): Money | false | null {
+  const currency = currencyOf(defaultAsset);
+  if (currency === USD) {
+    return controls.maxAmountPerPayment ?? DEFAULT_MAX_AMOUNT_PER_PAYMENT;
+  }
+  const caps = controls.maxAmountPerPaymentByCurrency ?? {};
+  const key = Object.keys(caps).find(code => code.toUpperCase() === currency);
+  return key === undefined ? null : caps[key];
+}
+
 /**
  * Resolves the atomic spend cap for filtering and payload context.
  *
@@ -257,12 +331,19 @@ function resolveAtomicSpendCap(
     return assetEntry.maxAmountPerPayment;
   }
 
-  if (!defaultAsset || controls.maxAmountPerPayment === false) {
+  if (!defaultAsset) {
     return undefined;
   }
 
-  const usdLimit = controls.maxAmountPerPayment ?? DEFAULT_MAX_AMOUNT_PER_PAYMENT;
-  return convertToTokenAmount(parseMoney(usdLimit).amount, defaultAsset.decimals);
+  const limit = resolveMoneyLimit(controls, defaultAsset);
+  if (limit === false) {
+    return undefined;
+  }
+  if (limit === null) {
+    // Uncapped non-USD currency: applySpendControls rejects it before signing.
+    return "0";
+  }
+  return convertToTokenAmount(parseMoney(limit).amount, defaultAsset.decimals);
 }
 
 /**
@@ -424,6 +505,7 @@ export class x402Client {
    * @returns This client for chaining
    */
   setSpendControls(controls: SpendControls | false): x402Client {
+    validateCurrencyCaps(controls);
     this.spendControls = controls;
     return this;
   }
@@ -910,10 +992,28 @@ export class x402Client {
     const beforeAmountCaps = filtered;
     let rejectedByAssetCap = false;
     let rejectedUsdSymbol: string | undefined;
+    let uncappedCurrency: string | undefined;
+    let rejectedCurrencyCap: { currency: string; limit: Money; symbol: string } | undefined;
 
     filtered = filtered.filter(requirement => {
       const defaultAsset = defaultAssetFor(requirement);
       const assetEntry = findSpendControlAssetEntry(controls, requirement, defaultAsset);
+      const moneyLimit = defaultAsset ? resolveMoneyLimit(controls, defaultAsset) : usdLimit;
+      if (assetEntry?.maxAmountPerPayment == null && moneyLimit === null) {
+        uncappedCurrency = defaultAsset ? currencyOf(defaultAsset) : undefined;
+        return false;
+      }
+      const recordRejection = () => {
+        if (defaultAsset && currencyOf(defaultAsset) !== USD && moneyLimit) {
+          rejectedCurrencyCap = {
+            currency: currencyOf(defaultAsset),
+            limit: moneyLimit,
+            symbol: defaultAsset.symbol,
+          };
+        } else {
+          rejectedUsdSymbol = defaultAsset?.symbol;
+        }
+      };
       const cap = resolveAtomicSpendCap(controls, requirement, defaultAsset);
       if (cap === undefined) {
         return true;
@@ -925,14 +1025,14 @@ export class x402Client {
           rejectedByAssetCap = true;
           return false;
         }
-        // Decimal ledger value (e.g. XRPL IOU "0.01") — 1:1 USD vs the Money cap.
-        if (usdLimit === false) {
+        // Decimal ledger value (e.g. XRPL IOU "0.01") — 1:1 vs the Money cap in the asset's currency.
+        if (moneyLimit === false || moneyLimit === null) {
           return true;
         }
         const valueScaled = BigInt(convertToTokenAmount(rawAmount, 18));
-        const capScaled = BigInt(convertToTokenAmount(parseMoney(usdLimit).amount, 18));
+        const capScaled = BigInt(convertToTokenAmount(parseMoney(moneyLimit).amount, 18));
         const ok = valueScaled <= capScaled;
-        if (!ok) rejectedUsdSymbol = defaultAsset?.symbol;
+        if (!ok) recordRejection();
         return ok;
       }
 
@@ -941,7 +1041,7 @@ export class x402Client {
         if (assetEntry?.maxAmountPerPayment != null) {
           rejectedByAssetCap = true;
         } else {
-          rejectedUsdSymbol = defaultAsset?.symbol;
+          recordRejection();
         }
       }
       return ok;
@@ -959,6 +1059,23 @@ export class x402Client {
           `All payment requirements were rejected by spendControls.allowedAssets maxAmountPerPayment. ` +
             `Raise the per-asset cap, or omit maxAmountPerPayment to allow uncapped ` +
             `(default assets then fall back to the top-level USD cap).`,
+        );
+      }
+      if (uncappedCurrency && !rejectedUsdSymbol && !rejectedCurrencyCap && !rejectedByAssetCap) {
+        throw new Error(
+          `All payment requirements were rejected by spendControls: ${uncappedCurrency} default assets ` +
+            `have no default cap. Set spendControls.maxAmountPerPaymentByCurrency.${uncappedCurrency} ` +
+            `(or false to allow uncapped).`,
+        );
+      }
+      const currencyCap = rejectedCurrencyCap as
+        | { currency: string; limit: Money; symbol: string }
+        | undefined;
+      if (currencyCap && !rejectedUsdSymbol) {
+        throw new Error(
+          `All payment requirements were rejected by spendControls.maxAmountPerPaymentByCurrency.` +
+            `${currencyCap.currency} (${String(currencyCap.limit)} ${currencyCap.currency}, ` +
+            `including ${currencyCap.symbol}). Raise that cap or set it to false to disable.`,
         );
       }
       throw new Error(
