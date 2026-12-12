@@ -86,6 +86,15 @@ const routes = {
 const httpServer = new x402HTTPResourceServer(resourceServer, routes);
 ```
 
+To verify and settle in the same process instead of calling a facilitator over HTTP, wrap an `x402Facilitator` (see [Facilitator Usage](#facilitator-usage)) in `LocalFacilitatorClient`:
+
+```typescript
+import { x402ResourceServer, LocalFacilitatorClient } from '@x402/core/server';
+
+const resourceServer = new x402ResourceServer(new LocalFacilitatorClient(facilitator))
+  .register('eip155:*', new ExactEvmScheme());
+```
+
 ### Facilitator Usage
 
 ```typescript
