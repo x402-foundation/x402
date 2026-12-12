@@ -416,3 +416,34 @@ def test_sync_settle_http_400_structured_raises_settle_error_with_extra() -> Non
     assert exc.value.error_message == "ClaimExceedsBalance()"
     assert exc.value.network == "eip155:8453"
     assert exc.value.extra == {"channelState": channel_state}
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.asyncio
+async def test_pending_http_error_reconciles_same_request(use_async):
+    from x402.server_base import settle_with_pending_retry, settle_with_pending_retry_async
+
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.content)
+        body = _make_settle_response()
+        if len(requests) == 1:
+            body.update(success=False, errorReason="settlement_pending")
+            return httpx.Response(500, json=body)
+        return httpx.Response(200, json=body)
+
+    transport = httpx.MockTransport(respond)
+    payload, requirements = make_v2_payload(), make_payment_requirements()
+    if use_async:
+        async with httpx.AsyncClient(transport=transport) as http:
+            client = HTTPFacilitatorClient(FacilitatorConfig(http_client=http))
+            result = await settle_with_pending_retry_async(client, payload, requirements)
+    else:
+        with httpx.Client(transport=transport) as http:
+            client = HTTPFacilitatorClientSync(FacilitatorConfig(http_client=http))
+            result = settle_with_pending_retry(client, payload, requirements)
+
+    assert result.success and result.transaction == "0xabc"
+    assert len(requests) == 2
+    assert requests[0] == requests[1]
