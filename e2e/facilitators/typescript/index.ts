@@ -1,3 +1,6 @@
+import { TronWeb } from "tronweb";
+import { createFacilitatorTronSigner, MemorySettlementStore, NETWORKS as TRON_NETWORKS } from "@x402/tron";
+import { ExactTronScheme as ExactTronFacilitatorScheme } from "@x402/tron/exact/facilitator";
 /**
  * TypeScript Facilitator for E2E Testing
  *
@@ -898,6 +901,16 @@ if (stellarSigner) {
 }
 if (tvmSigner) {
   facilitator.register(TVM_NETWORK as Network, new ExactTvmScheme(tvmSigner));
+}
+if (process.env.FACILITATOR_TRON_PRIVATE_KEY) {
+  const network = resolveNetworkCaip2("tron");
+  const wallet = new TronWeb({ fullHost: process.env.TRON_RPC_URL!, privateKey: process.env.FACILITATOR_TRON_PRIVATE_KEY });
+  const asset = process.env.TRON_TIP3009_ASSET;
+  facilitator.register(network as Network, new ExactTronFacilitatorScheme(createFacilitatorTronSigner(wallet, network), {
+    store: new MemorySettlementStore(), // Single-process e2e fixture only.
+    clockSkewSeconds: 10, receiptTimeoutMs: 120000,
+    assets: [{ address: TRON_NETWORKS[network].usdt, methods: ["permit2"] }, ...(asset ? [{ address: asset, methods: ["tip3009" as const] }] : [])],
+  }));
 }
 if (nearSigner) {
   facilitator.register(
