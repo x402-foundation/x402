@@ -27,12 +27,16 @@ import { creditsRoot, paymentsRoot, verifyOpening } from "../../../src/clearing/
 import {
   type ClearingDeployment,
   type ClearingEntry,
+  type ClearingFeeRule,
   type ClearingPayRequest,
   type ClearingPayResponse,
   compareAddress,
+  computeClearingFee,
   decodePayRequestPayload,
   parseBytes32,
   parseCanonicalSignature,
+  parseCurrentEpochResponse,
+  parseFeeRule,
   parseHexBytes,
   parseStrictAddress,
   parseU32Number,
@@ -730,5 +734,117 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
         fetch: (async () => new Response("{}", { status: 200 })) as typeof fetch,
       }),
     ).rejects.toMatchObject({ code: "transport_error" });
+  });
+
+  it("parses fee rules, computes clearing fees, and fetches GET /v1/epochs/current", async () => {
+    const sepoliaRule: ClearingFeeRule = {
+      version: 1,
+      flatMicro: "0",
+      ratePpm: 10_000,
+      minMicro: "1000000",
+      maxMicro: "10000000",
+    };
+    expect(parseFeeRule(null)).toBeNull();
+    expect(parseFeeRule(undefined)).toBeNull();
+    expect(parseFeeRule(sepoliaRule)).toEqual(sepoliaRule);
+    expect(
+      parseFeeRule({
+        version: 1,
+        flatMicro: "1000000000",
+        ratePpm: 200_000,
+        minMicro: "1000000000",
+        maxMicro: "10000000000",
+      }),
+    ).toEqual({
+      version: 1,
+      flatMicro: "1000000000",
+      ratePpm: 200_000,
+      minMicro: "1000000000",
+      maxMicro: "10000000000",
+    });
+
+    expect(() => parseFeeRule("bad")).toThrow(/object/);
+    expect(() => parseFeeRule({ ...sepoliaRule, version: 2 })).toThrow(/version/);
+    expect(() => parseFeeRule({ ...sepoliaRule, flatMicro: "1000000001" })).toThrow(/flatMicro/);
+    expect(() => parseFeeRule({ ...sepoliaRule, ratePpm: 200_001 })).toThrow(/ratePpm/);
+    expect(() => parseFeeRule({ ...sepoliaRule, minMicro: "1000000001" })).toThrow(/minMicro/);
+    expect(() => parseFeeRule({ ...sepoliaRule, maxMicro: "0" })).toThrow(/maxMicro/);
+    expect(() => parseFeeRule({ ...sepoliaRule, maxMicro: "10000000001" })).toThrow(/maxMicro/);
+    expect(() =>
+      parseFeeRule({ ...sepoliaRule, minMicro: "20000000", maxMicro: "10000000" }),
+    ).toThrow(/minMicro exceeds maxMicro/);
+    expect(() =>
+      parseFeeRule({ version: 1, flatMicro: "0", ratePpm: 0, minMicro: "0", maxMicro: null }),
+    ).toThrow(/charges zero/);
+
+    expect(computeClearingFee(sepoliaRule, 1n)).toBe(1n);
+    expect(computeClearingFee(sepoliaRule, 100n)).toBe(1n);
+    expect(computeClearingFee(sepoliaRule, 101n)).toBe(2n);
+    expect(computeClearingFee(sepoliaRule, 1000n)).toBe(10n);
+    expect(computeClearingFee(sepoliaRule, 50_000n)).toBe(10n);
+    expect(
+      computeClearingFee(
+        { version: 1, flatMicro: "1000000000", ratePpm: 200_000, minMicro: "0", maxMicro: null },
+        (1n << 64n) - 1n,
+      ),
+    ).toBe((((1n << 64n) - 1n) * 200_000n + 1_000_000_000n + 999_999n) / 1_000_000n);
+    expect(
+      computeClearingFee(
+        { version: 1, flatMicro: "0", ratePpm: 2_000_000, minMicro: "0", maxMicro: null },
+        (1n << 64n) - 1n,
+      ),
+    ).toBe((1n << 64n) - 1n);
+
+    // Raw EpochView JSON from live operator (ignoring extra fields)
+    const op = new ClearingOperatorClient("https://operator.example", "k", (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      expect(String(input)).toBe("https://operator.example/v1/epochs/current");
+      expect(init?.redirect).toBe("manual");
+      expect((init?.headers as Record<string, string>)["Micropayments-Key"]).toBe("k");
+      return new Response(
+        JSON.stringify({
+          epoch: "3983",
+          operator: BASE_DEPLOYMENT.operator,
+          settlement: BASE_DEPLOYMENT.settlement,
+          deploymentId: CLEARING_EMPTY_ROOT,
+          fee: { account: BASE_DEPLOYMENT.feeAccount, rule: sepoliaRule },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch);
+    expect(await op.currentEpoch()).toEqual({
+      epoch: "3983",
+      fee: { account: BASE_DEPLOYMENT.feeAccount, rule: sepoliaRule },
+    });
+
+    expect(parseCurrentEpochResponse({ epoch: "10", fee: null })).toEqual({
+      epoch: "10",
+      fee: null,
+    });
+    expect(
+      parseCurrentEpochResponse({
+        epoch: "10",
+        fee: { account: BASE_DEPLOYMENT.feeAccount, rule: null },
+      }),
+    ).toEqual({
+      epoch: "10",
+      fee: { account: BASE_DEPLOYMENT.feeAccount, rule: null },
+    });
+    expect(() => parseCurrentEpochResponse({ epoch: "0", fee: null })).toThrow(/out of range/);
+    expect(() =>
+      parseCurrentEpochResponse({
+        epoch: "10",
+        fee: { account: BASE_DEPLOYMENT.feeAccount, rule: { ...sepoliaRule, ratePpm: 200_001 } },
+      }),
+    ).toThrow(/ratePpm/);
+
+    const badOp = new ClearingOperatorClient(
+      "https://operator.example",
+      undefined,
+      (async () => new Response(JSON.stringify({ epoch: "0" }), { status: 200 })) as typeof fetch,
+    );
+    await expect(badOp.currentEpoch()).rejects.toMatchObject({ code: "malformed_response" });
   });
 });

@@ -1,6 +1,7 @@
 import type { Network } from "@x402/core/types";
 import {
   CLEARING_CANONICAL_OPERATOR_URLS,
+  CLEARING_CURRENT_EPOCH_PATH,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_DEPLOYMENT_PATH,
   CLEARING_KEY_HEADER,
@@ -12,6 +13,7 @@ import {
 import { deploymentChainId, deploymentId, validateDeployment } from "./signature";
 import {
   type ClearingCredit,
+  type CurrentEpochResponse,
   type FeeQuote,
   type PrepareResponse,
   type PrepareTypedData,
@@ -24,6 +26,7 @@ import {
   parseBytes32,
   parseCanonicalSignature,
   parseCredit,
+  parseCurrentEpochResponse,
   parseEntry,
   parseState,
   parseStrictAddress,
@@ -588,6 +591,28 @@ export class ClearingOperatorClient {
       return parsePrepareResponse(raw);
     } catch {
       throw new ClearingOperatorError("malformed_response", "operator: invalid prepare response");
+    }
+  }
+
+  /**
+   * Reads the current open epoch and protocol fee rule from `GET /v1/epochs/current`.
+   *
+   * @returns Validated `CurrentEpochResponse`
+   */
+  async currentEpoch(): Promise<CurrentEpochResponse> {
+    const raw = await sendOperatorJson(`${this.baseUrl}${CLEARING_CURRENT_EPOCH_PATH}`, {
+      method: "GET",
+      accessKey: this.accessKey,
+      fetchFn: this.fetchFn,
+      timeoutMs: this.timeoutMs,
+    });
+    try {
+      return parseCurrentEpochResponse(raw);
+    } catch {
+      throw new ClearingOperatorError(
+        "malformed_response",
+        "operator: invalid current epoch response",
+      );
     }
   }
 }

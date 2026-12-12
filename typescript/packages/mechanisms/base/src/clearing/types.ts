@@ -1,10 +1,16 @@
 import type { Network } from "@x402/core/types";
 import { getAddress, hexToBytes } from "viem";
 import {
+  CLEARING_FEE_RULE_VERSION,
   CLEARING_MAX_ENTRY_RECEIPT_BYTES,
+  CLEARING_MAX_FLAT_MICRO,
+  CLEARING_MAX_MAX_MICRO,
+  CLEARING_MAX_MIN_MICRO,
+  CLEARING_MAX_RATE_PPM,
   CLEARING_MAX_SIBLINGS,
   CLEARING_MAX_U32,
   CLEARING_MAX_U64,
+  CLEARING_MICRO_PER_UNIT,
   CLEARING_ZERO_ADDRESS,
 } from "./constants";
 
@@ -156,6 +162,27 @@ export interface PrepareResponse {
   previous: PreviousState;
   entries: ClearingEntry[];
   spendable: string;
+}
+
+/** Per-epoch protocol fee rule returned by `GET /v1/epochs/current`. */
+export interface ClearingFeeRule {
+  version: number;
+  flatMicro: string;
+  ratePpm: number;
+  minMicro: string;
+  maxMicro: string | null;
+}
+
+/** Fee descriptor returned inside `GET /v1/epochs/current`. */
+export interface CurrentEpochFee {
+  account: `0x${string}`;
+  rule: ClearingFeeRule | null;
+}
+
+/** Validated response of `GET /v1/epochs/current`. */
+export interface CurrentEpochResponse {
+  epoch: string;
+  fee: CurrentEpochFee | null;
 }
 
 /**
@@ -490,5 +517,109 @@ export function parseReceipt(raw: unknown): ClearingReceipt {
     cumulative: parseU64String(raw.cumulative).toString(),
     opening: parseOpening(raw.opening),
     entryReceipt,
+  };
+}
+
+/**
+ * Parses and validates a version-1 `ClearingFeeRule` against protocol limits.
+ *
+ * @param raw - Unknown JSON value
+ * @returns Validated `ClearingFeeRule` or `null` when absent
+ */
+export function parseFeeRule(raw: unknown): ClearingFeeRule | null {
+  if (raw == null) {
+    return null;
+  }
+  if (!isRecord(raw)) {
+    throw new Error("clearing: feeRule must be an object");
+  }
+  if (raw.version !== CLEARING_FEE_RULE_VERSION) {
+    throw new Error("clearing: unsupported feeRule version");
+  }
+  const flatMicro = parseU64String(raw.flatMicro);
+  if (flatMicro > CLEARING_MAX_FLAT_MICRO) {
+    throw new Error("clearing: feeRule flatMicro exceeds limit");
+  }
+  const ratePpm = parseU32Number(raw.ratePpm);
+  if (ratePpm > CLEARING_MAX_RATE_PPM) {
+    throw new Error("clearing: feeRule ratePpm exceeds limit");
+  }
+  const minMicro = parseU64String(raw.minMicro);
+  if (minMicro > CLEARING_MAX_MIN_MICRO) {
+    throw new Error("clearing: feeRule minMicro exceeds limit");
+  }
+  let maxMicro: bigint | null = null;
+  if (raw.maxMicro != null) {
+    maxMicro = parseU64String(raw.maxMicro);
+    if (maxMicro === 0n || maxMicro > CLEARING_MAX_MAX_MICRO) {
+      throw new Error("clearing: feeRule maxMicro out of range");
+    }
+    if (minMicro > maxMicro) {
+      throw new Error("clearing: feeRule minMicro exceeds maxMicro");
+    }
+  }
+  if (flatMicro === 0n && ratePpm === 0 && minMicro === 0n) {
+    throw new Error("clearing: feeRule charges zero");
+  }
+  return {
+    version: CLEARING_FEE_RULE_VERSION,
+    flatMicro: flatMicro.toString(),
+    ratePpm,
+    minMicro: minMicro.toString(),
+    maxMicro: maxMicro === null ? null : maxMicro.toString(),
+  };
+}
+
+/**
+ * Computes the protocol fee in atomic base units for one seller credit under `rule`,
+ * matching Base's operator (`ceil(clamp(flatMicro + ratePpm * amount, minMicro, maxMicro) / 1e6)`).
+ *
+ * @param rule - Validated protocol fee rule
+ * @param amount - Seller payment amount in atomic base units
+ * @returns Fee in atomic base units (saturating at `uint64` max)
+ */
+export function computeClearingFee(rule: ClearingFeeRule, amount: bigint): bigint {
+  let micro = BigInt(rule.ratePpm) * amount + BigInt(rule.flatMicro);
+  const minMicro = BigInt(rule.minMicro);
+  if (micro < minMicro) {
+    micro = minMicro;
+  }
+  if (rule.maxMicro !== null) {
+    const maxMicro = BigInt(rule.maxMicro);
+    if (micro > maxMicro) {
+      micro = maxMicro;
+    }
+  }
+  const units = (micro + CLEARING_MICRO_PER_UNIT - 1n) / CLEARING_MICRO_PER_UNIT;
+  return units > CLEARING_MAX_U64 ? CLEARING_MAX_U64 : units;
+}
+
+/**
+ * Parses `GET /v1/epochs/current` (`{ epoch, fee: { account, rule } | null }`), ignoring unknown fields.
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `CurrentEpochResponse`
+ */
+export function parseCurrentEpochResponse(raw: unknown): CurrentEpochResponse {
+  if (!isRecord(raw)) {
+    throw new Error("clearing: current epoch response must be an object");
+  }
+  const epoch = parseU64String(raw.epoch);
+  if (epoch === 0n || epoch >= CLEARING_MAX_U64) {
+    throw new Error("clearing: current epoch out of range");
+  }
+  let fee: CurrentEpochFee | null = null;
+  if (raw.fee != null) {
+    if (!isRecord(raw.fee)) {
+      throw new Error("clearing: current epoch fee must be an object");
+    }
+    fee = {
+      account: parseStrictAddress(raw.fee.account),
+      rule: parseFeeRule(raw.fee.rule),
+    };
+  }
+  return {
+    epoch: epoch.toString(),
+    fee,
   };
 }

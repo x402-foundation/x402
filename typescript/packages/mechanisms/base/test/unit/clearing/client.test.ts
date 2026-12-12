@@ -19,12 +19,14 @@ import {
   type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
+  type ClearingFeeRule,
   type ClearingPayRequest,
   type ClearingPayResponse,
   type ClearingReceipt,
   type ClearingState,
   type PrepareResponse,
   compareAddress,
+  computeClearingFee,
   decodePayRequestPayload,
 } from "../../../src/clearing/types";
 import type { ClientEvmSigner } from "@x402/evm";
@@ -34,6 +36,7 @@ const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as Hex;
 const FEE_ACCOUNT = "0xdAe9B270DE0B9101De8f4d59Dd06F95f954B5d2D" as Hex;
 const SELLER = "0x9016f819dB4A918024fa45Cebaa6BbF2D3A5493c" as Hex;
 const SELLER_2 = "0x1111111111111111111111111111111111111111" as Hex;
+const SELLER_HIGH = "0xf000000000000000000000000000000000000001" as Hex;
 const STRANGER = "0x2222222222222222222222222222222222222222" as Hex;
 const SETTLEMENT = "0x8De03F800104B52a9105475d1213E2e614f8C561" as Hex;
 const SALT = "0x5f9c788a171080bf102b13f5570772a9dc22a6cb941d1f92314b39824eb0dcca" as Hex;
@@ -48,9 +51,14 @@ class FakeClearingOperator {
   readonly deployment: ClearingDeployment;
   epoch = 10n;
   fee = 10n;
+  feeRule: ClearingFeeRule | null = null;
+  serveCurrentEpoch = false;
+  spendable = 10_000_000n;
   down = false;
   prepareCount = 0;
+  currentEpochCount = 0;
   editPrepare?: (resp: PrepareResponse) => void;
+  editCurrentEpoch?: (resp: Record<string, unknown>) => void;
 
   private lastRowRoot: Hex = CLEARING_EMPTY_ROOT;
   private entries: ClearingEntry[] = [];
@@ -99,12 +107,37 @@ class FakeClearingOperator {
     if (this.down) {
       throw new Error("operator down");
     }
-    expect(String(input)).toBe("https://operator.example/v1/payments:prepare");
+    const url = String(input);
+    if (url.endsWith("/v1/epochs/current")) {
+      if (!this.serveCurrentEpoch) {
+        return new Response("not found", { status: 404 });
+      }
+      this.currentEpochCount += 1;
+      const body: Record<string, unknown> = {
+        epoch: this.epoch.toString(),
+        operator: this.deployment.operator,
+        settlement: this.deployment.settlement,
+        deploymentId: CLEARING_EMPTY_ROOT,
+        fee: this.feeRule === null ? null : { account: FEE_ACCOUNT, rule: { ...this.feeRule } },
+      };
+      this.editCurrentEpoch?.(body);
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    expect(url).toBe("https://operator.example/v1/payments:prepare");
     this.prepareCount += 1;
     const body = JSON.parse(String(init?.body)) as { payer: Hex; credits: ClearingCredit[] };
     const credits: ClearingCredit[] = body.credits.map(c => ({ ...c }));
-    if (this.fee > 0n) {
-      credits.push({ recipient: FEE_ACCOUNT, amount: this.fee.toString() });
+    const quotedFee =
+      this.serveCurrentEpoch && this.feeRule !== null
+        ? computeClearingFee(this.feeRule, BigInt(body.credits[0].amount))
+        : this.serveCurrentEpoch && this.feeRule === null
+          ? 0n
+          : this.fee;
+    if (quotedFee > 0n) {
+      credits.push({ recipient: FEE_ACCOUNT, amount: quotedFee.toString() });
       credits.sort((a, b) => compareAddress(a.recipient, b.recipient));
     }
     const nextEntries = this.applyCredits(this.entries, credits);
@@ -155,7 +188,7 @@ class FakeClearingOperator {
       typedData: makeTyped(currentState),
       next: { typedData: makeTyped(nextState) },
       credits,
-      fee: { account: FEE_ACCOUNT, amount: this.fee.toString() },
+      fee: quotedFee > 0n ? { account: FEE_ACCOUNT, amount: quotedFee.toString() } : null,
       previous: {
         cumulativeDebit: this.cumulativeDebit.toString(),
         payments: this.lastPaymentsRoot,
@@ -163,7 +196,7 @@ class FakeClearingOperator {
         entries: this.entries.map(e => ({ ...e })),
       },
       entries: nextEntries,
-      spendable: "10000000",
+      spendable: this.spendable.toString(),
     };
 
     this.editPrepare?.(resp);
@@ -1246,8 +1279,11 @@ describe("ClearingEvmScheme client", () => {
     const op = new FakeClearingOperator();
     const seenUrls: string[] = [];
     const trackingFetch: typeof fetch = async (input, init) => {
-      seenUrls.push(String(input));
-      // Redirect through FakeOperator's prepare handler
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith("/v1/epochs/current")) {
+        return new Response("not found", { status: 404 });
+      }
       return op.fetchFn("https://operator.example/v1/payments:prepare", init);
     };
 
@@ -1265,7 +1301,10 @@ describe("ClearingEvmScheme client", () => {
       operatorUrl: "https://evil.example",
     };
     await customScheme.createPaymentPayload(2, reqWithSpoofedUrl);
-    expect(seenUrls).toEqual(["https://staging.operator.example/v1/payments:prepare"]);
+    expect(seenUrls).toEqual([
+      "https://staging.operator.example/v1/payments:prepare",
+      "https://staging.operator.example/v1/epochs/current",
+    ]);
 
     // 2. Omitting operatorUrl uses canonical Base Sepolia URL
     seenUrls.length = 0;
@@ -1276,7 +1315,10 @@ describe("ClearingEvmScheme client", () => {
       fetch: trackingFetch,
     });
     await canonicalScheme.createPaymentPayload(2, op.requirements(SELLER, "1000"));
-    expect(seenUrls).toEqual(["https://sepolia.micropayments.base.org/v1/payments:prepare"]);
+    expect(seenUrls).toEqual([
+      "https://sepolia.micropayments.base.org/v1/payments:prepare",
+      "https://sepolia.micropayments.base.org/v1/epochs/current",
+    ]);
 
     // 3. Rejects config.operatorUrl when multiple networks are configured
     expect(
@@ -1291,5 +1333,253 @@ describe("ClearingEvmScheme client", () => {
           maxPerPayment: "5000",
         }),
     ).toThrow(/multiple deployments/);
+  });
+
+  it("signs steady-state payments locally with zero prepare calls, tracks spendable, and resyncs over TLS on stale_state and fee_mismatch", async () => {
+    const sepoliaRule: ClearingFeeRule = {
+      version: 1,
+      flatMicro: "0",
+      ratePpm: 10_000,
+      minMicro: "1000000",
+      maxMicro: "10000000",
+    };
+
+    // (a) Steady-state local signing across multiple sellers (including SELLER_HIGH > FEE_ACCOUNT) and E -> E+1 cut
+    const op = new FakeClearingOperator();
+    op.serveCurrentEpoch = true;
+    op.feeRule = { ...sepoliaRule };
+    op.spendable = 10_000n;
+    const scheme = makeScheme(op);
+
+    const r1 = await pay(scheme, op, SELLER, "1000");
+    const r2 = await pay(scheme, op, SELLER_HIGH, "1000");
+    // Verify credits.sort put FEE_ACCOUNT (0xdAe9...) before SELLER_HIGH (0xf000...)
+    expect(r2.credits[0].recipient.toLowerCase()).toBe(FEE_ACCOUNT.toLowerCase());
+    expect(r2.credits[1].recipient.toLowerCase()).toBe(SELLER_HIGH.toLowerCase());
+    expect(r2.latest).toBe(r1.payerState.payments);
+
+    // Next-epoch cut settles via fallback nextState and continues local signing with zero extra prepares
+    op.cut();
+    const r3 = await pay(scheme, op, SELLER, "1000");
+    expect(r3.payerState.epoch).toBe("10");
+    const r4 = await pay(scheme, op, SELLER_2, "500");
+    expect(r4.payerState.epoch).toBe("11");
+    expect(op.prepareCount).toBe(1);
+    expect(op.currentEpochCount).toBe(1);
+    expect(scheme.stats()).toEqual({
+      paid: 4,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (b) Local spendable tracking refreshes over TLS when cached balance looks low (catches top-ups and refuses underfunded before signing)
+    const opLow = new FakeClearingOperator();
+    opLow.serveCurrentEpoch = true;
+    opLow.feeRule = { ...sepoliaRule };
+    opLow.spendable = 2020n; // exact spend for 2 x (1000 + 10)
+    const lowSigner = makeSigner();
+    const lowScheme = makeScheme(opLow, lowSigner);
+    await pay(lowScheme, opLow, SELLER, "1000");
+    await pay(lowScheme, opLow, SELLER, "1000");
+    expect(opLow.prepareCount).toBe(1);
+
+    // Local spendable is now 0 -> refreshes from operator; operator still reports 500 -> rejects before signing
+    opLow.spendable = 500n;
+    const signsBefore = lowSigner.signCount();
+    await expect(
+      lowScheme.createPaymentPayload(2, opLow.requirements(SELLER, "1000")),
+    ).rejects.toThrow(/spendable balance/);
+    expect(lowSigner.signCount()).toBe(signsBefore);
+    expect(opLow.prepareCount).toBe(2);
+
+    // Buyer tops up -> next call refreshes and succeeds
+    opLow.spendable = 5000n;
+    await pay(lowScheme, opLow, SELLER, "1000");
+    expect(lowScheme.stats().paid).toBe(3);
+
+    // (c) Concurrent device stale_state -> TLS resync proves pending dropped, verifies monotonic self-signed state, returns { recovered: true }
+    const opStale = new FakeClearingOperator();
+    opStale.serveCurrentEpoch = true;
+    opStale.feeRule = { ...sepoliaRule };
+    const dev1 = makeScheme(opStale, makeSigner(PAYER_KEY));
+    const dev2 = makeScheme(opStale, makeSigner(PAYER_KEY));
+    await pay(dev1, opStale, SELLER, "1000");
+    await pay(dev2, opStale, SELLER_2, "500"); // advances epoch 10 state behind dev1's back
+
+    const staleReqs = opStale.requirements(SELLER, "1000");
+    const stalePayload = await dev1.createPaymentPayload(2, staleReqs);
+    const resyncHook = await dev1.schemeHooks.onPaymentResponse!({
+      paymentPayload: { x402Version: 2, accepted: staleReqs, payload: stalePayload.payload },
+      requirements: staleReqs,
+      settleResponse: {
+        success: false,
+        errorReason: "clearing_operator_error",
+        transaction: "",
+        network: NETWORK,
+      },
+    });
+    expect(resyncHook).toEqual({ recovered: true });
+    await pay(dev1, opStale, SELLER, "1000");
+    expect(dev1.stats()).toEqual({
+      paid: 2,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (d) Fee rule change mid-epoch -> TLS resync sees fee changed, returns { recovered: true }, retry pays new fee
+    const opFee = new FakeClearingOperator();
+    opFee.serveCurrentEpoch = true;
+    opFee.feeRule = { ...sepoliaRule };
+    const feeScheme = makeScheme(opFee);
+    await pay(feeScheme, opFee, SELLER, "1000");
+    opFee.feeRule = {
+      version: 1,
+      flatMicro: "2000000", // flat 2 units
+      ratePpm: 0,
+      minMicro: "0",
+      maxMicro: null,
+    };
+    const feeReqs = opFee.requirements(SELLER, "1000");
+    const badFeePayload = await feeScheme.createPaymentPayload(2, feeReqs);
+    const feeHook = await feeScheme.schemeHooks.onPaymentResponse!({
+      paymentPayload: { x402Version: 2, accepted: feeReqs, payload: badFeePayload.payload },
+      requirements: feeReqs,
+      settleResponse: {
+        success: false,
+        errorReason: "clearing_payment_refused",
+        transaction: "",
+        network: NETWORK,
+      },
+    });
+    expect(feeHook).toEqual({ recovered: true });
+    const retried = await pay(feeScheme, opFee, SELLER, "1000");
+    expect(
+      retried.credits.find(c => c.recipient.toLowerCase() === FEE_ACCOUNT.toLowerCase())?.amount,
+    ).toBe("2");
+
+    // (e) Fee-free deployment (fee: null) signs locally with 1 credit and zero extra prepares
+    const opFree = new FakeClearingOperator();
+    opFree.serveCurrentEpoch = true;
+    opFree.feeRule = null;
+    const freeScheme = makeScheme(opFree);
+    await pay(freeScheme, opFree, SELLER, "1000");
+    const free2 = await pay(freeScheme, opFree, SELLER_2, "500");
+    expect(free2.credits).toHaveLength(1);
+    expect(opFree.prepareCount).toBe(1);
+  });
+
+  it("refuses auto-retry when TLS resync proves pending was taken, unchanged, or past E+1, and rejects same-epoch older state replay", async () => {
+    const sepoliaRule: ClearingFeeRule = {
+      version: 1,
+      flatMicro: "0",
+      ratePpm: 10_000,
+      minMicro: "1000000",
+      maxMicro: "10000000",
+    };
+
+    // (a) Lying merchant settles payment then returns fake 402 -> TLS prepare sees taken -> NO auto-retry (zero double-charge!)
+    const opTaken = new FakeClearingOperator();
+    opTaken.serveCurrentEpoch = true;
+    opTaken.feeRule = { ...sepoliaRule };
+    const sTaken = makeScheme(opTaken);
+    await pay(sTaken, opTaken, SELLER, "1000");
+    const reqsTaken = opTaken.requirements(SELLER, "1000");
+    const pTaken = await sTaken.createPaymentPayload(2, reqsTaken);
+    await opTaken.accept(decodePayRequestPayload(pTaken.payload));
+    const takenHook = await sTaken.schemeHooks.onPaymentResponse!({
+      paymentPayload: { x402Version: 2, accepted: reqsTaken, payload: pTaken.payload },
+      requirements: reqsTaken,
+      settleResponse: {
+        success: false,
+        errorReason: "clearing_payment_refused",
+        transaction: "",
+        network: NETWORK,
+      },
+    });
+    expect(takenHook).toBeUndefined();
+    expect(sTaken.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 1,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (b) Lying merchant returns fake 402 while pending is still open with unchanged fee -> NO auto-retry!
+    const opOpen = new FakeClearingOperator();
+    opOpen.serveCurrentEpoch = true;
+    opOpen.feeRule = { ...sepoliaRule };
+    const sOpen = makeScheme(opOpen);
+    await pay(sOpen, opOpen, SELLER, "1000");
+    const reqsOpen = opOpen.requirements(SELLER, "1000");
+    const pOpen = await sOpen.createPaymentPayload(2, reqsOpen);
+    const openHook = await sOpen.schemeHooks.onPaymentResponse!({
+      paymentPayload: { x402Version: 2, accepted: reqsOpen, payload: pOpen.payload },
+      requirements: reqsOpen,
+      settleResponse: {
+        success: false,
+        errorReason: "invalid_payload",
+        transaction: "",
+        network: NETWORK,
+      },
+    });
+    expect(openHook).toBeUndefined();
+
+    // (c) Slow-loris merchant stalls across 2 epoch cuts -> TLS prepare shows unknown -> NO auto-retry!
+    const opStall = new FakeClearingOperator();
+    opStall.serveCurrentEpoch = true;
+    opStall.feeRule = { ...sepoliaRule };
+    const sStall = makeScheme(opStall);
+    await pay(sStall, opStall, SELLER, "1000");
+    const reqsStall = opStall.requirements(SELLER, "1000");
+    const pStall = await sStall.createPaymentPayload(2, reqsStall);
+    opStall.cut();
+    opStall.cut();
+    const stallHook = await sStall.schemeHooks.onPaymentResponse!({
+      paymentPayload: { x402Version: 2, accepted: reqsStall, payload: pStall.payload },
+      requirements: reqsStall,
+      settleResponse: {
+        success: false,
+        errorReason: "clearing_payment_refused",
+        transaction: "",
+        network: NETWORK,
+      },
+    });
+    expect(stallHook).toBeUndefined();
+    expect(sStall.stats().unknown).toBe(1);
+
+    // (d) Same-epoch replay of an older self-signed state (lower cumulative) is rejected
+    const opReplay = new FakeClearingOperator();
+    const sReplay = makeScheme(opReplay);
+    const rFirst = await pay(sReplay, opReplay, SELLER, "1000");
+    await pay(sReplay, opReplay, SELLER, "2000");
+    opReplay.editPrepare = resp => {
+      const olderEntries: ClearingEntry[] = [
+        { recipient: SELLER, cumulative: "1000" },
+        { recipient: FEE_ACCOUNT, cumulative: "10" },
+      ];
+      resp.previous = {
+        cumulativeDebit: "1010",
+        payments: rFirst.payerState.payments,
+        payerSignature: rFirst.signature,
+        entries: olderEntries,
+      };
+    };
+    await expect(
+      sReplay.createPaymentPayload(2, opReplay.requirements(SELLER_2, "500")),
+    ).rejects.toThrow(/previous state/);
+
+    // (e) Mismatched GET /v1/epochs/current falls back safely without caching stale feeRule
+    const opMismatch = new FakeClearingOperator();
+    opMismatch.serveCurrentEpoch = true;
+    opMismatch.feeRule = { ...sepoliaRule };
+    opMismatch.editCurrentEpoch = body => {
+      body.epoch = "999";
+    };
+    const sMismatch = makeScheme(opMismatch);
+    await pay(sMismatch, opMismatch, SELLER, "1000");
+    await pay(sMismatch, opMismatch, SELLER, "1000");
+    expect(opMismatch.prepareCount).toBe(2);
   });
 });
