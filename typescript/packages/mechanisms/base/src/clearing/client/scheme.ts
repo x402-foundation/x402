@@ -14,21 +14,34 @@ import {
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_EMPTY_ROOT,
   CLEARING_MAX_TIMEOUT_MS,
+  CLEARING_MAX_U64,
   CLEARING_MAX_UNRESOLVED,
   CLEARING_SCHEME,
 } from "../constants";
 import { payRequestDigest } from "../encoding";
 import { ClearingOperatorClient } from "../operator";
 import { nextStateForRequest, statesEqual } from "../receipt";
-import { buildStateTypedData, recoverStateSigner, validateDeployment } from "../signature";
 import {
+  buildStateTypedData,
+  deploymentId,
+  recoverStateSigner,
+  validateDeployment,
+} from "../signature";
+import { creditsRoot, paymentsRoot } from "../tree";
+import {
+  type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
+  type ClearingFeeRule,
   type ClearingPayRequest,
   type ClearingState,
+  type CurrentEpochResponse,
+  type FeeQuote,
   type PrepareResponse,
   type PreviousState,
   type ResolvedClearingDeployment,
+  compareAddress,
+  computeClearingFee,
   decodePayRequestPayload,
   parseStrictAddress,
   parseU64String,
@@ -40,10 +53,17 @@ import {
   checkPrepareEnvelope,
   countersignedMatchesPrevious,
   parseRequirements,
+  tryAdvanceLocalEntries,
   verifySettlementExtra,
 } from "./checks";
 
 const NON_NEGATIVE_INT_RE = /^[0-9]+$/;
+const RESYNC_ERROR_REASONS = new Set([
+  "clearing_payment_refused",
+  "invalid_payload",
+  "clearing_operator_error",
+  "unknown_error",
+]);
 
 /** Error thrown when a caller starts a new clearing payment while another is still in flight. */
 export class PaymentInFlightError extends Error {
@@ -88,6 +108,12 @@ export interface ClearingClientConfig {
   inFlightLimitMs?: number;
   /** Optional operator HTTP request timeout in milliseconds (default 15,000). */
   operatorTimeoutMs?: number;
+  /**
+   * Sign steady-state payments locally from TLS-verified operator epoch state and fee rules
+   * (default `true`). Set to `false` to call `POST /v1/payments:prepare` on every payment with
+   * no cached local signing, no `GET /v1/epochs/current` fetch, and no automatic refusal retries.
+   */
+  localSigning?: boolean;
   /** Optional callback invoked when a settled response carries an invalid or missing operator receipt. */
   onReceiptError?: (error: Error, requestDigest: `0x${string}`) => void;
 }
@@ -111,12 +137,25 @@ interface SignedRequestRecord {
   req: ClearingPayRequest;
   digest: `0x${string}`;
   entries: ClearingEntry[];
+  totalSpend: bigint;
+  effectiveCap: bigint;
+  usedCache: boolean;
+}
+
+interface CachedEpochState {
+  epoch: string;
+  previousRoot: `0x${string}`;
+  entries: ClearingEntry[];
+  feeRule: ClearingFeeRule | null;
+  spendable: bigint;
+  syncedAtMs: number;
 }
 
 interface AccountState {
   deployment: ResolvedClearingDeployment;
   operator: ClearingOperatorClient;
   lock: Promise<void>;
+  cached: CachedEpochState | null;
   last: CountersignedState | null;
   pending: SignedRequestRecord | null;
   phase: PaymentPhase;
@@ -163,7 +202,30 @@ function nextCountersigned(record: SignedRequestRecord): CountersignedState {
 }
 
 /**
+ * Checks whether `candidate` monotonically covers every `(recipient, cumulative)` entry in `required`.
+ *
+ * @param candidate - Later epoch payment map reported by the operator
+ * @param required - Entries that would be present if a pending payment had settled
+ * @returns True when every entry in `required` is present in `candidate` with `>= cumulative`
+ */
+function entriesDominate(
+  candidate: readonly ClearingEntry[],
+  required: readonly ClearingEntry[],
+): boolean {
+  const map = new Map(candidate.map(e => [e.recipient.toLowerCase(), BigInt(e.cumulative)]));
+  for (const entry of required) {
+    const have = map.get(entry.recipient.toLowerCase());
+    if (have === undefined || have < BigInt(entry.cumulative)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Resolves the status of one unresolved signed request against a newer prepare response.
+ * Returns `"dropped"` only when the operator's state proves the request neither settled nor can
+ * still settle; returns `"unknown"` whenever another device's advance makes both histories possible.
  *
  * @param record - Unresolved signed request
  * @param msg - Current open-epoch state from prepare
@@ -184,7 +246,17 @@ function classifyOutcome(
     return "open";
   }
   if (msgEpoch === reqEpoch) {
-    return countersignedMatchesPrevious(cur, prev) ? "taken" : "open";
+    if (countersignedMatchesPrevious(cur, prev)) {
+      return "taken";
+    }
+    const prevRoot = prev.payments ?? CLEARING_EMPTY_ROOT;
+    if (prevRoot.toLowerCase() === record.req.latest.toLowerCase()) {
+      return "open";
+    }
+    if (prev.payments === null) {
+      return "unknown";
+    }
+    return entriesDominate(prev.entries, cur.entries) ? "unknown" : "dropped";
   }
   if (msgEpoch === reqEpoch + 1n) {
     if (
@@ -194,9 +266,12 @@ function classifyOutcome(
       return "taken";
     }
     if (msg.previous.toLowerCase() === record.req.latest.toLowerCase()) {
-      return "open";
+      if (prev.payments === null) {
+        return "open";
+      }
+      return entriesDominate(prev.entries, next.entries) ? "unknown" : "dropped";
     }
-    return "dropped";
+    return "unknown";
   }
   if (msgEpoch === reqEpoch + 2n) {
     if (msg.previous.toLowerCase() === next.state.payments.toLowerCase()) {
@@ -204,6 +279,103 @@ function classifyOutcome(
     }
   }
   return "unknown";
+}
+
+/**
+ * Computes the local cache freshness window for a deployment, leaving a 1/6-epoch safety margin
+ * (50 s for a 60 s epoch) before epoch close. Returns `0` when `epochSeconds` is unknown so
+ * hand-built deployments without a known epoch length stay on per-payment `prepare`.
+ *
+ * @param deployment - Pinned clearing deployment
+ * @returns Freshness window in milliseconds (`0` disables local caching)
+ */
+function cacheFreshnessMs(deployment: ClearingDeployment): number {
+  if (deployment.epochSeconds === undefined) {
+    return 0;
+  }
+  const epochMs = deployment.epochSeconds * 1000;
+  return Math.min(CLEARING_MAX_TIMEOUT_MS, Math.max(0, Math.floor((epochMs * 5) / 6)));
+}
+
+/**
+ * Validates that a `GET /v1/epochs/current` answer matches `deployment` and a verified `prepare`
+ * response, and extracts its `CachedEpochState` for steady-state local signing.
+ *
+ * @param currentEpoch - Optional answer from `GET /v1/epochs/current`
+ * @param prep - Validated operator prepare response
+ * @param deployment - Pinned clearing deployment
+ * @param amount - Seller payment amount in atomic base units
+ * @param syncedAtMs - Timestamp captured when the operator sync request started
+ * @returns Verified `CachedEpochState`, or `null` if `currentEpoch` is unavailable or mismatched
+ */
+function buildCachedState(
+  currentEpoch: CurrentEpochResponse | null,
+  prep: PrepareResponse,
+  deployment: ClearingDeployment,
+  amount: bigint,
+  syncedAtMs: number,
+): CachedEpochState | null {
+  if (
+    currentEpoch === null ||
+    currentEpoch.epoch !== prep.typedData.message.epoch ||
+    cacheFreshnessMs(deployment) <= 0
+  ) {
+    return null;
+  }
+  if (
+    (currentEpoch.operator !== undefined &&
+      currentEpoch.operator.toLowerCase() !== deployment.operator.toLowerCase()) ||
+    (currentEpoch.settlement !== undefined &&
+      currentEpoch.settlement.toLowerCase() !== deployment.settlement.toLowerCase()) ||
+    (currentEpoch.deploymentId !== undefined &&
+      currentEpoch.deploymentId.toLowerCase() !== deploymentId(deployment).toLowerCase())
+  ) {
+    return null;
+  }
+  let feeRule: ClearingFeeRule | null = null;
+  if (currentEpoch.fee === null || currentEpoch.fee.rule === null) {
+    if (prep.fee !== null && BigInt(prep.fee.amount) !== 0n) {
+      return null;
+    }
+  } else {
+    if (currentEpoch.fee.account.toLowerCase() !== deployment.feeAccount.toLowerCase()) {
+      return null;
+    }
+    feeRule = currentEpoch.fee.rule;
+    const expectedFee = computeClearingFee(feeRule, amount);
+    if (prep.fee === null || BigInt(prep.fee.amount) !== expectedFee) {
+      return null;
+    }
+  }
+  return {
+    epoch: prep.typedData.message.epoch,
+    previousRoot: prep.typedData.message.previous,
+    entries: prep.previous.entries.map(e => ({ ...e })),
+    feeRule,
+    spendable: BigInt(prep.spendable),
+    syncedAtMs,
+  };
+}
+
+/**
+ * Checks whether a pending request's signed fee credit already matches a freshly prepared `FeeQuote`.
+ *
+ * @param record - Pending signed request record
+ * @param deployment - Pinned clearing deployment
+ * @param feeQuote - Fee quote returned by operator prepare
+ * @returns True when the signed fee equals the prepared fee
+ */
+function pendingFeeMatchesQuote(
+  record: SignedRequestRecord,
+  deployment: ClearingDeployment,
+  feeQuote: FeeQuote | null,
+): boolean {
+  const expectedFee = feeQuote === null ? 0n : BigInt(feeQuote.amount);
+  const feeCredit = record.req.credits.find(
+    c => c.recipient.toLowerCase() === deployment.feeAccount.toLowerCase(),
+  );
+  const signedFee = feeCredit ? BigInt(feeCredit.amount) : 0n;
+  return signedFee === expectedFee;
 }
 
 /**
@@ -219,7 +391,7 @@ function parseMaxPerPayment(raw: bigint | string): bigint {
   } else {
     cap = parseU64String(raw);
   }
-  if (cap <= 0n || cap > (1n << 64n) - 1n) {
+  if (cap <= 0n || cap > CLEARING_MAX_U64) {
     throw new Error("clearing client: maxPerPayment must be a positive u64");
   }
   return cap;
@@ -228,10 +400,11 @@ function parseMaxPerPayment(raw: bigint | string): bigint {
 /**
  * Client-side EVM implementation of the x402 `clearing` scheme.
  *
- * Prepares dual-epoch payment states with the pinned clearing operator, verifies every field
- * before signing, serializes in-flight payments per deployment, fails closed to unresolved on
- * non-success outcomes (including `settlement_pending`), and reconciles unanswered payments
- * against subsequent prepares.
+ * Signs steady-state dual-epoch payments locally from TLS-verified operator epoch state and
+ * version-1 fee rules with zero per-request operator calls. Refreshes state over TLS against the
+ * pinned operator on cold start, after idle periods, when cached spendable balance looks low, or
+ * on resyncable refusals (`stale_state`, `fee_mismatch`), serializing in-flight payments per
+ * deployment and guarding open unresolved authorizations up to a hard cap of 16.
  */
 export class ClearingEvmScheme implements SchemeNetworkClient {
   readonly scheme = CLEARING_SCHEME;
@@ -242,6 +415,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   private readonly payer: `0x${string}`;
   private readonly maxPerPayment: bigint;
   private readonly inFlightLimitMs: number;
+  private readonly localSigning: boolean;
   private readonly onReceiptError?: (error: Error, requestDigest: `0x${string}`) => void;
   private readonly deployments: Map<Network, ResolvedClearingDeployment>;
   private readonly accounts: Map<Network, AccountState>;
@@ -283,6 +457,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     ) {
       throw new Error("clearing client: invalid operatorTimeoutMs");
     }
+    this.localSigning = config.localSigning ?? true;
     this.onReceiptError = config.onReceiptError;
 
     const rawDeployments: Array<[Network, ClearingDeployment]> = [];
@@ -330,6 +505,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
           operatorTimeoutMs,
         ),
         lock: Promise.resolve(),
+        cached: null,
         last: null,
         pending: null,
         phase: "idle",
@@ -370,6 +546,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
             } catch (err) {
               if (isPending) {
                 account.phase = "unresolved";
+                account.cached = null;
               }
               this.receiptErrorCount += 1;
               const error = err instanceof Error ? err : new Error(String(err));
@@ -382,25 +559,94 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
             }
             if (isPending && account.pending) {
               this.paidCount += 1;
-              this.acceptState(account, this.selectCountersigned(account.pending, countersigned));
+              this.acceptState(
+                account,
+                account.pending,
+                this.selectCountersigned(account.pending, countersigned),
+              );
             } else {
               const found = account.unresolved.find(r => r.digest === digest);
               if (found) {
                 this.paidCount += 1;
-                this.acceptState(account, this.selectCountersigned(found, countersigned));
+                this.acceptState(account, found, this.selectCountersigned(found, countersigned));
               }
             }
             return;
           }
 
-          if (!isPending) {
+          if (!isPending || !account.pending) {
             return;
+          }
+
+          // When a locally-signed cached payment receives a resyncable refusal, refresh directly
+          // from the pinned operator over TLS (never trusting seller-supplied state) before
+          // deciding whether a single automatic retry is safe.
+          if (
+            this.localSigning &&
+            account.pending.usedCache &&
+            settle &&
+            !settle.success &&
+            settle.errorReason !== undefined &&
+            RESYNC_ERROR_REASONS.has(settle.errorReason)
+          ) {
+            const pendingRecord = account.pending;
+            const syncStartedAtMs = Date.now();
+            try {
+              const [prep, currentEpoch] = await Promise.all([
+                account.operator.prepare(this.payer, [
+                  { recipient: payment.payTo, amount: payment.amount.toString() },
+                ]),
+                account.operator.currentEpoch().catch(() => null),
+              ]);
+              checkPrepareEnvelope(prep, deployment, this.payer, account.last);
+              const resolution = this.planUnresolvedResolution(account, prep, true);
+              await checkPrepare(
+                prep,
+                deployment,
+                this.payer,
+                payment,
+                pendingRecord.effectiveCap,
+                resolution.nextLast,
+                resolution.expectedPreviousRoot,
+              );
+              const pendingOutcome = classifyOutcome(
+                pendingRecord,
+                prep.typedData.message,
+                prep.previous,
+              );
+              this.commitUnresolvedResolution(account, resolution);
+              account.cached = buildCachedState(
+                currentEpoch,
+                prep,
+                deployment,
+                payment.amount,
+                syncStartedAtMs,
+              );
+
+              if (resolution.nextUnresolved.length >= CLEARING_MAX_UNRESOLVED) {
+                return;
+              }
+              const prepEpoch = BigInt(prep.typedData.message.epoch);
+              const pendingEpoch = BigInt(pendingRecord.req.payerState.epoch);
+              if (
+                pendingOutcome === "dropped" ||
+                (pendingOutcome === "open" &&
+                  prepEpoch === pendingEpoch &&
+                  !pendingFeeMatchesQuote(pendingRecord, deployment, prep.fee))
+              ) {
+                return { recovered: true as const };
+              }
+              return;
+            } catch {
+              // Operator unreachable or response failed validation: fail closed to unresolved.
+            }
           }
 
           // Fail closed on any non-success outcome (including settlement_pending): without
           // transport request-binding in PaymentPayloadContext, caching a payload for resend
           // could attach it to a different concurrent request to the same merchant and price.
           account.phase = "unresolved";
+          account.cached = null;
         });
       },
     };
@@ -421,7 +667,10 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Prepares, checks, and signs a dual-epoch `clearing` payment payload.
+   * Builds and signs a dual-epoch `clearing` payment payload.
+   * Signs locally with zero operator calls in steady state; calls the pinned operator over TLS on
+   * cold start, after idle periods, when local spendable balance looks low, or when unresolved
+   * authorizations need reconciliation.
    *
    * @param x402Version - Protocol version (must be `2`)
    * @param paymentRequirements - Server-advertised payment requirements
@@ -453,17 +702,98 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         const elapsedMs = Date.now() - account.sinceMs;
         if (elapsedMs >= this.inFlightLimitMs) {
           account.phase = "unresolved";
+          account.cached = null;
         } else {
           throw new PaymentInFlightError(this.inFlightLimitMs - elapsedMs);
         }
       }
 
-      const prep = await account.operator.prepare(this.payer, [
-        { recipient: payment.payTo, amount: payment.amount.toString() },
+      // Steady-state local fast path: zero operator calls while cached epoch state is fresh,
+      // spendable covers amount + fee, limits fit, and no unresolved authorizations await reconciliation.
+      // If cached fee exceeds cap, cached map is full, or spendable looks low, refresh via :prepare
+      // before rejecting so a lower live fee or new epoch can still succeed.
+      const cached = account.cached;
+      const freshnessMs = cacheFreshnessMs(deployment);
+      const canUseLocalSigning = this.localSigning && freshnessMs > 0;
+      const cacheAgeMs = cached === null ? -1 : Date.now() - cached.syncedAtMs;
+      if (
+        canUseLocalSigning &&
+        cached !== null &&
+        account.phase !== "unresolved" &&
+        account.unresolved.length === 0 &&
+        cacheAgeMs >= 0 &&
+        cacheAgeMs < freshnessMs
+      ) {
+        const fee = cached.feeRule ? computeClearingFee(cached.feeRule, payment.amount) : 0n;
+        const withinCap =
+          fee <= CLEARING_MAX_U64 - payment.amount && payment.amount + fee <= effectiveCap;
+        const totalSpend = withinCap ? payment.amount + fee : 0n;
+        if (withinCap && cached.spendable >= totalSpend) {
+          const credits: ClearingCredit[] = [
+            { recipient: payment.payTo, amount: payment.amount.toString() },
+          ];
+          if (fee > 0n) {
+            credits.push({ recipient: deployment.feeAccount, amount: fee.toString() });
+            credits.sort((a, b) => compareAddress(a.recipient, b.recipient));
+          }
+          const nextEntries = tryAdvanceLocalEntries(cached.entries, credits);
+          if (nextEntries !== null) {
+            const latest =
+              cached.entries.length === 0 ? CLEARING_EMPTY_ROOT : paymentsRoot(cached.entries);
+            const payerState: ClearingState = {
+              epoch: cached.epoch,
+              account: this.payer,
+              payments: paymentsRoot(nextEntries),
+              previous: cached.previousRoot,
+            };
+            const nextState: ClearingState = {
+              epoch: (BigInt(cached.epoch) + 1n).toString(),
+              account: this.payer,
+              payments: creditsRoot(credits),
+              previous: latest,
+            };
+            const signature = await this.signState(deployment, payerState);
+            const nextSignature = await this.signState(deployment, nextState);
+            const req: ClearingPayRequest = {
+              payerState,
+              signature,
+              credits,
+              nextSignature,
+              latest,
+            };
+            const payload: Record<string, unknown> = JSON.parse(
+              JSON.stringify({ payRequest: req }),
+            ) as Record<string, unknown>;
+            account.pending = {
+              req,
+              digest: payRequestDigest(req),
+              entries: nextEntries,
+              totalSpend,
+              effectiveCap,
+              usedCache: true,
+            };
+            account.phase = "inFlight";
+            account.sinceMs = Date.now();
+            return { x402Version: 2, payload };
+          }
+        }
+      }
+
+      // Cold start, idle refresh, low local spendable, full cached map, unresolved reconciliation,
+      // missing epochSeconds, or localSigning: false: fetch :prepare (and /v1/epochs/current when
+      // local signing is active).
+      const syncStartedAtMs = Date.now();
+      const [prep, currentEpoch] = await Promise.all([
+        account.operator.prepare(this.payer, [
+          { recipient: payment.payTo, amount: payment.amount.toString() },
+        ]),
+        canUseLocalSigning
+          ? account.operator.currentEpoch().catch(() => null)
+          : Promise.resolve(null),
       ]);
       checkPrepareEnvelope(prep, deployment, this.payer, account.last);
-      const resolution = this.planUnresolvedResolution(account, prep);
-      await checkPrepare(
+      const resolution = this.planUnresolvedResolution(account, prep, false);
+      const totalSpend = await checkPrepare(
         prep,
         deployment,
         this.payer,
@@ -508,6 +838,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       }
 
       this.commitUnresolvedResolution(account, resolution);
+      account.cached = canUseLocalSigning
+        ? buildCachedState(currentEpoch, prep, deployment, payment.amount, syncStartedAtMs)
+        : null;
 
       const signature = await this.signState(deployment, baseReq.payerState);
       const nextSignature = await this.signState(deployment, nextState);
@@ -526,6 +859,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         req,
         digest: payRequestDigest(req),
         entries: prep.entries,
+        totalSpend,
+        effectiveCap,
+        usedCache: false,
       };
       account.pending = record;
       account.phase = "inFlight";
@@ -556,7 +892,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Serializes all state transitions and prepare calls for one deployment account.
+   * Serializes all state transitions and operator calls for one deployment account.
    *
    * @param account - Per-network account state
    * @param fn - Async critical section
@@ -627,18 +963,21 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
    *
    * @param account - Per-network account state
    * @param prep - Operator prepare response
+   * @param includeInFlightPending - Include current in-flight pending record (used during refusal resync)
    * @returns Pure reconciliation plan ready to commit after validation
    */
   private planUnresolvedResolution(
     account: AccountState,
     prep: PrepareResponse,
+    includeInFlightPending: boolean,
   ): UnresolvedResolutionPlan {
-    const candidates =
-      account.phase === "unresolved" && account.pending !== null
-        ? [...account.unresolved, account.pending]
-        : [...account.unresolved];
-    let nextPending = account.phase === "unresolved" ? null : account.pending;
-    let nextPhase: PaymentPhase = account.phase === "unresolved" ? "idle" : account.phase;
+    const includePending =
+      account.pending !== null && (account.phase === "unresolved" || includeInFlightPending);
+    const candidates = includePending
+      ? [...account.unresolved, account.pending!]
+      : [...account.unresolved];
+    let nextPending = includePending ? null : account.pending;
+    let nextPhase: PaymentPhase = includePending ? "idle" : account.phase;
 
     const msg = prep.typedData.message;
     const kept: SignedRequestRecord[] = [];
@@ -740,12 +1079,17 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Advances `account.last` to `countersigned` and clears stale pending/unresolved entries.
+   * Advances `account.last` and `account.cached` to `countersigned` after receipt verification.
    *
    * @param account - Per-network account state
+   * @param record - Settled request record
    * @param countersigned - Verified countersigned state
    */
-  private acceptState(account: AccountState, countersigned: CountersignedState): void {
+  private acceptState(
+    account: AccountState,
+    record: SignedRequestRecord,
+    countersigned: CountersignedState,
+  ): void {
     if (account.pending !== null) {
       const cur = currentCountersigned(account.pending).state;
       const next = nextCountersigned(account.pending).state;
@@ -759,6 +1103,31 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       BigInt(countersigned.state.epoch) >= BigInt(account.last.state.epoch)
     ) {
       account.last = countersigned;
+    }
+    if (
+      this.localSigning &&
+      account.cached !== null &&
+      BigInt(countersigned.state.epoch) >= BigInt(account.cached.epoch)
+    ) {
+      const advancedEpoch = BigInt(countersigned.state.epoch) > BigInt(account.cached.epoch);
+      // A fallback receipt confirms the payment, not the fee rule for the new epoch.
+      const syncedAtMs = account.cached.syncedAtMs;
+      const ageMs = Date.now() - syncedAtMs;
+      if (advancedEpoch || ageMs < 0 || ageMs >= cacheFreshnessMs(account.deployment)) {
+        account.cached = null;
+      } else {
+        account.cached = {
+          epoch: countersigned.state.epoch,
+          previousRoot: countersigned.state.previous,
+          entries: countersigned.entries.map(e => ({ ...e })),
+          feeRule: account.cached.feeRule,
+          spendable:
+            account.cached.spendable >= record.totalSpend
+              ? account.cached.spendable - record.totalSpend
+              : 0n,
+          syncedAtMs,
+        };
+      }
     }
     account.unresolved = [];
   }

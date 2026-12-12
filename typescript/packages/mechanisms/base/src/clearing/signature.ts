@@ -87,6 +87,12 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
   if (salt === CLEARING_ZERO_BYTES32) {
     throw new Error("clearing: deployment has no salt");
   }
+  if (
+    deployment.epochSeconds !== undefined &&
+    (!Number.isInteger(deployment.epochSeconds) || deployment.epochSeconds <= 0)
+  ) {
+    throw new Error("clearing: deployment has invalid epochSeconds");
+  }
 
   return {
     network: deployment.network,
@@ -94,6 +100,7 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
     operator,
     feeAccount,
     operatorUrl,
+    ...(deployment.epochSeconds !== undefined ? { epochSeconds: deployment.epochSeconds } : {}),
     settlement,
     salt,
   };
