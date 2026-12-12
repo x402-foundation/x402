@@ -177,6 +177,18 @@ func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey string
 
 		result, err := facilitator.Settle(ctx, reqBody.PaymentPayload, reqBody.PaymentRequirements)
 		if err != nil {
+			var settleErr *x402.SettleError
+			if errors.As(err, &settleErr) {
+				c.JSON(http.StatusOK, x402.SettleResponse{
+					Success:      false,
+					ErrorReason:  settleErr.ErrorReason,
+					ErrorMessage: settleErr.ErrorMessage,
+					Payer:        settleErr.Payer,
+					Transaction:  settleErr.Transaction,
+					Network:      settleErr.Network,
+				})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
