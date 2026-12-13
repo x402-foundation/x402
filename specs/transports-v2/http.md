@@ -117,17 +117,23 @@ request that discovered it. A server declares it in `resource.method` (see
 
 - A resource that accepts payment on a single method SHOULD declare that method
   in `resource.method`. A resource that accepts several MAY declare the one a
-  client should prefer.
+  client should use by default.
 - `resource.method` MUST be a method token in uppercase US-ASCII
   ([RFC 9110 §9.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.1)),
   such as `GET` or `POST` - the spelling `extensions.bazaar.info.input.method`
   enumerates. Method tokens are case-sensitive, so every comparison of it,
   including the equality rule below, is exact.
-- A client SHOULD send the payment on the method declared in `resource.method`.
-  Where the 402 has no `resource.method`, a client MAY use
-  `extensions.bazaar.info.input.method` from the same 402. A client with
-  neither SHOULD re-send the request that received the 402, unchanged except
-  for the `PAYMENT-SIGNATURE` header.
+- A client whose request carries no input of its own, such as a request made
+  only to learn the price, SHOULD send the payment on the method declared in
+  `resource.method`. A client whose request carries input - a body, or query
+  parameters - SHOULD re-send that request unchanged except for the
+  `PAYMENT-SIGNATURE` header, whatever is declared: moving its input to another
+  method would change what it asks, and a declaration never does that. A
+  server that does not accept its method refuses it as below, before any
+  settlement. Where the 402 has no `resource.method`, a client MAY use
+  `extensions.bazaar.info.input.method` from the same 402 in the same way. A
+  client with neither SHOULD re-send the request that received the 402,
+  unchanged except for the `PAYMENT-SIGNATURE` header.
 - A resource server SHOULD accept payment on any method whose response can carry
   the resource. Declaring `resource.method` does not narrow this: it is the
   method a client uses when it has nothing better, not a list of the methods the
