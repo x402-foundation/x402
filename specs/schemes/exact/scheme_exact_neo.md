@@ -464,7 +464,7 @@ Settlement completes only the fee-payer entry as defined in [Fee-payer entry com
 
 In the core `upfront` flow, settlement occurs before the protected resource. The facilitator MUST treat both the requirements and client payload as untrusted. In this section, `PaymentRequirements` means the selected requirements supplied to the facilitator alongside the `PaymentPayload`.
 
-Before signing or broadcasting a new transaction, the facilitator MUST complete the validation specified in this section and reject a payment that fails any check. Checks that depend on chain state MUST use current chain state.
+Before signing or broadcasting a new transaction, the facilitator MUST complete the validation specified in this section and reject a payment that fails any check. Checks that depend on chain state MUST use current chain state. Failed settlement responses use the stable reasons in [Error codes](#error-codes).
 
 ### Envelope and network
 
@@ -492,7 +492,9 @@ Before signing or broadcasting a new transaction, the facilitator MUST complete 
 
 ### Transaction identity and existing settlement coordination
 
-Look up `(network, transactionHash)` in the settlement cache using the transaction hash established by [Payload, serialization, and transaction shape](#payload-serialization-and-transaction-shape). If a matching record exists, require the same requirements and canonical payload and reconcile that record as an existing settlement.
+Look up `(network, transactionHash)` in the settlement cache using the transaction hash established by [Payload, serialization, and transaction shape](#payload-serialization-and-transaction-shape). If a matching record exists, require the same requirements and canonical payload and reconcile that record as an existing settlement. A request with different requirements or a different canonical payload MUST be rejected with `duplicate_settlement` and MUST NOT overwrite or rebind the existing record.
+
+Matching requests MUST coordinate internally to wait for the original settlement's result or recover it from the existing record and the network. They MUST NOT initiate an independent settlement. A timeout or disconnect of a waiting request MUST NOT discard or rebind the original record.
 
 ### Chain state
 
@@ -541,8 +543,8 @@ Validation MUST NOT mutate the client-supplied `ContractParametersContext`. A co
 ### Duplicate transaction check and atomic reservation
 
 1. Ensure that the new settlement has passed all checks from [Envelope and network](#envelope-and-network) through [Fee validation and balances](#fee-validation-and-balances).
-2. Determine whether that single transaction hash already exists in the target network's mempool or ledger. [`getrawtransaction`](https://docs.neo.org/docs/n3/reference/rpc/getrawtransaction.html) is the standard Neo RPC operation for this lookup; an equivalent trusted interface MAY be used. If the transaction already exists without a matching settlement record, reject it as already submitted.
-3. Atomically check and insert `(network, transactionHash)` in the settlement cache before signing or broadcasting. If another worker wins the insertion race, reconcile the winning record instead of broadcasting independently.
+2. Determine whether that single transaction hash already exists in the target network's mempool or ledger. [`getrawtransaction`](https://docs.neo.org/docs/n3/reference/rpc/getrawtransaction.html) is the standard Neo RPC operation for this lookup; an equivalent trusted interface MAY be used. If the transaction already exists without a matching settlement record, reject it with `duplicate_settlement`.
+3. Atomically check and insert `(network, transactionHash)` in the settlement cache before signing or broadcasting. If another worker wins the insertion race, follow [existing-settlement coordination](#transaction-identity-and-existing-settlement-coordination) for the winning record instead of broadcasting independently.
 4. Retain the record until `ValidUntilBlock` has passed. A horizontally scaled facilitator MUST use a shared store with equivalent atomic semantics.
 
 The cache record SHOULD commit to the normalized requirements and canonical payload and track whether broadcast occurred and any known transaction outcome. A repeated settlement request MUST be reconciled against that record and the network; it MUST NOT produce an independent broadcast or a conflicting settlement result.
@@ -576,7 +578,7 @@ Settlement succeeds only when:
 - the application execution state is `HALT`; and
 - the persisted notifications satisfy the same exact payment and isolation rules as the preflight result.
 
-If the transaction was broadcast but confirmation or its application log cannot be established, the facilitator MAY return `settlement_pending`. This is non-terminal and MUST include the broadcast transaction hash so the caller can reconcile before retrying.
+If the transaction was broadcast, or submission may have occurred after an indeterminate result, but confirmation or its application log cannot be established, the facilitator MAY return `settlement_pending`. This is non-terminal and MUST include the independently calculated transaction hash so the caller can reconcile before retrying.
 
 If a persisted transaction has `FAULT` state or lacks the required transfer outcome, the facilitator MUST return `invalid_transaction_state` and include the known transaction hash.
 
@@ -588,7 +590,7 @@ If no transaction was broadcast and the transaction was not otherwise found in t
 
 If the transaction was broadcast, may have been broadcast after an indeterminate submission result, or was found in the target network's mempool or ledger, `transaction` MUST contain lowercase `0x` followed by the hexadecimal encoding of `reverse(H)`, where `H = SHA-256(U)` is calculated independently from the canonical unsigned transaction. It MUST NOT be copied from an unverified payload `hash` value.
 
-When `success` is `false`, `errorReason` MUST be present. `network` and `transaction` remain required by the core response schema, including the rules for `transaction` in this section. `payer` and `amount` SHOULD be present whenever they can be derived reliably, but MAY be omitted when failure occurs before that derivation is possible.
+When `success` is `false`, `errorReason` MUST be present and use the applicable value from [Error codes](#error-codes). `network` and `transaction` remain required by the core response schema, including the rules for `transaction` in this section. `payer` and `amount` SHOULD be present whenever they can be derived reliably, but MAY be omitted when failure occurs before that derivation is possible.
 
 ```json
 {
@@ -613,9 +615,31 @@ A non-terminal response after broadcast is:
 }
 ```
 
+### Error codes
+
+The following `SettleResponse.errorReason` values map the validation and settlement outcomes above. Implementations MUST use these stable tokens for the listed conditions. Human-readable diagnostics MAY be supplied in the `errorMessage` field, but MUST NOT be appended to `errorReason`.
+
+| Code | Condition | Caller action |
+| --- | --- | --- |
+| `invalid_x402_version` | The protocol version is not `2`. | Use x402 v2. |
+| `invalid_scheme` | The requested scheme is not `exact`. | Select an `exact` requirement. |
+| `unsupported_scheme` | The facilitator does not implement the requested scheme. | Select a facilitator that supports the requested scheme. |
+| `invalid_network` | The network identifier is non-canonical, unsupported, incompatible, or does not match the trusted network's Network Magic. | Correct the network selection or configuration. |
+| `invalid_payment_requirements` | Requirements are malformed, select an unsupported asset transfer method or payment flow, or do not match `PaymentPayload.accepted`. Also applies when trusted chain state establishes that the asset contract does not exist or its manifest does not declare `NEP-17`, when the asset or recipient is rejected by the facilitator's local acceptance rules, or when a sponsored requirement's `feePayerVerificationScript` is not currently accepted by the facilitator. | Refresh or correct the requirements, including the asset, recipient, or fee-payer script when necessary, and use the matching `accepted` value. |
+| `invalid_payload` | The envelope, context, unsigned serialization, hash binding, signer layout, or witness material violates this specification, or the payload exceeds an applicable input limit, such as size or numeric input length. This includes invalid payer signatures for the unsigned transaction and Network Magic, a non-canonical NEP-17 payment script, a `ValidUntilBlock` that violates the lifetime bounds or broadcast margin, fees that violate the selected fee mode's calculation rules, a signed `SystemFee + NetworkFee` above the facilitator's local sponsorship cap in sponsored mode, or a fee-payer account or script that does not match the sponsored requirement. | Correct the payload to satisfy input limits and the requirements for signing inputs, signatures, payment script, fee-payer fields, lifetime, and fees. For a sponsorship-cap rejection, select a fee mode or sponsorship configuration that accepts the required fees and reconstruct and sign the transaction. |
+| `insufficient_funds` | The payer lacks the payment asset or, in payer-paid mode, enough GAS for the required combined payment and fees. | Retry the same payload after funding the payer. |
+| `invalid_transaction_state` | Trusted chain state establishes a Neo policy violation, such as a blocked signer account, or the node definitively rejects the transaction for a non-retryable cause not covered by another code. Also applies when the `HALT`, payment, or payer/fee-payer isolation checks fail in authoritative persisted results, or in a complete preflight result when no more specific cause is established. | Report the failure and resolve any policy or preflight rejection before retrying. Reconcile any known transaction; do not automatically submit another payment. |
+| `unexpected_settle_error` | A facilitator failure prevents settlement before submission or after a definitive non-acceptance by the node. This includes unavailable required RPC results, complete preflight data, atomic storage, signing infrastructure, or processing capacity; temporary rate limits; insufficient GAS in the sponsored fee-payer account; and failure to construct or locally verify completed witnesses. | Retry the same payload after the service recovers or the fee payer is funded, subject to current lifetime and chain-state checks. |
+| `settlement_pending` | Submission occurred or may have occurred after an indeterminate submission result, but confirmation or the complete persisted execution result cannot be established. | Reconcile the original transaction hash; do not sign a replacement while its outcome is unknown. |
+| `duplicate_settlement` | An existing record for the same `(network, transactionHash)` is bound to different requirements or a different canonical payload, or the transaction is already in the mempool or ledger without a matching settlement record. | Use the original requirements and canonical payload to recover an existing settlement, and reconcile any known transaction before considering a replacement payment. |
+
+An RPC exception, missing result, or incomplete preflight response MUST NOT by itself be classified as `invalid_payment_requirements`, `invalid_payload`, or `invalid_transaction_state`. For unresolved outcomes after submission or an indeterminate submission attempt, `settlement_pending` takes precedence over `unexpected_settle_error`.
+
 ## Resource Fulfillment and Retries
 
 Neo rejects an identical transaction after it enters the mempool or ledger, and the facilitator's atomic settlement cache prevents concurrent workers from signing or broadcasting it independently. To recover after a lost or timed-out response, a reconciled request MAY receive the same successful `SettlementResponse` as the original request. This confirms the existing on-chain settlement and does not authorize multiple logical fulfillments.
+
+Before signing a replacement payment, callers MUST reconcile any known or possible submission; an error response or expiration alone does not establish that no funds moved.
 
 After settlement succeeds and before executing the protected operation, the resource server MUST atomically consume `(network, transactionHash)` and allow that key to fund at most one logical fulfillment. A retry for the same fulfillment MAY reuse its stored result, but reuse for another fulfillment MUST be rejected. Horizontally scaled servers MUST share this atomic state, and successful consumption records MUST be retained so that the payment cannot later become reusable.
 
