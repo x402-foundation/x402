@@ -118,6 +118,11 @@ request that discovered it. A server declares it in `resource.method` (see
 - A resource that accepts payment on a single method SHOULD declare that method
   in `resource.method`. A resource that accepts several MAY declare the one a
   client should prefer.
+- `resource.method` MUST be a method token in uppercase US-ASCII
+  ([RFC 9110 §9.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.1)),
+  such as `GET` or `POST` - the spelling `extensions.bazaar.info.input.method`
+  enumerates. Method tokens are case-sensitive, so every comparison of it,
+  including the equality rule below, is exact.
 - A client SHOULD send the payment on the method declared in `resource.method`.
   Where the 402 has no `resource.method`, a client MAY use
   `extensions.bazaar.info.input.method` from the same 402. A client with
