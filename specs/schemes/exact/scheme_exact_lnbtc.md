@@ -714,8 +714,11 @@ before matching requirements. A matching client echo alone is insufficient. The
 client and facilitator MUST check the signed description hash against the
 expected digest and require the signing key to equal `payTo` and the
 payment terms to match. A proof for another request fails even if its price and
-receiver are the same. A self-issued invoice fails unless the attacker controls
-the receiver node key.
+receiver are the same. These checks reject a self-issued invoice only when the
+attacker cannot create invoices under the receiver node key. On a key shared with
+other tenants, a co-tenant's invoice is correctly signed by `payTo` and passes
+client and facilitator validation; the resource server must reject it under
+[Receiver Key Isolation](#receiver-key-isolation), requirement 2.2.
 
 Request binding does not identify the payer. A disclosed preimage and invoice
 remain bearer proof for the bound request; replay protection permits at most one
