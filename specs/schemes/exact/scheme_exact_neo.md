@@ -127,7 +127,7 @@ The resource server MAY omit `feePayerVerificationScript` and offer payer-paid m
 
 Payer-paid mode is available for every valid requirement. Sponsored mode is available only when `feePayerVerificationScript` is present. The fee-payer account value and target-network address are derived from that script under [Hashes, addresses, and transaction signatures](#hashes-addresses-and-transaction-signatures). For a multisignature account, the script also determines its threshold and public keys. The client selects one of the [fee-mode signer layouts](#fee-mode-signer-layouts) allowed by the requirement.
 
-If a facilitator rotates its advertised script, resource servers MUST use the current value in new requirements. A facilitator MAY retain the corresponding key material and accept a retired script carried by an earlier requirement for a bounded grace period so that already signed payloads can still settle.
+If a facilitator rotates its advertised script, resource servers MUST use the current value in new requirements. A facilitator MAY retain the corresponding key material and accept a retired script carried by an earlier requirement for a finite grace period determined by its local policy so that already signed payloads can still settle. The grace period does not relax the [transaction lifetime](#transaction-lifetime) rules.
 
 ### `PaymentRequirements` example
 
