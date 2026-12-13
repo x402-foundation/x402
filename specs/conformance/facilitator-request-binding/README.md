@@ -1,6 +1,6 @@
 # Facilitator request-binding vectors
 
-Seven vectors modeling the published `@x402/core`, `@x402/express` and `@x402/mcp` version 2.30.0 source, after [epistemedeus](https://github.com/epistemedeus) posted a finding on [#3776](https://github.com/x402-foundation/x402/pull/3776#issuecomment-6736524227): a remote facilitator never observes the original query string, body, or HTTP method of the request it verifies and settles.
+Seven vectors modeling the published `@x402/core`, `@x402/express` and `@x402/mcp` version 2.30.0 source, after [epistemedeus](https://github.com/epistemedeus) posted a finding on [#3776](https://github.com/x402-foundation/x402/pull/3776#issuecomment-6736524227): a remote facilitator never observes the original body or HTTP method of the request it verifies and settles, and the original query string reaches it only when a route leaves `resource` to default from the request rather than configuring a fixed string.
 
 ## What this is, and what it is not
 
