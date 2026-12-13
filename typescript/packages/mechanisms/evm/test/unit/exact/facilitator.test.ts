@@ -822,6 +822,111 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.errorReason).toBe(Errors.ErrSettlementPending);
       expect(result.transaction).toBe(MOCK_BROADCAST_TX_HASH);
     });
+
+    const eip3009Requirements: PaymentRequirements = {
+      scheme: "exact",
+      network: "eip155:84532",
+      amount: "1000000",
+      asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+      maxTimeoutSeconds: 300,
+      extra: { name: "USDC", version: "2" },
+    };
+    const relayer = "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0" as `0x${string}`;
+    const transferGas = 135_325n;
+    const maxFeePerGas = 6_000_000n;
+
+    async function eip3009Payload(): Promise<PaymentPayload> {
+      const paymentPayload = await client.createPaymentPayload(2, eip3009Requirements);
+      return {
+        ...paymentPayload,
+        accepted: eip3009Requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+    }
+
+    function gasReads(balance: bigint, estimate: bigint | Error) {
+      const estimateCallGas = vi.fn(async () => {
+        if (estimate instanceof Error) {
+          throw estimate;
+        }
+        return estimate;
+      });
+      const getBalance = vi.fn(async () => balance);
+      const estimateFeesPerGas = vi.fn(async () => ({
+        maxFeePerGas,
+        maxPriorityFeePerGas: 0n,
+      }));
+      Object.assign(mockFacilitatorSigner, {
+        estimateCallGas,
+        getBalance,
+        estimateFeesPerGas,
+      });
+      return { estimateCallGas, getBalance, estimateFeesPerGas };
+    }
+
+    it("settles when the relayer balance covers transfer gas", async () => {
+      const { estimateCallGas, getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+      expect(mockFacilitatorSigner.writeContract).toHaveBeenCalled();
+      expect(estimateCallGas).not.toHaveBeenCalled();
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+
+    it("reports a facilitator gas shortfall when the uncapped transfer fits only above the relayer balance", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("execution reverted: FiatTokenV2: invalid signature"));
+      const balance = 84_700n * maxFeePerGas;
+      const { estimateCallGas, getBalance } = gasReads(balance, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.transaction).toBe("");
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+      expect(Object.keys(estimateCallGas.mock.calls[0]![0])).toEqual(["to", "data", "account"]);
+      expect(estimateCallGas.mock.calls[0]![0]).toMatchObject({
+        to: eip3009Requirements.asset,
+        account: relayer,
+      });
+      expect(getBalance).toHaveBeenCalledWith({ address: relayer });
+    });
+
+    it("keeps invalid_exact_evm_signature when the uncapped transfer reverts", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("execution reverted: FiatTokenV2: invalid signature"));
+      const { estimateCallGas, getBalance } = gasReads(
+        0n,
+        new Error("execution reverted: FiatTokenV2: invalid signature"),
+      );
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrInvalidSignature);
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+
+    it("keeps invalid_exact_evm_signature when the uncapped transfer fits the relayer balance", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("execution reverted: FiatTokenV2: invalid signature"));
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrInvalidSignature);
+      expect(getBalance).toHaveBeenCalled();
+    });
   });
 
   describe("Error cases", () => {

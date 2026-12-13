@@ -24,6 +24,7 @@ import {
 } from "../../shared/verifySignature";
 import {
   diagnoseEip3009SimulationFailure,
+  eip3009SettleErrorReason,
   executeTransferWithAuthorization,
   parseEip3009TransferError,
   simulateEip3009TransferResult,
@@ -517,6 +518,8 @@ export async function settleEIP3009(
   const asset = getAddress(requirements.asset);
   // Set while the transfer is being sent, so the catch below only re-checks that call's errors.
   let sendingTransfer = false;
+  // Hoisted so the catch below can price the exact calldata that was broadcast.
+  let dataSuffix: Hex | undefined;
 
   try {
     const deployment = classification.eip6492Deployment;
@@ -572,7 +575,7 @@ export async function settleEIP3009(
       }
     }
 
-    const dataSuffix = await resolveDataSuffix(context, {
+    dataSuffix = await resolveDataSuffix(context, {
       paymentPayload: payload,
       paymentRequirements: requirements,
     });
@@ -618,7 +621,10 @@ export async function settleEIP3009(
       },
     });
   } catch (error) {
-    let errorReason = parseEip3009TransferError(error);
+    // A signature-shaped failure of the transfer is first checked against the relayer balance.
+    let errorReason = sendingTransfer
+      ? await eip3009SettleErrorReason(signer, asset, settlePayload, dataSuffix, error)
+      : parseEip3009TransferError(error);
     // The token reports an ERC-1271 isValidSignature call that ran out of gas as an invalid
     // signature. Gas estimation for the broadcast can be capped below what the payer's check
     // needs, for example by the sender's native balance, while an eth_call is not. If the same
