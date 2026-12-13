@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ExactEvmScheme } from "../../../src/exact/facilitator/scheme";
 import { ExactEvmScheme as ClientExactEvmScheme } from "../../../src/exact/client/scheme";
 import type { ClientEvmSigner, FacilitatorEvmSigner } from "../../../src/signer";
-import { PaymentRequirements, PaymentPayload } from "@x402/core/types";
+import { FacilitatorContext, PaymentRequirements, PaymentPayload } from "@x402/core/types";
 import * as Errors from "../../../src/exact/facilitator/errors";
 
 const requirements: PaymentRequirements = {
@@ -44,11 +44,13 @@ describe("settle: EIP-3009 broadcast failure reason", () => {
    *
    * @param broadcastError - what writeContract throws
    * @param simulationError - what the simulated transferWithAuthorization throws, if anything
+   * @param context - facilitator context passed to settle
    * @returns the reason and message settle reports and how many simulations ran
    */
   async function settleOutcomeFor(
     broadcastError: Error,
     simulationError?: Error,
+    context?: FacilitatorContext,
   ): Promise<SettleOutcome> {
     let simulations = 0;
     const signer: FacilitatorEvmSigner = {
@@ -76,7 +78,7 @@ describe("settle: EIP-3009 broadcast failure reason", () => {
       resource: { url: "test", description: "", mimeType: "" },
     };
 
-    const response = await facilitator.settle(fullPayload, requirements);
+    const response = await facilitator.settle(fullPayload, requirements, context);
     expect(response.success).toBe(false);
     return { reason: response.errorReason, message: response.errorMessage, simulations };
   }
@@ -119,5 +121,24 @@ describe("settle: EIP-3009 broadcast failure reason", () => {
 
     expect(simulations).toBe(0);
     expect(reason).toBe(Errors.ErrEip3009NonceAlreadyUsed);
+  });
+
+  it("does not simulate after a failure before the transfer is sent", async () => {
+    const { reason, message, simulations } = await settleOutcomeFor(
+      new Error("writeContract should not run"),
+      undefined,
+      {
+        getExtension: () => ({
+          key: "builder-code",
+          buildDataSuffix: () => {
+            throw invalidSignatureRevert;
+          },
+        }),
+      },
+    );
+
+    expect(simulations).toBe(0);
+    expect(reason).toBe(Errors.ErrInvalidSignature);
+    expect(message).toBe(invalidSignatureRevert.message);
   });
 });

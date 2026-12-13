@@ -515,6 +515,8 @@ export async function settleEIP3009(
       : eip3009Payload;
 
   const asset = getAddress(requirements.asset);
+  // Set while the transfer is being sent, so the catch below only re-checks that call's errors.
+  let sendingTransfer = false;
 
   try {
     const deployment = classification.eip6492Deployment;
@@ -575,7 +577,9 @@ export async function settleEIP3009(
       paymentRequirements: requirements,
     });
 
+    sendingTransfer = true;
     const tx = await executeTransferWithAuthorization(signer, asset, settlePayload, dataSuffix);
+    sendingTransfer = false;
 
     // Receipt status only proves the tx did not revert.
     // When logs are present, require the expected ERC-20 Transfer event.
@@ -619,7 +623,7 @@ export async function settleEIP3009(
     // signature. Gas estimation for the broadcast can be capped below what the payer's check
     // needs, for example by the sender's native balance, while an eth_call is not. If the same
     // transfer still simulates, the signature is valid and the failure belongs to the transaction.
-    if (errorReason === Errors.ErrInvalidSignature) {
+    if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
       const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
       if (ok) {
         errorReason = Errors.ErrTransactionFailed;
