@@ -12,6 +12,7 @@ import {
   dictionaryURef,
   isDictionaryItemMissing,
   latestBlock,
+  PERMIT2_PAUSED_KEY,
   permit2NonceKey,
 } from "../../chainstate";
 import type { UptoContracts } from "../../types";
@@ -21,6 +22,7 @@ import { hexToBytes } from "../../utils";
 export type ChainView = {
   chainTime: bigint;
   nonceUsed: boolean;
+  paused: boolean;
   allowance: bigint;
   balance: bigint;
 };
@@ -66,6 +68,17 @@ async function readItem(
   }
 }
 
+/** Decodes an Odra state value holding a bool: List<U8> of exactly one byte, 0 or 1. */
+function odraBool(result: StateGetDictionaryResult): boolean {
+  const elements = result.storedValue.clValue?.list?.elements;
+  if (!elements || elements.length !== 1 || !elements[0].ui8) {
+    throw new Error("expected one byte");
+  }
+  const byte = elements[0].ui8.toNumber();
+  if (byte !== 0 && byte !== 1) throw new Error("byte is not a bool");
+  return byte === 1;
+}
+
 async function readU256(
   rpc: RpcClient,
   stateRoot: string,
@@ -81,16 +94,16 @@ async function readU256(
 
 /**
  * Reads the latest block once and, at its state root, the Permit2 used_nonces
- * entry for (owner, nonce) and the token's allowance (owner to Permit2) and
- * balance of owner. Missing dictionary items mean an unused nonce and a zero
- * allowance or balance.
+ * entry for (owner, nonce), Permit2's is_paused flag, and the token's allowance
+ * (owner to Permit2) and balance of owner. Missing dictionary items mean an
+ * unused nonce, an unpaused Permit2, and a zero allowance or balance.
  *
  * @param rpcUrl - Casper node RPC URL.
  * @param contracts - Permit2 and proxy packages of the network.
  * @param asset - Token contract package hash (hex).
  * @param owner - Owner as a 33-byte serialized Key.
  * @param nonce - Permit2 nonce.
- * @returns Chain time, nonce state, allowance and balance.
+ * @returns Chain time, nonce state, pause state, allowance and balance.
  */
 export const readChainView: ChainReader = async (rpcUrl, contracts, asset, owner, nonce) => {
   const rpc = new RpcClient(new HttpHandler(rpcUrl));
@@ -109,6 +122,13 @@ export const readChainView: ChainReader = async (rpcUrl, contracts, asset, owner
   });
   const nonceUsed = nonceItem?.storedValue.clValue?.bool?.getValue() === true;
 
+  const odraState = await prefixed("permit2", () => dictionaryURef(permit2Contract, "state"));
+  // Odra stores each state field as List<U8> holding its bytesrepr.
+  const paused = await prefixed("permit2 is_paused", async () => {
+    const item = await readItem(rpc, block.stateRoot, odraState, PERMIT2_PAUSED_KEY);
+    return item ? odraBool(item) : false;
+  });
+
   const tokenContract = await prefixed("token", () => activeContract(rpc, block, asset));
   const allowances = await prefixed("token", () => dictionaryURef(tokenContract, "allowances"));
   const balances = await prefixed("token", () => dictionaryURef(tokenContract, "balances"));
@@ -122,5 +142,5 @@ export const readChainView: ChainReader = async (rpcUrl, contracts, asset, owner
   const balance = await prefixed("token balances", () =>
     readU256(rpc, block.stateRoot, balances, cep18BalanceKey(owner)),
   );
-  return { chainTime: block.chainTime, nonceUsed, allowance, balance };
+  return { chainTime: block.chainTime, nonceUsed, paused, allowance, balance };
 };

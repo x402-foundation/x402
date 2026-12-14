@@ -9,6 +9,7 @@ import {
   isDictionaryItemMissing,
   latestBlock,
   permit2NonceKey,
+  PERMIT2_PAUSED_KEY,
   selectActiveContractVersion,
 } from "../../src/chainstate";
 
@@ -20,6 +21,15 @@ const concat = (...parts: number[][] | Uint8Array[]): Uint8Array =>
   new Uint8Array(Buffer.concat(parts.map(p => Buffer.from(p))));
 
 describe("dictionary keys", () => {
+  // Permit2 field path [pauseable=5, is_paused=1] packs into the u32 0x51;
+  // pinned against the deployed testnet contract.
+  it("pins Permit2's is_paused state key", () => {
+    expect(PERMIT2_PAUSED_KEY).toBe(blake2bHex(concat([0x00, 0x00, 0x00, 0x51])));
+    expect(PERMIT2_PAUSED_KEY).toBe(
+      "7cf4913318105bb26c19f067fd182d54163a90919ed05236f8f26f359521567b",
+    );
+  });
+
   it("builds permit2 nonce keys from U256 bytesrepr", () => {
     expect(permit2NonceKey(owner, 7n)).toBe(blake2bHex(concat(owner, [0x01, 0x07])));
     expect(permit2NonceKey(owner, 0n)).toBe(blake2bHex(concat(owner, [0x00])));

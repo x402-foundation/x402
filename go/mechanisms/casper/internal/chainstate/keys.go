@@ -35,3 +35,9 @@ func Permit2NonceKey(owner [33]byte, nonce *big.Int) string {
 	sum := blake2b.Sum256(input)
 	return hex.EncodeToString(sum[:])
 }
+
+// Permit2PausedKey is the item key of Permit2's pauseable.is_paused in its
+// Odra `state` dictionary: hex(blake2b256(u32 BE of the field path packed in
+// nibbles)). The path is [pauseable=5, is_paused=1], so the input is 0x00000051.
+// It follows Permit2's field order; keys_test pins it.
+const Permit2PausedKey = "7cf4913318105bb26c19f067fd182d54163a90919ed05236f8f26f359521567b"

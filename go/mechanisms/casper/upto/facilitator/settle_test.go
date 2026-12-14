@@ -171,6 +171,22 @@ func TestSettle_Permit2PausedReleasesForRetry(t *testing.T) {
 	assert.Equal(t, 2, f.signer.putCalls)
 }
 
+// A pause seen at settle-time verification broadcasts nothing and releases
+// the authorization, so it settles once Permit2 is unpaused.
+func TestSettle_Permit2PausedPreflightReleasesForRetry(t *testing.T) {
+	f := newEd25519Fixture(t)
+	f.view.Paused = true
+
+	_, err := f.scheme.Settle(context.Background(), f.payload, f.requirements, nil)
+	requireSettleReason(t, err, ErrPermit2Paused)
+	assert.Equal(t, 0, f.signer.putCalls)
+
+	f.view.Paused = false
+	_, err = f.scheme.Settle(context.Background(), f.payload, f.requirements, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.signer.putCalls)
+}
+
 func TestSettle_UnlistedRevert(t *testing.T) {
 	f := newEd25519Fixture(t)
 	f.signer.waitErr = &casper.TransactionExecutionError{Message: "Out of gas error"}

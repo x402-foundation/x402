@@ -147,7 +147,8 @@ func CLValueOf(argument *caspertypes.Argument, expected cltype.CLType) (clvalue.
 	if err != nil {
 		return clvalue.CLValue{}, err
 	}
-	if value.GetType() != expected {
+	// Compare serialized types: composite CLTypes such as List are pointers.
+	if !bytes.Equal(value.GetType().Bytes(), expected.Bytes()) {
 		return clvalue.CLValue{}, errors.New("unexpected CLValue type")
 	}
 	raw, err := argument.Raw()

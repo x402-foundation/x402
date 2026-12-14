@@ -342,7 +342,7 @@ func TestVerify_Rejects(t *testing.T) {
 		// 4. Amount.
 		{"requirements amount differs", func(_ *testing.T, f *fixture) { f.requirements.Amount = "999999" }, ErrPermit2AmountMismatch},
 		{"requirements amount malformed", func(_ *testing.T, f *fixture) { f.requirements.Amount = "1e6" }, ErrPermit2AmountMismatch},
-		// 5–8. Chain state.
+		// 5–9. Chain state.
 		{"chain time before validAfter", func(t *testing.T, f *fixture) {
 			f.view.ChainTime = f.u64(t, f.witness()["validAfter"].(string)) - 1
 		}, ErrPermit2NotYetValid},
@@ -354,6 +354,12 @@ func TestVerify_Rejects(t *testing.T) {
 		}, ErrInvalidDeadline},
 		{"deadline beyond maxTimeoutSeconds plus skew", func(_ *testing.T, f *fixture) { f.requirements.MaxTimeoutSeconds = 10 }, ErrInvalidDeadline},
 		{"nonce used", func(_ *testing.T, f *fixture) { f.view.NonceUsed = true }, ErrPermit2InvalidNonce},
+		{"permit2 paused", func(_ *testing.T, f *fixture) { f.view.Paused = true }, ErrPermit2Paused},
+		{"used nonce outranks paused", func(_ *testing.T, f *fixture) { f.view.NonceUsed, f.view.Paused = true, true }, ErrPermit2InvalidNonce},
+		{"paused outranks allowance", func(_ *testing.T, f *fixture) {
+			f.view.Paused = true
+			f.view.Allowance = big.NewInt(0)
+		}, ErrPermit2Paused},
 		{"allowance one below", func(_ *testing.T, f *fixture) { f.view.Allowance.Sub(f.view.Allowance, big.NewInt(1)) }, ErrPermit2AllowanceRequired},
 		{"balance one below", func(_ *testing.T, f *fixture) { f.view.Balance.Sub(f.view.Balance, big.NewInt(1)) }, ErrInsufficientFunds},
 		{"chain read fails", func(_ *testing.T, f *fixture) { f.viewErr = errors.New("rpc down") }, ErrPreflightFailed},
@@ -509,6 +515,13 @@ func TestVerifySettlePhase(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 0, v.transferAmount.Sign())
 		assert.Nil(t, f.signer.capturedDeploy)
+	})
+	t.Run("zero settlement ignores a paused Permit2", func(t *testing.T) {
+		f := newEd25519Fixture(t)
+		f.requirements.Amount = "0"
+		f.view.Paused = true
+		_, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
+		require.NoError(t, err)
 	})
 	t.Run("zero settlement still rejects a used nonce", func(t *testing.T) {
 		f := newEd25519Fixture(t)

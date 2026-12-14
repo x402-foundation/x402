@@ -67,3 +67,15 @@ func TestCEP18BalanceKey(t *testing.T) {
 		t.Fatalf("got %s want %s", got, want)
 	}
 }
+
+// The Permit2 field path [pauseable=5, is_paused=1] packs into the u32 0x51;
+// pinned against the deployed testnet contract.
+func TestPermit2PausedKey(t *testing.T) {
+	want := hashHex([]byte{0x00, 0x00, 0x00, 0x51})
+	if Permit2PausedKey != want {
+		t.Fatalf("got %s want %s", Permit2PausedKey, want)
+	}
+	if Permit2PausedKey != "7cf4913318105bb26c19f067fd182d54163a90919ed05236f8f26f359521567b" {
+		t.Fatalf("Permit2PausedKey changed: %s", Permit2PausedKey)
+	}
+}

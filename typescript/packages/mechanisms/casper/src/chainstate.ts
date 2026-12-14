@@ -132,6 +132,15 @@ export function cep18AllowanceKey(owner: Uint8Array, spender: Uint8Array): strin
   return blake2bHex(concat(owner, spender));
 }
 
+/**
+ * Item key of Permit2's pauseable.is_paused in its Odra `state` dictionary:
+ * hex(blake2b256(u32 BE of the field path packed in nibbles)). The path is
+ * [pauseable=5, is_paused=1], so the input is 0x00000051. It follows Permit2's
+ * field order; chainstate.test pins it.
+ */
+export const PERMIT2_PAUSED_KEY =
+  "7cf4913318105bb26c19f067fd182d54163a90919ed05236f8f26f359521567b";
+
 /** Permit2 used_nonces key: hex(blake2b256(owner || U256 bytesrepr(nonce))). */
 export function permit2NonceKey(owner: Uint8Array, nonce: bigint): string {
   return blake2bHex(concat(owner, CLValue.newCLUInt256(nonce).bytes()));

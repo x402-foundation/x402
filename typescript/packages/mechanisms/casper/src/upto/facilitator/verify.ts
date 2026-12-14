@@ -36,6 +36,7 @@ import {
   ErrPermit2InvalidSignature,
   ErrPermit2InvalidSpender,
   ErrPermit2NotYetValid,
+  ErrPermit2Paused,
   ErrPermit2RecipientMismatch,
   ErrPermit2SimulationFailed,
   ErrPermit2TokenMismatch,
@@ -115,7 +116,7 @@ export class SettlingAccountMismatchError extends Error {
 
 /**
  * Runs Phase 3 in spec order. At "settle" step 4 is replaced by
- * requirements.amount <= permitted.amount, and steps 7–9 use requirements.amount.
+ * requirements.amount <= permitted.amount, and steps 8–10 use requirements.amount.
  *
  * @param deps - Scheme internals.
  * @param payload - Payment payload.
@@ -262,7 +263,7 @@ export async function verifyUpto(
     transferAmount: requiredAmount,
   };
 
-  // 5–8. Chain state, read at one state root.
+  // 5–9. Chain state, read at one state root.
   let view: ChainView;
   try {
     view = await deps.chainReader(networkConfig.rpcUrl, contracts, asset, v.from, v.nonce);
@@ -277,7 +278,7 @@ export async function verifyUpto(
   );
   if (chainFailure) return chainFailure;
 
-  // 9. Optional simulation of the exact settle call.
+  // 10. Optional simulation of the exact settle call.
   if (v.transferAmount > 0n) {
     const speculativeRpcUrl = deps.signer.getSpeculativeRpcUrl(network);
     if (speculativeRpcUrl) {
@@ -416,7 +417,7 @@ function verifySignature(
 }
 
 /**
- * Applies Phase 3 steps 5–8 against chain time and state.
+ * Applies Phase 3 steps 5–9 against chain time and state.
  *
  * @param view - Chain view.
  * @param v - Verified payment.
@@ -469,7 +470,9 @@ function checkChainView(
   if (view.nonceUsed) {
     return reject(ErrPermit2InvalidNonce, v.payer, "Permit2 nonce is already used");
   }
+  // A zero settlement submits nothing, so a pause cannot block it.
   if (v.transferAmount === 0n) return undefined;
+  if (view.paused) return reject(ErrPermit2Paused, v.payer, "Permit2 is paused");
   if (view.allowance < v.transferAmount) {
     return reject(
       ErrPermit2AllowanceRequired,
@@ -590,7 +593,7 @@ async function simulateSettle(
   }
   if (typeof execution.errorMessage === "string") {
     // Only listed reverts carry their own reason; any other simulation
-    // failure is permit2_simulation_failed (spec Phase 3 step 9).
+    // failure is permit2_simulation_failed (spec Phase 3 step 10).
     return reject(
       revertReason(execution.errorMessage) ?? ErrPermit2SimulationFailed,
       v.payer,

@@ -23,8 +23,14 @@ vi.mock("casper-js-sdk", async importOriginal => ({
   HttpHandler,
 }));
 
+import { CLTypeBool, CLTypeUInt8, CLValue } from "casper-js-sdk";
 import { readChainView } from "../../src/upto/facilitator/state";
-import { cep18AllowanceKey, cep18BalanceKey, permit2NonceKey } from "../../src/chainstate";
+import {
+  cep18AllowanceKey,
+  cep18BalanceKey,
+  PERMIT2_PAUSED_KEY,
+  permit2NonceKey,
+} from "../../src/chainstate";
 
 const STATE_ROOT = "ab".repeat(32);
 const PERMIT2 = "11".repeat(32);
@@ -62,6 +68,16 @@ const missing = () => ({
 const u256 = (v: string) => ({ storedValue: { clValue: { ui256: { toString: () => v } } } });
 const bool = (v: boolean) => ({ storedValue: { clValue: { bool: { getValue: () => v } } } });
 
+/** An Odra state value: List<U8> holding the field's bytes. */
+const odraBytes = (...bytes: number[]) => ({
+  storedValue: {
+    clValue: CLValue.newCLList(
+      CLTypeUInt8,
+      bytes.map(b => CLValue.newCLUint8(b)),
+    ),
+  },
+});
+
 type Identifier = { uRef?: { seedUref: string; dictionaryItemKey: string } };
 
 function route(values: Record<string, unknown>) {
@@ -86,7 +102,7 @@ beforeEach(() => {
   rpcClient.queryGlobalStateByStateHash.mockImplementation(async (_root: string, key: string) => {
     if (key === `hash-${PERMIT2}`) return packageValue(PERMIT2_CONTRACT);
     if (key === `hash-${TOKEN}`) return packageValue(TOKEN_CONTRACT);
-    if (key === `hash-${PERMIT2_CONTRACT}`) return contractValue(["used_nonces"]);
+    if (key === `hash-${PERMIT2_CONTRACT}`) return contractValue(["used_nonces", "state"]);
     if (key === `hash-${TOKEN_CONTRACT}`) return contractValue(["allowances", "balances"]);
     throw new Error(`unexpected key ${key}`);
   });
@@ -96,6 +112,7 @@ describe("readChainView", () => {
   it("reads everything at one state root from one latest block", async () => {
     route({
       "uref-used_nonces-007": bool(true),
+      "uref-state-007": odraBytes(0),
       "uref-allowances-007": u256("5"),
       "uref-balances-007": u256("7"),
     });
@@ -103,6 +120,7 @@ describe("readChainView", () => {
     expect(view).toEqual({
       chainTime: 1_700_000_123n,
       nonceUsed: true,
+      paused: false,
       allowance: 5n,
       balance: 7n,
     });
@@ -112,29 +130,77 @@ describe("readChainView", () => {
       expect(call[0]).toBe(STATE_ROOT);
     }
     const calls = rpcClient.getDictionaryItemByIdentifier.mock.calls;
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     for (const call of calls) expect(call[0]).toBe(STATE_ROOT);
     const keyFor = (seed: string) =>
       (calls.find(c => c[1].uRef.seedUref === seed)![1] as Identifier).uRef!.dictionaryItemKey;
     const spender = new Uint8Array([0x01, ...new Array(32).fill(0x11)]);
     expect(keyFor("uref-used_nonces-007")).toBe(permit2NonceKey(owner, 9n));
+    expect(keyFor("uref-state-007")).toBe(PERMIT2_PAUSED_KEY);
     expect(keyFor("uref-allowances-007")).toBe(cep18AllowanceKey(owner, spender));
     expect(keyFor("uref-balances-007")).toBe(cep18BalanceKey(owner));
   });
 
-  it("treats missing items as unused and zero", async () => {
+  it("treats missing items as unused, unpaused and zero", async () => {
     route({
       "uref-used_nonces-007": missing() as never,
+      "uref-state-007": missing() as never,
       "uref-allowances-007": missing() as never,
       "uref-balances-007": missing() as never,
     });
     const view = await readChainView("http://rpc", contracts, TOKEN, owner, 1n);
-    expect(view).toMatchObject({ nonceUsed: false, allowance: 0n, balance: 0n });
+    expect(view).toMatchObject({ nonceUsed: false, paused: false, allowance: 0n, balance: 0n });
+  });
+
+  it("reads a paused Permit2", async () => {
+    route({
+      "uref-used_nonces-007": bool(false),
+      "uref-state-007": odraBytes(1),
+      "uref-allowances-007": u256("5"),
+      "uref-balances-007": u256("7"),
+    });
+    const view = await readChainView("http://rpc", contracts, TOKEN, owner, 1n);
+    expect(view.paused).toBe(true);
+  });
+
+  it.each([
+    ["stored as Bool", { storedValue: { clValue: CLValue.newCLValueBool(true) } }],
+    [
+      "a List of Bool",
+      {
+        storedValue: { clValue: CLValue.newCLList(CLTypeBool, [CLValue.newCLValueBool(true)]) },
+      },
+    ],
+    ["empty", odraBytes()],
+    ["two bytes", odraBytes(1, 0)],
+    ["not a bool", odraBytes(2)],
+    ["a read error", new Error("down")],
+  ])("rejects an is_paused value that is %s", async (_name, value) => {
+    route({
+      "uref-used_nonces-007": bool(false),
+      "uref-state-007": value,
+      "uref-allowances-007": u256("5"),
+      "uref-balances-007": u256("7"),
+    });
+    await expect(readChainView("http://rpc", contracts, TOKEN, owner, 1n)).rejects.toThrow(
+      /^permit2 is_paused: /,
+    );
+  });
+
+  it("fails with the permit2 prefix when Permit2 lacks the state dictionary", async () => {
+    rpcClient.queryGlobalStateByStateHash.mockImplementation(async (_r: string, key: string) =>
+      key === `hash-${PERMIT2}` ? packageValue(PERMIT2_CONTRACT) : contractValue(["used_nonces"]),
+    );
+    route({ "uref-used_nonces-007": bool(false) });
+    await expect(readChainView("http://rpc", contracts, TOKEN, owner, 1n)).rejects.toThrow(
+      /^permit2: /,
+    );
   });
 
   it("rejects a used_nonces value that is not a Bool", async () => {
     route({
       "uref-used_nonces-007": u256("1"),
+      "uref-state-007": odraBytes(0),
       "uref-allowances-007": u256("5"),
       "uref-balances-007": u256("7"),
     });
@@ -146,6 +212,7 @@ describe("readChainView", () => {
   it("prefixes a non-missing balances error", async () => {
     route({
       "uref-used_nonces-007": bool(false),
+      "uref-state-007": odraBytes(0),
       "uref-allowances-007": u256("5"),
       "uref-balances-007": new Error("boom"),
     });
@@ -157,6 +224,7 @@ describe("readChainView", () => {
   it("prefixes a non-missing allowances error and a non-U256 value", async () => {
     route({
       "uref-used_nonces-007": bool(false),
+      "uref-state-007": odraBytes(0),
       "uref-allowances-007": bool(true),
       "uref-balances-007": u256("7"),
     });
@@ -184,10 +252,10 @@ describe("readChainView", () => {
       key === `hash-${PERMIT2}`
         ? packageValue(PERMIT2_CONTRACT)
         : key === `hash-${PERMIT2_CONTRACT}`
-          ? contractValue(["used_nonces"])
+          ? contractValue(["used_nonces", "state"])
           : { storedValue: {} },
     );
-    route({ "uref-used_nonces-007": bool(false) });
+    route({ "uref-used_nonces-007": bool(false), "uref-state-007": odraBytes(0) });
     await expect(readChainView("http://rpc", contracts, TOKEN, owner, 1n)).rejects.toThrow(
       /^token: /,
     );

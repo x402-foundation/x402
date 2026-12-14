@@ -76,7 +76,7 @@ func decodeAddress(s string) ([33]byte, error) {
 }
 
 // verify runs Phase 3 in spec order. At phaseSettle step 4 is replaced by
-// requirements.Amount <= permitted.amount, and steps 7–9 use requirements.Amount.
+// requirements.Amount <= permitted.amount, and steps 8–10 use requirements.Amount.
 func (f *UptoCasperScheme) verify(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -150,7 +150,7 @@ func (f *UptoCasperScheme) verify(
 	}
 	v.transferAmount = requiredAmount
 
-	// 5–8. Chain state, read at one state root.
+	// 5–9. Chain state, read at one state root.
 	view, err := f.chainReader(ctx, networkCfg.RPCURL, contracts, strings.ToLower(requirements.Asset), v.from, v.nonce)
 	if err != nil {
 		return nil, x402.NewVerifyError(ErrPreflightFailed, payer, err.Error())
@@ -159,7 +159,7 @@ func (f *UptoCasperScheme) verify(
 		return nil, err
 	}
 
-	// 9. Optional simulation of the exact settle call.
+	// 10. Optional simulation of the exact settle call.
 	if v.transferAmount.Sign() > 0 {
 		if url := f.signer.GetSpeculativeRpcUrl(network); url != "" {
 			if err := f.simulateSettle(ctx, v, url); err != nil {
@@ -264,7 +264,7 @@ func (f *UptoCasperScheme) verifySignature(p *casper.UptoCasperPayload, v *verif
 	return nil
 }
 
-// checkChainView applies Phase 3 steps 5–8 against chain time and state.
+// checkChainView applies Phase 3 steps 5–9 against chain time and state.
 func (f *UptoCasperScheme) checkChainView(view chainView, v *verified, maxTimeoutSeconds int) error {
 	now := view.ChainTime
 	if now < v.validAfter {
@@ -288,8 +288,12 @@ func (f *UptoCasperScheme) checkChainView(view chainView, v *verified, maxTimeou
 	if view.NonceUsed {
 		return x402.NewVerifyError(ErrPermit2InvalidNonce, v.payer, "Permit2 nonce is already used")
 	}
+	// A zero settlement submits nothing, so a pause cannot block it.
 	if v.transferAmount.Sign() == 0 {
 		return nil
+	}
+	if view.Paused {
+		return x402.NewVerifyError(ErrPermit2Paused, v.payer, "Permit2 is paused")
 	}
 	if view.Allowance == nil || view.Allowance.Cmp(v.transferAmount) < 0 {
 		return x402.NewVerifyError(ErrPermit2AllowanceRequired, v.payer, fmt.Sprintf("Permit2 allowance %v is below %s", view.Allowance, v.transferAmount))
@@ -330,7 +334,7 @@ func (f *UptoCasperScheme) simulateSettle(ctx context.Context, v *verified, spec
 	}
 	if msg := result.ExecutionResult.ErrorMessage; msg != nil {
 		// Only listed reverts carry their own reason; any other simulation
-		// failure is permit2_simulation_failed (spec Phase 3 step 9).
+		// failure is permit2_simulation_failed (spec Phase 3 step 10).
 		reason, listed := revertReason(*msg)
 		if !listed {
 			reason = ErrPermit2SimulationFailed

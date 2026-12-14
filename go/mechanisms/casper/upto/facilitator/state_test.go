@@ -25,6 +25,7 @@ const (
 	permit2Contract = "2222222222222222222222222222222222222222222222222222222222222222"
 	tokenContract   = "3333333333333333333333333333333333333333333333333333333333333333"
 	stateAsset      = "aabbccddeeff0011223344556677889900aabbccddeeff001122334455667788"
+	stateSeed       = "uref-7777777777777777777777777777777777777777777777777777777777777777-007"
 	nonceSeed       = "uref-4444444444444444444444444444444444444444444444444444444444444444-007"
 	allowanceSeed   = "uref-5555555555555555555555555555555555555555555555555555555555555555-007"
 	balanceSeed     = "uref-6666666666666666666666666666666666666666666666666666666666666666-007"
@@ -44,6 +45,7 @@ type stateFixture struct {
 	tokenPackage    json.RawMessage
 	tokenContract   json.RawMessage
 	nonce           json.RawMessage
+	paused          json.RawMessage
 	allowance       json.RawMessage
 	balance         json.RawMessage
 	errors          map[string]*rpc.RpcError
@@ -71,15 +73,21 @@ func missingItem() *rpc.RpcError {
 	return &rpc.RpcError{Code: -32003, Message: "Query failed", Data: json.RawMessage(`"value was not found in the global state"`)}
 }
 
+// odraBoolJSON is an Odra state value: List<U8> holding the field's bytes.
+func odraBoolJSON(elements string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"CLValue":{"cl_type":{"List":"U8"},"bytes":"%02x000000%s"}}`, len(elements)/2, elements))
+}
+
 func newStateFixture(t *testing.T) *stateFixture {
 	t.Helper()
 	f := &stateFixture{
 		block:           stateBlock(time.Unix(1_800_000_000, 500_000_000)),
 		permit2Package:  packageJSON(permit2Contract),
-		permit2Contract: contractJSON(stateContracts.Permit2Package, map[string]string{"used_nonces": nonceSeed}),
+		permit2Contract: contractJSON(stateContracts.Permit2Package, map[string]string{"used_nonces": nonceSeed, "state": stateSeed}),
 		tokenPackage:    packageJSON(tokenContract),
 		tokenContract:   contractJSON(stateAsset, map[string]string{"allowances": allowanceSeed, "balances": balanceSeed}),
 		nonce:           json.RawMessage(`{"CLValue":{"cl_type":"Bool","bytes":"00","parsed":false}}`),
+		paused:          odraBoolJSON("00"),
 		allowance:       json.RawMessage(`{"CLValue":{"cl_type":"U256","bytes":"0340420f","parsed":"1000000"}}`),
 		balance:         json.RawMessage(`{"CLValue":{"cl_type":"U256","bytes":"0380841e","parsed":"2000000"}}`),
 		errors:          make(map[string]*rpc.RpcError),
@@ -134,6 +142,8 @@ func newStateFixture(t *testing.T) *stateFixture {
 			switch identifier.SeedUref {
 			case nonceSeed:
 				stage, result = "nonce", f.nonce
+			case stateSeed:
+				stage, result = "paused", f.paused
 			case allowanceSeed:
 				stage, result = "allowance", f.allowance
 			case balanceSeed:
@@ -192,12 +202,13 @@ func TestReadChainView_ReadsOneSnapshot(t *testing.T) {
 
 	assert.Equal(t, uint64(1_800_000_000), view.ChainTime)
 	assert.False(t, view.NonceUsed)
+	assert.False(t, view.Paused)
 	assert.Equal(t, "1000000", view.Allowance.String())
 	assert.Equal(t, "2000000", view.Balance.String())
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	assert.Equal(t, []string{"block", "permit2Package", "permit2Contract", "nonce", "tokenPackage", "tokenContract", "allowance", "balance"}, f.calls)
+	assert.Equal(t, []string{"block", "permit2Package", "permit2Contract", "nonce", "paused", "tokenPackage", "tokenContract", "allowance", "balance"}, f.calls)
 
 	var spender [33]byte
 	spender[0] = 0x01
@@ -205,6 +216,7 @@ func TestReadChainView_ReadsOneSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	copy(spender[1:], permit2[:])
 	assert.Equal(t, chainstate.Permit2NonceKey(stateOwner, stateNonce), f.keys["nonce"])
+	assert.Equal(t, chainstate.Permit2PausedKey, f.keys["paused"])
 	assert.Equal(t, chainstate.CEP18AllowanceKey(stateOwner, spender), f.keys["allowance"])
 	assert.Equal(t, chainstate.CEP18BalanceKey(stateOwner), f.keys["balance"])
 }
@@ -220,6 +232,10 @@ func TestReadChainView_Values(t *testing.T) {
 		{"used nonce", func(f *stateFixture) {
 			f.nonce = json.RawMessage(`{"CLValue":{"cl_type":"Bool","bytes":"01","parsed":true}}`)
 		}, func(t *testing.T, v chainView) { assert.True(t, v.NonceUsed) }},
+		{"missing is_paused item is unpaused", func(f *stateFixture) { f.errors["paused"] = missingItem() },
+			func(t *testing.T, v chainView) { assert.False(t, v.Paused) }},
+		{"paused", func(f *stateFixture) { f.paused = odraBoolJSON("01") },
+			func(t *testing.T, v chainView) { assert.True(t, v.Paused) }},
 		{"missing allowance is zero", func(f *stateFixture) { f.errors["allowance"] = missingItem() },
 			func(t *testing.T, v chainView) { assert.Equal(t, 0, v.Allowance.Sign()) }},
 		{"missing balance is zero", func(f *stateFixture) { f.errors["balance"] = missingItem() },
@@ -244,6 +260,18 @@ func TestReadChainView_Errors(t *testing.T) {
 		{"wrong nonce type", func(f *stateFixture) {
 			f.nonce = json.RawMessage(`{"CLValue":{"cl_type":"U8","bytes":"01"}}`)
 		}, "used_nonces"},
+		{"is_paused stored as Bool", func(f *stateFixture) {
+			f.paused = json.RawMessage(`{"CLValue":{"cl_type":"Bool","bytes":"01"}}`)
+		}, "is_paused"},
+		{"is_paused empty", func(f *stateFixture) { f.paused = odraBoolJSON("") }, "is_paused"},
+		{"is_paused two bytes", func(f *stateFixture) { f.paused = odraBoolJSON("0100") }, "is_paused"},
+		{"is_paused not a bool", func(f *stateFixture) { f.paused = odraBoolJSON("02") }, "is_paused"},
+		{"permit2 lacks state", func(f *stateFixture) {
+			f.permit2Contract = contractJSON(stateContracts.Permit2Package, map[string]string{"used_nonces": nonceSeed})
+		}, "permit2"},
+		{"is_paused read fails", func(f *stateFixture) {
+			f.errors["paused"] = &rpc.RpcError{Code: -32013, Message: "No such state root"}
+		}, "is_paused"},
 		{"wrong allowance type", func(f *stateFixture) {
 			f.allowance = json.RawMessage(`{"CLValue":{"cl_type":"U64","bytes":"40420f0000000000"}}`)
 		}, "allowances"},

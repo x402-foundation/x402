@@ -109,7 +109,13 @@ async function newFixture(config: UptoCasperSchemeConfig = {}): Promise<Fixture>
     pending,
     payload: { x402Version: 2, accepted: { ...requirements }, payload: result.payload },
     requirements,
-    view: { chainTime: NOW, nonceUsed: false, allowance: 1_000_000n, balance: 1_000_000n },
+    view: {
+      chainTime: NOW,
+      nonceUsed: false,
+      paused: false,
+      allowance: 1_000_000n,
+      balance: 1_000_000n,
+    },
     payer: clientSigner.accountAddress(),
   } as Fixture;
   f.reader = vi.fn(async () => ({ ...f.view }));
@@ -254,6 +260,17 @@ describe("upto facilitator settle", () => {
     expectFailure(await settle(f), errors.ErrPermit2Paused);
     expect((await settle(f)).success).toBe(true);
     expect(f.signer.putTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a paused Permit2 before broadcasting and releases it for a retry", async () => {
+    const f = await newFixture();
+    f.view.paused = true;
+
+    expectFailure(await settle(f), errors.ErrPermit2Paused);
+    expect(f.signer.putTransaction).not.toHaveBeenCalled();
+    f.view.paused = false;
+    expect((await settle(f)).success).toBe(true);
+    expect(f.signer.putTransaction).toHaveBeenCalledTimes(1);
   });
 
   it("maps an unlisted revert to invalid_transaction_state", async () => {

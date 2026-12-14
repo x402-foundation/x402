@@ -114,7 +114,13 @@ async function newFixture(
       payload: result.payload,
     },
     requirements,
-    view: { chainTime: NOW, nonceUsed: false, allowance: 1_000_000n, balance: 1_000_000n },
+    view: {
+      chainTime: NOW,
+      nonceUsed: false,
+      paused: false,
+      allowance: 1_000_000n,
+      balance: 1_000_000n,
+    },
     payerKey,
     payer: clientSigner.accountAddress(),
   } as Fixture;
@@ -362,7 +368,7 @@ describe("upto facilitator verify", () => {
         f => (f.requirements.amount = "1e6"),
         errors.ErrPermit2AmountMismatch,
       ],
-      // 5–8. Chain state.
+      // 5–9. Chain state.
       [
         "chain time before validAfter",
         f => (f.view.chainTime = BigInt(auth(f).witness.validAfter) - 1n),
@@ -384,6 +390,23 @@ describe("upto facilitator verify", () => {
         errors.ErrInvalidDeadline,
       ],
       ["nonce used", f => (f.view.nonceUsed = true), errors.ErrPermit2InvalidNonce],
+      ["permit2 paused", f => (f.view.paused = true), errors.ErrPermit2Paused],
+      [
+        "used nonce outranks paused",
+        f => {
+          f.view.nonceUsed = true;
+          f.view.paused = true;
+        },
+        errors.ErrPermit2InvalidNonce,
+      ],
+      [
+        "paused outranks allowance",
+        f => {
+          f.view.paused = true;
+          f.view.allowance = 0n;
+        },
+        errors.ErrPermit2Paused,
+      ],
       ["allowance one below", f => (f.view.allowance -= 1n), errors.ErrPermit2AllowanceRequired],
       ["balance one below", f => (f.view.balance -= 1n), errors.ErrInsufficientFunds],
       ["chain read fails", f => (f.viewErr = new Error("rpc down")), errors.ErrPreflightFailed],
@@ -554,6 +577,14 @@ describe("upto facilitator verify", () => {
       expect(result.ok && result.verified.transferAmount).toBe(0n);
       expect(speculativeExec).not.toHaveBeenCalled();
       expect(f.signer.signTransaction).not.toHaveBeenCalled();
+    });
+
+    it("ignores a paused Permit2 for a zero settlement", async () => {
+      const f = await newFixture();
+      f.requirements.amount = "0";
+      f.view.paused = true;
+      const result = await runVerifyUpto(f, "settle");
+      expect(result.ok).toBe(true);
     });
 
     it("still rejects a used nonce for a zero settlement", async () => {
