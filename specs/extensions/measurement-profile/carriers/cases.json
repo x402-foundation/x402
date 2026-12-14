@@ -217,6 +217,76 @@
     }
   },
   {
+    "name": "offer-key-unreadable-records-map",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/both-body-option-without-payto",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLWJvZHktb3B0aW9uLXdpdGhvdXQtcGF5dG8ifSwiYWNjZXB0cyI6W3sic2NoZW1lIjoiZXhhY3QiLCJuZXR3b3JrIjoiZWlwMTU1Ojg0NTMiLCJhc3NldCI6IjB4ODMzNTg5ZkNENmVEYjZFMDhmNGM3QzMyRDRmNzFiNTRiZEEwMjkxMyIsInBheVRvIjoiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwiYW1vdW50IjoiMTAwMDAiLCJtYXhUaW1lb3V0U2Vjb25kcyI6NjB9XX0="
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-body-option-without-payto\",\"description\":\"\",\"mimeType\":\"application/json\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "offer_key_unreadable",
+      "terms_agree": "unmeasured",
+      "network_map_sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+    }
+  },
+  {
+    "name": "offer-key-unreadable-map-missing",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "missing",
+    "capture": {
+      "url": "https://seller.example/both-body-option-without-payto",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLWJvZHktb3B0aW9uLXdpdGhvdXQtcGF5dG8ifSwiYWNjZXB0cyI6W3sic2NoZW1lIjoiZXhhY3QiLCJuZXR3b3JrIjoiZWlwMTU1Ojg0NTMiLCJhc3NldCI6IjB4ODMzNTg5ZkNENmVEYjZFMDhmNGM3QzMyRDRmNzFiNTRiZEEwMjkxMyIsInBheVRvIjoiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwiYW1vdW50IjoiMTAwMDAiLCJtYXhUaW1lb3V0U2Vjb25kcyI6NjB9XX0="
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-body-option-without-payto\",\"description\":\"\",\"mimeType\":\"application/json\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "network_map_unavailable",
+      "terms_agree": "unmeasured",
+      "network_map_sha256": "unmeasured"
+    }
+  },
+  {
     "name": "map-undeclared",
     "method": {
       "id": "x402-http-carriers/draft-1",

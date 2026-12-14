@@ -192,6 +192,11 @@ save("cases.json", [
     expect: { ...offerRow, ...lost("network_map_digest_mismatch") } },
   { name: "map-unsupported-version", method: { ...method, network_map: { ...method.network_map, sha256: sha(otherMap) } }, network_map: { text: otherMap },
     capture: capture("both-offer-v2-header-v1-body"), expect: { ...offerRow, ...lost("network_map_unsupported") } },
+  // The verified map was applied to the pair even though one option has no payTo: its digest is recorded.
+  { name: "offer-key-unreadable-records-map", method, network_map: "supplied", capture: capture("both-body-option-without-payto"),
+    expect: { challenge_correctness: "not_measured", challenge_reason: "offer_key_unreadable", terms_agree: U, network_map_sha256: MAP_SHA256 } },
+  { name: "offer-key-unreadable-map-missing", method, network_map: "missing", capture: capture("both-body-option-without-payto"),
+    expect: { challenge_correctness: "not_measured", challenge_reason: "network_map_unavailable", terms_agree: U, network_map_sha256: U } },
   { name: "map-undeclared", method: without(method, "network_map"), network_map: "supplied", capture: capture("both-offer-v2-header-v1-body"),
     expect: { ...offerRow, ...lost("definition_incomplete"), availability: "not_measured" } },
   { name: "envelope-method-not-reinterpreted", method: envelope, network_map: "supplied", capture: capture("header-v2-error-body"),
@@ -217,4 +222,4 @@ record.signature = "ed25519:" + sign(null, Buffer.from(jcs(record)), privateKey)
 mkdirSync(root + "fixtures", { recursive: true });
 save("fixtures/pass-carriers.json", { summary: "Synthetic carrier conformance case: the vector file is pinned as definition.observations", signed_with: kid,
   pointer: { uri: "https://publisher.example/records/carriers/pass-carriers.json", sha256: sha(jcs(record)) }, record, expect: { verdict: "valid" } });
-console.log(`wrote ${vectors.length} vectors, 9 cases and 1 signed record`);
+console.log(`wrote ${vectors.length} vectors, ${JSON.parse(readFileSync(root + "cases.json")).length} cases and 1 signed record`);

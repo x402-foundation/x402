@@ -83,7 +83,7 @@ All fields are per response and are derived from the capture; none is signed.
 | `carriers_disjoint` | `true`, `false`, `null`, `unmeasured` | `true` when `carrier_mismatch` is `disjoint`; `null` unless both locations hold a carrier |
 | `carrier_versions` | `"<header>/<body>"` | Each side is `1`, `2`, `unknown` (a carrier without a recognised `x402Version`), `none` (no carrier) or `unmeasured` |
 | `body_sha256` | hex, `null`, `unmeasured` | SHA-256 of the body bytes; `null` when the body is empty |
-| `network_map_sha256` | hex, `null`, `unmeasured` | Digest of the verified map when the response reached the offer rung; `null` when it did not need the map |
+| `network_map_sha256` | hex, `null`, `unmeasured` | Digest of the verified map whenever one was applied to the pair: on `offer` and `differ`, and on `unmeasured` with reason `offer_key_unreadable`. `unmeasured` when the pair needed the map and no verified map was available. `null` only when no verified map was applied to the pair |
 | `unmeasured` | object | One reason per field whose value is `unmeasured` |
 
 `availability` and `challenge_correctness` keep the draft-2 shape `{state, reason}`. For a response whose status is not 402 the carrier fields are `null`: they do not apply, which is different from not having been measured.
@@ -144,7 +144,7 @@ When both locations hold a carrier, `terms_agree` is the first rung reached:
 
 The offer key of an `accepts` entry is (`payTo` ASCII-lowercased, amount, `asset` ASCII-lowercased, network through the map). The amount is `amount`, or `maxAmountRequired` in a v1 entry. A network name the map lists is replaced by its `caip2`; a name it does not list is compared literally and never guessed. If any entry of either carrier lacks one of the four parts as a nonempty string, the relation is `unmeasured` with reason `offer_key_unreadable`.
 
-The map is `network-map/v1`, pinned by SHA-256 in the method (§2). `carriers/network-map.json` is the exact file whose digest was given in the thread. Rungs 3 and 4 are valid only under a verified map; the response then records `network_map_sha256`. Lowercasing is the rule the pinned map states; it is not correct for case-sensitive address encodings, and a later map version can change it without changing this text.
+The map is `network-map/v1`, pinned by SHA-256 in the method (§2). `carriers/network-map.json` is the exact file whose digest was given in the thread. Rungs 3 and 4 are valid only under a verified map. Every pair the map was applied to records `network_map_sha256`, including a pair whose relation is `unmeasured: offer_key_unreadable`: the map was applied, and it was the offer keys that could not be read. Lowercasing is the rule the pinned map states; it is not correct for case-sensitive address encodings, and a later map version can change it without changing this text.
 
 ## 8. Aggregates
 
@@ -161,7 +161,7 @@ The record-level `checks` and `terms_source` are computed as in draft-2 and are 
 | File | Content |
 |---|---|
 | `carriers/observations.json` | 47 synthetic captures with their expected values, including the three vectors published in the thread (`published_as`) and one vector for each of the 20 combinations of §6 |
-| `carriers/cases.json` | 9 cases that depend on the method or on the supplied map bytes: map missing, altered, unsupported or undeclared; the envelope method; payment scope |
+| `carriers/cases.json` | 11 cases that depend on the method or on the supplied map bytes: map missing, altered, unsupported or undeclared; the map digest on an unreadable offer key; the envelope method; payment scope |
 | `carriers/method.json`, `population.json`, `network-map.json` | The pinned definition |
 | `carriers/fixtures/pass-carriers.json` | Signed record over the vector file |
 | `carriers/observe-carriers.mjs`, `carriers/check-python.py` | Separate Node and Python reducers |

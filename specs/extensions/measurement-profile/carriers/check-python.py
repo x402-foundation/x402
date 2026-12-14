@@ -151,13 +151,15 @@ def agreement(header, body, network_map):
         return {"terms_agree": U, "reason": network_map["reason"]}
     h = offer_keys(header["document"], network_map["table"])
     b = offer_keys(body["document"], network_map["table"])
+    # From here on the verified map has been applied to the pair, whatever the outcome.
+    applied = network_map["sha256"]
     if h is None or b is None:
-        return {"terms_agree": U, "reason": "offer_key_unreadable"}
+        return {"terms_agree": U, "reason": "offer_key_unreadable", "network_map_sha256": applied}
     if h == b:
-        return {"terms_agree": "offer"}
+        return {"terms_agree": "offer", "network_map_sha256": applied}
     shared = h & b
     relation = "disjoint" if not shared else "header_superset" if shared == b else "header_subset" if shared == h else "partial_overlap"
-    return {"terms_agree": "differ", "carrier_mismatch": relation}
+    return {"terms_agree": "differ", "network_map_sha256": applied, "carrier_mismatch": relation}
 
 
 def verdict(header, body, output, envelope):
@@ -241,6 +243,9 @@ def observe(capture, method, map_bytes=None):
         else:
             found = agreement(header, body, network_map)
             output["terms_agree"] = found["terms_agree"]
+            # None only when no verified map was applied to the pair (section 4).
+            if found.get("network_map_sha256"):
+                output["network_map_sha256"] = found["network_map_sha256"]
             if found["terms_agree"] == U:
                 output["carrier_mismatch"] = output["carriers_disjoint"] = U
                 for field in COMPARED[1:]:
@@ -251,8 +256,6 @@ def observe(capture, method, map_bytes=None):
             else:
                 output["carrier_mismatch"] = found.get("carrier_mismatch")
                 output["carriers_disjoint"] = found.get("carrier_mismatch") == "disjoint"
-                if found["terms_agree"] in ("offer", "differ"):
-                    output["network_map_sha256"] = network_map["sha256"]
     if complete and envelope["availability"]["state"] == "pass" and method.get("payment_expected") is True:
         output["challenge_correctness"] = verdict(header, body, output, envelope)
     return output

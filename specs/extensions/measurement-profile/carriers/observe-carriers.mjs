@@ -91,10 +91,12 @@ function agreement(header, body, map) {
   if (map.state !== "verified") return { terms_agree: U, reason: map.reason };
   const h = offerKeys(header.document, map.table);
   const b = offerKeys(body.document, map.table);
-  if (!h || !b) return { terms_agree: U, reason: "offer_key_unreadable" };
+  // From here on the verified map has been applied to the pair, whatever the outcome.
+  const applied = map.sha256;
+  if (!h || !b) return { terms_agree: U, reason: "offer_key_unreadable", network_map_sha256: applied };
   const shared = [...h].filter((key) => b.has(key)).length;
-  if (shared === h.size && shared === b.size) return { terms_agree: "offer" };
-  return { terms_agree: "differ", carrier_mismatch: shared === 0 ? "disjoint" : shared === b.size ? "header_superset" : shared === h.size ? "header_subset" : "partial_overlap" };
+  if (shared === h.size && shared === b.size) return { terms_agree: "offer", network_map_sha256: applied };
+  return { terms_agree: "differ", network_map_sha256: applied, carrier_mismatch: shared === 0 ? "disjoint" : shared === b.size ? "header_superset" : shared === h.size ? "header_subset" : "partial_overlap" };
 }
 
 // The verdict of every header state x body state, for a 402 where payment is expected.
@@ -171,6 +173,8 @@ export function observeCarriers(capture, method, networkMapBytes = null) {
     else {
       const found = agreement(header, body, map);
       output.terms_agree = found.terms_agree;
+      // null only when no verified map was applied to the pair (§4).
+      if (found.network_map_sha256) output.network_map_sha256 = found.network_map_sha256;
       if (found.terms_agree === U) {
         output.carrier_mismatch = output.carriers_disjoint = U;
         for (const field of compared.slice(1)) output.unmeasured[field] = found.reason;
@@ -178,7 +182,6 @@ export function observeCarriers(capture, method, networkMapBytes = null) {
       } else {
         output.carrier_mismatch = found.carrier_mismatch ?? null;
         output.carriers_disjoint = found.carrier_mismatch === "disjoint";
-        if (["offer", "differ"].includes(found.terms_agree)) output.network_map_sha256 = map.sha256;
       }
     }
   }
