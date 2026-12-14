@@ -19,8 +19,8 @@ import {
   CLEARING_SCHEME,
 } from "../constants";
 import { payRequestDigest } from "../encoding";
-import { ClearingOperatorClient } from "../operator";
-import { nextStateForRequest, statesEqual } from "../receipt";
+import { ClearingOperatorClient, isValidTimeoutMs } from "../operator";
+import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   buildStateTypedData,
   deploymentId,
@@ -45,7 +45,6 @@ import {
   decodePayRequestPayload,
   parseStrictAddress,
   parseU64String,
-  validateSignatureBytes,
 } from "../types";
 import {
   type CountersignedState,
@@ -54,7 +53,6 @@ import {
   countersignedMatchesPrevious,
   parseRequirements,
   tryAdvanceLocalEntries,
-  verifySettlementExtra,
 } from "./checks";
 
 const NON_NEGATIVE_INT_RE = /^[0-9]+$/;
@@ -109,9 +107,8 @@ export interface ClearingClientConfig {
   /** Optional operator HTTP request timeout in milliseconds (default 15,000). */
   operatorTimeoutMs?: number;
   /**
-   * Sign steady-state payments locally from TLS-verified operator epoch state and fee rules
-   * (default `true`). Set to `false` to call `POST /v1/payments:prepare` on every payment with
-   * no cached local signing, no `GET /v1/epochs/current` fetch, and no automatic refusal retries.
+   * Sign steady-state payments locally from TLS-verified epoch state (default `true`).
+   * `false` prepares every payment and skips the epoch fetch and automatic refusal retries.
    */
   localSigning?: boolean;
   /** Optional callback invoked when a settled response carries an invalid or missing operator receipt. */
@@ -223,9 +220,8 @@ function entriesDominate(
 }
 
 /**
- * Resolves the status of one unresolved signed request against a newer prepare response.
- * Returns `"dropped"` only when the operator's state proves the request neither settled nor can
- * still settle; returns `"unknown"` whenever another device's advance makes both histories possible.
+ * Classifies one unresolved request against a newer prepare response.
+ * `"dropped"` means it cannot settle; `"unknown"` means both histories remain possible.
  *
  * @param record - Unresolved signed request
  * @param msg - Current open-epoch state from prepare
@@ -282,9 +278,8 @@ function classifyOutcome(
 }
 
 /**
- * Computes the local cache freshness window for a deployment, leaving a 1/6-epoch safety margin
- * (50 s for a 60 s epoch) before epoch close. Returns `0` when `epochSeconds` is unknown so
- * hand-built deployments without a known epoch length stay on per-payment `prepare`.
+ * Freshness window with a 1/6-epoch margin before close.
+ * Returns `0` when `epochSeconds` is unset, which keeps every payment on `prepare`.
  *
  * @param deployment - Pinned clearing deployment
  * @returns Freshness window in milliseconds (`0` disables local caching)
@@ -398,13 +393,8 @@ function parseMaxPerPayment(raw: bigint | string): bigint {
 }
 
 /**
- * Client-side EVM implementation of the x402 `clearing` scheme.
- *
- * Signs steady-state dual-epoch payments locally from TLS-verified operator epoch state and
- * version-1 fee rules with zero per-request operator calls. Refreshes state over TLS against the
- * pinned operator on cold start, after idle periods, when cached spendable balance looks low, or
- * on resyncable refusals (`stale_state`, `fee_mismatch`), serializing in-flight payments per
- * deployment and guarding open unresolved authorizations up to a hard cap of 16.
+ * Client for the EVM `clearing` scheme. Signs steady-state payments from cached operator state.
+ * Refreshes over TLS when that cache cannot pay, and keeps at most 16 unresolved authorizations.
  */
 export class ClearingEvmScheme implements SchemeNetworkClient {
   readonly scheme = CLEARING_SCHEME;
@@ -442,19 +432,11 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     }
     this.maxPerPayment = parseMaxPerPayment(config.maxPerPayment);
     this.inFlightLimitMs = config.inFlightLimitMs ?? CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS;
-    if (
-      !Number.isInteger(this.inFlightLimitMs) ||
-      this.inFlightLimitMs <= 0 ||
-      this.inFlightLimitMs > CLEARING_MAX_TIMEOUT_MS
-    ) {
+    if (!isValidTimeoutMs(this.inFlightLimitMs)) {
       throw new Error("clearing client: invalid inFlightLimitMs");
     }
     const operatorTimeoutMs = config.operatorTimeoutMs ?? CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS;
-    if (
-      !Number.isInteger(operatorTimeoutMs) ||
-      operatorTimeoutMs <= 0 ||
-      operatorTimeoutMs > CLEARING_MAX_TIMEOUT_MS
-    ) {
+    if (!isValidTimeoutMs(operatorTimeoutMs)) {
       throw new Error("clearing client: invalid operatorTimeoutMs");
     }
     this.localSigning = config.localSigning ?? true;
@@ -539,7 +521,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               countersigned = await verifySettlementExtra(
                 deployment,
                 req,
-                payment,
+                payment.payTo,
+                payment.amount,
                 settle.transaction,
                 settle.extra,
               );
@@ -578,9 +561,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
             return;
           }
 
-          // When a locally-signed cached payment receives a resyncable refusal, refresh directly
-          // from the pinned operator over TLS (never trusting seller-supplied state) before
-          // deciding whether a single automatic retry is safe.
+          // A resyncable refusal on a cached payment refreshes from the pinned operator over TLS.
+          // Seller-supplied state is ignored; one automatic retry is considered only after that.
           if (
             this.localSigning &&
             account.pending.usedCache &&
@@ -642,9 +624,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
             }
           }
 
-          // Fail closed on any non-success outcome (including settlement_pending): without
-          // transport request-binding in PaymentPayloadContext, caching a payload for resend
-          // could attach it to a different concurrent request to the same merchant and price.
+          // Non-success, including settlement_pending, becomes unresolved. A cached payload could
+          // otherwise be attached to a different request for the same merchant and price.
           account.phase = "unresolved";
           account.cached = null;
         });
@@ -667,10 +648,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Builds and signs a dual-epoch `clearing` payment payload.
-   * Signs locally with zero operator calls in steady state; calls the pinned operator over TLS on
-   * cold start, after idle periods, when local spendable balance looks low, or when unresolved
-   * authorizations need reconciliation.
+   * Builds and signs a dual-epoch clearing payload.
+   * Uses the local cache in steady state, and the operator when that cache cannot pay.
    *
    * @param x402Version - Protocol version (must be `2`)
    * @param paymentRequirements - Server-advertised payment requirements
@@ -708,10 +687,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         }
       }
 
-      // Steady-state local fast path: zero operator calls while cached epoch state is fresh,
-      // spendable covers amount + fee, limits fit, and no unresolved authorizations await reconciliation.
-      // If cached fee exceeds cap, cached map is full, or spendable looks low, refresh via :prepare
-      // before rejecting so a lower live fee or new epoch can still succeed.
+      // Sign locally while the cache is fresh, spendable covers amount plus fee, and nothing is unresolved.
+      // Otherwise refresh with prepare before rejecting.
       const cached = account.cached;
       const freshnessMs = cacheFreshnessMs(deployment);
       const canUseLocalSigning = this.localSigning && freshnessMs > 0;
@@ -779,9 +756,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         }
       }
 
-      // Cold start, idle refresh, low local spendable, full cached map, unresolved reconciliation,
-      // missing epochSeconds, or localSigning: false: fetch :prepare (and /v1/epochs/current when
-      // local signing is active).
+      // Cache miss, expiry, low balance, unresolved payments, or localSigning false: call prepare.
       const syncStartedAtMs = Date.now();
       const [prep, currentEpoch] = await Promise.all([
         account.operator.prepare(this.payer, [
@@ -816,9 +791,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         previous: latest,
       };
 
-      // Refuse to emit a payment whose current or fallback state matches any still-open
-      // unresolved authorization (prevents deterministic signers from reproducing an identical
-      // requestDigest for a different resource request while the prior one can still settle).
+      // Do not sign a state that matches an open unresolved authorization.
+      // A deterministic signer would otherwise reuse that request for a different resource.
       for (const open of resolution.nextUnresolved) {
         const openNext = nextStateForRequest(open.req);
         if (
@@ -938,12 +912,6 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     if (bytes[64] === 0 || bytes[64] === 1) {
       bytes[64] += 27;
     }
-    try {
-      validateSignatureBytes(bytes);
-    } catch {
-      throw new Error("clearing client: the signer's signature does not recover to it");
-    }
-
     const sig = bytesToHex(bytes);
     let recovered: `0x${string}`;
     try {

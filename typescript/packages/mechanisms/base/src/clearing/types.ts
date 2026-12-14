@@ -368,9 +368,8 @@ export function isZeroAddress(address: `0x${string}`): boolean {
 }
 
 /**
- * Validates and normalizes an operator base URL without trailing slashes, credentials,
- * query parameters, or fragments. Requires `https:` for remote hosts and allows `http:`
- * only for local loopback (`localhost`, `127.0.0.1`, `[::1]`). Returns `""` if invalid.
+ * Normalizes an operator base URL, or returns `""` when it is invalid.
+ * Requires https, or http on loopback, and rejects credentials, queries, and fragments.
  *
  * @param url - Raw operator base URL
  * @returns Normalized base URL, or `""` when invalid

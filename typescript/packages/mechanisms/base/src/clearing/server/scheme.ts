@@ -30,26 +30,15 @@ import {
 /** Pinned clearing deployment configured on a resource server. */
 export interface ClearingServerDeployment extends ClearingDeployment {
   /**
-   * Optional token decimals. Derived automatically from `DEFAULT_ASSETS` when `asset` is a
-   * known default asset on `network` (and rejected if provided with a disagreeing value);
-   * required when configuring a non-default asset.
+   * Token decimals. Known default assets supply this, and a disagreeing value is rejected.
+   * Required for any other asset.
    */
   decimals?: number;
 }
 
 /**
- * Resource server EVM implementation of the x402 `clearing` scheme.
- *
- * Prices routes in the deployment's token, advertises only the `upfront` payment flow,
- * validates that the facilitator's `/supported` metadata matches the pinned deployment,
- * copies canonical `operator` and `feeAccount` into `PaymentRequirements.extra` (stripping
- * reserved `operatorUrl`), and verifies the operator's countersigned `entryReceipt` in
- * `onAfterSettle` before the resource handler executes. Because `entryReceipt` commits to the
- * epoch's cumulative total for `payTo` rather than a single-request increment, stateless servers
- * rely on the facilitator for per-request attribution and single-use deduplication; servers that
- * track the highest accounted cumulative total per `(deployment, payer, epoch, payTo)` prove that
- * previously unused aggregate credit to `payTo` increased by at least `amount`, while still
- * relying on the facilitator wherever per-request attribution is required.
+ * Resource server for the EVM `clearing` scheme. Verifies the operator receipt before the handler runs.
+ * `entryReceipt` is an epoch cumulative, so per-request deduplication stays with the facilitator.
  */
 export class ClearingEvmScheme implements SchemeNetworkServer {
   readonly scheme = CLEARING_SCHEME;

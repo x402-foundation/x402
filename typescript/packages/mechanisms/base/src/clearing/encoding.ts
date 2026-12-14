@@ -8,8 +8,6 @@ import {
   validateSignatureBytes,
 } from "./types";
 
-export { concatBytes };
-
 const ACCOUNT_SIZE = 32;
 const ADDRESS_PAD = 12;
 const STATE_SIZE = 8 + ACCOUNT_SIZE + 2 * 32; // 104 bytes

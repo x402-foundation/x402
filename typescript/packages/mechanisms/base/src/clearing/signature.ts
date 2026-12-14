@@ -1,5 +1,6 @@
 import {
   bytesToHex,
+  concatBytes,
   getAddress,
   hashTypedData,
   hexToBytes,
@@ -12,11 +13,12 @@ import {
   CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DOMAIN_NAME,
   CLEARING_DOMAIN_VERSION,
+  CLEARING_MAX_U64,
   CLEARING_STATE_PRIMARY_TYPE,
   CLEARING_STATE_TYPES,
   CLEARING_ZERO_BYTES32,
 } from "./constants";
-import { concatBytes, encodeState, encodeUvarint } from "./encoding";
+import { encodeState, encodeUvarint } from "./encoding";
 import { encodeUint64BE } from "./tree";
 import {
   type ClearingDeployment,
@@ -44,7 +46,7 @@ export function deploymentChainId(network: string): bigint {
     throw new Error("clearing: network is not a valid eip155 chain");
   }
   const chainId = BigInt(match[1]);
-  if (chainId <= 0n || chainId > (1n << 64n) - 1n) {
+  if (chainId > CLEARING_MAX_U64) {
     throw new Error("clearing: chain id is out of u64 range");
   }
   return chainId;

@@ -65,9 +65,8 @@ export function ackState(ack: ClearingAck): ClearingState {
 }
 
 /**
- * Validates that `state` matches one of `req`'s two signed states, checks the payer and operator
- * signatures, verifies the JSON receipt matches the decoded `entryReceipt`, checks `cumulative >= amount`,
- * and verifies the Merkle opening under `state.payments`.
+ * Checks that `state` is one of the request's signed states, then signatures, receipt bytes,
+ * amount, and Merkle opening.
  *
  * @param deployment - Pinned clearing deployment
  * @param req - Signed payment request
@@ -230,9 +229,8 @@ export async function verifyEntryReceipt(
 }
 
 /**
- * Verifies the operator receipt carried in a successful `SettleResponse.extra` against
- * `transaction` (the canonical `requestDigest`). If `extra.requestDigest` is also present,
- * verifies it matches `transaction`. Returns the verified countersigned state.
+ * Verifies the receipt in `SettleResponse.extra` against `transaction`.
+ * When `extra.requestDigest` is set, it must match `transaction`.
  *
  * @param deployment - Pinned clearing deployment
  * @param req - Signed payment request
