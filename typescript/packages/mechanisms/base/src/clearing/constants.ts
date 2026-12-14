@@ -1,11 +1,30 @@
 import type { Network } from "@x402/core/types";
+import type { ResolvedClearingDeployment } from "./types";
 
 /** Scheme identifier for offchain clearing payments. */
 export const CLEARING_SCHEME = "clearing";
 
+const BASE_SEPOLIA_DEPLOYMENT: ResolvedClearingDeployment = {
+  network: "eip155:84532",
+  asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  operator: "0x6473E0E83Eb43fA19c144f09d08D5165F64F30F2",
+  feeAccount: "0xdAe9B270DE0B9101De8f4d59Dd06F95f954B5d2D",
+  operatorUrl: "https://sepolia.micropayments.base.org",
+  epochSeconds: 60,
+  settlement: "0x8De03F800104B52a9105475d1213E2e614f8C561",
+  salt: "0x5f9c788a171080bf102b13f5570772a9dc22a6cb941d1f92314b39824eb0dcca",
+};
+
+/** Canonical Base clearing deployments keyed by CAIP-2 network identifier. */
+export const CLEARING_CANONICAL_DEPLOYMENTS: Readonly<
+  Partial<Record<Network, ResolvedClearingDeployment>>
+> = {
+  [BASE_SEPOLIA_DEPLOYMENT.network]: BASE_SEPOLIA_DEPLOYMENT,
+};
+
 /** Canonical Base clearing operator base URLs keyed by CAIP-2 network identifier. */
 export const CLEARING_CANONICAL_OPERATOR_URLS: Readonly<Partial<Record<Network, string>>> = {
-  "eip155:84532": "https://sepolia.micropayments.base.org",
+  [BASE_SEPOLIA_DEPLOYMENT.network]: BASE_SEPOLIA_DEPLOYMENT.operatorUrl,
 };
 
 /** EIP-712 domain name bound into every clearing state signature. */
@@ -24,6 +43,19 @@ export const CLEARING_STATE_TYPES = {
     { name: "account", type: "address" },
     { name: "payments", type: "bytes32" },
     { name: "previous", type: "bytes32" },
+  ],
+} as const;
+
+/** Primary EIP-712 type signed by accounts requesting a clearing withdrawal. */
+export const CLEARING_WITHDRAWAL_PRIMARY_TYPE = "Withdrawal";
+
+/** EIP-712 type definitions for a clearing withdrawal. */
+export const CLEARING_WITHDRAWAL_TYPES = {
+  Withdrawal: [
+    { name: "epoch", type: "uint64" },
+    { name: "account", type: "address" },
+    { name: "amount", type: "uint64" },
+    { name: "tag", type: "uint64" },
   ],
 } as const;
 
@@ -70,6 +102,15 @@ export const CLEARING_CURRENT_EPOCH_PATH = "/v1/epochs/current";
 
 /** Operator HTTP route for reading deployment parameters. */
 export const CLEARING_DEPLOYMENT_PATH = "/v1/deployment";
+
+/** Operator HTTP route prefix for reading account state (`GET /v1/accounts/{address}`). */
+export const CLEARING_ACCOUNTS_PATH = "/v1/accounts";
+
+/** Operator HTTP route for creating and polling withdrawals (`POST/GET /v1/withdrawals`). */
+export const CLEARING_WITHDRAWALS_PATH = "/v1/withdrawals";
+
+/** Operator HTTP route prefix for reading epoch payouts (`GET /v1/epochs/{epoch}/payouts/{account}`). */
+export const CLEARING_EPOCHS_PATH = "/v1/epochs";
 
 /** Protocol fee rule limits for version-1 clearing fees. */
 export const CLEARING_FEE_RULE_VERSION = 1;

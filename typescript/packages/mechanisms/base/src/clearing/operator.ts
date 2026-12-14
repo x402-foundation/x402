@@ -1,17 +1,24 @@
 import type { Network } from "@x402/core/types";
 import {
+  CLEARING_ACCOUNTS_PATH,
   CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_CURRENT_EPOCH_PATH,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_DEPLOYMENT_PATH,
+  CLEARING_EPOCHS_PATH,
   CLEARING_MAX_RESPONSE_BYTES,
   CLEARING_MAX_TIMEOUT_MS,
   CLEARING_PREPARE_PATH,
   CLEARING_REFUSAL_HEADER,
+  CLEARING_WITHDRAWALS_PATH,
 } from "./constants";
 import { deploymentChainId, deploymentId, validateDeployment } from "./signature";
 import {
+  type ClearingAccountView,
   type ClearingCredit,
+  type ClearingPayout,
+  type ClearingWithdrawal,
+  type ClearingWithdrawalRequest,
   type CurrentEpochResponse,
   type FeeQuote,
   type PrepareResponse,
@@ -22,14 +29,17 @@ import {
   type ResolvedClearingDeployment,
   isRecord,
   normalizeOperatorUrl,
+  parseAccountViewResponse,
   parseBytes32,
   parseCanonicalSignature,
   parseCredit,
   parseCurrentEpochResponse,
   parseEntry,
+  parsePayoutResponse,
   parseState,
   parseStrictAddress,
   parseU64String,
+  parseWithdrawalResponse,
 } from "./types";
 
 const REFUSAL_CODE_RE = /^[a-z0-9_.-]{1,64}$/i;
@@ -581,6 +591,118 @@ export class ClearingOperatorClient {
         "malformed_response",
         "operator: invalid current epoch response",
       );
+    }
+  }
+
+  /**
+   * Reads an account's open epoch view from `GET /v1/accounts/{address}`.
+   *
+   * @param address - Checksummed EVM account address
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingAccountView`
+   */
+  async getAccount(address: `0x${string}`, signal?: AbortSignal): Promise<ClearingAccountView> {
+    const normalized = parseStrictAddress(address);
+    const raw = await sendOperatorJson(`${this.baseUrl}${CLEARING_ACCOUNTS_PATH}/${normalized}`, {
+      method: "GET",
+      accessKey: this.accessKey,
+      fetchFn: this.fetchFn,
+      timeoutMs: this.timeoutMs,
+      signal,
+    });
+    try {
+      return parseAccountViewResponse(raw);
+    } catch {
+      throw new ClearingOperatorError("malformed_response", "operator: invalid account response");
+    }
+  }
+
+  /**
+   * Submits a signed withdrawal request to `POST /v1/withdrawals`.
+   *
+   * @param request - Signed withdrawal request payload
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingWithdrawal`
+   */
+  async requestWithdrawal(
+    request: ClearingWithdrawalRequest,
+    signal?: AbortSignal,
+  ): Promise<ClearingWithdrawal> {
+    const raw = await sendOperatorJson(`${this.baseUrl}${CLEARING_WITHDRAWALS_PATH}`, {
+      method: "POST",
+      body: JSON.stringify(request),
+      accessKey: this.accessKey,
+      fetchFn: this.fetchFn,
+      timeoutMs: this.timeoutMs,
+      signal,
+    });
+    try {
+      return parseWithdrawalResponse(raw);
+    } catch {
+      throw new ClearingOperatorError(
+        "malformed_response",
+        "operator: invalid withdrawal response",
+      );
+    }
+  }
+
+  /**
+   * Reads withdrawal status from `GET /v1/withdrawals/{withdrawalId}`.
+   *
+   * @param withdrawalId - Operator-assigned withdrawal identifier
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingWithdrawal`
+   */
+  async getWithdrawal(withdrawalId: string, signal?: AbortSignal): Promise<ClearingWithdrawal> {
+    const raw = await sendOperatorJson(
+      `${this.baseUrl}${CLEARING_WITHDRAWALS_PATH}/${encodeURIComponent(withdrawalId)}`,
+      {
+        method: "GET",
+        accessKey: this.accessKey,
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        signal,
+      },
+    );
+    try {
+      return parseWithdrawalResponse(raw);
+    } catch {
+      throw new ClearingOperatorError(
+        "malformed_response",
+        "operator: invalid withdrawal response",
+      );
+    }
+  }
+
+  /**
+   * Reads an epoch payout proof bundle from `GET /v1/epochs/{epoch}/payouts/{account}`.
+   *
+   * @param epoch - Closed epoch decimal string
+   * @param account - Checksummed EVM account address
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingPayout`
+   */
+  async getPayout(
+    epoch: string,
+    account: `0x${string}`,
+    signal?: AbortSignal,
+  ): Promise<ClearingPayout> {
+    const parsedEpoch = parseU64String(epoch).toString();
+    const normalized = parseStrictAddress(account);
+    const raw = await sendOperatorJson(
+      `${this.baseUrl}${CLEARING_EPOCHS_PATH}/${parsedEpoch}/payouts/${normalized}`,
+      {
+        method: "GET",
+        accessKey: this.accessKey,
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        signal,
+      },
+    );
+    try {
+      return parsePayoutResponse(raw);
+    } catch {
+      throw new ClearingOperatorError("malformed_response", "operator: invalid payout response");
     }
   }
 }
