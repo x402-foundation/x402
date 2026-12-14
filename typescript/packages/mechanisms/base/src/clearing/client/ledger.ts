@@ -42,6 +42,7 @@ const SETTLEMENT_WITHDRAW_PAYOUT_ABI = parseAbi([
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_DEPOSIT_WAIT_TIMEOUT_MS = 120_000;
+const DEFAULT_WITHDRAW_WAIT_TIMEOUT_MS = 180_000;
 
 const KNOWN_CHAINS: ReadonlyMap<bigint, Chain> = new Map<bigint, Chain>([
   [8453n, base],
@@ -50,6 +51,7 @@ const KNOWN_CHAINS: ReadonlyMap<bigint, Chain> = new Map<bigint, Chain>([
 
 /** Minimal public client interface needed to wait for onchain transaction confirmations. */
 export interface ClearingPublicClient {
+  chain?: Chain;
   waitForTransactionReceipt(parameters: { hash: `0x${string}` }): Promise<{ status: string }>;
 }
 
@@ -87,6 +89,8 @@ export interface ClearingLedgerOptions {
   decimals?: number;
   /** Poll interval in milliseconds while awaiting operator state updates (default 5,000). */
   pollIntervalMs?: number;
+  /** Max wait in ms for operator updates (default 120,000 deposit, 180,000 withdraw). */
+  waitTimeoutMs?: number;
   /** Optional AbortSignal to cancel operator polling and HTTP requests. */
   signal?: AbortSignal;
 }
@@ -95,8 +99,6 @@ export interface ClearingLedgerOptions {
 export interface ClearingDepositOptions extends ClearingLedgerOptions {
   /** Wait until operator `open.spendable` increases by the deposited amount (default `true`). */
   waitForSpendable?: boolean;
-  /** Maximum time in milliseconds to wait for `open.spendable` after deposit confirms (default 120,000). */
-  waitTimeoutMs?: number;
 }
 
 /** Result of a clearing deposit operation. */
@@ -238,10 +240,15 @@ function resolveChain(
   explicitChain?: Chain,
   rpcUrl?: string,
 ): Chain | undefined {
+  const chainIdBig = deploymentChainId(deployment.network);
   if (explicitChain) {
+    if (BigInt(explicitChain.id) !== chainIdBig) {
+      throw new Error(
+        `clearing ledger: chain id (${explicitChain.id}) does not match deployment network ${deployment.network} (${chainIdBig.toString()})`,
+      );
+    }
     return explicitChain;
   }
-  const chainIdBig = deploymentChainId(deployment.network);
   const known = KNOWN_CHAINS.get(chainIdBig);
   if (known) {
     return known;
@@ -258,22 +265,43 @@ function resolveChain(
 }
 
 /**
- * Resolves the `(publicClient, walletClient, chain)` tuple needed for onchain clearing transactions.
+ * Extracts the sender address from a `ClearingWalletClient['account']` when present.
+ *
+ * @param account - Wallet client account object or raw address string
+ * @returns Checksummed EVM address, or `undefined` when no account is bound on the client
+ */
+function extractWalletAccountAddress(
+  account: ClearingWalletClient["account"],
+): `0x${string}` | undefined {
+  if (account === undefined) {
+    return undefined;
+  }
+  const raw = typeof account === "string" ? account : account.address;
+  return parseStrictAddress(raw);
+}
+
+/**
+ * Resolves the `(publicClient, walletClient, chain)` tuple needed for onchain clearing transactions,
+ * rejecting mismatched chain IDs and (when required) mismatched sender accounts up front.
  *
  * @param deployment - Pinned clearing deployment
  * @param signer - Clearing client signer (used directly when it is a viem `LocalAccount`)
  * @param options - Caller-provided viem clients or RPC options
+ * @param validation - Optional upfront validation flags
+ * @param validation.requireMatchingAccount - Reject when `walletClient.account` differs from `signer.address`
  * @returns Resolved public client, wallet client, and optional chain
  */
 function resolveClients(
   deployment: ClearingDeployment,
   signer: ClientEvmSigner,
   options: ClearingLedgerOptions,
+  validation?: { requireMatchingAccount?: boolean },
 ): {
   publicClient: ClearingPublicClient;
   walletClient: ClearingWalletClient;
   chain?: Chain;
 } {
+  const expectedChainId = deploymentChainId(deployment.network);
   const rpcUrl = options.rpcUrl?.trim() || undefined;
   const chain = resolveChain(deployment, options.chain, rpcUrl);
   const effectiveRpcUrl = rpcUrl ?? chain?.rpcUrls.default.http[0];
@@ -298,9 +326,30 @@ function resolveClients(
     }) as unknown as ClearingWalletClient;
   }
 
+  if (walletClient.chain !== undefined && BigInt(walletClient.chain.id) !== expectedChainId) {
+    throw new Error(
+      `clearing ledger: walletClient chain id (${walletClient.chain.id}) does not match deployment network ${deployment.network} (${expectedChainId.toString()})`,
+    );
+  }
+
+  if (validation?.requireMatchingAccount) {
+    const payer = parseStrictAddress(signer.address);
+    const sender = extractWalletAccountAddress(walletClient.account);
+    if (sender !== undefined && sender.toLowerCase() !== payer.toLowerCase()) {
+      throw new Error(
+        `clearing ledger: deposit sender (${sender}) does not match signer address (${payer})`,
+      );
+    }
+  }
+
   let publicClient: ClearingPublicClient;
   if (options.publicClient) {
     publicClient = options.publicClient as ClearingPublicClient;
+    if (publicClient.chain !== undefined && BigInt(publicClient.chain.id) !== expectedChainId) {
+      throw new Error(
+        `clearing ledger: publicClient chain id (${publicClient.chain.id}) does not match deployment network ${deployment.network} (${expectedChainId.toString()})`,
+      );
+    }
   } else {
     if (!effectiveRpcUrl) {
       throw new Error("clearing ledger: publicClient or rpcUrl is required");
@@ -422,13 +471,14 @@ function resolvePollIntervalMs(pollIntervalMs?: number): number {
 }
 
 /**
- * Resolves and validates a deposit spendable wait timeout in milliseconds.
+ * Resolves and validates a polling wait timeout in milliseconds.
  *
  * @param waitTimeoutMs - Optional caller-supplied timeout
+ * @param defaultTimeoutMs - Default timeout when `waitTimeoutMs` is omitted
  * @returns Validated timeout in milliseconds
  */
-function resolveWaitTimeoutMs(waitTimeoutMs?: number): number {
-  const timeout = waitTimeoutMs ?? DEFAULT_DEPOSIT_WAIT_TIMEOUT_MS;
+function resolveWaitTimeoutMs(waitTimeoutMs: number | undefined, defaultTimeoutMs: number): number {
+  const timeout = waitTimeoutMs ?? defaultTimeoutMs;
   if (!Number.isFinite(timeout) || timeout <= 0 || timeout > CLEARING_MAX_TIMEOUT_MS) {
     throw new Error("clearing ledger: waitTimeoutMs must be a positive number");
   }
@@ -549,8 +599,10 @@ export async function depositClearing(
   const atomicAmount = parseClearingLedgerAmount(params.amount, decimals);
   const waitForSpendable = params.waitForSpendable ?? true;
   const pollIntervalMs = resolvePollIntervalMs(params.pollIntervalMs);
-  const waitTimeoutMs = resolveWaitTimeoutMs(params.waitTimeoutMs);
-  const clients = resolveClients(params.deployment, params.signer, params);
+  const waitTimeoutMs = resolveWaitTimeoutMs(params.waitTimeoutMs, DEFAULT_DEPOSIT_WAIT_TIMEOUT_MS);
+  const clients = resolveClients(params.deployment, params.signer, params, {
+    requireMatchingAccount: true,
+  });
 
   let targetSpendable: bigint | undefined;
   if (waitForSpendable) {
@@ -600,20 +652,29 @@ export async function depositClearing(
 }
 
 /**
- * Polls `GET /v1/withdrawals/{id}` until the withdrawal reaches `status === "ready"`.
+ * Polls `GET /v1/withdrawals/{id}` until the withdrawal reaches `status === "ready"` or `deadline` expires.
  *
- * @param operator - Clearing operator HTTP client
- * @param withdrawalId - Operator-assigned withdrawal identifier
- * @param pollIntervalMs - Delay between poll attempts in milliseconds
- * @param signal - Optional AbortSignal
+ * @param params - Operator client, withdrawal id/epoch, polling interval, deadline, and optional signal
+ * @param params.operator - Clearing operator HTTP client
+ * @param params.withdrawalId - Operator-assigned withdrawal identifier
+ * @param params.epoch - Withdrawal epoch decimal string for error context
+ * @param params.pollIntervalMs - Delay between poll attempts in milliseconds
+ * @param params.deadline - Epoch timestamp in milliseconds after which polling times out
+ * @param params.waitTimeoutMs - Total configured wait timeout for error reporting
+ * @param params.signal - Optional AbortSignal
  * @returns Ready `ClearingWithdrawal`
  */
-async function waitForWithdrawalReady(
-  operator: ClearingOperatorClient,
-  withdrawalId: string,
-  pollIntervalMs: number,
-  signal?: AbortSignal,
-): Promise<ClearingWithdrawal> {
+async function waitForWithdrawalReady(params: {
+  operator: ClearingOperatorClient;
+  withdrawalId: string;
+  epoch: string;
+  pollIntervalMs: number;
+  deadline: number;
+  waitTimeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<ClearingWithdrawal> {
+  const { operator, withdrawalId, epoch, pollIntervalMs, deadline, waitTimeoutMs, signal } = params;
+  const withdrawalContext = `id=${withdrawalId}, epoch=${epoch}`;
   let transientFailures = 0;
   for (;;) {
     let delayMs = pollIntervalMs;
@@ -625,35 +686,75 @@ async function waitForWithdrawalReady(
       }
     } catch (err) {
       const retryable =
+        !signal?.aborted &&
         err instanceof ClearingOperatorError &&
         (err.code === "transport_error" || err.status === 503);
       if (!retryable) {
-        throw err;
+        if (err instanceof ClearingOperatorError) {
+          throw err;
+        }
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `clearing ledger: failed while waiting for withdrawal to become ready (${withdrawalContext}): ${detail}`,
+        );
       }
       transientFailures += 1;
       delayMs = transientRetryDelayMs(pollIntervalMs, transientFailures, err);
     }
-    await sleepWithSignal(delayMs, signal);
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `clearing ledger: withdrawal (${withdrawalContext}) did not become ready within ${waitTimeoutMs}ms`,
+      );
+    }
+
+    try {
+      await sleepWithSignal(Math.min(delayMs, remainingMs), signal);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `clearing ledger: failed while waiting for withdrawal to become ready (${withdrawalContext}): ${detail}`,
+      );
+    }
   }
 }
 
 /**
- * Polls `GET /v1/epochs/{epoch}/payouts/{account}` until the epoch payout proof is available.
+ * Polls `GET /v1/epochs/{epoch}/payouts/{account}` until the epoch payout proof is available or `deadline` expires.
  *
- * @param operator - Clearing operator HTTP client
- * @param epoch - Closed epoch decimal string
- * @param account - Checksummed EVM account address
- * @param pollIntervalMs - Delay between poll attempts in milliseconds
- * @param signal - Optional AbortSignal
+ * @param params - Operator client, withdrawal id, epoch, account, polling interval, deadline, and optional signal
+ * @param params.operator - Clearing operator HTTP client
+ * @param params.withdrawalId - Operator-assigned withdrawal identifier for error context
+ * @param params.epoch - Closed epoch decimal string
+ * @param params.account - Checksummed EVM account address
+ * @param params.pollIntervalMs - Delay between poll attempts in milliseconds
+ * @param params.deadline - Epoch timestamp in milliseconds after which polling times out
+ * @param params.waitTimeoutMs - Total configured wait timeout for error reporting
+ * @param params.signal - Optional AbortSignal
  * @returns Validated `ClearingPayout` proof bundle
  */
-async function waitForPayout(
-  operator: ClearingOperatorClient,
-  epoch: string,
-  account: `0x${string}`,
-  pollIntervalMs: number,
-  signal?: AbortSignal,
-): Promise<ClearingPayout> {
+async function waitForPayout(params: {
+  operator: ClearingOperatorClient;
+  withdrawalId: string;
+  epoch: string;
+  account: `0x${string}`;
+  pollIntervalMs: number;
+  deadline: number;
+  waitTimeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<ClearingPayout> {
+  const {
+    operator,
+    withdrawalId,
+    epoch,
+    account,
+    pollIntervalMs,
+    deadline,
+    waitTimeoutMs,
+    signal,
+  } = params;
+  const withdrawalContext = `id=${withdrawalId}, epoch=${epoch}`;
   let transientFailures = 0;
   for (;;) {
     let delayMs = pollIntervalMs;
@@ -661,11 +762,19 @@ async function waitForPayout(
       return await operator.getPayout(epoch, account, signal);
     } catch (err) {
       const isTransientError =
+        !signal?.aborted &&
         err instanceof ClearingOperatorError &&
         (err.code === "transport_error" || err.status === 503);
-      const isPendingEpoch = err instanceof ClearingOperatorError && err.code === "unknown_epoch";
+      const isPendingEpoch =
+        !signal?.aborted && err instanceof ClearingOperatorError && err.code === "unknown_epoch";
       if (!isTransientError && !isPendingEpoch) {
-        throw err;
+        if (err instanceof ClearingOperatorError) {
+          throw err;
+        }
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `clearing ledger: failed while waiting for withdrawal payout (${withdrawalContext}): ${detail}`,
+        );
       }
       if (isTransientError) {
         transientFailures += 1;
@@ -674,7 +783,22 @@ async function waitForPayout(
         transientFailures = 0;
       }
     }
-    await sleepWithSignal(delayMs, signal);
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `clearing ledger: withdrawal payout (${withdrawalContext}) was not available within ${waitTimeoutMs}ms`,
+      );
+    }
+
+    try {
+      await sleepWithSignal(Math.min(delayMs, remainingMs), signal);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `clearing ledger: failed while waiting for withdrawal payout (${withdrawalContext}): ${detail}`,
+      );
+    }
   }
 }
 
@@ -691,6 +815,10 @@ export async function withdrawClearing(
 ): Promise<ClearingWithdrawResult> {
   const payer = parseStrictAddress(params.signer.address);
   const pollIntervalMs = resolvePollIntervalMs(params.pollIntervalMs);
+  const waitTimeoutMs = resolveWaitTimeoutMs(
+    params.waitTimeoutMs,
+    DEFAULT_WITHDRAW_WAIT_TIMEOUT_MS,
+  );
   const tag = params.tag ?? 0n;
   if (tag < 0n || tag > CLEARING_MAX_U64) {
     throw new Error("clearing ledger: tag must be a uint64");
@@ -749,23 +877,35 @@ export async function withdrawClearing(
   };
 
   const requested = await params.operator.requestWithdrawal(requestBody, params.signal);
+  const deadline = Date.now() + waitTimeoutMs;
   const ready =
     requested.status === "ready"
       ? requested
-      : await waitForWithdrawalReady(params.operator, requested.id, pollIntervalMs, params.signal);
+      : await waitForWithdrawalReady({
+          operator: params.operator,
+          withdrawalId: requested.id,
+          epoch: requested.epoch,
+          pollIntervalMs,
+          deadline,
+          waitTimeoutMs,
+          signal: params.signal,
+        });
 
   const released = ready.released === null ? 0n : BigInt(ready.released);
   if (released === 0n) {
     throw new Error("clearing ledger: withdrawal released zero");
   }
 
-  const payout = await waitForPayout(
-    params.operator,
-    ready.epoch,
-    ready.account,
+  const payout = await waitForPayout({
+    operator: params.operator,
+    withdrawalId: ready.id,
+    epoch: ready.epoch,
+    account: ready.account,
     pollIntervalMs,
-    params.signal,
-  );
+    deadline,
+    waitTimeoutMs,
+    signal: params.signal,
+  });
 
   const claimTxHash = await writeAndConfirm(clients, {
     address: params.deployment.settlement,

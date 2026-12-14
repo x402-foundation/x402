@@ -12,7 +12,6 @@ import {
 } from "viem";
 import {
   CLEARING_ACK_SUFFIX,
-  CLEARING_CANONICAL_DEPLOYMENTS,
   CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DOMAIN_NAME,
   CLEARING_DOMAIN_VERSION,
@@ -112,8 +111,8 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
 }
 
 /**
- * Collects raw `(network, deployment)` pairs from optional `{ deployment, deployments }` options,
- * falling back to `CLEARING_CANONICAL_DEPLOYMENTS` when neither is supplied.
+ * Collects explicit `(network, deployment)` pairs from optional `{ deployment, deployments }` options.
+ * Returns an empty array when neither option is supplied so callers can fall back to lazy discovery.
  *
  * @param options - Optional single/multi deployment configuration
  * @param label - Error prefix label (e.g. `"clearing client"` or `"clearing server"`)
@@ -125,13 +124,6 @@ export function collectDeployments<T extends ClearingDeployment>(
 ): Array<[Network, T]> {
   const rawDeployments: Array<[Network, T]> = [];
   if (options?.deployment === undefined && options?.deployments === undefined) {
-    for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
-      [Network, ResolvedClearingDeployment | undefined]
-    >) {
-      if (canonical) {
-        rawDeployments.push([network, canonical as unknown as T]);
-      }
-    }
     return rawDeployments;
   }
   if (options.deployment) {

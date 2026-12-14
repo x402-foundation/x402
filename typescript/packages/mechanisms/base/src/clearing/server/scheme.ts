@@ -9,8 +9,15 @@ import type {
   SchemeServerHooks,
   SupportedKind,
 } from "@x402/core/types";
-import { CLEARING_MAX_U64, CLEARING_SCHEME } from "../constants";
+import { findDefaultAsset } from "@x402/evm";
+import {
+  CLEARING_CANONICAL_OPERATOR_URLS,
+  CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
+  CLEARING_MAX_U64,
+  CLEARING_SCHEME,
+} from "../constants";
 import { payRequestDigest } from "../encoding";
+import { fetchClearingDeployment, isValidTimeoutMs } from "../operator";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   collectDeployments,
@@ -26,6 +33,7 @@ import {
   decodePayRequestPayload,
   isRecord,
   isZeroAddress,
+  normalizeOperatorUrl,
   parseClearingMoneyUnits,
   parseStrictAddress,
   parseU64String,
@@ -40,12 +48,27 @@ export interface ClearingServerDeployment extends ClearingDeployment {
   decimals?: number;
 }
 
-/** Options for configuring a `ClearingEvmScheme` resource server with custom deployments. */
+/** Options for configuring a `ClearingEvmScheme` resource server. */
 export interface ClearingServerOptions {
   /** Single pinned operator deployment override (shorthand for single-network custom/devnet servers). */
   deployment?: ClearingServerDeployment;
-  /** Pinned operator deployments keyed by CAIP-2 network (e.g. `eip155:84532`). Defaults to `CLEARING_CANONICAL_DEPLOYMENTS`. */
+  /**
+   * Pinned operator deployments keyed by CAIP-2 network (e.g. `eip155:84532`).
+   * When neither `deployment` nor `deployments` is supplied, the server lazily fetches
+   * `GET /v1/deployment` from `CLEARING_CANONICAL_OPERATOR_URLS` on first async use.
+   */
   deployments?: Partial<Record<Network, ClearingServerDeployment>>;
+  /**
+   * Optional operator base URL override for single-network dynamic discovery.
+   * Defaults to `CLEARING_CANONICAL_OPERATOR_URLS[network]`.
+   */
+  operatorUrl?: string;
+  /** Optional custom `fetch` implementation used during lazy `GET /v1/deployment` discovery. */
+  fetch?: typeof globalThis.fetch;
+  /** Optional operator HTTP request timeout in milliseconds for lazy discovery (default 15,000). */
+  operatorTimeoutMs?: number;
+  /** Optional token decimals override when using lazy discovery with a non-default asset. */
+  decimals?: number;
 }
 
 interface ServerDeploymentEntry {
@@ -79,36 +102,80 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   readonly schemeHooks: SchemeServerHooks;
 
   private readonly deployments: Map<Network, ServerDeploymentEntry>;
+  private readonly lazyOperatorUrls: Map<Network, string>;
+  private readonly pendingDeployments: Map<Network, Promise<ServerDeploymentEntry>>;
+  private readonly fetchFn?: typeof globalThis.fetch;
+  private readonly operatorTimeoutMs: number;
+  private readonly defaultDecimals?: number;
 
   /**
    * Constructs a `ClearingEvmScheme` server.
-   * When called with no arguments (or empty options), initializes from `CLEARING_CANONICAL_DEPLOYMENTS`.
+   * When called with no arguments (or without explicit `deployment`/`deployments`), lazily resolves
+   * deployments via `GET /v1/deployment` against `CLEARING_CANONICAL_OPERATOR_URLS` on first async use.
    *
-   * @param config - Optional custom deployment (`ClearingServerDeployment`) or `{ deployment }` / `{ deployments }` options
+   * @param config - Optional custom deployment (`ClearingServerDeployment`) or `ClearingServerOptions`
    */
   constructor(config?: ClearingServerDeployment | ClearingServerOptions) {
     const options = config !== undefined && "network" in config ? { deployment: config } : config;
-    const rawDeployments = collectDeployments(options, "clearing server");
-
-    this.deployments = new Map();
-    for (const [network, rawDeployment] of rawDeployments) {
-      if (this.deployments.has(network)) {
-        throw new Error("clearing server: duplicate deployment for network");
-      }
-      const validated = validateDeployment(rawDeployment);
-      const resolvedDecimals = resolveClearingDecimals(
-        validated,
-        rawDeployment.decimals,
-        "clearing server",
-      );
-      this.deployments.set(network, {
-        deployment: validated,
-        decimals: resolvedDecimals,
-      });
+    const operatorTimeoutMs = options?.operatorTimeoutMs ?? CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS;
+    if (!isValidTimeoutMs(operatorTimeoutMs)) {
+      throw new Error("clearing server: invalid operatorTimeoutMs");
     }
+    this.operatorTimeoutMs = operatorTimeoutMs;
+    this.fetchFn = options?.fetch;
+    this.defaultDecimals = options?.decimals;
+    this.deployments = new Map();
+    this.lazyOperatorUrls = new Map();
+    this.pendingDeployments = new Map();
 
-    if (this.deployments.size === 0) {
-      throw new Error("clearing server: no deployments");
+    const hasExplicitDeployments =
+      options?.deployment !== undefined || options?.deployments !== undefined;
+    if (hasExplicitDeployments) {
+      const rawDeployments = collectDeployments(options, "clearing server");
+      if (options?.operatorUrl !== undefined && rawDeployments.length > 1) {
+        throw new Error(
+          "clearing server: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
+        );
+      }
+      for (const [network, rawDeployment] of rawDeployments) {
+        if (this.deployments.has(network)) {
+          throw new Error("clearing server: duplicate deployment for network");
+        }
+        const validated = validateDeployment(
+          options?.operatorUrl !== undefined
+            ? { ...rawDeployment, operatorUrl: options.operatorUrl }
+            : rawDeployment,
+        );
+        const resolvedDecimals = resolveClearingDecimals(
+          validated,
+          rawDeployment.decimals ?? options?.decimals,
+          "clearing server",
+        );
+        this.deployments.set(network, {
+          deployment: validated,
+          decimals: resolvedDecimals,
+        });
+      }
+      if (this.deployments.size === 0) {
+        throw new Error("clearing server: no deployments");
+      }
+    } else {
+      const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
+        (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
+      );
+      if (options?.operatorUrl !== undefined && canonicalEntries.length > 1) {
+        throw new Error(
+          "clearing server: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
+        );
+      }
+      const overrideUrl =
+        options?.operatorUrl !== undefined ? normalizeOperatorUrl(options.operatorUrl) : undefined;
+      for (const [network, canonicalUrl] of canonicalEntries) {
+        this.lazyOperatorUrls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
+      }
+      if (this.lazyOperatorUrls.size === 0) {
+        throw new Error("clearing server: no deployments");
+      }
     }
 
     this.schemeHooks = {
@@ -117,7 +184,9 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
           return;
         }
         try {
-          const entry = this.deployments.get(ctx.requirements.network);
+          const entry = await this.ensureDeployment(ctx.requirements.network).catch(
+            () => undefined,
+          );
           if (
             !entry ||
             ctx.requirements.scheme !== CLEARING_SCHEME ||
@@ -187,8 +256,13 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
    */
   getAssetDecimals(asset: string, network: Network): number | undefined {
     const entry = this.deployments.get(network);
-    if (entry && asset.toLowerCase() === entry.deployment.asset.toLowerCase()) {
-      return entry.decimals;
+    if (entry) {
+      return asset.toLowerCase() === entry.deployment.asset.toLowerCase()
+        ? entry.decimals
+        : undefined;
+    }
+    if (this.lazyOperatorUrls.has(network)) {
+      return findDefaultAsset(asset, network)?.decimals;
     }
     return undefined;
   }
@@ -201,10 +275,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
    * @returns Validated `AssetAmount` in atomic base units
    */
   async parsePrice(price: Price, network: Network): Promise<AssetAmount> {
-    const entry = this.deployments.get(network);
-    if (!entry) {
-      throw new Error("clearing server: network is not a pinned deployment's");
-    }
+    const entry = await this.ensureDeployment(network);
     if (price == null) {
       throw new Error("clearing server: price is required");
     }
@@ -224,7 +295,9 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
 
   /**
    * Validates that the facilitator's `/supported` kind carries valid `operator` and `feeAccount`
-   * matching the server's pinned deployment for `network`.
+   * matching the server's pinned deployment for `network` (or valid non-zero addresses when
+   * `network` is configured for lazy discovery, with exact pinning enforced in
+   * `enhancePaymentRequirements` and `onAfterSettle`).
    *
    * @param network - CAIP-2 network identifier
    * @param supportedKind - Kind advertised by the facilitator
@@ -237,10 +310,17 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
     _: string[],
   ): string | void {
     const entry = this.deployments.get(network);
-    if (!entry) {
+    if (entry) {
+      const parsed = this.parseFacilitatorExtra(entry.deployment, supportedKind.extra);
+      if (typeof parsed === "string") {
+        return parsed;
+      }
+      return;
+    }
+    if (!this.lazyOperatorUrls.has(network)) {
       return `clearing server is not configured for ${network}`;
     }
-    const parsed = this.parseFacilitatorExtra(entry.deployment, supportedKind.extra);
+    const parsed = this.parseFacilitatorExtra(undefined, supportedKind.extra);
     if (typeof parsed === "string") {
       return parsed;
     }
@@ -260,10 +340,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
     supportedKind: SupportedKind,
     _: string[],
   ): Promise<PaymentRequirements> {
-    const entry = this.deployments.get(requirements.network);
-    if (!entry) {
-      throw new Error("clearing server: network is not a pinned deployment's");
-    }
+    const entry = await this.ensureDeployment(requirements.network);
     const parsed = this.parseFacilitatorExtra(entry.deployment, supportedKind.extra);
     if (typeof parsed === "string") {
       throw new Error(`clearing server: ${parsed}`);
@@ -282,14 +359,55 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Validates, canonicalizes, and pins facilitator `/supported` extra fields against `deployment`.
+   * Returns the pinned deployment entry for `network`, lazily fetching `GET /v1/deployment`
+   * once from the configured operator URL if not yet resolved.
    *
-   * @param deployment - Pinned deployment for the target network
+   * @param network - CAIP-2 EVM network identifier
+   * @returns Pinned `ServerDeploymentEntry`
+   */
+  private async ensureDeployment(network: Network): Promise<ServerDeploymentEntry> {
+    const existing = this.deployments.get(network);
+    if (existing) {
+      return existing;
+    }
+    const operatorUrl = this.lazyOperatorUrls.get(network);
+    if (!operatorUrl) {
+      throw new Error("clearing server: network is not a pinned deployment's");
+    }
+    let pending = this.pendingDeployments.get(network);
+    if (!pending) {
+      pending = fetchClearingDeployment(network, {
+        operatorUrl,
+        fetch: this.fetchFn,
+        timeoutMs: this.operatorTimeoutMs,
+      })
+        .then(deployment => {
+          const decimals = resolveClearingDecimals(
+            deployment,
+            this.defaultDecimals,
+            "clearing server",
+          );
+          const entry: ServerDeploymentEntry = { deployment, decimals };
+          this.deployments.set(network, entry);
+          return entry;
+        })
+        .finally(() => {
+          this.pendingDeployments.delete(network);
+        });
+      this.pendingDeployments.set(network, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * Validates, canonicalizes, and optionally pins facilitator `/supported` extra fields against `deployment`.
+   *
+   * @param deployment - Pinned deployment for the target network, or `undefined` before lazy resolution
    * @param extra - Candidate `SupportedKind.extra`
    * @returns Canonical `{ operator, feeAccount }` or an error message string
    */
   private parseFacilitatorExtra(
-    deployment: ResolvedClearingDeployment,
+    deployment: ResolvedClearingDeployment | undefined,
     extra: unknown,
   ): { operator: `0x${string}`; feeAccount: `0x${string}` } | string {
     if (!isRecord(extra)) {
@@ -307,8 +425,9 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
       return "clearing facilitator /supported extra.operator and feeAccount must be non-zero addresses";
     }
     if (
-      operator.toLowerCase() !== deployment.operator.toLowerCase() ||
-      feeAccount.toLowerCase() !== deployment.feeAccount.toLowerCase()
+      deployment &&
+      (operator.toLowerCase() !== deployment.operator.toLowerCase() ||
+        feeAccount.toLowerCase() !== deployment.feeAccount.toLowerCase())
     ) {
       return "clearing facilitator /supported extra does not match the server's pinned deployment";
     }
