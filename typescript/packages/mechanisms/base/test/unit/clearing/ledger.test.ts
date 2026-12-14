@@ -13,7 +13,6 @@ import {
   CLEARING_CANONICAL_DEPLOYMENTS,
   CLEARING_KEY_HEADER,
   CLEARING_MAX_U64,
-  CLEARING_REFUSAL_HEADER,
 } from "../../../src/clearing/constants";
 import { ClearingOperatorError } from "../../../src/clearing/operator";
 import { deploymentId } from "../../../src/clearing/signature";
@@ -27,6 +26,17 @@ const APPROVE_HASH = ("0x" + "aa".repeat(32)) as Hex;
 const DEPOSIT_HASH = ("0x" + "bb".repeat(32)) as Hex;
 const CLAIM_HASH = ("0x" + "cc".repeat(32)) as Hex;
 const PROOF = ("0x" + "12".repeat(64)) as Hex;
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...extraHeaders },
+  });
+}
 
 function createMockClients(opts?: { revertOnHash?: Hex }) {
   const writes: Array<{
@@ -100,17 +110,14 @@ describe("clearing client ledger helpers", () => {
       expect(url).toBe(`${CANONICAL.operatorUrl}/v1/accounts/${PAYER.address}`);
       const headers = new Headers(init?.headers);
       seenHeaders.key = headers.get(CLEARING_KEY_HEADER);
-      return new Response(
-        JSON.stringify({
-          open: {
-            epoch: "12",
-            spendable: "5000000",
-            received: "250000",
-            deploymentId: DEPLOYMENT_ID,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return jsonResponse({
+        open: {
+          epoch: "12",
+          spendable: "5000000",
+          received: "250000",
+          deploymentId: DEPLOYMENT_ID,
+        },
+      });
     });
 
     const scheme = new ClearingEvmScheme(PAYER, {
@@ -134,19 +141,15 @@ describe("clearing client ledger helpers", () => {
     let accountReads = 0;
     const fetchMock: typeof fetch = vi.fn(async () => {
       accountReads += 1;
-      // 1st read: before deposit (1_000_000); 2nd read: still 1_000_000; 3rd read: 2_500_000
       const spendable = accountReads < 3 ? "1000000" : "2500000";
-      return new Response(
-        JSON.stringify({
-          open: {
-            epoch: "12",
-            spendable,
-            received: "0",
-            deploymentId: DEPLOYMENT_ID,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return jsonResponse({
+        open: {
+          epoch: "12",
+          spendable,
+          received: "0",
+          deploymentId: DEPLOYMENT_ID,
+        },
+      });
     });
 
     const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
@@ -215,29 +218,26 @@ describe("clearing client ledger helpers", () => {
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
       if (url.endsWith(`/v1/accounts/${PAYER.address}`)) {
-        return new Response(
-          JSON.stringify({
-            open: {
-              epoch: "15",
-              spendable: "3000000",
-              received: "0",
-              deploymentId: DEPLOYMENT_ID,
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return jsonResponse({
+          open: {
+            epoch: "15",
+            spendable: "3000000",
+            received: "0",
+            deploymentId: DEPLOYMENT_ID,
+          },
+        });
       }
       if (url.endsWith("/v1/withdrawals") && init?.method === "POST") {
         capturedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: "wd-1",
             epoch: "15",
             account: PAYER.address,
-            status: "pending",
-            released: "0",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
+            status: "requested",
+            released: null,
+          },
+          201,
         );
       }
       if (url.endsWith("/v1/withdrawals/wd-1")) {
@@ -245,35 +245,33 @@ describe("clearing client ledger helpers", () => {
         if (withdrawalPolls === 1) {
           return new Response("busy", { status: 503 });
         }
-        return new Response(
-          JSON.stringify({
+        if (withdrawalPolls === 2) {
+          return jsonResponse({
             id: "wd-1",
             epoch: "15",
             account: PAYER.address,
-            status: "ready",
-            released: "3000000",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+            status: "cut",
+            released: null,
+          });
+        }
+        return jsonResponse({
+          id: "wd-1",
+          epoch: "15",
+          account: PAYER.address,
+          status: "ready",
+          released: "3000000",
+        });
       }
       if (url.endsWith(`/v1/epochs/15/payouts/${PAYER.address}`)) {
         payoutPolls += 1;
         if (payoutPolls === 1) {
-          return new Response(JSON.stringify({ error: { code: "unknown_epoch" } }), {
-            status: 404,
-            headers: {
-              "Content-Type": "application/json",
-              [CLEARING_REFUSAL_HEADER]: "true",
-            },
-          });
+          return jsonResponse({ error: { code: "unknown_epoch", message: "not yet" } }, 404);
         }
-        return new Response(
-          JSON.stringify({
-            epoch: "15",
-            proof: PROOF,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return jsonResponse({
+          epoch: 15,
+          index: 7402,
+          proof: PROOF,
+        });
       }
       return new Response("not found", { status: 404 });
     });
@@ -302,7 +300,6 @@ describe("clearing client ledger helpers", () => {
         tag: "0",
       },
     });
-    // Verify the EIP-712 signature recovers to PAYER for amount = CLEARING_MAX_U64
     const td = buildWithdrawalTypedData(CANONICAL, {
       epoch: 15n,
       account: PAYER.address,
@@ -322,56 +319,51 @@ describe("clearing client ledger helpers", () => {
         args: [15n, PROOF],
       },
     ]);
-    expect(withdrawalPolls).toBe(2);
+    expect(withdrawalPolls).toBe(3);
     expect(payoutPolls).toBe(2);
   });
 
-  it("withdraws a specific amount and rejects zero/insufficient spendable or terminal failures", async () => {
+  it("withdraws a specific amount and rejects zero/insufficient spendable, invalid status, or no_payout", async () => {
     let spendable = "1000000";
     let withdrawalStatus = "ready";
-    let released = "500000";
+    let released: string | null = "500000";
+    let payoutNoPayout = false;
     let capturedBody: Record<string, unknown> | undefined;
 
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
       if (url.endsWith(`/v1/accounts/${PAYER.address}`)) {
-        return new Response(
-          JSON.stringify({
-            open: { epoch: "20", spendable, received: "0", deploymentId: DEPLOYMENT_ID },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return jsonResponse({
+          open: { epoch: "20", spendable, received: "0", deploymentId: DEPLOYMENT_ID },
+        });
       }
       if (url.endsWith("/v1/withdrawals") && init?.method === "POST") {
         capturedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: "wd-2",
             epoch: "20",
             account: PAYER.address,
             status: withdrawalStatus,
             released,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
+          },
+          201,
         );
       }
       if (url.endsWith("/v1/withdrawals/wd-2")) {
-        return new Response(
-          JSON.stringify({
-            id: "wd-2",
-            epoch: "20",
-            account: PAYER.address,
-            status: "rejected",
-            released: "0",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return jsonResponse({
+          id: "wd-2",
+          epoch: "20",
+          account: PAYER.address,
+          status: "unexpected_status",
+          released: null,
+        });
       }
       if (url.endsWith(`/v1/epochs/20/payouts/${PAYER.address}`)) {
-        return new Response(JSON.stringify({ epoch: "20", proof: PROOF }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        if (payoutNoPayout) {
+          return jsonResponse({ error: { code: "no_payout", message: "no payout" } }, 404);
+        }
+        return jsonResponse({ epoch: 20, index: 1, proof: PROOF });
       }
       return new Response("not found", { status: 404 });
     });
@@ -395,41 +387,51 @@ describe("clearing client ledger helpers", () => {
       },
     });
 
-    // Insufficient spendable balance
     await expect(
       scheme.withdraw(NETWORK, "$2.00", { walletClient, publicClient, pollIntervalMs: 1 }),
     ).rejects.toThrow(/spendable/);
 
-    // Zero spendable balance
     spendable = "0";
     await expect(
       scheme.withdraw(NETWORK, "all", { walletClient, publicClient, pollIntervalMs: 1 }),
     ).rejects.toThrow(/spendable balance is zero/);
 
-    // Terminal failure status during polling
     spendable = "1000000";
-    withdrawalStatus = "pending";
+    withdrawalStatus = "requested";
+    released = null;
     await expect(
       scheme.withdraw(NETWORK, "all", { walletClient, publicClient, pollIntervalMs: 1 }),
-    ).rejects.toThrow(/ended in status rejected/);
+    ).rejects.toBeInstanceOf(ClearingOperatorError);
 
-    // Released zero
     withdrawalStatus = "ready";
     released = "0";
     await expect(
       scheme.withdraw(NETWORK, "all", { walletClient, publicClient, pollIntervalMs: 1 }),
     ).rejects.toThrow(/released zero/);
+
+    released = "500000";
+    payoutNoPayout = true;
+    await expect(
+      scheme.withdraw(NETWORK, "all", { walletClient, publicClient, pollIntervalMs: 1 }),
+    ).rejects.toMatchObject({ code: "no_payout", status: 404 });
   });
 
   it("surfaces malformed operator responses as ClearingOperatorError", async () => {
-    const fetchMock: typeof fetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ wrong: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-    );
+    const fetchMock: typeof fetch = vi.fn(async () => jsonResponse({ wrong: true }));
     const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
     await expect(scheme.getAccount(NETWORK)).rejects.toBeInstanceOf(ClearingOperatorError);
+  });
+
+  it("rejects out-of-range pollIntervalMs values", async () => {
+    const scheme = new ClearingEvmScheme(PAYER, { fetch: vi.fn() });
+    const { walletClient, publicClient } = createMockClients();
+    await expect(
+      scheme.deposit(NETWORK, "$1", {
+        walletClient,
+        publicClient,
+        waitForSpendable: false,
+        pollIntervalMs: 2_147_483_648,
+      }),
+    ).rejects.toThrow(/pollIntervalMs/);
   });
 });

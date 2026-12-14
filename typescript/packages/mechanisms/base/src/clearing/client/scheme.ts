@@ -7,11 +7,9 @@ import type {
   SchemeClientHooks,
   SchemeNetworkClient,
 } from "@x402/core/types";
-import { bytesToHex, hexToBytes } from "viem";
 import { findDefaultAsset } from "@x402/evm";
 import type { ClientEvmSigner } from "@x402/evm";
 import {
-  CLEARING_CANONICAL_DEPLOYMENTS,
   CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_EMPTY_ROOT,
@@ -25,6 +23,7 @@ import { ClearingOperatorClient, isValidTimeoutMs } from "../operator";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   buildStateTypedData,
+  collectDeployments,
   deploymentId,
   recoverStateSigner,
   validateDeployment,
@@ -47,8 +46,8 @@ import {
   computeClearingFee,
   decodePayRequestPayload,
   isZeroAddress,
+  normalizeSignerSignature,
   parseStrictAddress,
-  validateSignatureBytes,
 } from "../types";
 import {
   type CountersignedState,
@@ -436,33 +435,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     this.localSigning = options?.localSigning ?? true;
     this.onReceiptError = options?.onReceiptError;
 
-    const rawDeployments: Array<[Network, ClearingDeployment]> = [];
-    if (options?.deployment === undefined && options?.deployments === undefined) {
-      for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
-        [Network, ResolvedClearingDeployment | undefined]
-      >) {
-        if (canonical) {
-          rawDeployments.push([network, canonical]);
-        }
-      }
-    } else {
-      if (options.deployment) {
-        rawDeployments.push([options.deployment.network, options.deployment]);
-      }
-      if (options.deployments) {
-        for (const [network, rawDeployment] of Object.entries(options.deployments) as Array<
-          [Network, ClearingDeployment | undefined]
-        >) {
-          if (!rawDeployment) {
-            continue;
-          }
-          if (rawDeployment.network !== network) {
-            throw new Error("clearing client: a deployment is keyed by another network");
-          }
-          rawDeployments.push([network, rawDeployment]);
-        }
-      }
-    }
+    const rawDeployments = collectDeployments(options, "clearing client");
     if (options?.operatorUrl !== undefined && rawDeployments.length > 1) {
       throw new Error(
         "clearing client: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
@@ -513,7 +486,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
           this.deployments,
           this.payer,
         );
-        const account = this.accounts.get(deployment.network)!;
+        const account = this.requireAccount(deployment.network);
         const req = decodePayRequestPayload(ctx.paymentPayload.payload);
         const digest = payRequestDigest(req);
 
@@ -692,7 +665,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       amount,
       ...options,
     });
-    account.cached = null;
+    await this.withAccountLock(account, async () => {
+      account.cached = null;
+    });
     return result;
   }
 
@@ -718,7 +693,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       amountOrAll,
       ...options,
     });
-    account.cached = null;
+    await this.withAccountLock(account, async () => {
+      account.cached = null;
+    });
     return result;
   }
 
@@ -752,7 +729,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       throw new Error("clearing client: amount and fee exceed maxAmountPerPayment");
     }
 
-    const account = this.accounts.get(deployment.network)!;
+    const account = this.requireAccount(deployment.network);
     return this.withAccountLock(account, async () => {
       if (account.pending !== null && account.phase === "inFlight") {
         const elapsedMs = Date.now() - account.sinceMs;
@@ -996,14 +973,15 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       message: { ...typedData.message },
     });
 
-    if (typeof rawSig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(rawSig)) {
+    let sig: `0x${string}`;
+    try {
+      sig = normalizeSignerSignature(
+        rawSig,
+        "clearing client: the signer's signature does not recover to it",
+      );
+    } catch {
       throw new Error("clearing client: the signer's signature does not recover to it");
     }
-    const bytes = hexToBytes(rawSig as `0x${string}`);
-    if (bytes[64] === 0 || bytes[64] === 1) {
-      bytes[64] += 27;
-    }
-    const sig = bytesToHex(bytes);
     let recovered: `0x${string}`;
     try {
       recovered = await recoverStateSigner(deployment, state, sig);

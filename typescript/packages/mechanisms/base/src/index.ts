@@ -44,5 +44,6 @@ export type {
   ClearingPayload,
   ClearingPayout,
   ClearingWithdrawal,
+  ClearingWithdrawalStatus,
   ResolvedClearingDeployment,
 } from "./clearing/types";

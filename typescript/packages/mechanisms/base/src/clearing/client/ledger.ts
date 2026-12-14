@@ -1,12 +1,9 @@
 import type { Money } from "@x402/core/types";
-import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
-import { findDefaultAsset, type ClientEvmSigner } from "@x402/evm";
+import type { ClientEvmSigner } from "@x402/evm";
 import {
-  bytesToHex,
   createPublicClient,
   createWalletClient,
   defineChain,
-  hexToBytes,
   http,
   parseAbi,
   type Chain,
@@ -16,14 +13,13 @@ import {
 } from "viem";
 import { base, baseSepolia } from "viem/chains";
 import {
-  CLEARING_DOMAIN_NAME,
-  CLEARING_DOMAIN_VERSION,
+  CLEARING_MAX_TIMEOUT_MS,
   CLEARING_MAX_U64,
   CLEARING_WITHDRAWAL_PRIMARY_TYPE,
   CLEARING_WITHDRAWAL_TYPES,
 } from "../constants";
 import { ClearingOperatorClient, ClearingOperatorError } from "../operator";
-import { deploymentChainId } from "../signature";
+import { buildClearingDomain, deploymentChainId, resolveClearingDecimals } from "../signature";
 import {
   type ClearingAccountView,
   type ClearingDeployment,
@@ -31,8 +27,9 @@ import {
   type ClearingWithdrawal,
   type ClearingWithdrawalRequest,
   type ResolvedClearingDeployment,
+  normalizeSignerSignature,
+  parseClearingMoneyUnits,
   parseStrictAddress,
-  validateSignatureBytes,
 } from "../types";
 
 const ERC20_APPROVE_ABI = parseAbi([
@@ -44,13 +41,6 @@ const SETTLEMENT_WITHDRAW_PAYOUT_ABI = parseAbi([
 ]);
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
-const TERMINAL_WITHDRAWAL_FAILURE_STATUSES = new Set([
-  "failed",
-  "rejected",
-  "cancelled",
-  "canceled",
-  "expired",
-]);
 
 const KNOWN_CHAINS: ReadonlyMap<bigint, Chain> = new Map<bigint, Chain>([
   [8453n, base],
@@ -155,33 +145,12 @@ export interface WithdrawClearingParams extends ClearingWithdrawOptions {
  * @returns True when `signer` is a viem `LocalAccount`
  */
 function isLocalAccount(signer: ClientEvmSigner): signer is ClientEvmSigner & LocalAccount {
-  const candidate = signer as unknown as { type?: unknown; signTransaction?: unknown };
-  return candidate.type === "local" && typeof candidate.signTransaction === "function";
-}
-
-/**
- * Resolves token decimals for a clearing deployment, rejecting conflicting overrides.
- *
- * @param deployment - Pinned clearing deployment
- * @param decimalsOverride - Optional caller-supplied decimals override
- * @returns Token decimal precision
- */
-function resolveLedgerDecimals(deployment: ClearingDeployment, decimalsOverride?: number): number {
-  const known = findDefaultAsset(deployment.asset, deployment.network);
-  if (
-    known !== undefined &&
-    decimalsOverride !== undefined &&
-    decimalsOverride !== known.decimals
-  ) {
-    throw new Error(
-      `clearing ledger: decimals (${decimalsOverride}) disagrees with known asset (${known.decimals})`,
-    );
-  }
-  const resolved = decimalsOverride ?? known?.decimals;
-  if (resolved === undefined || !Number.isInteger(resolved) || resolved < 0 || resolved > 18) {
-    throw new Error("clearing ledger: decimals must be provided for non-default assets");
-  }
-  return resolved;
+  return (
+    "type" in signer &&
+    signer.type === "local" &&
+    "signTransaction" in signer &&
+    typeof signer.signTransaction === "function"
+  );
 }
 
 /**
@@ -192,19 +161,10 @@ function resolveLedgerDecimals(deployment: ClearingDeployment, decimalsOverride?
  * @returns Positive atomic amount within `[1, 2^64 - 1]`
  */
 export function parseClearingLedgerAmount(amount: Money | bigint, decimals: number): bigint {
-  let atomic: bigint;
-  if (typeof amount === "bigint") {
-    atomic = amount;
-  } else {
-    const { amount: decimalStr, symbol } = parseMoney(amount);
-    if (symbol !== undefined && symbol !== "USDC") {
-      throw new Error("clearing ledger: amount must be in USD or USDC");
-    }
-    if ((decimalStr.split(".")[1] ?? "").length > decimals) {
-      throw new Error(`clearing ledger: amount has more than ${decimals} decimal places`);
-    }
-    atomic = BigInt(convertToTokenAmount(decimalStr, decimals));
-  }
+  const atomic =
+    typeof amount === "bigint"
+      ? amount
+      : BigInt(parseClearingMoneyUnits(amount, decimals, "clearing ledger", "amount"));
   if (atomic <= 0n) {
     throw new Error("clearing ledger: amount must be greater than zero");
   }
@@ -250,16 +210,8 @@ export function buildWithdrawalTypedData(
     tag: bigint;
   };
 } {
-  const chainIdBig = deploymentChainId(deployment.network);
-  const chainId = chainIdBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(chainIdBig) : chainIdBig;
   return {
-    domain: {
-      name: CLEARING_DOMAIN_NAME,
-      version: CLEARING_DOMAIN_VERSION,
-      chainId,
-      verifyingContract: deployment.settlement,
-      salt: deployment.salt,
-    },
+    domain: buildClearingDomain(deployment),
     types: CLEARING_WITHDRAWAL_TYPES,
     primaryType: CLEARING_WITHDRAWAL_PRIMARY_TYPE,
     message,
@@ -317,6 +269,7 @@ function resolveClients(
 } {
   const rpcUrl = options.rpcUrl?.trim() || undefined;
   const chain = resolveChain(deployment, options.chain, rpcUrl);
+  const effectiveRpcUrl = rpcUrl ?? chain?.rpcUrls.default.http[0];
 
   let walletClient: ClearingWalletClient;
   if (options.walletClient) {
@@ -328,7 +281,6 @@ function resolveClients(
         "clearing ledger: walletClient or a viem LocalAccount (via signer or options.account) is required",
       );
     }
-    const effectiveRpcUrl = rpcUrl ?? chain?.rpcUrls.default.http[0];
     if (!effectiveRpcUrl) {
       throw new Error("clearing ledger: rpcUrl or walletClient is required");
     }
@@ -343,7 +295,6 @@ function resolveClients(
   if (options.publicClient) {
     publicClient = options.publicClient as ClearingPublicClient;
   } else {
-    const effectiveRpcUrl = rpcUrl ?? chain?.rpcUrls.default.http[0];
     if (!effectiveRpcUrl) {
       throw new Error("clearing ledger: publicClient or rpcUrl is required");
     }
@@ -381,50 +332,83 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * Waits for an onchain transaction receipt and throws if the transaction reverted.
+ * Submits a contract write transaction, awaits its receipt, and throws if it reverted.
  *
- * @param publicClient - Public client used to await the receipt
- * @param hash - Transaction hash
+ * @param clients - Resolved public/wallet clients and optional chain
+ * @param clients.publicClient - Public client used to await the receipt
+ * @param clients.walletClient - Wallet client used to submit the transaction
+ * @param clients.chain - Optional fallback chain
+ * @param request - Contract write parameters
+ * @param request.address - Target contract address
+ * @param request.abi - Target contract ABI
+ * @param request.functionName - Contract function name
+ * @param request.args - Optional contract function arguments
  * @returns Confirmed transaction hash
  */
-async function confirmTransaction(
-  publicClient: ClearingPublicClient,
-  hash: `0x${string}`,
+async function writeAndConfirm(
+  clients: {
+    publicClient: ClearingPublicClient;
+    walletClient: ClearingWalletClient;
+    chain?: Chain;
+  },
+  request: {
+    address: `0x${string}`;
+    abi: readonly unknown[];
+    functionName: string;
+    args?: readonly unknown[];
+  },
 ): Promise<`0x${string}`> {
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  const resolvedChain = clients.walletClient.chain ?? clients.chain;
+  const hash = await clients.walletClient.writeContract({
+    ...(clients.walletClient.account !== undefined
+      ? { account: clients.walletClient.account }
+      : {}),
+    ...(resolvedChain !== undefined ? { chain: resolvedChain } : {}),
+    ...request,
+  });
+  const receipt = await clients.publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") {
     throw new Error(`clearing ledger: transaction ${hash} reverted`);
   }
   return hash;
 }
 
+const MAX_TRANSIENT_BACKOFF_MS = 60_000;
+
 /**
- * Normalizes and validates a 65-byte ECDSA signature returned by `ClientEvmSigner.signTypedData`.
+ * Computes the retry delay for transient operator failures with capped exponential backoff
+ * and `Retry-After` support.
  *
- * @param rawSig - Raw signature string
- * @returns Canonical 65-byte signature hex string
+ * @param pollIntervalMs - Base poll interval in milliseconds
+ * @param consecutiveFailures - Number of consecutive transient failures
+ * @param err - Caught error
+ * @returns Delay in milliseconds bounded by `CLEARING_MAX_TIMEOUT_MS`
  */
-function normalizeSignature(rawSig: unknown): `0x${string}` {
-  if (typeof rawSig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(rawSig)) {
-    throw new Error("clearing ledger: signer returned an invalid signature");
-  }
-  const bytes = hexToBytes(rawSig as `0x${string}`);
-  if (bytes[64] === 0 || bytes[64] === 1) {
-    bytes[64] += 27;
-  }
-  validateSignatureBytes(bytes);
-  return bytesToHex(bytes);
+function transientRetryDelayMs(
+  pollIntervalMs: number,
+  consecutiveFailures: number,
+  err: unknown,
+): number {
+  const backoffMs = Math.min(
+    MAX_TRANSIENT_BACKOFF_MS,
+    pollIntervalMs * 2 ** Math.min(consecutiveFailures - 1, 4),
+  );
+  const retryAfterMs =
+    err instanceof ClearingOperatorError && err.retryAfterSeconds !== undefined
+      ? err.retryAfterSeconds * 1000
+      : 0;
+  return Math.min(CLEARING_MAX_TIMEOUT_MS, Math.max(backoffMs, retryAfterMs));
 }
 
 /**
- * Resolves a validated positive polling interval in milliseconds.
+ * Resolves and validates a polling interval in milliseconds.
  *
  * @param pollIntervalMs - Optional caller-supplied poll interval
  * @returns Validated poll interval in milliseconds
  */
 function resolvePollIntervalMs(pollIntervalMs?: number): number {
   const interval = pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  if (!Number.isFinite(interval) || interval < 0) {
+  if (!Number.isFinite(interval) || interval < 0 || interval > CLEARING_MAX_TIMEOUT_MS) {
     throw new Error("clearing ledger: pollIntervalMs must be a non-negative number");
   }
   return interval;
@@ -458,15 +442,11 @@ export async function depositClearing(
   params: DepositClearingParams,
 ): Promise<ClearingDepositResult> {
   const payer = parseStrictAddress(params.signer.address);
-  const decimals = resolveLedgerDecimals(params.deployment, params.decimals);
+  const decimals = resolveClearingDecimals(params.deployment, params.decimals, "clearing ledger");
   const atomicAmount = parseClearingLedgerAmount(params.amount, decimals);
   const waitForSpendable = params.waitForSpendable ?? true;
   const pollIntervalMs = resolvePollIntervalMs(params.pollIntervalMs);
-  const { publicClient, walletClient, chain } = resolveClients(
-    params.deployment,
-    params.signer,
-    params,
-  );
+  const clients = resolveClients(params.deployment, params.signer, params);
 
   let targetSpendable: bigint | undefined;
   if (waitForSpendable) {
@@ -474,34 +454,21 @@ export async function depositClearing(
     targetSpendable = BigInt(before.spendable) + atomicAmount;
   }
 
-  const writeBase = {
-    ...(walletClient.account !== undefined ? { account: walletClient.account } : {}),
-    ...(walletClient.chain !== undefined
-      ? { chain: walletClient.chain }
-      : chain !== undefined
-        ? { chain }
-        : {}),
-  };
-
-  const approveTxHash = await walletClient.writeContract({
-    ...writeBase,
+  const approveTxHash = await writeAndConfirm(clients, {
     address: params.deployment.asset,
     abi: ERC20_APPROVE_ABI,
     functionName: "approve",
     args: [params.deployment.settlement, atomicAmount],
   });
-  await confirmTransaction(publicClient, approveTxHash);
 
-  const depositTxHash = await walletClient.writeContract({
-    ...writeBase,
+  const depositTxHash = await writeAndConfirm(clients, {
     address: params.deployment.settlement,
     abi: SETTLEMENT_DEPOSIT_ABI,
     functionName: "deposit",
     args: [atomicAmount],
   });
-  await confirmTransaction(publicClient, depositTxHash);
 
-  if (!waitForSpendable || targetSpendable === undefined) {
+  if (targetSpendable === undefined) {
     return {
       amount: atomicAmount,
       approveTxHash,
@@ -539,16 +506,14 @@ async function waitForWithdrawalReady(
   pollIntervalMs: number,
   signal?: AbortSignal,
 ): Promise<ClearingWithdrawal> {
+  let transientFailures = 0;
   for (;;) {
+    let delayMs = pollIntervalMs;
     try {
       const withdrawal = await operator.getWithdrawal(withdrawalId, signal);
+      transientFailures = 0;
       if (withdrawal.status === "ready") {
         return withdrawal;
-      }
-      if (TERMINAL_WITHDRAWAL_FAILURE_STATUSES.has(withdrawal.status.toLowerCase())) {
-        throw new Error(
-          `clearing ledger: withdrawal ${withdrawalId} ended in status ${withdrawal.status}`,
-        );
       }
     } catch (err) {
       const retryable =
@@ -557,8 +522,10 @@ async function waitForWithdrawalReady(
       if (!retryable) {
         throw err;
       }
+      transientFailures += 1;
+      delayMs = transientRetryDelayMs(pollIntervalMs, transientFailures, err);
     }
-    await sleepWithSignal(pollIntervalMs, signal);
+    await sleepWithSignal(delayMs, signal);
   }
 }
 
@@ -579,21 +546,27 @@ async function waitForPayout(
   pollIntervalMs: number,
   signal?: AbortSignal,
 ): Promise<ClearingPayout> {
+  let transientFailures = 0;
   for (;;) {
+    let delayMs = pollIntervalMs;
     try {
       return await operator.getPayout(epoch, account, signal);
     } catch (err) {
-      const retryable =
+      const isTransientError =
         err instanceof ClearingOperatorError &&
-        (err.code === "transport_error" ||
-          err.code === "unknown_epoch" ||
-          err.status === 503 ||
-          err.status === 404);
-      if (!retryable) {
+        (err.code === "transport_error" || err.status === 503);
+      const isPendingEpoch = err instanceof ClearingOperatorError && err.code === "unknown_epoch";
+      if (!isTransientError && !isPendingEpoch) {
         throw err;
       }
+      if (isTransientError) {
+        transientFailures += 1;
+        delayMs = transientRetryDelayMs(pollIntervalMs, transientFailures, err);
+      } else {
+        transientFailures = 0;
+      }
     }
-    await sleepWithSignal(pollIntervalMs, signal);
+    await sleepWithSignal(delayMs, signal);
   }
 }
 
@@ -621,14 +594,10 @@ export async function withdrawClearing(
     ? CLEARING_MAX_U64
     : parseClearingLedgerAmount(
         params.amountOrAll,
-        resolveLedgerDecimals(params.deployment, params.decimals),
+        resolveClearingDecimals(params.deployment, params.decimals, "clearing ledger"),
       );
 
-  const { publicClient, walletClient, chain } = resolveClients(
-    params.deployment,
-    params.signer,
-    params,
-  );
+  const clients = resolveClients(params.deployment, params.signer, params);
 
   const open = await params.operator.getAccount(payer, params.signal);
   const spendable = BigInt(open.spendable);
@@ -653,30 +622,23 @@ export async function withdrawClearing(
     primaryType: typedData.primaryType,
     message: { ...typedData.message },
   });
-  const signature = normalizeSignature(rawSig);
+  const signature = normalizeSignerSignature(
+    rawSig,
+    "clearing ledger: signer returned an invalid signature",
+  );
 
-  const requestBody: ClearingWithdrawalRequest = withdrawAll
-    ? {
-        account: payer,
-        withdrawal: {
-          action: "all",
-          deployment: open.deploymentId,
-          epoch: open.epoch,
-          tag: tag.toString(),
-        },
-        signature,
-      }
-    : {
-        account: payer,
-        withdrawal: {
-          action: "amount",
-          deployment: open.deploymentId,
-          amount: amount.toString(),
-          epoch: open.epoch,
-          tag: tag.toString(),
-        },
-        signature,
-      };
+  const baseWithdrawal = {
+    deployment: open.deploymentId,
+    epoch: open.epoch,
+    tag: tag.toString(),
+  };
+  const requestBody: ClearingWithdrawalRequest = {
+    account: payer,
+    withdrawal: withdrawAll
+      ? { action: "all", ...baseWithdrawal }
+      : { action: "amount", amount: amount.toString(), ...baseWithdrawal },
+    signature,
+  };
 
   const requested = await params.operator.requestWithdrawal(requestBody, params.signal);
   const ready =
@@ -684,7 +646,7 @@ export async function withdrawClearing(
       ? requested
       : await waitForWithdrawalReady(params.operator, requested.id, pollIntervalMs, params.signal);
 
-  const released = BigInt(ready.released);
+  const released = ready.released === null ? 0n : BigInt(ready.released);
   if (released === 0n) {
     throw new Error("clearing ledger: withdrawal released zero");
   }
@@ -697,23 +659,12 @@ export async function withdrawClearing(
     params.signal,
   );
 
-  const writeBase = {
-    ...(walletClient.account !== undefined ? { account: walletClient.account } : {}),
-    ...(walletClient.chain !== undefined
-      ? { chain: walletClient.chain }
-      : chain !== undefined
-        ? { chain }
-        : {}),
-  };
-
-  const claimTxHash = await walletClient.writeContract({
-    ...writeBase,
+  const claimTxHash = await writeAndConfirm(clients, {
     address: params.deployment.settlement,
     abi: SETTLEMENT_WITHDRAW_PAYOUT_ABI,
     functionName: "withdrawPayout",
     args: [BigInt(payout.epoch), payout.proof],
   });
-  await confirmTransaction(publicClient, claimTxHash);
 
   return {
     id: ready.id,
