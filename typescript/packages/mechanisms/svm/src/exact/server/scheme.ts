@@ -186,8 +186,8 @@ export class ExactSvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Resolves each `extra.splits[].amount` to base units. Malformed entries pass
-   * through for `parsePaymentLegs` to reject.
+   * Resolves each split amount to base units. Malformed entries pass through
+   * for `parsePaymentLegs` to reject.
    *
    * @param splits - The route's configured splits
    * @param requirements - Requirements whose `amount` is the total the splits carve from
@@ -206,10 +206,7 @@ export class ExactSvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Resolves one split amount: base-unit strings pass through, `"10%"` is a
-   * share of the total floored to a base unit (the primary `payTo` keeps the
-   * remainder), anything else goes through {@link parsePrice} and must be in
-   * the requirements' asset.
+   * Resolves one split amount to base units. A price must be in the requirements' asset.
    *
    * @param amount - Configured split amount
    * @param requirements - Requirements carrying the total amount, asset and network

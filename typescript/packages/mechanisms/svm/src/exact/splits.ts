@@ -36,10 +36,7 @@ export type ExactSvmSplit = {
 };
 
 /**
- * One split as configured on a route's `extra.splits`. `amount` is base units
- * (`"50000"`), a price (`"$0.05"`, `0.05`, an `AssetAmount`) or a percent of
- * the total (`"10%"`); the server resolves it to base units before building
- * the requirements.
+ * One split as configured on a route; the server resolves `amount` to base units.
  */
 export type ExactSvmSplitConfig = Omit<ExactSvmSplit, "amount"> & { amount: Price };
 

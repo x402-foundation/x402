@@ -321,8 +321,7 @@ export interface SettlementOverrides {
 }
 
 /**
- * Resolves a percent string (`"50%"`, `"33.33%"`, up to two decimals) to a share of `base`,
- * floored to the nearest atomic unit.
+ * Resolves a percent string with up to two decimals to a floored share of `base`.
  *
  * @param rawAmount - The candidate percent string
  * @param base - The atomic-unit amount the percent applies to
