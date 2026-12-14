@@ -4,7 +4,6 @@ import {
   CLEARING_CURRENT_EPOCH_PATH,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_DEPLOYMENT_PATH,
-  CLEARING_KEY_HEADER,
   CLEARING_MAX_RESPONSE_BYTES,
   CLEARING_MAX_TIMEOUT_MS,
   CLEARING_PREPARE_PATH,
@@ -39,8 +38,6 @@ const REFUSAL_CODE_RE = /^[a-z0-9_.-]{1,64}$/i;
 export interface FetchClearingDeploymentOptions {
   /** Optional operator base URL override (defaults to `CLEARING_CANONICAL_OPERATOR_URLS[network]`). */
   operatorUrl?: string;
-  /** Optional access key (or async supplier) sent as `Micropayments-Key`. */
-  accessKey?: string | (() => string | Promise<string>);
   /** Optional custom `fetch` implementation. Defaults to `globalThis.fetch`. */
   fetch?: typeof globalThis.fetch;
   /** Optional AbortSignal to cancel the request. */
@@ -209,40 +206,12 @@ function parseRefusal(status: number, headers: Headers, text: string): ClearingO
 }
 
 /**
- * Resolves an optional static or dynamic access key.
- *
- * @param accessKey - Static key string or async getter
- * @returns Non-empty key string, or undefined
- */
-async function resolveAccessKey(
-  accessKey?: string | (() => string | Promise<string>),
-): Promise<string | undefined> {
-  if (!accessKey) {
-    return undefined;
-  }
-  let value: unknown;
-  try {
-    value = typeof accessKey === "function" ? await accessKey() : accessKey;
-  } catch {
-    throw new ClearingOperatorError("transport_error", "operator: access key supplier failed");
-  }
-  if (typeof value !== "string") {
-    throw new ClearingOperatorError(
-      "transport_error",
-      "operator: access key must resolve to a string",
-    );
-  }
-  return value.length > 0 ? value : undefined;
-}
-
-/**
  * Sends a single non-redirecting JSON HTTP request to the operator and parses the response JSON.
  *
  * @param url - Full request URL
  * @param options - Request options
  * @param options.method - HTTP method
  * @param options.body - Optional JSON body string
- * @param options.accessKey - Optional access key or supplier
  * @param options.fetchFn - Fetch implementation
  * @param options.timeoutMs - Request timeout in milliseconds
  * @param options.signal - Optional AbortSignal
@@ -253,7 +222,6 @@ async function sendOperatorJson(
   options: {
     method: "GET" | "POST";
     body?: string;
-    accessKey?: string | (() => string | Promise<string>);
     fetchFn: typeof globalThis.fetch;
     timeoutMs: number;
     signal?: AbortSignal;
@@ -262,10 +230,6 @@ async function sendOperatorJson(
   const headers: Record<string, string> = {};
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
-  }
-  const key = await resolveAccessKey(options.accessKey);
-  if (key) {
-    headers[CLEARING_KEY_HEADER] = key;
   }
 
   const fetchFn = options.fetchFn;
@@ -282,7 +246,7 @@ async function sendOperatorJson(
     throw new ClearingOperatorError("transport_error", "operator: transport request failed");
   }
 
-  // Never follow redirects so credentials and signed payment bodies reach only the pinned origin.
+  // Never follow redirects so signed payment bodies reach only the pinned origin.
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     await response.body?.cancel().catch(() => undefined);
     throw new ClearingOperatorError(
@@ -458,7 +422,7 @@ export function isValidTimeoutMs(timeoutMs: number): boolean {
  * Uses the canonical operator URL unless `options.operatorUrl` overrides it.
  *
  * @param network - Expected CAIP-2 EVM network identifier (e.g. `eip155:84532`)
- * @param options - Optional operator URL override, access key, fetch implementation, timeout, and abort signal
+ * @param options - Optional operator URL override, fetch implementation, timeout, and abort signal
  * @returns Verified `ResolvedClearingDeployment`
  */
 export async function fetchClearingDeployment(
@@ -481,7 +445,6 @@ export async function fetchClearingDeployment(
   const fetchFn = options?.fetch ?? defaultFetch;
   const raw = await sendOperatorJson(`${baseUrl}${CLEARING_DEPLOYMENT_PATH}`, {
     method: "GET",
-    accessKey: options?.accessKey,
     fetchFn,
     timeoutMs,
     signal: options?.signal,
@@ -553,7 +516,6 @@ export async function fetchClearingDeployment(
 /** Internal HTTP client for `POST /v1/payments:prepare` against one clearing operator. */
 export class ClearingOperatorClient {
   private readonly baseUrl: string;
-  private readonly accessKey?: string | (() => string | Promise<string>);
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly timeoutMs: number;
 
@@ -561,13 +523,11 @@ export class ClearingOperatorClient {
    * Creates an operator client pinned to `baseUrl`.
    *
    * @param baseUrl - Operator base URL
-   * @param accessKey - Optional static key or async supplier for `Micropayments-Key`
    * @param fetchFn - Optional custom `fetch` implementation
    * @param timeoutMs - Optional request timeout in milliseconds
    */
   constructor(
     baseUrl: string,
-    accessKey?: string | (() => string | Promise<string>),
     fetchFn?: typeof globalThis.fetch,
     timeoutMs: number = CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   ) {
@@ -575,7 +535,6 @@ export class ClearingOperatorClient {
       throw new Error("clearing: invalid timeoutMs");
     }
     this.baseUrl = normalizeOperatorUrl(baseUrl);
-    this.accessKey = accessKey;
     this.fetchFn = fetchFn ?? defaultFetch;
     this.timeoutMs = timeoutMs;
   }
@@ -594,7 +553,6 @@ export class ClearingOperatorClient {
     const raw = await sendOperatorJson(`${this.baseUrl}${CLEARING_PREPARE_PATH}`, {
       method: "POST",
       body: JSON.stringify({ payer, credits }),
-      accessKey: this.accessKey,
       fetchFn: this.fetchFn,
       timeoutMs: this.timeoutMs,
     });
@@ -613,7 +571,6 @@ export class ClearingOperatorClient {
   async currentEpoch(): Promise<CurrentEpochResponse> {
     const raw = await sendOperatorJson(`${this.baseUrl}${CLEARING_CURRENT_EPOCH_PATH}`, {
       method: "GET",
-      accessKey: this.accessKey,
       fetchFn: this.fetchFn,
       timeoutMs: this.timeoutMs,
     });

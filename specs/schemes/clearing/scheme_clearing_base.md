@@ -39,7 +39,7 @@ deploymentId = SHA-256(namespace)
 
 ### `GET /v1/deployment`
 
-Facilitators MUST load deployment parameters from `GET <operatorUrl>/v1/deployment` (or pin them statically) before advertising `clearing`, using `https://` for all remote hosts (plaintext `http://` is allowed only for local loopback development) and sending `Micropayments-Key` when configured for a gated deployment. Clients and resource servers MAY discover parameters from a trusted `operatorUrl` pinned out of band (never from untrusted `PaymentRequirements`) over `https://` (or loopback `http://` in local development) without following redirects. Because `deploymentId` commits only to `(chainId, settlement, salt)`, it checks internal consistency only and does not authenticate `operatorUrl`, `operator`, `feeAccount`, or `asset`; TLS and out-of-band pinning of `operatorUrl` provide transport authentication.
+Facilitators MUST load deployment parameters from `GET <operatorUrl>/v1/deployment` (or pin them statically) before advertising `clearing`, using `https://` for all remote hosts (plaintext `http://` is allowed only for local loopback development). Clients and resource servers MAY discover parameters from a trusted `operatorUrl` pinned out of band (never from untrusted `PaymentRequirements`) over `https://` (or loopback `http://` in local development) without following redirects. Because `deploymentId` commits only to `(chainId, settlement, salt)`, it checks internal consistency only and does not authenticate `operatorUrl`, `operator`, `feeAccount`, or `asset`; TLS and out-of-band pinning of `operatorUrl` provide transport authentication.
 
 Receivers MUST ignore unknown JSON fields and MUST reject the response unless:
 
@@ -130,7 +130,7 @@ All `clearing` wire objects follow strict canonical JSON rules:
 
 ## 4. Cryptographic Constructions
 
-The EIP-712 domain name (`"Base Micropayments"`), acknowledgement namespace suffix (`"_COMMONWARE_CLEARING_BAJILLION_ACKNOWLEDGEMENT"`), and operator HTTP headers (`Micropayments-Key`, `X-Micropayments-Refusal`) are fixed protocol wire constants bound by Base's settlement contract and operator protocol.
+The EIP-712 domain name (`"Base Micropayments"`), acknowledgement namespace suffix (`"_COMMONWARE_CLEARING_BAJILLION_ACKNOWLEDGEMENT"`), and operator refusal header (`X-Micropayments-Refusal`) are fixed protocol wire constants bound by Base's settlement contract and operator protocol.
 
 ### 4.1 EIP-712 State Signing
 
@@ -213,7 +213,7 @@ encodeState(state)         // 104 bytes
 
 ## 5. Operator HTTP Endpoints
 
-Full operator endpoint schemas live in the [Base Micropayments HTTP API reference](https://sepolia.micropayments.base.org/docs/api.md). This specification targets single-endpoint (or gateway-routed) operator URLs; direct client-side multi-pod shard routing (`GET /v1/layout` and `421 misrouted`) is out of scope for this version. Clients and facilitators MUST use `https://` for remote operator endpoints (plaintext `http://` is permitted only for loopback `localhost`, `127.0.0.1`, or `[::1]` in local development), MUST NOT follow HTTP redirects on operator requests, and MAY send `Micropayments-Key` over that allowed transport when configured for a gated deployment.
+Full operator endpoint schemas live in the [Base Micropayments HTTP API reference](https://sepolia.micropayments.base.org/docs/api.md). This specification targets single-endpoint (or gateway-routed) operator URLs; direct client-side multi-pod shard routing (`GET /v1/layout` and `421 misrouted`) is out of scope for this version. Clients and facilitators MUST use `https://` for remote operator endpoints (plaintext `http://` is permitted only for loopback `localhost`, `127.0.0.1`, or `[::1]` in local development) and MUST NOT follow HTTP redirects on operator requests.
 
 ### `GET /v1/epochs/current` (Client -> Operator)
 

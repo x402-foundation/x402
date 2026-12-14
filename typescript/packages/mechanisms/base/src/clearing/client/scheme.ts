@@ -98,8 +98,6 @@ export interface ClearingClientConfig {
    * When `@x402/core` also supplies `context.maxAmountPerPayment`, the smaller cap applies to `amount + fee`.
    */
   maxPerPayment: bigint | string;
-  /** Optional static access key or async supplier sent as `Micropayments-Key`. */
-  accessKey?: string | (() => string | Promise<string>);
   /** Optional custom `fetch` implementation for operator calls. */
   fetch?: typeof globalThis.fetch;
   /** Optional maximum milliseconds before an unanswered payment becomes unresolved (default 60,000, must be > 0). */
@@ -482,7 +480,6 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         deployment,
         operator: new ClearingOperatorClient(
           deployment.operatorUrl,
-          config.accessKey,
           config.fetch,
           operatorTimeoutMs,
         ),

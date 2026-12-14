@@ -421,7 +421,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://operator.example/v1/deployment");
       expect(init?.redirect).toBe("manual");
-      expect((init?.headers as Record<string, string>)["Micropayments-Key"]).toBe("secret-k");
       expect(init?.signal).toBeDefined();
       return new Response(
         JSON.stringify({
@@ -441,7 +440,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
 
     const got = await fetchClearingDeployment("eip155:84532", {
       operatorUrl: "https://operator.example/",
-      accessKey: async () => "secret-k",
       fetch: mockFetch as typeof fetch,
     });
     expect(got).toEqual({ ...norm, epochSeconds: 60 });
@@ -477,7 +475,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     try {
       const viaDefault = await fetchClearingDeployment("eip155:84532", {
         operatorUrl: "https://operator.example/",
-        accessKey: "secret-k",
       });
       expect(viaDefault).toEqual({ ...norm, epochSeconds: 60 });
     } finally {
@@ -598,7 +595,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     // Structured refusal with Retry-After
     const op = new ClearingOperatorClient(
       "https://operator.example",
-      undefined,
       (async () =>
         new Response(JSON.stringify({ error: { code: "busy", message: "try later" } }), {
           status: 503,
@@ -623,7 +619,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     ]) {
       const badRefusalOp = new ClearingOperatorClient(
         "https://operator.example",
-        undefined,
         (async () =>
           new Response(badBody, {
             status: 422,
@@ -638,7 +633,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     // Malformed prepare JSON shape
     const badPrepareOp = new ClearingOperatorClient(
       "https://operator.example",
-      undefined,
       (async () => new Response(JSON.stringify({ bad: true }), { status: 200 })) as typeof fetch,
     );
     await expect(
@@ -646,13 +640,9 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     ).rejects.toMatchObject({ code: "malformed_response" });
 
     // Transport error
-    const failingOp = new ClearingOperatorClient(
-      "https://operator.example",
-      undefined,
-      (async () => {
-        throw new Error("socket closed");
-      }) as typeof fetch,
-    );
+    const failingOp = new ClearingOperatorClient("https://operator.example", (async () => {
+      throw new Error("socket closed");
+    }) as typeof fetch);
     await expect(
       failingOp.prepare(norm.operator, [{ recipient: norm.feeAccount, amount: "100" }]),
     ).rejects.toBeInstanceOf(ClearingOperatorError);
@@ -724,8 +714,7 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
         }),
       ).rejects.toThrow(/timeoutMs/);
       expect(
-        () =>
-          new ClearingOperatorClient("https://operator.example", undefined, undefined, badTimeout),
+        () => new ClearingOperatorClient("https://operator.example", undefined, badTimeout),
       ).toThrow(/timeoutMs/);
     }
 
@@ -742,24 +731,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
         fetch: (async () => new Response(badUtf8, { status: 200 })) as typeof fetch,
       }),
     ).rejects.toMatchObject({ code: "malformed_response", status: 200 });
-
-    // Non-string or throwing accessKey supplier throws ClearingOperatorError
-    await expect(
-      fetchClearingDeployment("eip155:84532", {
-        operatorUrl: "https://operator.example",
-        accessKey: (() => 123 as unknown as string) as () => string,
-        fetch: (async () => new Response("{}", { status: 200 })) as typeof fetch,
-      }),
-    ).rejects.toMatchObject({ code: "transport_error" });
-    await expect(
-      fetchClearingDeployment("eip155:84532", {
-        operatorUrl: "https://operator.example",
-        accessKey: async () => {
-          throw new Error("vault unreachable");
-        },
-        fetch: (async () => new Response("{}", { status: 200 })) as typeof fetch,
-      }),
-    ).rejects.toMatchObject({ code: "transport_error" });
   });
 
   it.each([
@@ -820,13 +791,13 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     ).toBe((1n << 64n) - 1n);
 
     // Raw EpochView JSON from live operator (ignoring extra fields)
-    const op = new ClearingOperatorClient("https://operator.example", "k", (async (
+    const op = new ClearingOperatorClient("https://operator.example", (async (
       input: RequestInfo | URL,
       init?: RequestInit,
     ) => {
       expect(String(input)).toBe("https://operator.example/v1/epochs/current");
       expect(init?.redirect).toBe("manual");
-      expect((init?.headers as Record<string, string>)["Micropayments-Key"]).toBe("k");
+      expect((init?.headers as Record<string, string>)["Micropayments-Key"]).toBeUndefined();
       return new Response(
         JSON.stringify({
           epoch: "3983",
@@ -869,7 +840,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
 
     const badOp = new ClearingOperatorClient(
       "https://operator.example",
-      undefined,
       (async () => new Response(JSON.stringify({ epoch: "0" }), { status: 200 })) as typeof fetch,
     );
     await expect(badOp.currentEpoch()).rejects.toMatchObject({ code: "malformed_response" });
