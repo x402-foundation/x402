@@ -4,8 +4,8 @@ Status: **draft**, v0.4 (PR-DATE). The reference implementation is the
 [`x402-midnight`](https://github.com/mbs-midnight/x402-midnight/tree/binding-v0.4) repository at release
 `binding-v0.4`, contract revision `v0.3.0`. Its SDK versions, measurements and test results are in
 [`reference-implementation.md`](https://github.com/mbs-midnight/x402-midnight/blob/binding-v0.4/docs/reference-implementation.md).
-The planned external audit covers the contracts, the cryptographic design and the protocol; the services are
-reference code, audited by each operator for its own deployment (*Security and Trust*, *Audit scope*).
+An external audit is required before any Mainnet use with real value; the proposed scope is in the reference implementation's `docs/audit-scope.md`. It covers the contracts, the cryptographic design and the
+protocol; the services are reference code, audited by each operator for its own deployment (*Security and Trust*, *Audit scope*).
 
 ## Summary
 
@@ -719,7 +719,7 @@ The core's non-terminal `settlement_pending` also applies. Clients and servers a
 
 **Status.** Ledger 9 and its in-circuit verifiers are recent. The reference implementation has had an internal review by an AI security-review agent (Midnight Expert compact-core:security-reviewer; findings in [`docs/audit/review-findings.md`](https://github.com/mbs-midnight/x402-midnight/blob/binding-v0.4/docs/audit/review-findings.md)), plus its own adversarial tests. It has had no human or external security audit and is unaudited.
 
-**Audit scope.** The Midnight Foundation's planned external audit covers the reference contracts, the cryptographic design, the protocol in this document, and the reference implementation's code that handles keys, witnesses and the cryptographic constructions. The reference services (the voucher signer, the resource server's checks, the facilitator and the watcher) are reference code: operators audit their own deployments. A deployment SHOULD use the audited contract build byte for byte; the verifier-key hashes of the audited build are published with it, so anyone can check a deployment against them.
+**Audit scope.** An external audit is required before any Mainnet use with real value; the proposed scope is in the reference implementation's `docs/audit-scope.md`. It covers the reference contracts, the cryptographic design, the protocol in this document, and the reference implementation's code that handles keys, witnesses and the cryptographic constructions. The reference services (the voucher signer, the resource server's checks, the facilitator and the watcher) are reference code: operators audit their own deployments. A deployment SHOULD use the audited contract build byte for byte; the verifier-key hashes of the audited build are published with it, so anyone can check a deployment against them.
 
 The reference contracts MUST NOT be deployed on Mainnet with real value until an external audit is complete; contract deployment on Mainnet is permissionless.
 
