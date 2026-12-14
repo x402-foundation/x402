@@ -231,13 +231,7 @@ extra: {
 }
 ```
 
-A split's `amount` can be:
-
-| Format | Example | Meaning |
-|---|---|---|
-| Base units | `"50000"` | Used as is |
-| Price | `"$0.05"`, `0.05`, `{ amount, asset }` | Resolved like the route `price`, through the registered money parsers; the asset must match the payment asset |
-| Percent | `"10%"` | Share of the total, up to two decimals, floored to a base unit like the settlement override |
+A split's `amount` is a base-unit string, a price like the route `price` (`"$0.05"`, a number, or an `AssetAmount`), or a percent of the total (`"10%"`).
 
 The server resolves these to base units before building the requirements, so the payload is unchanged. `payTo` keeps the remainder, including any rounding dust, and the splits must leave it a positive amount (for example, percentages summing to 100 or more are rejected).
 
