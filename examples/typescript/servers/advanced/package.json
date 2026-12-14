@@ -22,6 +22,7 @@
     "express": "^4.22.3",
     "@keetanetwork/keetanet-client": "^0.18.1",
     "@x402/aptos": "workspace:*",
+    "@x402/atto": "workspace:*",
     "@x402/avm": "workspace:*",
     "@x402/canton": "workspace:*",
     "@x402/cardano": "workspace:*",
