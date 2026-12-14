@@ -364,11 +364,10 @@ describe("Clearing Base Integration Tests", () => {
   });
 
   // Checks against the public Base Sepolia operator; no keys required.
-  const accessKey = process.env.MICROPAYMENTS_KEY || undefined;
 
   describe("canonical Base Sepolia operator - read-only", () => {
     it("serves deployment and epoch metadata the SDK accepts", { timeout: 30000 }, async () => {
-      const deployment = await fetchClearingDeployment(NETWORK, { accessKey });
+      const deployment = await fetchClearingDeployment(NETWORK);
 
       expect(deployment.network).toBe(NETWORK);
       expect(deployment.asset.toLowerCase()).toBe(USDC.toLowerCase());
@@ -377,10 +376,7 @@ describe("Clearing Base Integration Tests", () => {
       expect(deployment.feeAccount.toLowerCase()).toBe(FEE_ACCOUNT.toLowerCase());
       expect(deployment.epochSeconds).toBeGreaterThan(0);
 
-      const current = await new ClearingOperatorClient(
-        deployment.operatorUrl,
-        accessKey,
-      ).currentEpoch();
+      const current = await new ClearingOperatorClient(deployment.operatorUrl).currentEpoch();
       expect(BigInt(current.epoch)).toBeGreaterThan(0n);
       expect(current.operator?.toLowerCase()).toBe(deployment.operator.toLowerCase());
       expect(current.deploymentId?.toLowerCase()).toBe(deploymentId(deployment).toLowerCase());
@@ -392,7 +388,7 @@ describe("Clearing Base Integration Tests", () => {
       "builds server payment requirements pinned to the live deployment",
       { timeout: 30000 },
       async () => {
-        const deployment = await fetchClearingDeployment(NETWORK, { accessKey });
+        const deployment = await fetchClearingDeployment(NETWORK);
         const requirement = await buildLiveRequirement(deployment);
 
         expect(requirement.amount).toBe(PRICE_ATOMIC.toString());
@@ -411,7 +407,7 @@ describe("Clearing Base Integration Tests", () => {
       "refuses a fresh payer with a structured insufficient_spendable error before signing",
       { timeout: 30000 },
       async () => {
-        const deployment = await fetchClearingDeployment(NETWORK, { accessKey });
+        const deployment = await fetchClearingDeployment(NETWORK);
         const requirement = await buildLiveRequirement(deployment);
         let signCount = 0;
         const account = privateKeyToAccount(generatePrivateKey());
@@ -425,7 +421,6 @@ describe("Clearing Base Integration Tests", () => {
           },
           deployment,
           maxPerPayment: 100_000n,
-          accessKey,
         });
 
         await expect(scheme.createPaymentPayload(2, requirement)).rejects.toMatchObject({
@@ -455,14 +450,13 @@ describe("Clearing Base Integration Tests", () => {
       "validates the live prepare response and signs both epoch states as the payer",
       { timeout: 60000 },
       async () => {
-        const deployment = await fetchClearingDeployment(NETWORK, { accessKey });
+        const deployment = await fetchClearingDeployment(NETWORK);
         const requirement = await buildLiveRequirement(deployment);
         const account = privateKeyToAccount(clientKey!);
         const scheme = new ClearingClientScheme({
           signer: toClientEvmSigner(account),
           deployment,
           maxPerPayment: 100_000n,
-          accessKey,
         });
 
         const { x402Version, payload } = await scheme.createPaymentPayload(2, requirement);

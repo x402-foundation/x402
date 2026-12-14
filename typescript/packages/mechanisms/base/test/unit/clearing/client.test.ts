@@ -1,37 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { bytesToHex, hexToBytes, sha256, type Hex } from "viem";
+import { bytesToHex, hexToBytes, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { x402Client, x402HTTPClient } from "@x402/core/client";
-import type {
-  Network,
-  PaymentRequired,
-  PaymentRequirements,
-  SettleResponse,
-} from "@x402/core/types";
+import type { PaymentRequired, PaymentRequirements, SettleResponse } from "@x402/core/types";
 
 import { ClearingEvmScheme, PaymentInFlightError } from "../../../src/clearing/client/scheme";
 import { CLEARING_EMPTY_ROOT } from "../../../src/clearing/constants";
 import { payRequestDigest } from "../../../src/clearing/encoding";
-import { ClearingOperatorError } from "../../../src/clearing/operator";
-import { nextStateForRequest } from "../../../src/clearing/receipt";
+import { paymentsRoot } from "../../../src/clearing/tree";
 import {
-  deploymentId,
-  operatorAckDigest,
-  validateDeployment,
-} from "../../../src/clearing/signature";
-import { creditsRoot, paymentsRoot } from "../../../src/clearing/tree";
-import {
-  type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
-  type ClearingFeeRule,
   type ClearingPayRequest,
-  type ClearingPayResponse,
-  type ClearingReceipt,
-  type ClearingState,
   type PrepareResponse,
   compareAddress,
-  computeClearingFee,
   decodePayRequestPayload,
 } from "../../../src/clearing/types";
 import type { ClientEvmSigner } from "@x402/evm";
