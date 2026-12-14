@@ -454,11 +454,8 @@ export function isValidTimeoutMs(timeoutMs: number): boolean {
 }
 
 /**
- * Fetches and verifies clearing deployment parameters from an operator's `GET /v1/deployment`.
- * Defaults to the network's canonical operator URL in `CLEARING_CANONICAL_OPERATOR_URLS` unless
- * `options.operatorUrl` overrides it (for dev/staging environments). Verifies `chainId` matches
- * `network`, rejects zero or invalid `genesisEpoch` when present, ignores unknown fields, and
- * verifies `deploymentId == SHA-256(chainId || settlement || salt)`.
+ * Loads `GET /v1/deployment` and checks chain id, deployment id, and optional genesis epoch.
+ * Uses the canonical operator URL unless `options.operatorUrl` overrides it.
  *
  * @param network - Expected CAIP-2 EVM network identifier (e.g. `eip155:84532`)
  * @param options - Optional operator URL override, access key, fetch implementation, timeout, and abort signal

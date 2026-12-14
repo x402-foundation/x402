@@ -283,9 +283,8 @@ async function checkPrevious(
       if (countersignedMatchesPrevious(last, prev)) {
         return;
       }
-      // Allow another device with the same key to advance state monotonically in the same epoch,
-      // provided every recipient in last.entries stays present with non-decreasing cumulative and
-      // the payer's own EIP-712 signature verifies below.
+      // Another device with this key may advance the epoch when every prior recipient remains
+      // with a non-decreasing cumulative. The payer signature is checked below.
       if (prev.entries.length === 0) {
         throw new Error("clearing client: previous state is not the last countersigned one");
       }
@@ -493,9 +492,8 @@ function assertEpochEntryLimits(entries: readonly ClearingEntry[]): void {
 }
 
 /**
- * Applies `credits` onto sorted `entries` when the resulting map stays within protocol limits,
- * returning `null` if recipient count or `uint64` bounds would be exceeded so local signing can
- * refresh from the operator before rejecting.
+ * Applies `credits` onto sorted `entries` when the result stays within epoch limits.
+ * Returns `null` when it would not, so the caller can refresh before rejecting.
  *
  * @param entries - Existing sorted cumulative entries in the epoch
  * @param credits - New credits to add (sorted by recipient)
