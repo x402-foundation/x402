@@ -76,12 +76,10 @@ function respondWithRefusal(
 function makeScheme(
   op: FakeClearingOperator,
   signer: ClientEvmSigner = makeSigner(),
-  overrides?: Partial<ConstructorParameters<typeof ClearingEvmScheme>[0]>,
+  overrides?: Partial<NonNullable<ConstructorParameters<typeof ClearingEvmScheme>[1]>>,
 ) {
-  return new ClearingEvmScheme({
-    signer,
+  return new ClearingEvmScheme(signer, {
     deployments: { [NETWORK]: op.deployment },
-    maxPerPayment: 10_000n,
     fetch: op.fetchFn,
     ...overrides,
   });
@@ -92,9 +90,10 @@ async function pay(
   op: FakeClearingOperator,
   payTo: Hex = SELLER,
   amount = "1000",
+  context?: { maxAmountPerPayment?: string },
 ): Promise<ClearingPayRequest> {
   const reqs = op.requirements(payTo, amount);
-  const res = await scheme.createPaymentPayload(2, reqs);
+  const res = await scheme.createPaymentPayload(2, reqs, context);
   const req = decodePayRequestPayload(res.payload);
   const opResp = await op.accept(req);
   await scheme.schemeHooks.onPaymentResponse!({
@@ -106,10 +105,10 @@ async function pay(
 }
 
 describe("ClearingEvmScheme client", () => {
-  it("refuses incomplete constructor configs", () => {
+  it("refuses incomplete constructor configs and supports canonical zero-option construction", () => {
     const op = new FakeClearingOperator();
     const signer = makeSigner();
-    expect(() => makeScheme(op, signer, { maxPerPayment: 0n })).toThrow(/maxPerPayment/);
+    expect(() => new ClearingEvmScheme(signer)).not.toThrow();
     expect(() => makeScheme(op, signer, { deployments: {} })).toThrow(/no deployments/);
     expect(() => makeScheme(op, signer, { deployments: { "eip155:8453": op.deployment } })).toThrow(
       /keyed by another network/,
@@ -220,13 +219,6 @@ describe("ClearingEvmScheme client", () => {
         },
         /positive whole number/,
       ],
-      [
-        "above maxPerPayment",
-        r => {
-          r.amount = "10001";
-        },
-        /maxPerPayment/,
-      ],
     ];
 
     for (const [name, mutate, pattern] of cases) {
@@ -234,23 +226,33 @@ describe("ClearingEvmScheme client", () => {
       mutate(r);
       await expect(scheme.createPaymentPayload(2, r), name).rejects.toThrow(pattern);
     }
+    await expect(
+      scheme.createPaymentPayload(2, op.requirements(SELLER, "10001"), {
+        maxAmountPerPayment: "10000",
+      }),
+      "above maxAmountPerPayment",
+    ).rejects.toThrow(/maxAmountPerPayment/);
     expect(op.prepareCount).toBe(0);
     await expect(scheme.createPaymentPayload(1, op.requirements())).rejects.toThrow(/x402Version/);
   });
 
-  it("caps amount + fee against both maxPerPayment and core context.maxAmountPerPayment", async () => {
+  it("caps amount + fee against core context.maxAmountPerPayment and allows uncapped when undefined", async () => {
     const op = new FakeClearingOperator();
     op.fee = 50n;
     const signer = makeSigner();
-    const scheme = makeScheme(op, signer, { maxPerPayment: 5000n });
+    const scheme = makeScheme(op, signer);
 
     // amount (1000) fits core cap (1020), but amount + fee (1050) exceeds core cap (1020)
     await expect(
       scheme.createPaymentPayload(2, op.requirements(SELLER, "1000"), {
         maxAmountPerPayment: "1020",
       }),
-    ).rejects.toThrow(/maxPerPayment/);
+    ).rejects.toThrow(/maxAmountPerPayment/);
     expect(signer.signCount()).toBe(0);
+
+    op.spendable = 50_000_000n;
+    const uncapped = await pay(scheme, op, SELLER, "25000000");
+    expect(uncapped.credits.find(c => c.recipient === SELLER)?.amount).toBe("25000000");
   });
 
   it("refuses tampered prepare responses before signing", async () => {
@@ -717,10 +719,8 @@ describe("ClearingEvmScheme client", () => {
     const op = new FakeClearingOperator();
     const signer = makeSigner();
     // Single deployment shorthand works
-    const shortScheme = new ClearingEvmScheme({
-      signer,
+    const shortScheme = new ClearingEvmScheme(signer, {
       deployment: op.deployment,
-      maxPerPayment: "5000",
       fetch: op.fetchFn,
     });
     await pay(shortScheme, op, SELLER, "1000");
@@ -729,10 +729,8 @@ describe("ClearingEvmScheme client", () => {
     // inFlightLimitMs <= 0 is rejected
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer,
+        new ClearingEvmScheme(signer, {
           deployment: op.deployment,
-          maxPerPayment: "5000",
           inFlightLimitMs: 0,
         }),
     ).toThrow(/inFlightLimitMs/);
@@ -753,7 +751,7 @@ describe("ClearingEvmScheme client", () => {
     // Leading-zero and >u64 core caps are accepted cleanly
     const opCap = new FakeClearingOperator();
     opCap.fee = 10n;
-    const capScheme = makeScheme(opCap, makeSigner(), { maxPerPayment: "5000" });
+    const capScheme = makeScheme(opCap, makeSigner());
     const okLeading = await capScheme.createPaymentPayload(2, opCap.requirements(SELLER, "1000"), {
       maxAmountPerPayment: "002000",
     });
@@ -773,9 +771,8 @@ describe("ClearingEvmScheme client", () => {
     // Core cap below amount + fee (1010) rejects before signing
     await expect(
       capScheme.createPaymentPayload(2, reqs, { maxAmountPerPayment: "1005" }),
-    ).rejects.toThrow(/maxPerPayment/);
+    ).rejects.toThrow(/maxAmountPerPayment/);
 
-    // >u64 core cap falls back to maxPerPayment and prepares fresh payload for a distinct purchase
     const freshPayload = await capScheme.createPaymentPayload(
       2,
       opCap.requirements(SELLER_2, "1000"),
@@ -801,19 +798,15 @@ describe("ClearingEvmScheme client", () => {
     for (const badMs of [0.5, 2_147_483_648]) {
       expect(
         () =>
-          new ClearingEvmScheme({
-            signer,
+          new ClearingEvmScheme(signer, {
             deployment: op.deployment,
-            maxPerPayment: "5000",
             operatorTimeoutMs: badMs,
           }),
       ).toThrow(/operatorTimeoutMs/);
       expect(
         () =>
-          new ClearingEvmScheme({
-            signer,
+          new ClearingEvmScheme(signer, {
             deployment: op.deployment,
-            maxPerPayment: "5000",
             inFlightLimitMs: badMs,
           }),
       ).toThrow(/inFlightLimitMs/);
@@ -973,7 +966,7 @@ describe("ClearingEvmScheme client", () => {
       resp.next.typedData.message.previous = prevRoot;
     };
     const overflowSigner = makeSigner();
-    const overflowScheme = makeScheme(opOverflow, overflowSigner, { maxPerPayment: "5000" });
+    const overflowScheme = makeScheme(opOverflow, overflowSigner);
     await expect(
       overflowScheme.createPaymentPayload(2, opOverflow.requirements(SELLER, "1000")),
     ).rejects.toThrow(/overflows u64/);
@@ -992,12 +985,9 @@ describe("ClearingEvmScheme client", () => {
       return op.fetchFn("https://operator.example/v1/payments:prepare", init);
     };
 
-    // 1. Constructor config.operatorUrl overrides deployment.operatorUrl and ignores wire extra.operatorUrl
-    const customScheme = new ClearingEvmScheme({
-      signer: makeSigner(),
+    const customScheme = new ClearingEvmScheme(makeSigner(), {
       deployment: { ...op.deployment, operatorUrl: undefined },
       operatorUrl: "https://staging.operator.example/",
-      maxPerPayment: "5000",
       fetch: trackingFetch,
     });
     const reqWithSpoofedUrl = op.requirements(SELLER, "1000");
@@ -1013,10 +1003,8 @@ describe("ClearingEvmScheme client", () => {
 
     // 2. Omitting operatorUrl uses canonical Base Sepolia URL
     seenUrls.length = 0;
-    const canonicalScheme = new ClearingEvmScheme({
-      signer: makeSigner(),
+    const canonicalScheme = new ClearingEvmScheme(makeSigner(), {
       deployment: { ...op.deployment, operatorUrl: undefined },
-      maxPerPayment: "5000",
       fetch: trackingFetch,
     });
     await canonicalScheme.createPaymentPayload(2, op.requirements(SELLER, "1000"));
@@ -1025,17 +1013,14 @@ describe("ClearingEvmScheme client", () => {
       "https://sepolia.micropayments.base.org/v1/epochs/current",
     ]);
 
-    // 3. Rejects config.operatorUrl when multiple networks are configured
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer: makeSigner(),
+        new ClearingEvmScheme(makeSigner(), {
           deployments: {
             "eip155:84532": op.deployment,
             "eip155:8453": { ...op.deployment, network: "eip155:8453" },
           },
           operatorUrl: "https://staging.operator.example",
-          maxPerPayment: "5000",
         }),
     ).toThrow(/multiple deployments/);
   });
@@ -1496,7 +1481,7 @@ describe("ClearingEvmScheme client", () => {
     expect(fullScheme.stats().paid).toBe(65);
   }, 20_000);
 
-  it("refreshes the cached fee before rejecting a payment over maxPerPayment", async () => {
+  it("refreshes the cached fee before rejecting a payment over maxAmountPerPayment", async () => {
     const opFeeDrop = new FakeClearingOperator();
     opFeeDrop.serveCurrentEpoch = true;
     opFeeDrop.feeRule = {
@@ -1507,8 +1492,8 @@ describe("ClearingEvmScheme client", () => {
       maxMicro: null,
     };
     const feeSigner = makeSigner();
-    const feeScheme = makeScheme(opFeeDrop, feeSigner, { maxPerPayment: "1500" });
-    await pay(feeScheme, opFeeDrop, SELLER, "400"); // 400 + 1000 = 1400 <= 1500
+    const feeScheme = makeScheme(opFeeDrop, feeSigner);
+    await pay(feeScheme, opFeeDrop, SELLER, "400", { maxAmountPerPayment: "1500" });
     expect(opFeeDrop.prepareCount).toBe(1);
 
     // Cached fee (1000) + 1200 > 1500, but live fee has dropped to 100 -> refresh succeeds
@@ -1519,14 +1504,16 @@ describe("ClearingEvmScheme client", () => {
       minMicro: "0",
       maxMicro: null,
     };
-    await pay(feeScheme, opFeeDrop, SELLER, "1200"); // 1200 + 100 = 1300 <= 1500
+    await pay(feeScheme, opFeeDrop, SELLER, "1200", { maxAmountPerPayment: "1500" });
     expect(opFeeDrop.prepareCount).toBe(2);
 
     // Live fee still exceeds cap -> refreshes once and rejects without signing
     const signsBeforeCap = feeSigner.signCount();
     await expect(
-      feeScheme.createPaymentPayload(2, opFeeDrop.requirements(SELLER, "1450")),
-    ).rejects.toThrow(/maxPerPayment/);
+      feeScheme.createPaymentPayload(2, opFeeDrop.requirements(SELLER, "1450"), {
+        maxAmountPerPayment: "1500",
+      }),
+    ).rejects.toThrow(/maxAmountPerPayment/);
     expect(opFeeDrop.prepareCount).toBe(3);
     expect(feeSigner.signCount()).toBe(signsBeforeCap);
   });
@@ -1632,10 +1619,8 @@ describe("ClearingEvmScheme client", () => {
     };
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer: zeroSigner,
+        new ClearingEvmScheme(zeroSigner, {
           deployment: op.deployment,
-          maxPerPayment: "5000",
         }),
     ).toThrow(/zero address/);
 
@@ -1645,18 +1630,14 @@ describe("ClearingEvmScheme client", () => {
     };
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer: feeAccountSigner,
+        new ClearingEvmScheme(feeAccountSigner, {
           deployment: op.deployment,
-          maxPerPayment: "5000",
         }),
     ).toThrow(/feeAccount/);
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer: feeAccountSigner,
+        new ClearingEvmScheme(feeAccountSigner, {
           deployments: { [NETWORK]: op.deployment },
-          maxPerPayment: "5000",
         }),
     ).toThrow(/feeAccount/);
   });

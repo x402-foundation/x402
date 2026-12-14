@@ -17,9 +17,15 @@ describe("@x402/base barrels", () => {
     expect(rootBarrel.fetchClearingDeployment).toBe(clearingClient.fetchClearingDeployment);
     expect(rootBarrel.fetchClearingDeployment).toBe(clearingServer.fetchClearingDeployment);
     expect(rootBarrel.CLEARING_SCHEME).toBe("clearing");
-    expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
-      "https://sepolia.micropayments.base.org",
+    expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
+      clearingClient.CLEARING_CANONICAL_OPERATOR_URLS,
     );
+    expect("CLEARING_CANONICAL_DEPLOYMENTS" in rootBarrel).toBe(false);
+    expect(rootBarrel.getClearingAccount).toBe(clearingClient.getClearingAccount);
+    expect(rootBarrel.depositClearing).toBe(clearingClient.depositClearing);
+    expect(rootBarrel.withdrawClearing).toBe(clearingClient.withdrawClearing);
+    expect(rootBarrel.buildWithdrawalTypedData).toBe(clearingClient.buildWithdrawalTypedData);
+    expect(rootBarrel.parseClearingLedgerAmount).toBe(clearingClient.parseClearingLedgerAmount);
   });
 
   it("exports clearing client and server barrels", () => {
@@ -31,6 +37,9 @@ describe("@x402/base barrels", () => {
     expect(clearingClient.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
       rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS,
     );
+    expect(clearingClient.getClearingAccount).toBeDefined();
+    expect(clearingClient.depositClearing).toBeDefined();
+    expect(clearingClient.withdrawClearing).toBeDefined();
     expect(clearingServer.ClearingEvmScheme).toBeDefined();
     expect(clearingServer.fetchClearingDeployment).toBeDefined();
     expect(clearingServer.ClearingOperatorError).toBeDefined();
@@ -80,5 +89,17 @@ describe("@x402/base barrels", () => {
     expect(cjsRoot.fetchClearingDeployment).toEqual(expect.any(Function));
     expect(cjsClient.fetchClearingDeployment).toEqual(expect.any(Function));
     expect(cjsServer.fetchClearingDeployment).toEqual(expect.any(Function));
+    expect(cjsRoot.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
+    expect(cjsClient.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
+    expect(cjsServer.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
+    expect(cjsClient.depositClearing).toEqual(expect.any(Function));
+    expect(cjsClient.withdrawClearing).toEqual(expect.any(Function));
+    expect(cjsClient.getClearingAccount).toEqual(expect.any(Function));
   });
 });

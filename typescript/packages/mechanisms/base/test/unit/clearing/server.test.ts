@@ -12,9 +12,16 @@ import type { Network, PaymentPayload, Price, SupportedResponse } from "@x402/co
 import { ClearingEvmScheme } from "../../../src/clearing/server/scheme";
 import type { ClearingDeployment, ClearingPayRequest } from "../../../src/clearing/types";
 import { encodeState, payRequestDigest } from "../../../src/clearing/encoding";
-import { buildStateTypedData, operatorAckDigest } from "../../../src/clearing/signature";
+import {
+  buildStateTypedData,
+  deploymentId,
+  operatorAckDigest,
+} from "../../../src/clearing/signature";
 import { creditsRoot, paymentsRoot } from "../../../src/clearing/tree";
-import { CLEARING_EMPTY_ROOT } from "../../../src/clearing/constants";
+import {
+  CLEARING_CANONICAL_OPERATOR_URLS,
+  CLEARING_EMPTY_ROOT,
+} from "../../../src/clearing/constants";
 
 const NETWORK: Network = "eip155:84532";
 const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as const;
@@ -129,6 +136,88 @@ async function buildSignedPaymentAndReceipt(
 }
 
 describe("ClearingEvmScheme server", () => {
+  it("supports zero-argument lazy deployment discovery and { deployment } / { deployments } options", async () => {
+    let deploymentFetches = 0;
+    const deploymentBody = {
+      deploymentId: deploymentId(BASE_DEPLOYMENT),
+      chainId: "84532",
+      settlement: BASE_DEPLOYMENT.settlement,
+      salt: BASE_DEPLOYMENT.salt,
+      operator: BASE_DEPLOYMENT.operator,
+      feeAccount: BASE_DEPLOYMENT.feeAccount,
+      asset: BASE_DEPLOYMENT.asset,
+      epochSeconds: 60,
+    };
+    const mockFetch: typeof fetch = async input => {
+      deploymentFetches += 1;
+      expect(String(input)).toBe(`${CLEARING_CANONICAL_OPERATOR_URLS[NETWORK]}/v1/deployment`);
+      return new Response(JSON.stringify(deploymentBody), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const canonical = new ClearingEvmScheme({ fetch: mockFetch });
+    expect(deploymentFetches).toBe(0);
+    expect(canonical.getAssetDecimals(USDC, NETWORK)).toBe(6);
+    expect(canonical.getAssetDecimals(USDC, "eip155:1")).toBeUndefined();
+    expect(
+      canonical.validateFacilitatorSupport(
+        NETWORK,
+        {
+          x402Version: 2,
+          scheme: "clearing",
+          network: NETWORK,
+          extra: SUPPORTED_EXTRA,
+        },
+        [],
+      ),
+    ).toBeUndefined();
+    expect(
+      canonical.validateFacilitatorSupport(
+        "eip155:1",
+        { x402Version: 2, scheme: "clearing", network: "eip155:1", extra: SUPPORTED_EXTRA },
+        [],
+      ),
+    ).toMatch(/not configured/);
+
+    // Concurrent first async calls share a single GET /v1/deployment request and pin the result
+    const [p1, p2] = await Promise.all([
+      canonical.parsePrice("$0.01", NETWORK),
+      canonical.parsePrice("$0.02", NETWORK),
+    ]);
+    expect(deploymentFetches).toBe(1);
+    expect(p1).toEqual({ asset: USDC, amount: "10000" });
+    expect(p2).toEqual({ asset: USDC, amount: "20000" });
+    await expect(canonical.parsePrice("$0.01", "eip155:1")).rejects.toThrow(
+      /not a pinned deployment/,
+    );
+    // Subsequent calls reuse the pinned deployment with no extra fetch
+    await canonical.parsePrice("$0.03", NETWORK);
+    expect(deploymentFetches).toBe(1);
+
+    // Zero-arg constructor succeeds without touching network
+    expect(new ClearingEvmScheme().getAssetDecimals(USDC, NETWORK)).toBe(6);
+    expect(new ClearingEvmScheme({}).getAssetDecimals(USDC, NETWORK)).toBe(6);
+
+    const viaSingleOption = new ClearingEvmScheme({ deployment: BASE_DEPLOYMENT });
+    expect(viaSingleOption.getAssetDecimals(USDC, NETWORK)).toBe(6);
+    const viaMapOption = new ClearingEvmScheme({ deployments: { [NETWORK]: BASE_DEPLOYMENT } });
+    expect(viaMapOption.getAssetDecimals(USDC, NETWORK)).toBe(6);
+
+    expect(() => new ClearingEvmScheme({ deployments: {} })).toThrow(/no deployments/);
+    expect(
+      () => new ClearingEvmScheme({ deployments: { "eip155:8453": BASE_DEPLOYMENT } }),
+    ).toThrow(/keyed by another network/);
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          deployment: BASE_DEPLOYMENT,
+          deployments: { [NETWORK]: BASE_DEPLOYMENT },
+        }),
+    ).toThrow(/duplicate deployment/);
+  });
+
   it("validates constructor deployment parameters and rejects disagreeing decimals overrides", () => {
     expect(() => makeServer({ network: "solana:mainnet" })).toThrow();
     expect(() => makeServer({ asset: "0x0000000000000000000000000000000000000000" })).toThrow();

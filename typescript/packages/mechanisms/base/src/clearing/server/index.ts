@@ -1,4 +1,8 @@
-export { ClearingEvmScheme, type ClearingServerDeployment } from "./scheme";
+export {
+  ClearingEvmScheme,
+  type ClearingServerDeployment,
+  type ClearingServerOptions,
+} from "./scheme";
 export {
   ClearingOperatorError,
   fetchClearingDeployment,

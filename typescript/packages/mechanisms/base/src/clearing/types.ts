@@ -1,5 +1,6 @@
-import type { Network } from "@x402/core/types";
-import { getAddress, hexToBytes } from "viem";
+import type { Money, Network } from "@x402/core/types";
+import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
+import { bytesToHex, getAddress, hexToBytes } from "viem";
 import {
   CLEARING_FEE_RULE_VERSION,
   CLEARING_MAX_ENTRY_RECEIPT_BYTES,
@@ -190,6 +191,51 @@ export interface CurrentEpochResponse {
   fee: CurrentEpochFee | null;
 }
 
+/** Open epoch account view returned by `GET /v1/accounts/{address}`. */
+export interface ClearingAccountView {
+  epoch: string;
+  spendable: string;
+  received: string;
+  deploymentId: `0x${string}`;
+}
+
+export interface ClearingWithdrawalRequest {
+  account: `0x${string}`;
+  withdrawal:
+    | {
+        action: "all";
+        deployment: `0x${string}`;
+        epoch: string;
+        tag: string;
+      }
+    | {
+        action: "amount";
+        deployment: `0x${string}`;
+        amount: string;
+        epoch: string;
+        tag: string;
+      };
+  signature: `0x${string}`;
+}
+
+/** Lifecycle status of a clearing withdrawal reported by the operator. */
+export type ClearingWithdrawalStatus = "requested" | "cut" | "certified" | "ready";
+
+/** Withdrawal resource returned by `POST /v1/withdrawals` and `GET /v1/withdrawals/{id}`. */
+export interface ClearingWithdrawal {
+  id: string;
+  epoch: string;
+  account: `0x${string}`;
+  status: ClearingWithdrawalStatus;
+  released: string | null;
+}
+
+/** Payout proof bundle returned by `GET /v1/epochs/{epoch}/payouts/{account}`. */
+export interface ClearingPayout {
+  epoch: string;
+  proof: `0x${string}`;
+}
+
 /**
  * Checks whether a value is a non-null plain JSON object.
  *
@@ -314,6 +360,51 @@ export function parseCanonicalSignature(signature: unknown): `0x${string}` {
   const bytes = hexToBytes(signature as `0x${string}`);
   validateSignatureBytes(bytes);
   return signature.toLowerCase() as `0x${string}`;
+}
+
+/**
+ * Normalizes a 65-byte ECDSA signature returned by a signer (`v` in `{0, 1}` -> `{27, 28}`)
+ * and validates canonical signature bounds.
+ *
+ * @param rawSig - Raw signature returned by signer
+ * @param invalidMessage - Error message thrown when the signature format is invalid
+ * @returns Canonical 65-byte signature hex string
+ */
+export function normalizeSignerSignature(rawSig: unknown, invalidMessage: string): `0x${string}` {
+  if (typeof rawSig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(rawSig)) {
+    throw new Error(invalidMessage);
+  }
+  const bytes = hexToBytes(rawSig as `0x${string}`);
+  if (bytes[64] === 0 || bytes[64] === 1) {
+    bytes[64] += 27;
+  }
+  validateSignatureBytes(bytes);
+  return bytesToHex(bytes);
+}
+
+/**
+ * Parses a USD/USDC `Money` value into atomic token units string, enforcing decimal precision.
+ *
+ * @param money - Human-readable USD/USDC `Money` value
+ * @param decimals - Token decimal precision
+ * @param label - Error prefix label (e.g. `"clearing server"` or `"clearing ledger"`)
+ * @param field - Field name for error messages (e.g. `"price"` or `"amount"`)
+ * @returns Atomic token units as a decimal string
+ */
+export function parseClearingMoneyUnits(
+  money: Money,
+  decimals: number,
+  label: string,
+  field: string,
+): string {
+  const { amount, symbol } = parseMoney(money);
+  if (symbol !== undefined && symbol !== "USDC") {
+    throw new Error(`${label}: ${field} must be in USD or USDC`);
+  }
+  if ((amount.split(".")[1] ?? "").length > decimals) {
+    throw new Error(`${label}: ${field} has more than ${decimals} decimal places`);
+  }
+  return convertToTokenAmount(amount, decimals);
 }
 
 /**
@@ -632,5 +723,76 @@ export function parseCurrentEpochResponse(raw: unknown): CurrentEpochResponse {
     ...(settlement !== undefined ? { settlement } : {}),
     ...(deploymentId !== undefined ? { deploymentId } : {}),
     fee,
+  };
+}
+
+/**
+ * Parses `GET /v1/accounts/{address}` (`{ open: { epoch, spendable, received, deploymentId } }`).
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `ClearingAccountView`
+ */
+export function parseAccountViewResponse(raw: unknown): ClearingAccountView {
+  if (!isRecord(raw) || !isRecord(raw.open)) {
+    throw new Error("clearing: account response must contain an open object");
+  }
+  const open = raw.open;
+  return {
+    epoch: parseU64String(open.epoch).toString(),
+    spendable: parseU64String(open.spendable).toString(),
+    received: parseU64String(open.received).toString(),
+    deploymentId: parseBytes32(open.deploymentId),
+  };
+}
+
+const WITHDRAWAL_STATUSES = new Set<ClearingWithdrawalStatus>([
+  "requested",
+  "cut",
+  "certified",
+  "ready",
+]);
+
+/**
+ * Parses a withdrawal resource returned by `POST /v1/withdrawals` or `GET /v1/withdrawals/{id}`.
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `ClearingWithdrawal`
+ */
+export function parseWithdrawalResponse(raw: unknown): ClearingWithdrawal {
+  if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) {
+    throw new Error("clearing: withdrawal response must contain an id");
+  }
+  if (
+    typeof raw.status !== "string" ||
+    !WITHDRAWAL_STATUSES.has(raw.status as ClearingWithdrawalStatus)
+  ) {
+    throw new Error("clearing: withdrawal response has invalid status");
+  }
+  return {
+    id: raw.id,
+    epoch: parseU64String(raw.epoch).toString(),
+    account: parseStrictAddress(raw.account),
+    status: raw.status as ClearingWithdrawalStatus,
+    released: raw.released === null ? null : parseU64String(raw.released).toString(),
+  };
+}
+
+/**
+ * Parses a payout proof bundle returned by `GET /v1/epochs/{epoch}/payouts/{account}`.
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `ClearingPayout`
+ */
+export function parsePayoutResponse(raw: unknown): ClearingPayout {
+  if (!isRecord(raw)) {
+    throw new Error("clearing: payout response must be an object");
+  }
+  const epoch =
+    typeof raw.epoch === "number" && Number.isSafeInteger(raw.epoch) && raw.epoch >= 0
+      ? String(raw.epoch)
+      : parseU64String(raw.epoch).toString();
+  return {
+    epoch,
+    proof: parseHexBytes(raw.proof),
   };
 }

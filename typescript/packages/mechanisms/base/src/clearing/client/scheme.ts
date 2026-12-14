@@ -1,4 +1,5 @@
 import type {
+  Money,
   Network,
   PaymentPayloadContext,
   PaymentPayloadResult,
@@ -6,10 +7,10 @@ import type {
   SchemeClientHooks,
   SchemeNetworkClient,
 } from "@x402/core/types";
-import { bytesToHex, hexToBytes } from "viem";
 import { findDefaultAsset } from "@x402/evm";
 import type { ClientEvmSigner } from "@x402/evm";
 import {
+  CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_EMPTY_ROOT,
@@ -19,16 +20,18 @@ import {
   CLEARING_SCHEME,
 } from "../constants";
 import { payRequestDigest } from "../encoding";
-import { ClearingOperatorClient, isValidTimeoutMs } from "../operator";
+import { ClearingOperatorClient, fetchClearingDeployment, isValidTimeoutMs } from "../operator";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   buildStateTypedData,
+  collectDeployments,
   deploymentId,
   recoverStateSigner,
   validateDeployment,
 } from "../signature";
 import { creditsRoot, paymentsRoot } from "../tree";
 import {
+  type ClearingAccountView,
   type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
@@ -44,8 +47,9 @@ import {
   computeClearingFee,
   decodePayRequestPayload,
   isZeroAddress,
+  normalizeOperatorUrl,
+  normalizeSignerSignature,
   parseStrictAddress,
-  parseU64String,
 } from "../types";
 import {
   type CountersignedState,
@@ -55,6 +59,15 @@ import {
   parseRequirements,
   tryAdvanceLocalEntries,
 } from "./checks";
+import {
+  type ClearingDepositOptions,
+  type ClearingDepositResult,
+  type ClearingWithdrawOptions,
+  type ClearingWithdrawResult,
+  depositClearing,
+  getClearingAccount,
+  withdrawClearing,
+} from "./ledger";
 
 const NON_NEGATIVE_INT_RE = /^[0-9]+$/;
 const RESYNC_ERROR_REASONS = new Set([
@@ -81,24 +94,21 @@ export class PaymentInFlightError extends Error {
   }
 }
 
-/** Configuration for the EVM `clearing` client scheme. */
-export interface ClearingClientConfig {
-  /** EVM signer providing `address` and EIP-712 `signTypedData` (including domain `salt`). */
-  signer: ClientEvmSigner;
-  /** Single pinned operator deployment (shorthand for single-network clients). */
+/** Options for the EVM `clearing` client scheme. */
+export interface ClearingClientOptions {
+  /** Single pinned operator deployment override (shorthand for single-network custom/devnet clients). */
   deployment?: ClearingDeployment;
-  /** Pinned operator deployments keyed by CAIP-2 network (e.g. `eip155:84532`). */
+  /**
+   * Pinned operator deployments keyed by CAIP-2 network (e.g. `eip155:84532`).
+   * When neither `deployment` nor `deployments` is supplied, the client lazily fetches
+   * `GET /v1/deployment` from `CLEARING_CANONICAL_OPERATOR_URLS` on first async use.
+   */
   deployments?: Partial<Record<Network, ClearingDeployment>>;
   /**
    * Optional operator base URL override for single-network dev/staging setups.
    * Defaults to `deployment.operatorUrl` or `CLEARING_CANONICAL_OPERATOR_URLS[network]`.
    */
   operatorUrl?: string;
-  /**
-   * Required maximum spend per payment in atomic USDC base units, inclusive of the operator fee.
-   * When `@x402/core` also supplies `context.maxAmountPerPayment`, the smaller cap applies to `amount + fee`.
-   */
-  maxPerPayment: bigint | string;
   /** Optional custom `fetch` implementation for operator calls. */
   fetch?: typeof globalThis.fetch;
   /** Optional maximum milliseconds before an unanswered payment becomes unresolved (default 60,000, must be > 0). */
@@ -134,7 +144,7 @@ interface SignedRequestRecord {
   digest: `0x${string}`;
   entries: ClearingEntry[];
   totalSpend: bigint;
-  effectiveCap: bigint;
+  effectiveCap: bigint | undefined;
   usedCache: boolean;
 }
 
@@ -373,27 +383,13 @@ function pendingFeeMatchesQuote(
 }
 
 /**
- * Parses and validates the required positive u64 `maxPerPayment` configuration value.
+ * Client-side EVM implementation of the x402 `clearing` scheme.
  *
- * @param raw - Caller-provided bigint or decimal string
- * @returns Positive `bigint` cap in atomic USDC units
- */
-function parseMaxPerPayment(raw: bigint | string): bigint {
-  let cap: bigint;
-  if (typeof raw === "bigint") {
-    cap = raw;
-  } else {
-    cap = parseU64String(raw);
-  }
-  if (cap <= 0n || cap > CLEARING_MAX_U64) {
-    throw new Error("clearing client: maxPerPayment must be a positive u64");
-  }
-  return cap;
-}
-
-/**
- * Client for the EVM `clearing` scheme. Signs steady-state payments from cached operator state.
- * Refreshes over TLS when that cache cannot pay, and keeps at most 16 unresolved authorizations.
+ * Signs steady-state dual-epoch payments locally from TLS-verified operator epoch state and
+ * version-1 fee rules with zero per-request operator calls. Refreshes state over TLS against the
+ * pinned operator on cold start, after idle periods, when cached spendable balance looks low, or
+ * on resyncable refusals (`stale_state`, `fee_mismatch`), serializing in-flight payments per
+ * deployment and guarding open unresolved authorizations up to a hard cap of 16.
  */
 export class ClearingEvmScheme implements SchemeNetworkClient {
   readonly scheme = CLEARING_SCHEME;
@@ -402,12 +398,15 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
 
   private readonly signer: ClientEvmSigner;
   private readonly payer: `0x${string}`;
-  private readonly maxPerPayment: bigint;
   private readonly inFlightLimitMs: number;
+  private readonly operatorTimeoutMs: number;
+  private readonly fetchFn?: typeof globalThis.fetch;
   private readonly localSigning: boolean;
   private readonly onReceiptError?: (error: Error, requestDigest: `0x${string}`) => void;
   private readonly deployments: Map<Network, ResolvedClearingDeployment>;
   private readonly accounts: Map<Network, AccountState>;
+  private readonly lazyOperatorUrls: Map<Network, string>;
+  private readonly pendingDeployments: Map<Network, Promise<AccountState>>;
 
   private paidCount = 0;
   private chargedNotServedCount = 0;
@@ -415,103 +414,95 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   private receiptErrorCount = 0;
 
   /**
-   * Constructs a `ClearingEvmScheme` client bound to `config.signer` and pinned deployments.
+   * Constructs a `ClearingEvmScheme` client bound to `signer`.
+   * When neither `options.deployment` nor `options.deployments` is provided, lazily resolves
+   * deployments via `GET /v1/deployment` against `CLEARING_CANONICAL_OPERATOR_URLS` on first async use.
    *
-   * @param config - Signer, pinned deployments, and required per-payment cap
+   * @param signer - EVM signer providing `address` and EIP-712 `signTypedData` (including domain `salt`)
+   * @param options - Optional deployment overrides, operator transport options, and signing preferences
    */
-  constructor(config: ClearingClientConfig) {
-    if (!config.signer) {
+  constructor(signer: ClientEvmSigner, options?: ClearingClientOptions) {
+    if (!signer) {
       throw new Error("clearing client: no signer");
     }
-    this.signer = config.signer;
+    this.signer = signer;
     try {
-      this.payer = parseStrictAddress(config.signer.address);
+      this.payer = parseStrictAddress(signer.address);
     } catch {
       throw new Error("clearing client: the signer's address is invalid");
     }
     if (isZeroAddress(this.payer)) {
       throw new Error("clearing client: the signer's address cannot be the zero address");
     }
-    this.maxPerPayment = parseMaxPerPayment(config.maxPerPayment);
-    this.inFlightLimitMs = config.inFlightLimitMs ?? CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS;
+    this.inFlightLimitMs = options?.inFlightLimitMs ?? CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS;
     if (!isValidTimeoutMs(this.inFlightLimitMs)) {
       throw new Error("clearing client: invalid inFlightLimitMs");
     }
-    const operatorTimeoutMs = config.operatorTimeoutMs ?? CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS;
+    const operatorTimeoutMs = options?.operatorTimeoutMs ?? CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS;
     if (!isValidTimeoutMs(operatorTimeoutMs)) {
       throw new Error("clearing client: invalid operatorTimeoutMs");
     }
-    this.localSigning = config.localSigning ?? true;
-    this.onReceiptError = config.onReceiptError;
-
-    const rawDeployments: Array<[Network, ClearingDeployment]> = [];
-    if (config.deployment) {
-      rawDeployments.push([config.deployment.network, config.deployment]);
-    }
-    if (config.deployments) {
-      for (const [network, rawDeployment] of Object.entries(config.deployments) as Array<
-        [Network, ClearingDeployment | undefined]
-      >) {
-        if (!rawDeployment) {
-          continue;
-        }
-        if (rawDeployment.network !== network) {
-          throw new Error("clearing client: a deployment is keyed by another network");
-        }
-        rawDeployments.push([network, rawDeployment]);
-      }
-    }
-    if (config.operatorUrl !== undefined && rawDeployments.length > 1) {
-      throw new Error(
-        "clearing client: config.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
-      );
-    }
+    this.operatorTimeoutMs = operatorTimeoutMs;
+    this.fetchFn = options?.fetch;
+    this.localSigning = options?.localSigning ?? true;
+    this.onReceiptError = options?.onReceiptError;
 
     this.deployments = new Map();
     this.accounts = new Map();
+    this.lazyOperatorUrls = new Map();
+    this.pendingDeployments = new Map();
 
-    for (const [network, rawDeployment] of rawDeployments) {
-      if (this.deployments.has(network)) {
-        throw new Error("clearing client: duplicate deployment for network");
+    const hasExplicitDeployments =
+      options?.deployment !== undefined || options?.deployments !== undefined;
+    if (hasExplicitDeployments) {
+      const rawDeployments = collectDeployments(options, "clearing client");
+      if (options?.operatorUrl !== undefined && rawDeployments.length > 1) {
+        throw new Error(
+          "clearing client: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
+        );
       }
-      const deployment = validateDeployment(
-        config.operatorUrl !== undefined
-          ? { ...rawDeployment, operatorUrl: config.operatorUrl }
-          : rawDeployment,
+      for (const [network, rawDeployment] of rawDeployments) {
+        if (this.deployments.has(network)) {
+          throw new Error("clearing client: duplicate deployment for network");
+        }
+        const deployment = validateDeployment(
+          options?.operatorUrl !== undefined
+            ? { ...rawDeployment, operatorUrl: options.operatorUrl }
+            : rawDeployment,
+        );
+        this.pinDeployment(deployment);
+      }
+      if (this.accounts.size === 0) {
+        throw new Error("clearing client: no deployments");
+      }
+    } else {
+      const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
+        (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
       );
-      if (this.payer.toLowerCase() === deployment.feeAccount.toLowerCase()) {
-        throw new Error("clearing client: payer cannot be the deployment feeAccount");
+      if (options?.operatorUrl !== undefined && canonicalEntries.length > 1) {
+        throw new Error(
+          "clearing client: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
+        );
       }
-      this.deployments.set(network, deployment);
-      this.accounts.set(network, {
-        deployment,
-        operator: new ClearingOperatorClient(
-          deployment.operatorUrl,
-          config.fetch,
-          operatorTimeoutMs,
-        ),
-        lock: Promise.resolve(),
-        cached: null,
-        last: null,
-        pending: null,
-        phase: "idle",
-        sinceMs: 0,
-        unresolved: [],
-      });
-    }
-
-    if (this.accounts.size === 0) {
-      throw new Error("clearing client: no deployments");
+      const overrideUrl =
+        options?.operatorUrl !== undefined ? normalizeOperatorUrl(options.operatorUrl) : undefined;
+      for (const [network, canonicalUrl] of canonicalEntries) {
+        this.lazyOperatorUrls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
+      }
+      if (this.lazyOperatorUrls.size === 0) {
+        throw new Error("clearing client: no deployments");
+      }
     }
 
     this.schemeHooks = {
       onPaymentResponse: async ctx => {
+        await this.ensureAccount(ctx.requirements.network);
         const { deployment, payment } = parseRequirements(
           ctx.requirements,
           this.deployments,
           this.payer,
         );
-        const account = this.accounts.get(deployment.network)!;
+        const account = this.requireAccount(deployment.network);
         const req = decodePayRequestPayload(ctx.paymentPayload.payload);
         const digest = payRequestDigest(req);
 
@@ -652,8 +643,83 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Builds and signs a dual-epoch clearing payload.
-   * Uses the local cache in steady state, and the operator when that cache cannot pay.
+   * Reads the signer's open epoch account view (`epoch`, `spendable`, `received`, `deploymentId`)
+   * from the pinned clearing operator for `network`.
+   *
+   * @param network - CAIP-2 EVM network identifier (e.g. `eip155:84532`)
+   * @param options - Optional abort signal
+   * @param options.signal - AbortSignal to cancel the request
+   * @returns Open epoch account view
+   */
+  async getAccount(
+    network: Network,
+    options?: { signal?: AbortSignal },
+  ): Promise<ClearingAccountView> {
+    const account = await this.ensureAccount(network, options?.signal);
+    return getClearingAccount(account.operator, this.payer, options?.signal);
+  }
+
+  /**
+   * Deposits ERC-20 tokens into the clearing settlement contract for `network` and optionally
+   * waits for operator `open.spendable` to reflect the deposit.
+   *
+   * @param network - CAIP-2 EVM network identifier (e.g. `eip155:84532`)
+   * @param amount - Human-readable `Money` (e.g. `"$5"`, `"1.5 USDC"`, `2.5`) or atomic `bigint`
+   * @param options - Optional viem clients, RPC URL, and polling options
+   * @returns Transaction hashes, atomic amount, and optional updated spendable balance
+   */
+  async deposit(
+    network: Network,
+    amount: Money | bigint,
+    options?: ClearingDepositOptions,
+  ): Promise<ClearingDepositResult> {
+    const account = await this.ensureAccount(network, options?.signal);
+    const result = await depositClearing({
+      deployment: account.deployment,
+      operator: account.operator,
+      signer: this.signer,
+      amount,
+      ...options,
+    });
+    await this.withAccountLock(account, async () => {
+      account.cached = null;
+    });
+    return result;
+  }
+
+  /**
+   * Signs an EIP-712 `Withdrawal` request for `network`, waits until ready, and claims the
+   * payout onchain via `settlement.withdrawPayout(uint64, bytes)`.
+   *
+   * @param network - CAIP-2 EVM network identifier (e.g. `eip155:84532`)
+   * @param amountOrAll - `"all"`, human-readable `Money`, or atomic `bigint`
+   * @param options - Optional viem clients, RPC URL, withdrawal tag, and polling options
+   * @returns Withdrawal identifier, epoch, released atomic amount, and claim transaction hash
+   */
+  async withdraw(
+    network: Network,
+    amountOrAll: "all" | Money | bigint,
+    options?: ClearingWithdrawOptions,
+  ): Promise<ClearingWithdrawResult> {
+    const account = await this.ensureAccount(network, options?.signal);
+    const result = await withdrawClearing({
+      deployment: account.deployment,
+      operator: account.operator,
+      signer: this.signer,
+      amountOrAll,
+      ...options,
+    });
+    await this.withAccountLock(account, async () => {
+      account.cached = null;
+    });
+    return result;
+  }
+
+  /**
+   * Builds and signs a dual-epoch `clearing` payment payload.
+   * Signs locally with zero operator calls in steady state; calls the pinned operator over TLS on
+   * cold start, after idle periods, when local spendable balance looks low, or when unresolved
+   * authorizations need reconciliation.
    *
    * @param x402Version - Protocol version (must be `2`)
    * @param paymentRequirements - Server-advertised payment requirements
@@ -669,17 +735,18 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       throw new Error(`Unsupported x402Version: ${x402Version}. Only version 2 is supported.`);
     }
 
+    await this.ensureAccount(paymentRequirements.network);
     const { deployment, payment } = parseRequirements(
       paymentRequirements,
       this.deployments,
       this.payer,
     );
     const effectiveCap = this.resolveEffectiveCap(context?.maxAmountPerPayment);
-    if (payment.amount > effectiveCap) {
-      throw new Error("clearing client: amount and fee exceed maxPerPayment");
+    if (effectiveCap !== undefined && payment.amount > effectiveCap) {
+      throw new Error("clearing client: amount and fee exceed maxAmountPerPayment");
     }
 
-    const account = this.accounts.get(deployment.network)!;
+    const account = this.requireAccount(deployment.network);
     return this.withAccountLock(account, async () => {
       if (account.pending !== null && account.phase === "inFlight") {
         const elapsedMs = Date.now() - account.sinceMs;
@@ -707,7 +774,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       ) {
         const fee = cached.feeRule ? computeClearingFee(cached.feeRule, payment.amount) : 0n;
         const withinCap =
-          fee <= CLEARING_MAX_U64 - payment.amount && payment.amount + fee <= effectiveCap;
+          fee <= CLEARING_MAX_U64 - payment.amount &&
+          (effectiveCap === undefined || payment.amount + fee <= effectiveCap);
         const totalSpend = withinCap ? payment.amount + fee : 0n;
         if (withinCap && cached.spendable >= totalSpend) {
           const credits: ClearingCredit[] = [
@@ -853,20 +921,113 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Computes the tighter of `config.maxPerPayment` and an optional core spend-control atomic cap.
+   * Pins a validated deployment and creates its `AccountState`.
+   *
+   * @param deployment - Validated clearing deployment
+   * @returns Newly pinned `AccountState`
+   */
+  private pinDeployment(deployment: ResolvedClearingDeployment): AccountState {
+    if (this.payer.toLowerCase() === deployment.feeAccount.toLowerCase()) {
+      throw new Error("clearing client: payer cannot be the deployment feeAccount");
+    }
+    const account: AccountState = {
+      deployment,
+      operator: new ClearingOperatorClient(
+        deployment.operatorUrl,
+        this.fetchFn,
+        this.operatorTimeoutMs,
+      ),
+      lock: Promise.resolve(),
+      cached: null,
+      last: null,
+      pending: null,
+      phase: "idle",
+      sinceMs: 0,
+      unresolved: [],
+    };
+    this.deployments.set(deployment.network, deployment);
+    this.accounts.set(deployment.network, account);
+    return account;
+  }
+
+  /**
+   * Returns the pinned `AccountState` for `network`, lazily fetching `GET /v1/deployment`
+   * once from the configured operator URL if not yet resolved.
+   *
+   * @param network - CAIP-2 EVM network identifier
+   * @param signal - Optional AbortSignal bounding how long this caller waits
+   * @returns Pinned `AccountState`
+   */
+  private async ensureAccount(network: Network, signal?: AbortSignal): Promise<AccountState> {
+    const existing = this.accounts.get(network);
+    if (existing) {
+      return existing;
+    }
+    const operatorUrl = this.lazyOperatorUrls.get(network);
+    if (!operatorUrl) {
+      throw new Error("clearing client: network is not a pinned deployment's");
+    }
+    if (signal?.aborted) {
+      throw new Error("clearing client: deployment resolution aborted");
+    }
+    let pending = this.pendingDeployments.get(network);
+    if (!pending) {
+      pending = fetchClearingDeployment(network, {
+        operatorUrl,
+        fetch: this.fetchFn,
+        timeoutMs: this.operatorTimeoutMs,
+      })
+        .then(deployment => this.pinDeployment(deployment))
+        .finally(() => {
+          this.pendingDeployments.delete(network);
+        });
+      this.pendingDeployments.set(network, pending);
+    }
+    if (!signal) {
+      return pending;
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      const abortPromise = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(new Error("clearing client: deployment resolution aborted"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return await Promise.race([pending, abortPromise]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
+  }
+
+  /**
+   * Resolves the per-network `AccountState`, throwing if `network` is not pinned.
+   *
+   * @param network - CAIP-2 EVM network identifier
+   * @returns Pinned `AccountState`
+   */
+  private requireAccount(network: Network): AccountState {
+    const account = this.accounts.get(network);
+    if (!account) {
+      throw new Error("clearing client: network is not a pinned deployment's");
+    }
+    return account;
+  }
+
+  /**
+   * Parses an optional core spend-control atomic cap (`context.maxAmountPerPayment`).
    *
    * @param coreMaxAmount - Optional atomic cap string passed by `@x402/core`
-   * @returns Effective cap for `amount + fee`
+   * @returns Parsed cap for `amount + fee`, or `undefined` when spend controls are disabled
    */
-  private resolveEffectiveCap(coreMaxAmount?: string): bigint {
+  private resolveEffectiveCap(coreMaxAmount?: string): bigint | undefined {
     if (coreMaxAmount === undefined) {
-      return this.maxPerPayment;
+      return undefined;
     }
     if (!NON_NEGATIVE_INT_RE.test(coreMaxAmount)) {
       throw new Error("clearing client: invalid maxAmountPerPayment");
     }
-    const coreCap = BigInt(coreMaxAmount);
-    return coreCap < this.maxPerPayment ? coreCap : this.maxPerPayment;
+    return BigInt(coreMaxAmount);
   }
 
   /**
@@ -909,14 +1070,15 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       message: { ...typedData.message },
     });
 
-    if (typeof rawSig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(rawSig)) {
+    let sig: `0x${string}`;
+    try {
+      sig = normalizeSignerSignature(
+        rawSig,
+        "clearing client: the signer's signature does not recover to it",
+      );
+    } catch {
       throw new Error("clearing client: the signer's signature does not recover to it");
     }
-    const bytes = hexToBytes(rawSig as `0x${string}`);
-    if (bytes[64] === 0 || bytes[64] === 1) {
-      bytes[64] += 27;
-    }
-    const sig = bytesToHex(bytes);
     let recovered: `0x${string}`;
     try {
       recovered = await recoverStateSigner(deployment, state, sig);
