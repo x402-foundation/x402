@@ -1,7 +1,9 @@
 import {
+  type Address,
   decompileTransactionMessage,
   generateKeyPairSigner,
   getBase64Codec,
+  getBase64Decoder,
   getCompiledTransactionMessageDecoder,
   getTransactionDecoder,
 } from "@solana/kit";
@@ -23,6 +25,12 @@ import {
   TOKEN_PROGRAM_ADDRESS,
 } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
+import { getChannelDistributionHash } from "../../src/payment-channels/facilitator";
+import { getChannelEncoder } from "../../src/payment-channels/generated/accounts/channel";
+import { AccountDiscriminator } from "../../src/payment-channels/generated/types/accountDiscriminator";
+import { ChannelStatus } from "../../src/payment-channels/generated/types/channelStatus";
+import { PAYMENT_CHANNELS_PROGRAM_ID } from "../../src/payment-channels/onchain";
+import { findPaymentChannelPda } from "../../src/payment-channels/open";
 import { signVoucher } from "../../src/payment-channels/voucher";
 import { readTransactionV1Config } from "../../src/transactionV1";
 import { createRpcClient, resolveBlockhash, resolveOpenSlot } from "../../src/utils";
@@ -583,6 +591,65 @@ describe("batch client lifecycle", () => {
       getProgramAccounts: vi.fn(() => ({ send: vi.fn().mockRejectedValue(new Error("rpc")) })),
     } as never);
     await expect(api.discoverChannel(requirements(), terms)).resolves.toBeUndefined();
+  });
+
+  it("discovers only a channel that pays the route's payTo", async () => {
+    const otherPayTo = (await generateKeyPairSigner()).address;
+    const account = async (recipient: string, openSlot: bigint) => {
+      const pubkey = await findPaymentChannelPda({
+        authorizedSigner: payer.address,
+        mint: MINT,
+        openSlot,
+        payee: feePayer.address,
+        payer: payer.address,
+        salt: 0n,
+      });
+      const data = getBase64Decoder().decode(
+        getChannelEncoder().encode({
+          authorizedSigner: payer.address as Address,
+          bump: 0,
+          closureStartedAt: 0n,
+          deposit: 10_000n,
+          discriminator: AccountDiscriminator.Channel,
+          distributionHash: [...getChannelDistributionHash([{ bps: 10_000, recipient }])],
+          gracePeriod: 900,
+          mint: MINT as Address,
+          openSlot,
+          payee: feePayer.address as Address,
+          payer: payer.address as Address,
+          payerWithdrawnAt: 0n,
+          rentPayer: feePayer.address as Address,
+          salt: 0n,
+          settlement: { payoutWatermark: 0n, settled: 0n },
+          status: ChannelStatus.Open,
+          version: 1,
+        } as never),
+      );
+      return { account: { data: [data, "base64"], owner: PAYMENT_CHANNELS_PROGRAM_ID }, pubkey };
+    };
+    const ownChannel = await account(RECEIVER, 500n);
+    // Newer, so it would win the openSlot ordering if payTo were not checked.
+    const otherChannel = await account(otherPayTo, 600n);
+    vi.mocked(createRpcClient).mockReturnValue({
+      getProgramAccounts: vi.fn(() => ({
+        send: vi.fn().mockResolvedValue([ownChannel, otherChannel]),
+      })),
+    } as never);
+    const api = internals(new BatchSvmScheme(payer));
+    const terms = {
+      feePayer: feePayer.address,
+      receiverAuthorizer: receiverAuthorizer.address,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      withdrawDelay: 900,
+    };
+
+    await expect(api.discoverChannel(requirements(), terms)).resolves.toMatchObject({
+      tracker: { channelId: ownChannel.pubkey },
+    });
+    const elsewhere = (await generateKeyPairSigner()).address;
+    await expect(
+      api.discoverChannel(requirements({ payTo: elsewhere }), terms),
+    ).resolves.toBeUndefined();
   });
 
   it("adopts a discovered channel before allocating a voucher", async () => {
