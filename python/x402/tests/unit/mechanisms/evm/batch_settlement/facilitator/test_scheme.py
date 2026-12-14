@@ -29,6 +29,7 @@ try:
     )
     from x402.mechanisms.evm.batch_settlement.facilitator.scheme import (
         BatchSettlementEvmFacilitator,
+        BatchSettlementEvmFacilitatorConfig,
     )
     from x402.mechanisms.evm.batch_settlement.facilitator.settle import execute_settle
     from x402.mechanisms.evm.batch_settlement.types import (
@@ -43,6 +44,8 @@ try:
     from x402.mechanisms.evm.batch_settlement.utils import compute_channel_id
     from x402.mechanisms.evm.constants import ERR_SETTLEMENT_PENDING, TX_STATUS_SUCCESS
     from x402.schemas import PaymentPayload, PaymentRequirements, VerifyResponse
+
+    from ..receipt_logs import deposited_log
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
 
@@ -89,7 +92,26 @@ class TestFacilitatorMetadata:
             _FakeFacilitatorSigner(),  # type: ignore[arg-type]
             _FakeAuthorizerSigner("0xauth"),  # type: ignore[arg-type]
         )
-        assert fac.get_extra(NETWORK) == {"receiverAuthorizer": "0xauth"}
+        assert fac.get_extra(NETWORK) == {
+            "receiverAuthorizer": "0xauth",
+            "delegatedRefund": False,
+        }
+
+    def test_get_extra_advertises_delegated_refund_when_enabled(self):
+        fac = BatchSettlementEvmFacilitator(
+            _FakeFacilitatorSigner(),  # type: ignore[arg-type]
+            _FakeAuthorizerSigner("0xauth"),  # type: ignore[arg-type]
+            BatchSettlementEvmFacilitatorConfig(delegated_refund=True),
+        )
+        assert fac.get_extra(NETWORK) == {"receiverAuthorizer": "0xauth", "delegatedRefund": True}
+
+    def test_delegated_refund_requires_authorizer_signer(self):
+        with pytest.raises(ValueError, match="authorizer_signer"):
+            BatchSettlementEvmFacilitator(
+                _FakeFacilitatorSigner(),  # type: ignore[arg-type]
+                None,
+                BatchSettlementEvmFacilitatorConfig(delegated_refund=True),
+            )
 
     def test_get_extra_returns_none_without_authorizer(self):
         fac = BatchSettlementEvmFacilitator(_FakeFacilitatorSigner())  # type: ignore[arg-type]
@@ -195,7 +217,9 @@ class _SignerNotExpected:
 
 
 class _FakeReceipt:
-    status = TX_STATUS_SUCCESS
+    def __init__(self, logs: list | None = None) -> None:
+        self.status = TX_STATUS_SUCCESS
+        self.logs = logs
 
 
 _SUCCESSFUL_TX_HASH = "0x" + "ab" * 32
@@ -456,13 +480,13 @@ class _MalformedReceiptSigner:
 
 
 class TestSettleReceiptWait:
-    def test_deposit_single_hash_without_balance_increase_fails(self, monkeypatch):
+    def test_deposit_single_hash_without_deposited_event_fails(self, monkeypatch):
         """A single extension-signer hash is not blindly trusted as an atomic bundle.
 
         If the hash's receipt succeeds (e.g. because it is only the approve
-        transaction from a non-conforming sequential signer) but the channel
-        balance never reflects the deposit, settlement must fail rather than report
-        success without funds moving.
+        transaction from a non-conforming sequential signer) but carries no
+        Deposited event, settlement must fail rather than report success without
+        funds moving.
         """
         from x402.mechanisms.evm.batch_settlement.facilitator import deposit as deposit_mod
 
@@ -475,7 +499,7 @@ class TestSettleReceiptWait:
                 return [_SUCCESSFUL_TX_HASH]
 
             def wait_for_transaction_receipt(self, tx_hash):
-                return _FakeReceipt()
+                return _FakeReceipt(logs=[])
 
         payload = SimpleNamespace(
             channel_config=SimpleNamespace(payer="0xpayer"),
@@ -501,16 +525,6 @@ class TestSettleReceiptWait:
         monkeypatch.setattr(
             deposit_mod, "_build_deposit_write_call", lambda *args, **kwargs: object()
         )
-        # Balance never reflects the deposit — e.g. because the single hash only
-        # broadcast the approve and the deposit call never ran.
-        monkeypatch.setattr(
-            deposit_mod,
-            "read_channel_state",
-            lambda *args: SimpleNamespace(
-                balance=0, total_claimed=0, withdraw_requested_at=0, refund_nonce=0
-            ),
-        )
-
         out = deposit_mod.settle_deposit(
             BaseSigner(),
             SimpleNamespace(),
@@ -520,15 +534,13 @@ class TestSettleReceiptWait:
 
         assert out.success is False
         assert out.error_reason == ERR_DEPOSIT_TRANSACTION_FAILED
+        assert out.transaction == _SUCCESSFUL_TX_HASH
 
-    def test_deposit_single_hash_with_read_error_returns_settlement_pending(self, monkeypatch):
-        """A single extension-signer hash whose deposit cannot be confirmed is not
-        reported as success. The bundle receipt only proves some transaction did not
-        revert, not that the deposit landed; when the confirming balance read fails we
-        cannot distinguish a landed deposit from a non-conforming approve-only broadcast,
-        so settlement is pending with the broadcast hash for the caller to reconcile.
-        """
+    def test_deposit_single_hash_with_deposited_event_succeeds_without_reads(self, monkeypatch):
+        """The bundle receipt's Deposited event proves the deposit ran; no read is needed."""
         from x402.mechanisms.evm.batch_settlement.facilitator import deposit as deposit_mod
+
+        channel_id = "0x" + "11" * 32
 
         class BaseSigner:
             def wait_for_transaction_receipt(self, tx_hash):
@@ -539,7 +551,7 @@ class TestSettleReceiptWait:
                 return [_SUCCESSFUL_TX_HASH]
 
             def wait_for_transaction_receipt(self, tx_hash):
-                return _FakeReceipt()
+                return _FakeReceipt(logs=[deposited_log(channel_id, 100, 100)])
 
         payload = SimpleNamespace(
             channel_config=SimpleNamespace(payer="0xpayer"),
@@ -568,7 +580,7 @@ class TestSettleReceiptWait:
         monkeypatch.setattr(
             deposit_mod,
             "read_channel_state",
-            lambda *args: (_ for _ in ()).throw(RuntimeError("rpc read failed")),
+            lambda *args: (_ for _ in ()).throw(AssertionError("must not read channel state")),
         )
 
         out = deposit_mod.settle_deposit(
@@ -578,9 +590,9 @@ class TestSettleReceiptWait:
             _requirements(),  # type: ignore[arg-type]
         )
 
-        assert out.success is False
-        assert out.error_reason == ERR_SETTLEMENT_PENDING
+        assert out.success is True
         assert out.transaction == _SUCCESSFUL_TX_HASH
+        assert out.extra["channelState"]["balance"] == "100"
 
     def test_receipt_wait_failure_returns_settlement_pending(self):
         payload = SettlePayload(

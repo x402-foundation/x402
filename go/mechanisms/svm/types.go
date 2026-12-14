@@ -451,13 +451,8 @@ type ClientConfig struct {
 	// builds (entries 0 and/or 1), for a signer that cannot sign version 1.
 	// Nil means ClientSupportedTransactionVersions.
 	TransactionVersions []int
-	// ComputeUnitPriceMicroLamports is the compute-unit price of the
-	// transactions this client builds, paid by the fee payer: exact payments
-	// and upto channel opens. Nil uses DefaultComputeUnitPriceMicrolamports. 0
-	// pays no priority fee; exact version 0 payments still carry
-	// SetComputeUnitPrice(0) because the exact verifier requires the
-	// instruction. The facilitator rejects a price above its
-	// MaxPriorityFeeMicroLamports.
+	// ComputeUnitPriceMicroLamports prices exact payments and upto opens.
+	// Nil uses DefaultComputeUnitPriceMicrolamports. Exact version 0 still emits SetComputeUnitPrice(0).
 	ComputeUnitPriceMicroLamports *uint64
 }
 

@@ -14,7 +14,7 @@ except ImportError as e:
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
 
-from .....schemas import PaymentRequirements
+from .....schemas import PaymentRequirements, SettleResponse
 from ...multicall import MulticallCall, multicall
 from ...signer import FacilitatorEvmSigner
 from ...verify import verify_typed_data_strict
@@ -27,6 +27,7 @@ from ..constants import (
 )
 from ..errors import (
     ERR_CHANNEL_ID_MISMATCH,
+    ERR_RECEIPT_LOGS_UNAVAILABLE,
     ERR_RECEIVER_AUTHORIZER_MISMATCH,
     ERR_RECEIVER_MISMATCH,
     ERR_RPC_READ_FAILED,
@@ -45,16 +46,6 @@ from ..utils import (
 )
 
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
-
-
-def to_channel_state_extra(channel_id: str, state: ChannelState) -> dict[str, Any]:
-    return {
-        "channelId": channel_id,
-        "balance": str(state.balance),
-        "totalClaimed": str(state.total_claimed),
-        "withdrawRequestedAt": state.withdraw_requested_at,
-        "refundNonce": str(state.refund_nonce),
-    }
 
 
 def to_contract_channel_config(config: ChannelConfig) -> tuple:
@@ -201,6 +192,7 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
     """Read onchain channel state via a 3-call multicall."""
     target = to_checksum_address(BATCH_SETTLEMENT_ADDRESS)
     channel_id_bytes = coerce_bytes32(channel_id)
+    read_at = int(time.time() * 1000)
 
     results = multicall(
         signer,
@@ -230,7 +222,7 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
         raise RuntimeError(f"{ERR_RPC_READ_FAILED}: multicall returned failure for {channel_id}")
 
     ch_balance, ch_total_claimed = _unpack_pair(results[0].result)
-    _, wd_initiated_at = _unpack_pair(results[1].result)
+    withdraw_amount, wd_initiated_at = _unpack_pair(results[1].result)
     refund_nonce = results[2].result
 
     return ChannelState(
@@ -238,6 +230,36 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
         total_claimed=int(ch_total_claimed),
         withdraw_requested_at=int(wd_initiated_at),
         refund_nonce=int(refund_nonce),
+        withdraw_amount=int(withdraw_amount),
+        read_at=read_at,
+    )
+
+
+def to_channel_state_extra(channel_id: str, state: ChannelState) -> dict[str, Any]:
+    """Serialize channel state into the wire ``channelState`` shape."""
+    return {
+        "channelId": channel_id,
+        "balance": str(state.balance),
+        "totalClaimed": str(state.total_claimed),
+        "withdrawRequestedAt": state.withdraw_requested_at,
+        "refundNonce": str(state.refund_nonce),
+    }
+
+
+def receipt_logs_unavailable_response(
+    transaction: str, network: str, payer: str | None
+) -> SettleResponse:
+    """Terminal failure for a successful receipt whose ``logs`` field is missing."""
+    return SettleResponse(
+        success=False,
+        error_reason=ERR_RECEIPT_LOGS_UNAVAILABLE,
+        error_message=(
+            "signer returned a receipt without logs; batch settlement requires "
+            "wait_for_transaction_receipt to return receipt logs"
+        ),
+        transaction=transaction,
+        network=network,
+        payer=payer,
     )
 
 
@@ -261,7 +283,6 @@ def _unpack_pair(value: Any) -> tuple[int, int]:
 
 __all__ = [
     "ZERO_ADDRESS",
-    "to_channel_state_extra",
     "to_contract_channel_config",
     "channel_ids_equal",
     "erc3009_authorization_time_invalid_reason",
@@ -269,4 +290,6 @@ __all__ = [
     "validate_channel_config",
     "read_channel_state",
     "parse_requirements_amount",
+    "receipt_logs_unavailable_response",
+    "to_channel_state_extra",
 ]

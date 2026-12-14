@@ -575,11 +575,28 @@ const svmSigner = svmAccount
     )
   : undefined;
 
+const DEFAULT_SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS = 100_000;
+
+function svmComputeUnitPriceMicroLamports(): number {
+  const raw = process.env.SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS?.trim();
+  if (!raw) {
+    return DEFAULT_SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS;
+  }
+  const price = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(price)) {
+    throw new Error(
+      `Invalid SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS "${raw}": must be a non-negative integer`,
+    );
+  }
+  return price;
+}
+
 /** SVM batch-settlement facilitator channel storage and optional archive history. */
 function buildSvmBatchFacilitatorConfig(network: Network): BatchSvmFacilitatorConfig {
   const archiveRpcUrl = process.env.SVM_ARCHIVE_RPC_URL?.trim();
   const config: BatchSvmFacilitatorConfig = {
     channelStorage: new InMemoryBatchChannelStorage(),
+    computeUnitPriceMicroLamports: svmComputeUnitPriceMicroLamports(),
   };
   if (archiveRpcUrl) {
     config.receiverBindingHistoryReader = createReceiverBindingHistoryReader({
@@ -724,16 +741,21 @@ async function waitForChannelDepositConfirmed(
 async function waitForBatchSettlementDepositConfirmed(
   extra: Record<string, unknown> | undefined,
 ): Promise<void> {
+  const channelState = extra?.channelState as
+    | Record<string, unknown>
+    | undefined;
   const channelId =
-    typeof extra?.channelId === "string"
-      ? (extra.channelId as `0x${string}`)
+    typeof channelState?.channelId === "string"
+      ? (channelState.channelId as `0x${string}`)
       : undefined;
   const balanceStr =
-    typeof extra?.balance === "string" ? extra.balance : undefined;
+    typeof channelState?.balance === "string"
+      ? channelState.balance
+      : undefined;
 
   if (!channelId || !balanceStr) {
     console.warn(
-      "⏳ deposit confirm: settle response missing channelId/balance, skipping on-chain wait",
+      "⏳ deposit confirm: settle response missing channelState.channelId/balance, skipping on-chain wait",
     );
     return;
   }
@@ -770,7 +792,9 @@ if (evmSigner && authorizerSigner) {
     .register(EVM_NETWORK as Network, new UptoEvmScheme(evmSigner))
     .register(
       EVM_NETWORK as Network,
-      new BatchSettlementEvmScheme(evmSigner, authorizerSigner),
+      new BatchSettlementEvmScheme(evmSigner, authorizerSigner, {
+        delegatedRefund: true,
+      }),
     )
     .register(
       EVM_NETWORK as Network,
@@ -813,7 +837,12 @@ if (svmSigner) {
         ataCreationSponsored: true,
       }),
     )
-    .register(SVM_NETWORK as Network, new UptoSvmScheme(svmSigner))
+    .register(
+      SVM_NETWORK as Network,
+      new UptoSvmScheme(svmSigner, {
+        computeUnitPriceMicroLamports: svmComputeUnitPriceMicroLamports(),
+      }),
+    )
     .register(
       SVM_NETWORK as Network,
       new BatchSettlementSvmScheme(svmSigner, buildSvmBatchFacilitatorConfig(SVM_NETWORK as Network)),

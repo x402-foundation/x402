@@ -64,14 +64,14 @@ This package provides three main components for handling x402 payments on EVM-co
 - Wildcard support: Yes (`eip155:*`)
 - Payload structure: Partial (core wraps with metadata)
 - Extensions: Full support
-- Validity window: 1 hour (default)
+- Authorization expiry: the client adds the quoted `maxTimeoutSeconds` to the current Unix time to set EIP-3009 `validBefore` or Permit2 `deadline`. Both use `validAfter` = `0`.
 
 ### V1 (V1 Package)  
 - Network format: Simple names (`base-sepolia`)
 - Wildcard support: No (fixed list)
 - Payload structure: Complete
 - Extensions: Limited
-- Validity window: 10 minutes with buffer
+- Authorization expiry: the client sets `validBefore` to the current Unix time plus the quoted `maxTimeoutSeconds` and backdates `validAfter` by 10 minutes.
 
 ## Usage Patterns
 

@@ -348,6 +348,24 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "symbol": "USDC",
         },
     ],  # Arc Testnet USDC (EIP-3009 supported)
+    "eip155:1776": [
+        {
+            "asset": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Injective EVM mainnet USDC (EIP-3009 supported)
+    "eip155:1439": [
+        {
+            "asset": "0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Injective EVM testnet USDC (EIP-3009 supported)
     "eip155:4663": [
         {
             "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",

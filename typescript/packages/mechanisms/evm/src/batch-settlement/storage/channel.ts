@@ -144,7 +144,6 @@ export function isChannelLockStorage(value: object): value is ChannelLockStorage
 /**
  * Raises an existing row's `withdrawRequestedAt` to `at` and advances `onchainSyncedAt`
  * so earlier in-flight verify snapshots cannot clobber it.
- * A missing row, a non-positive `at`, or an equal or later stored value is left unchanged.
  *
  * @param storage - Channel store.
  * @param channelId - Channel to update.

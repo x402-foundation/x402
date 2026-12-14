@@ -426,7 +426,8 @@ For discovered MCP tools, use the x402 MCP client to call the tool after paying:
     // Connect the x402 MCP client to the tool's server
     const x402Mcp = createx402MCPClient({
       name: "my-mcp-client",
-      schemes: [{ network: "eip155:8453", scheme: new ExactEvmScheme(account) }],
+      version: "1.0.0",
+      schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }],
     });
 
     // selectedTool.resource is an identifier like mcp://tool/get_weather, not a transport URL

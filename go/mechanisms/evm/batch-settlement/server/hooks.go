@@ -754,14 +754,18 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 	maxClaimable, _ := voucherMap["maxClaimableAmount"].(string)
 	sig, _ := voucherMap["signature"].(string)
 	rc := s.ReadRequestContext(ctx.Payload)
-	var snapshot *ChannelSession
-	var pendingId string
-	localVerify := false
-	if rc != nil {
-		snapshot = rc.ChannelSnapshot
-		pendingId = rc.PendingId
-		localVerify = rc.LocalVerify
+	if rc == nil || rc.PendingId == "" || rc.ChannelSnapshot == nil {
+		_ = s.ClearPendingRequest(ctx.Payload)
+		return &x402.BeforeHookResult{
+			Abort:   true,
+			Reason:  batchsettlement.ErrChannelBusy,
+			Message: "No verified request context",
+		}, nil
 	}
+	snapshot := rc.ChannelSnapshot
+	pendingId := rc.PendingId
+	localVerify := rc.LocalVerify
+	expectedCharged := bigOrZero(snapshot.ChargedCumulativeAmount)
 	now := time.Now().UnixMilli()
 	signedCap := bigOrZero(maxClaimable)
 	recoverFromSnapshot := false
@@ -774,6 +778,7 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 	outcome, err := storage.CommitVoucherCharge(ctx.Ctx, s.GetStorage(), channelId, storage.CommitVoucherChargeInput[*ChannelSession]{
 		Increment:           increment,
 		SignedCap:           signedCap,
+		ExpectedCharged:     expectedCharged,
 		Voucher:             voucher,
 		Snapshot:            snapshot,
 		RecoverFromSnapshot: &recoverFromSnapshot,
@@ -784,20 +789,21 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 	if err != nil {
 		return nil, err
 	}
-	if outcome.Status == storage.CommitMissing && snapshot != nil {
+	if outcome.Status == storage.CommitMissing {
 		hold, holdErr := inspectAdmission(ctx.Ctx, s, channelId, pendingId)
 		if holdErr != nil {
 			return nil, holdErr
 		}
 		if hold == admissionSelf {
 			outcome, err = storage.CommitVoucherCharge(ctx.Ctx, s.GetStorage(), channelId, storage.CommitVoucherChargeInput[*ChannelSession]{
-				Increment:    increment,
-				SignedCap:    signedCap,
-				Voucher:      voucher,
-				Snapshot:     snapshot,
-				Now:          now,
-				LocalVerify:  localVerify,
-				GuardBalance: true,
+				Increment:       increment,
+				SignedCap:       signedCap,
+				ExpectedCharged: expectedCharged,
+				Voucher:         voucher,
+				Snapshot:        snapshot,
+				Now:             now,
+				LocalVerify:     localVerify,
+				GuardBalance:    true,
 			})
 			if err != nil {
 				return nil, err
