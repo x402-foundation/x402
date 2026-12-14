@@ -394,7 +394,7 @@ export function checkPrepareEnvelope(
  * @param deployment - Pinned clearing deployment
  * @param payer - Expected payer address
  * @param payment - Validated payment target and amount
- * @param maxPerPayment - Effective cap on `amount + fee`
+ * @param effectiveCap - Optional cap on `amount + fee` from core spend controls
  * @param last - Last verified countersigned state for this account, if any
  * @param expectedPreviousRoot - Expected parent root when transitioning `E -> E + 1`, or null
  * @returns Validated total spend (`amount + fee`)
@@ -404,7 +404,7 @@ export async function checkPrepare(
   deployment: ClearingDeployment,
   payer: `0x${string}`,
   payment: ParsedClearingPayment,
-  maxPerPayment: bigint,
+  effectiveCap: bigint | undefined,
   last: CountersignedState | null,
   expectedPreviousRoot: `0x${string}` | null = null,
 ): Promise<bigint> {
@@ -440,8 +440,11 @@ export async function checkPrepare(
     throw new Error("clearing client: prepared credits are not payTo's and the fee");
   }
 
-  if (fee > CLEARING_MAX_U64 - payment.amount || payment.amount + fee > maxPerPayment) {
-    throw new Error("clearing client: amount and fee exceed maxPerPayment");
+  if (
+    fee > CLEARING_MAX_U64 - payment.amount ||
+    (effectiveCap !== undefined && payment.amount + fee > effectiveCap)
+  ) {
+    throw new Error("clearing client: amount and fee exceed maxAmountPerPayment");
   }
   const totalSpend = payment.amount + fee;
   if (BigInt(prepare.spendable) < totalSpend) {

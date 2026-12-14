@@ -190,6 +190,49 @@ export interface CurrentEpochResponse {
   fee: CurrentEpochFee | null;
 }
 
+/** Open epoch account view returned by `GET /v1/accounts/{address}`. */
+export interface ClearingAccountView {
+  epoch: string;
+  spendable: string;
+  received: string;
+  deploymentId: `0x${string}`;
+}
+
+/** Withdrawal request body sent to `POST /v1/withdrawals`. */
+export interface ClearingWithdrawalRequest {
+  account: `0x${string}`;
+  withdrawal:
+    | {
+        action: "all";
+        deployment: `0x${string}`;
+        epoch: string;
+        tag: string;
+      }
+    | {
+        action: "amount";
+        deployment: `0x${string}`;
+        amount: string;
+        epoch: string;
+        tag: string;
+      };
+  signature: `0x${string}`;
+}
+
+/** Withdrawal resource returned by `POST /v1/withdrawals` and `GET /v1/withdrawals/{id}`. */
+export interface ClearingWithdrawal {
+  id: string;
+  epoch: string;
+  account: `0x${string}`;
+  status: string;
+  released: string;
+}
+
+/** Payout proof bundle returned by `GET /v1/epochs/{epoch}/payouts/{account}`. */
+export interface ClearingPayout {
+  epoch: string;
+  proof: `0x${string}`;
+}
+
 /**
  * Checks whether a value is a non-null plain JSON object.
  *
@@ -633,5 +676,62 @@ export function parseCurrentEpochResponse(raw: unknown): CurrentEpochResponse {
     ...(settlement !== undefined ? { settlement } : {}),
     ...(deploymentId !== undefined ? { deploymentId } : {}),
     fee,
+  };
+}
+
+/**
+ * Parses `GET /v1/accounts/{address}` (`{ open: { epoch, spendable, received, deploymentId } }`).
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `ClearingAccountView`
+ */
+export function parseAccountViewResponse(raw: unknown): ClearingAccountView {
+  if (!isRecord(raw) || !isRecord(raw.open)) {
+    throw new Error("clearing: account response must contain an open object");
+  }
+  const open = raw.open;
+  return {
+    epoch: parseU64String(open.epoch).toString(),
+    spendable: parseU64String(open.spendable).toString(),
+    received: parseU64String(open.received).toString(),
+    deploymentId: parseBytes32(open.deploymentId),
+  };
+}
+
+/**
+ * Parses a withdrawal resource returned by `POST /v1/withdrawals` or `GET /v1/withdrawals/{id}`.
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `ClearingWithdrawal`
+ */
+export function parseWithdrawalResponse(raw: unknown): ClearingWithdrawal {
+  if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) {
+    throw new Error("clearing: withdrawal response must contain an id");
+  }
+  if (typeof raw.status !== "string" || raw.status.length === 0) {
+    throw new Error("clearing: withdrawal response must contain a status");
+  }
+  return {
+    id: raw.id,
+    epoch: parseU64String(raw.epoch).toString(),
+    account: parseStrictAddress(raw.account),
+    status: raw.status,
+    released: parseU64String(raw.released).toString(),
+  };
+}
+
+/**
+ * Parses a payout proof bundle returned by `GET /v1/epochs/{epoch}/payouts/{account}`.
+ *
+ * @param raw - Unknown decoded JSON
+ * @returns Validated `ClearingPayout`
+ */
+export function parsePayoutResponse(raw: unknown): ClearingPayout {
+  if (!isRecord(raw)) {
+    throw new Error("clearing: payout response must be an object");
+  }
+  return {
+    epoch: parseU64String(raw.epoch).toString(),
+    proof: parseHexBytes(raw.proof),
   };
 }

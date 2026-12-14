@@ -145,10 +145,8 @@ async function buildPipeline(operator: FakeClearingOperator) {
     };
   })();
 
-  const clientScheme = new ClearingClientScheme({
-    signer,
+  const clientScheme = new ClearingClientScheme(signer, {
     deployments: { [NETWORK]: operator.deployment },
-    maxPerPayment: 10_000n,
     fetch: operator.fetchFn,
   });
   const httpClient = new x402HTTPClient(new x402Client().register(NETWORK, clientScheme));
@@ -415,18 +413,19 @@ describe("Clearing Base Integration Tests", () => {
         const requirement = await buildLiveRequirement(deployment);
         let signCount = 0;
         const account = privateKeyToAccount(generatePrivateKey());
-        const scheme = new ClearingClientScheme({
-          signer: {
+        const scheme = new ClearingClientScheme(
+          {
             address: account.address,
             signTypedData: msg => {
               signCount += 1;
               return account.signTypedData(msg as Parameters<typeof account.signTypedData>[0]);
             },
           },
-          deployment,
-          maxPerPayment: 100_000n,
-          accessKey,
-        });
+          {
+            deployment,
+            accessKey,
+          },
+        );
 
         await expect(scheme.createPaymentPayload(2, requirement)).rejects.toMatchObject({
           name: "ClearingOperatorError",
@@ -458,10 +457,8 @@ describe("Clearing Base Integration Tests", () => {
         const deployment = await fetchClearingDeployment(NETWORK, { accessKey });
         const requirement = await buildLiveRequirement(deployment);
         const account = privateKeyToAccount(clientKey!);
-        const scheme = new ClearingClientScheme({
-          signer: toClientEvmSigner(account),
+        const scheme = new ClearingClientScheme(toClientEvmSigner(account), {
           deployment,
-          maxPerPayment: 100_000n,
           accessKey,
         });
 
