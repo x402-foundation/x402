@@ -10,7 +10,6 @@ const evmPrivateKey = process.env.EVM_PRIVATE_KEY?.trim() as `0x${string}` | und
 const rpcUrl =
   process.env.EVM_RPC_URL?.trim() || process.env.BASE_SEPOLIA_RPC_URL?.trim() || undefined;
 const operatorUrl = process.env.CLEARING_OPERATOR_URL?.trim();
-const accessKey = process.env.CLEARING_ACCESS_KEY?.trim();
 
 /** Requests a clearing withdrawal from the operator and claims the payout on Base Sepolia. */
 async function main(): Promise<void> {
@@ -29,10 +28,7 @@ async function main(): Promise<void> {
 
   const amountOrAll = cliArg.toLowerCase() === "all" ? "all" : cliArg;
   const signer = privateKeyToAccount(evmPrivateKey);
-  const scheme = new ClearingEvmScheme(signer, {
-    ...(operatorUrl ? { operatorUrl } : {}),
-    ...(accessKey ? { accessKey } : {}),
-  });
+  const scheme = new ClearingEvmScheme(signer, operatorUrl ? { operatorUrl } : undefined);
 
   const open = await scheme.getAccount(NETWORK);
   console.log(`Withdrawing ${amountOrAll} for ${signer.address}`);

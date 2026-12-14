@@ -9,7 +9,6 @@ const NETWORK = "eip155:84532" as const;
 
 const evmPrivateKey = process.env.EVM_PRIVATE_KEY?.trim() as `0x${string}` | undefined;
 const operatorUrl = process.env.CLEARING_OPERATOR_URL?.trim();
-const accessKey = process.env.CLEARING_ACCESS_KEY?.trim();
 
 /** Fetches and prints the payer's current clearing balance for the open epoch. */
 async function main(): Promise<void> {
@@ -19,10 +18,7 @@ async function main(): Promise<void> {
   }
 
   const signer = privateKeyToAccount(evmPrivateKey);
-  const scheme = new ClearingEvmScheme(signer, {
-    ...(operatorUrl ? { operatorUrl } : {}),
-    ...(accessKey ? { accessKey } : {}),
-  });
+  const scheme = new ClearingEvmScheme(signer, operatorUrl ? { operatorUrl } : undefined);
 
   const account = await scheme.getAccount(NETWORK);
   console.log(`Account:   ${signer.address}`);
