@@ -129,6 +129,63 @@ async function buildSignedPaymentAndReceipt(
 }
 
 describe("ClearingEvmScheme server", () => {
+  it("supports zero-argument canonical construction and { deployment } / { deployments } options", async () => {
+    const canonical = new ClearingEvmScheme();
+    expect(canonical.getAssetDecimals(USDC, NETWORK)).toBe(6);
+    expect(canonical.getAssetDecimals(USDC, "eip155:1")).toBeUndefined();
+    expect(await canonical.parsePrice("$0.01", NETWORK)).toEqual({
+      asset: USDC,
+      amount: "10000",
+    });
+    await expect(canonical.parsePrice("$0.01", "eip155:1")).rejects.toThrow(
+      /not a pinned deployment/,
+    );
+    expect(
+      canonical.validateFacilitatorSupport(
+        NETWORK,
+        {
+          x402Version: 2,
+          scheme: "clearing",
+          network: NETWORK,
+          extra: {
+            operator: "0x6473E0E83Eb43fA19c144f09d08D5165F64F30F2",
+            feeAccount: "0xdAe9B270DE0B9101De8f4d59Dd06F95f954B5d2D",
+          },
+        },
+        [],
+      ),
+    ).toBeUndefined();
+    expect(
+      canonical.validateFacilitatorSupport(
+        "eip155:1",
+        { x402Version: 2, scheme: "clearing", network: "eip155:1", extra: SUPPORTED_EXTRA },
+        [],
+      ),
+    ).toMatch(/not configured/);
+
+    // Empty options also loads canonical deployments
+    expect(new ClearingEvmScheme({}).getAssetDecimals(USDC, NETWORK)).toBe(6);
+
+    // { deployment } and { deployments } options
+    const viaSingleOption = new ClearingEvmScheme({ deployment: BASE_DEPLOYMENT });
+    expect(viaSingleOption.getAssetDecimals(USDC, NETWORK)).toBe(6);
+    const viaMapOption = new ClearingEvmScheme({ deployments: { [NETWORK]: BASE_DEPLOYMENT } });
+    expect(viaMapOption.getAssetDecimals(USDC, NETWORK)).toBe(6);
+
+    // Rejects empty deployments map, mismatched network key, and duplicate network
+    expect(() => new ClearingEvmScheme({ deployments: {} })).toThrow(/no deployments/);
+    expect(
+      () => new ClearingEvmScheme({ deployments: { "eip155:8453": BASE_DEPLOYMENT } }),
+    ).toThrow(/keyed by another network/);
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          deployment: BASE_DEPLOYMENT,
+          deployments: { [NETWORK]: BASE_DEPLOYMENT },
+        }),
+    ).toThrow(/duplicate deployment/);
+  });
+
   it("validates constructor deployment parameters and rejects disagreeing decimals overrides", () => {
     expect(() => makeServer({ network: "solana:mainnet" })).toThrow();
     expect(() => makeServer({ asset: "0x0000000000000000000000000000000000000000" })).toThrow();

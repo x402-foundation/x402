@@ -11,7 +11,7 @@ import type {
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { findDefaultAsset } from "@x402/evm";
-import { CLEARING_MAX_U64, CLEARING_SCHEME } from "../constants";
+import { CLEARING_CANONICAL_DEPLOYMENTS, CLEARING_MAX_U64, CLEARING_SCHEME } from "../constants";
 import { payRequestDigest } from "../encoding";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import { recoverStateSigner, validateDeployment } from "../signature";
@@ -36,6 +36,32 @@ export interface ClearingServerDeployment extends ClearingDeployment {
   decimals?: number;
 }
 
+/** Options for configuring a `ClearingEvmScheme` resource server with custom deployments. */
+export interface ClearingServerOptions {
+  /** Single pinned operator deployment override (shorthand for single-network custom/devnet servers). */
+  deployment?: ClearingServerDeployment;
+  /** Pinned operator deployments keyed by CAIP-2 network (e.g. `eip155:84532`). Defaults to `CLEARING_CANONICAL_DEPLOYMENTS`. */
+  deployments?: Partial<Record<Network, ClearingServerDeployment>>;
+}
+
+interface ServerDeploymentEntry {
+  deployment: ResolvedClearingDeployment;
+  decimals: number;
+}
+
+/**
+ * Checks whether a server constructor argument is a direct `ClearingServerDeployment`
+ * rather than a `ClearingServerOptions` wrapper.
+ *
+ * @param config - Candidate constructor argument
+ * @returns True when `config` is a `ClearingServerDeployment`
+ */
+function isServerDeployment(
+  config: ClearingServerDeployment | ClearingServerOptions,
+): config is ClearingServerDeployment {
+  return "network" in config;
+}
+
 /**
  * Resource server for the EVM `clearing` scheme. Verifies the operator receipt before the handler runs.
  * `entryReceipt` is an epoch cumulative, so per-request deduplication stays with the facilitator.
@@ -51,37 +77,87 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   } as const satisfies Record<string, PaymentFlowConfig>;
   readonly schemeHooks: SchemeServerHooks;
 
-  private readonly deployment: ResolvedClearingDeployment;
-  private readonly decimals: number;
+  private readonly deployments: Map<Network, ServerDeploymentEntry>;
 
   /**
-   * Constructs a `ClearingEvmScheme` server pinned to one clearing deployment.
+   * Constructs a `ClearingEvmScheme` server.
+   * When called with no arguments (or empty options), initializes from `CLEARING_CANONICAL_DEPLOYMENTS`.
    *
-   * @param deployment - Pinned clearing deployment parameters (typically loaded via `fetchClearingDeployment`)
+   * @param config - Optional custom deployment (`ClearingServerDeployment`) or `{ deployment }` / `{ deployments }` options
    */
-  constructor(deployment: ClearingServerDeployment) {
-    const validated = validateDeployment(deployment);
-    const knownAsset = findDefaultAsset(validated.asset, validated.network);
-    if (
-      knownAsset !== undefined &&
-      deployment.decimals !== undefined &&
-      deployment.decimals !== knownAsset.decimals
-    ) {
-      throw new Error(
-        `clearing server: decimals (${deployment.decimals}) disagrees with known asset (${knownAsset.decimals})`,
-      );
+  constructor(config?: ClearingServerDeployment | ClearingServerOptions) {
+    const rawDeployments: Array<[Network, ClearingServerDeployment]> = [];
+    if (config === undefined) {
+      for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
+        [Network, ResolvedClearingDeployment | undefined]
+      >) {
+        if (canonical) {
+          rawDeployments.push([network, canonical]);
+        }
+      }
+    } else if (isServerDeployment(config)) {
+      rawDeployments.push([config.network, config]);
+    } else if (config.deployment === undefined && config.deployments === undefined) {
+      for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
+        [Network, ResolvedClearingDeployment | undefined]
+      >) {
+        if (canonical) {
+          rawDeployments.push([network, canonical]);
+        }
+      }
+    } else {
+      if (config.deployment) {
+        rawDeployments.push([config.deployment.network, config.deployment]);
+      }
+      if (config.deployments) {
+        for (const [network, rawDeployment] of Object.entries(config.deployments) as Array<
+          [Network, ClearingServerDeployment | undefined]
+        >) {
+          if (!rawDeployment) {
+            continue;
+          }
+          if (rawDeployment.network !== network) {
+            throw new Error("clearing server: a deployment is keyed by another network");
+          }
+          rawDeployments.push([network, rawDeployment]);
+        }
+      }
     }
-    const resolvedDecimals = deployment.decimals ?? knownAsset?.decimals;
-    if (
-      resolvedDecimals === undefined ||
-      !Number.isInteger(resolvedDecimals) ||
-      resolvedDecimals < 0 ||
-      resolvedDecimals > 18
-    ) {
-      throw new Error("clearing server: decimals must be provided for non-default assets");
+
+    this.deployments = new Map();
+    for (const [network, rawDeployment] of rawDeployments) {
+      if (this.deployments.has(network)) {
+        throw new Error("clearing server: duplicate deployment for network");
+      }
+      const validated = validateDeployment(rawDeployment);
+      const knownAsset = findDefaultAsset(validated.asset, validated.network);
+      if (
+        knownAsset !== undefined &&
+        rawDeployment.decimals !== undefined &&
+        rawDeployment.decimals !== knownAsset.decimals
+      ) {
+        throw new Error(
+          `clearing server: decimals (${rawDeployment.decimals}) disagrees with known asset (${knownAsset.decimals})`,
+        );
+      }
+      const resolvedDecimals = rawDeployment.decimals ?? knownAsset?.decimals;
+      if (
+        resolvedDecimals === undefined ||
+        !Number.isInteger(resolvedDecimals) ||
+        resolvedDecimals < 0 ||
+        resolvedDecimals > 18
+      ) {
+        throw new Error("clearing server: decimals must be provided for non-default assets");
+      }
+      this.deployments.set(network, {
+        deployment: validated,
+        decimals: resolvedDecimals,
+      });
     }
-    this.deployment = validated;
-    this.decimals = resolvedDecimals;
+
+    if (this.deployments.size === 0) {
+      throw new Error("clearing server: no deployments");
+    }
 
     this.schemeHooks = {
       onAfterSettle: async ctx => {
@@ -89,13 +165,15 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
           return;
         }
         try {
+          const entry = this.deployments.get(ctx.requirements.network);
           if (
+            !entry ||
             ctx.requirements.scheme !== CLEARING_SCHEME ||
-            ctx.requirements.network !== this.deployment.network ||
-            ctx.result.network !== this.deployment.network
+            ctx.result.network !== entry.deployment.network
           ) {
             throw new Error("settlement network does not match pinned deployment");
           }
+          const deployment = entry.deployment;
           const req = decodePayRequestPayload(ctx.paymentPayload.payload);
           const digest = payRequestDigest(req);
           if (
@@ -116,9 +194,9 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
           if (amount === 0n) {
             throw new Error("requirement amount must be positive");
           }
-          this.verifyRequestCredits(req, payTo, amount);
+          this.verifyRequestCredits(deployment, req, payTo, amount);
           const countersigned = await verifySettlementExtra(
-            this.deployment,
+            deployment,
             req,
             payTo,
             amount,
@@ -133,7 +211,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
           if (payerSig === null) {
             throw new Error("countersigned state does not match payRequest");
           }
-          const recoveredPayer = await recoverStateSigner(this.deployment, countersigned, payerSig);
+          const recoveredPayer = await recoverStateSigner(deployment, countersigned, payerSig);
           if (recoveredPayer.toLowerCase() !== req.payerState.account.toLowerCase()) {
             throw new Error("payer signature does not recover to payer account");
           }
@@ -149,18 +227,16 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Returns token decimals for the configured deployment `(asset, network)`, or undefined otherwise.
+   * Returns token decimals for a configured deployment `(asset, network)`, or undefined otherwise.
    *
    * @param asset - Token contract address
    * @param network - CAIP-2 network identifier
-   * @returns Token decimals when matching the deployment asset and network; otherwise `undefined`
+   * @returns Token decimals when matching a pinned deployment's asset and network; otherwise `undefined`
    */
   getAssetDecimals(asset: string, network: Network): number | undefined {
-    if (
-      network === this.deployment.network &&
-      asset.toLowerCase() === this.deployment.asset.toLowerCase()
-    ) {
-      return this.decimals;
+    const entry = this.deployments.get(network);
+    if (entry && asset.toLowerCase() === entry.deployment.asset.toLowerCase()) {
+      return entry.decimals;
     }
     return undefined;
   }
@@ -173,8 +249,9 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
    * @returns Validated `AssetAmount` in atomic base units
    */
   async parsePrice(price: Price, network: Network): Promise<AssetAmount> {
-    if (network !== this.deployment.network) {
-      throw new Error("clearing server: network is not the deployment's");
+    const entry = this.deployments.get(network);
+    if (!entry) {
+      throw new Error("clearing server: network is not a pinned deployment's");
     }
     if (price == null) {
       throw new Error("clearing server: price is required");
@@ -183,22 +260,26 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
       if (typeof price.amount !== "string") {
         throw new Error("clearing server: asset amount must be a string");
       }
-      return this.assetAmount(price.amount, price.asset, price.extra);
+      return this.assetAmount(entry.deployment, price.amount, price.asset, price.extra);
     }
 
     const { amount, symbol } = parseMoney(price);
     if (symbol !== undefined && symbol !== "USDC") {
       throw new Error("clearing server: price must be in USD or USDC");
     }
-    if ((amount.split(".")[1] ?? "").length > this.decimals) {
-      throw new Error(`clearing server: price has more than ${this.decimals} decimal places`);
+    if ((amount.split(".")[1] ?? "").length > entry.decimals) {
+      throw new Error(`clearing server: price has more than ${entry.decimals} decimal places`);
     }
-    return this.assetAmount(convertToTokenAmount(amount, this.decimals), this.deployment.asset);
+    return this.assetAmount(
+      entry.deployment,
+      convertToTokenAmount(amount, entry.decimals),
+      entry.deployment.asset,
+    );
   }
 
   /**
    * Validates that the facilitator's `/supported` kind carries valid `operator` and `feeAccount`
-   * matching the server's pinned deployment.
+   * matching the server's pinned deployment for `network`.
    *
    * @param network - CAIP-2 network identifier
    * @param supportedKind - Kind advertised by the facilitator
@@ -210,10 +291,11 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
     supportedKind: SupportedKind,
     _: string[],
   ): string | void {
-    if (network !== this.deployment.network) {
-      return `clearing server configured for ${this.deployment.network}, not ${network}`;
+    const entry = this.deployments.get(network);
+    if (!entry) {
+      return `clearing server is not configured for ${network}`;
     }
-    const parsed = this.parseFacilitatorExtra(supportedKind.extra);
+    const parsed = this.parseFacilitatorExtra(entry.deployment, supportedKind.extra);
     if (typeof parsed === "string") {
       return parsed;
     }
@@ -233,7 +315,11 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
     supportedKind: SupportedKind,
     _: string[],
   ): Promise<PaymentRequirements> {
-    const parsed = this.parseFacilitatorExtra(supportedKind.extra);
+    const entry = this.deployments.get(requirements.network);
+    if (!entry) {
+      throw new Error("clearing server: network is not a pinned deployment's");
+    }
+    const parsed = this.parseFacilitatorExtra(entry.deployment, supportedKind.extra);
     if (typeof parsed === "string") {
       throw new Error(`clearing server: ${parsed}`);
     }
@@ -241,7 +327,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
     delete routeExtra.operatorUrl;
     return {
       ...requirements,
-      asset: this.deployment.asset,
+      asset: entry.deployment.asset,
       extra: {
         ...routeExtra,
         operator: parsed.operator,
@@ -251,12 +337,14 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Validates, canonicalizes, and pins facilitator `/supported` extra fields against `this.deployment`.
+   * Validates, canonicalizes, and pins facilitator `/supported` extra fields against `deployment`.
    *
+   * @param deployment - Pinned deployment for the target network
    * @param extra - Candidate `SupportedKind.extra`
    * @returns Canonical `{ operator, feeAccount }` or an error message string
    */
   private parseFacilitatorExtra(
+    deployment: ResolvedClearingDeployment,
     extra: unknown,
   ): { operator: `0x${string}`; feeAccount: `0x${string}` } | string {
     if (!isRecord(extra)) {
@@ -274,8 +362,8 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
       return "clearing facilitator /supported extra.operator and feeAccount must be non-zero addresses";
     }
     if (
-      operator.toLowerCase() !== this.deployment.operator.toLowerCase() ||
-      feeAccount.toLowerCase() !== this.deployment.feeAccount.toLowerCase()
+      operator.toLowerCase() !== deployment.operator.toLowerCase() ||
+      feeAccount.toLowerCase() !== deployment.feeAccount.toLowerCase()
     ) {
       return "clearing facilitator /supported extra does not match the server's pinned deployment";
     }
@@ -286,11 +374,13 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
    * Verifies that `req` pays `payTo` the exact required `amount` (plus at most one fee credit)
    * with strictly sorted non-zero credits and valid payer/recipient separation.
    *
+   * @param deployment - Pinned deployment for the target network
    * @param req - Decoded payment request
    * @param payTo - Expected recipient address
    * @param amount - Required exact payment amount in base units
    */
   private verifyRequestCredits(
+    deployment: ResolvedClearingDeployment,
     req: ClearingPayRequest,
     payTo: `0x${string}`,
     amount: bigint,
@@ -300,8 +390,8 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
       isZeroAddress(payer) ||
       isZeroAddress(payTo) ||
       payer.toLowerCase() === payTo.toLowerCase() ||
-      payer.toLowerCase() === this.deployment.feeAccount.toLowerCase() ||
-      payTo.toLowerCase() === this.deployment.feeAccount.toLowerCase()
+      payer.toLowerCase() === deployment.feeAccount.toLowerCase() ||
+      payTo.toLowerCase() === deployment.feeAccount.toLowerCase()
     ) {
       throw new Error("invalid payer or recipient account");
     }
@@ -333,7 +423,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
           throw new Error("seller credit does not equal required amount");
         }
         paidSeller = true;
-      } else if (credit.recipient.toLowerCase() !== this.deployment.feeAccount.toLowerCase()) {
+      } else if (credit.recipient.toLowerCase() !== deployment.feeAccount.toLowerCase()) {
         throw new Error("unexpected credit recipient");
       }
     }
@@ -343,21 +433,27 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Validates an atomic base-unit amount and asset address against the deployment's asset.
+   * Validates an atomic base-unit amount and asset address against `deployment.asset`.
    *
+   * @param deployment - Pinned deployment for the target network
    * @param units - Integer decimal string in base units
    * @param asset - Candidate ERC-20 address
    * @param extra - Optional route extra metadata
    * @returns Normalized `AssetAmount`
    */
-  private assetAmount(units: string, asset: unknown, extra?: Record<string, unknown>): AssetAmount {
+  private assetAmount(
+    deployment: ResolvedClearingDeployment,
+    units: string,
+    asset: unknown,
+    extra?: Record<string, unknown>,
+  ): AssetAmount {
     let parsedAsset: `0x${string}`;
     try {
       parsedAsset = parseStrictAddress(asset);
     } catch {
       throw new Error("clearing server: asset is not the deployment's asset");
     }
-    if (parsedAsset.toLowerCase() !== this.deployment.asset.toLowerCase()) {
+    if (parsedAsset.toLowerCase() !== deployment.asset.toLowerCase()) {
       throw new Error("clearing server: asset is not the deployment's asset");
     }
     let amount: bigint;
@@ -371,7 +467,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
     }
     const normalized = amount.toString();
     return extra === undefined
-      ? { asset: this.deployment.asset, amount: normalized }
-      : { asset: this.deployment.asset, amount: normalized, extra };
+      ? { asset: deployment.asset, amount: normalized }
+      : { asset: deployment.asset, amount: normalized, extra };
   }
 }
