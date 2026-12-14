@@ -366,6 +366,10 @@ def main():
     counts = {check["id"]: (check["checked"], check["failed"]) for check in fixture["record"]["checks"]}
     assert all(counts[check["id"]] == (check["checked"], check["failed"]) for check in summary["checks"])
     assert summary["terms_source"] == definition["terms_source"] and len(population) == definition["population"]["size"]
+    # The vectors that state digests, and the duplicate count of the 57-byte body over two origins.
+    assert [v["name"] for v in vectors if "body_sha256" in v["expect"]] == ["error-body-57-first-origin", "error-body-57-second-origin"]
+    assert {"sha256": "491589a05200b26feeb26168097fd874ac4de8cb7c8f01750325cc5e92d7e1d7", "bytes": 57, "count": 2, "origins": 2} in summary["body_duplicates"]
+    assert [v["expect"]["network_map_sha256"] for v in vectors if "network_map_sha256" in v["expect"]] == [sha(map_bytes)]
     without_map = summarize(population, vectors, method, None)
     assert without_map["network_map"] == {"state": U, "reason": "network_map_unavailable"}
     # Not captured must never read as `none`, `null` or `false`.

@@ -3,7 +3,7 @@
   "signed_with": "did:web:publisher.example#test-key-1",
   "pointer": {
     "uri": "https://publisher.example/records/carriers/pass-carriers.json",
-    "sha256": "2f8f1b03559450d97d959ee7b41a52a778fba974a803245b1c10c84189f34bca"
+    "sha256": "f16d1c15608f120fcc76d09370ceec2f805497b796bc5b0ff5e1d84468585b97"
   },
   "record": {
     "profile": "x402-measurement-profile/draft-2",
@@ -13,8 +13,8 @@
       "unit": "resource",
       "population": {
         "uri": "https://publisher.example/fixtures/carriers/population.json",
-        "sha256": "be30c37a3628041a4e75013b6a0c84c24712dec1d95a3b17a54796bba2ecd53f",
-        "size": 47
+        "sha256": "643ec3749514268c2b25f880f5248eb59be11c77ee3f59eceafbf5164972f068",
+        "size": 50
       },
       "as_of": "2026-12-14T00:00:00Z",
       "terms_source": "mixed",
@@ -24,20 +24,20 @@
       },
       "observations": {
         "uri": "https://publisher.example/fixtures/carriers/observations.json",
-        "sha256": "f6de5e6f5a50f44d67605becf72b892bf2b58bf94eda339280965d2c19df66f1"
+        "sha256": "8e852316cc53990aa4e71d6798286e8e9070da4c1e406bb1f0871ff2dd658a51"
       }
     },
     "checks": [
       {
         "id": "x402.availability",
         "level": "passive",
-        "checked": 46,
+        "checked": 49,
         "failed": 1
       },
       {
         "id": "x402.challenge-correctness",
         "level": "passive",
-        "checked": 29,
+        "checked": 30,
         "failed": 17
       }
     ],
@@ -55,7 +55,7 @@
         "level": "permissioned"
       }
     ],
-    "signature": "ed25519:nxhMmIx+wLG3juNSymJ/jzWYDUTOowferVbiYJrPCxhY6F84AqFR9T63LcoehwqA31SD34TaYN7AiSK0IzZzDQ=="
+    "signature": "ed25519:DXHDCjuBcRELdyyaiiS8av/0t8e6paYAmWrvZdOsdp/71LFZbcoJP3l72vyt0Oq5HIpDLh0CelzQ4nSZxqaPDQ=="
   },
   "expect": {
     "verdict": "valid"

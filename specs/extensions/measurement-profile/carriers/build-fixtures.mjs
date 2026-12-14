@@ -28,6 +28,10 @@ const PUBLISHED_HEADER = "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cH
 const NOT_JSON_HEADER = "cGF5bWVudCByZXF1aXJlZA==";
 const ERROR_BODY = "{\"error\":\"Payment required to access this resource.\"}";
 const TEXT_BODY = "Payment Required";
+// Same shape as the 21 error-only rows of the run (one `error` member, 57 bytes); synthetic text. Digest stated by hand.
+const ERROR_BODY_57 = "{\"error\":\"A payment is required to access this resource\"}";
+const ERROR_BODY_57_SHA256 = "491589a05200b26feeb26168097fd874ac4de8cb7c8f01750325cc5e92d7e1d7";
+if (Buffer.byteLength(ERROR_BODY_57) !== 57 || sha(ERROR_BODY_57) !== ERROR_BODY_57_SHA256) throw new Error("ERROR_BODY_57 is not the stated 57 bytes");
 const HTML_BODY = "<html><body><h1>402 Payment Required</h1></body></html>";
 
 const option2 = (change = {}) => ({ scheme: "exact", network: "eip155:8453", asset: ASSET, payTo: PAY_TO, amount: "10000", maxTimeoutSeconds: 60, ...change });
@@ -89,6 +93,9 @@ add("both-unmapped-network-not-guessed", (url) => [b64(doc(url)), J(v1(url, [opt
   expect("not_measured", "carriers_disjoint", "challenge", "challenge", "both", "differ", "2/1", { carrier_mismatch: "disjoint", carriers_disjoint: true }));
 add("both-body-option-without-payto", (url) => [b64(doc(url)), J(v1(url, [without(option1(url), "payTo")]))],
   expect("not_measured", "offer_key_unreadable", "challenge", "challenge", "both", U, "2/1", { carrier_mismatch: U, carriers_disjoint: U }));
+// Offer rung under the verified map: the vector states the digest of the map that was applied.
+add("both-offer-records-map-digest", (url) => [b64(doc(url)), J(v1(url))],
+  expect("pass", CORE, "challenge", "challenge", "both", "offer", "2/1", { carriers_disjoint: false, network_map_sha256: MAP_SHA256 }));
 
 // A header that is a carrier and fails the draft-2 core projection.
 add("header-field-issues-error-body", (url) => [b64(J(v2(url, [without(option2(), "maxTimeoutSeconds")]))), ERROR_BODY],
@@ -161,6 +168,13 @@ add("route-config-without-header", (url) => [null, doc(url)],
   expect("fail", "header_absent", "absent", "challenge", "body_only", "one_sided", "none/2"), { url: "https://route.example/b" });
 add("shared-error-body-other-origin", () => [null, ERROR_BODY],
   expect("not_measured", "no_challenge_document", "absent", "not_challenge", "none", null, "none/none"), { url: "https://other.example/x" });
+// The 57-byte error body on two origins: body_sha256 is stated, and body_duplicates reports count 2 over 2 origins.
+add("error-body-57-first-origin", () => [null, ERROR_BODY_57],
+  expect("not_measured", "no_challenge_document", "absent", "not_challenge", "none", null, "none/none", { body_sha256: ERROR_BODY_57_SHA256 }),
+  { url: "https://errors-a.example/pay" });
+add("error-body-57-second-origin", () => [null, ERROR_BODY_57],
+  expect("not_measured", "no_challenge_document", "absent", "not_challenge", "none", null, "none/none", { body_sha256: ERROR_BODY_57_SHA256 }),
+  { url: "https://errors-b.example/pay" });
 
 // Outside the 402 population, and responses that were never captured.
 add("not-402-success", () => [null, null, { status: 200 }],
@@ -207,14 +221,14 @@ save("cases.json", [
     expect: { ...headerOnly, challenge_correctness: "not_measured", challenge_reason: "payment_not_expected" } },
 ]);
 
-// Counts stated by hand from the expectations above: 47 vectors, one lost capture, one timeout;
-// challenge correctness passes 12, fails 17 and is not measured in 18.
+// Counts stated by hand from the expectations above: 50 vectors, one lost capture, one timeout;
+// challenge correctness passes 13, fails 17 and is not measured in 20.
 const kid = "did:web:publisher.example#test-key-1";
 const record = {
   profile: "x402-measurement-profile/draft-2", kid,
-  definition: { probe_level: "unpaid_request", unit: "resource", population: { ...reference("population.json"), size: 47 },
+  definition: { probe_level: "unpaid_request", unit: "resource", population: { ...reference("population.json"), size: 50 },
     as_of: "2026-12-14T00:00:00Z", terms_source: "mixed", method: reference("method.json"), observations: reference("observations.json") },
-  checks: [{ id: "x402.availability", level: "passive", checked: 46, failed: 1 }, { id: "x402.challenge-correctness", level: "passive", checked: 29, failed: 17 }],
+  checks: [{ id: "x402.availability", level: "passive", checked: 49, failed: 1 }, { id: "x402.challenge-correctness", level: "passive", checked: 30, failed: 17 }],
   not_measured: [{ id: "x402.replay-protection", level: "permissioned" }, { id: "x402.settle-idempotency", level: "permissioned" }, { id: "x402.payto-key-storage", level: "permissioned" }],
 };
 const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), createHash("sha256").update(`x402 measurement profile test key ${kid}`).digest()]), format: "der", type: "pkcs8" });

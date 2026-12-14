@@ -85,35 +85,39 @@ test("a lost map leaves only the rows that reach the offer rung unmeasured", () 
   const lost = summarizeCarriers(population, vectors, method, null);
   assert.deepEqual(lost.network_map, { state: U, reason: "network_map_unavailable" });
   const moved = complete.observations.filter((row, index) => JSON.stringify(row) !== JSON.stringify(lost.observations[index]));
-  assert.deepEqual(moved.map((row) => row.terms_agree).sort(), ["differ", "differ", "differ", "differ", "differ", "differ", "offer", "offer", U]);
+  assert.deepEqual(moved.map((row) => row.terms_agree).sort(), ["differ", "differ", "differ", "differ", "differ", "differ", "offer", "offer", "offer", U]);
   assert(lost.observations.every((row) => !["offer", "differ"].includes(row.terms_agree) && row.carriers_disjoint !== true));
-  assert.equal(lost.by_document_source.both.terms_agree[U], 9);
+  assert.equal(lost.by_document_source.both.terms_agree[U], 10);
   assert.equal(lost.by_document_source.both.terms_agree.null, complete.by_document_source.both.terms_agree.null);
   assert.equal(lost.checks[1].failed, complete.checks[1].failed);
-  assert.equal(lost.checks[1].checked, complete.checks[1].checked - 5);
+  assert.equal(lost.checks[1].checked, complete.checks[1].checked - 6);
 });
 test("aggregates keep the read source, shared bodies and per-origin header presence", () => {
   const result = summarizeCarriers(population, vectors, method, map);
   assert.deepEqual(result.checks, [
-    { id: "x402.availability", level: "passive", checked: 46, failed: 1, not_measured: 1, coverage: "partial" },
-    { id: "x402.challenge-correctness", level: "passive", checked: 29, failed: 17, not_measured: 18, coverage: "partial" },
+    { id: "x402.availability", level: "passive", checked: 49, failed: 1, not_measured: 1, coverage: "partial" },
+    { id: "x402.challenge-correctness", level: "passive", checked: 30, failed: 17, not_measured: 20, coverage: "partial" },
   ]);
-  assert.equal(result.answered_402, 43);
+  assert.equal(result.answered_402, 46);
   assert.deepEqual(Object.fromEntries(Object.entries(result.by_document_source).map(([source, table]) => [source, table.responses])),
-    { both: 35, header: 3, body: 4, unobserved: 1 });
-  assert.deepEqual(result.by_document_source.both.terms_present, { both: 12, header_only: 5, body_only: 7, none: 11, [U]: 0 });
-  assert.deepEqual(result.by_document_source.both.terms_agree, { bytes: 2, json: 1, offer: 2, differ: 6, one_sided: 12, null: 11, [U]: 1 });
+    { both: 38, header: 3, body: 4, unobserved: 1 });
+  assert.deepEqual(result.by_document_source.both.terms_present, { both: 13, header_only: 5, body_only: 7, none: 13, [U]: 0 });
+  assert.deepEqual(result.by_document_source.both.terms_agree, { bytes: 2, json: 1, offer: 3, differ: 6, one_sided: 12, null: 13, [U]: 1 });
   assert.deepEqual(result.by_document_source.both.carrier_mismatch,
-    { header_superset: 1, header_subset: 1, disjoint: 3, partial_overlap: 1, null: 28, [U]: 1 });
-  assert.equal(result.by_document_source.both.carrier_versions["2/1"], 5);
+    { header_superset: 1, header_subset: 1, disjoint: 3, partial_overlap: 1, null: 31, [U]: 1 });
+  assert.equal(result.by_document_source.both.carrier_versions["2/1"], 6);
   assert.deepEqual(result.by_document_source.body.terms_present, { both: 0, header_only: 0, body_only: 0, none: 0, [U]: 4 });
   assert.deepEqual(result.body_duplicates.map(({ bytes, count, origins }) => ({ bytes, count, origins })),
-    [{ bytes: 53, count: 8, origins: 2 }, { bytes: 55, count: 3, origins: 1 }]);
+    [{ bytes: 53, count: 8, origins: 2 }, { bytes: 55, count: 3, origins: 1 }, { bytes: 57, count: 2, origins: 2 }]);
+  assert.deepEqual(result.body_duplicates.find((entry) => entry.bytes === 57),
+    { sha256: "491589a05200b26feeb26168097fd874ac4de8cb7c8f01750325cc5e92d7e1d7", bytes: 57, count: 2, origins: 2 });
   assert.deepEqual(result.header_presence, [
+    { origin: "https://errors-a.example", header_present_paths: 0, paths_observed: 1, paths_unobserved: 0 },
+    { origin: "https://errors-b.example", header_present_paths: 0, paths_observed: 1, paths_unobserved: 0 },
     { origin: "https://noheader.example", header_present_paths: 0, paths_observed: 2, paths_unobserved: 0 },
     { origin: "https://other.example", header_present_paths: 0, paths_observed: 1, paths_unobserved: 0 },
     { origin: "https://route.example", header_present_paths: 1, paths_observed: 2, paths_unobserved: 0 },
-    { origin: "https://seller.example", header_present_paths: 26, paths_observed: 33, paths_unobserved: 5 },
+    { origin: "https://seller.example", header_present_paths: 27, paths_observed: 34, paths_unobserved: 5 },
   ]);
 });
 test("neither reducer reinterprets evidence pinned to the other method", () => {
@@ -147,6 +151,15 @@ test("a correctly re-signed false count remains invalid evidence", () => {
   changed.record.signature = "ed25519:" + sign(null, Buffer.from(jcs(changed.record)), privateKey).toString("base64");
   changed.pointer.sha256 = sha(jcs(changed.record));
   assert.deepEqual(verifyCarrierRecord(changed, keys, bytes), { verdict: "invalid_evidence", reason: "counts_mismatch", check: "x402.challenge-correctness" });
+});
+test("the vectors that state body_sha256 or network_map_sha256 agree with the bytes and the map", () => {
+  const bodies = vectors.filter((vector) => "body_sha256" in vector.expect);
+  assert.deepEqual(bodies.map((vector) => vector.name), ["error-body-57-first-origin", "error-body-57-second-origin"]);
+  for (const vector of bodies) assert.equal(vector.expect.body_sha256, sha(Buffer.from(vector.body.value, "utf8")));
+  assert.notEqual(new URL(bodies[0].url).origin, new URL(bodies[1].url).origin);
+  const mapped = vectors.filter((vector) => "network_map_sha256" in vector.expect);
+  assert.deepEqual(mapped.map((vector) => [vector.name, vector.expect.terms_agree, vector.expect.network_map_sha256]),
+    [["both-offer-records-map-digest", "offer", sha(map)]]);
 });
 test("the three published vectors keep their header and body bytes", () => {
   const published = vectors.filter((vector) => vector.published_as);

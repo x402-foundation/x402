@@ -160,7 +160,7 @@ The record-level `checks` and `terms_source` are computed as in draft-2 and are 
 
 | File | Content |
 |---|---|
-| `carriers/observations.json` | 47 synthetic captures with their expected values, including the three vectors published in the thread (`published_as`) and one vector for each of the 20 combinations of §6 |
+| `carriers/observations.json` | 50 synthetic captures with their expected values, including the three vectors published in the thread (`published_as`), one vector for each of the 20 combinations of §6, a 57-byte error body repeated on two origins with its `body_sha256` stated (`body_duplicates` count 2), and an `offer` vector that states `network_map_sha256` |
 | `carriers/cases.json` | 11 cases that depend on the method or on the supplied map bytes: map missing, altered, unsupported or undeclared; the map digest on an unreadable offer key; the envelope method; payment scope |
 | `carriers/method.json`, `population.json`, `network-map.json` | The pinned definition |
 | `carriers/fixtures/pass-carriers.json` | Signed record over the vector file |

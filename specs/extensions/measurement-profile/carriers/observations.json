@@ -367,6 +367,35 @@
     }
   },
   {
+    "name": "both-offer-records-map-digest",
+    "url": "https://seller.example/both-offer-records-map-digest",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": true,
+      "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLW9mZmVyLXJlY29yZHMtbWFwLWRpZ2VzdCJ9LCJhY2NlcHRzIjpbeyJzY2hlbWUiOiJleGFjdCIsIm5ldHdvcmsiOiJlaXAxNTU6ODQ1MyIsImFzc2V0IjoiMHg4MzM1ODlmQ0Q2ZURiNkUwOGY0YzdDMzJENGY3MWI1NGJkQTAyOTEzIiwicGF5VG8iOiIweDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJhbW91bnQiOiIxMDAwMCIsIm1heFRpbWVvdXRTZWNvbmRzIjo2MH1dfQ=="
+    },
+    "body": {
+      "observed": true,
+      "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-offer-records-map-digest\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "challenge_reason": "canonical_header_core_readable",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "offer",
+      "carrier_mismatch": null,
+      "carriers_disjoint": false,
+      "carrier_versions": "2/1",
+      "network_map_sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+    }
+  },
+  {
     "name": "header-field-issues-error-body",
     "url": "https://seller.example/header-field-issues-error-body",
     "outcome": "response",
@@ -1204,6 +1233,64 @@
       "carrier_mismatch": null,
       "carriers_disjoint": null,
       "carrier_versions": "none/none"
+    }
+  },
+  {
+    "name": "error-body-57-first-origin",
+    "url": "https://errors-a.example/pay",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": true,
+      "value": null
+    },
+    "body": {
+      "observed": true,
+      "value": "{\"error\":\"A payment is required to access this resource\"}"
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "no_challenge_document",
+      "document_source": "both",
+      "header_state": "absent",
+      "header_reason": null,
+      "body_state": "not_challenge",
+      "terms_present": "none",
+      "terms_agree": null,
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "none/none",
+      "body_sha256": "491589a05200b26feeb26168097fd874ac4de8cb7c8f01750325cc5e92d7e1d7"
+    }
+  },
+  {
+    "name": "error-body-57-second-origin",
+    "url": "https://errors-b.example/pay",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": true,
+      "value": null
+    },
+    "body": {
+      "observed": true,
+      "value": "{\"error\":\"A payment is required to access this resource\"}"
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "no_challenge_document",
+      "document_source": "both",
+      "header_state": "absent",
+      "header_reason": null,
+      "body_state": "not_challenge",
+      "terms_present": "none",
+      "terms_agree": null,
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "none/none",
+      "body_sha256": "491589a05200b26feeb26168097fd874ac4de8cb7c8f01750325cc5e92d7e1d7"
     }
   },
   {
