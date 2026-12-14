@@ -1,0 +1,144 @@
+---
+title: "Clearing"
+description: "Offchain micropayments with dual-epoch EIP-712 states, operator-countersigned receipts, and netted onchain epoch closes. Available on Base (EVM)."
+---
+
+The `clearing` scheme settles payments offchain through Base's clearing operator using dual-epoch EIP-712 states. The operator countersigns a Merkle receipt for each payment and posts netted epoch closes onchain every 60 seconds. It uses the `upfront` payment flow: the facilitator settles with the operator before the resource handler runs.
+
+Use `clearing` for high-frequency micropayments on Base where you want low per-request latency, no per-request onchain gas, and cryptographic receipts that let recipients prove omissions against posted epoch closes.
+
+### How It Works
+
+1. **Deposit:** the client approves USDC to the settlement contract and calls `deposit(amount)`. The deposit becomes spendable after the next epoch close (typically 1–2 minutes).
+2. **Prepare (cold start):** on first use, the client calls `POST /v1/payments:prepare` against the pinned operator to get the current epoch state and fee quote.
+3. **Sign:** the client signs a dual-epoch EIP-712 `State` (current epoch `E` and fallback epoch `E + 1`). In steady state, the client signs locally with zero operator calls using TLS-verified epoch state and fee rules cached from the last prepare.
+4. **Settle:** the facilitator submits the signed `payRequest` to the operator's `POST /v1/payments` endpoint. The operator countersigns a Merkle receipt and returns it.
+5. **Verify receipt:** the facilitator and resource server verify the operator's countersigned `entryReceipt` before the resource handler executes.
+6. **Epoch close:** the operator posts netted epoch closes onchain every ~60 seconds. Recipients can prove omissions against posted closes using their `entryReceipt`.
+
+### Testnet Setup (Base Sepolia)
+
+Before paying through `clearing`, the buyer wallet must hold a positive spendable balance in the deployment's settlement contract:
+
+1. Fund the wallet with Base Sepolia ETH for gas ([Base network faucets](https://docs.base.org/chain/network-faucets)) and Base Sepolia USDC ([Circle testnet faucet](https://faucet.circle.com)).
+2. Approve at least 1 USDC and call `deposit(uint64 amount)` on the settlement contract returned by `GET /v1/deployment` from the canonical operator (`https://sepolia.micropayments.base.org`). See the [Base Micropayments quickstart](https://sepolia.micropayments.base.org/docs/quickstart.md).
+3. Wait until `GET /v1/accounts/<address>` reports a positive `open.spendable` balance (typically 1–2 minutes).
+
+### Client Setup
+
+Register `ClearingEvmScheme` for the Base network. Use `fetchClearingDeployment` to load deployment parameters from the canonical operator over TLS.
+
+```typescript
+import { x402Client } from "@x402/core/client";
+import { wrapFetchWithPayment } from "@x402/fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { ClearingEvmScheme, fetchClearingDeployment } from "@x402/base/clearing/client";
+
+const signer = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
+// Defaults to the canonical Base Sepolia operator URL; pass { operatorUrl } for dev/staging.
+const deployment = await fetchClearingDeployment("eip155:84532");
+
+const client = new x402Client().register(
+  deployment.network,
+  new ClearingEvmScheme({
+    signer,
+    deployment,
+    maxPerPayment: "10000", // required atomic cap covering amount + operator fee ($0.01 USDC)
+  }),
+);
+
+// When a seller advertises both exact and clearing, use a policy to prefer clearing.
+client.registerPolicy((_version, accepts) => {
+  const clearing = accepts.filter(a => a.scheme === "clearing");
+  return clearing.length > 0 ? clearing : accepts;
+});
+
+const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+const res = await fetchWithPayment("https://api.example.com/quote");
+```
+
+#### Local signing (steady state)
+
+When `deployment.epochSeconds` is known (populated automatically by `fetchClearingDeployment`), the client signs steady-state payments locally with zero per-request operator calls. It refreshes via `POST /v1/payments:prepare` and `GET /v1/epochs/current` on cold start, when cached state expires, or when the cached balance or limits would prevent payment.
+
+Pass `localSigning: false` to `ClearingEvmScheme` to call `:prepare` on every payment with no automatic retries:
+
+```typescript
+new ClearingEvmScheme({
+  signer,
+  deployment,
+  maxPerPayment: "10000",
+  localSigning: false, // default: true
+})
+```
+
+#### Resync on refusal
+
+If a locally signed payment fails with `clearing_payment_refused`, `clearing_operator_error`, `invalid_payload`, or `unknown_error`, the client refreshes state from the pinned operator over TLS and requests an automatic retry only when:
+
+- The payment could not have settled (the operator's state proves it was dropped), or
+- The payment is still open and a fresh quote for its original epoch shows a different fee.
+
+The client never retries an ambiguous outcome automatically, and a receipt for the next epoch does not establish that epoch's fee rule.
+
+#### In-flight serialization
+
+Each buyer key signs sequential cumulative states and runs one payment in flight at a time. Non-success responses (including `settlement_pending`) fail closed to unresolved so a retry payload is never attached to a different concurrent request. Once 16 open unresolved authorizations exist, the client pauses signing until reconciliation or epoch expiry frees a slot.
+
+### Resource Server Setup
+
+```typescript
+import { x402ResourceServer } from "@x402/core/server";
+import { ClearingEvmScheme, fetchClearingDeployment } from "@x402/base/clearing/server";
+
+const deployment = await fetchClearingDeployment("eip155:84532");
+
+const server = new x402ResourceServer(facilitatorClient).register(
+  deployment.network,
+  new ClearingEvmScheme(deployment),
+);
+```
+
+The resource server verifies the signed credits, payer signature, and operator countersigned `entryReceipt` (`cumulative >= amount`) in `onAfterSettle` before the resource handler executes, failing closed on missing or invalid receipts.
+
+### Configuration Reference
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `signer` | `ClientEvmSigner` | required | EVM signer providing `address` and EIP-712 `signTypedData`. |
+| `deployment` | `ClearingDeployment` | — | Single pinned operator deployment (shorthand for single-network clients). |
+| `deployments` | `Partial<Record<Network, ClearingDeployment>>` | — | Pinned deployments keyed by CAIP-2 network. |
+| `maxPerPayment` | `bigint \| string` | required | Maximum spend per payment in atomic USDC base units, inclusive of the operator fee. |
+| `localSigning` | `boolean` | `true` | Sign steady-state payments locally from TLS-verified operator epoch state and fee rules. Set to `false` to call `:prepare` on every payment. |
+| `operatorUrl` | `string` | canonical URL | Operator base URL override for dev/staging. Cannot be used with multiple deployments. |
+| `accessKey` | `string \| () => string` | — | Static access key or async supplier sent as `Micropayments-Key`. |
+| `inFlightLimitMs` | `number` | `60000` | Milliseconds before an unanswered payment becomes unresolved. |
+| `operatorTimeoutMs` | `number` | `15000` | Operator HTTP request timeout in milliseconds. |
+| `onReceiptError` | `(error, requestDigest) => void` | — | Callback invoked when a settled response carries an invalid or missing operator receipt. |
+
+### Operator URLs
+
+| Network | Canonical `operatorUrl` |
+|---------|------------------------|
+| `eip155:84532` (Base Sepolia) | `https://sepolia.micropayments.base.org` |
+| `eip155:8453` (Base Mainnet) | Reserved (published at mainnet launch) |
+
+Remote operator endpoints must use `https://`. Plaintext `http://` is permitted only for local loopback development (`localhost`, `127.0.0.1`, `[::1]`).
+
+### Security and Custody
+
+- All USDC balances are held by the onchain settlement contract. The operator cannot forge debits or steal deposited USDC.
+- Each payment signs both the current epoch `E` state and a fallback `E + 1` state. At most one of the two can ever apply onchain.
+- Soft withdrawals: sign an EIP-712 `Withdrawal` and submit to `POST /v1/withdrawals`. The operator deducts immediately; the payout is claimable after the epoch close.
+- Forced withdrawals: call `forceWithdraw(amount, proof)` directly on the settlement contract with a validator balance proof.
+- Halt escape hatch: if any queued deposit or forced withdrawal remains unprocessed for 24 hours, anyone may call `halt()` on the settlement contract to permanently halt new closes. All posted payouts remain claimable.
+
+### Specs
+
+- [`clearing` Base spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/clearing/scheme_clearing_base.md)
+
+### See Also
+
+- [Payment schemes overview](/schemes/overview)
+- [Exact](/schemes/exact)
+- [Batch settlement](/schemes/batch-settlement)
