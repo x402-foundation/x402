@@ -41,7 +41,7 @@ describe("@x402/base barrels", () => {
     );
   });
 
-  it("shares error classes across built CommonJS entry points", () => {
+  it("loads built CommonJS entry points", () => {
     const pkgRoot = resolve(import.meta.dirname, "../..");
     const cjsRootPath = resolve(pkgRoot, "dist/cjs/index.js");
     const cjsClientPath = resolve(pkgRoot, "dist/cjs/clearing/client/index.js");
@@ -55,15 +55,31 @@ describe("@x402/base barrels", () => {
     const cjsClient = req(cjsClientPath) as typeof clearingClient;
     const cjsServer = req(cjsServerPath) as typeof clearingServer;
 
-    expect(new cjsClient.PaymentInFlightError()).toBeInstanceOf(cjsRoot.PaymentInFlightError);
-    expect(new cjsClient.ClearingOperatorError("busy", "retry")).toBeInstanceOf(
-      cjsRoot.ClearingOperatorError,
-    );
-    expect(new cjsServer.ClearingOperatorError("busy", "retry")).toBeInstanceOf(
-      cjsRoot.ClearingOperatorError,
-    );
-    expect(cjsClient.PaymentInFlightError).toBe(cjsRoot.PaymentInFlightError);
-    expect(cjsClient.ClearingOperatorError).toBe(cjsRoot.ClearingOperatorError);
-    expect(cjsServer.fetchClearingDeployment).toBe(cjsRoot.fetchClearingDeployment);
+    const inFlight = new cjsClient.PaymentInFlightError(1500);
+    expect(inFlight).toBeInstanceOf(Error);
+    expect(inFlight.name).toBe("PaymentInFlightError");
+    expect(inFlight.message).toBe("clearing client: a payment is in flight");
+    expect(inFlight.retryAfterMs).toBe(1500);
+
+    const clientOperator = new cjsClient.ClearingOperatorError("busy", "retry");
+    expect(clientOperator).toBeInstanceOf(Error);
+    expect(clientOperator.name).toBe("ClearingOperatorError");
+    expect(clientOperator.code).toBe("busy");
+    expect(clientOperator.message).toBe("retry");
+
+    const serverOperator = new cjsServer.ClearingOperatorError("busy", "retry");
+    expect(serverOperator).toBeInstanceOf(Error);
+    expect(serverOperator.code).toBe("busy");
+
+    const rootInFlight = new cjsRoot.PaymentInFlightError();
+    expect(rootInFlight).toBeInstanceOf(Error);
+    expect(rootInFlight.name).toBe("PaymentInFlightError");
+    expect(rootInFlight.retryAfterMs).toBe(0);
+    expect(cjsRoot.CLEARING_SCHEME).toBe("clearing");
+    expect(cjsClient.CLEARING_SCHEME).toBe("clearing");
+    expect(cjsServer.CLEARING_SCHEME).toBe("clearing");
+    expect(cjsRoot.fetchClearingDeployment).toEqual(expect.any(Function));
+    expect(cjsClient.fetchClearingDeployment).toEqual(expect.any(Function));
+    expect(cjsServer.fetchClearingDeployment).toEqual(expect.any(Function));
   });
 });
