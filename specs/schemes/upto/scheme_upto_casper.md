@@ -154,7 +154,9 @@ The `payload` field MUST contain:
 
 The Client builds the digest defined in [EIP-712 Typed Data](#eip-712-typed-data) and signs it with its Casper key. The signature MUST be over the 32-byte digest itself, with no prefix or wrapping.
 
-The Client SHOULD set `deadline` no later than `now + maxTimeoutSeconds` and `validAfter` slightly in the past, to absorb the gap between wall-clock time and block time.
+The Client SHOULD set `deadline` to the signing time plus `maxTimeoutSeconds`, as on EVM, and `validAfter` slightly in the past, to absorb the gap between wall-clock time and block time.
+
+`maxTimeoutSeconds` is measured from signing, so one window covers verification, the resource handler and settlement. The resource server SHOULD set `maxTimeoutSeconds` long enough for all three, including waiting for the settlement transaction to execute and any bounded retries. It SHOULD NOT set it much longer than that, because an authorization that is settled for zero stays valid until `deadline` (see [Settlement Process](#settlement-process)).
 
 ## Phase 3: Verification Logic
 
@@ -181,11 +183,13 @@ A facilitator verifying an `upto` payment on Casper MUST reject any payload that
 
 6. **Verify the nonce is unused** (`permit2_invalid_nonce`): `(from, nonce)` MUST NOT be marked used in Permit2. The facilitator can read Permit2's `used_nonces` dictionary, keyed by `hex(blake2b(from ‖ nonce))`, or call Permit2's `is_nonce_used(owner, nonce)` view.
 
-7. **Verify the Permit2 allowance**: the token's `allowance(from, Permit2)` MUST be at least `permitted.amount`. Otherwise return `412 Precondition Failed` with `permit2_allowance_required`.
+7. **Verify Permit2 is not paused** (`invalid_upto_casper_permit2_paused`): while Permit2 is paused, `settle` reverts with 21001 `UnpausedRequired`. The facilitator can read the pause flag from Permit2's contract state or call Permit2's `is_paused()` view through `speculative_exec`.
 
-8. **Verify the balance**: the token's `balance_of(from)` MUST be at least `permitted.amount` (`insufficient_funds`).
+8. **Verify the Permit2 allowance**: the token's `allowance(from, Permit2)` MUST be at least `permitted.amount`. Otherwise return `412 Precondition Failed` with `permit2_allowance_required`.
 
-9. **Simulate (optional)** `x402UptoPermit2Proxy.settle` with `settlement_amount = permitted.amount` (worst case) through Casper's `speculative_exec` RPC. A revert maps to an error code as in [On-Chain Reverts](#on-chain-reverts); any other failure is `permit2_simulation_failed`. Facilitators MAY skip this and rely on the targeted checks above.
+9. **Verify the balance**: the token's `balance_of(from)` MUST be at least `permitted.amount` (`insufficient_funds`).
+
+10. **Simulate** `x402UptoPermit2Proxy.settle` with `settlement_amount = permitted.amount` (worst case) through Casper's `speculative_exec` RPC. The checks above do not cover every way `settle` can revert, such as token-specific behavior, so the facilitator SHOULD run this simulation whenever it has a node that serves `speculative_exec`. It MAY skip the simulation only when no such node is available, and then relies on the checks above. A revert maps to an error code as in [On-Chain Reverts](#on-chain-reverts); any other failure is `permit2_simulation_failed`.
 
 ## Phase 4: Settlement Logic
 
@@ -205,8 +209,10 @@ The facilitator MUST run full verification again during settlement and MUST NOT 
 
 1. **Verify the signature against `permitted.amount`**, the signed maximum from the payload, NOT against `PaymentRequirements.amount`. The Client signed the maximum; a digest rebuilt from the metered amount would not match.
 2. **Validate** `PaymentRequirements.amount <= permitted.amount`. On violation, fail with `invalid_upto_casper_payload_settlement_exceeds_amount`.
-3. **Replace** Phase 3 step 4 with step 2 above; run every other Phase 3 check unchanged. Step 7 and step 8 MAY compare against the settlement amount instead of `permitted.amount`. If step 9 runs, it simulates with `settlement_amount = PaymentRequirements.amount`, the amount that will be submitted.
+3. **Replace** Phase 3 step 4 with step 2 above. For a nonzero settlement, run every other Phase 3 check unchanged. Step 8 and step 9 MAY compare against the settlement amount instead of `permitted.amount`. When step 10 runs, it simulates with `settlement_amount = PaymentRequirements.amount`, the amount that will be submitted.
 4. **Execute** the transfer for `PaymentRequirements.amount`.
+
+**Zero settlement.** When `PaymentRequirements.amount` is `0`, the facilitator MUST still run Phase 3 steps 1 to 3 (payload, bindings and signature) and the amount check in step 2 above. It skips Phase 3 steps 5 to 10 (time window, nonce, pause, allowance, balance and simulation), because no funds move and no transaction is submitted. On success it returns `success: true`, `transaction: ""` and `amount: "0"` (see [Settlement Process](#settlement-process)). [Duplicate Settlement Mitigation](#duplicate-settlement-mitigation) still applies.
 
 > **Conformance note**: A facilitator that requires `PaymentRequirements.amount == permitted.amount` at settle time rejects every partial settlement and breaks `upto`.
 
@@ -332,7 +338,7 @@ Codes are taken, in order of preference, from:
 | `permit2_deadline_expired` | `now > deadline`. |
 | `permit2_invalid_nonce` | `(from, nonce)` is already used in Permit2. |
 | `permit2_allowance_required` | With `412`: `allowance(from, Permit2)` is below the amount to transfer. |
-| `permit2_simulation_failed` | The optional simulation failed without a revert listed in [On-Chain Reverts](#on-chain-reverts). |
+| `permit2_simulation_failed` | The `settle` simulation failed without a revert listed in [On-Chain Reverts](#on-chain-reverts). |
 | `upto_facilitator_mismatch` | `witness.facilitator` is not `extra.facilitatorAddress`, or is not an account of this facilitator. |
 | `invalid_upto_casper_payload_self_payment` | `from` equals `payTo`. |
 | `invalid_upto_casper_payload_deadline` | `deadline` leaves too little time to settle, or is later than `now + maxTimeoutSeconds` plus allowed skew. |
@@ -444,7 +450,7 @@ ed25519 signs the 32-byte digest. secp256k1 signs SHA-256 of the digest, as Casp
 
 ### Permit2 Entry Point
 
-Permit2 for Casper has an admin, the deployer, who can `pause` and `unpause` it. While it is paused, transfers and new allowances revert with 21001 `UnpausedRequired` before any nonce is used; revocations such as `invalidate_unordered_nonces` keep working. Its `is_paused()` view reports the state.
+Permit2 for Casper has an admin, the deployer, who can `pause` and `unpause` it. While it is paused, transfers and new allowances revert with 21001 `UnpausedRequired` before any nonce is used; revocations such as `invalidate_unordered_nonces` keep working. Its `is_paused()` view reports the state, which facilitators can also read from Permit2's contract state (see [Phase 3](#phase-3-verification-logic) step 7).
 
 This scheme uses the witness variant of the signature transfer, which Permit2 for Casper implements:
 
