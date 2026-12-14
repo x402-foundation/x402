@@ -41,6 +41,7 @@ const SETTLEMENT_WITHDRAW_PAYOUT_ABI = parseAbi([
 ]);
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
+const DEFAULT_DEPOSIT_WAIT_TIMEOUT_MS = 120_000;
 
 const KNOWN_CHAINS: ReadonlyMap<bigint, Chain> = new Map<bigint, Chain>([
   [8453n, base],
@@ -74,7 +75,11 @@ export interface ClearingLedgerOptions {
   publicClient?: PublicClient | ClearingPublicClient;
   /** Optional viem `LocalAccount` used when constructing a wallet client from `rpcUrl`. */
   account?: LocalAccount;
-  /** Optional JSON-RPC endpoint URL used to create viem clients when not provided directly. */
+  /**
+   * Optional JSON-RPC endpoint URL used to create viem clients when not provided directly.
+   * When omitted on Base (`eip155:8453`) or Base Sepolia (`eip155:84532`), falls back to viem's
+   * default public RPC; pass a dedicated `rpcUrl` or viem clients in production.
+   */
   rpcUrl?: string;
   /** Optional viem chain definition for custom/devnet chains. */
   chain?: Chain;
@@ -90,6 +95,8 @@ export interface ClearingLedgerOptions {
 export interface ClearingDepositOptions extends ClearingLedgerOptions {
   /** Wait until operator `open.spendable` increases by the deposited amount (default `true`). */
   waitForSpendable?: boolean;
+  /** Maximum time in milliseconds to wait for `open.spendable` after deposit confirms (default 120,000). */
+  waitTimeoutMs?: number;
 }
 
 /** Result of a clearing deposit operation. */
@@ -415,6 +422,102 @@ function resolvePollIntervalMs(pollIntervalMs?: number): number {
 }
 
 /**
+ * Resolves and validates a deposit spendable wait timeout in milliseconds.
+ *
+ * @param waitTimeoutMs - Optional caller-supplied timeout
+ * @returns Validated timeout in milliseconds
+ */
+function resolveWaitTimeoutMs(waitTimeoutMs?: number): number {
+  const timeout = waitTimeoutMs ?? DEFAULT_DEPOSIT_WAIT_TIMEOUT_MS;
+  if (!Number.isFinite(timeout) || timeout <= 0 || timeout > CLEARING_MAX_TIMEOUT_MS) {
+    throw new Error("clearing ledger: waitTimeoutMs must be a positive number");
+  }
+  return timeout;
+}
+
+/**
+ * Polls `GET /v1/accounts/{address}` after onchain deposit confirmation until `open.spendable`
+ * reaches `targetSpendable`, retrying transient 503 and transport errors up to `waitTimeoutMs`.
+ * Any failure after confirmation includes both onchain transaction hashes in the error message.
+ *
+ * @param params - Operator client, account, target spendable, confirmed tx hashes, and polling bounds
+ * @param params.operator - Clearing operator HTTP client
+ * @param params.payer - Checksummed EVM account address
+ * @param params.targetSpendable - Minimum expected `open.spendable` atomic balance
+ * @param params.approveTxHash - Confirmed ERC-20 `approve` transaction hash
+ * @param params.depositTxHash - Confirmed settlement `deposit` transaction hash
+ * @param params.pollIntervalMs - Base delay between poll attempts in milliseconds
+ * @param params.waitTimeoutMs - Maximum time to wait in milliseconds
+ * @param params.signal - Optional AbortSignal
+ * @returns Observed `open.spendable` balance once it meets or exceeds `targetSpendable`
+ */
+async function waitForSpendableBalance(params: {
+  operator: ClearingOperatorClient;
+  payer: `0x${string}`;
+  targetSpendable: bigint;
+  approveTxHash: `0x${string}`;
+  depositTxHash: `0x${string}`;
+  pollIntervalMs: number;
+  waitTimeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<bigint> {
+  const {
+    operator,
+    payer,
+    targetSpendable,
+    approveTxHash,
+    depositTxHash,
+    pollIntervalMs,
+    waitTimeoutMs,
+    signal,
+  } = params;
+  const txContext = `approveTxHash=${approveTxHash}, depositTxHash=${depositTxHash}`;
+  const deadline = Date.now() + waitTimeoutMs;
+  let transientFailures = 0;
+
+  for (;;) {
+    let delayMs = pollIntervalMs;
+    try {
+      const current = await operator.getAccount(payer, signal);
+      transientFailures = 0;
+      const spendable = BigInt(current.spendable);
+      if (spendable >= targetSpendable) {
+        return spendable;
+      }
+    } catch (err) {
+      const retryable =
+        !signal?.aborted &&
+        err instanceof ClearingOperatorError &&
+        (err.code === "transport_error" || err.status === 503);
+      if (!retryable) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `clearing ledger: deposit confirmed onchain (${txContext}) but failed while waiting for spendable balance: ${detail}`,
+        );
+      }
+      transientFailures += 1;
+      delayMs = transientRetryDelayMs(pollIntervalMs, transientFailures, err);
+    }
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `clearing ledger: deposit confirmed onchain (${txContext}) but spendable balance did not reach ${targetSpendable.toString()} within ${waitTimeoutMs}ms`,
+      );
+    }
+
+    try {
+      await sleepWithSignal(Math.min(delayMs, remainingMs), signal);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `clearing ledger: deposit confirmed onchain (${txContext}) but failed while waiting for spendable balance: ${detail}`,
+      );
+    }
+  }
+}
+
+/**
  * Reads an account's open epoch view (`epoch`, `spendable`, `received`, `deploymentId`)
  * from the clearing operator's `GET /v1/accounts/{address}`.
  *
@@ -446,6 +549,7 @@ export async function depositClearing(
   const atomicAmount = parseClearingLedgerAmount(params.amount, decimals);
   const waitForSpendable = params.waitForSpendable ?? true;
   const pollIntervalMs = resolvePollIntervalMs(params.pollIntervalMs);
+  const waitTimeoutMs = resolveWaitTimeoutMs(params.waitTimeoutMs);
   const clients = resolveClients(params.deployment, params.signer, params);
 
   let targetSpendable: bigint | undefined;
@@ -476,19 +580,23 @@ export async function depositClearing(
     };
   }
 
-  for (;;) {
-    const current = await params.operator.getAccount(payer, params.signal);
-    const spendable = BigInt(current.spendable);
-    if (spendable >= targetSpendable) {
-      return {
-        amount: atomicAmount,
-        approveTxHash,
-        depositTxHash,
-        spendable,
-      };
-    }
-    await sleepWithSignal(pollIntervalMs, params.signal);
-  }
+  const spendable = await waitForSpendableBalance({
+    operator: params.operator,
+    payer,
+    targetSpendable,
+    approveTxHash,
+    depositTxHash,
+    pollIntervalMs,
+    waitTimeoutMs,
+    signal: params.signal,
+  });
+
+  return {
+    amount: atomicAmount,
+    approveTxHash,
+    depositTxHash,
+    spendable,
+  };
 }
 
 /**

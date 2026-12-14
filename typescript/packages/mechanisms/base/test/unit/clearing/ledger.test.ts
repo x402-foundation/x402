@@ -422,9 +422,9 @@ describe("clearing client ledger helpers", () => {
     await expect(scheme.getAccount(NETWORK)).rejects.toBeInstanceOf(ClearingOperatorError);
   });
 
-  it("rejects out-of-range pollIntervalMs values", async () => {
+  it("rejects out-of-range pollIntervalMs and waitTimeoutMs values", async () => {
     const scheme = new ClearingEvmScheme(PAYER, { fetch: vi.fn() });
-    const { walletClient, publicClient } = createMockClients();
+    const { walletClient, publicClient, writes } = createMockClients();
     await expect(
       scheme.deposit(NETWORK, "$1", {
         walletClient,
@@ -433,5 +433,98 @@ describe("clearing client ledger helpers", () => {
         pollIntervalMs: 2_147_483_648,
       }),
     ).rejects.toThrow(/pollIntervalMs/);
+
+    await expect(
+      scheme.deposit(NETWORK, "$1", {
+        walletClient,
+        publicClient,
+        waitForSpendable: false,
+        waitTimeoutMs: 0,
+      }),
+    ).rejects.toThrow(/waitTimeoutMs/);
+    expect(writes).toEqual([]);
+  });
+
+  it("retries transient 503 and transport errors while waiting for deposit spendable balance", async () => {
+    let calls = 0;
+    const fetchMock: typeof fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({
+          open: { epoch: "12", spendable: "1000000", received: "0", deploymentId: DEPLOYMENT_ID },
+        });
+      }
+      if (calls === 2) {
+        return new Response("busy", { status: 503 });
+      }
+      if (calls === 3) {
+        throw new TypeError("socket hang up");
+      }
+      return jsonResponse({
+        open: { epoch: "12", spendable: "2500000", received: "0", deploymentId: DEPLOYMENT_ID },
+      });
+    });
+
+    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const { walletClient, publicClient } = createMockClients();
+
+    const result = await scheme.deposit(NETWORK, "$1.50", {
+      walletClient,
+      publicClient,
+      pollIntervalMs: 1,
+      waitTimeoutMs: 5_000,
+    });
+
+    expect(result).toEqual({
+      amount: 1_500_000n,
+      approveTxHash: APPROVE_HASH,
+      depositTxHash: DEPOSIT_HASH,
+      spendable: 2_500_000n,
+    });
+    expect(calls).toBe(4);
+  });
+
+  it("includes approve and deposit tx hashes when spendable wait times out or fails", async () => {
+    const timeoutFetch: typeof fetch = vi.fn(async () =>
+      jsonResponse({
+        open: { epoch: "12", spendable: "1000000", received: "0", deploymentId: DEPLOYMENT_ID },
+      }),
+    );
+
+    const scheme = new ClearingEvmScheme(PAYER, { fetch: timeoutFetch });
+    const timeoutClients = createMockClients();
+
+    await expect(
+      scheme.deposit(NETWORK, "$1.00", {
+        walletClient: timeoutClients.walletClient,
+        publicClient: timeoutClients.publicClient,
+        pollIntervalMs: 5,
+        waitTimeoutMs: 15,
+      }),
+    ).rejects.toThrow(
+      new RegExp(`approveTxHash=${APPROVE_HASH}.*depositTxHash=${DEPOSIT_HASH}.*within 15ms`),
+    );
+
+    let errorCalls = 0;
+    const nonRetryableFetch: typeof fetch = vi.fn(async () => {
+      errorCalls += 1;
+      if (errorCalls === 1) {
+        return jsonResponse({
+          open: { epoch: "12", spendable: "1000000", received: "0", deploymentId: DEPLOYMENT_ID },
+        });
+      }
+      return jsonResponse({ error: { code: "unauthorized", message: "bad key" } }, 401);
+    });
+
+    const errScheme = new ClearingEvmScheme(PAYER, { fetch: nonRetryableFetch });
+    const errClients = createMockClients();
+
+    await expect(
+      errScheme.deposit(NETWORK, "$1.00", {
+        walletClient: errClients.walletClient,
+        publicClient: errClients.publicClient,
+        pollIntervalMs: 1,
+      }),
+    ).rejects.toThrow(new RegExp(`approveTxHash=${APPROVE_HASH}.*depositTxHash=${DEPOSIT_HASH}`));
   });
 });

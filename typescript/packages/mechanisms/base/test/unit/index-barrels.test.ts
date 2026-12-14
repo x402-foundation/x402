@@ -17,14 +17,12 @@ describe("@x402/base barrels", () => {
     expect(rootBarrel.fetchClearingDeployment).toBe(clearingClient.fetchClearingDeployment);
     expect(rootBarrel.fetchClearingDeployment).toBe(clearingServer.fetchClearingDeployment);
     expect(rootBarrel.CLEARING_SCHEME).toBe("clearing");
-    expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
-      "https://sepolia.micropayments.base.org",
+    expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
+      clearingClient.CLEARING_CANONICAL_OPERATOR_URLS,
     );
-    expect(rootBarrel.CLEARING_CANONICAL_DEPLOYMENTS["eip155:84532"]).toMatchObject({
-      network: "eip155:84532",
-      operatorUrl: "https://sepolia.micropayments.base.org",
-      epochSeconds: 60,
-    });
+    expect(rootBarrel.CLEARING_CANONICAL_DEPLOYMENTS).toBe(
+      clearingClient.CLEARING_CANONICAL_DEPLOYMENTS,
+    );
     expect(rootBarrel.getClearingAccount).toBe(clearingClient.getClearingAccount);
     expect(rootBarrel.depositClearing).toBe(clearingClient.depositClearing);
     expect(rootBarrel.withdrawClearing).toBe(clearingClient.withdrawClearing);
