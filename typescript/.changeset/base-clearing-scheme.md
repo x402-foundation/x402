@@ -1,5 +1,5 @@
 ---
-"@x402/base": patch
+"@x402/base": minor
 ---
 
-Add `@x402/base` implementing the TypeScript `client` and `server` roles for the `clearing` payment scheme.
+Initial release of `@x402/base`, the Base implementation of the `clearing` scheme. The package provides the TypeScript `client` and `server` roles.

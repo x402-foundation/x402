@@ -56,6 +56,7 @@ PUBLISH_WORKFLOWS = [
         "mechanisms",
         [
             ("@x402/evm", "Publish @x402/evm package to NPM"),
+            ("@x402/base", "Publish @x402/base package to NPM"),
             ("@x402/svm", "Publish @x402/svm package to NPM"),
             ("@x402/avm", "Publish @x402/avm package to NPM"),
             ("@x402/aptos", "Publish @x402/aptos package to NPM"),
@@ -68,6 +69,7 @@ PUBLISH_WORKFLOWS = [
             ("@x402/near", "Publish @x402/near package to NPM"),
             ("@x402/concordium", "Publish @x402/concordium package to NPM"),
             ("@x402/xrpl", "Publish @x402/xrpl package to NPM"),
+            ("@x402/canton", "Publish @x402/canton package to NPM"),
         ],
     ),
     ("@x402/paywall", "Publish @x402/paywall package to NPM"),
