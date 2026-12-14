@@ -758,7 +758,7 @@ Machine-readable vectors are in [`scheme_batch_settlement_midnight.vectors.json`
 
 **How they were checked.** Every valid voucher is accepted, in order, by the contract's own `claim` circuit and both invalid cases are refused there, and every value is recomputed by two independent implementations, one written from Midnight's sources and one built on Midnight's own `midnight-ledger` crates.
 
-**Shared inputs.** Both schemes use the same inputs. Secrets are labelled test values; never reuse them.
+**Shared inputs.** Both schemes use the same inputs. Secrets are labeled test values; never reuse them.
 
 | Input | Value |
 |---|---|
