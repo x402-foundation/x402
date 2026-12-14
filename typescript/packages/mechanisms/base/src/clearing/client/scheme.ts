@@ -531,8 +531,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         const account = this.requireAccount(deployment.network);
         const req = decodePayRequestPayload(ctx.paymentPayload.payload);
         const digest = payRequestDigest(req);
-        const delivered =
-          ctx.status !== undefined ? ctx.status >= 200 && ctx.status < 300 : undefined;
+        const delivered = ctx.delivered;
 
         return this.withAccountLock(account, async () => {
           const isPending = account.pending !== null && account.pending.digest === digest;

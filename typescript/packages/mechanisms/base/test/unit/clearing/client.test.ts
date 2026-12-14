@@ -1685,7 +1685,7 @@ describe("ClearingEvmScheme client", () => {
     await coreClient.handlePaymentResponse({
       paymentPayload: firstPayload,
       requirements: paymentRequired.accepts[0],
-      status: 200,
+      delivered: true,
       settleResponse: op.successSettle(opResp, SELLER),
     });
     expect(scheme.stats()).toEqual({
@@ -1744,7 +1744,7 @@ describe("ClearingEvmScheme client", () => {
     await coreBadReceipt.handlePaymentResponse({
       paymentPayload: payloadBad,
       requirements: reqsBad,
-      status: 200,
+      delivered: true,
       settleResponse: badSettle,
     });
     await pay(schemeBadReceipt, opBadReceipt, SELLER_2, "500");
@@ -1774,7 +1774,7 @@ describe("ClearingEvmScheme client", () => {
     await coreServerErr.handlePaymentResponse({
       paymentPayload: payload2,
       requirements: reqs2,
-      status: 500,
+      delivered: false,
       settleResponse: opServerErr.successSettle(opResp2, SELLER),
     });
     expect(schemeServerErr.stats()).toEqual({

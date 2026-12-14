@@ -62,7 +62,8 @@ export type OnPaymentCreationFailureHook = (
 export interface PaymentResponseContext {
   paymentPayload: PaymentPayload;
   requirements: PaymentRequirements;
-  status?: number;
+  /** Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP `!isError`). */
+  delivered?: boolean;
   settleResponse?: SettleResponse;
   paymentRequired?: PaymentRequired;
   error?: Error;
