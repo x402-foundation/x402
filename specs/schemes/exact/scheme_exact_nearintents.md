@@ -200,7 +200,7 @@ Second `PaymentRequired`: the same `resource`, with the quoted entry in place of
 
 With `assetDeliveryMethod: "near-intents"`, 1Click delivers `extra.destination` to the merchant after the client's transfer:
 
-- **Capability**: clients MUST skip `accepts[]` entries whose `assetDeliveryMethod` they do not implement, as the core specification requires for an `assetTransferMethod` (section 6.1). Facilitators list their delivery methods in `/supported`, as `kinds[].extra.assetDeliveryMethods`, and `instrument` in `kinds[].extra.bindingModes` for each origin network.
+- **Capability**: clients MUST skip `accepts[]` entries whose `assetDeliveryMethod` they do not implement. Facilitators list their delivery methods in `/supported`, as `kinds[].extra.assetDeliveryMethods`, and `instrument` in `kinds[].extra.bindingModes` for each origin network.
 - **Finality**: delivery to the merchant (`SUCCESS`) is a further finality stage after the origin transaction is final. A facilitator MUST NOT settle on origin finality alone. See [Settlement](#settlement-settle).
 - **Pending**: before delivery or a terminal failure, settlement returns `settlement_pending`, with the deposit `transactionId` as `transaction`. See [Settlement](#settlement-settle).
 - **Return path**: on a terminal failure, 1Click refunds `refundTo` or holds the deposit. See [Refunds](#refunds).
@@ -403,7 +403,7 @@ Nothing is recorded before the claim. A pending or failed settlement leaves no s
 }
 ```
 
-Returned in `PAYMENT-RESPONSE`. Under `upfront` the receipt is returned even when the route handler fails, per the core specification. Receipts MUST NOT include the `operationToken`.
+Returned in `PAYMENT-RESPONSE`. Under `upfront` the receipt is returned even when the route handler fails. Receipts MUST NOT include the `operationToken`.
 
 ### Refunds
 
