@@ -167,7 +167,9 @@ defines no bespoke serialization. Implementations use any verified JCS library (
 lists several). Three additional restrictions apply, and a fixed point violating any of them is
 **`unverifiable`** (see [Verification outcomes](#verification-outcomes-normative)): non-finite
 numbers (NaN, ±Infinity) MUST be rejected, object member names MUST be unique, and nesting depth
-SHOULD be bounded (reference implementations reject depth > 100).
+MUST NOT exceed 100: no value in the fixed point may be enclosed by more than 100 arrays and objects
+(the fixed-point object itself is enclosed by none, so its members are enclosed by one). A verifier
+MUST NOT reject a fixed point for depth when it is within that bound.
 
 ### Numbers (I-JSON)
 
@@ -258,19 +260,21 @@ honestly attest them.
 
 ### Signed carriage
 
-When the seller also emits a signed receipt (e.g. the `offer-and-receipt` extension), the signed
-payload SHOULD include **both** `responseHash` **and** `fixedPointVersion`, and `resultCarriage`
-whenever it is non-default. Signing only the hash leaves the version rewritable: an intermediary
-that alters `result` could also rewrite `fixedPointVersion` to an unimplemented value, steering the
-verification outcome from `contradicted` to `unverifiable` — choosing which negative state its
-tampering produces. An unsigned `resultCarriage` is rewritable the same way (flipping `"body"` to
-`"member"` on a root-level body yields `unverifiable` instead of `contradicted`).
+When the seller also emits a signed receipt, the signed payload SHOULD include **both**
+`responseHash` **and** `fixedPointVersion`, and `resultCarriage` whenever it is non-default. x402's
+own signed receipt, the [`offer-receipt`](./extension-offer-and-receipt.md) extension, defines a
+version-1 receipt payload with a fixed set of fields, none of them these members, so carrying them
+there needs a later receipt payload version. Signing only the hash leaves the version rewritable: an
+intermediary that alters `result` could also rewrite `fixedPointVersion` to an unimplemented value,
+steering the verification outcome from `contradicted` to `unverifiable` — choosing which negative
+state its tampering produces. An unsigned `resultCarriage` is rewritable the same way (flipping
+`"body"` to `"member"` on a root-level body yields `unverifiable` instead of `contradicted`).
 
 The same reasoning applies one layer up, to how the signature itself is checked. Whatever signature
 format carries the provenance members, a verifier MUST take the **algorithm from the resolved key,
-never from the receipt** (RFC 8725 §3.1). For `offer-and-receipt` that means the algorithm pinned to
+never from the receipt** (RFC 8725 §3.1). For `offer-receipt` that means the algorithm pinned to
 the key that `kid` resolves to, with the JWS `alg` header required to match it. A verifier MUST also
-resolve the key from context it already holds, meaning the origin it paid (for `offer-and-receipt`, the
+resolve the key from context it already holds, meaning the origin it paid (for `offer-receipt`, the
 `did:web` document or other binding for the `resourceUrl` domain), never from a receipt field. Every
 field is unauthenticated until the signature checks, so a `did:web` `kid` whose domain is not the
 `resourceUrl` domain is `contradicted`, not something to go and fetch. The outcome then splits so that
@@ -308,9 +312,12 @@ publishes different keys leaves them `contradicted`; re-deriving `responseHash` 
 depended on the origin and keeps working.
 
 None of this touches the hash: `responseHash`, the fixed point and the worked vector are unchanged.
-The upstream specification implements these rules for its own signed payload as
+The rules in this section are self-contained and do not depend on any upstream artifact.
+*Informative.* The upstream project implements them for its own signed payload as
 `GVP-Attestation/3`, with outcome-vector sets covering the key-list, `kid` and `alg` cases above
-(`vectors/attestation-outcomes.json`) and kept keys (`vectors/attestation-kept.json`).
+(`vectors/attestation-outcomes.json`) and kept keys (`vectors/attestation-kept.json`). Those files
+ship in release v0.15.0 (tag commit `68fed289327a3d708b915a8bd35b7a3c132235db`), not in the
+[conformance pin](#conformance), so they are useful test material but not part of conformance.
 
 ---
 
@@ -351,7 +358,7 @@ Implementations MUST report which state obtained and MUST NOT collapse them:
 3. **`unverifiable`** — the member is present but cannot be evaluated: unparseable, wrong shape, a
    `fixedPointVersion` the verifier does not implement, a `/2` `dataVintage` failing the grammar, a
    fixed point rejected under the canonicalization restrictions (non-finite numbers, duplicate
-   member names, excessive depth), a body-less request whose query string is malformed under the
+   member names, depth over 100), a body-less request whose query string is malformed under the
    [decode grammar](#request--inputs-mapping), or a `result` that cannot be recovered under the
    declared [`resultCarriage`](#resultcarriage--declaring-where-result-lives) (unrecognised value,
    `"member"` with no `result` member, `"body"` on a non-object body). Under
