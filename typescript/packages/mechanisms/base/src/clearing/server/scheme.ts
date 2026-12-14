@@ -9,12 +9,15 @@ import type {
   SchemeServerHooks,
   SupportedKind,
 } from "@x402/core/types";
-import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
-import { findDefaultAsset } from "@x402/evm";
-import { CLEARING_CANONICAL_DEPLOYMENTS, CLEARING_MAX_U64, CLEARING_SCHEME } from "../constants";
+import { CLEARING_MAX_U64, CLEARING_SCHEME } from "../constants";
 import { payRequestDigest } from "../encoding";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
-import { recoverStateSigner, validateDeployment } from "../signature";
+import {
+  collectDeployments,
+  recoverStateSigner,
+  resolveClearingDecimals,
+  validateDeployment,
+} from "../signature";
 import {
   type ClearingDeployment,
   type ClearingPayRequest,
@@ -23,6 +26,7 @@ import {
   decodePayRequestPayload,
   isRecord,
   isZeroAddress,
+  parseClearingMoneyUnits,
   parseStrictAddress,
   parseU64String,
 } from "../types";
@@ -48,19 +52,6 @@ export interface ClearingServerOptions {
 interface ServerDeploymentEntry {
   deployment: ResolvedClearingDeployment;
   decimals: number;
-}
-
-/**
- * Checks whether a server constructor argument is a direct `ClearingServerDeployment`
- * rather than a `ClearingServerOptions` wrapper.
- *
- * @param config - Candidate constructor argument
- * @returns True when `config` is a `ClearingServerDeployment`
- */
-function isServerDeployment(
-  config: ClearingServerDeployment | ClearingServerOptions,
-): config is ClearingServerDeployment {
-  return "network" in config;
 }
 
 /**
@@ -97,43 +88,8 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
    * @param config - Optional custom deployment (`ClearingServerDeployment`) or `{ deployment }` / `{ deployments }` options
    */
   constructor(config?: ClearingServerDeployment | ClearingServerOptions) {
-    const rawDeployments: Array<[Network, ClearingServerDeployment]> = [];
-    if (config === undefined) {
-      for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
-        [Network, ResolvedClearingDeployment | undefined]
-      >) {
-        if (canonical) {
-          rawDeployments.push([network, canonical]);
-        }
-      }
-    } else if (isServerDeployment(config)) {
-      rawDeployments.push([config.network, config]);
-    } else if (config.deployment === undefined && config.deployments === undefined) {
-      for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
-        [Network, ResolvedClearingDeployment | undefined]
-      >) {
-        if (canonical) {
-          rawDeployments.push([network, canonical]);
-        }
-      }
-    } else {
-      if (config.deployment) {
-        rawDeployments.push([config.deployment.network, config.deployment]);
-      }
-      if (config.deployments) {
-        for (const [network, rawDeployment] of Object.entries(config.deployments) as Array<
-          [Network, ClearingServerDeployment | undefined]
-        >) {
-          if (!rawDeployment) {
-            continue;
-          }
-          if (rawDeployment.network !== network) {
-            throw new Error("clearing server: a deployment is keyed by another network");
-          }
-          rawDeployments.push([network, rawDeployment]);
-        }
-      }
-    }
+    const options = config !== undefined && "network" in config ? { deployment: config } : config;
+    const rawDeployments = collectDeployments(options, "clearing server");
 
     this.deployments = new Map();
     for (const [network, rawDeployment] of rawDeployments) {
@@ -141,25 +97,11 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
         throw new Error("clearing server: duplicate deployment for network");
       }
       const validated = validateDeployment(rawDeployment);
-      const knownAsset = findDefaultAsset(validated.asset, validated.network);
-      if (
-        knownAsset !== undefined &&
-        rawDeployment.decimals !== undefined &&
-        rawDeployment.decimals !== knownAsset.decimals
-      ) {
-        throw new Error(
-          `clearing server: decimals (${rawDeployment.decimals}) disagrees with known asset (${knownAsset.decimals})`,
-        );
-      }
-      const resolvedDecimals = rawDeployment.decimals ?? knownAsset?.decimals;
-      if (
-        resolvedDecimals === undefined ||
-        !Number.isInteger(resolvedDecimals) ||
-        resolvedDecimals < 0 ||
-        resolvedDecimals > 18
-      ) {
-        throw new Error("clearing server: decimals must be provided for non-default assets");
-      }
+      const resolvedDecimals = resolveClearingDecimals(
+        validated,
+        rawDeployment.decimals,
+        "clearing server",
+      );
       this.deployments.set(network, {
         deployment: validated,
         decimals: resolvedDecimals,
@@ -274,16 +216,9 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
       return this.assetAmount(entry.deployment, price.amount, price.asset, price.extra);
     }
 
-    const { amount, symbol } = parseMoney(price);
-    if (symbol !== undefined && symbol !== "USDC") {
-      throw new Error("clearing server: price must be in USD or USDC");
-    }
-    if ((amount.split(".")[1] ?? "").length > entry.decimals) {
-      throw new Error(`clearing server: price has more than ${entry.decimals} decimal places`);
-    }
     return this.assetAmount(
       entry.deployment,
-      convertToTokenAmount(amount, entry.decimals),
+      parseClearingMoneyUnits(price, entry.decimals, "clearing server", "price"),
       entry.deployment.asset,
     );
   }

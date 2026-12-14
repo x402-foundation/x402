@@ -1,3 +1,5 @@
+import type { Network } from "@x402/core/types";
+import { findDefaultAsset } from "@x402/evm";
 import {
   bytesToHex,
   getAddress,
@@ -9,6 +11,7 @@ import {
 } from "viem";
 import {
   CLEARING_ACK_SUFFIX,
+  CLEARING_CANONICAL_DEPLOYMENTS,
   CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DOMAIN_NAME,
   CLEARING_DOMAIN_VERSION,
@@ -107,6 +110,102 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
 }
 
 /**
+ * Collects raw `(network, deployment)` pairs from optional `{ deployment, deployments }` options,
+ * falling back to `CLEARING_CANONICAL_DEPLOYMENTS` when neither is supplied.
+ *
+ * @param options - Optional single/multi deployment configuration
+ * @param label - Error prefix label (e.g. `"clearing client"` or `"clearing server"`)
+ * @returns Collected `(network, deployment)` entries
+ */
+export function collectDeployments<T extends ClearingDeployment>(
+  options: { deployment?: T; deployments?: Partial<Record<Network, T>> } | undefined,
+  label: string,
+): Array<[Network, T]> {
+  const rawDeployments: Array<[Network, T]> = [];
+  if (options?.deployment === undefined && options?.deployments === undefined) {
+    for (const [network, canonical] of Object.entries(CLEARING_CANONICAL_DEPLOYMENTS) as Array<
+      [Network, ResolvedClearingDeployment | undefined]
+    >) {
+      if (canonical) {
+        rawDeployments.push([network, canonical as unknown as T]);
+      }
+    }
+    return rawDeployments;
+  }
+  if (options.deployment) {
+    rawDeployments.push([options.deployment.network, options.deployment]);
+  }
+  if (options.deployments) {
+    for (const [network, rawDeployment] of Object.entries(options.deployments) as Array<
+      [Network, T | undefined]
+    >) {
+      if (!rawDeployment) {
+        continue;
+      }
+      if (rawDeployment.network !== network) {
+        throw new Error(`${label}: a deployment is keyed by another network`);
+      }
+      rawDeployments.push([network, rawDeployment]);
+    }
+  }
+  return rawDeployments;
+}
+
+/**
+ * Resolves token decimals for a clearing deployment, rejecting conflicting overrides.
+ *
+ * @param deployment - Pinned clearing deployment
+ * @param decimalsOverride - Optional caller-supplied decimals override
+ * @param label - Error prefix label (e.g. `"clearing server"` or `"clearing ledger"`)
+ * @returns Token decimal precision
+ */
+export function resolveClearingDecimals(
+  deployment: ClearingDeployment,
+  decimalsOverride: number | undefined,
+  label: string,
+): number {
+  const known = findDefaultAsset(deployment.asset, deployment.network);
+  if (
+    known !== undefined &&
+    decimalsOverride !== undefined &&
+    decimalsOverride !== known.decimals
+  ) {
+    throw new Error(
+      `${label}: decimals (${decimalsOverride}) disagrees with known asset (${known.decimals})`,
+    );
+  }
+  const resolved = decimalsOverride ?? known?.decimals;
+  if (resolved === undefined || !Number.isInteger(resolved) || resolved < 0 || resolved > 18) {
+    throw new Error(`${label}: decimals must be provided for non-default assets`);
+  }
+  return resolved;
+}
+
+/**
+ * Builds the EIP-712 domain object for a clearing deployment.
+ *
+ * @param deployment - Validated clearing deployment
+ * @returns EIP-712 domain parameters
+ */
+export function buildClearingDomain(deployment: ClearingDeployment): {
+  name: string;
+  version: string;
+  chainId: number | bigint;
+  verifyingContract: `0x${string}`;
+  salt: `0x${string}`;
+} {
+  const chainIdBig = deploymentChainId(deployment.network);
+  const chainId = chainIdBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(chainIdBig) : chainIdBig;
+  return {
+    name: CLEARING_DOMAIN_NAME,
+    version: CLEARING_DOMAIN_VERSION,
+    chainId,
+    verifyingContract: deployment.settlement,
+    salt: deployment.salt,
+  };
+}
+
+/**
  * Computes the 60-byte deployment namespace `uint64_be(chainId) || settlement_20 || salt_32`.
  *
  * @param deployment - Validated clearing deployment
@@ -157,16 +256,8 @@ export function buildStateTypedData(
     previous: `0x${string}`;
   };
 } {
-  const chainIdBig = deploymentChainId(deployment.network);
-  const chainId = chainIdBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(chainIdBig) : chainIdBig;
   return {
-    domain: {
-      name: CLEARING_DOMAIN_NAME,
-      version: CLEARING_DOMAIN_VERSION,
-      chainId,
-      verifyingContract: deployment.settlement,
-      salt: deployment.salt,
-    },
+    domain: buildClearingDomain(deployment),
     types: CLEARING_STATE_TYPES,
     primaryType: CLEARING_STATE_PRIMARY_TYPE,
     message: {
