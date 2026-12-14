@@ -25,11 +25,7 @@ export {
   fetchClearingDeployment,
   type FetchClearingDeploymentOptions,
 } from "../operator";
-export {
-  CLEARING_CANONICAL_DEPLOYMENTS,
-  CLEARING_CANONICAL_OPERATOR_URLS,
-  CLEARING_SCHEME,
-} from "../constants";
+export { CLEARING_CANONICAL_OPERATOR_URLS, CLEARING_SCHEME } from "../constants";
 export type {
   ClearingAccountView,
   ClearingDeployment,

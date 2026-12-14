@@ -20,9 +20,7 @@ describe("@x402/base barrels", () => {
     expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
       clearingClient.CLEARING_CANONICAL_OPERATOR_URLS,
     );
-    expect(rootBarrel.CLEARING_CANONICAL_DEPLOYMENTS).toBe(
-      clearingClient.CLEARING_CANONICAL_DEPLOYMENTS,
-    );
+    expect("CLEARING_CANONICAL_DEPLOYMENTS" in rootBarrel).toBe(false);
     expect(rootBarrel.getClearingAccount).toBe(clearingClient.getClearingAccount);
     expect(rootBarrel.depositClearing).toBe(clearingClient.depositClearing);
     expect(rootBarrel.withdrawClearing).toBe(clearingClient.withdrawClearing);
@@ -39,9 +37,6 @@ describe("@x402/base barrels", () => {
     expect(clearingClient.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
       rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS,
     );
-    expect(clearingClient.CLEARING_CANONICAL_DEPLOYMENTS).toBe(
-      rootBarrel.CLEARING_CANONICAL_DEPLOYMENTS,
-    );
     expect(clearingClient.getClearingAccount).toBeDefined();
     expect(clearingClient.depositClearing).toBeDefined();
     expect(clearingClient.withdrawClearing).toBeDefined();
@@ -51,9 +46,6 @@ describe("@x402/base barrels", () => {
     expect(clearingServer.CLEARING_SCHEME).toBe("clearing");
     expect(clearingServer.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
       rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS,
-    );
-    expect(clearingServer.CLEARING_CANONICAL_DEPLOYMENTS).toBe(
-      rootBarrel.CLEARING_CANONICAL_DEPLOYMENTS,
     );
   });
 
@@ -97,9 +89,15 @@ describe("@x402/base barrels", () => {
     expect(cjsRoot.fetchClearingDeployment).toEqual(expect.any(Function));
     expect(cjsClient.fetchClearingDeployment).toEqual(expect.any(Function));
     expect(cjsServer.fetchClearingDeployment).toEqual(expect.any(Function));
-    expect(cjsRoot.CLEARING_CANONICAL_DEPLOYMENTS["eip155:84532"]?.network).toBe("eip155:84532");
-    expect(cjsClient.CLEARING_CANONICAL_DEPLOYMENTS["eip155:84532"]?.network).toBe("eip155:84532");
-    expect(cjsServer.CLEARING_CANONICAL_DEPLOYMENTS["eip155:84532"]?.network).toBe("eip155:84532");
+    expect(cjsRoot.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
+    expect(cjsClient.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
+    expect(cjsServer.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
     expect(cjsClient.depositClearing).toEqual(expect.any(Function));
     expect(cjsClient.withdrawClearing).toEqual(expect.any(Function));
     expect(cjsClient.getClearingAccount).toEqual(expect.any(Function));

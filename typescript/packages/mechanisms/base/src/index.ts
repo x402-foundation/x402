@@ -33,11 +33,7 @@ export {
   type ClearingServerDeployment,
   type ClearingServerOptions,
 } from "./clearing/server";
-export {
-  CLEARING_CANONICAL_DEPLOYMENTS,
-  CLEARING_CANONICAL_OPERATOR_URLS,
-  CLEARING_SCHEME,
-} from "./clearing/constants";
+export { CLEARING_CANONICAL_OPERATOR_URLS, CLEARING_SCHEME } from "./clearing/constants";
 export type {
   ClearingAccountView,
   ClearingDeployment,

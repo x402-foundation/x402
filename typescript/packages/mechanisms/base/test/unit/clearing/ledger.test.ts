@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { hashTypedData, recoverAddress, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { base, baseSepolia } from "viem/chains";
 
 import { ClearingEvmScheme } from "../../../src/clearing/client/scheme";
 import {
@@ -9,14 +10,30 @@ import {
   type ClearingPublicClient,
   type ClearingWalletClient,
 } from "../../../src/clearing/client/ledger";
-import { CLEARING_CANONICAL_DEPLOYMENTS, CLEARING_MAX_U64 } from "../../../src/clearing/constants";
+import {
+  CLEARING_CANONICAL_OPERATOR_URLS,
+  CLEARING_MAX_U64,
+} from "../../../src/clearing/constants";
 import { ClearingOperatorError } from "../../../src/clearing/operator";
 import { deploymentId } from "../../../src/clearing/signature";
-import { NETWORK, PAYER_KEY } from "../../helpers/fakeOperator";
+import type { ResolvedClearingDeployment } from "../../../src/clearing/types";
+import { FEE_ACCOUNT, NETWORK, PAYER_KEY, SELLER, USDC } from "../../helpers/fakeOperator";
 
-const CANONICAL = CLEARING_CANONICAL_DEPLOYMENTS[NETWORK]!;
+const CANONICAL: ResolvedClearingDeployment = {
+  network: NETWORK,
+  asset: USDC,
+  operator: "0x6473E0E83Eb43fA19c144f09d08D5165F64F30F2",
+  feeAccount: FEE_ACCOUNT,
+  operatorUrl: CLEARING_CANONICAL_OPERATOR_URLS[NETWORK]!,
+  epochSeconds: 60,
+  settlement: "0x8De03F800104B52a9105475d1213E2e614f8C561",
+  salt: "0x5f9c788a171080bf102b13f5570772a9dc22a6cb941d1f92314b39824eb0dcca",
+};
 const DEPLOYMENT_ID = deploymentId(CANONICAL);
 const PAYER = privateKeyToAccount(PAYER_KEY);
+const OTHER_ACCOUNT = privateKeyToAccount(
+  "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+);
 
 const APPROVE_HASH = ("0x" + "aa".repeat(32)) as Hex;
 const DEPOSIT_HASH = ("0x" + "bb".repeat(32)) as Hex;
@@ -114,6 +131,7 @@ describe("clearing client ledger helpers", () => {
     });
 
     const scheme = new ClearingEvmScheme(PAYER, {
+      deployment: CANONICAL,
       fetch: fetchMock,
     });
 
@@ -143,7 +161,7 @@ describe("clearing client ledger helpers", () => {
       });
     });
 
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
     const { walletClient, publicClient, writes, receiptsWaited } = createMockClients();
 
     const result = await scheme.deposit(NETWORK, "$1.50", {
@@ -176,7 +194,7 @@ describe("clearing client ledger helpers", () => {
 
   it("supports waitForSpendable: false and rejects reverted deposit transactions", async () => {
     const fetchMock: typeof fetch = vi.fn();
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
     const { walletClient, publicClient } = createMockClients();
 
     const result = await scheme.deposit(NETWORK, 2_000_000n, {
@@ -267,7 +285,7 @@ describe("clearing client ledger helpers", () => {
       return new Response("not found", { status: 404 });
     });
 
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
     const { walletClient, publicClient, writes } = createMockClients();
 
     const result = await scheme.withdraw(NETWORK, "all", {
@@ -359,7 +377,7 @@ describe("clearing client ledger helpers", () => {
       return new Response("not found", { status: 404 });
     });
 
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
     const { walletClient, publicClient } = createMockClients();
 
     const ok = await scheme.withdraw(NETWORK, "$0.50", {
@@ -409,12 +427,12 @@ describe("clearing client ledger helpers", () => {
 
   it("surfaces malformed operator responses as ClearingOperatorError", async () => {
     const fetchMock: typeof fetch = vi.fn(async () => jsonResponse({ wrong: true }));
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
     await expect(scheme.getAccount(NETWORK)).rejects.toBeInstanceOf(ClearingOperatorError);
   });
 
   it("rejects out-of-range pollIntervalMs and waitTimeoutMs values", async () => {
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: vi.fn() });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: vi.fn() });
     const { walletClient, publicClient, writes } = createMockClients();
     await expect(
       scheme.deposit(NETWORK, "$1", {
@@ -456,7 +474,7 @@ describe("clearing client ledger helpers", () => {
       });
     });
 
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
     const { walletClient, publicClient } = createMockClients();
 
     const result = await scheme.deposit(NETWORK, "$1.50", {
@@ -482,7 +500,7 @@ describe("clearing client ledger helpers", () => {
       }),
     );
 
-    const scheme = new ClearingEvmScheme(PAYER, { fetch: timeoutFetch });
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: timeoutFetch });
     const timeoutClients = createMockClients();
 
     await expect(
@@ -507,7 +525,10 @@ describe("clearing client ledger helpers", () => {
       return jsonResponse({ error: { code: "unauthorized", message: "bad key" } }, 401);
     });
 
-    const errScheme = new ClearingEvmScheme(PAYER, { fetch: nonRetryableFetch });
+    const errScheme = new ClearingEvmScheme(PAYER, {
+      deployment: CANONICAL,
+      fetch: nonRetryableFetch,
+    });
     const errClients = createMockClients();
 
     await expect(
@@ -517,5 +538,208 @@ describe("clearing client ledger helpers", () => {
         pollIntervalMs: 1,
       }),
     ).rejects.toThrow(new RegExp(`approveTxHash=${APPROVE_HASH}.*depositTxHash=${DEPOSIT_HASH}`));
+  });
+
+  it("lazily resolves and pins GET /v1/deployment on first async call, deduplicating and retrying on failure", async () => {
+    let deploymentFetches = 0;
+    let failFirst = true;
+    const deploymentBody = {
+      deploymentId: DEPLOYMENT_ID,
+      chainId: "84532",
+      settlement: CANONICAL.settlement,
+      salt: CANONICAL.salt,
+      operator: CANONICAL.operator,
+      feeAccount: CANONICAL.feeAccount,
+      asset: CANONICAL.asset,
+      epochSeconds: 60,
+    };
+    const fetchMock: typeof fetch = vi.fn(async input => {
+      const url = String(input);
+      if (url === `${CANONICAL.operatorUrl}/v1/deployment`) {
+        deploymentFetches += 1;
+        if (failFirst) {
+          failFirst = false;
+          return jsonResponse({ error: { code: "busy", message: "try again" } }, 503);
+        }
+        return jsonResponse(deploymentBody);
+      }
+      if (url === `${CANONICAL.operatorUrl}/v1/accounts/${PAYER.address}`) {
+        return jsonResponse({
+          open: { epoch: "12", spendable: "5000000", received: "0", deploymentId: DEPLOYMENT_ID },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const scheme = new ClearingEvmScheme(PAYER, { fetch: fetchMock });
+    expect(deploymentFetches).toBe(0);
+
+    // First attempt fails transiently; pending promise must clear so retry succeeds
+    await expect(scheme.getAccount(NETWORK)).rejects.toBeInstanceOf(ClearingOperatorError);
+    expect(deploymentFetches).toBe(1);
+
+    // Concurrent calls share a single GET /v1/deployment request and pin the deployment
+    const [a1, a2] = await Promise.all([scheme.getAccount(NETWORK), scheme.getAccount(NETWORK)]);
+    expect(deploymentFetches).toBe(2);
+    expect(a1.spendable).toBe("5000000");
+    expect(a2.spendable).toBe("5000000");
+
+    // Subsequent calls reuse the pinned deployment without re-fetching /v1/deployment
+    await scheme.getAccount(NETWORK);
+    expect(deploymentFetches).toBe(2);
+  });
+
+  it("rejects mismatched deposit sender account and mismatched chain up front", async () => {
+    const fetchMock: typeof fetch = vi.fn(async () =>
+      jsonResponse({
+        open: { epoch: "12", spendable: "1000000", received: "0", deploymentId: DEPLOYMENT_ID },
+      }),
+    );
+    const scheme = new ClearingEvmScheme(PAYER, { deployment: CANONICAL, fetch: fetchMock });
+
+    // Mismatched walletClient.account
+    const { walletClient: wrongAcctWallet, publicClient } = createMockClients();
+    wrongAcctWallet.account = OTHER_ACCOUNT;
+    await expect(
+      scheme.deposit(NETWORK, "$1.00", { walletClient: wrongAcctWallet, publicClient }),
+    ).rejects.toThrow(/deposit sender.*does not match signer address/);
+    expect(wrongAcctWallet.writeContract).not.toHaveBeenCalled();
+
+    // Mismatched options.account (string address on walletClient)
+    const { walletClient: wrongAddrWallet } = createMockClients();
+    wrongAddrWallet.account = SELLER;
+    await expect(
+      scheme.deposit(NETWORK, "$1.00", { walletClient: wrongAddrWallet, publicClient }),
+    ).rejects.toThrow(/deposit sender.*does not match signer address/);
+    expect(wrongAddrWallet.writeContract).not.toHaveBeenCalled();
+
+    // Mismatched options.account without walletClient
+    await expect(
+      scheme.deposit(NETWORK, "$1.00", {
+        account: OTHER_ACCOUNT,
+        publicClient,
+        rpcUrl: "http://127.0.0.1:8545",
+      }),
+    ).rejects.toThrow(/deposit sender.*does not match signer address/);
+
+    // Mismatched walletClient.chain (Base mainnet 8453 vs deployment Base Sepolia 84532)
+    const { walletClient: wrongChainWallet } = createMockClients();
+    wrongChainWallet.account = PAYER;
+    wrongChainWallet.chain = base;
+    await expect(
+      scheme.deposit(NETWORK, "$1.00", { walletClient: wrongChainWallet, publicClient }),
+    ).rejects.toThrow(/walletClient chain id \(8453\) does not match/);
+    expect(wrongChainWallet.writeContract).not.toHaveBeenCalled();
+
+    // Mismatched publicClient.chain
+    const { walletClient: okWallet, publicClient: wrongChainPublic } = createMockClients();
+    okWallet.account = PAYER;
+    okWallet.chain = baseSepolia;
+    wrongChainPublic.chain = base;
+    await expect(
+      scheme.deposit(NETWORK, "$1.00", {
+        walletClient: okWallet,
+        publicClient: wrongChainPublic,
+      }),
+    ).rejects.toThrow(/publicClient chain id \(8453\) does not match/);
+
+    // Mismatched options.chain on withdraw
+    await expect(
+      scheme.withdraw(NETWORK, "all", {
+        walletClient: okWallet,
+        publicClient,
+        chain: base,
+      }),
+    ).rejects.toThrow(/chain id \(8453\) does not match/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("bounds waitForWithdrawalReady and waitForPayout with waitTimeoutMs and reports id and epoch", async () => {
+    const readyTimeoutFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith(`/v1/accounts/${PAYER.address}`)) {
+        return jsonResponse({
+          open: { epoch: "42", spendable: "1000000", received: "0", deploymentId: DEPLOYMENT_ID },
+        });
+      }
+      if (url.endsWith("/v1/withdrawals") && method === "POST") {
+        return jsonResponse(
+          {
+            id: "wd-timeout-1",
+            epoch: "42",
+            account: PAYER.address,
+            status: "requested",
+            released: null,
+          },
+          201,
+        );
+      }
+      if (url.endsWith("/v1/withdrawals/wd-timeout-1")) {
+        return jsonResponse({
+          id: "wd-timeout-1",
+          epoch: "42",
+          account: PAYER.address,
+          status: "requested",
+          released: null,
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const readyScheme = new ClearingEvmScheme(PAYER, {
+      deployment: CANONICAL,
+      fetch: readyTimeoutFetch,
+    });
+    const { walletClient, publicClient } = createMockClients();
+
+    await expect(
+      readyScheme.withdraw(NETWORK, "all", {
+        walletClient,
+        publicClient,
+        pollIntervalMs: 5,
+        waitTimeoutMs: 15,
+      }),
+    ).rejects.toThrow(/id=wd-timeout-1, epoch=42.*within 15ms/);
+
+    const payoutTimeoutFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith(`/v1/accounts/${PAYER.address}`)) {
+        return jsonResponse({
+          open: { epoch: "43", spendable: "1000000", received: "0", deploymentId: DEPLOYMENT_ID },
+        });
+      }
+      if (url.endsWith("/v1/withdrawals") && method === "POST") {
+        return jsonResponse(
+          {
+            id: "wd-timeout-2",
+            epoch: "43",
+            account: PAYER.address,
+            status: "ready",
+            released: "1000000",
+          },
+          200,
+        );
+      }
+      if (url.endsWith(`/v1/epochs/43/payouts/${PAYER.address}`)) {
+        return jsonResponse({ error: { code: "unknown_epoch", message: "not closed yet" } }, 404);
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const payoutScheme = new ClearingEvmScheme(PAYER, {
+      deployment: CANONICAL,
+      fetch: payoutTimeoutFetch,
+    });
+
+    await expect(
+      payoutScheme.withdraw(NETWORK, "all", {
+        walletClient,
+        publicClient,
+        pollIntervalMs: 5,
+        waitTimeoutMs: 15,
+      }),
+    ).rejects.toThrow(/id=wd-timeout-2, epoch=43.*within 15ms/);
   });
 });
