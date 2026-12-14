@@ -5,7 +5,7 @@ import { createHash, createPrivateKey, sign } from "node:crypto";
 import { evaluate, jcs } from "../check-fixtures.mjs";
 import { observeHttp } from "../draft-2/observe-http.mjs";
 import { verifyHttpRecord } from "../draft-2/replay.mjs";
-import { METHOD, observeCarriers, summarizeCarriers } from "./observe-carriers.mjs";
+import { METHOD, observeCarriers, readNetworkMap, summarizeCarriers } from "./observe-carriers.mjs";
 import { verifyCarrierRecord } from "./replay.mjs";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url));
@@ -79,6 +79,17 @@ test("a location that was not read never becomes none, null or false", () => {
       for (const field of FIELDS) assert(result[field] !== U || field in result.unmeasured, `${vector.name} ${field}`);
     }
   }
+});
+test("an absent network_map and a malformed pin have different reasons", () => {
+  const { network_map: _, ...absent } = method;
+  const pins = { absent, null: { ...method, network_map: null },
+    uppercase: { ...method, network_map: { ...method.network_map, sha256: method.network_map.sha256.toUpperCase() } },
+    short: { ...method, network_map: { ...method.network_map, sha256: method.network_map.sha256.slice(0, 63) } },
+    no_uri: { ...method, network_map: { sha256: method.network_map.sha256 } } };
+  assert.deepEqual(Object.fromEntries(Object.entries(pins).map(([name, m]) => [name, readNetworkMap(m, map).reason])), {
+    absent: "network_map_undeclared", null: "network_map_undeclared", uppercase: "network_map_pin_malformed",
+    short: "network_map_pin_malformed", no_uri: "network_map_pin_malformed" });
+  for (const m of Object.values(pins)) assert.equal(summarizeCarriers(population, vectors, m, map).checks.every((check) => check.checked === 0), true);
 });
 test("a lost map leaves only the rows that reach the offer rung unmeasured", () => {
   const complete = summarizeCarriers(population, vectors, method, map);

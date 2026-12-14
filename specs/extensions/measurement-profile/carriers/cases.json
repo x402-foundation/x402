@@ -322,7 +322,114 @@
       "terms_agree": "unmeasured",
       "carrier_mismatch": "unmeasured",
       "carriers_disjoint": "unmeasured",
-      "carrier_versions": "2/1"
+      "carrier_versions": "2/1",
+      "network_map_sha256": "unmeasured",
+      "unmeasured": {
+        "terms_agree": "network_map_undeclared",
+        "carrier_mismatch": "network_map_undeclared",
+        "carriers_disjoint": "network_map_undeclared",
+        "network_map_sha256": "network_map_undeclared"
+      }
+    }
+  },
+  {
+    "name": "map-pin-uppercase",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0E037DB4F997CF610075FDAA821F3F1E357749CF287474CE39976917872C35DB"
+      }
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/both-offer-v2-header-v1-body",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLW9mZmVyLXYyLWhlYWRlci12MS1ib2R5In0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-offer-v2-header-v1-body\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "availability": "not_measured",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "definition_incomplete",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "2/1",
+      "network_map_sha256": "unmeasured",
+      "unmeasured": {
+        "terms_agree": "network_map_pin_malformed",
+        "carrier_mismatch": "network_map_pin_malformed",
+        "carriers_disjoint": "network_map_pin_malformed",
+        "network_map_sha256": "network_map_pin_malformed"
+      }
+    }
+  },
+  {
+    "name": "map-pin-wrong-length",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35d"
+      }
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/both-offer-v2-header-v1-body",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLW9mZmVyLXYyLWhlYWRlci12MS1ib2R5In0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-offer-v2-header-v1-body\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "availability": "not_measured",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "definition_incomplete",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "2/1",
+      "network_map_sha256": "unmeasured",
+      "unmeasured": {
+        "terms_agree": "network_map_pin_malformed",
+        "carrier_mismatch": "network_map_pin_malformed",
+        "carriers_disjoint": "network_map_pin_malformed",
+        "network_map_sha256": "network_map_pin_malformed"
+      }
     }
   },
   {

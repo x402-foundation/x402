@@ -203,6 +203,9 @@ const capture = (name) => { const { name: _, published_as, expect: __, ...rest }
 const lost = (reason) => ({ terms_agree: U, carrier_mismatch: U, carriers_disjoint: U, challenge_correctness: "not_measured", challenge_reason: reason });
 const offerRow = expect("pass", CORE, "challenge", "challenge", "both", "offer", "2/1", { carriers_disjoint: false });
 const headerOnly = expect("pass", CORE, "challenge", "not_challenge", "header_only", "one_sided", "2/none");
+// The map reason a pair at the offer rung records when the definition itself is at fault.
+const mapReason = (reason) => ({ network_map_sha256: U, unmeasured: { terms_agree: reason, carrier_mismatch: reason, carriers_disjoint: reason, network_map_sha256: reason } });
+const pinned = (sha256) => ({ ...method, network_map: { ...method.network_map, sha256 } });
 const otherMap = "{\"version\":\"network-map/v0\",\"map\":{}}";
 const envelope = JSON.parse(readFileSync(root + "../draft-2/method.json", "utf8"));
 save("cases.json", [
@@ -220,7 +223,11 @@ save("cases.json", [
   { name: "offer-key-unreadable-map-missing", method, network_map: "missing", capture: capture("both-body-option-without-payto"),
     expect: { challenge_correctness: "not_measured", challenge_reason: "network_map_unavailable", terms_agree: U, network_map_sha256: U } },
   { name: "map-undeclared", method: without(method, "network_map"), network_map: "supplied", capture: capture("both-offer-v2-header-v1-body"),
-    expect: { ...offerRow, ...lost("definition_incomplete"), availability: "not_measured" } },
+    expect: { ...offerRow, ...lost("definition_incomplete"), availability: "not_measured", ...mapReason("network_map_undeclared") } },
+  { name: "map-pin-uppercase", method: pinned(MAP_SHA256.toUpperCase()), network_map: "supplied", capture: capture("both-offer-v2-header-v1-body"),
+    expect: { ...offerRow, ...lost("definition_incomplete"), availability: "not_measured", ...mapReason("network_map_pin_malformed") } },
+  { name: "map-pin-wrong-length", method: pinned(MAP_SHA256.slice(0, 63)), network_map: "supplied", capture: capture("both-offer-v2-header-v1-body"),
+    expect: { ...offerRow, ...lost("definition_incomplete"), availability: "not_measured", ...mapReason("network_map_pin_malformed") } },
   { name: "envelope-method-not-reinterpreted", method: envelope, network_map: "supplied", capture: capture("header-v2-error-body"),
     expect: { ...headerOnly, availability: "not_measured", challenge_correctness: "not_measured", challenge_reason: "definition_missing" } },
   { name: "payment-scope-unknown", method: { ...method, payment_expected: null }, network_map: "supplied", capture: capture("header-v2-error-body"),

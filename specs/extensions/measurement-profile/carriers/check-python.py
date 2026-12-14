@@ -21,6 +21,7 @@ NETWORK_MAP = "network-map/v1"
 ENVELOPE = "x402-http-envelope/draft-2"
 U = "unmeasured"
 SOURCES = ["both", "header", "body", "unobserved"]
+DEFINITION_FAULTS = ["network_map_undeclared", "network_map_pin_malformed"]
 CARRIER_FIELDS = ["header_state", "body_state", "terms_present", "terms_agree", "carrier_mismatch", "carriers_disjoint", "body_sha256"]
 COMPARED = ["terms_present", "terms_agree", "carrier_mismatch", "carriers_disjoint"]
 
@@ -114,8 +115,11 @@ def read_carrier(part, location):
 def read_network_map(method, data):
     """Resolve the declared map against the supplied bytes. Never follows the URI."""
     declared = method.get("network_map") if isinstance(method, dict) else None
-    if not isinstance(declared, dict) or not isinstance(declared.get("uri"), str) or not pin(declared.get("sha256")):
+    # Absence and a malformed pin are different faults; both leave the definition incomplete.
+    if declared is None:
         return {"state": U, "reason": "network_map_undeclared"}
+    if not isinstance(declared, dict) or not isinstance(declared.get("uri"), str) or not pin(declared.get("sha256")):
+        return {"state": U, "reason": "network_map_pin_malformed"}
     if data is None:
         return {"state": U, "reason": "network_map_unavailable"}
     if sha(data) != declared["sha256"]:
@@ -201,7 +205,7 @@ def observe(capture, method, map_bytes=None):
               "challenge_correctness": envelope["challenge_correctness"], "terms_source": "unobserved", "document_source": "unobserved",
               "header_state": U, "header_reason": None, "body_state": U, "terms_present": U, "terms_agree": U, "carrier_mismatch": U,
               "carriers_disjoint": U, "carrier_versions": U + "/" + U, "body_sha256": U, "network_map_sha256": None, "unmeasured": {}}
-    complete = known and network_map.get("reason") != "network_map_undeclared"
+    complete = known and network_map.get("reason") not in DEFINITION_FAULTS
     if known and not complete:
         output["availability"] = state("not_measured", "definition_incomplete")
         output["challenge_correctness"] = state("not_measured", "definition_incomplete")
@@ -346,6 +350,10 @@ def summarize(population, captures, method, map_bytes=None):
             "header_presence": [hosts[name] for name in sorted(hosts)], "observations": observations}
 
 
+def without(value, key):
+    return {name: item for name, item in value.items() if name != key}
+
+
 def stated(observation, expect):
     """The observed value of each member a vector states."""
     read = {"availability": observation["availability"]["state"], "challenge_correctness": observation["challenge_correctness"]["state"],
@@ -394,6 +402,13 @@ def main():
     assert len(rows) == 3 and host(rows[::-1]) == host(rows)
     assert host(rows[1:]) == [{"origin": "https://query.example", "header_present_paths": 0, "paths_observed": 1, "paths_unobserved": 0}]
     assert host(rows[2:]) == [{"origin": "https://query.example", "header_present_paths": 0, "paths_observed": 0, "paths_unobserved": 1}]
+    pins = {"absent": without(method, "network_map"), "null": {**method, "network_map": None},
+            "uppercase": {**method, "network_map": {**method["network_map"], "sha256": method["network_map"]["sha256"].upper()}},
+            "short": {**method, "network_map": {**method["network_map"], "sha256": method["network_map"]["sha256"][:63]}},
+            "no_uri": {**method, "network_map": {"sha256": method["network_map"]["sha256"]}}}
+    assert {name: read_network_map(m, map_bytes)["reason"] for name, m in pins.items()} == {
+        "absent": "network_map_undeclared", "null": "network_map_undeclared", "uppercase": "network_map_pin_malformed",
+        "short": "network_map_pin_malformed", "no_uri": "network_map_pin_malformed"}
     without_map = summarize(population, vectors, method, None)
     assert without_map["network_map"] == {"state": U, "reason": "network_map_unavailable"}
     # Not captured must never read as `none`, `null` or `false`.

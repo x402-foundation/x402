@@ -37,7 +37,7 @@ The synthetic vectors are one file, `carriers/observations.json`. The signed rec
 }
 ```
 
-The first six members mean what they mean in draft-2. `network_map` is REQUIRED: without a `uri` and a lowercase hex `sha256`, both HTTP checks are `not_measured` with reason `definition_incomplete`. A verifier MUST NOT follow `network_map.uri`; it compares the SHA-256 of the bytes it was given.
+The first six members mean what they mean in draft-2. `network_map` is REQUIRED. Two faults are told apart: without the member (absent or `null`) the map reason is `network_map_undeclared`; with a member that is not an object holding a string `uri` and a `sha256` of exactly 64 lowercase hex characters (an uppercase digest, a wrong length) it is `network_map_pin_malformed`. Either way both HTTP checks are `not_measured` with reason `definition_incomplete`, and a pair that reaches the offer rung records the map reason in `unmeasured`. A verifier MUST NOT follow `network_map.uri`; it compares the SHA-256 of the bytes it was given.
 
 ## 3. Carriers and their states
 
@@ -92,7 +92,7 @@ All fields are per response and are derived from the capture; none is signed.
 
 ## 5. `unmeasured` is a value
 
-Every field in §4 that depends on something that can be missing has `unmeasured` in its value set, and the `unmeasured` object states the reason: `header_unobserved`, `body_unobserved`, `no_http_response`, `capture_unavailable`, `network_map_unavailable`, `network_map_digest_mismatch`, `network_map_unsupported`, `offer_key_unreadable`.
+Every field in §4 that depends on something that can be missing has `unmeasured` in its value set, and the `unmeasured` object states the reason: `header_unobserved`, `body_unobserved`, `no_http_response`, `capture_unavailable`, `network_map_undeclared`, `network_map_pin_malformed`, `network_map_unavailable`, `network_map_digest_mismatch`, `network_map_unsupported`, `offer_key_unreadable`.
 
 Rules:
 
@@ -161,7 +161,7 @@ The record-level `checks` and `terms_source` are computed as in draft-2 and are 
 | File | Content |
 |---|---|
 | `carriers/observations.json` | 53 synthetic captures with their expected values, including the three vectors published in the thread (`published_as`), one vector for each of the 20 combinations of §6, a 57-byte error body repeated on two origins with its `body_sha256` stated (`body_duplicates` count 2), an `offer` vector that states `network_map_sha256`, and one route asked with three query strings for `header_presence` |
-| `carriers/cases.json` | 11 cases that depend on the method or on the supplied map bytes: map missing, altered, unsupported or undeclared; the map digest on an unreadable offer key; the envelope method; payment scope |
+| `carriers/cases.json` | 13 cases that depend on the method or on the supplied map bytes: map missing, altered, unsupported or undeclared; a map pin in uppercase or of the wrong length; the map digest on an unreadable offer key; the envelope method; payment scope |
 | `carriers/method.json`, `population.json`, `network-map.json` | The pinned definition |
 | `carriers/fixtures/pass-carriers.json` | Signed record over the vector file |
 | `carriers/observe-carriers.mjs`, `carriers/check-python.py` | Separate Node and Python reducers |

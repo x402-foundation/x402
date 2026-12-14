@@ -10,6 +10,7 @@ export const NETWORK_MAP = "network-map/v1";
 const ENVELOPE = "x402-http-envelope/draft-2";
 const U = "unmeasured";
 const SOURCES = ["both", "header", "body", "unobserved"];
+const DEFINITION_FAULTS = ["network_map_undeclared", "network_map_pin_malformed"];
 const CARRIER_FIELDS = ["header_state", "body_state", "terms_present", "terms_agree", "carrier_mismatch", "carriers_disjoint", "body_sha256"];
 const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const filled = (v) => typeof v === "string" && v.length > 0;
@@ -57,7 +58,9 @@ function readCarrier(part, location) {
 /** Resolve the declared map against the supplied bytes. Never follows the URI. */
 export function readNetworkMap(method, bytes) {
   const declared = object(method) ? method.network_map : undefined;
-  if (!object(declared) || typeof declared.uri !== "string" || !pin(declared.sha256)) return { state: U, reason: "network_map_undeclared" };
+  // Absence and a malformed pin are different faults; both leave the definition incomplete.
+  if (declared === undefined || declared === null) return { state: U, reason: "network_map_undeclared" };
+  if (!object(declared) || typeof declared.uri !== "string" || !pin(declared.sha256)) return { state: U, reason: "network_map_pin_malformed" };
   if (bytes === null || bytes === undefined) return { state: U, reason: "network_map_unavailable" };
   if (sha(bytes) !== declared.sha256) return { state: U, reason: "network_map_digest_mismatch" };
   try {
@@ -130,7 +133,7 @@ export function observeCarriers(capture, method, networkMapBytes = null) {
     terms_present: U, terms_agree: U, carrier_mismatch: U, carriers_disjoint: U,
     carrier_versions: `${U}/${U}`, body_sha256: U, network_map_sha256: null, unmeasured: {},
   };
-  const complete = known && map.reason !== "network_map_undeclared";
+  const complete = known && !DEFINITION_FAULTS.includes(map.reason);
   if (known && !complete) {
     output.availability = result("not_measured", "definition_incomplete");
     output.challenge_correctness = result("not_measured", "definition_incomplete");
