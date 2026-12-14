@@ -43,6 +43,7 @@ import {
   compareAddress,
   computeClearingFee,
   decodePayRequestPayload,
+  isZeroAddress,
   parseStrictAddress,
   parseU64String,
   validateSignatureBytes,
@@ -440,6 +441,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     } catch {
       throw new Error("clearing client: the signer's address is invalid");
     }
+    if (isZeroAddress(this.payer)) {
+      throw new Error("clearing client: the signer's address cannot be the zero address");
+    }
     this.maxPerPayment = parseMaxPerPayment(config.maxPerPayment);
     this.inFlightLimitMs = config.inFlightLimitMs ?? CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS;
     if (
@@ -495,6 +499,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
           ? { ...rawDeployment, operatorUrl: config.operatorUrl }
           : rawDeployment,
       );
+      if (this.payer.toLowerCase() === deployment.feeAccount.toLowerCase()) {
+        throw new Error("clearing client: payer cannot be the deployment feeAccount");
+      }
       this.deployments.set(network, deployment);
       this.accounts.set(network, {
         deployment,

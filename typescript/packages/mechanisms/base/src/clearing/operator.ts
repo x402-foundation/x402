@@ -209,21 +209,48 @@ function parseRefusal(status: number, headers: Headers, text: string): ClearingO
 }
 
 /**
- * Resolves an optional static or dynamic access key.
+ * Resolves an optional static or dynamic access key, bounded by `signal`.
  *
  * @param accessKey - Static key string or async getter
+ * @param signal - Request AbortSignal bounding key resolution
  * @returns Non-empty key string, or undefined
  */
 async function resolveAccessKey(
-  accessKey?: string | (() => string | Promise<string>),
+  accessKey: string | (() => string | Promise<string>) | undefined,
+  signal: AbortSignal,
 ): Promise<string | undefined> {
   if (!accessKey) {
     return undefined;
   }
+  if (signal.aborted) {
+    throw new ClearingOperatorError("transport_error", "operator: access key supplier aborted");
+  }
   let value: unknown;
   try {
-    value = typeof accessKey === "function" ? await accessKey() : accessKey;
-  } catch {
+    if (typeof accessKey === "function") {
+      let onAbort: (() => void) | undefined;
+      try {
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+          onAbort = () => {
+            reject(
+              new ClearingOperatorError("transport_error", "operator: access key supplier aborted"),
+            );
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        value = await Promise.race([Promise.resolve().then(() => accessKey()), abortPromise]);
+      } finally {
+        if (onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      }
+    } else {
+      value = accessKey;
+    }
+  } catch (err) {
+    if (err instanceof ClearingOperatorError) {
+      throw err;
+    }
     throw new ClearingOperatorError("transport_error", "operator: access key supplier failed");
   }
   if (typeof value !== "string") {
@@ -259,11 +286,12 @@ async function sendOperatorJson(
     signal?: AbortSignal;
   },
 ): Promise<unknown> {
+  const signal = buildRequestSignal(options.timeoutMs, options.signal);
   const headers: Record<string, string> = {};
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const key = await resolveAccessKey(options.accessKey);
+  const key = await resolveAccessKey(options.accessKey, signal);
   if (key) {
     headers[CLEARING_KEY_HEADER] = key;
   }
@@ -276,7 +304,7 @@ async function sendOperatorJson(
       headers,
       body: options.body,
       redirect: "manual",
-      signal: buildRequestSignal(options.timeoutMs, options.signal),
+      signal,
     });
   } catch {
     throw new ClearingOperatorError("transport_error", "operator: transport request failed");

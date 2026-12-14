@@ -12,6 +12,7 @@ import type {
 import { ClearingEvmScheme, PaymentInFlightError } from "../../../src/clearing/client/scheme";
 import { CLEARING_EMPTY_ROOT } from "../../../src/clearing/constants";
 import { payRequestDigest } from "../../../src/clearing/encoding";
+import { ClearingOperatorError, fetchClearingDeployment } from "../../../src/clearing/operator";
 import { nextStateForRequest } from "../../../src/clearing/receipt";
 import {
   deploymentId,
@@ -1943,5 +1944,94 @@ describe("ClearingEvmScheme client", () => {
     await pay(badIdScheme, opBadId, SELLER, "1000");
     await pay(badIdScheme, opBadId, SELLER, "1000");
     expect(opBadId.prepareCount).toBe(2);
+  });
+
+  it("rejects zero-address payer and feeAccount payer at construction", () => {
+    const op = new FakeClearingOperator();
+    const baseSigner = makeSigner();
+    const zeroSigner: ClientEvmSigner = {
+      address: "0x0000000000000000000000000000000000000000",
+      signTypedData: baseSigner.signTypedData,
+    };
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          signer: zeroSigner,
+          deployment: op.deployment,
+          maxPerPayment: "5000",
+        }),
+    ).toThrow(/zero address/);
+
+    const feeAccountSigner: ClientEvmSigner = {
+      address: FEE_ACCOUNT,
+      signTypedData: baseSigner.signTypedData,
+    };
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          signer: feeAccountSigner,
+          deployment: op.deployment,
+          maxPerPayment: "5000",
+        }),
+    ).toThrow(/feeAccount/);
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          signer: feeAccountSigner,
+          deployments: { [NETWORK]: op.deployment },
+          maxPerPayment: "5000",
+        }),
+    ).toThrow(/feeAccount/);
+  });
+
+  it("bounds hanging async accessKey suppliers with operatorTimeoutMs and AbortSignal without deadlocking", async () => {
+    const op = new FakeClearingOperator();
+    let hangKey = true;
+    const scheme = makeScheme(op, makeSigner(), {
+      operatorTimeoutMs: 50,
+      accessKey: () =>
+        hangKey ? new Promise<string>(() => undefined) : Promise.resolve("fresh-key"),
+    });
+
+    const firstAttempt = scheme.createPaymentPayload(2, op.requirements(SELLER, "1000"));
+    await expect(firstAttempt).rejects.toSatisfy(
+      (err: unknown) => err instanceof ClearingOperatorError && err.code === "transport_error",
+    );
+    expect(op.prepareCount).toBe(0);
+
+    // account.lock must be released after the timed-out accessKey supplier so subsequent payments succeed
+    hangKey = false;
+    await pay(scheme, op, SELLER, "1000");
+    expect(op.prepareCount).toBe(1);
+    expect(scheme.stats().paid).toBe(1);
+
+    // fetchClearingDeployment honors timeoutMs during accessKey resolution
+    const fetchSpy = vi.fn<typeof fetch>();
+    await expect(
+      fetchClearingDeployment(NETWORK, {
+        operatorUrl: "https://operator.example",
+        timeoutMs: 50,
+        accessKey: () => new Promise<string>(() => undefined),
+        fetch: fetchSpy,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof ClearingOperatorError && err.code === "transport_error",
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // fetchClearingDeployment honors caller AbortSignal during accessKey resolution
+    const controller = new AbortController();
+    const pendingFetch = fetchClearingDeployment(NETWORK, {
+      operatorUrl: "https://operator.example",
+      timeoutMs: 5_000,
+      signal: controller.signal,
+      accessKey: () => new Promise<string>(() => undefined),
+      fetch: fetchSpy,
+    });
+    controller.abort();
+    await expect(pendingFetch).rejects.toSatisfy(
+      (err: unknown) => err instanceof ClearingOperatorError && err.code === "transport_error",
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
