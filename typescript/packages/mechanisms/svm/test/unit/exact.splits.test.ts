@@ -40,7 +40,7 @@ import {
 } from "../../src/transactionV1";
 import { decodeTransactionFromPayload, transactionMessageHash } from "../../src/utils";
 import { x402Client } from "@x402/core/client";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayload, PaymentRequirements, Price } from "@x402/core/types";
 import { ExactSvmScheme as ExactSvmClient } from "../../src/exact/client/scheme";
 import { ExactSvmScheme as ExactSvmFacilitator } from "../../src/exact/facilitator/scheme";
 import { ExactSvmScheme as ExactSvmServer } from "../../src/exact/server/scheme";
@@ -54,6 +54,7 @@ import {
   parsePaymentLegs,
   SplitsError,
   validateAtaCreation,
+  type ExactSvmSplit,
   type ObservedTransfer,
 } from "../../src/exact/splits";
 import {
@@ -1083,6 +1084,108 @@ describe("exact server with splits", () => {
     await expect(
       server.enhancePaymentRequirements(requirements(p), kind({ maxSplits: 2 }), []),
     ).resolves.toMatchObject({ extra: { feePayer: p.feePayer.address } });
+  });
+
+  describe("split amount resolution", () => {
+    const kind = (feePayer: string) => ({
+      x402Version: 2,
+      scheme: "exact",
+      network: SOLANA_DEVNET_CAIP2 as never,
+      extra: { feePayer, maxSplits: 8 },
+    });
+
+    async function resolveSplits(
+      amounts: Price[],
+      total = "1050000",
+      server = new ExactSvmServer(),
+    ): Promise<PaymentRequirements> {
+      const p = await parties();
+      const receivers = [p.platform, p.referrer];
+      const splits = amounts.map((amount, i) => ({ payTo: receivers[i].address, amount }));
+      return server.enhancePaymentRequirements(
+        { ...requirements(p, { splits }), amount: total },
+        kind(p.feePayer.address),
+        [],
+      );
+    }
+
+    const splitAmounts = (req: PaymentRequirements) =>
+      (req.extra?.splits as ExactSvmSplit[]).map(split => split.amount);
+
+    it("resolves $, number and AssetAmount receivers through the money parser", async () => {
+      const req = await resolveSplits(["$0.04", { amount: "10000", asset: USDC_DEVNET_ADDRESS }]);
+      expect(splitAmounts(req)).toEqual(["40000", "10000"]);
+      expect(splitAmounts(await resolveSplits([0.04, "0.01"]))).toEqual(["40000", "10000"]);
+    });
+
+    it("keeps base-unit strings as they are", async () => {
+      expect(splitAmounts(await resolveSplits(["40000", "10000"]))).toEqual(["40000", "10000"]);
+    });
+
+    it("runs receivers through registered money parsers", async () => {
+      const server = new ExactSvmServer().registerMoneyParser(async amount => ({
+        amount: (Number(amount) * 1000).toString(),
+        asset: USDC_DEVNET_ADDRESS,
+      }));
+      expect(splitAmounts(await resolveSplits(["$40", "$10"], "1050000", server))).toEqual([
+        "40000",
+        "10000",
+      ]);
+    });
+
+    it("floors percent shares of the total and leaves the dust to the primary payTo", async () => {
+      const req = await resolveSplits(["33.33%", "33.33%"], "1000001");
+      expect(splitAmounts(req)).toEqual(["333300", "333300"]);
+      const [primary, ...legs] = parsePaymentLegs(req);
+      expect(primary.amount).toBe(333401n);
+      expect([primary, ...legs].reduce((sum, leg) => sum + leg.amount, 0n)).toBe(1000001n);
+    });
+
+    it("resolves percents with up to two decimals", async () => {
+      expect(splitAmounts(await resolveSplits(["10%", "0.01%"]))).toEqual(["105000", "105"]);
+    });
+
+    it("mixes $, % and base-unit receivers", async () => {
+      const req = await resolveSplits(["$0.04", "10%"]);
+      expect(splitAmounts(req)).toEqual(["40000", "105000"]);
+      expect(parsePaymentLegs(req).map(leg => leg.amount)).toEqual([905000n, 40000n, 105000n]);
+    });
+
+    it("rejects percentages summing above 100", async () => {
+      await expect(resolveSplits(["60%", "50%"])).rejects.toThrow(
+        Errors.ErrSplitRemainderNotPositive,
+      );
+    });
+
+    it("rejects receivers that do not leave a positive remainder of the total", async () => {
+      await expect(resolveSplits(["50%", "50%"])).rejects.toThrow(
+        Errors.ErrSplitRemainderNotPositive,
+      );
+      await expect(resolveSplits(["$1", "10%"])).rejects.toThrow(
+        Errors.ErrSplitRemainderNotPositive,
+      );
+      await expect(resolveSplits(["$2"])).rejects.toThrow(Errors.ErrSplitRemainderNotPositive);
+    });
+
+    it("rejects malformed amounts and amounts in another asset", async () => {
+      await expect(resolveSplits(["10.555%"])).rejects.toThrow("Invalid money format");
+      await expect(resolveSplits(["-10%"])).rejects.toThrow("Invalid money format");
+      await expect(resolveSplits(["0%"])).rejects.toThrow(Errors.ErrSplitsInvalid);
+      await expect(resolveSplits([{ amount: "10000", asset: "OtherMint" }])).rejects.toThrow(
+        "does not match the payment asset",
+      );
+    });
+
+    it("leaves malformed entries for the split rules to reject", async () => {
+      const p = await parties();
+      const bad = [{ payTo: p.platform.address }, null, "split"];
+      await new ExactSvmServer()
+        .enhancePaymentRequirements(requirements(p, { splits: bad }), kind(p.feePayer.address), [])
+        .then(
+          () => expect.unreachable(),
+          error => expect(error).toBeInstanceOf(SplitsError),
+        );
+    });
   });
 });
 

@@ -7,11 +7,14 @@ import type {
   SchemeNetworkServer,
   MoneyParser,
 } from "@x402/core/types";
+import { resolvePercentAmount } from "@x402/core/server";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
 import { createRpcClient } from "../../utils";
 import {
   assertWithinCapabilities,
+  CANONICAL_AMOUNT,
+  type ExactSvmSplitConfig,
   getSplitCapabilities,
   parsePaymentLegs,
   usesSplitTerms,
@@ -147,12 +150,17 @@ export class ExactSvmScheme implements SchemeNetworkServer {
       extra.transactionVersions = Array.isArray(versions) ? [...versions] : versions;
     }
 
+    if (paymentRequirements.extra?.splits !== undefined) {
+      extra.splits = await this.resolveSplitAmounts(paymentRequirements);
+    }
+
     // A server MUST NOT issue splits the selected facilitator does not
     // advertise (§5.5), so a misconfigured route fails here rather than as a
     // verify rejection after the client has signed.
-    if (usesSplitTerms(paymentRequirements)) {
+    const resolvedRequirements = { ...paymentRequirements, extra };
+    if (usesSplitTerms(resolvedRequirements)) {
       assertWithinCapabilities(
-        parsePaymentLegs(paymentRequirements),
+        parsePaymentLegs(resolvedRequirements),
         getSplitCapabilities(supportedKind.extra),
       );
     }
@@ -174,6 +182,55 @@ export class ExactSvmScheme implements SchemeNetworkServer {
     }
 
     return { ...paymentRequirements, extra };
+  }
+
+  /**
+   * Resolves each `extra.splits[].amount` to base units. Malformed entries pass
+   * through for `parsePaymentLegs` to reject.
+   *
+   * @param requirements - Requirements whose `amount` is the total the splits carve from
+   * @returns The splits with base-unit amounts
+   */
+  private async resolveSplitAmounts(requirements: PaymentRequirements): Promise<unknown> {
+    const splits: unknown = requirements.extra?.splits;
+    if (!Array.isArray(splits)) return splits;
+    return Promise.all(
+      splits.map(async (split: Partial<ExactSvmSplitConfig> | null) => {
+        if (split?.amount === undefined) return split;
+        return { ...split, amount: await this.resolveSplitAmount(split.amount, requirements) };
+      }),
+    );
+  }
+
+  /**
+   * Resolves one split amount: base-unit strings pass through, `"10%"` is a
+   * share of the total floored to a base unit (the primary `payTo` keeps the
+   * remainder), anything else goes through {@link parsePrice} and must be in
+   * the requirements' asset.
+   *
+   * @param amount - Configured split amount
+   * @param requirements - Requirements carrying the total amount, asset and network
+   * @returns The amount in base units
+   */
+  private async resolveSplitAmount(
+    amount: ExactSvmSplitConfig["amount"],
+    requirements: PaymentRequirements,
+  ): Promise<string> {
+    if (typeof amount === "string" && CANONICAL_AMOUNT.test(amount)) return amount;
+
+    const percentAmount =
+      typeof amount === "string"
+        ? resolvePercentAmount(amount, BigInt(requirements.amount))
+        : undefined;
+    if (percentAmount !== undefined) return percentAmount.toString();
+
+    const parsed = await this.parsePrice(amount, requirements.network);
+    if (parsed.asset !== requirements.asset) {
+      throw new Error(
+        `Split amount asset ${parsed.asset} does not match the payment asset ${requirements.asset}`,
+      );
+    }
+    return parsed.amount;
   }
 
   /**

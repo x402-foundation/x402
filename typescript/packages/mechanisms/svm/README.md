@@ -223,13 +223,23 @@ Supports SPL Token and Token-2022 program tokens:
 
 ## Multi-Payee Splits (Exact)
 
-An `exact` payment can pay the merchant and up to eight other recipients in one transaction, as specified in [scheme_exact_svm.md §5](../../../../specs/schemes/exact/scheme_exact_svm.md). The server declares each split as an absolute carve-out in the route's `extra`; `payTo` receives the remainder.
+An `exact` payment can pay the merchant and up to eight other recipients in one transaction, as specified in [scheme_exact_svm.md §5](../../../../specs/schemes/exact/scheme_exact_svm.md). The server declares each split as a carve-out in the route's `extra`; `payTo` receives the remainder.
 
 ```typescript
 extra: {
   splits: [{ payTo: platformAddress, amount: "50000", memo: "platform fee" }],
 }
 ```
+
+A split's `amount` can be:
+
+| Format | Example | Meaning |
+|---|---|---|
+| Base units | `"50000"` | Used as is |
+| Price | `"$0.05"`, `0.05`, `{ amount, asset }` | Resolved like the route `price`, through the registered money parsers; the asset must match the payment asset |
+| Percent | `"10%"` | Share of the total, up to two decimals, floored to a base unit like the settlement override |
+
+The server resolves these to base units before building the requirements, so the payload is unchanged. `payTo` keeps the remainder, including any rounding dust, and the splits must leave it a positive amount (for example, percentages summing to 100 or more are rejected).
 
 - **Facilitator**: splits are off by default. Pass `maxSplits` (0–8) to accept them and `ataCreationSponsored: true` to fund `CreateIdempotent` for recipients marked `ataCreationRequired`; both are advertised in `/supported`. Each sponsored creation spends about 0.002 SOL of facilitator funds. A recipient can close its ATA, reclaim the rent, and trigger sponsorship again on the next charge. Enabling this option therefore permits repeated rent extraction unless the operator enforces out-of-band limits per owner and mint. Splits do not automatically charge for sponsorship; fee negotiation is not implemented.
 - **Server**: `enhancePaymentRequirements` throws when a route asks for more splits, or ATA sponsorship, than the selected facilitator advertises.

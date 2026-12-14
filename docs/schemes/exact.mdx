@@ -1027,6 +1027,8 @@ Splits are declared by the server in `extra.splits` and must be within the limit
 
 Add `splits` to the route's `extra` config. Each split is an absolute carve-out from the total `amount`; `payTo` receives the remainder.
 
+In the TypeScript SDK, a split's `amount` also accepts a price (`"$0.05"`, a number, or an asset amount) or a percent of the total (`"10%"`). The server resolves it to base units before building the requirements, so the payload is unchanged.
+
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
