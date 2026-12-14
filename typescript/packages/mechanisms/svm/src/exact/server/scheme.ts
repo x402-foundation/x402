@@ -150,8 +150,9 @@ export class ExactSvmScheme implements SchemeNetworkServer {
       extra.transactionVersions = Array.isArray(versions) ? [...versions] : versions;
     }
 
-    if (paymentRequirements.extra?.splits !== undefined) {
-      extra.splits = await this.resolveSplitAmounts(paymentRequirements);
+    const splits = paymentRequirements.extra?.splits;
+    if (Array.isArray(splits)) {
+      extra.splits = await this.resolveSplitAmounts(splits, paymentRequirements);
     }
 
     // A server MUST NOT issue splits the selected facilitator does not
@@ -188,14 +189,16 @@ export class ExactSvmScheme implements SchemeNetworkServer {
    * Resolves each `extra.splits[].amount` to base units. Malformed entries pass
    * through for `parsePaymentLegs` to reject.
    *
+   * @param splits - The route's configured splits
    * @param requirements - Requirements whose `amount` is the total the splits carve from
    * @returns The splits with base-unit amounts
    */
-  private async resolveSplitAmounts(requirements: PaymentRequirements): Promise<unknown> {
-    const splits: unknown = requirements.extra?.splits;
-    if (!Array.isArray(splits)) return splits;
+  private resolveSplitAmounts(
+    splits: Array<Partial<ExactSvmSplitConfig> | null>,
+    requirements: PaymentRequirements,
+  ): Promise<unknown[]> {
     return Promise.all(
-      splits.map(async (split: Partial<ExactSvmSplitConfig> | null) => {
+      splits.map(async split => {
         if (split?.amount === undefined) return split;
         return { ...split, amount: await this.resolveSplitAmount(split.amount, requirements) };
       }),

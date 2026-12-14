@@ -1136,9 +1136,9 @@ describe("exact server with splits", () => {
     it("floors percent shares of the total and leaves the dust to the primary payTo", async () => {
       const req = await resolveSplits(["33.33%", "33.33%"], "1000001");
       expect(splitAmounts(req)).toEqual(["333300", "333300"]);
-      const [primary, ...legs] = parsePaymentLegs(req);
-      expect(primary.amount).toBe(333401n);
-      expect([primary, ...legs].reduce((sum, leg) => sum + leg.amount, 0n)).toBe(1000001n);
+      const legs = parsePaymentLegs(req);
+      expect(legs[0].amount).toBe(333401n);
+      expect(legs.reduce((sum, leg) => sum + leg.amount, 0n)).toBe(1000001n);
     });
 
     it("resolves percents with up to two decimals", async () => {
@@ -1151,20 +1151,10 @@ describe("exact server with splits", () => {
       expect(parsePaymentLegs(req).map(leg => leg.amount)).toEqual([905000n, 40000n, 105000n]);
     });
 
-    it("rejects percentages summing above 100", async () => {
-      await expect(resolveSplits(["60%", "50%"])).rejects.toThrow(
-        Errors.ErrSplitRemainderNotPositive,
-      );
-    });
-
     it("rejects receivers that do not leave a positive remainder of the total", async () => {
-      await expect(resolveSplits(["50%", "50%"])).rejects.toThrow(
-        Errors.ErrSplitRemainderNotPositive,
-      );
-      await expect(resolveSplits(["$1", "10%"])).rejects.toThrow(
-        Errors.ErrSplitRemainderNotPositive,
-      );
-      await expect(resolveSplits(["$2"])).rejects.toThrow(Errors.ErrSplitRemainderNotPositive);
+      for (const amounts of [["60%", "50%"], ["50%", "50%"], ["$1", "10%"], ["$2"]]) {
+        await expect(resolveSplits(amounts)).rejects.toThrow(Errors.ErrSplitRemainderNotPositive);
+      }
     });
 
     it("rejects malformed amounts and amounts in another asset", async () => {
@@ -1179,12 +1169,13 @@ describe("exact server with splits", () => {
     it("leaves malformed entries for the split rules to reject", async () => {
       const p = await parties();
       const bad = [{ payTo: p.platform.address }, null, "split"];
-      await new ExactSvmServer()
-        .enhancePaymentRequirements(requirements(p, { splits: bad }), kind(p.feePayer.address), [])
-        .then(
-          () => expect.unreachable(),
-          error => expect(error).toBeInstanceOf(SplitsError),
-        );
+      await expect(
+        new ExactSvmServer().enhancePaymentRequirements(
+          requirements(p, { splits: bad }),
+          kind(p.feePayer.address),
+          [],
+        ),
+      ).rejects.toBeInstanceOf(SplitsError);
     });
   });
 });
