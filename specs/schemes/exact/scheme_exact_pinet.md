@@ -194,7 +194,7 @@ A facilitator MUST fail closed if any rule cannot be established. `/verify` MUST
 ### 2. Envelope and Invocation Structure
 
 - `payload.transaction` MUST be strict base64 that decodes and canonically re-encodes as a supported transaction-envelope XDR value, without trailing bytes. The decoded size MUST be within a configured limit.
-- The envelope MUST be a v1 transaction envelope (`ENVELOPE_TYPE_TX`). Fee-bump envelopes MUST be rejected.
+- The envelope MUST be a v1 transaction envelope (`ENVELOPE_TYPE_TX`). Client-supplied fee-bump envelopes MUST be rejected.
 - The envelope signature list MUST be empty.
 - The transaction MUST contain exactly one operation, of type `invokeHostFunction`, with no operation source account.
 - The host function type MUST be `hostFunctionTypeInvokeContract`.
