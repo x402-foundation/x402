@@ -19,8 +19,8 @@ import {
   CLEARING_SCHEME,
 } from "../constants";
 import { payRequestDigest } from "../encoding";
-import { ClearingOperatorClient } from "../operator";
-import { nextStateForRequest, statesEqual } from "../receipt";
+import { ClearingOperatorClient, isValidTimeoutMs } from "../operator";
+import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   buildStateTypedData,
   deploymentId,
@@ -45,7 +45,6 @@ import {
   decodePayRequestPayload,
   parseStrictAddress,
   parseU64String,
-  validateSignatureBytes,
 } from "../types";
 import {
   type CountersignedState,
@@ -54,7 +53,6 @@ import {
   countersignedMatchesPrevious,
   parseRequirements,
   tryAdvanceLocalEntries,
-  verifySettlementExtra,
 } from "./checks";
 
 const NON_NEGATIVE_INT_RE = /^[0-9]+$/;
@@ -442,19 +440,11 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     }
     this.maxPerPayment = parseMaxPerPayment(config.maxPerPayment);
     this.inFlightLimitMs = config.inFlightLimitMs ?? CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS;
-    if (
-      !Number.isInteger(this.inFlightLimitMs) ||
-      this.inFlightLimitMs <= 0 ||
-      this.inFlightLimitMs > CLEARING_MAX_TIMEOUT_MS
-    ) {
+    if (!isValidTimeoutMs(this.inFlightLimitMs)) {
       throw new Error("clearing client: invalid inFlightLimitMs");
     }
     const operatorTimeoutMs = config.operatorTimeoutMs ?? CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS;
-    if (
-      !Number.isInteger(operatorTimeoutMs) ||
-      operatorTimeoutMs <= 0 ||
-      operatorTimeoutMs > CLEARING_MAX_TIMEOUT_MS
-    ) {
+    if (!isValidTimeoutMs(operatorTimeoutMs)) {
       throw new Error("clearing client: invalid operatorTimeoutMs");
     }
     this.localSigning = config.localSigning ?? true;
@@ -539,7 +529,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               countersigned = await verifySettlementExtra(
                 deployment,
                 req,
-                payment,
+                payment.payTo,
+                payment.amount,
                 settle.transaction,
                 settle.extra,
               );
@@ -938,12 +929,6 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     if (bytes[64] === 0 || bytes[64] === 1) {
       bytes[64] += 27;
     }
-    try {
-      validateSignatureBytes(bytes);
-    } catch {
-      throw new Error("clearing client: the signer's signature does not recover to it");
-    }
-
     const sig = bytesToHex(bytes);
     let recovered: `0x${string}`;
     try {

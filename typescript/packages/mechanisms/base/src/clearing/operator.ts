@@ -449,7 +449,7 @@ export function parsePrepareResponse(raw: unknown): PrepareResponse {
  * @param timeoutMs - Candidate timeout in milliseconds
  * @returns True when `timeoutMs` is an integer in `[1, 2_147_483_647]`
  */
-function isValidTimeoutMs(timeoutMs: number): boolean {
+export function isValidTimeoutMs(timeoutMs: number): boolean {
   return Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= CLEARING_MAX_TIMEOUT_MS;
 }
 

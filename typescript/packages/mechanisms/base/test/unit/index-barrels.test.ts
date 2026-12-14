@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as rootBarrel from "../../src/index";
-import * as clearingRoot from "../../src/clearing";
 import * as clearingClient from "../../src/clearing/client";
 import * as clearingServer from "../../src/clearing/server";
 
@@ -11,7 +10,7 @@ describe("@x402/base barrels", () => {
   it("exports clearing symbols without re-exporting @x402/evm", () => {
     expect("ExactEvmScheme" in rootBarrel).toBe(false);
     expect("toClientEvmSigner" in rootBarrel).toBe(false);
-    expect(rootBarrel.ClearingEvmScheme).toBe(clearingRoot.ClearingEvmScheme);
+    expect(rootBarrel.ClearingEvmScheme).toBe(clearingClient.ClearingEvmScheme);
     expect(rootBarrel.ClearingEvmServerScheme).toBe(clearingServer.ClearingEvmScheme);
     expect(rootBarrel.PaymentInFlightError).toBe(clearingClient.PaymentInFlightError);
     expect(rootBarrel.ClearingOperatorError).toBe(clearingClient.ClearingOperatorError);

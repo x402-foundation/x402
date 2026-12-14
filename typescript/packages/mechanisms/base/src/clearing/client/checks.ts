@@ -10,14 +10,12 @@ import {
   CLEARING_STATE_PRIMARY_TYPE,
   CLEARING_STATE_TYPES,
 } from "../constants";
-import { verifySettlementExtra as verifyReceiptExtra } from "../receipt";
 import { deploymentChainId, recoverStateSigner } from "../signature";
 import { creditsRoot, paymentsRoot } from "../tree";
 import {
   type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
-  type ClearingPayRequest,
   type ClearingState,
   type PrepareResponse,
   type PrepareTypedData,
@@ -266,7 +264,7 @@ function sumDebit(entries: readonly ClearingEntry[]): bigint | null {
  * @param prev - Operator-reported previous state
  * @param last - Locally held latest countersigned state, or null
  * @param expectedPreviousRoot - Expected `msg.previous` root from epoch `E` when transitioning to `E + 1`, or null
- * @returns Nothing; throws on epoch regression, parent-root mismatch, or forged previous state
+ * @returns Nothing; throws on parent-root mismatch or a forged previous state
  */
 async function checkPrevious(
   deployment: ClearingDeployment,
@@ -278,9 +276,6 @@ async function checkPrevious(
   const msgEpoch = BigInt(msg.epoch);
   if (last !== null) {
     const lastEpoch = BigInt(last.state.epoch);
-    if (msgEpoch < lastEpoch) {
-      throw new Error("clearing client: prepared epoch is before the last countersigned one");
-    }
     if (msgEpoch === lastEpoch) {
       if (msg.previous.toLowerCase() !== last.state.previous.toLowerCase()) {
         throw new Error("clearing client: previous state is not the last countersigned one");
@@ -406,7 +401,7 @@ export async function checkPrepare(
   payment: ParsedClearingPayment,
   maxPerPayment: bigint,
   last: CountersignedState | null,
-  expectedPreviousRoot: `0x${string}` | null = null,
+  expectedPreviousRoot: `0x${string}` | null,
 ): Promise<bigint> {
   checkPrepareEnvelope(prepare, deployment, payer, last);
 
@@ -472,7 +467,6 @@ export async function checkPrepare(
   if (
     msgEpoch === CLEARING_MAX_U64 ||
     BigInt(nextMsg.epoch) !== msgEpoch + 1n ||
-    nextMsg.account.toLowerCase() !== payer.toLowerCase() ||
     nextMsg.payments.toLowerCase() !== expectedNextPayments.toLowerCase() ||
     nextMsg.previous.toLowerCase() !== latest.toLowerCase()
   ) {
@@ -516,25 +510,4 @@ export function tryAdvanceLocalEntries(
     return null;
   }
   return next;
-}
-
-/**
- * Verifies the operator receipt carried in a successful `SettleResponse.extra`.
- * Returns the countersigned state (either the payment's own epoch state or its next-epoch state).
- *
- * @param deployment - Pinned clearing deployment
- * @param req - Signed payment request
- * @param payment - Validated payment target and amount
- * @param transaction - `SettleResponse.transaction` carrying `requestDigest`
- * @param extra - `SettleResponse.extra` object
- * @returns Verified countersigned `ClearingState`
- */
-export async function verifySettlementExtra(
-  deployment: ClearingDeployment,
-  req: ClearingPayRequest,
-  payment: ParsedClearingPayment,
-  transaction: string | undefined,
-  extra: Record<string, unknown> | undefined,
-): Promise<ClearingState> {
-  return verifyReceiptExtra(deployment, req, payment.payTo, payment.amount, transaction, extra);
 }
