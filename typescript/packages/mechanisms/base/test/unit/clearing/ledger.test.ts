@@ -9,11 +9,7 @@ import {
   type ClearingPublicClient,
   type ClearingWalletClient,
 } from "../../../src/clearing/client/ledger";
-import {
-  CLEARING_CANONICAL_DEPLOYMENTS,
-  CLEARING_KEY_HEADER,
-  CLEARING_MAX_U64,
-} from "../../../src/clearing/constants";
+import { CLEARING_CANONICAL_DEPLOYMENTS, CLEARING_MAX_U64 } from "../../../src/clearing/constants";
 import { ClearingOperatorError } from "../../../src/clearing/operator";
 import { deploymentId } from "../../../src/clearing/signature";
 import { NETWORK, PAYER_KEY } from "../../helpers/fakeOperator";
@@ -103,13 +99,10 @@ describe("clearing client ledger helpers", () => {
     expect(recovered.toLowerCase()).toBe(PAYER.address.toLowerCase());
   });
 
-  it("reads account state via getAccount with accessKey and rejects unknown networks", async () => {
-    const seenHeaders: Record<string, string | null> = {};
-    const fetchMock: typeof fetch = vi.fn(async (input, init) => {
+  it("reads account state via getAccount and rejects unknown networks", async () => {
+    const fetchMock: typeof fetch = vi.fn(async input => {
       const url = String(input);
       expect(url).toBe(`${CANONICAL.operatorUrl}/v1/accounts/${PAYER.address}`);
-      const headers = new Headers(init?.headers);
-      seenHeaders.key = headers.get(CLEARING_KEY_HEADER);
       return jsonResponse({
         open: {
           epoch: "12",
@@ -121,7 +114,6 @@ describe("clearing client ledger helpers", () => {
     });
 
     const scheme = new ClearingEvmScheme(PAYER, {
-      accessKey: "secret-key",
       fetch: fetchMock,
     });
 
@@ -132,7 +124,6 @@ describe("clearing client ledger helpers", () => {
       received: "250000",
       deploymentId: DEPLOYMENT_ID,
     });
-    expect(seenHeaders.key).toBe("secret-key");
 
     await expect(scheme.getAccount("eip155:1")).rejects.toThrow(/not a pinned deployment/);
   });

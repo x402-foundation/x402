@@ -19,7 +19,7 @@ pnpm install && pnpm build
 cd clients/clearing
 ```
 
-By default, `ClearingEvmScheme` uses the canonical Base Sepolia clearing deployment built into `@x402/base`. Set `CLEARING_OPERATOR_URL` (and optionally `CLEARING_ACCESS_KEY`) only when targeting a custom or devnet clearing operator.
+By default, `ClearingEvmScheme` uses the canonical Base Sepolia clearing deployment built into `@x402/base`. Set `CLEARING_OPERATOR_URL` only when targeting a custom or devnet clearing operator.
 
 ## Usage
 
@@ -66,4 +66,3 @@ pnpm dev:withdraw -- all
 | `NUMBER_OF_REQUESTS` | no | Number of sequential requests to send (default `3`) |
 | `EVM_RPC_URL` | no | Base Sepolia JSON-RPC override for deposit/withdraw transactions |
 | `CLEARING_OPERATOR_URL` | no | Custom clearing operator URL override (defaults to canonical Base) |
-| `CLEARING_ACCESS_KEY` | no | Optional operator access key (`Micropayments-Key`) |

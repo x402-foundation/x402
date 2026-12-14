@@ -13,7 +13,6 @@ const endpointPath = process.env.ENDPOINT_PATH || "/weather";
 const url = `${baseURL}${endpointPath}`;
 const numberOfRequests = Number(process.env.NUMBER_OF_REQUESTS ?? "3");
 const operatorUrl = process.env.CLEARING_OPERATOR_URL?.trim();
-const accessKey = process.env.CLEARING_ACCESS_KEY?.trim();
 
 /**
  * Example demonstrating how to use @x402/base and @x402/fetch to pay via the clearing scheme.
@@ -27,7 +26,6 @@ const accessKey = process.env.CLEARING_ACCESS_KEY?.trim();
  * - MAX_PER_PAYMENT: Per-payment spend cap (default: $1)
  * - NUMBER_OF_REQUESTS: Sequential request count (default: 3)
  * - CLEARING_OPERATOR_URL: Custom clearing operator URL override
- * - CLEARING_ACCESS_KEY: Optional operator access key
  */
 async function main(): Promise<void> {
   if (!evmPrivateKey) {
@@ -36,10 +34,7 @@ async function main(): Promise<void> {
   }
 
   const signer = privateKeyToAccount(evmPrivateKey);
-  const scheme = new ClearingEvmScheme(signer, {
-    ...(operatorUrl ? { operatorUrl } : {}),
-    ...(accessKey ? { accessKey } : {}),
-  });
+  const scheme = new ClearingEvmScheme(signer, operatorUrl ? { operatorUrl } : undefined);
 
   const client = new x402Client()
     .setSpendControls({
