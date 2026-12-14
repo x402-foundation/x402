@@ -36,5 +36,6 @@ export type {
   ClearingPayload,
   ClearingPayout,
   ClearingWithdrawal,
+  ClearingWithdrawalStatus,
   ResolvedClearingDeployment,
 } from "../types";

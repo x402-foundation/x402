@@ -46,10 +46,8 @@ export const CLEARING_STATE_TYPES = {
   ],
 } as const;
 
-/** Primary EIP-712 type signed by accounts requesting a clearing withdrawal. */
 export const CLEARING_WITHDRAWAL_PRIMARY_TYPE = "Withdrawal";
 
-/** EIP-712 type definitions for a clearing withdrawal. */
 export const CLEARING_WITHDRAWAL_TYPES = {
   Withdrawal: [
     { name: "epoch", type: "uint64" },
@@ -103,13 +101,10 @@ export const CLEARING_CURRENT_EPOCH_PATH = "/v1/epochs/current";
 /** Operator HTTP route for reading deployment parameters. */
 export const CLEARING_DEPLOYMENT_PATH = "/v1/deployment";
 
-/** Operator HTTP route prefix for reading account state (`GET /v1/accounts/{address}`). */
 export const CLEARING_ACCOUNTS_PATH = "/v1/accounts";
 
-/** Operator HTTP route for creating and polling withdrawals (`POST/GET /v1/withdrawals`). */
 export const CLEARING_WITHDRAWALS_PATH = "/v1/withdrawals";
 
-/** Operator HTTP route prefix for reading epoch payouts (`GET /v1/epochs/{epoch}/payouts/{account}`). */
 export const CLEARING_EPOCHS_PATH = "/v1/epochs";
 
 /** Protocol fee rule limits for version-1 clearing fees. */

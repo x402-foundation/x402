@@ -14,7 +14,10 @@ import type { ClearingDeployment, ClearingPayRequest } from "../../../src/cleari
 import { encodeState, payRequestDigest } from "../../../src/clearing/encoding";
 import { buildStateTypedData, operatorAckDigest } from "../../../src/clearing/signature";
 import { creditsRoot, paymentsRoot } from "../../../src/clearing/tree";
-import { CLEARING_EMPTY_ROOT } from "../../../src/clearing/constants";
+import {
+  CLEARING_CANONICAL_DEPLOYMENTS,
+  CLEARING_EMPTY_ROOT,
+} from "../../../src/clearing/constants";
 
 const NETWORK: Network = "eip155:84532";
 const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as const;
@@ -148,8 +151,8 @@ describe("ClearingEvmScheme server", () => {
           scheme: "clearing",
           network: NETWORK,
           extra: {
-            operator: "0x6473E0E83Eb43fA19c144f09d08D5165F64F30F2",
-            feeAccount: "0xdAe9B270DE0B9101De8f4d59Dd06F95f954B5d2D",
+            operator: CLEARING_CANONICAL_DEPLOYMENTS[NETWORK]!.operator,
+            feeAccount: CLEARING_CANONICAL_DEPLOYMENTS[NETWORK]!.feeAccount,
           },
         },
         [],
@@ -163,16 +166,13 @@ describe("ClearingEvmScheme server", () => {
       ),
     ).toMatch(/not configured/);
 
-    // Empty options also loads canonical deployments
     expect(new ClearingEvmScheme({}).getAssetDecimals(USDC, NETWORK)).toBe(6);
 
-    // { deployment } and { deployments } options
     const viaSingleOption = new ClearingEvmScheme({ deployment: BASE_DEPLOYMENT });
     expect(viaSingleOption.getAssetDecimals(USDC, NETWORK)).toBe(6);
     const viaMapOption = new ClearingEvmScheme({ deployments: { [NETWORK]: BASE_DEPLOYMENT } });
     expect(viaMapOption.getAssetDecimals(USDC, NETWORK)).toBe(6);
 
-    // Rejects empty deployments map, mismatched network key, and duplicate network
     expect(() => new ClearingEvmScheme({ deployments: {} })).toThrow(/no deployments/);
     expect(
       () => new ClearingEvmScheme({ deployments: { "eip155:8453": BASE_DEPLOYMENT } }),

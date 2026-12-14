@@ -108,7 +108,6 @@ describe("ClearingEvmScheme client", () => {
   it("refuses incomplete constructor configs and supports canonical zero-option construction", () => {
     const op = new FakeClearingOperator();
     const signer = makeSigner();
-    // Canonical zero-option construction succeeds
     expect(() => new ClearingEvmScheme(signer)).not.toThrow();
     expect(() => makeScheme(op, signer, { deployments: {} })).toThrow(/no deployments/);
     expect(() => makeScheme(op, signer, { deployments: { "eip155:8453": op.deployment } })).toThrow(
@@ -251,7 +250,6 @@ describe("ClearingEvmScheme client", () => {
     ).rejects.toThrow(/maxAmountPerPayment/);
     expect(signer.signCount()).toBe(0);
 
-    // When context.maxAmountPerPayment is undefined (spendControls disabled), no artificial cap applies
     op.spendable = 50_000_000n;
     const uncapped = await pay(scheme, op, SELLER, "25000000");
     expect(uncapped.credits.find(c => c.recipient === SELLER)?.amount).toBe("25000000");
@@ -775,7 +773,6 @@ describe("ClearingEvmScheme client", () => {
       capScheme.createPaymentPayload(2, reqs, { maxAmountPerPayment: "1005" }),
     ).rejects.toThrow(/maxAmountPerPayment/);
 
-    // >u64 core cap is accepted and prepares fresh payload for a distinct purchase
     const freshPayload = await capScheme.createPaymentPayload(
       2,
       opCap.requirements(SELLER_2, "1000"),
@@ -988,7 +985,6 @@ describe("ClearingEvmScheme client", () => {
       return op.fetchFn("https://operator.example/v1/payments:prepare", init);
     };
 
-    // 1. Constructor options.operatorUrl overrides deployment.operatorUrl and ignores wire extra.operatorUrl
     const customScheme = new ClearingEvmScheme(makeSigner(), {
       deployment: { ...op.deployment, operatorUrl: undefined },
       operatorUrl: "https://staging.operator.example/",
@@ -1017,7 +1013,6 @@ describe("ClearingEvmScheme client", () => {
       "https://sepolia.micropayments.base.org/v1/epochs/current",
     ]);
 
-    // 3. Rejects options.operatorUrl when multiple networks are configured
     expect(
       () =>
         new ClearingEvmScheme(makeSigner(), {
@@ -1498,7 +1493,7 @@ describe("ClearingEvmScheme client", () => {
     };
     const feeSigner = makeSigner();
     const feeScheme = makeScheme(opFeeDrop, feeSigner);
-    await pay(feeScheme, opFeeDrop, SELLER, "400", { maxAmountPerPayment: "1500" }); // 400 + 1000 = 1400 <= 1500
+    await pay(feeScheme, opFeeDrop, SELLER, "400", { maxAmountPerPayment: "1500" });
     expect(opFeeDrop.prepareCount).toBe(1);
 
     // Cached fee (1000) + 1200 > 1500, but live fee has dropped to 100 -> refresh succeeds
@@ -1509,7 +1504,7 @@ describe("ClearingEvmScheme client", () => {
       minMicro: "0",
       maxMicro: null,
     };
-    await pay(feeScheme, opFeeDrop, SELLER, "1200", { maxAmountPerPayment: "1500" }); // 1200 + 100 = 1300 <= 1500
+    await pay(feeScheme, opFeeDrop, SELLER, "1200", { maxAmountPerPayment: "1500" });
     expect(opFeeDrop.prepareCount).toBe(2);
 
     // Live fee still exceeds cap -> refreshes once and rejects without signing
