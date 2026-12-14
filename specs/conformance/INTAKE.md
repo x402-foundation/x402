@@ -53,6 +53,22 @@ is the same failure mode: one file can legitimately have several correct
 hashes (raw, JCS, per-file, aggregate), and a reader who recomputes a
 different one concludes the set is broken when nothing is wrong.
 
+Two further declarations are required for a third party to distinguish a
+complete replay from a partial one, and the replayed runner from the intended
+one:
+
+- `expected_counts` — the number of vectors and of checks a full replay of the
+  frozen set must report. Without a declared count, a replay that stops early
+  is indistinguishable from a complete one, and a stopped replay can exit
+  zero.
+- `runner` — the pinned runner(s) by URL **and** sha256. An operator who
+  records the counts a runner printed but not the runner's hash establishes
+  fetchability, content addressing, offline replay and internal consistency —
+  not that the runner used is the runner the corpus intended.
+
+Neither field makes the verifier itself correct; that is not a property any
+intake checklist can confer.
+
 ## 4. First-class non-verdicts
 
 Cases may have outcomes other than pass/fail. These are recorded explicitly,
