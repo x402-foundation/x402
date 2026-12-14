@@ -82,9 +82,6 @@ export const CLEARING_MAX_MAX_MICRO = 10_000_000_000n;
 /** Maximum recipients per payer in one epoch (63 sellers plus fee account). */
 export const CLEARING_MAX_EPOCH_RECIPIENTS = 64;
 
-/** Optional access key header sent to operators that require one. */
-export const CLEARING_KEY_HEADER = "Micropayments-Key";
-
 /** Operator response header identifying structured protocol refusals. */
 export const CLEARING_REFUSAL_HEADER = "X-Micropayments-Refusal";
 
