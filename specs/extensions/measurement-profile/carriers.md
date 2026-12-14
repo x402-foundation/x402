@@ -152,7 +152,7 @@ The map is `network-map/v1`, pinned by SHA-256 in the method (§2). `carriers/ne
 
 - `by_document_source`: one table per read source (`both`, `header`, `body`, `unobserved`) with the counts of `terms_present`, `header_state`, `body_state`, `terms_agree`, `carrier_mismatch`, `carriers_disjoint` and `carrier_versions`. A body-only reading is never added to a header reading.
 - `body_duplicates`: `{sha256, bytes, count, origins}` for each body digest seen more than once. It separates one shared error page from many distinct bodies.
-- `header_presence`: per origin, `header_present_paths`, `paths_observed` and `paths_unobserved`. A header counts as present when `header_state` is `challenge` or `malformed`. An origin with `0 / n` never sends the header; `k / n` with `0 < k < n` points at per-route configuration.
+- `header_presence`: per origin, `header_present_paths`, `paths_observed` and `paths_unobserved`, counted over distinct routes, not rows. A route is the origin plus the path as written, without query string or fragment: the same path asked with two query strings is one route. A route counts in `paths_observed` when at least one of its rows read the header, and otherwise in `paths_unobserved`. It counts in `header_present_paths` when at least one of its rows that read the header found it present (`header_state` `challenge` or `malformed`), so a route with rows both with and without the header counts as present. An origin with `0 / n` never sends the header; `k / n` with `0 < k < n` points at per-route configuration.
 
 The record-level `checks` and `terms_source` are computed as in draft-2 and are the only values a signed record states.
 
@@ -160,7 +160,7 @@ The record-level `checks` and `terms_source` are computed as in draft-2 and are 
 
 | File | Content |
 |---|---|
-| `carriers/observations.json` | 50 synthetic captures with their expected values, including the three vectors published in the thread (`published_as`), one vector for each of the 20 combinations of §6, a 57-byte error body repeated on two origins with its `body_sha256` stated (`body_duplicates` count 2), and an `offer` vector that states `network_map_sha256` |
+| `carriers/observations.json` | 53 synthetic captures with their expected values, including the three vectors published in the thread (`published_as`), one vector for each of the 20 combinations of §6, a 57-byte error body repeated on two origins with its `body_sha256` stated (`body_duplicates` count 2), an `offer` vector that states `network_map_sha256`, and one route asked with three query strings for `header_presence` |
 | `carriers/cases.json` | 11 cases that depend on the method or on the supplied map bytes: map missing, altered, unsupported or undeclared; the map digest on an unreadable offer key; the envelope method; payment scope |
 | `carriers/method.json`, `population.json`, `network-map.json` | The pinned definition |
 | `carriers/fixtures/pass-carriers.json` | Signed record over the vector file |

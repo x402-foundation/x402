@@ -20,6 +20,8 @@ const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const result = (state, reason) => ({ state, reason });
 const decode = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 const origin = (url) => { const m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*/.exec(url); return m ? lower(m[0]) : url; };
+// A route is the origin plus the path as written, without query or fragment.
+const route = (url) => { const m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*/.exec(url); return (m ? lower(m[0]) : "") + url.slice(m ? m[0].length : 0).split(/[?#]/)[0]; };
 
 // JSON value equality: member order and whitespace do not count, types do.
 function sameJson(a, b) {
@@ -249,11 +251,19 @@ export function summarizeCarriers(population, captures, method, networkMapBytes 
   const body_duplicates = [...bodies.values()].filter((entry) => entry.count > 1)
     .map((entry) => ({ ...entry, origins: entry.origins.size }))
     .sort((a, b) => b.count - a.count || (a.sha256 < b.sha256 ? -1 : 1));
-  const hosts = new Map();
+  // Distinct routes, not rows: a route is observed if any of its rows read the header,
+  // and present if any row that read it found a value (challenge or malformed).
+  const routes = new Map();
   for (const o of answered) {
-    const entry = hosts.get(origin(o.url)) ?? { origin: origin(o.url), header_present_paths: 0, paths_observed: 0, paths_unobserved: 0 };
-    if (o.header_state === U) entry.paths_unobserved += 1;
-    else { entry.paths_observed += 1; if (o.header_state !== "absent") entry.header_present_paths += 1; }
+    const entry = routes.get(route(o.url)) ?? { origin: origin(o.url), observed: false, present: false };
+    if (o.header_state !== U) { entry.observed = true; if (o.header_state !== "absent") entry.present = true; }
+    routes.set(route(o.url), entry);
+  }
+  const hosts = new Map();
+  for (const path of routes.values()) {
+    const entry = hosts.get(path.origin) ?? { origin: path.origin, header_present_paths: 0, paths_observed: 0, paths_unobserved: 0 };
+    if (!path.observed) entry.paths_unobserved += 1;
+    else { entry.paths_observed += 1; if (path.present) entry.header_present_paths += 1; }
     hosts.set(entry.origin, entry);
   }
   const map = readNetworkMap(method, networkMapBytes);

@@ -1294,6 +1294,90 @@
     }
   },
   {
+    "name": "route-query-with-header",
+    "url": "https://query.example/item?id=1",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": true,
+      "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9xdWVyeS5leGFtcGxlL2l0ZW0/aWQ9MSJ9LCJhY2NlcHRzIjpbeyJzY2hlbWUiOiJleGFjdCIsIm5ldHdvcmsiOiJlaXAxNTU6ODQ1MyIsImFzc2V0IjoiMHg4MzM1ODlmQ0Q2ZURiNkUwOGY0YzdDMzJENGY3MWI1NGJkQTAyOTEzIiwicGF5VG8iOiIweDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJhbW91bnQiOiIxMDAwMCIsIm1heFRpbWVvdXRTZWNvbmRzIjo2MH1dfQ=="
+    },
+    "body": {
+      "observed": true,
+      "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://query.example/item?id=1\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"amount\":\"10000\",\"maxTimeoutSeconds\":60}]}"
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "challenge_reason": "canonical_header_core_readable",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "bytes",
+      "carrier_mismatch": null,
+      "carriers_disjoint": false,
+      "carrier_versions": "2/2"
+    }
+  },
+  {
+    "name": "route-query-without-header",
+    "url": "https://query.example/item?id=2",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": true,
+      "value": null
+    },
+    "body": {
+      "observed": true,
+      "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://query.example/item?id=2\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"amount\":\"10000\",\"maxTimeoutSeconds\":60}]}"
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "fail",
+      "challenge_reason": "header_absent",
+      "document_source": "both",
+      "header_state": "absent",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "body_only",
+      "terms_agree": "one_sided",
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "none/2"
+    }
+  },
+  {
+    "name": "route-query-header-unobserved",
+    "url": "https://query.example/item?id=3",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": false,
+      "value": null
+    },
+    "body": {
+      "observed": true,
+      "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://query.example/item?id=3\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"amount\":\"10000\",\"maxTimeoutSeconds\":60}]}"
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "header_unavailable",
+      "document_source": "body",
+      "header_state": "unmeasured",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "unmeasured",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "unmeasured/2"
+    }
+  },
+  {
     "name": "not-402-success",
     "url": "https://seller.example/not-402-success",
     "outcome": "response",

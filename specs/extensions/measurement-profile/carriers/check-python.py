@@ -46,6 +46,13 @@ def origin(url):
     return lower(match.group()) if match else url
 
 
+def route(url):
+    """A route is the origin plus the path as written, without query or fragment."""
+    match = re.match(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*", url)
+    head = lower(match.group()) if match else ""
+    return head + re.split(r"[?#]", url[len(match.group()) if match else 0:])[0]
+
+
 def state(value, reason):
     return {"state": value, "reason": reason}
 
@@ -314,14 +321,22 @@ def summarize(population, captures, method, map_bytes=None):
         entry["origins"].add(origin(row["url"]))
     duplicates = sorted(({**entry, "origins": len(entry["origins"])} for entry in bodies.values() if entry["count"] > 1),
                         key=lambda entry: (-entry["count"], entry["sha256"]))
-    hosts = {}
+    # Distinct routes, not rows: a route is observed if any of its rows read the header,
+    # and present if any row that read it found a value (challenge or malformed).
+    routes = {}
     for row in answered:
-        entry = hosts.setdefault(origin(row["url"]), {"origin": origin(row["url"]), "header_present_paths": 0, "paths_observed": 0, "paths_unobserved": 0})
-        if row["header_state"] == U:
+        entry = routes.setdefault(route(row["url"]), {"origin": origin(row["url"]), "observed": False, "present": False})
+        if row["header_state"] != U:
+            entry["observed"] = True
+            entry["present"] = entry["present"] or row["header_state"] != "absent"
+    hosts = {}
+    for path in routes.values():
+        entry = hosts.setdefault(path["origin"], {"origin": path["origin"], "header_present_paths": 0, "paths_observed": 0, "paths_unobserved": 0})
+        if not path["observed"]:
             entry["paths_unobserved"] += 1
         else:
             entry["paths_observed"] += 1
-            entry["header_present_paths"] += row["header_state"] != "absent"
+            entry["header_present_paths"] += path["present"]
     network_map = read_network_map(method, map_bytes)
     return {"schema": METHOD, "size": len(population), "checks": checks,
             "terms_source": present[0] if len(present) == 1 else "mixed" if present else "unobserved", "terms_source_counts": sources,
@@ -370,6 +385,15 @@ def main():
     assert [v["name"] for v in vectors if "body_sha256" in v["expect"]] == ["error-body-57-first-origin", "error-body-57-second-origin"]
     assert {"sha256": "491589a05200b26feeb26168097fd874ac4de8cb7c8f01750325cc5e92d7e1d7", "bytes": 57, "count": 2, "origins": 2} in summary["body_duplicates"]
     assert [v["expect"]["network_map_sha256"] for v in vectors if "network_map_sha256" in v["expect"]] == [sha(map_bytes)]
+    # One route asked with three query strings counts once; present because one row read the header with a value.
+    assert {"origin": "https://query.example", "header_present_paths": 1, "paths_observed": 1, "paths_unobserved": 0} in summary["header_presence"]
+    rows = [v for v in vectors if v["url"].startswith("https://query.example/item?")]
+
+    def host(captures):
+        return summarize([c["url"] for c in captures], captures, method, map_bytes)["header_presence"]
+    assert len(rows) == 3 and host(rows[::-1]) == host(rows)
+    assert host(rows[1:]) == [{"origin": "https://query.example", "header_present_paths": 0, "paths_observed": 1, "paths_unobserved": 0}]
+    assert host(rows[2:]) == [{"origin": "https://query.example", "header_present_paths": 0, "paths_observed": 0, "paths_unobserved": 1}]
     without_map = summarize(population, vectors, method, None)
     assert without_map["network_map"] == {"state": U, "reason": "network_map_unavailable"}
     # Not captured must never read as `none`, `null` or `false`.

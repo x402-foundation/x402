@@ -95,18 +95,18 @@ test("a lost map leaves only the rows that reach the offer rung unmeasured", () 
 test("aggregates keep the read source, shared bodies and per-origin header presence", () => {
   const result = summarizeCarriers(population, vectors, method, map);
   assert.deepEqual(result.checks, [
-    { id: "x402.availability", level: "passive", checked: 49, failed: 1, not_measured: 1, coverage: "partial" },
-    { id: "x402.challenge-correctness", level: "passive", checked: 30, failed: 17, not_measured: 20, coverage: "partial" },
+    { id: "x402.availability", level: "passive", checked: 52, failed: 1, not_measured: 1, coverage: "partial" },
+    { id: "x402.challenge-correctness", level: "passive", checked: 32, failed: 18, not_measured: 21, coverage: "partial" },
   ]);
-  assert.equal(result.answered_402, 46);
+  assert.equal(result.answered_402, 49);
   assert.deepEqual(Object.fromEntries(Object.entries(result.by_document_source).map(([source, table]) => [source, table.responses])),
-    { both: 38, header: 3, body: 4, unobserved: 1 });
-  assert.deepEqual(result.by_document_source.both.terms_present, { both: 13, header_only: 5, body_only: 7, none: 13, [U]: 0 });
-  assert.deepEqual(result.by_document_source.both.terms_agree, { bytes: 2, json: 1, offer: 3, differ: 6, one_sided: 12, null: 13, [U]: 1 });
+    { both: 40, header: 3, body: 5, unobserved: 1 });
+  assert.deepEqual(result.by_document_source.both.terms_present, { both: 14, header_only: 5, body_only: 8, none: 13, [U]: 0 });
+  assert.deepEqual(result.by_document_source.both.terms_agree, { bytes: 3, json: 1, offer: 3, differ: 6, one_sided: 13, null: 13, [U]: 1 });
   assert.deepEqual(result.by_document_source.both.carrier_mismatch,
-    { header_superset: 1, header_subset: 1, disjoint: 3, partial_overlap: 1, null: 31, [U]: 1 });
+    { header_superset: 1, header_subset: 1, disjoint: 3, partial_overlap: 1, null: 33, [U]: 1 });
   assert.equal(result.by_document_source.both.carrier_versions["2/1"], 6);
-  assert.deepEqual(result.by_document_source.body.terms_present, { both: 0, header_only: 0, body_only: 0, none: 0, [U]: 4 });
+  assert.deepEqual(result.by_document_source.body.terms_present, { both: 0, header_only: 0, body_only: 0, none: 0, [U]: 5 });
   assert.deepEqual(result.body_duplicates.map(({ bytes, count, origins }) => ({ bytes, count, origins })),
     [{ bytes: 53, count: 8, origins: 2 }, { bytes: 55, count: 3, origins: 1 }, { bytes: 57, count: 2, origins: 2 }]);
   assert.deepEqual(result.body_duplicates.find((entry) => entry.bytes === 57),
@@ -116,9 +116,20 @@ test("aggregates keep the read source, shared bodies and per-origin header prese
     { origin: "https://errors-b.example", header_present_paths: 0, paths_observed: 1, paths_unobserved: 0 },
     { origin: "https://noheader.example", header_present_paths: 0, paths_observed: 2, paths_unobserved: 0 },
     { origin: "https://other.example", header_present_paths: 0, paths_observed: 1, paths_unobserved: 0 },
+    { origin: "https://query.example", header_present_paths: 1, paths_observed: 1, paths_unobserved: 0 },
     { origin: "https://route.example", header_present_paths: 1, paths_observed: 2, paths_unobserved: 0 },
     { origin: "https://seller.example", header_present_paths: 27, paths_observed: 34, paths_unobserved: 5 },
   ]);
+});
+test("header_presence counts distinct routes, and a route is present if any row that read the header found one", () => {
+  const rows = vectors.filter((vector) => vector.url.startsWith("https://query.example/item?"));
+  assert.equal(rows.length, 3);
+  const host = (captures) => summarizeCarriers(captures.map((c) => c.url), captures, method, map).header_presence;
+  assert.deepEqual(host(rows), [{ origin: "https://query.example", header_present_paths: 1, paths_observed: 1, paths_unobserved: 0 }]);
+  // Row order does not change the result, and a route whose only reading found no header stays at 0 / 1.
+  assert.deepEqual(host([...rows].reverse()), host(rows));
+  assert.deepEqual(host([rows[1], rows[2]]), [{ origin: "https://query.example", header_present_paths: 0, paths_observed: 1, paths_unobserved: 0 }]);
+  assert.deepEqual(host([rows[2]]), [{ origin: "https://query.example", header_present_paths: 0, paths_observed: 0, paths_unobserved: 1 }]);
 });
 test("neither reducer reinterprets evidence pinned to the other method", () => {
   const envelope = json("../draft-2/method.json");
