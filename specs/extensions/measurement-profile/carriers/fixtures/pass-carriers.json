@@ -1,0 +1,63 @@
+{
+  "summary": "Synthetic carrier conformance case: the vector file is pinned as definition.observations",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/carriers/pass-carriers.json",
+    "sha256": "2f8f1b03559450d97d959ee7b41a52a778fba974a803245b1c10c84189f34bca"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-2",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/fixtures/carriers/population.json",
+        "sha256": "be30c37a3628041a4e75013b6a0c84c24712dec1d95a3b17a54796bba2ecd53f",
+        "size": 47
+      },
+      "as_of": "2026-12-14T00:00:00Z",
+      "terms_source": "mixed",
+      "method": {
+        "uri": "https://publisher.example/fixtures/carriers/method.json",
+        "sha256": "75362928b3c2d45dc36004e6cd17a7f85e20ecfcbe1d3f34d173c69628cd9cda"
+      },
+      "observations": {
+        "uri": "https://publisher.example/fixtures/carriers/observations.json",
+        "sha256": "f6de5e6f5a50f44d67605becf72b892bf2b58bf94eda339280965d2c19df66f1"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "checked": 46,
+        "failed": 1
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "checked": 29,
+        "failed": 17
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:nxhMmIx+wLG3juNSymJ/jzWYDUTOowferVbiYJrPCxhY6F84AqFR9T63LcoehwqA31SD34TaYN7AiSK0IzZzDQ=="
+  },
+  "expect": {
+    "verdict": "valid"
+  }
+}

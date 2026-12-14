@@ -1,0 +1,383 @@
+[
+  {
+    "name": "map-missing-offer-rung",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "missing",
+    "capture": {
+      "url": "https://seller.example/both-offer-v2-header-v1-body",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLW9mZmVyLXYyLWhlYWRlci12MS1ib2R5In0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-offer-v2-header-v1-body\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "network_map_unavailable",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "2/1"
+    }
+  },
+  {
+    "name": "map-missing-bytes-rung",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "missing",
+    "capture": {
+      "url": "https://seller.example/both-bytes",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLWJ5dGVzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":2,\"resource\":{\"url\":\"https://seller.example/both-bytes\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"amount\":\"10000\",\"maxTimeoutSeconds\":60}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "challenge_reason": "canonical_header_core_readable",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "bytes",
+      "carrier_mismatch": null,
+      "carriers_disjoint": false,
+      "carrier_versions": "2/2"
+    }
+  },
+  {
+    "name": "map-missing-header-only",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "missing",
+    "capture": {
+      "url": "https://seller.example/data",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9kYXRhIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"error\":\"Payment required to access this resource.\"}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "pass",
+      "challenge_reason": "canonical_header_core_readable",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "not_challenge",
+      "terms_present": "header_only",
+      "terms_agree": "one_sided",
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "2/none"
+    }
+  },
+  {
+    "name": "map-altered-differ-rung",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "altered",
+    "capture": {
+      "url": "https://seller.example/both-differ-header-superset",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLWRpZmZlci1oZWFkZXItc3VwZXJzZXQifSwiYWNjZXB0cyI6W3sic2NoZW1lIjoiZXhhY3QiLCJuZXR3b3JrIjoiZWlwMTU1Ojg0NTMiLCJhc3NldCI6IjB4ODMzNTg5ZkNENmVEYjZFMDhmNGM3QzMyRDRmNzFiNTRiZEEwMjkxMyIsInBheVRvIjoiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwiYW1vdW50IjoiMTAwMDAiLCJtYXhUaW1lb3V0U2Vjb25kcyI6NjB9LHsic2NoZW1lIjoiZXhhY3QiLCJuZXR3b3JrIjoiZWlwMTU1Ojg0NTMiLCJhc3NldCI6IjB4ODMzNTg5ZkNENmVEYjZFMDhmNGM3QzMyRDRmNzFiNTRiZEEwMjkxMyIsInBheVRvIjoiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAyIiwiYW1vdW50IjoiMTAwMDAiLCJtYXhUaW1lb3V0U2Vjb25kcyI6NjB9XX0="
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-differ-header-superset\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "network_map_digest_mismatch",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "2/1"
+    }
+  },
+  {
+    "name": "map-unsupported-version",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "06d17a40b9aff9b9eb5ded1d53cde6cef35b92251b8fecdff2ff370168aa1a85"
+      }
+    },
+    "network_map": {
+      "text": "{\"version\":\"network-map/v0\",\"map\":{}}"
+    },
+    "capture": {
+      "url": "https://seller.example/both-offer-v2-header-v1-body",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLW9mZmVyLXYyLWhlYWRlci12MS1ib2R5In0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-offer-v2-header-v1-body\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "network_map_unsupported",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "2/1"
+    }
+  },
+  {
+    "name": "map-undeclared",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/both-offer-v2-header-v1-body",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9ib3RoLW9mZmVyLXYyLWhlYWRlci12MS1ib2R5In0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"x402Version\":1,\"error\":\"X-PAYMENT header is required\",\"accepts\":[{\"scheme\":\"exact\",\"network\":\"base\",\"maxAmountRequired\":\"10000\",\"resource\":\"https://seller.example/both-offer-v2-header-v1-body\",\"description\":\"\",\"mimeType\":\"application/json\",\"payTo\":\"0x0000000000000000000000000000000000000001\",\"maxTimeoutSeconds\":60,\"asset\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"}]}"
+      }
+    },
+    "expect": {
+      "availability": "not_measured",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "definition_incomplete",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "challenge",
+      "terms_present": "both",
+      "terms_agree": "unmeasured",
+      "carrier_mismatch": "unmeasured",
+      "carriers_disjoint": "unmeasured",
+      "carrier_versions": "2/1"
+    }
+  },
+  {
+    "name": "envelope-method-not-reinterpreted",
+    "method": {
+      "id": "x402-http-envelope/draft-2",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": true
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/data",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9kYXRhIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"error\":\"Payment required to access this resource.\"}"
+      }
+    },
+    "expect": {
+      "availability": "not_measured",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "definition_missing",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "not_challenge",
+      "terms_present": "header_only",
+      "terms_agree": "one_sided",
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "2/none"
+    }
+  },
+  {
+    "name": "payment-scope-unknown",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": null,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/data",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9kYXRhIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"error\":\"Payment required to access this resource.\"}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "definition_incomplete",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "not_challenge",
+      "terms_present": "header_only",
+      "terms_agree": "one_sided",
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "2/none"
+    }
+  },
+  {
+    "name": "free-resource",
+    "method": {
+      "id": "x402-http-carriers/draft-1",
+      "request_method": "GET",
+      "timeout_ms": 15000,
+      "redirects": "manual",
+      "retries": 0,
+      "payment_expected": false,
+      "network_map": {
+        "uri": "https://publisher.example/fixtures/carriers/network-map.json",
+        "sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db"
+      }
+    },
+    "network_map": "supplied",
+    "capture": {
+      "url": "https://seller.example/data",
+      "outcome": "response",
+      "status": 402,
+      "header": {
+        "observed": true,
+        "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9kYXRhIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYXNzZXQiOiIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCJwYXlUbyI6IjB4MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImFtb3VudCI6IjEwMDAwIiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+      },
+      "body": {
+        "observed": true,
+        "value": "{\"error\":\"Payment required to access this resource.\"}"
+      }
+    },
+    "expect": {
+      "availability": "pass",
+      "challenge_correctness": "not_measured",
+      "challenge_reason": "payment_not_expected",
+      "document_source": "both",
+      "header_state": "challenge",
+      "header_reason": null,
+      "body_state": "not_challenge",
+      "terms_present": "header_only",
+      "terms_agree": "one_sided",
+      "carrier_mismatch": null,
+      "carriers_disjoint": null,
+      "carrier_versions": "2/none"
+    }
+  }
+]
