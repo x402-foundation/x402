@@ -12,6 +12,7 @@ import type {
 import { ClearingEvmScheme, PaymentInFlightError } from "../../../src/clearing/client/scheme";
 import { CLEARING_EMPTY_ROOT } from "../../../src/clearing/constants";
 import { payRequestDigest } from "../../../src/clearing/encoding";
+import { ClearingOperatorError } from "../../../src/clearing/operator";
 import { nextStateForRequest } from "../../../src/clearing/receipt";
 import {
   deploymentId,
@@ -1943,5 +1944,43 @@ describe("ClearingEvmScheme client", () => {
     await pay(badIdScheme, opBadId, SELLER, "1000");
     await pay(badIdScheme, opBadId, SELLER, "1000");
     expect(opBadId.prepareCount).toBe(2);
+  });
+
+  it("rejects zero-address payer and feeAccount payer at construction", () => {
+    const op = new FakeClearingOperator();
+    const baseSigner = makeSigner();
+    const zeroSigner: ClientEvmSigner = {
+      address: "0x0000000000000000000000000000000000000000",
+      signTypedData: baseSigner.signTypedData,
+    };
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          signer: zeroSigner,
+          deployment: op.deployment,
+          maxPerPayment: "5000",
+        }),
+    ).toThrow(/zero address/);
+
+    const feeAccountSigner: ClientEvmSigner = {
+      address: FEE_ACCOUNT,
+      signTypedData: baseSigner.signTypedData,
+    };
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          signer: feeAccountSigner,
+          deployment: op.deployment,
+          maxPerPayment: "5000",
+        }),
+    ).toThrow(/feeAccount/);
+    expect(
+      () =>
+        new ClearingEvmScheme({
+          signer: feeAccountSigner,
+          deployments: { [NETWORK]: op.deployment },
+          maxPerPayment: "5000",
+        }),
+    ).toThrow(/feeAccount/);
   });
 });
