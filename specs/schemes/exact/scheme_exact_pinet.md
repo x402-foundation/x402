@@ -42,7 +42,7 @@ Other allowlisted SEP-41 contracts MAY use the same mechanism after their interf
 Clients set the authorization expiration to:
 
 ```text
-validUntilLedgerSeq = currentLedger + ceil(maxTimeoutSeconds / estimatedLedgerSeconds)
+signatureExpirationLedger = currentLedger + ceil(maxTimeoutSeconds / estimatedLedgerSeconds)
 ```
 
 `estimatedLedgerSeconds` is a normative per-network constant published in this specification's supported-networks table. Implementations MUST use the published table value so that clients and facilitators compute identical expiration bounds; they MUST NOT derive a divergent value at runtime and MUST NOT accept an arbitrary caller-selected value.
@@ -232,7 +232,7 @@ For an `M...` recipient, the facilitator MUST preserve both its underlying Ed255
 - The root invocation MUST exactly match the operation's asset contract, `transfer` function, and three arguments. It MUST contain no sub-invocations.
 - The entry's signature MUST be exactly one Ed25519 signature by the master public key of `from`, verified under the selected Pi network passphrase. Native Soroban account authentication ([CAP-46-11](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0046-11.md#stellar-account-authentication)) would otherwise accept any sorted signer vector whose combined weight reaches the account's medium threshold; this version deliberately narrows that to the single-master-key case, matching the initial implementation scope. Multi-signer and non-master-key signer sets MUST be rejected. Accounts whose threshold configuration does not allow the master key alone to reach the medium threshold are unsupported and will fail host validation. Additional or unexpected authorization entries or signers are invalid.
 - Its nonce MUST be present and valid under Soroban authorization rules.
-- At verification and settlement, `validUntilLedgerSeq` MUST be greater than the current ledger and MUST NOT exceed:
+- At verification and settlement, `signatureExpirationLedger` MUST be greater than the current ledger and MUST NOT exceed:
   ```text
   currentLedger + ceil(maxTimeoutSeconds / estimatedLedgerSeconds)
   ```
@@ -293,7 +293,7 @@ Facilitators MAY expose `maxTransactionFeeStroops` as a circuit breaker. The fee
 The facilitator MUST repeat every verification rule. It then:
 
 1. obtains a fresh sequence number for a facilitator settlement account, using per-signer serialization or another atomic sequence allocator;
-2. reconstructs a new transaction with that account as source and fresh facilitator-chosen time bounds: a `maxTime` no later than the earlier of `now + maxTimeoutSeconds` and the wall-clock estimate of the authorization's remaining lifetime (`(validUntilLedgerSeq - currentLedger) × estimatedLedgerSeconds` from now), and a `minTime` of zero or the current time. Client time bounds are never copied;
+2. reconstructs a new transaction with that account as source and fresh facilitator-chosen time bounds: a `maxTime` no later than the earlier of `now + maxTimeoutSeconds` and the wall-clock estimate of the authorization's remaining lifetime (`(signatureExpirationLedger - currentLedger) × estimatedLedgerSeconds` from now), and a `minTime` of zero or the current time. Client time bounds are never copied;
 3. copies only the verified `invokeHostFunction` operation and its signed authorization entry;
 4. simulates the reconstructed transaction;
 5. applies the fresh Soroban transaction data and bounded fee; and
