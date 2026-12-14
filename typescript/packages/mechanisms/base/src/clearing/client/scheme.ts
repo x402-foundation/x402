@@ -146,6 +146,7 @@ interface SignedRequestRecord {
   totalSpend: bigint;
   effectiveCap: bigint | undefined;
   usedCache: boolean;
+  delivered: boolean;
 }
 
 interface CachedEpochState {
@@ -495,6 +496,31 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
     }
 
     this.schemeHooks = {
+      onPaymentCreationFailure: async ctx => {
+        if (!ctx.paymentPayload) {
+          return;
+        }
+        const { deployment } = parseRequirements(
+          ctx.selectedRequirements,
+          this.deployments,
+          this.payer,
+        );
+        const account = this.requireAccount(deployment.network);
+        const req = decodePayRequestPayload(ctx.paymentPayload.payload);
+        const digest = payRequestDigest(req);
+
+        await this.withAccountLock(account, async () => {
+          if (
+            account.pending !== null &&
+            account.pending.digest === digest &&
+            account.phase === "inFlight"
+          ) {
+            account.pending = null;
+            account.phase = "idle";
+            account.sinceMs = 0;
+          }
+        });
+      },
       onPaymentResponse: async ctx => {
         await this.ensureAccount(ctx.requirements.network);
         const { deployment, payment } = parseRequirements(
@@ -505,9 +531,17 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         const account = this.requireAccount(deployment.network);
         const req = decodePayRequestPayload(ctx.paymentPayload.payload);
         const digest = payRequestDigest(req);
+        const delivered =
+          ctx.status !== undefined ? ctx.status >= 200 && ctx.status < 300 : undefined;
 
         return this.withAccountLock(account, async () => {
           const isPending = account.pending !== null && account.pending.digest === digest;
+          const record = isPending
+            ? account.pending
+            : account.unresolved.find(r => r.digest === digest);
+          if (delivered === true && record) {
+            record.delivered = true;
+          }
           const settle = ctx.settleResponse;
 
           if (settle?.success) {
@@ -536,18 +570,23 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               return;
             }
             if (isPending && account.pending) {
-              this.paidCount += 1;
+              if (delivered === false) {
+                this.chargedNotServedCount += 1;
+              } else {
+                this.paidCount += 1;
+              }
               this.acceptState(
                 account,
                 account.pending,
                 this.selectCountersigned(account.pending, countersigned),
               );
-            } else {
-              const found = account.unresolved.find(r => r.digest === digest);
-              if (found) {
+            } else if (record) {
+              if (delivered === false) {
+                this.chargedNotServedCount += 1;
+              } else {
                 this.paidCount += 1;
-                this.acceptState(account, found, this.selectCountersigned(found, countersigned));
               }
+              this.acceptState(account, record, this.selectCountersigned(record, countersigned));
             }
             return;
           }
@@ -820,6 +859,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               totalSpend,
               effectiveCap,
               usedCache: true,
+              delivered: false,
             };
             account.phase = "inFlight";
             account.sinceMs = Date.now();
@@ -908,6 +948,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         totalSpend,
         effectiveCap,
         usedCache: false,
+        delivered: false,
       };
       account.pending = record;
       account.phase = "inFlight";
@@ -1124,7 +1165,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       if (outcome === "open") {
         kept.push(record);
       } else if (outcome === "taken") {
-        chargedNotServedDelta += 1;
+        if (!record.delivered) {
+          chargedNotServedDelta += 1;
+        }
         for (const candidate of [currentCountersigned(record), nextCountersigned(record)]) {
           if (
             candidate.state.epoch === msg.epoch &&

@@ -1641,4 +1641,156 @@ describe("ClearingEvmScheme client", () => {
         }),
     ).toThrow(/feeAccount/);
   });
+
+  it("releases in-flight reservation when creation hooks fail without disturbing real in-flight payments", async () => {
+    const op = new FakeClearingOperator();
+    const scheme = makeScheme(op);
+    const coreClient = new x402Client().setSpendControls(false).register(NETWORK, scheme);
+
+    let failAfterHook = true;
+    coreClient.onAfterPaymentCreation(async () => {
+      if (failAfterHook) {
+        throw new Error("afterPaymentCreation boom");
+      }
+    });
+
+    const paymentRequired: PaymentRequired = {
+      x402Version: 2,
+      resource: {
+        url: "https://example.com/resource",
+        description: "test",
+        mimeType: "text/plain",
+      },
+      accepts: [op.requirements(SELLER, "1000")],
+    };
+
+    // (a) Failed afterPaymentCreation releases the reservation immediately
+    await expect(coreClient.createPaymentPayload(paymentRequired)).rejects.toThrow(
+      "afterPaymentCreation boom",
+    );
+
+    failAfterHook = false;
+    const firstPayload = await coreClient.createPaymentPayload(paymentRequired);
+
+    // (b) Concurrent caller failing with PaymentInFlightError (no paymentPayload) must NOT clear the real reservation
+    await expect(coreClient.createPaymentPayload(paymentRequired)).rejects.toBeInstanceOf(
+      PaymentInFlightError,
+    );
+    await expect(coreClient.createPaymentPayload(paymentRequired)).rejects.toBeInstanceOf(
+      PaymentInFlightError,
+    );
+
+    // Real in-flight payment settles cleanly when its response arrives
+    const opResp = await op.accept(decodePayRequestPayload(firstPayload.payload));
+    await coreClient.handlePaymentResponse({
+      paymentPayload: firstPayload,
+      requirements: paymentRequired.accepts[0],
+      status: 200,
+      settleResponse: op.successSettle(opResp, SELLER),
+    });
+    expect(scheme.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+  });
+
+  it("tracks HTTP delivery independently from settlement confirmation", async () => {
+    // (a) 200 OK without PAYMENT-RESPONSE: reconciled as taken, but NOT counted as chargedNotServed
+    const opNoReceipt = new FakeClearingOperator();
+    const schemeNoReceipt = makeScheme(opNoReceipt);
+    const coreNoReceipt = new x402Client()
+      .setSpendControls(false)
+      .register(NETWORK, schemeNoReceipt);
+    const httpNoReceipt = new x402HTTPClient(coreNoReceipt);
+
+    const reqs1 = opNoReceipt.requirements(SELLER, "1000");
+    const paymentRequired1: PaymentRequired = {
+      x402Version: 2,
+      resource: { url: "https://example.com/r1", description: "test", mimeType: "text/plain" },
+      accepts: [reqs1],
+    };
+    const payload1 = await coreNoReceipt.createPaymentPayload(paymentRequired1);
+    await opNoReceipt.accept(decodePayRequestPayload(payload1.payload));
+
+    // Merchant delivers 200 OK but omits PAYMENT-RESPONSE header
+    await httpNoReceipt.processPaymentResult(payload1, () => null, 200);
+
+    // Next payment reconciles payload1 via :prepare -> taken, but delivered === true so chargedNotServed stays 0
+    await pay(schemeNoReceipt, opNoReceipt, SELLER_2, "500");
+    expect(schemeNoReceipt.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (b) 200 OK with invalid PAYMENT-RESPONSE: increments receiptErrors, reconciled as taken, NOT chargedNotServed
+    const opBadReceipt = new FakeClearingOperator();
+    const schemeBadReceipt = makeScheme(opBadReceipt);
+    const coreBadReceipt = new x402Client()
+      .setSpendControls(false)
+      .register(NETWORK, schemeBadReceipt);
+    const reqsBad = opBadReceipt.requirements(SELLER, "1000");
+    const payloadBad = await coreBadReceipt.createPaymentPayload({
+      x402Version: 2,
+      resource: { url: "https://example.com/r-bad", description: "test", mimeType: "text/plain" },
+      accepts: [reqsBad],
+    });
+    const badOpResp = await opBadReceipt.accept(decodePayRequestPayload(payloadBad.payload));
+    const badSettle = opBadReceipt.successSettle(badOpResp, SELLER);
+    badSettle.extra = { clearing: { broken: true } };
+    await coreBadReceipt.handlePaymentResponse({
+      paymentPayload: payloadBad,
+      requirements: reqsBad,
+      status: 200,
+      settleResponse: badSettle,
+    });
+    await pay(schemeBadReceipt, opBadReceipt, SELLER_2, "500");
+    expect(schemeBadReceipt.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 1,
+    });
+
+    // (c) 500 carrying a valid upfront PAYMENT-RESPONSE receipt: advances state and increments chargedNotServed (not paid)
+    const opServerErr = new FakeClearingOperator();
+    const schemeServerErr = makeScheme(opServerErr);
+    const coreServerErr = new x402Client()
+      .setSpendControls(false)
+      .register(NETWORK, schemeServerErr);
+
+    const reqs2 = opServerErr.requirements(SELLER, "1000");
+    const paymentRequired2: PaymentRequired = {
+      x402Version: 2,
+      resource: { url: "https://example.com/r2", description: "test", mimeType: "text/plain" },
+      accepts: [reqs2],
+    };
+    const payload2 = await coreServerErr.createPaymentPayload(paymentRequired2);
+    const opResp2 = await opServerErr.accept(decodePayRequestPayload(payload2.payload));
+
+    await coreServerErr.handlePaymentResponse({
+      paymentPayload: payload2,
+      requirements: reqs2,
+      status: 500,
+      settleResponse: opServerErr.successSettle(opResp2, SELLER),
+    });
+    expect(schemeServerErr.stats()).toEqual({
+      paid: 0,
+      chargedNotServed: 1,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // State was advanced by acceptState so the next payment succeeds without conflict
+    await pay(schemeServerErr, opServerErr, SELLER_2, "500");
+    expect(schemeServerErr.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 1,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+  });
 });

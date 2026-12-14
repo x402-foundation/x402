@@ -33,6 +33,7 @@ export interface PaymentCreatedContext extends PaymentCreationContext {
 
 export interface PaymentCreationFailureContext extends PaymentCreationContext {
   error: Error;
+  paymentPayload?: PaymentPayload;
 }
 
 /**
@@ -61,6 +62,7 @@ export type OnPaymentCreationFailureHook = (
 export interface PaymentResponseContext {
   paymentPayload: PaymentPayload;
   requirements: PaymentRequirements;
+  status?: number;
   settleResponse?: SettleResponse;
   paymentRequired?: PaymentRequired;
   error?: Error;
@@ -560,6 +562,7 @@ export class x402Client {
       }
     }
 
+    let createdPayload: PaymentPayload | undefined;
     try {
       const schemeNetworkClient = findByNetworkAndScheme(clientSchemesByNetwork, requirements.scheme, requirements.network);
       if (!schemeNetworkClient) {
@@ -598,9 +601,11 @@ export class x402Client {
           accepted: requirements,
         };
       }
+      createdPayload = paymentPayload;
 
       // Enrich payload via registered client extensions (for non-scheme extensions)
       paymentPayload = await this.enrichPaymentPayloadWithExtensions(paymentPayload, paymentRequired);
+      createdPayload = paymentPayload;
 
       const createdContext: PaymentCreatedContext = {
         ...context,
@@ -621,6 +626,7 @@ export class x402Client {
       const failureContext: PaymentCreationFailureContext = {
         ...context,
         error: error as Error,
+        ...(createdPayload ? { paymentPayload: createdPayload } : {}),
       };
 
       for (const hook of this.getLabeledHooks(
