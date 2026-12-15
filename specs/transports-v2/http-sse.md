@@ -23,7 +23,9 @@ If `PAYMENT-STREAM: sse-v1` is absent, the resource server MUST follow the stand
 7. Server atomically claims `(streamId, sequence)`, settles via `/settle`, returns `200 OK` with `PAYMENT-RESPONSE`, SHOULD emit and flush `event: x402-payment-response`, and resumes application events.
 8. If the client closes the SSE connection or no valid top-up arrives before `timeoutSeconds` expires, the server aborts upstream generation, emits no further demands, and closes the stream.
 
-For streams whose opening payment uses post-stream settlement (`authorization`, including `upto`, or `escrow` finalization), the server settles for actual delivered usage before closing and emits `event: x402-payment-response` with `sequence: 0` prior to any application end sentinel (such as `data: [DONE]`). For `upto`, the server sets settlement-time `paymentRequirements.amount` to actual usage (`<=` signed maximum) while leaving `paymentPayload` unchanged.
+For opening payments settled after streaming (`authorization` or `escrow` finalization), the server settles according to the selected scheme before closing and emits `event: x402-payment-response` with `sequence: 0` before any application end sentinel (such as `data: [DONE]`).
+
+For `exact`, the settlement amount is the agreed price. For `upto`, the server MUST set `paymentRequirements.amount` to actual usage, not exceeding the signed maximum. The server MUST preserve the client's signed authorization and add any settlement fields required by the network binding to `paymentPayload`.
 
 ## Payment Required Signaling
 
@@ -92,7 +94,7 @@ Signature bytes above are illustrative placeholders. Before sending a mid-stream
 4. Verify `sequence` is strictly greater than the last sequence the client paid on `streamId`.
 5. Reuse the exact same `PaymentPayload` (and `extensions["payment-identifier"].info.id`, if advertised) when retrying after a network error or `503`.
 
-The server MUST match `PAYMENT-STREAM-ID` (and any `streamId` embedded in `paymentUrl`) and `PAYMENT-STREAM-SEQUENCE` to the active demand, validate that `PaymentPayload.accepted` matches one of the demand's `accepts[]` entries (on `scheme`, `network`, `amount`, `asset`, `payTo`, and `extra.paymentFlow`), and send `{ "x402Version": 2, "paymentPayload": ..., "paymentRequirements": ... }` to its facilitator `/settle` endpoint (omitting `/verify`, per `upfront` flow).
+For a new top-up, the server MUST match `PAYMENT-STREAM-ID` (and any `streamId` embedded in `paymentUrl`) and `PAYMENT-STREAM-SEQUENCE` to the active demand, validate that `PaymentPayload.accepted` matches one of the demand's `accepts[]` entries (on `scheme`, `network`, `amount`, `asset`, `payTo`, and `extra.paymentFlow`), and claim the demand as described in [Atomic Claim and Idempotency](#atomic-claim-and-idempotency) before sending `{ "x402Version": 2, "paymentPayload": ..., "paymentRequirements": ... }` to `/settle` (omitting `/verify`, per `upfront` flow).
 
 ## Settlement Response Delivery
 
@@ -139,12 +141,15 @@ PAYMENT-RESPONSE: eyJzdWNjZXNzIjpmYWxzZSwiZXJyb3JSZWFzb24iOiJpbnN1ZmZpY2llbnRfZn
 
 ### Atomic Claim and Idempotency
 
-Because top-up `POST` requests may reach a different server replica than the one holding the SSE connection, servers running multiple instances MUST back stream demand state with a shared atomic store (the facilitator remains interchangeable and stateless from the transport's perspective). Before calling `/settle` for `(streamId, sequence)`, the server MUST atomically claim that demand across all instances handling `paymentUrl` (holding a `settling` lease that pauses the stream's `timeoutSeconds` clock until `/settle` completes so a slow settlement cannot race a timeout and charge a closed stream):
+Top-up `POST` requests may reach a different replica than the one holding the SSE connection. Servers running multiple instances MUST share an atomic store for demand state. The server MUST perform the lookup and claim in steps 1 and 2 atomically, checking `(streamId, sequence)` for existing payments **before** checking whether the stream is open. Compare payloads by decoded JSON equality, ignoring base64 encoding and key order.
 
-1. Check stored terminal results for `(streamId, sequence)` **before** checking whether the stream is still open. Payload identity is compared on decoded JSON equality (ignoring base64 encoding or key order). If `sequence` already settled with an identical `PaymentPayload`, return `200 OK` with the cached `PAYMENT-RESPONSE`. If it already settled under a different payload, return `409 Conflict` without settling.
-2. If `(streamId, sequence)` is currently `settling`, return `503 Service Unavailable` with `Retry-After` (or `409 Conflict` if the payload differs) without issuing a second `/settle`.
-3. If the facilitator returns non-terminal `settlement_pending`, persist the pending record (preserving `transaction` and `network`) and return `503 Service Unavailable` with `Retry-After` and the `PAYMENT-RESPONSE` header carrying `settlement_pending`. Return `409 Conflict` if a different payload arrives while pending. The client MUST reconcile or retry the identical payload rather than signing a new payment, and the server SHOULD reconcile the pending `transaction` before reporting a terminal failure.
-4. If the facilitator returns a terminal failure (`402`), release the `settling` lease so the client may submit a corrected payment before `timeoutSeconds`.
+1. If a stored payment has a different `PaymentPayload`, return `409 Conflict`. For an identical payload, return the following result without issuing another `/settle`, even after the stream closes:
+   - Settled: `200 OK` with the cached `PAYMENT-RESPONSE`.
+   - Still settling: `503 Service Unavailable` with `Retry-After`.
+   - Pending: `503 Service Unavailable` with `Retry-After` and the stored `PAYMENT-RESPONSE` carrying `settlement_pending`.
+2. Otherwise, if the stream is closed, unknown, or expired, return `404` or `410` without settling. For an open stream, claim only the active demand. Hold a `settling` lease that pauses `timeoutSeconds` until `/settle` completes.
+3. If the facilitator returns `settlement_pending`, persist the pending response, including `transaction` and `network`, and return the pending response described in step 1. The client MUST reconcile or retry the identical payload rather than signing a new payment. The server SHOULD reconcile the pending `transaction` before reporting a terminal failure.
+4. On terminal failure (`402`), release the `settling` lease so the client may submit a corrected payment while the demand remains active.
 
 ## Header and Event Summary
 
@@ -178,8 +183,8 @@ All transport SSE events use the `x402-` prefix to avoid colliding with applicat
 | Payment settled | `200` | Top-up settled (or exact retry of stored settlement); returns `PAYMENT-RESPONSE` |
 | Malformed request | `400` | Invalid headers, missing required `payment-identifier`, or undecodable payload |
 | Payment failed | `402` | Terminal verification or settlement refusal; returns failure `PAYMENT-RESPONSE` (or `PAYMENT-REQUIRED` if `PAYMENT-SIGNATURE` is missing) |
-| Stream gone | `404` or `410` | Stream closed, unknown, or timed out (checked after stored terminal results); server MUST NOT settle |
-| Conflict | `409` | `sequence` already settled under a different payload, or out of order; server MUST NOT settle |
+| Stream gone | `404` or `410` | Stream closed, unknown, or timed out with no settled, in-flight, or pending payment for this sequence; server MUST NOT settle |
+| Conflict | `409` | Different payload for a settled, in-flight, or pending payment, or out-of-order sequence; server MUST NOT settle |
 | Pending or transient failure | `503` | In-flight retry, facilitator `settlement_pending` (with `PAYMENT-RESPONSE`), or transient outage; include `Retry-After` |
 | Server error | `500` | Internal server error |
 
