@@ -196,11 +196,9 @@ def balance_capped_channel_ids(channels: list[Channel]) -> list[str]:
 def build_probe_claims(
     storage: ChannelStorage, channel_ids: list[str], run_started_at: int
 ) -> list[VoucherClaim]:
-    """Uncapped claims for rows that were capped at a cached balance earlier in this run.
+    """Uncapped claims for rows capped earlier in this run, so a later top-up is not stuck at balance == total_claimed.
 
-    A capped claim that succeeds leaves balance == total_claimed, which claim selection skips,
-    even if the onchain balance rose since the snapshot (for example after a top-up this process
-    never saw). Rows resynced from chain during the run are left alone.
+    Rows resynced since `run_started_at` are left alone.
     """
     out: list[VoucherClaim] = []
     for channel_id in channel_ids:
@@ -278,10 +276,9 @@ def _parse_optional_uint_number(channel_state: dict[str, Any], key: str) -> int 
 
 @dataclass
 class UnclaimableSync:
-    """Outcome of resyncing a row whose single claim failed simulation.
+    """Resync of one failed claim. `unavailable` means no usable onchain state.
 
-    `unavailable` means the response carried no usable onchain state. Otherwise `channel` is
-    the resynced row, or None when the stored row was newer than the snapshot or is missing.
+    `channel` is the written row, or None when the stored row is newer or missing.
     """
 
     unavailable: bool = False
@@ -296,10 +293,7 @@ def sync_unclaimable_channel(
     *,
     claim_started_at: int | None = None,
 ) -> UnclaimableSync:
-    """Write the onchain state returned with a failed single-claim simulation onto the row.
-
-    Claim selection then caps or skips the row on later runs.
-    """
+    """Write a failed claim's onchain snapshot onto the row so later runs cap or skip it."""
     if (
         isinstance(response.extra, dict)
         and "channelState" in response.extra
@@ -350,10 +344,9 @@ CLAIM_QUARANTINE_MS = 5 * 60 * 1000
 
 
 class ClaimQuarantine:
-    """Skips rows in claim runs for a while after a failed claim with nothing to resync from.
+    """Skip rows for a while after a claim failed with nothing to resync.
 
-    An entry lapses on expiry or when the row changes. Rows with a pending withdrawal are never
-    quarantined. Entries are in memory only, so a restart forgets them.
+    Entries lapse on expiry or row change, skip pending withdrawals, and live in memory only.
     """
 
     def __init__(self) -> None:
