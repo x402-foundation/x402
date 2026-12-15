@@ -214,6 +214,7 @@ export class x402HTTPClient {
     const ctx: PaymentResponseContext = {
       paymentPayload,
       requirements,
+      delivered: status >= 200 && status < 300,
       ...(settleResponse ? { settleResponse } : {}),
       ...(paymentRequired ? { paymentRequired } : {}),
     };
