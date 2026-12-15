@@ -102,6 +102,12 @@ describe("computeRequestFingerprint", () => {
     expect(a).toBe(b);
   });
 
+  it("does not cover the scheme-specific payload, so authorize and capture settles share a fingerprint", () => {
+    const authorize = basePayload();
+    const capture = { ...basePayload(), payload: { type: "capture", amount: "1000" } };
+    expect(computeRequestFingerprint(capture)).toBe(computeRequestFingerprint(authorize));
+  });
+
   it("changes when accepted.extra differs", () => {
     const changed = basePayload();
     changed.accepted.extra = { feeBps: 500 };
