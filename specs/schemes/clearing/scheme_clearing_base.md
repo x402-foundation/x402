@@ -213,7 +213,9 @@ encodeState(state)         // 104 bytes
 
 ## 5. Operator HTTP Endpoints
 
-Full operator endpoint schemas live in the [Base Micropayments HTTP API reference](https://sepolia.micropayments.base.org/docs/api.md). This specification targets single-endpoint (or gateway-routed) operator URLs; direct client-side multi-pod shard routing (`GET /v1/layout` and `421 misrouted`) is out of scope for this version. Clients and facilitators MUST use `https://` for remote operator endpoints (plaintext `http://` is permitted only for loopback `localhost`, `127.0.0.1`, or `[::1]` in local development) and MUST NOT follow HTTP redirects on operator requests.
+All operator paths below are relative to the deployment's `operatorUrl`. See the [Base Micropayments HTTP API reference](https://sepolia.micropayments.base.org/docs/api.md) for the full schemas.
+
+Clients and facilitators MUST use `https://` for remote operator endpoints (plaintext `http://` is permitted only for loopback `localhost`, `127.0.0.1`, or `[::1]` in local development) and MUST NOT follow HTTP redirects on operator requests.
 
 ### `GET /v1/epochs/current` (Client -> Operator)
 
