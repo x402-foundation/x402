@@ -110,7 +110,7 @@ The payer must approve Permit2 on the CEP-18 token once, before the first upto p
 - **Trusted speculative endpoint**: the simulation sends the speculative RPC endpoint (signer `SpeculativeRpcURLs`) a settle deploy signed by the facilitator, for the full permitted amount at verify and for the settlement amount at settle, with a 16-second TTL. The endpoint could broadcast it within that window: the payer would be charged, and the facilitator's own settle transaction would then revert with `permit2_invalid_nonce`. Configure only your own node or an endpoint you trust.
 - **Settlement**: the resource server may settle any amount from 0 up to the authorized maximum; a larger amount is rejected (`invalid_upto_casper_payload_settlement_exceeds_amount`).
 - **Access control**: expose `/settle` only to trusted resource servers. Anyone holding a copied `PAYMENT-SIGNATURE` header could settle for 0 (locking the authorization until its deadline) or for a tiny amount.
-- **Zero settlement**: submits no transaction. The authorization is blocked from replay until its `deadline`.
+- **Zero settlement**: submits no transaction and checks only the payload, bindings, signature and `amount <= permitted.amount`; the validity window, nonce, pause, allowance and balance are not checked, and no RPC call is made. The authorization is blocked from replay until its `deadline`.
 - **Deduplication**: keyed on (network, payer, nonce); a concurrent second settle returns `duplicate_settlement`.
 - **Confirmation**: a confirmation timeout returns `settlement_pending` with the transaction hash; the resource server's retry reconciles instead of broadcasting again.
 

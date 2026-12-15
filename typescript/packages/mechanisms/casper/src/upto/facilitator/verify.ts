@@ -117,6 +117,8 @@ export class SettlingAccountMismatchError extends Error {
 /**
  * Runs Phase 3 in spec order. At "settle" step 4 is replaced by
  * requirements.amount <= permitted.amount, and steps 8–10 use requirements.amount.
+ * A zero settlement stops after step 4: no funds move and nothing is submitted,
+ * so steps 5–10 do not apply and the chain is not read.
  *
  * @param deps - Scheme internals.
  * @param payload - Payment payload.
@@ -263,6 +265,9 @@ export async function verifyUpto(
     transferAmount: requiredAmount,
   };
 
+  // Zero settlement: no funds move and nothing is submitted, so steps 5–10 do not apply.
+  if (phase === "settle" && v.transferAmount === 0n) return { ok: true, verified: v };
+
   // 5–9. Chain state, read at one state root.
   let view: ChainView;
   try {
@@ -278,7 +283,8 @@ export async function verifyUpto(
   );
   if (chainFailure) return chainFailure;
 
-  // 10. Optional simulation of the exact settle call.
+  // 10. Simulate the exact settle call. The spec says SHOULD whenever a node
+  // serving speculative_exec is available, so it runs when one is configured.
   if (v.transferAmount > 0n) {
     const speculativeRpcUrl = deps.signer.getSpeculativeRpcUrl(network);
     if (speculativeRpcUrl) {
@@ -470,7 +476,9 @@ function checkChainView(
   if (view.nonceUsed) {
     return reject(ErrPermit2InvalidNonce, v.payer, "Permit2 nonce is already used");
   }
-  // A zero settlement submits nothing, so a pause cannot block it.
+  // Zero settlements return before the chain is read, so this only applies to a
+  // verify of an authorization with permitted.amount 0: it has nothing to pause,
+  // approve or fund.
   if (v.transferAmount === 0n) return undefined;
   if (view.paused) return reject(ErrPermit2Paused, v.payer, "Permit2 is paused");
   if (view.allowance < v.transferAmount) {

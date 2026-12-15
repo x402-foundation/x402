@@ -77,6 +77,8 @@ func decodeAddress(s string) ([33]byte, error) {
 
 // verify runs Phase 3 in spec order. At phaseSettle step 4 is replaced by
 // requirements.Amount <= permitted.amount, and steps 8–10 use requirements.Amount.
+// A zero settlement stops after step 4: no funds move and nothing is submitted,
+// so steps 5–10 do not apply and the chain is not read.
 func (f *UptoCasperScheme) verify(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -150,6 +152,11 @@ func (f *UptoCasperScheme) verify(
 	}
 	v.transferAmount = requiredAmount
 
+	// Zero settlement: no funds move and nothing is submitted, so steps 5–10 do not apply.
+	if phase == phaseSettle && v.transferAmount.Sign() == 0 {
+		return v, nil
+	}
+
 	// 5–9. Chain state, read at one state root.
 	view, err := f.chainReader(ctx, networkCfg.RPCURL, contracts, strings.ToLower(requirements.Asset), v.from, v.nonce)
 	if err != nil {
@@ -159,7 +166,8 @@ func (f *UptoCasperScheme) verify(
 		return nil, err
 	}
 
-	// 10. Optional simulation of the exact settle call.
+	// 10. Simulate the exact settle call. The spec says SHOULD whenever a node
+	// serving speculative_exec is available, so it runs when one is configured.
 	if v.transferAmount.Sign() > 0 {
 		if url := f.signer.GetSpeculativeRpcUrl(network); url != "" {
 			if err := f.simulateSettle(ctx, v, url); err != nil {
@@ -288,7 +296,9 @@ func (f *UptoCasperScheme) checkChainView(view chainView, v *verified, maxTimeou
 	if view.NonceUsed {
 		return x402.NewVerifyError(ErrPermit2InvalidNonce, v.payer, "Permit2 nonce is already used")
 	}
-	// A zero settlement submits nothing, so a pause cannot block it.
+	// Zero settlements return before the chain is read, so this only applies to a
+	// verify of an authorization with permitted.amount 0: it has nothing to pause,
+	// approve or fund.
 	if v.transferAmount.Sign() == 0 {
 		return nil
 	}

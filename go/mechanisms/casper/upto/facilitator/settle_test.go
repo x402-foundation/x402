@@ -130,12 +130,37 @@ func TestSettle_ZeroThenReplay(t *testing.T) {
 	requireSettleReason(t, err, ErrDuplicateSettlement)
 	assert.Equal(t, 0, f.signer.putCalls)
 
-	// Verify accepts on chain time up to a few seconds before the deadline, so
-	// the entry must outlive deadline+1 plus the settlement TTL.
+	// A zero settlement checks no time window, so the entry alone blocks the
+	// authorization: it is kept until deadline + SettlementTTL, which also
+	// covers chain time lagging the wall clock for a nonzero retry.
 	deadline := int64(f.u64(t, f.auth()["deadline"].(string)))
 	clock = time.Unix(deadline+1, 0).Add(time.Second)
 	_, err = f.scheme.Settle(context.Background(), f.payload, f.requirements, nil)
 	requireSettleReason(t, err, ErrDuplicateSettlement)
+	assert.Equal(t, 0, f.signer.putCalls)
+	assert.Empty(t, f.readerCalls)
+}
+
+// A zero settlement checks no time window, so an expired authorization still
+// settles for zero on a cache that has never seen it.
+func TestSettle_ZeroExpiredOnFreshCache(t *testing.T) {
+	f := newEd25519Fixture(t)
+	deadline := int64(f.u64(t, f.auth()["deadline"].(string)))
+	clock := time.Unix(deadline, 0).Add(casper.SettlementTTL + time.Second)
+	f.scheme.settlementCache = casper.NewSettlementCacheWithClock(func() time.Time { return clock })
+	f.requirements.Amount = "0"
+	f.view.ChainTime = uint64(clock.Unix())
+
+	resp, err := f.scheme.Settle(context.Background(), f.payload, f.requirements, nil)
+	require.NoError(t, err)
+	assert.Equal(t, &x402.SettleResponse{
+		Success:     true,
+		Transaction: "",
+		Network:     testNetwork,
+		Payer:       f.payerAddress,
+		Amount:      "0",
+	}, resp)
+	assert.Empty(t, f.readerCalls)
 	assert.Equal(t, 0, f.signer.putCalls)
 }
 

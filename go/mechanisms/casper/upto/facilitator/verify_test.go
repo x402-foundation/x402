@@ -505,31 +505,113 @@ func TestVerifySettlePhase(t *testing.T) {
 		_, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
 		requireReason(t, err, ErrPermit2AllowanceRequired)
 	})
-	t.Run("zero settlement skips allowance, balance and simulation", func(t *testing.T) {
+	zeroSettle := func(t *testing.T) *fixture {
 		f := newEd25519Fixture(t)
 		f.requirements.Amount = "0"
+		return f
+	}
+	t.Run("zero settlement skips every chain check", func(t *testing.T) {
+		f := zeroSettle(t)
 		f.view.Allowance = big.NewInt(0)
 		f.view.Balance = big.NewInt(0)
 		f.signer.speculativeRpcURL = "http://127.0.0.1:1/rpc"
 		v, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
 		require.NoError(t, err)
 		assert.Equal(t, 0, v.transferAmount.Sign())
+		assert.Empty(t, f.readerCalls)
 		assert.Nil(t, f.signer.capturedDeploy)
 	})
 	t.Run("zero settlement ignores a paused Permit2", func(t *testing.T) {
-		f := newEd25519Fixture(t)
-		f.requirements.Amount = "0"
+		f := zeroSettle(t)
 		f.view.Paused = true
 		_, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
 		require.NoError(t, err)
 	})
-	t.Run("zero settlement still rejects a used nonce", func(t *testing.T) {
+
+	accepted := []struct {
+		name   string
+		change func(*testing.T, *fixture)
+	}{
+		{"a used nonce", func(_ *testing.T, f *fixture) { f.view.NonceUsed = true }},
+		{"chain time after deadline", func(t *testing.T, f *fixture) {
+			f.view.ChainTime = f.u64(t, f.auth()["deadline"].(string)) + 1
+		}},
+		{"chain time before validAfter", func(t *testing.T, f *fixture) {
+			f.view.ChainTime = f.u64(t, f.witness()["validAfter"].(string)) - 1
+		}},
+		{"a deadline beyond maxTimeoutSeconds plus skew", func(_ *testing.T, f *fixture) { f.requirements.MaxTimeoutSeconds = 10 }},
+		{"a failing chain read", func(_ *testing.T, f *fixture) { f.viewErr = errors.New("rpc down") }},
+	}
+	for _, test := range accepted {
+		t.Run("zero settlement accepts "+test.name, func(t *testing.T) {
+			f := zeroSettle(t)
+			test.change(t, f)
+			_, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
+			require.NoError(t, err)
+			assert.Empty(t, f.readerCalls)
+		})
+	}
+
+	rejected := []struct {
+		name   string
+		change func(*fixture)
+		reason string
+	}{
+		{"a bad signature", func(f *fixture) { f.auth()["nonce"] = "7" }, ErrPermit2InvalidSignature},
+		{"a witness.facilitator mismatch", func(f *fixture) {
+			f.requirements.Extra = map[string]interface{}{"facilitatorAddress": "00" + strings.Repeat("ab", 32)}
+		}, ErrFacilitatorMismatch},
+		{"a wrong payTo", func(f *fixture) { f.requirements.PayTo = "00" + strings.Repeat("ab", 32) }, ErrPermit2RecipientMismatch},
+	}
+	for _, test := range rejected {
+		t.Run("zero settlement still rejects "+test.name, func(t *testing.T) {
+			f := zeroSettle(t)
+			test.change(f)
+			_, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
+			requireReason(t, err, test.reason)
+			assert.Empty(t, f.readerCalls)
+		})
+	}
+}
+
+// A verify of an authorization for 0 is not a zero settlement: it still reads
+// chain state and checks the time window and nonce.
+func TestVerify_ZeroAuthorization(t *testing.T) {
+	zeroAuthorization := func(t *testing.T) *fixture {
 		f := newEd25519Fixture(t)
+		f.permitted()["amount"] = "0"
 		f.requirements.Amount = "0"
-		f.view.NonceUsed = true
-		_, err := f.scheme.verify(context.Background(), f.payload, f.requirements, phaseSettle)
-		requireReason(t, err, ErrPermit2InvalidNonce)
+		f.payload.Accepted.Amount = "0"
+		return resign(t, f)
+	}
+	t.Run("reads chain state and skips pause, allowance and balance", func(t *testing.T) {
+		f := zeroAuthorization(t)
+		f.view.Paused = true
+		f.view.Allowance = big.NewInt(0)
+		f.view.Balance = big.NewInt(0)
+		_, err := f.scheme.Verify(context.Background(), f.payload, f.requirements, nil)
+		require.NoError(t, err)
+		assert.Len(t, f.readerCalls, 1)
 	})
+	tests := []struct {
+		name   string
+		change func(*testing.T, *fixture)
+		reason string
+	}{
+		{"a used nonce", func(_ *testing.T, f *fixture) { f.view.NonceUsed = true }, ErrPermit2InvalidNonce},
+		{"chain time after deadline", func(t *testing.T, f *fixture) {
+			f.view.ChainTime = f.u64(t, f.auth()["deadline"].(string)) + 1
+		}, ErrPermit2DeadlineExpired},
+		{"a failing chain read", func(_ *testing.T, f *fixture) { f.viewErr = errors.New("rpc down") }, ErrPreflightFailed},
+	}
+	for _, test := range tests {
+		t.Run("still rejects "+test.name, func(t *testing.T) {
+			f := zeroAuthorization(t)
+			test.change(t, f)
+			_, err := f.scheme.Verify(context.Background(), f.payload, f.requirements, nil)
+			requireReason(t, err, test.reason)
+		})
+	}
 }
 
 func speculativeServer(t *testing.T, errorMessage string, effects string) *httptest.Server {

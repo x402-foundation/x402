@@ -227,12 +227,31 @@ describe("upto facilitator settle", () => {
     expect(clock).toBeLessThan(deadlineMs);
     expectFailure(await settle(f), errors.ErrDuplicateSettlement);
 
-    // Verify judges the deadline on chain time, which can lag the wall clock,
-    // so the entry outlives deadline + 1 by the settlement TTL.
+    // A zero settlement checks no time window, so the entry alone blocks the
+    // authorization: it is kept until deadline + the settlement TTL, which also
+    // covers chain time lagging the wall clock for a nonzero retry.
     clock = deadlineMs + 2000;
     expectFailure(await settle(f), errors.ErrDuplicateSettlement);
     expect(f.signer.putTransaction).not.toHaveBeenCalled();
-    expect(f.reader).toHaveBeenCalledTimes(1);
+    expect(f.reader).not.toHaveBeenCalled();
+  });
+
+  it("settles an already expired authorization for zero on a fresh cache", async () => {
+    let clock = NOW_MS;
+    const f = await newFixture({ settlementCache: new SettlementCache(() => clock) });
+    f.requirements.amount = "0";
+    clock = Number(auth(f).deadline) * 1000 + SETTLEMENT_TTL_MS + 1000;
+    f.view.chainTime = BigInt(clock / 1000);
+
+    expect(await settle(f)).toEqual({
+      success: true,
+      transaction: "",
+      network: NETWORK,
+      payer: f.payer,
+      amount: "0",
+    });
+    expect(f.reader).not.toHaveBeenCalled();
+    expect(f.signer.putTransaction).not.toHaveBeenCalled();
   });
 
   it("maps an executed revert, reports the hash and releases the authorization", async () => {

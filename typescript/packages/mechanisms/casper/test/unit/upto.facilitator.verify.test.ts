@@ -567,31 +567,112 @@ describe("upto facilitator verify", () => {
       await expectSettleReason(f, errors.ErrPermit2AllowanceRequired);
     });
 
-    it("skips allowance, balance and simulation for a zero settlement", async () => {
+    /**
+     * Builds a fixture settling zero.
+     *
+     * @returns Fixture.
+     */
+    async function zeroSettle() {
       const f = await newFixture();
       f.requirements.amount = "0";
+      return f;
+    }
+
+    it("skips every chain check for a zero settlement", async () => {
+      const f = await zeroSettle();
       f.view.allowance = 0n;
       f.view.balance = 0n;
       f.signer.getSpeculativeRpcUrl.mockReturnValue(SPECULATIVE_URL);
       const result = await runVerifyUpto(f, "settle");
       expect(result.ok && result.verified.transferAmount).toBe(0n);
+      expect(f.reader).not.toHaveBeenCalled();
       expect(speculativeExec).not.toHaveBeenCalled();
       expect(f.signer.signTransaction).not.toHaveBeenCalled();
     });
 
     it("ignores a paused Permit2 for a zero settlement", async () => {
-      const f = await newFixture();
-      f.requirements.amount = "0";
+      const f = await zeroSettle();
       f.view.paused = true;
       const result = await runVerifyUpto(f, "settle");
       expect(result.ok).toBe(true);
     });
 
-    it("still rejects a used nonce for a zero settlement", async () => {
+    it.each<[string, (f: Fixture) => void]>([
+      ["a used nonce", f => (f.view.nonceUsed = true)],
+      ["chain time after deadline", f => (f.view.chainTime = BigInt(auth(f).deadline) + 1n)],
+      [
+        "chain time before validAfter",
+        f => (f.view.chainTime = BigInt(auth(f).witness.validAfter) - 1n),
+      ],
+      [
+        "a deadline beyond maxTimeoutSeconds plus skew",
+        f => (f.requirements.maxTimeoutSeconds = 10),
+      ],
+      ["a failing chain read", f => (f.viewErr = new Error("rpc down"))],
+    ])("accepts a zero settlement despite %s", async (_name, change) => {
+      const f = await zeroSettle();
+      change(f);
+      const result = await runVerifyUpto(f, "settle");
+      expect(result.ok, result.ok ? "" : result.response.invalidMessage).toBe(true);
+      expect(f.reader).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, (f: Fixture) => void, string]>([
+      ["a bad signature", f => (auth(f).nonce = "7"), errors.ErrPermit2InvalidSignature],
+      [
+        "a witness.facilitator mismatch",
+        f => (f.requirements.extra = { facilitatorAddress: OTHER_ADDRESS }),
+        errors.ErrFacilitatorMismatch,
+      ],
+      [
+        "a wrong payTo",
+        f => (f.requirements.payTo = "00" + "ab".repeat(32)),
+        errors.ErrPermit2RecipientMismatch,
+      ],
+    ])("still rejects a zero settlement with %s", async (_name, change, reason) => {
+      const f = await zeroSettle();
+      change(f);
+      await expectSettleReason(f, reason);
+      expect(f.reader).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("verify of a zero authorization", () => {
+    /**
+     * Builds a fixture whose authorization and requirements are both for 0.
+     *
+     * @returns Fixture.
+     */
+    async function zeroAuthorization() {
       const f = await newFixture();
+      auth(f).permitted.amount = "0";
       f.requirements.amount = "0";
-      f.view.nonceUsed = true;
-      await expectSettleReason(f, errors.ErrPermit2InvalidNonce);
+      f.payload.accepted.amount = "0";
+      resign(f);
+      return f;
+    }
+
+    it("still reads chain state and skips pause, allowance and balance", async () => {
+      const f = await zeroAuthorization();
+      f.view.paused = true;
+      f.view.allowance = 0n;
+      f.view.balance = 0n;
+      await expectValid(f);
+      expect(f.reader).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, (f: Fixture) => void, string]>([
+      ["a used nonce", f => (f.view.nonceUsed = true), errors.ErrPermit2InvalidNonce],
+      [
+        "chain time after deadline",
+        f => (f.view.chainTime = BigInt(auth(f).deadline) + 1n),
+        errors.ErrPermit2DeadlineExpired,
+      ],
+      ["a failing chain read", f => (f.viewErr = new Error("rpc down")), errors.ErrPreflightFailed],
+    ])("still rejects %s", async (_name, change, reason) => {
+      const f = await zeroAuthorization();
+      change(f);
+      await expectReason(f, reason);
     });
   });
 
