@@ -11,10 +11,6 @@
  *
  * Fingerprinting these specific terms, rather than the full signed payload,
  * matters because a byte-level payload hash only recognizes an exact retry.
- * It cannot tell a routine retry apart from a new request that happens to
- * reuse the same `id` with a different amount, payTo, or asset, since none
- * of those fields individually change the signature bytes most schemes
- * place in the payload.
  */
 
 import { createHash } from "crypto";

@@ -606,6 +606,8 @@ const fingerprint = computeRequestFingerprint(paymentPayload, {
 
 `accepted.extra` is included because this SDK already treats `extra` as part of the binding payment terms (see `paymentRequirementsMatchAccepted`). Pass any scheme-regenerated `extra` keys (such as a fresh nonce) as `dynamicExtraFields` so they don't force a false mismatch on an otherwise-identical request.
 
+The fingerprint covers `accepted` and the resource, not the scheme-specific `payload`. A scheme that settles one payment in several calls under one ID, such as EVM auth-capture escrow (authorize, then capture), therefore gets the same fingerprint for each call, and `isRequestBindingConflict` returns `false` between them. Do not answer the later call from a cached response keyed only by the ID.
+
 #### `isRequestBindingConflict(storedFingerprint, currentFingerprint)`
 
 Compares the fingerprint stored for a payment ID against the fingerprint of an incoming request reusing that same ID. Returns `true` when the ID is being reused for a different operation — respond with `409 Conflict` instead of a cached response or a second execution — and `false` when it is safe to serve the cache.
