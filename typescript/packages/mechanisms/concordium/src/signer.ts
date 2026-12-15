@@ -244,6 +244,7 @@ function createFacilitatorSigner(
 /**
  * Polls block item status until the transaction is finalized or the deadline passes.
  * RPC NOT_FOUND means the node has not indexed the transaction yet.
+ * A finalized status is returned even if it arrives after the deadline.
  *
  * @param grpcClient - Node gRPC client
  * @param hash - Transaction hash
@@ -259,7 +260,7 @@ async function readBlockItemStatus(
   const deadline = Date.now() + timeoutMs;
   let latest: BlockItemStatus | undefined;
 
-  for (;;) {
+  do {
     try {
       const status = await grpcClient.getBlockItemStatus(hash);
       if (!status) {
@@ -277,15 +278,17 @@ async function readBlockItemStatus(
 
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      if (latest) {
-        return latest;
-      }
-      throw new Error(`Transaction ${txHash} finalization timed out`);
+      break;
     }
     await new Promise(resolve => {
       setTimeout(resolve, Math.min(BLOCK_ITEM_STATUS_POLL_MS, remaining));
     });
+  } while (Date.now() < deadline);
+
+  if (latest) {
+    return latest;
   }
+  throw new Error(`Transaction ${txHash} finalization timed out`);
 }
 
 /**

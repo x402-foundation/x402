@@ -499,17 +499,87 @@ describe("Concordium Signer", () => {
     });
 
     it("fails settle with a timeout when NOT_FOUND lasts until the deadline", async () => {
-      mockGrpcClient.getBlockItemStatus.mockRejectedValue(transactionNotFound());
-
-      const result = await settleTransfer(40);
-
-      expect(result).toMatchObject({
-        success: false,
-        transaction: TX_HASH,
-        payer: SENDER_ADDRESS,
-        errorReason: `finalization_failed: Transaction ${TX_HASH} finalization timed out`,
+      vi.useFakeTimers();
+      const deadline = Date.now() + 450;
+      const startedAt: number[] = [];
+      mockGrpcClient.getBlockItemStatus.mockImplementation(() => {
+        startedAt.push(Date.now());
+        return Promise.reject(transactionNotFound());
       });
-      expect(mockGrpcClient.getBlockItemStatus.mock.calls.length).toBeGreaterThan(1);
+
+      try {
+        const pending = settleTransfer(450);
+        await vi.runAllTimersAsync();
+        const result = await pending;
+
+        expect(result).toMatchObject({
+          success: false,
+          transaction: TX_HASH,
+          payer: SENDER_ADDRESS,
+          errorReason: `finalization_failed: Transaction ${TX_HASH} finalization timed out`,
+        });
+        expect(startedAt.length).toBeGreaterThan(1);
+        for (const started of startedAt) {
+          expect(started).toBeLessThan(deadline);
+        }
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not read block item status again when the wait lands on the deadline", async () => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const startedAt: number[] = [];
+      mockGrpcClient.getBlockItemStatus.mockImplementation(() => {
+        startedAt.push(Date.now());
+        return Promise.reject(transactionNotFound());
+      });
+
+      try {
+        const pending = settleTransfer(20);
+        await vi.advanceTimersByTimeAsync(20);
+        const result = await pending;
+
+        expect(result).toMatchObject({
+          success: false,
+          errorReason: `finalization_failed: Transaction ${TX_HASH} finalization timed out`,
+        });
+        expect(startedAt).toEqual([start]);
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("settles when a finalized status arrives after the timeout", async () => {
+      vi.useFakeTimers();
+      let resolveStatus: (status: ReturnType<typeof finalizedTransferStatus>) => void = () =>
+        undefined;
+      mockGrpcClient.getBlockItemStatus.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveStatus = resolve;
+          }),
+      );
+
+      try {
+        const pending = settleTransfer(20);
+        await vi.advanceTimersByTimeAsync(21);
+        resolveStatus(finalizedTransferStatus());
+        const result = await pending;
+
+        expect(result).toEqual({
+          success: true,
+          network: CONCORDIUM_TESTNET_CAIP2,
+          transaction: TX_HASH,
+          payer: SENDER_ADDRESS,
+        });
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+        vi.useRealTimers();
+      }
     });
 
     it("fails settle immediately when status returns an error other than NOT_FOUND", async () => {
