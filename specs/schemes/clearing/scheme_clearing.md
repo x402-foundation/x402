@@ -80,3 +80,11 @@ Facilitators MUST return these canonical error codes in `VerifyResponse.invalidR
 ## Network Implementations
 
 - [Base (`eip155:8453`, `eip155:84532`)](./scheme_clearing_base.md)
+
+---
+
+## Version History
+
+| Revision | Date | Changes | Authors |
+| -------- | ---- | ------- | ------- |
+| [#4619](https://github.com/x402-foundation/x402/pull/4619) | 2026-12-11 | Initial draft | @patnir |
