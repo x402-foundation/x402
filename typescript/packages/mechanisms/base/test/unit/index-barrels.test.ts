@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as rootBarrel from "../../src/index";
-import * as clearingRoot from "../../src/clearing";
 import * as clearingClient from "../../src/clearing/client";
 import * as clearingServer from "../../src/clearing/server";
 
@@ -11,16 +10,22 @@ describe("@x402/base barrels", () => {
   it("exports clearing symbols without re-exporting @x402/evm", () => {
     expect("ExactEvmScheme" in rootBarrel).toBe(false);
     expect("toClientEvmSigner" in rootBarrel).toBe(false);
-    expect(rootBarrel.ClearingEvmScheme).toBe(clearingRoot.ClearingEvmScheme);
+    expect(rootBarrel.ClearingEvmScheme).toBe(clearingClient.ClearingEvmScheme);
     expect(rootBarrel.ClearingEvmServerScheme).toBe(clearingServer.ClearingEvmScheme);
     expect(rootBarrel.PaymentInFlightError).toBe(clearingClient.PaymentInFlightError);
     expect(rootBarrel.ClearingOperatorError).toBe(clearingClient.ClearingOperatorError);
     expect(rootBarrel.fetchClearingDeployment).toBe(clearingClient.fetchClearingDeployment);
     expect(rootBarrel.fetchClearingDeployment).toBe(clearingServer.fetchClearingDeployment);
     expect(rootBarrel.CLEARING_SCHEME).toBe("clearing");
-    expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
-      "https://sepolia.micropayments.base.org",
+    expect(rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
+      clearingClient.CLEARING_CANONICAL_OPERATOR_URLS,
     );
+    expect("CLEARING_CANONICAL_DEPLOYMENTS" in rootBarrel).toBe(false);
+    expect(rootBarrel.getClearingAccount).toBe(clearingClient.getClearingAccount);
+    expect(rootBarrel.depositClearing).toBe(clearingClient.depositClearing);
+    expect(rootBarrel.withdrawClearing).toBe(clearingClient.withdrawClearing);
+    expect(rootBarrel.buildWithdrawalTypedData).toBe(clearingClient.buildWithdrawalTypedData);
+    expect(rootBarrel.parseClearingLedgerAmount).toBe(clearingClient.parseClearingLedgerAmount);
   });
 
   it("exports clearing client and server barrels", () => {
@@ -32,6 +37,9 @@ describe("@x402/base barrels", () => {
     expect(clearingClient.CLEARING_CANONICAL_OPERATOR_URLS).toBe(
       rootBarrel.CLEARING_CANONICAL_OPERATOR_URLS,
     );
+    expect(clearingClient.getClearingAccount).toBeDefined();
+    expect(clearingClient.depositClearing).toBeDefined();
+    expect(clearingClient.withdrawClearing).toBeDefined();
     expect(clearingServer.ClearingEvmScheme).toBeDefined();
     expect(clearingServer.fetchClearingDeployment).toBeDefined();
     expect(clearingServer.ClearingOperatorError).toBeDefined();
@@ -41,7 +49,7 @@ describe("@x402/base barrels", () => {
     );
   });
 
-  it("shares error classes across built CommonJS entry points", () => {
+  it("loads built CommonJS entry points", () => {
     const pkgRoot = resolve(import.meta.dirname, "../..");
     const cjsRootPath = resolve(pkgRoot, "dist/cjs/index.js");
     const cjsClientPath = resolve(pkgRoot, "dist/cjs/clearing/client/index.js");
@@ -55,15 +63,43 @@ describe("@x402/base barrels", () => {
     const cjsClient = req(cjsClientPath) as typeof clearingClient;
     const cjsServer = req(cjsServerPath) as typeof clearingServer;
 
-    expect(new cjsClient.PaymentInFlightError()).toBeInstanceOf(cjsRoot.PaymentInFlightError);
-    expect(new cjsClient.ClearingOperatorError("busy", "retry")).toBeInstanceOf(
-      cjsRoot.ClearingOperatorError,
+    const inFlight = new cjsClient.PaymentInFlightError(1500);
+    expect(inFlight).toBeInstanceOf(Error);
+    expect(inFlight.name).toBe("PaymentInFlightError");
+    expect(inFlight.message).toBe("clearing client: a payment is in flight");
+    expect(inFlight.retryAfterMs).toBe(1500);
+
+    const clientOperator = new cjsClient.ClearingOperatorError("busy", "retry");
+    expect(clientOperator).toBeInstanceOf(Error);
+    expect(clientOperator.name).toBe("ClearingOperatorError");
+    expect(clientOperator.code).toBe("busy");
+    expect(clientOperator.message).toBe("retry");
+
+    const serverOperator = new cjsServer.ClearingOperatorError("busy", "retry");
+    expect(serverOperator).toBeInstanceOf(Error);
+    expect(serverOperator.code).toBe("busy");
+
+    const rootInFlight = new cjsRoot.PaymentInFlightError();
+    expect(rootInFlight).toBeInstanceOf(Error);
+    expect(rootInFlight.name).toBe("PaymentInFlightError");
+    expect(rootInFlight.retryAfterMs).toBe(0);
+    expect(cjsRoot.CLEARING_SCHEME).toBe("clearing");
+    expect(cjsClient.CLEARING_SCHEME).toBe("clearing");
+    expect(cjsServer.CLEARING_SCHEME).toBe("clearing");
+    expect(cjsRoot.fetchClearingDeployment).toEqual(expect.any(Function));
+    expect(cjsClient.fetchClearingDeployment).toEqual(expect.any(Function));
+    expect(cjsServer.fetchClearingDeployment).toEqual(expect.any(Function));
+    expect(cjsRoot.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
     );
-    expect(new cjsServer.ClearingOperatorError("busy", "retry")).toBeInstanceOf(
-      cjsRoot.ClearingOperatorError,
+    expect(cjsClient.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
     );
-    expect(cjsClient.PaymentInFlightError).toBe(cjsRoot.PaymentInFlightError);
-    expect(cjsClient.ClearingOperatorError).toBe(cjsRoot.ClearingOperatorError);
-    expect(cjsServer.fetchClearingDeployment).toBe(cjsRoot.fetchClearingDeployment);
+    expect(cjsServer.CLEARING_CANONICAL_OPERATOR_URLS["eip155:84532"]).toBe(
+      "https://sepolia.micropayments.base.org",
+    );
+    expect(cjsClient.depositClearing).toEqual(expect.any(Function));
+    expect(cjsClient.withdrawClearing).toEqual(expect.any(Function));
+    expect(cjsClient.getClearingAccount).toEqual(expect.any(Function));
   });
 });

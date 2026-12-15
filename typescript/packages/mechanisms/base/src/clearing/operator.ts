@@ -1,17 +1,25 @@
 import type { Network } from "@x402/core/types";
 import {
+  CLEARING_ACCOUNTS_PATH,
   CLEARING_CANONICAL_OPERATOR_URLS,
+  CLEARING_CURRENT_EPOCH_PATH,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_DEPLOYMENT_PATH,
-  CLEARING_KEY_HEADER,
+  CLEARING_EPOCHS_PATH,
   CLEARING_MAX_RESPONSE_BYTES,
   CLEARING_MAX_TIMEOUT_MS,
   CLEARING_PREPARE_PATH,
   CLEARING_REFUSAL_HEADER,
+  CLEARING_WITHDRAWALS_PATH,
 } from "./constants";
 import { deploymentChainId, deploymentId, validateDeployment } from "./signature";
 import {
+  type ClearingAccountView,
   type ClearingCredit,
+  type ClearingPayout,
+  type ClearingWithdrawal,
+  type ClearingWithdrawalRequest,
+  type CurrentEpochResponse,
   type FeeQuote,
   type PrepareResponse,
   type PrepareTypedData,
@@ -21,13 +29,17 @@ import {
   type ResolvedClearingDeployment,
   isRecord,
   normalizeOperatorUrl,
+  parseAccountViewResponse,
   parseBytes32,
   parseCanonicalSignature,
   parseCredit,
+  parseCurrentEpochResponse,
   parseEntry,
+  parsePayoutResponse,
   parseState,
   parseStrictAddress,
   parseU64String,
+  parseWithdrawalResponse,
 } from "./types";
 
 const REFUSAL_CODE_RE = /^[a-z0-9_.-]{1,64}$/i;
@@ -36,8 +48,6 @@ const REFUSAL_CODE_RE = /^[a-z0-9_.-]{1,64}$/i;
 export interface FetchClearingDeploymentOptions {
   /** Optional operator base URL override (defaults to `CLEARING_CANONICAL_OPERATOR_URLS[network]`). */
   operatorUrl?: string;
-  /** Optional access key (or async supplier) sent as `Micropayments-Key`. */
-  accessKey?: string | (() => string | Promise<string>);
   /** Optional custom `fetch` implementation. Defaults to `globalThis.fetch`. */
   fetch?: typeof globalThis.fetch;
   /** Optional AbortSignal to cancel the request. */
@@ -206,43 +216,17 @@ function parseRefusal(status: number, headers: Headers, text: string): ClearingO
 }
 
 /**
- * Resolves an optional static or dynamic access key.
- *
- * @param accessKey - Static key string or async getter
- * @returns Non-empty key string, or undefined
- */
-async function resolveAccessKey(
-  accessKey?: string | (() => string | Promise<string>),
-): Promise<string | undefined> {
-  if (!accessKey) {
-    return undefined;
-  }
-  let value: unknown;
-  try {
-    value = typeof accessKey === "function" ? await accessKey() : accessKey;
-  } catch {
-    throw new ClearingOperatorError("transport_error", "operator: access key supplier failed");
-  }
-  if (typeof value !== "string") {
-    throw new ClearingOperatorError(
-      "transport_error",
-      "operator: access key must resolve to a string",
-    );
-  }
-  return value.length > 0 ? value : undefined;
-}
-
-/**
  * Sends a single non-redirecting JSON HTTP request to the operator and parses the response JSON.
  *
  * @param url - Full request URL
  * @param options - Request options
  * @param options.method - HTTP method
  * @param options.body - Optional JSON body string
- * @param options.accessKey - Optional access key or supplier
  * @param options.fetchFn - Fetch implementation
  * @param options.timeoutMs - Request timeout in milliseconds
  * @param options.signal - Optional AbortSignal
+ * @param options.acceptedStatuses - Accepted HTTP success status codes (default `[200]`)
+ * @param options.parseUnmarkedRefusal - Parse JSON `{ error: { code } }` even without `Micropayments-Refusal` header
  * @returns Parsed JSON body
  */
 async function sendOperatorJson(
@@ -250,19 +234,16 @@ async function sendOperatorJson(
   options: {
     method: "GET" | "POST";
     body?: string;
-    accessKey?: string | (() => string | Promise<string>);
     fetchFn: typeof globalThis.fetch;
     timeoutMs: number;
     signal?: AbortSignal;
+    acceptedStatuses?: readonly number[];
+    parseUnmarkedRefusal?: boolean;
   },
 ): Promise<unknown> {
   const headers: Record<string, string> = {};
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
-  }
-  const key = await resolveAccessKey(options.accessKey);
-  if (key) {
-    headers[CLEARING_KEY_HEADER] = key;
   }
 
   const fetchFn = options.fetchFn;
@@ -279,7 +260,7 @@ async function sendOperatorJson(
     throw new ClearingOperatorError("transport_error", "operator: transport request failed");
   }
 
-  // Never follow redirects so credentials and signed payment bodies reach only the pinned origin.
+  // Never follow redirects so signed payment bodies reach only the pinned origin.
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     await response.body?.cancel().catch(() => undefined);
     throw new ClearingOperatorError(
@@ -289,8 +270,10 @@ async function sendOperatorJson(
     );
   }
 
+  const acceptedStatuses = options.acceptedStatuses ?? [200];
+  const isOk = acceptedStatuses.includes(response.status);
   const refused = response.headers.get(CLEARING_REFUSAL_HEADER)?.trim().toLowerCase() === "true";
-  if (response.status !== 200 && !refused) {
+  if (!isOk && !refused && !options.parseUnmarkedRefusal) {
     await response.body?.cancel().catch(() => undefined);
     throw new ClearingOperatorError(
       "gateway_error",
@@ -300,8 +283,16 @@ async function sendOperatorJson(
   }
 
   const text = await readBoundedText(response, CLEARING_MAX_RESPONSE_BYTES);
-  if (response.status !== 200) {
-    throw parseRefusal(response.status, response.headers, text);
+  if (!isOk) {
+    const parsedError = parseRefusal(response.status, response.headers, text);
+    if (!refused && parsedError.code === "malformed_response") {
+      throw new ClearingOperatorError(
+        "gateway_error",
+        `operator gateway error: HTTP ${response.status}`,
+        { status: response.status },
+      );
+    }
+    throw parsedError;
   }
 
   try {
@@ -446,19 +437,16 @@ export function parsePrepareResponse(raw: unknown): PrepareResponse {
  * @param timeoutMs - Candidate timeout in milliseconds
  * @returns True when `timeoutMs` is an integer in `[1, 2_147_483_647]`
  */
-function isValidTimeoutMs(timeoutMs: number): boolean {
+export function isValidTimeoutMs(timeoutMs: number): boolean {
   return Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= CLEARING_MAX_TIMEOUT_MS;
 }
 
 /**
- * Fetches and verifies clearing deployment parameters from an operator's `GET /v1/deployment`.
- * Defaults to the network's canonical operator URL in `CLEARING_CANONICAL_OPERATOR_URLS` unless
- * `options.operatorUrl` overrides it (for dev/staging environments). Verifies `chainId` matches
- * `network`, rejects zero or invalid `genesisEpoch` when present, ignores unknown fields, and
- * verifies `deploymentId == SHA-256(chainId || settlement || salt)`.
+ * Loads `GET /v1/deployment` and checks chain id, deployment id, and optional genesis epoch.
+ * Uses the canonical operator URL unless `options.operatorUrl` overrides it.
  *
  * @param network - Expected CAIP-2 EVM network identifier (e.g. `eip155:84532`)
- * @param options - Optional operator URL override, access key, fetch implementation, timeout, and abort signal
+ * @param options - Optional operator URL override, fetch implementation, timeout, and abort signal
  * @returns Verified `ResolvedClearingDeployment`
  */
 export async function fetchClearingDeployment(
@@ -481,7 +469,6 @@ export async function fetchClearingDeployment(
   const fetchFn = options?.fetch ?? defaultFetch;
   const raw = await sendOperatorJson(`${baseUrl}${CLEARING_DEPLOYMENT_PATH}`, {
     method: "GET",
-    accessKey: options?.accessKey,
     fetchFn,
     timeoutMs,
     signal: options?.signal,
@@ -513,12 +500,26 @@ export async function fetchClearingDeployment(
     if (raw.feeAccount == null) {
       throw new Error("feeAccount is required");
     }
+    let epochSeconds: number | undefined;
+    if (raw.parameters !== undefined) {
+      if (!isRecord(raw.parameters)) {
+        throw new Error("parameters must be an object");
+      }
+      if (raw.parameters.epochSeconds !== undefined) {
+        const parsedSeconds = parseU64String(raw.parameters.epochSeconds);
+        if (parsedSeconds === 0n || parsedSeconds > BigInt(Number.MAX_SAFE_INTEGER)) {
+          throw new Error("epochSeconds must be a positive safe integer");
+        }
+        epochSeconds = Number(parsedSeconds);
+      }
+    }
     deployment = validateDeployment({
       network,
       asset: parseStrictAddress(raw.asset),
       operator: parseStrictAddress(raw.operator),
       feeAccount: parseStrictAddress(raw.feeAccount),
       operatorUrl: baseUrl,
+      ...(epochSeconds !== undefined ? { epochSeconds } : {}),
       settlement: parseStrictAddress(raw.settlement),
       salt: parseBytes32(raw.salt),
     });
@@ -539,7 +540,6 @@ export async function fetchClearingDeployment(
 /** Internal HTTP client for `POST /v1/payments:prepare` against one clearing operator. */
 export class ClearingOperatorClient {
   private readonly baseUrl: string;
-  private readonly accessKey?: string | (() => string | Promise<string>);
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly timeoutMs: number;
 
@@ -547,13 +547,11 @@ export class ClearingOperatorClient {
    * Creates an operator client pinned to `baseUrl`.
    *
    * @param baseUrl - Operator base URL
-   * @param accessKey - Optional static key or async supplier for `Micropayments-Key`
    * @param fetchFn - Optional custom `fetch` implementation
    * @param timeoutMs - Optional request timeout in milliseconds
    */
   constructor(
     baseUrl: string,
-    accessKey?: string | (() => string | Promise<string>),
     fetchFn?: typeof globalThis.fetch,
     timeoutMs: number = CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   ) {
@@ -561,7 +559,6 @@ export class ClearingOperatorClient {
       throw new Error("clearing: invalid timeoutMs");
     }
     this.baseUrl = normalizeOperatorUrl(baseUrl);
-    this.accessKey = accessKey;
     this.fetchFn = fetchFn ?? defaultFetch;
     this.timeoutMs = timeoutMs;
   }
@@ -577,17 +574,138 @@ export class ClearingOperatorClient {
     payer: `0x${string}`,
     credits: readonly ClearingCredit[],
   ): Promise<PrepareResponse> {
-    const raw = await sendOperatorJson(`${this.baseUrl}${CLEARING_PREPARE_PATH}`, {
-      method: "POST",
-      body: JSON.stringify({ payer, credits }),
-      accessKey: this.accessKey,
+    return this.requestJson(
+      CLEARING_PREPARE_PATH,
+      { method: "POST", body: JSON.stringify({ payer, credits }) },
+      parsePrepareResponse,
+      "operator: invalid prepare response",
+    );
+  }
+
+  /**
+   * Reads the current open epoch and protocol fee rule from `GET /v1/epochs/current`.
+   *
+   * @returns Validated `CurrentEpochResponse`
+   */
+  async currentEpoch(): Promise<CurrentEpochResponse> {
+    return this.requestJson(
+      CLEARING_CURRENT_EPOCH_PATH,
+      { method: "GET" },
+      parseCurrentEpochResponse,
+      "operator: invalid current epoch response",
+    );
+  }
+
+  /**
+   * Reads an account's open epoch view from `GET /v1/accounts/{address}`.
+   *
+   * @param address - Checksummed EVM account address
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingAccountView`
+   */
+  async getAccount(address: `0x${string}`, signal?: AbortSignal): Promise<ClearingAccountView> {
+    const normalized = parseStrictAddress(address);
+    return this.requestJson(
+      `${CLEARING_ACCOUNTS_PATH}/${normalized}`,
+      { method: "GET", signal },
+      parseAccountViewResponse,
+      "operator: invalid account response",
+    );
+  }
+
+  /**
+   * Submits a signed withdrawal request to `POST /v1/withdrawals`.
+   *
+   * @param request - Signed withdrawal request payload
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingWithdrawal`
+   */
+  async requestWithdrawal(
+    request: ClearingWithdrawalRequest,
+    signal?: AbortSignal,
+  ): Promise<ClearingWithdrawal> {
+    return this.requestJson(
+      CLEARING_WITHDRAWALS_PATH,
+      { method: "POST", body: JSON.stringify(request), signal, acceptedStatuses: [200, 201] },
+      parseWithdrawalResponse,
+      "operator: invalid withdrawal response",
+    );
+  }
+
+  /**
+   * Reads withdrawal status from `GET /v1/withdrawals/{withdrawalId}`.
+   *
+   * @param withdrawalId - Operator-assigned withdrawal identifier
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingWithdrawal`
+   */
+  async getWithdrawal(withdrawalId: string, signal?: AbortSignal): Promise<ClearingWithdrawal> {
+    return this.requestJson(
+      `${CLEARING_WITHDRAWALS_PATH}/${encodeURIComponent(withdrawalId)}`,
+      { method: "GET", signal },
+      parseWithdrawalResponse,
+      "operator: invalid withdrawal response",
+    );
+  }
+
+  /**
+   * Reads an epoch payout proof bundle from `GET /v1/epochs/{epoch}/payouts/{account}`.
+   *
+   * @param epoch - Closed epoch decimal string
+   * @param account - Checksummed EVM account address
+   * @param signal - Optional AbortSignal to cancel the request
+   * @returns Validated `ClearingPayout`
+   */
+  async getPayout(
+    epoch: string,
+    account: `0x${string}`,
+    signal?: AbortSignal,
+  ): Promise<ClearingPayout> {
+    const parsedEpoch = parseU64String(epoch).toString();
+    const normalized = parseStrictAddress(account);
+    return this.requestJson(
+      `${CLEARING_EPOCHS_PATH}/${parsedEpoch}/payouts/${normalized}`,
+      { method: "GET", signal, parseUnmarkedRefusal: true },
+      parsePayoutResponse,
+      "operator: invalid payout response",
+    );
+  }
+
+  /**
+   * Sends a JSON request to an operator endpoint and validates the parsed response.
+   *
+   * @param path - Endpoint path relative to `this.baseUrl`
+   * @param init - HTTP method, optional serialized JSON body, and optional AbortSignal
+   * @param init.method - HTTP method
+   * @param init.body - Optional serialized JSON request body
+   * @param init.signal - Optional AbortSignal to cancel the request
+   * @param init.acceptedStatuses - Accepted HTTP success status codes (default `[200]`)
+   * @param init.parseUnmarkedRefusal - Parse JSON `{ error: { code } }` even without `Micropayments-Refusal` header
+   * @param parse - Response validator/parser
+   * @param invalidMessage - Error message thrown on malformed responses
+   * @returns Validated response payload
+   */
+  private async requestJson<T>(
+    path: string,
+    init: {
+      method: "GET" | "POST";
+      body?: string;
+      signal?: AbortSignal;
+      acceptedStatuses?: readonly number[];
+      parseUnmarkedRefusal?: boolean;
+    },
+    parse: (raw: unknown) => T,
+    invalidMessage: string,
+  ): Promise<T> {
+    const raw = await sendOperatorJson(`${this.baseUrl}${path}`, {
+      ...init,
       fetchFn: this.fetchFn,
       timeoutMs: this.timeoutMs,
     });
     try {
-      return parsePrepareResponse(raw);
+      return parse(raw);
     } catch {
-      throw new ClearingOperatorError("malformed_response", "operator: invalid prepare response");
+      throw new ClearingOperatorError("malformed_response", invalidMessage);
     }
   }
 }

@@ -4,19 +4,18 @@ import {
   CLEARING_DOMAIN_TYPE_FIELDS,
   CLEARING_DOMAIN_VERSION,
   CLEARING_EMPTY_ROOT,
+  CLEARING_MAX_EPOCH_RECIPIENTS,
   CLEARING_MAX_U64,
   CLEARING_SCHEME,
   CLEARING_STATE_PRIMARY_TYPE,
   CLEARING_STATE_TYPES,
 } from "../constants";
-import { verifySettlementExtra as verifyReceiptExtra } from "../receipt";
 import { deploymentChainId, recoverStateSigner } from "../signature";
 import { creditsRoot, paymentsRoot } from "../tree";
 import {
   type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
-  type ClearingPayRequest,
   type ClearingState,
   type PrepareResponse,
   type PrepareTypedData,
@@ -265,7 +264,7 @@ function sumDebit(entries: readonly ClearingEntry[]): bigint | null {
  * @param prev - Operator-reported previous state
  * @param last - Locally held latest countersigned state, or null
  * @param expectedPreviousRoot - Expected `msg.previous` root from epoch `E` when transitioning to `E + 1`, or null
- * @returns Nothing; throws on epoch regression, parent-root mismatch, or forged previous state
+ * @returns Nothing; throws on parent-root mismatch or a forged previous state
  */
 async function checkPrevious(
   deployment: ClearingDeployment,
@@ -277,17 +276,27 @@ async function checkPrevious(
   const msgEpoch = BigInt(msg.epoch);
   if (last !== null) {
     const lastEpoch = BigInt(last.state.epoch);
-    if (msgEpoch < lastEpoch) {
-      throw new Error("clearing client: prepared epoch is before the last countersigned one");
-    }
     if (msgEpoch === lastEpoch) {
-      if (
-        !countersignedMatchesPrevious(last, prev) ||
-        msg.previous.toLowerCase() !== last.state.previous.toLowerCase()
-      ) {
+      if (msg.previous.toLowerCase() !== last.state.previous.toLowerCase()) {
         throw new Error("clearing client: previous state is not the last countersigned one");
       }
-      return;
+      if (countersignedMatchesPrevious(last, prev)) {
+        return;
+      }
+      // Another device with this key may advance the epoch when every prior recipient remains
+      // with a non-decreasing cumulative. The payer signature is checked below.
+      if (prev.entries.length === 0) {
+        throw new Error("clearing client: previous state is not the last countersigned one");
+      }
+      const prevMap = new Map(
+        prev.entries.map(e => [e.recipient.toLowerCase(), BigInt(e.cumulative)]),
+      );
+      for (const entry of last.entries) {
+        const nextCum = prevMap.get(entry.recipient.toLowerCase());
+        if (nextCum === undefined || nextCum < BigInt(entry.cumulative)) {
+          throw new Error("clearing client: previous state is not the last countersigned one");
+        }
+      }
     }
   }
 
@@ -379,7 +388,7 @@ export function checkPrepareEnvelope(
  * @param deployment - Pinned clearing deployment
  * @param payer - Expected payer address
  * @param payment - Validated payment target and amount
- * @param maxPerPayment - Effective cap on `amount + fee`
+ * @param effectiveCap - Optional cap on `amount + fee` from core spend controls
  * @param last - Last verified countersigned state for this account, if any
  * @param expectedPreviousRoot - Expected parent root when transitioning `E -> E + 1`, or null
  * @returns Validated total spend (`amount + fee`)
@@ -389,9 +398,9 @@ export async function checkPrepare(
   deployment: ClearingDeployment,
   payer: `0x${string}`,
   payment: ParsedClearingPayment,
-  maxPerPayment: bigint,
+  effectiveCap: bigint | undefined,
   last: CountersignedState | null,
-  expectedPreviousRoot: `0x${string}` | null = null,
+  expectedPreviousRoot: `0x${string}` | null,
 ): Promise<bigint> {
   checkPrepareEnvelope(prepare, deployment, payer, last);
 
@@ -425,8 +434,11 @@ export async function checkPrepare(
     throw new Error("clearing client: prepared credits are not payTo's and the fee");
   }
 
-  if (fee > CLEARING_MAX_U64 - payment.amount || payment.amount + fee > maxPerPayment) {
-    throw new Error("clearing client: amount and fee exceed maxPerPayment");
+  if (
+    fee > CLEARING_MAX_U64 - payment.amount ||
+    (effectiveCap !== undefined && payment.amount + fee > effectiveCap)
+  ) {
+    throw new Error("clearing client: amount and fee exceed maxAmountPerPayment");
   }
   const totalSpend = payment.amount + fee;
   if (BigInt(prepare.spendable) < totalSpend) {
@@ -445,9 +457,7 @@ export async function checkPrepare(
   if (!entriesMatch) {
     throw new Error("clearing client: prepared entries are not the previous ones plus the credits");
   }
-  if (sumDebit(prepare.entries) === null) {
-    throw new Error("clearing client: prepared entries total debit overflows u64");
-  }
+  assertEpochEntryLimits(prepare.entries);
 
   if (paymentsRoot(prepare.entries).toLowerCase() !== msg.payments.toLowerCase()) {
     throw new Error("clearing client: prepared payments root is not the entries' root");
@@ -459,7 +469,6 @@ export async function checkPrepare(
   if (
     msgEpoch === CLEARING_MAX_U64 ||
     BigInt(nextMsg.epoch) !== msgEpoch + 1n ||
-    nextMsg.account.toLowerCase() !== payer.toLowerCase() ||
     nextMsg.payments.toLowerCase() !== expectedNextPayments.toLowerCase() ||
     nextMsg.previous.toLowerCase() !== latest.toLowerCase()
   ) {
@@ -471,22 +480,35 @@ export async function checkPrepare(
 }
 
 /**
- * Verifies the operator receipt carried in a successful `SettleResponse.extra`.
- * Returns the countersigned state (either the payment's own epoch state or its next-epoch state).
+ * Enforces per-epoch recipient count and aggregate `uint64` debit limits shared by both
+ * `prepare` and local signing paths before any state is signed.
  *
- * @param deployment - Pinned clearing deployment
- * @param req - Signed payment request
- * @param payment - Validated payment target and amount
- * @param transaction - `SettleResponse.transaction` carrying `requestDigest`
- * @param extra - `SettleResponse.extra` object
- * @returns Verified countersigned `ClearingState`
+ * @param entries - Candidate epoch payment map entries
  */
-export async function verifySettlementExtra(
-  deployment: ClearingDeployment,
-  req: ClearingPayRequest,
-  payment: ParsedClearingPayment,
-  transaction: string | undefined,
-  extra: Record<string, unknown> | undefined,
-): Promise<ClearingState> {
-  return verifyReceiptExtra(deployment, req, payment.payTo, payment.amount, transaction, extra);
+function assertEpochEntryLimits(entries: readonly ClearingEntry[]): void {
+  if (entries.length > CLEARING_MAX_EPOCH_RECIPIENTS) {
+    throw new Error("clearing client: epoch recipient limit exceeded");
+  }
+  if (sumDebit(entries) === null) {
+    throw new Error("clearing client: total epoch debit overflows u64");
+  }
+}
+
+/**
+ * Applies `credits` onto sorted `entries` when the result stays within epoch limits.
+ * Returns `null` when it would not, so the caller can refresh before rejecting.
+ *
+ * @param entries - Existing sorted cumulative entries in the epoch
+ * @param credits - New credits to add (sorted by recipient)
+ * @returns Updated sorted entries, or `null` if limits are exceeded
+ */
+export function tryAdvanceLocalEntries(
+  entries: readonly ClearingEntry[],
+  credits: readonly ClearingCredit[],
+): ClearingEntry[] | null {
+  const next = advanceEntries(entries, credits);
+  if (next === null || next.length > CLEARING_MAX_EPOCH_RECIPIENTS || sumDebit(next) === null) {
+    return null;
+  }
+  return next;
 }

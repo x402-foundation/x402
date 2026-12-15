@@ -30,14 +30,19 @@ import {
   type ClearingPayRequest,
   type ClearingPayResponse,
   compareAddress,
+  computeClearingFee,
   decodePayRequestPayload,
   parseBytes32,
   parseCanonicalSignature,
+  parseCurrentEpochResponse,
+  parseFeeRule,
   parseHexBytes,
   parseStrictAddress,
   parseU32Number,
   parseU64String,
 } from "../../../src/clearing/types";
+
+import { sepoliaRule } from "./fixtures/sepoliaRule";
 
 const BASE_DEPLOYMENT: ClearingDeployment = {
   network: "eip155:84532",
@@ -416,7 +421,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://operator.example/v1/deployment");
       expect(init?.redirect).toBe("manual");
-      expect((init?.headers as Record<string, string>)["Micropayments-Key"]).toBe("secret-k");
       expect(init?.signal).toBeDefined();
       return new Response(
         JSON.stringify({
@@ -436,10 +440,9 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
 
     const got = await fetchClearingDeployment("eip155:84532", {
       operatorUrl: "https://operator.example/",
-      accessKey: async () => "secret-k",
       fetch: mockFetch as typeof fetch,
     });
-    expect(got).toEqual(norm);
+    expect(got).toEqual({ ...norm, epochSeconds: 60 });
 
     // Omitting operatorUrl uses the canonical Base Sepolia URL
     const canonicalFetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -461,6 +464,7 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
       fetch: canonicalFetch as typeof fetch,
     });
     expect(viaCanonical.operatorUrl).toBe("https://sepolia.micropayments.base.org");
+    expect(viaCanonical.epochSeconds).toBeUndefined();
 
     // Default globalThis.fetch does not bind `this` to options object (edge runtime compatibility)
     const origFetch = globalThis.fetch;
@@ -471,12 +475,35 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     try {
       const viaDefault = await fetchClearingDeployment("eip155:84532", {
         operatorUrl: "https://operator.example/",
-        accessKey: "secret-k",
       });
-      expect(viaDefault).toEqual(norm);
+      expect(viaDefault).toEqual({ ...norm, epochSeconds: 60 });
     } finally {
       globalThis.fetch = origFetch;
     }
+
+    // Invalid parameters.epochSeconds is rejected
+    await expect(
+      fetchClearingDeployment("eip155:84532", {
+        operatorUrl: "https://operator.example",
+        fetch: (async () =>
+          new Response(
+            JSON.stringify({
+              chainId: "84532",
+              deploymentId: id,
+              settlement: norm.settlement,
+              salt: norm.salt,
+              asset: norm.asset,
+              operator: norm.operator,
+              feeAccount: norm.feeAccount,
+              parameters: { epochSeconds: "0" },
+            }),
+            { status: 200 },
+          )) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: "malformed_response" });
+    expect(() => validateDeployment({ ...BASE_DEPLOYMENT, epochSeconds: 0 })).toThrow(
+      /epochSeconds/,
+    );
   });
 
   it("refuses mismatched network/deploymentId, redirects, gateway/stream errors, and malformed refusals", async () => {
@@ -568,7 +595,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     // Structured refusal with Retry-After
     const op = new ClearingOperatorClient(
       "https://operator.example",
-      undefined,
       (async () =>
         new Response(JSON.stringify({ error: { code: "busy", message: "try later" } }), {
           status: 503,
@@ -593,7 +619,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     ]) {
       const badRefusalOp = new ClearingOperatorClient(
         "https://operator.example",
-        undefined,
         (async () =>
           new Response(badBody, {
             status: 422,
@@ -608,7 +633,6 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     // Malformed prepare JSON shape
     const badPrepareOp = new ClearingOperatorClient(
       "https://operator.example",
-      undefined,
       (async () => new Response(JSON.stringify({ bad: true }), { status: 200 })) as typeof fetch,
     );
     await expect(
@@ -616,13 +640,9 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
     ).rejects.toMatchObject({ code: "malformed_response" });
 
     // Transport error
-    const failingOp = new ClearingOperatorClient(
-      "https://operator.example",
-      undefined,
-      (async () => {
-        throw new Error("socket closed");
-      }) as typeof fetch,
-    );
+    const failingOp = new ClearingOperatorClient("https://operator.example", (async () => {
+      throw new Error("socket closed");
+    }) as typeof fetch);
     await expect(
       failingOp.prepare(norm.operator, [{ recipient: norm.feeAccount, amount: "100" }]),
     ).rejects.toBeInstanceOf(ClearingOperatorError);
@@ -694,8 +714,7 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
         }),
       ).rejects.toThrow(/timeoutMs/);
       expect(
-        () =>
-          new ClearingOperatorClient("https://operator.example", undefined, undefined, badTimeout),
+        () => new ClearingOperatorClient("https://operator.example", undefined, badTimeout),
       ).toThrow(/timeoutMs/);
     }
 
@@ -712,23 +731,117 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
         fetch: (async () => new Response(badUtf8, { status: 200 })) as typeof fetch,
       }),
     ).rejects.toMatchObject({ code: "malformed_response", status: 200 });
+  });
 
-    // Non-string or throwing accessKey supplier throws ClearingOperatorError
-    await expect(
-      fetchClearingDeployment("eip155:84532", {
-        operatorUrl: "https://operator.example",
-        accessKey: (() => 123 as unknown as string) as () => string,
-        fetch: (async () => new Response("{}", { status: 200 })) as typeof fetch,
+  it.each([
+    ["version", 2],
+    ["flatMicro", "1000000001"],
+    ["ratePpm", 200_001],
+    ["minMicro", "1000000001"],
+    ["maxMicro", "0"],
+    ["maxMicro", "10000000001"],
+  ] as const)("rejects invalid fee rule %s = %s", (field, value) => {
+    expect(() => parseFeeRule({ ...sepoliaRule, [field]: value })).toThrow(new RegExp(field));
+  });
+
+  it("parses fee rules, computes clearing fees, and fetches GET /v1/epochs/current", async () => {
+    expect(parseFeeRule(null)).toBeNull();
+    expect(parseFeeRule(undefined)).toBeNull();
+    expect(parseFeeRule(sepoliaRule)).toEqual(sepoliaRule);
+    expect(
+      parseFeeRule({
+        version: 1,
+        flatMicro: "1000000000",
+        ratePpm: 200_000,
+        minMicro: "1000000000",
+        maxMicro: "10000000000",
       }),
-    ).rejects.toMatchObject({ code: "transport_error" });
-    await expect(
-      fetchClearingDeployment("eip155:84532", {
-        operatorUrl: "https://operator.example",
-        accessKey: async () => {
-          throw new Error("vault unreachable");
-        },
-        fetch: (async () => new Response("{}", { status: 200 })) as typeof fetch,
+    ).toEqual({
+      version: 1,
+      flatMicro: "1000000000",
+      ratePpm: 200_000,
+      minMicro: "1000000000",
+      maxMicro: "10000000000",
+    });
+
+    expect(() => parseFeeRule("bad")).toThrow(/object/);
+    expect(() =>
+      parseFeeRule({ ...sepoliaRule, minMicro: "20000000", maxMicro: "10000000" }),
+    ).toThrow(/minMicro exceeds maxMicro/);
+    expect(() =>
+      parseFeeRule({ version: 1, flatMicro: "0", ratePpm: 0, minMicro: "0", maxMicro: null }),
+    ).toThrow(/charges zero/);
+
+    expect(computeClearingFee(sepoliaRule, 1n)).toBe(1n);
+    expect(computeClearingFee(sepoliaRule, 100n)).toBe(1n);
+    expect(computeClearingFee(sepoliaRule, 101n)).toBe(2n);
+    expect(computeClearingFee(sepoliaRule, 1000n)).toBe(10n);
+    expect(computeClearingFee(sepoliaRule, 50_000n)).toBe(10n);
+    expect(
+      computeClearingFee(
+        { version: 1, flatMicro: "1000000000", ratePpm: 200_000, minMicro: "0", maxMicro: null },
+        (1n << 64n) - 1n,
+      ),
+    ).toBe((((1n << 64n) - 1n) * 200_000n + 1_000_000_000n + 999_999n) / 1_000_000n);
+    expect(
+      computeClearingFee(
+        { version: 1, flatMicro: "0", ratePpm: 2_000_000, minMicro: "0", maxMicro: null },
+        (1n << 64n) - 1n,
+      ),
+    ).toBe((1n << 64n) - 1n);
+
+    // Raw EpochView JSON from live operator (ignoring extra fields)
+    const op = new ClearingOperatorClient("https://operator.example", (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      expect(String(input)).toBe("https://operator.example/v1/epochs/current");
+      expect(init?.redirect).toBe("manual");
+      expect((init?.headers as Record<string, string>)["Micropayments-Key"]).toBeUndefined();
+      return new Response(
+        JSON.stringify({
+          epoch: "3983",
+          operator: BASE_DEPLOYMENT.operator,
+          settlement: BASE_DEPLOYMENT.settlement,
+          deploymentId: CLEARING_EMPTY_ROOT,
+          fee: { account: BASE_DEPLOYMENT.feeAccount, rule: sepoliaRule },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch);
+    expect(await op.currentEpoch()).toEqual({
+      epoch: "3983",
+      operator: BASE_DEPLOYMENT.operator,
+      settlement: BASE_DEPLOYMENT.settlement,
+      deploymentId: CLEARING_EMPTY_ROOT,
+      fee: { account: BASE_DEPLOYMENT.feeAccount, rule: sepoliaRule },
+    });
+
+    expect(parseCurrentEpochResponse({ epoch: "10", fee: null })).toEqual({
+      epoch: "10",
+      fee: null,
+    });
+    expect(
+      parseCurrentEpochResponse({
+        epoch: "10",
+        fee: { account: BASE_DEPLOYMENT.feeAccount, rule: null },
       }),
-    ).rejects.toMatchObject({ code: "transport_error" });
+    ).toEqual({
+      epoch: "10",
+      fee: { account: BASE_DEPLOYMENT.feeAccount, rule: null },
+    });
+    expect(() => parseCurrentEpochResponse({ epoch: "0", fee: null })).toThrow(/out of range/);
+    expect(() =>
+      parseCurrentEpochResponse({
+        epoch: "10",
+        fee: { account: BASE_DEPLOYMENT.feeAccount, rule: { ...sepoliaRule, ratePpm: 200_001 } },
+      }),
+    ).toThrow(/ratePpm/);
+
+    const badOp = new ClearingOperatorClient(
+      "https://operator.example",
+      (async () => new Response(JSON.stringify({ epoch: "0" }), { status: 200 })) as typeof fetch,
+    );
+    await expect(badOp.currentEpoch()).rejects.toMatchObject({ code: "malformed_response" });
   });
 });

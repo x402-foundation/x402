@@ -1,319 +1,37 @@
-import { describe, expect, it } from "vitest";
-import { bytesToHex, hexToBytes, sha256, type Hex } from "viem";
+import { describe, expect, it, vi } from "vitest";
+import { bytesToHex, hexToBytes, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { x402Client, x402HTTPClient } from "@x402/core/client";
-import type {
-  Network,
-  PaymentRequired,
-  PaymentRequirements,
-  SettleResponse,
-} from "@x402/core/types";
+import type { PaymentRequired, PaymentRequirements, SettleResponse } from "@x402/core/types";
 
 import { ClearingEvmScheme, PaymentInFlightError } from "../../../src/clearing/client/scheme";
 import { CLEARING_EMPTY_ROOT } from "../../../src/clearing/constants";
 import { payRequestDigest } from "../../../src/clearing/encoding";
-import { nextStateForRequest } from "../../../src/clearing/receipt";
-import { operatorAckDigest, validateDeployment } from "../../../src/clearing/signature";
-import { creditsRoot, paymentsRoot } from "../../../src/clearing/tree";
+import { paymentsRoot } from "../../../src/clearing/tree";
 import {
-  type ClearingCredit,
   type ClearingDeployment,
   type ClearingEntry,
   type ClearingPayRequest,
-  type ClearingPayResponse,
-  type ClearingReceipt,
-  type ClearingState,
   type PrepareResponse,
   compareAddress,
   decodePayRequestPayload,
 } from "../../../src/clearing/types";
 import type { ClientEvmSigner } from "@x402/evm";
 
-const NETWORK: Network = "eip155:84532";
-const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as Hex;
-const FEE_ACCOUNT = "0xdAe9B270DE0B9101De8f4d59Dd06F95f954B5d2D" as Hex;
-const SELLER = "0x9016f819dB4A918024fa45Cebaa6BbF2D3A5493c" as Hex;
-const SELLER_2 = "0x1111111111111111111111111111111111111111" as Hex;
-const STRANGER = "0x2222222222222222222222222222222222222222" as Hex;
-const SETTLEMENT = "0x8De03F800104B52a9105475d1213E2e614f8C561" as Hex;
-const SALT = "0x5f9c788a171080bf102b13f5570772a9dc22a6cb941d1f92314b39824eb0dcca" as Hex;
+import { sepoliaRule } from "./fixtures/sepoliaRule";
 
-const PAYER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as Hex;
-const OP_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as Hex;
-const STRANGER_KEY = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a" as Hex;
-
-/** Minimal fake clearing operator implementing prepare, accept, cut, and Merkle openings. */
-class FakeClearingOperator {
-  readonly opAccount = privateKeyToAccount(OP_KEY);
-  readonly deployment: ClearingDeployment;
-  epoch = 10n;
-  fee = 10n;
-  down = false;
-  prepareCount = 0;
-  editPrepare?: (resp: PrepareResponse) => void;
-
-  private lastRowRoot: Hex = CLEARING_EMPTY_ROOT;
-  private entries: ClearingEntry[] = [];
-  private lastPaymentsRoot: Hex | null = null;
-  private lastPayerSig: Hex | null = null;
-  private cumulativeDebit = 0n;
-
-  constructor() {
-    this.deployment = validateDeployment({
-      network: NETWORK,
-      asset: USDC,
-      operator: this.opAccount.address,
-      feeAccount: FEE_ACCOUNT,
-      operatorUrl: "https://operator.example",
-      settlement: SETTLEMENT,
-      salt: SALT,
-    });
-  }
-
-  requirements(payTo: Hex = SELLER, amount = "1000"): PaymentRequirements {
-    return {
-      scheme: "clearing",
-      network: NETWORK,
-      asset: USDC,
-      amount,
-      payTo,
-      maxTimeoutSeconds: 300,
-      extra: {
-        operator: this.deployment.operator,
-        feeAccount: this.deployment.feeAccount,
-        paymentFlow: "upfront",
-      },
-    };
-  }
-
-  cut(): void {
-    this.lastRowRoot = this.lastPaymentsRoot ?? CLEARING_EMPTY_ROOT;
-    this.epoch += 1n;
-    this.entries = [];
-    this.lastPaymentsRoot = null;
-    this.lastPayerSig = null;
-    this.cumulativeDebit = 0n;
-  }
-
-  fetchFn: typeof fetch = async (input, init) => {
-    if (this.down) {
-      throw new Error("operator down");
-    }
-    expect(String(input)).toBe("https://operator.example/v1/payments:prepare");
-    this.prepareCount += 1;
-    const body = JSON.parse(String(init?.body)) as { payer: Hex; credits: ClearingCredit[] };
-    const credits: ClearingCredit[] = body.credits.map(c => ({ ...c }));
-    if (this.fee > 0n) {
-      credits.push({ recipient: FEE_ACCOUNT, amount: this.fee.toString() });
-      credits.sort((a, b) => compareAddress(a.recipient, b.recipient));
-    }
-    const nextEntries = this.applyCredits(this.entries, credits);
-    const payments = paymentsRoot(nextEntries);
-    const latest = this.lastPaymentsRoot ?? CLEARING_EMPTY_ROOT;
-
-    const currentState: ClearingState = {
-      epoch: this.epoch.toString(),
-      account: body.payer,
-      payments,
-      previous: this.lastRowRoot,
-    };
-    const nextState: ClearingState = {
-      epoch: (this.epoch + 1n).toString(),
-      account: body.payer,
-      payments: creditsRoot(credits),
-      previous: latest,
-    };
-
-    const makeTyped = (msg: ClearingState) => ({
-      types: {
-        EIP712Domain: [
-          { name: "name", type: "string" },
-          { name: "version", type: "string" },
-          { name: "chainId", type: "uint256" },
-          { name: "verifyingContract", type: "address" },
-          { name: "salt", type: "bytes32" },
-        ],
-        State: [
-          { name: "epoch", type: "uint64" },
-          { name: "account", type: "address" },
-          { name: "payments", type: "bytes32" },
-          { name: "previous", type: "bytes32" },
-        ],
-      },
-      primaryType: "State",
-      domain: {
-        name: "Base Micropayments",
-        version: "1",
-        chainId: "84532",
-        verifyingContract: SETTLEMENT,
-        salt: SALT,
-      },
-      message: msg,
-    });
-
-    const resp: PrepareResponse = {
-      typedData: makeTyped(currentState),
-      next: { typedData: makeTyped(nextState) },
-      credits,
-      fee: { account: FEE_ACCOUNT, amount: this.fee.toString() },
-      previous: {
-        cumulativeDebit: this.cumulativeDebit.toString(),
-        payments: this.lastPaymentsRoot,
-        payerSignature: this.lastPayerSig,
-        entries: this.entries.map(e => ({ ...e })),
-      },
-      entries: nextEntries,
-      spendable: "10000000",
-    };
-
-    this.editPrepare?.(resp);
-    return new Response(JSON.stringify(resp), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  };
-
-  async accept(req: ClearingPayRequest): Promise<ClearingPayResponse> {
-    const isNext = BigInt(req.payerState.epoch) + 1n === this.epoch;
-    const state = isNext ? nextStateForRequest(req) : req.payerState;
-    const payerSig = isNext ? req.nextSignature : req.signature;
-
-    if (isNext) {
-      this.entries = req.credits.map(c => ({ recipient: c.recipient, cumulative: c.amount }));
-      this.cumulativeDebit = req.credits.reduce((s, c) => s + BigInt(c.amount), 0n);
-    } else {
-      this.entries = this.applyCredits(this.entries, req.credits);
-      this.cumulativeDebit = this.entries.reduce((s, e) => s + BigInt(e.cumulative), 0n);
-    }
-    this.lastPaymentsRoot = state.payments;
-    this.lastPayerSig = payerSig;
-
-    const opSig = await this.opAccount.sign({ hash: operatorAckDigest(this.deployment, state) });
-    const receipts: ClearingReceipt[] = this.entries.map((entry, idx) => {
-      const opening = this.buildOpening(this.entries, idx);
-      const entryReceipt = this.encodeEntryReceipt(state, payerSig, opSig, entry, opening);
-      return {
-        recipient: entry.recipient,
-        cumulative: entry.cumulative,
-        opening,
-        entryReceipt,
-      };
-    });
-
-    return {
-      requestDigest: payRequestDigest(req),
-      ack: {
-        epoch: state.epoch,
-        account: state.account,
-        cumulativeDebit: this.cumulativeDebit.toString(),
-        payments: state.payments,
-        previous: state.previous,
-        payerSignature: payerSig,
-        operatorSignature: opSig,
-      },
-      receipts,
-    };
-  }
-
-  successSettle(resp: ClearingPayResponse, payTo: Hex): SettleResponse {
-    const receipt = resp.receipts.find(r => r.recipient.toLowerCase() === payTo.toLowerCase())!;
-    return {
-      success: true,
-      payer: resp.ack.account,
-      transaction: resp.requestDigest,
-      network: NETWORK,
-      extra: {
-        receipt,
-        requestDigest: resp.requestDigest,
-        epoch: resp.ack.epoch,
-        finality: "preconfirmed",
-      },
-    };
-  }
-
-  private applyCredits(base: ClearingEntry[], credits: ClearingCredit[]): ClearingEntry[] {
-    const map = new Map<string, { recipient: Hex; cumulative: bigint }>();
-    for (const e of base) {
-      map.set(e.recipient.toLowerCase(), {
-        recipient: e.recipient,
-        cumulative: BigInt(e.cumulative),
-      });
-    }
-    for (const c of credits) {
-      const key = c.recipient.toLowerCase();
-      const prev = map.get(key);
-      map.set(key, {
-        recipient: c.recipient,
-        cumulative: (prev?.cumulative ?? 0n) + BigInt(c.amount),
-      });
-    }
-    return Array.from(map.values())
-      .sort((a, b) => compareAddress(a.recipient, b.recipient))
-      .map(e => ({ recipient: e.recipient, cumulative: e.cumulative.toString() }));
-  }
-
-  private buildOpening(entries: ClearingEntry[], position: number) {
-    return buildOpeningSync(entries, position);
-  }
-
-  private encodeEntryReceipt(
-    state: ClearingState,
-    payerSig: Hex,
-    opSig: Hex,
-    entry: ClearingEntry,
-    opening: { position: number; leafCount: number; siblings: Hex[] },
-  ): Hex {
-    const total = 104 + 130 + 32 + 8 + 4 + 4 + 1 + opening.siblings.length * 32;
-    const buf = new Uint8Array(total);
-    const dv = new DataView(buf.buffer);
-    dv.setBigUint64(0, BigInt(state.epoch), false);
-    buf.set(hexToBytes(state.account), 8 + 12);
-    buf.set(hexToBytes(state.payments), 8 + 32);
-    buf.set(hexToBytes(state.previous), 8 + 64);
-    buf.set(hexToBytes(payerSig), 104);
-    buf.set(hexToBytes(opSig), 104 + 65);
-    buf.set(hexToBytes(entry.recipient), 104 + 130 + 12);
-    dv.setBigUint64(104 + 130 + 32, BigInt(entry.cumulative), false);
-    dv.setUint32(104 + 130 + 40, opening.position, false);
-    dv.setUint32(104 + 130 + 44, opening.leafCount, false);
-    buf[104 + 130 + 48] = opening.siblings.length;
-    opening.siblings.forEach((s, idx) => {
-      buf.set(hexToBytes(s), 104 + 130 + 49 + idx * 32);
-    });
-    return bytesToHex(buf);
-  }
-}
-
-function buildOpeningSync(entries: ClearingEntry[], position: number) {
-  let level: Uint8Array[] = entries.map((e, i) => {
-    const lb = new Uint8Array(40);
-    lb.set(hexToBytes(e.recipient), 12);
-    new DataView(lb.buffer).setBigUint64(32, BigInt(e.cumulative), false);
-    const leaf = sha256(lb, "bytes");
-    const pb = new Uint8Array(36);
-    new DataView(pb.buffer).setUint32(0, i, false);
-    pb.set(leaf, 4);
-    return sha256(pb, "bytes");
-  });
-  const siblings: Hex[] = [];
-  let idx = position;
-  while (level.length > 1) {
-    if (!(idx % 2 === 0 && idx + 1 === level.length)) {
-      const sib = idx % 2 === 0 ? level[idx + 1] : level[idx - 1];
-      siblings.push(bytesToHex(sib));
-    }
-    const next: Uint8Array[] = [];
-    for (let i = 0; i < level.length; i += 2) {
-      const pair = new Uint8Array(64);
-      pair.set(level[i], 0);
-      pair.set(level[Math.min(i + 1, level.length - 1)], 32);
-      next.push(sha256(pair, "bytes"));
-    }
-    level = next;
-    idx = Math.floor(idx / 2);
-  }
-  return { position, leafCount: entries.length, siblings };
-}
+import {
+  FEE_ACCOUNT,
+  FakeClearingOperator,
+  NETWORK,
+  PAYER_KEY,
+  SELLER,
+  SELLER_2,
+  SELLER_HIGH,
+  STRANGER,
+  STRANGER_KEY,
+  USDC,
+} from "../../helpers/fakeOperator";
 
 function makeSigner(key: Hex = PAYER_KEY, opts?: { lowV?: boolean }) {
   const account = privateKeyToAccount(key);
@@ -335,15 +53,33 @@ function makeSigner(key: Hex = PAYER_KEY, opts?: { lowV?: boolean }) {
   return signer;
 }
 
+function makeSyncedOperator() {
+  const op = new FakeClearingOperator();
+  op.serveCurrentEpoch = true;
+  op.feeRule = { ...sepoliaRule };
+  return op;
+}
+
+function respondWithRefusal(
+  scheme: ClearingEvmScheme,
+  requirements: PaymentRequirements,
+  payload: Record<string, unknown>,
+  errorReason: string,
+) {
+  return scheme.schemeHooks.onPaymentResponse!({
+    paymentPayload: { x402Version: 2, accepted: requirements, payload },
+    requirements,
+    settleResponse: { success: false, errorReason, transaction: "", network: NETWORK },
+  });
+}
+
 function makeScheme(
   op: FakeClearingOperator,
   signer: ClientEvmSigner = makeSigner(),
-  overrides?: Partial<ConstructorParameters<typeof ClearingEvmScheme>[0]>,
+  overrides?: Partial<NonNullable<ConstructorParameters<typeof ClearingEvmScheme>[1]>>,
 ) {
-  return new ClearingEvmScheme({
-    signer,
+  return new ClearingEvmScheme(signer, {
     deployments: { [NETWORK]: op.deployment },
-    maxPerPayment: 10_000n,
     fetch: op.fetchFn,
     ...overrides,
   });
@@ -354,9 +90,10 @@ async function pay(
   op: FakeClearingOperator,
   payTo: Hex = SELLER,
   amount = "1000",
+  context?: { maxAmountPerPayment?: string },
 ): Promise<ClearingPayRequest> {
   const reqs = op.requirements(payTo, amount);
-  const res = await scheme.createPaymentPayload(2, reqs);
+  const res = await scheme.createPaymentPayload(2, reqs, context);
   const req = decodePayRequestPayload(res.payload);
   const opResp = await op.accept(req);
   await scheme.schemeHooks.onPaymentResponse!({
@@ -368,10 +105,10 @@ async function pay(
 }
 
 describe("ClearingEvmScheme client", () => {
-  it("refuses incomplete constructor configs", () => {
+  it("refuses incomplete constructor configs and supports canonical zero-option construction", () => {
     const op = new FakeClearingOperator();
     const signer = makeSigner();
-    expect(() => makeScheme(op, signer, { maxPerPayment: 0n })).toThrow(/maxPerPayment/);
+    expect(() => new ClearingEvmScheme(signer)).not.toThrow();
     expect(() => makeScheme(op, signer, { deployments: {} })).toThrow(/no deployments/);
     expect(() => makeScheme(op, signer, { deployments: { "eip155:8453": op.deployment } })).toThrow(
       /keyed by another network/,
@@ -482,13 +219,6 @@ describe("ClearingEvmScheme client", () => {
         },
         /positive whole number/,
       ],
-      [
-        "above maxPerPayment",
-        r => {
-          r.amount = "10001";
-        },
-        /maxPerPayment/,
-      ],
     ];
 
     for (const [name, mutate, pattern] of cases) {
@@ -496,23 +226,33 @@ describe("ClearingEvmScheme client", () => {
       mutate(r);
       await expect(scheme.createPaymentPayload(2, r), name).rejects.toThrow(pattern);
     }
+    await expect(
+      scheme.createPaymentPayload(2, op.requirements(SELLER, "10001"), {
+        maxAmountPerPayment: "10000",
+      }),
+      "above maxAmountPerPayment",
+    ).rejects.toThrow(/maxAmountPerPayment/);
     expect(op.prepareCount).toBe(0);
     await expect(scheme.createPaymentPayload(1, op.requirements())).rejects.toThrow(/x402Version/);
   });
 
-  it("caps amount + fee against both maxPerPayment and core context.maxAmountPerPayment", async () => {
+  it("caps amount + fee against core context.maxAmountPerPayment and allows uncapped when undefined", async () => {
     const op = new FakeClearingOperator();
     op.fee = 50n;
     const signer = makeSigner();
-    const scheme = makeScheme(op, signer, { maxPerPayment: 5000n });
+    const scheme = makeScheme(op, signer);
 
     // amount (1000) fits core cap (1020), but amount + fee (1050) exceeds core cap (1020)
     await expect(
       scheme.createPaymentPayload(2, op.requirements(SELLER, "1000"), {
         maxAmountPerPayment: "1020",
       }),
-    ).rejects.toThrow(/maxPerPayment/);
+    ).rejects.toThrow(/maxAmountPerPayment/);
     expect(signer.signCount()).toBe(0);
+
+    op.spendable = 50_000_000n;
+    const uncapped = await pay(scheme, op, SELLER, "25000000");
+    expect(uncapped.credits.find(c => c.recipient === SELLER)?.amount).toBe("25000000");
   });
 
   it("refuses tampered prepare responses before signing", async () => {
@@ -979,10 +719,8 @@ describe("ClearingEvmScheme client", () => {
     const op = new FakeClearingOperator();
     const signer = makeSigner();
     // Single deployment shorthand works
-    const shortScheme = new ClearingEvmScheme({
-      signer,
+    const shortScheme = new ClearingEvmScheme(signer, {
       deployment: op.deployment,
-      maxPerPayment: "5000",
       fetch: op.fetchFn,
     });
     await pay(shortScheme, op, SELLER, "1000");
@@ -991,10 +729,8 @@ describe("ClearingEvmScheme client", () => {
     // inFlightLimitMs <= 0 is rejected
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer,
+        new ClearingEvmScheme(signer, {
           deployment: op.deployment,
-          maxPerPayment: "5000",
           inFlightLimitMs: 0,
         }),
     ).toThrow(/inFlightLimitMs/);
@@ -1015,7 +751,7 @@ describe("ClearingEvmScheme client", () => {
     // Leading-zero and >u64 core caps are accepted cleanly
     const opCap = new FakeClearingOperator();
     opCap.fee = 10n;
-    const capScheme = makeScheme(opCap, makeSigner(), { maxPerPayment: "5000" });
+    const capScheme = makeScheme(opCap, makeSigner());
     const okLeading = await capScheme.createPaymentPayload(2, opCap.requirements(SELLER, "1000"), {
       maxAmountPerPayment: "002000",
     });
@@ -1035,9 +771,8 @@ describe("ClearingEvmScheme client", () => {
     // Core cap below amount + fee (1010) rejects before signing
     await expect(
       capScheme.createPaymentPayload(2, reqs, { maxAmountPerPayment: "1005" }),
-    ).rejects.toThrow(/maxPerPayment/);
+    ).rejects.toThrow(/maxAmountPerPayment/);
 
-    // >u64 core cap falls back to maxPerPayment and prepares fresh payload for a distinct purchase
     const freshPayload = await capScheme.createPaymentPayload(
       2,
       opCap.requirements(SELLER_2, "1000"),
@@ -1063,19 +798,15 @@ describe("ClearingEvmScheme client", () => {
     for (const badMs of [0.5, 2_147_483_648]) {
       expect(
         () =>
-          new ClearingEvmScheme({
-            signer,
+          new ClearingEvmScheme(signer, {
             deployment: op.deployment,
-            maxPerPayment: "5000",
             operatorTimeoutMs: badMs,
           }),
       ).toThrow(/operatorTimeoutMs/);
       expect(
         () =>
-          new ClearingEvmScheme({
-            signer,
+          new ClearingEvmScheme(signer, {
             deployment: op.deployment,
-            maxPerPayment: "5000",
             inFlightLimitMs: badMs,
           }),
       ).toThrow(/inFlightLimitMs/);
@@ -1235,7 +966,7 @@ describe("ClearingEvmScheme client", () => {
       resp.next.typedData.message.previous = prevRoot;
     };
     const overflowSigner = makeSigner();
-    const overflowScheme = makeScheme(opOverflow, overflowSigner, { maxPerPayment: "5000" });
+    const overflowScheme = makeScheme(opOverflow, overflowSigner);
     await expect(
       overflowScheme.createPaymentPayload(2, opOverflow.requirements(SELLER, "1000")),
     ).rejects.toThrow(/overflows u64/);
@@ -1246,17 +977,17 @@ describe("ClearingEvmScheme client", () => {
     const op = new FakeClearingOperator();
     const seenUrls: string[] = [];
     const trackingFetch: typeof fetch = async (input, init) => {
-      seenUrls.push(String(input));
-      // Redirect through FakeOperator's prepare handler
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith("/v1/epochs/current")) {
+        return new Response("not found", { status: 404 });
+      }
       return op.fetchFn("https://operator.example/v1/payments:prepare", init);
     };
 
-    // 1. Constructor config.operatorUrl overrides deployment.operatorUrl and ignores wire extra.operatorUrl
-    const customScheme = new ClearingEvmScheme({
-      signer: makeSigner(),
+    const customScheme = new ClearingEvmScheme(makeSigner(), {
       deployment: { ...op.deployment, operatorUrl: undefined },
       operatorUrl: "https://staging.operator.example/",
-      maxPerPayment: "5000",
       fetch: trackingFetch,
     });
     const reqWithSpoofedUrl = op.requirements(SELLER, "1000");
@@ -1265,31 +996,649 @@ describe("ClearingEvmScheme client", () => {
       operatorUrl: "https://evil.example",
     };
     await customScheme.createPaymentPayload(2, reqWithSpoofedUrl);
-    expect(seenUrls).toEqual(["https://staging.operator.example/v1/payments:prepare"]);
+    expect(seenUrls).toEqual([
+      "https://staging.operator.example/v1/payments:prepare",
+      "https://staging.operator.example/v1/epochs/current",
+    ]);
 
     // 2. Omitting operatorUrl uses canonical Base Sepolia URL
     seenUrls.length = 0;
-    const canonicalScheme = new ClearingEvmScheme({
-      signer: makeSigner(),
+    const canonicalScheme = new ClearingEvmScheme(makeSigner(), {
       deployment: { ...op.deployment, operatorUrl: undefined },
-      maxPerPayment: "5000",
       fetch: trackingFetch,
     });
     await canonicalScheme.createPaymentPayload(2, op.requirements(SELLER, "1000"));
-    expect(seenUrls).toEqual(["https://sepolia.micropayments.base.org/v1/payments:prepare"]);
+    expect(seenUrls).toEqual([
+      "https://sepolia.micropayments.base.org/v1/payments:prepare",
+      "https://sepolia.micropayments.base.org/v1/epochs/current",
+    ]);
 
-    // 3. Rejects config.operatorUrl when multiple networks are configured
     expect(
       () =>
-        new ClearingEvmScheme({
-          signer: makeSigner(),
+        new ClearingEvmScheme(makeSigner(), {
           deployments: {
             "eip155:84532": op.deployment,
             "eip155:8453": { ...op.deployment, network: "eip155:8453" },
           },
           operatorUrl: "https://staging.operator.example",
-          maxPerPayment: "5000",
         }),
     ).toThrow(/multiple deployments/);
+  });
+
+  it("signs steady-state payments locally with zero prepare calls, tracks spendable, and resyncs over TLS on stale_state and fee_mismatch", async () => {
+    // (a) Steady-state local signing across multiple sellers (including SELLER_HIGH > FEE_ACCOUNT) and E -> E+1 cut
+    const op = makeSyncedOperator();
+    op.spendable = 10_000n;
+    const scheme = makeScheme(op);
+
+    const r1 = await pay(scheme, op, SELLER, "1000");
+    const r2 = await pay(scheme, op, SELLER_HIGH, "1000");
+    // Verify credits.sort put FEE_ACCOUNT (0xdAe9...) before SELLER_HIGH (0xf000...)
+    expect(r2.credits[0].recipient.toLowerCase()).toBe(FEE_ACCOUNT.toLowerCase());
+    expect(r2.credits[1].recipient.toLowerCase()).toBe(SELLER_HIGH.toLowerCase());
+    expect(r2.latest).toBe(r1.payerState.payments);
+
+    // The fallback settles without a prepare; the next payment refreshes the new epoch's fee.
+    op.cut();
+    const r3 = await pay(scheme, op, SELLER, "1000");
+    expect(r3.payerState.epoch).toBe("10");
+    expect(op.prepareCount).toBe(1);
+    expect(op.currentEpochCount).toBe(1);
+    const r4 = await pay(scheme, op, SELLER_2, "500");
+    expect(r4.payerState.epoch).toBe("11");
+    expect(op.prepareCount).toBe(2);
+    expect(op.currentEpochCount).toBe(2);
+    expect(scheme.stats()).toEqual({
+      paid: 4,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (b) Local spendable tracking refreshes over TLS when cached balance looks low (catches top-ups and refuses underfunded before signing)
+    const opLow = makeSyncedOperator();
+    opLow.spendable = 2020n; // exact spend for 2 x (1000 + 10)
+    const lowSigner = makeSigner();
+    const lowScheme = makeScheme(opLow, lowSigner);
+    await pay(lowScheme, opLow, SELLER, "1000");
+    await pay(lowScheme, opLow, SELLER, "1000");
+    expect(opLow.prepareCount).toBe(1);
+
+    // Local spendable is now 0 -> refreshes from operator; operator still reports 500 -> rejects before signing
+    opLow.spendable = 500n;
+    const signsBefore = lowSigner.signCount();
+    await expect(
+      lowScheme.createPaymentPayload(2, opLow.requirements(SELLER, "1000")),
+    ).rejects.toThrow(/spendable balance/);
+    expect(lowSigner.signCount()).toBe(signsBefore);
+    expect(opLow.prepareCount).toBe(2);
+
+    // Buyer tops up -> next call refreshes and succeeds
+    opLow.spendable = 5000n;
+    await pay(lowScheme, opLow, SELLER, "1000");
+    expect(lowScheme.stats().paid).toBe(3);
+
+    // (c) Concurrent device stale_state -> TLS resync proves pending dropped, verifies monotonic self-signed state, returns { recovered: true }
+    const opStale = makeSyncedOperator();
+    const dev1 = makeScheme(opStale, makeSigner(PAYER_KEY));
+    const dev2 = makeScheme(opStale, makeSigner(PAYER_KEY));
+    await pay(dev1, opStale, SELLER, "1000");
+    await pay(dev2, opStale, SELLER_2, "500"); // advances epoch 10 state behind dev1's back
+
+    const staleReqs = opStale.requirements(SELLER, "1000");
+    const stalePayload = await dev1.createPaymentPayload(2, staleReqs);
+    const resyncHook = await respondWithRefusal(
+      dev1,
+      staleReqs,
+      stalePayload.payload,
+      "clearing_operator_error",
+    );
+    expect(resyncHook).toEqual({ recovered: true });
+    await pay(dev1, opStale, SELLER, "1000");
+    expect(dev1.stats()).toEqual({
+      paid: 2,
+      chargedNotServed: 0,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (d) Fee rule change mid-epoch -> TLS resync sees fee changed, returns { recovered: true }, retry pays new fee
+    const opFee = makeSyncedOperator();
+    const feeScheme = makeScheme(opFee);
+    await pay(feeScheme, opFee, SELLER, "1000");
+    opFee.feeRule = {
+      version: 1,
+      flatMicro: "2000000", // flat 2 units
+      ratePpm: 0,
+      minMicro: "0",
+      maxMicro: null,
+    };
+    const feeReqs = opFee.requirements(SELLER, "1000");
+    const badFeePayload = await feeScheme.createPaymentPayload(2, feeReqs);
+    const feeHook = await respondWithRefusal(
+      feeScheme,
+      feeReqs,
+      badFeePayload.payload,
+      "clearing_payment_refused",
+    );
+    expect(feeHook).toEqual({ recovered: true });
+    const retried = await pay(feeScheme, opFee, SELLER, "1000");
+    expect(
+      retried.credits.find(c => c.recipient.toLowerCase() === FEE_ACCOUNT.toLowerCase())?.amount,
+    ).toBe("2");
+
+    // (e) Fee-free deployment (fee: null) signs locally with 1 credit and zero extra prepares
+    const opFree = new FakeClearingOperator();
+    opFree.serveCurrentEpoch = true;
+    opFree.feeRule = null;
+    const freeScheme = makeScheme(opFree);
+    await pay(freeScheme, opFree, SELLER, "1000");
+    const free2 = await pay(freeScheme, opFree, SELLER_2, "500");
+    expect(free2.credits).toHaveLength(1);
+    expect(opFree.prepareCount).toBe(1);
+  });
+
+  it("does not retry an open payment based on the next epoch's fee", async () => {
+    const op = makeSyncedOperator();
+    const scheme = makeScheme(op);
+    await pay(scheme, op);
+    const requirements = op.requirements();
+    const pending = await scheme.createPaymentPayload(2, requirements);
+    expect(op.prepareCount).toBe(1);
+
+    op.cut();
+    op.feeRule = null;
+    const result = await respondWithRefusal(
+      scheme,
+      requirements,
+      pending.payload,
+      "clearing_payment_refused",
+    );
+    expect(op.prepareCount).toBe(2);
+    expect(result).toBeUndefined();
+  });
+
+  it("refreshes fees after a fallback receipt before signing the next payment", async () => {
+    const op = makeSyncedOperator();
+    const scheme = makeScheme(op);
+    const requirements = op.requirements();
+    const first = await scheme.createPaymentPayload(2, requirements);
+
+    op.cut();
+    op.feeRule = { ...sepoliaRule, ratePpm: 2_000 };
+    const accepted = await op.accept(decodePayRequestPayload(first.payload));
+    await scheme.schemeHooks.onPaymentResponse!({
+      paymentPayload: { x402Version: 2, accepted: requirements, payload: first.payload },
+      requirements,
+      settleResponse: op.successSettle(accepted, SELLER),
+    });
+    expect(scheme.stats().paid).toBe(1);
+
+    const next = await pay(scheme, op);
+    expect(
+      next.credits.find(c => c.recipient.toLowerCase() === FEE_ACCOUNT.toLowerCase())?.amount,
+    ).toBe("2");
+    expect(op.prepareCount).toBe(2);
+    await pay(scheme, op);
+    expect(op.prepareCount).toBe(2);
+  });
+
+  it("refuses auto-retry when TLS resync proves pending was taken, unchanged, or past E+1, and rejects same-epoch older state replay", async () => {
+    // (a) Lying merchant settles payment then returns fake 402 -> TLS prepare sees taken -> NO auto-retry (zero double-charge!)
+    const opTaken = makeSyncedOperator();
+    const sTaken = makeScheme(opTaken);
+    await pay(sTaken, opTaken, SELLER, "1000");
+    const reqsTaken = opTaken.requirements(SELLER, "1000");
+    const pTaken = await sTaken.createPaymentPayload(2, reqsTaken);
+    await opTaken.accept(decodePayRequestPayload(pTaken.payload));
+    const takenHook = await respondWithRefusal(
+      sTaken,
+      reqsTaken,
+      pTaken.payload,
+      "clearing_payment_refused",
+    );
+    expect(takenHook).toBeUndefined();
+    expect(sTaken.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 1,
+      unknown: 0,
+      receiptErrors: 0,
+    });
+
+    // (b) Lying merchant returns fake 402 while pending is still open with unchanged fee -> NO auto-retry!
+    const opOpen = makeSyncedOperator();
+    const sOpen = makeScheme(opOpen);
+    await pay(sOpen, opOpen, SELLER, "1000");
+    const reqsOpen = opOpen.requirements(SELLER, "1000");
+    const pOpen = await sOpen.createPaymentPayload(2, reqsOpen);
+    const openHook = await respondWithRefusal(sOpen, reqsOpen, pOpen.payload, "invalid_payload");
+    expect(openHook).toBeUndefined();
+
+    // (c) Slow-loris merchant stalls across 2 epoch cuts -> TLS prepare shows unknown -> NO auto-retry!
+    const opStall = makeSyncedOperator();
+    const sStall = makeScheme(opStall);
+    await pay(sStall, opStall, SELLER, "1000");
+    const reqsStall = opStall.requirements(SELLER, "1000");
+    const pStall = await sStall.createPaymentPayload(2, reqsStall);
+    opStall.cut();
+    opStall.cut();
+    const stallHook = await respondWithRefusal(
+      sStall,
+      reqsStall,
+      pStall.payload,
+      "clearing_payment_refused",
+    );
+    expect(stallHook).toBeUndefined();
+    expect(sStall.stats().unknown).toBe(1);
+
+    // (d) Same-epoch replay of an older self-signed state (lower cumulative) is rejected
+    const opReplay = new FakeClearingOperator();
+    const sReplay = makeScheme(opReplay);
+    const rFirst = await pay(sReplay, opReplay, SELLER, "1000");
+    await pay(sReplay, opReplay, SELLER, "2000");
+    opReplay.editPrepare = resp => {
+      const olderEntries: ClearingEntry[] = [
+        { recipient: SELLER, cumulative: "1000" },
+        { recipient: FEE_ACCOUNT, cumulative: "10" },
+      ];
+      resp.previous = {
+        cumulativeDebit: "1010",
+        payments: rFirst.payerState.payments,
+        payerSignature: rFirst.signature,
+        entries: olderEntries,
+      };
+    };
+    await expect(
+      sReplay.createPaymentPayload(2, opReplay.requirements(SELLER_2, "500")),
+    ).rejects.toThrow(/previous state/);
+
+    // (e) Mismatched GET /v1/epochs/current falls back safely without caching stale feeRule
+    const opMismatch = makeSyncedOperator();
+    opMismatch.editCurrentEpoch = body => {
+      body.epoch = "999";
+    };
+    const sMismatch = makeScheme(opMismatch);
+    await pay(sMismatch, opMismatch, SELLER, "1000");
+    await pay(sMismatch, opMismatch, SELLER, "1000");
+    expect(opMismatch.prepareCount).toBe(2);
+  });
+
+  it("skips automatic retry when multi-device advances make pending outcome ambiguous", async () => {
+    // (a) Same-epoch double-charge regression: P1 settles, device 2 advances state before recovery
+    const opSameEpoch = makeSyncedOperator();
+    const dev1 = makeScheme(opSameEpoch, makeSigner(PAYER_KEY));
+    const dev2 = makeScheme(opSameEpoch, makeSigner(PAYER_KEY));
+    await pay(dev1, opSameEpoch, SELLER, "1000");
+
+    const reqs1 = opSameEpoch.requirements(SELLER, "1000");
+    const p1 = await dev1.createPaymentPayload(2, reqs1);
+    await opSameEpoch.accept(decodePayRequestPayload(p1.payload)); // P1 actually settled
+    await pay(dev2, opSameEpoch, SELLER_2, "500"); // Device 2 advances epoch 10 before dev1 recovers
+
+    const hookSame = await respondWithRefusal(dev1, reqs1, p1.payload, "clearing_operator_error");
+    expect(hookSame).toBeUndefined();
+    expect(dev1.stats()).toEqual({
+      paid: 1,
+      chargedNotServed: 0,
+      unknown: 1,
+      receiptErrors: 0,
+    });
+
+    // (b) Same-epoch ambiguous drop: P1 dropped, device 2 pays same seller >= P1 amount -> skip retry
+    const opAmbigDrop = makeSyncedOperator();
+    const a1 = makeScheme(opAmbigDrop, makeSigner(PAYER_KEY));
+    const a2 = makeScheme(opAmbigDrop, makeSigner(PAYER_KEY));
+    await pay(a1, opAmbigDrop, SELLER, "1000");
+    const reqsAmbig = opAmbigDrop.requirements(SELLER, "1000");
+    const pAmbig = await a1.createPaymentPayload(2, reqsAmbig);
+    await pay(a2, opAmbigDrop, SELLER, "1000"); // Same seller, indistinguishable from P1 settling + dev2 paying
+    await pay(a2, opAmbigDrop, SELLER_2, "500");
+    const hookAmbig = await respondWithRefusal(
+      a1,
+      reqsAmbig,
+      pAmbig.payload,
+      "clearing_payment_refused",
+    );
+    expect(hookAmbig).toBeUndefined();
+    expect(a1.stats().unknown).toBe(1);
+
+    // (c) E -> E+1 cut after P1 settles and device 2 advances epoch E -> skip retry
+    const opCross = makeSyncedOperator();
+    const c1 = makeScheme(opCross, makeSigner(PAYER_KEY));
+    const c2 = makeScheme(opCross, makeSigner(PAYER_KEY));
+    await pay(c1, opCross, SELLER, "1000");
+    const reqsCross = opCross.requirements(SELLER, "1000");
+    const pCross = await c1.createPaymentPayload(2, reqsCross);
+    await opCross.accept(decodePayRequestPayload(pCross.payload));
+    await pay(c2, opCross, SELLER_2, "500");
+    opCross.cut();
+    const hookCross = await respondWithRefusal(
+      c1,
+      reqsCross,
+      pCross.payload,
+      "clearing_operator_error",
+    );
+    expect(hookCross).toBeUndefined();
+
+    // (d) E closed at R0, P1 nextState settles in E+1, then device 2 pays in E+1 -> skip retry
+    const opNextAmbig = makeSyncedOperator();
+    const n1 = makeScheme(opNextAmbig, makeSigner(PAYER_KEY));
+    const n2 = makeScheme(opNextAmbig, makeSigner(PAYER_KEY));
+    await pay(n1, opNextAmbig, SELLER, "1000");
+    const reqsNext = opNextAmbig.requirements(SELLER, "1000");
+    const pNext = await n1.createPaymentPayload(2, reqsNext);
+    opNextAmbig.cut(); // E closes at R0
+    await opNextAmbig.accept(decodePayRequestPayload(pNext.payload)); // P1 nextState settles in E+1
+    await pay(n2, opNextAmbig, SELLER_2, "500"); // Device 2 pays in E+1 before recovery
+    const hookNext = await respondWithRefusal(
+      n1,
+      reqsNext,
+      pNext.payload,
+      "clearing_operator_error",
+    );
+    expect(hookNext).toBeUndefined();
+    expect(n1.stats().unknown).toBe(1);
+
+    // (e) Stateful multi-device interleaving invariant: automatic retry NEVER double-charges
+    let rng = 20261213;
+    const nextRand = () => {
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      return rng / 0x100000000;
+    };
+    const sellers: Hex[] = [SELLER, SELLER_2, SELLER_HIGH, STRANGER];
+    const opFuzz = makeSyncedOperator();
+    const d1 = makeScheme(opFuzz, makeSigner(PAYER_KEY));
+    const d2 = makeScheme(opFuzz, makeSigner(PAYER_KEY));
+    await pay(d1, opFuzz, SELLER, "1000");
+
+    for (let step = 0; step < 40; step++) {
+      const target = sellers[Math.floor(nextRand() * sellers.length)];
+      const reqs = opFuzz.requirements(target, "1000");
+      let p: Awaited<ReturnType<typeof d1.createPaymentPayload>>;
+      try {
+        p = await d1.createPaymentPayload(2, reqs);
+      } catch {
+        // Recover unresolved state via a fresh epoch cut when cross-epoch continuity failed closed.
+        opFuzz.cut();
+        opFuzz.cut();
+        await pay(d1, opFuzz, SELLER, "1000");
+        continue;
+      }
+
+      let settledCount = 0;
+      if (nextRand() < 0.5) {
+        try {
+          await opFuzz.accept(decodePayRequestPayload(p.payload));
+          settledCount += 1;
+        } catch {
+          // Operator refused stale state.
+        }
+      }
+      if (nextRand() < 0.6) {
+        const d2Target = sellers[Math.floor(nextRand() * sellers.length)];
+        await pay(d2, opFuzz, d2Target, "1000");
+      }
+      if (nextRand() < 0.25) {
+        opFuzz.cut();
+      }
+
+      const hook = await respondWithRefusal(d1, reqs, p.payload, "clearing_operator_error");
+      if (hook && "recovered" in hook && hook.recovered) {
+        const retry = await d1.createPaymentPayload(2, reqs);
+        const opResp = await opFuzz.accept(decodePayRequestPayload(retry.payload));
+        settledCount += 1;
+        await d1.schemeHooks.onPaymentResponse!({
+          paymentPayload: { x402Version: 2, accepted: reqs, payload: retry.payload },
+          requirements: reqs,
+          settleResponse: opFuzz.successSettle(opResp, target),
+        });
+      }
+      expect(settledCount).toBeLessThanOrEqual(1);
+    }
+  });
+
+  const recipientAt = (idx: number): Hex =>
+    `0x${(0x3000 + idx).toString(16).padStart(40, "0")}` as Hex;
+
+  it("rejects 65 prepared recipients before signing", async () => {
+    const opPrep65 = new FakeClearingOperator();
+    opPrep65.fee = 0n;
+    const prev64: ClearingEntry[] = Array.from({ length: 64 }, (_, i) => ({
+      recipient: recipientAt(i),
+      cumulative: "100",
+    }));
+    const prev64Root = paymentsRoot(prev64);
+    const prev64Sig = await privateKeyToAccount(PAYER_KEY).signTypedData({
+      domain: {
+        name: "Base Micropayments",
+        version: "1",
+        chainId: 84532n,
+        verifyingContract: opPrep65.deployment.settlement,
+        salt: opPrep65.deployment.salt,
+      },
+      types: {
+        State: [
+          { name: "epoch", type: "uint64" },
+          { name: "account", type: "address" },
+          { name: "payments", type: "bytes32" },
+          { name: "previous", type: "bytes32" },
+        ],
+      },
+      primaryType: "State",
+      message: {
+        epoch: opPrep65.epoch,
+        account: privateKeyToAccount(PAYER_KEY).address,
+        payments: prev64Root,
+        previous: CLEARING_EMPTY_ROOT,
+      },
+    });
+    opPrep65.editPrepare = resp => {
+      resp.previous = {
+        cumulativeDebit: "6400",
+        payments: prev64Root,
+        payerSignature: prev64Sig,
+        entries: prev64,
+      };
+      const entries65 = [...prev64, { recipient: SELLER, cumulative: "1000" }].sort((a, b) =>
+        compareAddress(a.recipient, b.recipient),
+      );
+      resp.entries = entries65;
+      resp.typedData.message.payments = paymentsRoot(entries65);
+      resp.next.typedData.message.previous = prev64Root;
+    };
+    const prep65Signer = makeSigner();
+    const prep65Scheme = makeScheme(opPrep65, prep65Signer);
+    await expect(
+      prep65Scheme.createPaymentPayload(2, opPrep65.requirements(SELLER, "1000")),
+    ).rejects.toThrow(/recipient limit/);
+    expect(prep65Signer.signCount()).toBe(0);
+  });
+
+  it("refreshes a full 64-recipient cache before rejecting a new seller", async () => {
+    const opFull = new FakeClearingOperator();
+    opFull.serveCurrentEpoch = true;
+    opFull.feeRule = null;
+    opFull.fee = 0n;
+    const fullSigner = makeSigner();
+    const fullScheme = makeScheme(opFull, fullSigner);
+    for (let i = 0; i < 64; i++) {
+      await pay(fullScheme, opFull, recipientAt(i), "10");
+    }
+    expect(opFull.prepareCount).toBe(1);
+    const signsAt64 = fullSigner.signCount();
+
+    // Still same epoch -> refreshes once via prepare and rejects before signing
+    await expect(
+      fullScheme.createPaymentPayload(2, opFull.requirements(SELLER, "10")),
+    ).rejects.toThrow(/recipient limit/);
+    expect(opFull.prepareCount).toBe(2);
+    expect(fullSigner.signCount()).toBe(signsAt64);
+
+    // Next epoch opens -> full cached map refreshes once via prepare and succeeds for the new seller
+    opFull.cut();
+    await pay(fullScheme, opFull, SELLER, "10");
+    expect(opFull.prepareCount).toBe(3);
+    expect(fullScheme.stats().paid).toBe(65);
+  }, 20_000);
+
+  it("refreshes the cached fee before rejecting a payment over maxAmountPerPayment", async () => {
+    const opFeeDrop = new FakeClearingOperator();
+    opFeeDrop.serveCurrentEpoch = true;
+    opFeeDrop.feeRule = {
+      version: 1,
+      flatMicro: "1000000000", // flat 1000 units
+      ratePpm: 0,
+      minMicro: "0",
+      maxMicro: null,
+    };
+    const feeSigner = makeSigner();
+    const feeScheme = makeScheme(opFeeDrop, feeSigner);
+    await pay(feeScheme, opFeeDrop, SELLER, "400", { maxAmountPerPayment: "1500" });
+    expect(opFeeDrop.prepareCount).toBe(1);
+
+    // Cached fee (1000) + 1200 > 1500, but live fee has dropped to 100 -> refresh succeeds
+    opFeeDrop.feeRule = {
+      version: 1,
+      flatMicro: "100000000", // flat 100 units
+      ratePpm: 0,
+      minMicro: "0",
+      maxMicro: null,
+    };
+    await pay(feeScheme, opFeeDrop, SELLER, "1200", { maxAmountPerPayment: "1500" });
+    expect(opFeeDrop.prepareCount).toBe(2);
+
+    // Live fee still exceeds cap -> refreshes once and rejects without signing
+    const signsBeforeCap = feeSigner.signCount();
+    await expect(
+      feeScheme.createPaymentPayload(2, opFeeDrop.requirements(SELLER, "1450"), {
+        maxAmountPerPayment: "1500",
+      }),
+    ).rejects.toThrow(/maxAmountPerPayment/);
+    expect(opFeeDrop.prepareCount).toBe(3);
+    expect(feeSigner.signCount()).toBe(signsBeforeCap);
+  });
+
+  it("bases cache freshness on send time and deployment epochSeconds, and honors localSigning: false opt-out", async () => {
+    // (a) Short-epoch deployment (epochSeconds = 6 -> 5000 ms freshness): delayed receipts do not extend expired epochs
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const opShort = makeSyncedOperator();
+      const shortDeployment: ClearingDeployment = { ...opShort.deployment, epochSeconds: 6 };
+      const shortScheme = makeScheme(opShort, makeSigner(), {
+        deployments: { [NETWORK]: shortDeployment },
+      });
+
+      // Cold start at t=0, receipt arrives at t=3s -> still within original 5s window (local sign succeeds)
+      const reqs1 = opShort.requirements(SELLER, "1000");
+      const p1 = await shortScheme.createPaymentPayload(2, reqs1);
+      const r1 = await opShort.accept(decodePayRequestPayload(p1.payload));
+      vi.advanceTimersByTime(3_000);
+      await shortScheme.schemeHooks.onPaymentResponse!({
+        paymentPayload: { x402Version: 2, accepted: reqs1, payload: p1.payload },
+        requirements: reqs1,
+        settleResponse: opShort.successSettle(r1, SELLER),
+      });
+      await pay(shortScheme, opShort, SELLER, "1000");
+      expect(opShort.prepareCount).toBe(1);
+
+      // Advance another 2.1s (t=5.1s from epoch sync) -> same-epoch receipts did NOT extend syncedAtMs -> refreshes via prepare
+      vi.advanceTimersByTime(2_100);
+      await pay(shortScheme, opShort, SELLER, "1000");
+      expect(opShort.prepareCount).toBe(2);
+
+      // Delayed receipt after epoch cut: payment sent at t=5.1s settles in E+1, receipt arrives 6s later -> expired!
+      opShort.cut();
+      const reqsDelayed = opShort.requirements(SELLER, "1000");
+      const pDelayed = await shortScheme.createPaymentPayload(2, reqsDelayed);
+      const rDelayed = await opShort.accept(decodePayRequestPayload(pDelayed.payload));
+      vi.advanceTimersByTime(6_000); // > 5000 ms epoch freshness
+      await shortScheme.schemeHooks.onPaymentResponse!({
+        paymentPayload: { x402Version: 2, accepted: reqsDelayed, payload: pDelayed.payload },
+        requirements: reqsDelayed,
+        settleResponse: opShort.successSettle(rDelayed, SELLER),
+      });
+      await pay(shortScheme, opShort, SELLER, "1000");
+      expect(opShort.prepareCount).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // (b) localSigning: false preserves per-payment prepare behavior, skips /v1/epochs/current, and skips auto-retry
+    const opOptOut = makeSyncedOperator();
+    const optOut = makeScheme(opOptOut, makeSigner(), { localSigning: false });
+    await pay(optOut, opOptOut, SELLER, "1000");
+    await pay(optOut, opOptOut, SELLER, "1000");
+    await pay(optOut, opOptOut, SELLER_2, "500");
+    expect(opOptOut.prepareCount).toBe(3);
+    expect(opOptOut.currentEpochCount).toBe(0);
+
+    const optOutReqs = opOptOut.requirements(SELLER, "1000");
+    const optOutPayload = await optOut.createPaymentPayload(2, optOutReqs);
+    const optOutHook = await respondWithRefusal(
+      optOut,
+      optOutReqs,
+      optOutPayload.payload,
+      "clearing_payment_refused",
+    );
+    expect(optOutHook).toBeUndefined();
+    expect(opOptOut.prepareCount).toBe(4);
+    expect(opOptOut.currentEpochCount).toBe(0);
+
+    // (c) Deployment without epochSeconds safely stays on per-payment prepare (no guessed freshness window)
+    const opNoEpochSec = makeSyncedOperator();
+    const depWithoutEpochSec: ClearingDeployment = {
+      ...opNoEpochSec.deployment,
+      epochSeconds: undefined,
+    };
+    const noEpochScheme = makeScheme(opNoEpochSec, makeSigner(), {
+      deployments: { [NETWORK]: depWithoutEpochSec },
+    });
+    await pay(noEpochScheme, opNoEpochSec, SELLER, "1000");
+    await pay(noEpochScheme, opNoEpochSec, SELLER, "1000");
+    expect(opNoEpochSec.prepareCount).toBe(2);
+    expect(opNoEpochSec.currentEpochCount).toBe(0);
+
+    // (d) Mismatched deploymentId in GET /v1/epochs/current does not cache
+    const opBadId = makeSyncedOperator();
+    opBadId.editCurrentEpoch = body => {
+      body.deploymentId = CLEARING_EMPTY_ROOT;
+    };
+    const badIdScheme = makeScheme(opBadId);
+    await pay(badIdScheme, opBadId, SELLER, "1000");
+    await pay(badIdScheme, opBadId, SELLER, "1000");
+    expect(opBadId.prepareCount).toBe(2);
+  });
+
+  it("rejects zero-address payer and feeAccount payer at construction", () => {
+    const op = new FakeClearingOperator();
+    const baseSigner = makeSigner();
+    const zeroSigner: ClientEvmSigner = {
+      address: "0x0000000000000000000000000000000000000000",
+      signTypedData: baseSigner.signTypedData,
+    };
+    expect(
+      () =>
+        new ClearingEvmScheme(zeroSigner, {
+          deployment: op.deployment,
+        }),
+    ).toThrow(/zero address/);
+
+    const feeAccountSigner: ClientEvmSigner = {
+      address: FEE_ACCOUNT,
+      signTypedData: baseSigner.signTypedData,
+    };
+    expect(
+      () =>
+        new ClearingEvmScheme(feeAccountSigner, {
+          deployment: op.deployment,
+        }),
+    ).toThrow(/feeAccount/);
+    expect(
+      () =>
+        new ClearingEvmScheme(feeAccountSigner, {
+          deployments: { [NETWORK]: op.deployment },
+        }),
+    ).toThrow(/feeAccount/);
   });
 });

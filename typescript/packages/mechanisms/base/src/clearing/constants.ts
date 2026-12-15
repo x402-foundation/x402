@@ -27,6 +27,17 @@ export const CLEARING_STATE_TYPES = {
   ],
 } as const;
 
+export const CLEARING_WITHDRAWAL_PRIMARY_TYPE = "Withdrawal";
+
+export const CLEARING_WITHDRAWAL_TYPES = {
+  Withdrawal: [
+    { name: "epoch", type: "uint64" },
+    { name: "account", type: "address" },
+    { name: "amount", type: "uint64" },
+    { name: "tag", type: "uint64" },
+  ],
+} as const;
+
 /** Exact EIP-712 domain type fields expected from operator prepare responses. */
 export const CLEARING_DOMAIN_TYPE_FIELDS = [
   { name: "name", type: "string" },
@@ -65,11 +76,28 @@ export const CLEARING_ZERO_BYTES32: `0x${string}` =
 /** Operator HTTP route for preparing dual-epoch payment states. */
 export const CLEARING_PREPARE_PATH = "/v1/payments:prepare";
 
+/** Operator HTTP route for reading the current open epoch and fee rule. */
+export const CLEARING_CURRENT_EPOCH_PATH = "/v1/epochs/current";
+
 /** Operator HTTP route for reading deployment parameters. */
 export const CLEARING_DEPLOYMENT_PATH = "/v1/deployment";
 
-/** Optional access key header sent to operators that require one. */
-export const CLEARING_KEY_HEADER = "Micropayments-Key";
+export const CLEARING_ACCOUNTS_PATH = "/v1/accounts";
+
+export const CLEARING_WITHDRAWALS_PATH = "/v1/withdrawals";
+
+export const CLEARING_EPOCHS_PATH = "/v1/epochs";
+
+/** Protocol fee rule limits for version-1 clearing fees. */
+export const CLEARING_FEE_RULE_VERSION = 1;
+export const CLEARING_MICRO_PER_UNIT = 1_000_000n;
+export const CLEARING_MAX_FLAT_MICRO = 1_000_000_000n;
+export const CLEARING_MAX_RATE_PPM = 200_000;
+export const CLEARING_MAX_MIN_MICRO = 1_000_000_000n;
+export const CLEARING_MAX_MAX_MICRO = 10_000_000_000n;
+
+/** Maximum recipients per payer in one epoch (63 sellers plus fee account). */
+export const CLEARING_MAX_EPOCH_RECIPIENTS = 64;
 
 /** Operator response header identifying structured protocol refusals. */
 export const CLEARING_REFUSAL_HEADER = "X-Micropayments-Refusal";

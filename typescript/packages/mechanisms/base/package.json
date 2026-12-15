@@ -1,6 +1,6 @@
 {
   "name": "@x402/base",
-  "version": "2.33.0",
+  "version": "2.34.0",
   "engines": {
     "node": ">=22.0.0"
   },
@@ -10,6 +10,7 @@
   "scripts": {
     "build": "NODE_OPTIONS=--max-old-space-size=4096 tsup && node ../../../scripts/mirror-cjs-dts.mjs",
     "test": "vitest run --coverage",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:watch": "vitest",
     "watch": "tsc --watch",
     "format": "prettier -c .prettierrc --write \"**/*.{ts,js,cjs,json,md}\"",

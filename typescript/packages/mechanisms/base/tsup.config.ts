@@ -24,7 +24,6 @@ export default defineConfig([
     ...baseConfig,
     format: "cjs",
     outDir: "dist/cjs",
-    splitting: true,
     clean: false,
     dts: false,
   },

@@ -1,5 +1,8 @@
+import type { Network } from "@x402/core/types";
+import { findDefaultAsset } from "@x402/evm";
 import {
   bytesToHex,
+  concatBytes,
   getAddress,
   hashTypedData,
   hexToBytes,
@@ -12,11 +15,12 @@ import {
   CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DOMAIN_NAME,
   CLEARING_DOMAIN_VERSION,
+  CLEARING_MAX_U64,
   CLEARING_STATE_PRIMARY_TYPE,
   CLEARING_STATE_TYPES,
   CLEARING_ZERO_BYTES32,
 } from "./constants";
-import { concatBytes, encodeState, encodeUvarint } from "./encoding";
+import { encodeState, encodeUvarint } from "./encoding";
 import { encodeUint64BE } from "./tree";
 import {
   type ClearingDeployment,
@@ -44,7 +48,7 @@ export function deploymentChainId(network: string): bigint {
     throw new Error("clearing: network is not a valid eip155 chain");
   }
   const chainId = BigInt(match[1]);
-  if (chainId <= 0n || chainId > (1n << 64n) - 1n) {
+  if (chainId > CLEARING_MAX_U64) {
     throw new Error("clearing: chain id is out of u64 range");
   }
   return chainId;
@@ -87,6 +91,12 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
   if (salt === CLEARING_ZERO_BYTES32) {
     throw new Error("clearing: deployment has no salt");
   }
+  if (
+    deployment.epochSeconds !== undefined &&
+    (!Number.isInteger(deployment.epochSeconds) || deployment.epochSeconds <= 0)
+  ) {
+    throw new Error("clearing: deployment has invalid epochSeconds");
+  }
 
   return {
     network: deployment.network,
@@ -94,8 +104,98 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
     operator,
     feeAccount,
     operatorUrl,
+    ...(deployment.epochSeconds !== undefined ? { epochSeconds: deployment.epochSeconds } : {}),
     settlement,
     salt,
+  };
+}
+
+/**
+ * Collects explicit `(network, deployment)` pairs from optional `{ deployment, deployments }` options.
+ * Returns an empty array when neither option is supplied so callers can fall back to lazy discovery.
+ *
+ * @param options - Optional single/multi deployment configuration
+ * @param label - Error prefix label (e.g. `"clearing client"` or `"clearing server"`)
+ * @returns Collected `(network, deployment)` entries
+ */
+export function collectDeployments<T extends ClearingDeployment>(
+  options: { deployment?: T; deployments?: Partial<Record<Network, T>> } | undefined,
+  label: string,
+): Array<[Network, T]> {
+  const rawDeployments: Array<[Network, T]> = [];
+  if (options?.deployment === undefined && options?.deployments === undefined) {
+    return rawDeployments;
+  }
+  if (options.deployment) {
+    rawDeployments.push([options.deployment.network, options.deployment]);
+  }
+  if (options.deployments) {
+    for (const [network, rawDeployment] of Object.entries(options.deployments) as Array<
+      [Network, T | undefined]
+    >) {
+      if (!rawDeployment) {
+        continue;
+      }
+      if (rawDeployment.network !== network) {
+        throw new Error(`${label}: a deployment is keyed by another network`);
+      }
+      rawDeployments.push([network, rawDeployment]);
+    }
+  }
+  return rawDeployments;
+}
+
+/**
+ * Resolves token decimals for a clearing deployment, rejecting conflicting overrides.
+ *
+ * @param deployment - Pinned clearing deployment
+ * @param decimalsOverride - Optional caller-supplied decimals override
+ * @param label - Error prefix label (e.g. `"clearing server"` or `"clearing ledger"`)
+ * @returns Token decimal precision
+ */
+export function resolveClearingDecimals(
+  deployment: ClearingDeployment,
+  decimalsOverride: number | undefined,
+  label: string,
+): number {
+  const known = findDefaultAsset(deployment.asset, deployment.network);
+  if (
+    known !== undefined &&
+    decimalsOverride !== undefined &&
+    decimalsOverride !== known.decimals
+  ) {
+    throw new Error(
+      `${label}: decimals (${decimalsOverride}) disagrees with known asset (${known.decimals})`,
+    );
+  }
+  const resolved = decimalsOverride ?? known?.decimals;
+  if (resolved === undefined || !Number.isInteger(resolved) || resolved < 0 || resolved > 18) {
+    throw new Error(`${label}: decimals must be provided for non-default assets`);
+  }
+  return resolved;
+}
+
+/**
+ * Builds the EIP-712 domain object for a clearing deployment.
+ *
+ * @param deployment - Validated clearing deployment
+ * @returns EIP-712 domain parameters
+ */
+export function buildClearingDomain(deployment: ClearingDeployment): {
+  name: string;
+  version: string;
+  chainId: number | bigint;
+  verifyingContract: `0x${string}`;
+  salt: `0x${string}`;
+} {
+  const chainIdBig = deploymentChainId(deployment.network);
+  const chainId = chainIdBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(chainIdBig) : chainIdBig;
+  return {
+    name: CLEARING_DOMAIN_NAME,
+    version: CLEARING_DOMAIN_VERSION,
+    chainId,
+    verifyingContract: deployment.settlement,
+    salt: deployment.salt,
   };
 }
 
@@ -150,16 +250,8 @@ export function buildStateTypedData(
     previous: `0x${string}`;
   };
 } {
-  const chainIdBig = deploymentChainId(deployment.network);
-  const chainId = chainIdBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(chainIdBig) : chainIdBig;
   return {
-    domain: {
-      name: CLEARING_DOMAIN_NAME,
-      version: CLEARING_DOMAIN_VERSION,
-      chainId,
-      verifyingContract: deployment.settlement,
-      salt: deployment.salt,
-    },
+    domain: buildClearingDomain(deployment),
     types: CLEARING_STATE_TYPES,
     primaryType: CLEARING_STATE_PRIMARY_TYPE,
     message: {
