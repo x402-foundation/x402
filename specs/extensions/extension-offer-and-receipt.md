@@ -229,7 +229,7 @@ For the optional `validUntil` field, implementations MUST set unused fields to `
 1. Parse the JWS compact string from `offer.signature`
 2. Extract `kid` from the JWS header; extract the payload by base64url-decoding the JWS payload component
 3. Check the payload's `version` to determine how to interpret the remaining fields (currently only version `1` is defined)
-4. Obtain the public key: if `jwk` is present in the header, use it; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ
+4. Obtain the public key: if `jwk` is present in the header, use it; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ. Two keys match when, after the resolved key is expressed as a JWK, both have the same JWK thumbprint per [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
 5. Verify the JWS signature over the complete payload
 6. Confirm the key is authorized to sign for the service identified by the payload's `resourceUrl` (see §4.5.1)
 
@@ -381,7 +381,7 @@ For the optional `transaction` field, implementations MUST set unused fields to 
 1. Parse the JWS compact string from `receipt.signature`
 2. Extract `kid` from the JWS header; extract the payload by base64url-decoding the JWS payload component
 3. Check the payload's `version` to determine how to interpret the remaining fields (currently only version `1` is defined)
-4. Obtain the public key: if `jwk` is present in the header, use it; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ
+4. Obtain the public key: if `jwk` is present in the header, use it; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ. Two keys match when, after the resolved key is expressed as a JWK, both have the same JWK thumbprint per [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
 5. Verify the JWS signature over the complete payload
 6. Confirm the key is authorized to sign for the service identified by the payload's `resourceUrl` (see §4.5.1)
 7. Confirm `issuedAt` (from the payload) is within acceptable verifier policy
