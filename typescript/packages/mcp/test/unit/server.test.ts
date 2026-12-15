@@ -749,7 +749,7 @@ describe("createPaymentWrapper", () => {
       expect(cancel).toHaveBeenCalledTimes(1);
     });
 
-    it("should settle skipHandler under upfront without re-settling when handler is skipped", async () => {
+    it("should settle skipHandler under upfront with before-handler phase without executing the tool", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
       mockResourceServer.verifyPayment.mockResolvedValueOnce({
         isValid: true,
@@ -770,8 +770,16 @@ describe("createPaymentWrapper", () => {
       );
 
       expect(handler).not.toHaveBeenCalled();
-      expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
-      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+      expect(mockResourceServer.settlePayment).toHaveBeenCalledTimes(1);
+      expect(mockResourceServer.settlePayment).toHaveBeenCalledWith(
+        mockPaymentPayload,
+        mockPaymentRequirements,
+        expect.any(Object),
+        expect.any(Object),
+        undefined,
+        "before-handler",
+      );
+      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(mockSettleResponse);
     });
 
     it("should call onAfterSettlement after a successful upfront payment", async () => {

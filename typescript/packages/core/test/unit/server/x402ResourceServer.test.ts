@@ -822,6 +822,93 @@ describe("x402ResourceServer", () => {
         expect(executionOrder).toEqual(["before", "after"]);
         expect(result).toMatchObject({ isValid: true, payer: "0xlocal" });
       });
+
+      describe("requireVerify", () => {
+        beforeEach(async () => {
+          server.register(
+            "test:network" as Network,
+            Object.assign(new MockSchemeNetworkServer("test-scheme"), {
+              paymentFlows: {
+                default: { supported: ["upfront"], default: "upfront" },
+              },
+            }),
+          );
+          await server.initialize();
+        });
+
+        it("forces facilitator /verify and afterVerify for upfront flow", async () => {
+          const executionOrder: string[] = [];
+          mockClient.setVerifyResponse(buildVerifyResponse({ isValid: true, payer: "0xfacil" }));
+
+          server
+            .onBeforeVerify(async () => {
+              executionOrder.push("require");
+              return { requireVerify: true };
+            })
+            .onBeforeVerify(async () => {
+              executionOrder.push("next");
+            })
+            .onAfterVerify(async context => {
+              executionOrder.push("after");
+              expect(context.result.payer).toBe("0xfacil");
+            });
+
+          const result = await server.verifyPayment(
+            buildPaymentPayload(),
+            buildPaymentRequirements(),
+          );
+
+          expect(mockClient.verifyCalls.length).toBe(1);
+          expect(executionOrder).toEqual(["require", "next", "after"]);
+          expect(result).toMatchObject({ isValid: true, payer: "0xfacil" });
+        });
+
+        it("returns the facilitator rejection from the forced /verify", async () => {
+          mockClient.setVerifyResponse(
+            buildVerifyResponse({ isValid: false, invalidReason: "bad_signature" }),
+          );
+          server.onBeforeVerify(async () => ({ requireVerify: true }));
+
+          const result = await server.verifyPayment(
+            buildPaymentPayload(),
+            buildPaymentRequirements(),
+          );
+
+          expect(mockClient.verifyCalls.length).toBe(1);
+          expect(result).toMatchObject({ isValid: false, invalidReason: "bad_signature" });
+        });
+
+        it("lets a later hook abort without calling facilitator /verify", async () => {
+          server
+            .onBeforeVerify(async () => ({ requireVerify: true }))
+            .onBeforeVerify(async () => ({ abort: true, reason: "gated" }));
+
+          const result = await server.verifyPayment(
+            buildPaymentPayload(),
+            buildPaymentRequirements(),
+          );
+
+          expect(result).toMatchObject({ isValid: false, invalidReason: "gated" });
+          expect(mockClient.verifyCalls.length).toBe(0);
+        });
+
+        it("lets a later hook skip facilitator /verify with a local result", async () => {
+          server
+            .onBeforeVerify(async () => ({ requireVerify: true }))
+            .onBeforeVerify(async () => ({
+              skip: true,
+              result: buildVerifyResponse({ isValid: true, payer: "0xlocal" }),
+            }));
+
+          const result = await server.verifyPayment(
+            buildPaymentPayload(),
+            buildPaymentRequirements(),
+          );
+
+          expect(result).toMatchObject({ isValid: true, payer: "0xlocal" });
+          expect(mockClient.verifyCalls.length).toBe(0);
+        });
+      });
     });
 
     describe("onAfterVerify", () => {

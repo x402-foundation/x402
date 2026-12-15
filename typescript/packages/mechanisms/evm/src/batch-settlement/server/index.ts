@@ -4,6 +4,7 @@ export type {
   BatchSettlementSelfManagedServerConfig,
   BatchSettlementFacilitatorManagedServerConfig,
   BatchSettlementRequestContext,
+  CommittedBeforeHandlerCharge,
   VoucherStoreMode,
 } from "./scheme";
 export type { AuthorizerSigner } from "../types";

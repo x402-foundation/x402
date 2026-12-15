@@ -6,7 +6,7 @@ import {
   withPrivateCacheControl,
 } from "../../../src/http/x402HTTPResourceServer";
 import { x402ResourceServer, AfterSettleAbortError } from "../../../src/server/x402ResourceServer";
-import { decodePaymentResponseHeader } from "../../../src/http";
+import { decodePaymentResponseHeader, encodePaymentSignatureHeader } from "../../../src/http";
 import {
   MockFacilitatorClient,
   MockSchemeNetworkServer,
@@ -1664,6 +1664,72 @@ describe("x402HTTPResourceServer", () => {
         expect(result.response.status).toBe(200);
         expect(result.response.headers["PAYMENT-RESPONSE"]).toBeDefined();
         expect(result.response.headers["Cache-Control"]).toBe("private");
+        expect(result.response.body).toEqual({ message: "Refund acknowledged" });
+      }
+    });
+
+    it("settles a skipHandler payment before the handler under the upfront flow", async () => {
+      ResourceServer.register(
+        "eip155:8453" as Network,
+        Object.assign(
+          new MockSchemeNetworkServer("exact", {
+            amount: "1000000",
+            asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            extra: {},
+          }),
+          { paymentFlows: { default: { supported: ["upfront"], default: "upfront" } } },
+        ),
+      );
+      await ResourceServer.initialize();
+
+      const settlePhases: string[] = [];
+      ResourceServer.onBeforeVerify(async () => ({ requireVerify: true }))
+        .onAfterVerify(async () => ({
+          skipHandler: true,
+          response: { contentType: "application/json", body: { message: "Refund acknowledged" } },
+        }))
+        .onBeforeSettle(async context => {
+          settlePhases.push(context.phase);
+        });
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, {
+        "/api/refund": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      });
+
+      const matchingRequirements = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+        payTo: "0xabc",
+        amount: "1000000",
+        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        maxTimeoutSeconds: 300,
+        extra: { paymentFlow: "upfront" },
+      });
+      const payload = buildPaymentPayload({ accepted: matchingRequirements });
+      const adapter = new MockHTTPAdapter({
+        "payment-signature": encodePaymentSignatureHeader(payload),
+      });
+
+      const result = await httpServer.processHTTPRequest({
+        adapter,
+        path: "/api/refund",
+        method: "GET",
+      });
+
+      expect(mockFacilitator.verifyCalls.length).toBe(1);
+      expect(mockFacilitator.settleCalls.length).toBe(1);
+      expect(settlePhases).toEqual(["before-handler"]);
+      expect(result.type).toBe("payment-error");
+      if (result.type === "payment-error") {
+        expect(result.response.status).toBe(200);
+        expect(result.response.headers["PAYMENT-RESPONSE"]).toBeDefined();
         expect(result.response.body).toEqual({ message: "Refund acknowledged" });
       }
     });

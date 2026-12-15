@@ -197,10 +197,18 @@ export interface PaymentCancellationDispatcher {
   cancel(options: VerifiedPaymentCancelOptions): Promise<SettleResponse | void>;
 }
 
+/**
+ * Runs before facilitator `/verify`. Return `{ requireVerify: true }` to call `/verify`
+ * (and `afterVerify`) even when the payment flow skips it; later hooks still run and
+ * may `abort` or `skip`.
+ */
 export type BeforeVerifyHook = (
   context: VerifyContext,
 ) => Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: VerifyResponse }
+  | void
+  | { abort: true; reason: string; message?: string }
+  | { skip: true; result: VerifyResponse }
+  | { requireVerify: true }
 >;
 
 export type AfterVerifyHook = (
@@ -1045,8 +1053,9 @@ export class x402ResourceServer {
    * Verifies a payment against requirements, running manual and in-use extension hooks.
    *
    * Resource-server `beforeVerify` hooks always run. Facilitator `/verify` runs only when
-   * the scheme's payment flow has `verifyBeforeHandler` (the `authorization` flow). For
-   * `upfront` / `escrow`, payment validity is established by settle; `afterVerify` /
+   * the scheme's payment flow has `verifyBeforeHandler` (the `authorization` flow) or a
+   * `beforeVerify` hook returns `{ requireVerify: true }`. Otherwise, for `upfront` /
+   * `escrow`, payment validity is established by settle; `afterVerify` /
    * `onVerifyFailure` still run when a `VerifyResponse` exists (facilitator result or a
    * beforeVerify skip).
    *
@@ -1077,6 +1086,7 @@ export class x402ResourceServer {
       transportContext,
     };
 
+    let requireVerify = false;
     for (const { label, hook } of this.getLabeledHooks(
       "beforeVerify",
       extensionKeysInUse,
@@ -1084,6 +1094,10 @@ export class x402ResourceServer {
     )) {
       try {
         const result = await hook(context);
+        if (result && "requireVerify" in result && result.requireVerify) {
+          requireVerify = true;
+          continue;
+        }
         if (result && "abort" in result && result.abort) {
           return {
             isValid: false,
@@ -1117,7 +1131,7 @@ export class x402ResourceServer {
     const { verifyBeforeHandler } = resolvePaymentFlowPhases(
       this.getPaymentFlow(paymentPayload, requirements),
     );
-    if (!verifyBeforeHandler) {
+    if (!verifyBeforeHandler && !requireVerify) {
       return { isValid: true };
     }
 

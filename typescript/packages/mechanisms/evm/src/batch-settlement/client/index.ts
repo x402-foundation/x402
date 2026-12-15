@@ -50,6 +50,7 @@ export type { BatchSettlementClientDeps, ChannelSettleLocal } from "./channel";
 
 export {
   processCorrectivePaymentRequired,
+  processCorrectiveSettleFailure,
   recoverFromOnChainState,
   recoverFromSignature,
 } from "./recovery";

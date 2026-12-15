@@ -400,6 +400,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
       extMap,
       transportContext,
       createSkipHandlerResult(verifyResult.skipHandler.body),
+      { kind: "skip-handler" },
     );
   }
 
@@ -632,9 +633,13 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
     extMap,
     transportContext,
     result,
-    beforeHandlerSettlement,
+    { kind: "after-handler", beforeHandlerSettlement },
   );
 }
+
+type SettlementMode =
+  | { kind: "skip-handler" }
+  | { kind: "after-handler"; beforeHandlerSettlement?: CompletedSettlement };
 
 /**
  * Builds a tool result from the verifier's `skipHandler` body when the handler is skipped but settlement still runs.
@@ -671,7 +676,7 @@ function createSkipHandlerResult(body: unknown): WrappedToolResult {
  * @param extMap - Extension map forwarded to the settlement call.
  * @param transportContext - MCP payment transport context for this invocation.
  * @param result - Successful tool result to merge settlement metadata into.
- * @param beforeHandlerSettlement - Optional before-handler settle for PAYMENT-RESPONSE echo.
+ * @param mode - Whether settlement runs for a skipped handler or after tool execution.
  * @returns Tool result including `_meta` with settlement details, or a settlement-failure error result.
  */
 async function settlePaymentResult(
@@ -684,40 +689,57 @@ async function settlePaymentResult(
   extMap: Record<string, unknown>,
   transportContext: MCPPaymentTransportContext,
   result: WrappedToolResult | ToolResult,
-  beforeHandlerSettlement?: CompletedSettlement,
+  mode: SettlementMode,
 ): Promise<WrappedToolResult> {
   try {
-    const flow =
-      beforeHandlerSettlement?.flow ??
-      resourceServer.getPaymentFlow(paymentPayload, paymentRequirements);
-    const phases = resolvePaymentFlowPhases(flow);
-
-    if (!phases.settleAfterHandler) {
-      const settleResult = beforeHandlerSettlement?.result;
-      if (!settleResult) {
-        return {
-          ...result,
-          _meta: {
-            ...(result._meta as Record<string, unknown> | undefined),
-          },
-        };
+    let settlePhase: "before-handler" | "after-handler";
+    switch (mode.kind) {
+      case "skip-handler": {
+        const flow = resourceServer.getPaymentFlow(paymentPayload, paymentRequirements);
+        const phases = resolvePaymentFlowPhases(flow);
+        settlePhase = phases.settleAfterHandler ? "after-handler" : "before-handler";
+        break;
       }
+      case "after-handler": {
+        const flow =
+          mode.beforeHandlerSettlement?.flow ??
+          resourceServer.getPaymentFlow(paymentPayload, paymentRequirements);
+        const phases = resolvePaymentFlowPhases(flow);
 
-      if (config.hooks?.onAfterSettlement) {
-        const settlementContext: SettlementContext = {
-          ...hookContext,
-          settlement: settleResult,
-        };
-        await config.hooks.onAfterSettlement(settlementContext);
+        if (!phases.settleAfterHandler) {
+          const settleResult = mode.beforeHandlerSettlement?.result;
+          if (!settleResult) {
+            return {
+              ...result,
+              _meta: {
+                ...(result._meta as Record<string, unknown> | undefined),
+              },
+            };
+          }
+
+          if (config.hooks?.onAfterSettlement) {
+            const settlementContext: SettlementContext = {
+              ...hookContext,
+              settlement: settleResult,
+            };
+            await config.hooks.onAfterSettlement(settlementContext);
+          }
+
+          return {
+            ...result,
+            _meta: {
+              ...(result._meta as Record<string, unknown> | undefined),
+              [MCP_PAYMENT_RESPONSE_META_KEY]: settleResult,
+            },
+          };
+        }
+        settlePhase = "after-handler";
+        break;
       }
-
-      return {
-        ...result,
-        _meta: {
-          ...(result._meta as Record<string, unknown> | undefined),
-          [MCP_PAYMENT_RESPONSE_META_KEY]: settleResult,
-        },
-      };
+      default: {
+        const _exhaustive: never = mode;
+        return _exhaustive;
+      }
     }
 
     const settleResult = await resourceServer.settlePayment(
@@ -726,7 +748,7 @@ async function settlePaymentResult(
       extMap,
       transportContext,
       undefined,
-      "after-handler",
+      settlePhase,
     );
 
     if (!settleResult.success) {

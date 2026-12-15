@@ -11,7 +11,7 @@ import {
   updateChannelAfterRefund,
   updateChannelFromSettle,
 } from "./channel";
-import { processCorrectivePaymentRequired } from "./recovery";
+import { processCorrectivePaymentRequired, processCorrectiveSettleFailure } from "./recovery";
 
 /**
  * Creates storage-aware client hooks for batch-settlement payment responses.
@@ -27,7 +27,12 @@ export function createBatchSettlementClientHooks(
       const settleResponse = ctx.settleResponse;
       if (settleResponse) {
         if (!settleResponse.success) {
-          return;
+          const recovered = await processCorrectiveSettleFailure(
+            deps,
+            ctx.requirements,
+            settleResponse,
+          );
+          return recovered ? { recovered: true } : undefined;
         }
 
         const payload = ctx.paymentPayload.payload;

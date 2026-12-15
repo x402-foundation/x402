@@ -46,6 +46,7 @@ import {
   type Channel,
 } from "./storage";
 import {
+  cancelsBeforeHandlerCharge,
   handleAfterVerify,
   handleBeforeVerify,
   handleEnrichPaymentRequiredResponse,
@@ -114,6 +115,14 @@ export type BatchSettlementEvmSchemeServerConfig =
   | BatchSettlementSelfManagedServerConfig
   | BatchSettlementFacilitatorManagedServerConfig;
 
+/**
+ * Charge committed by a before-handler (`upfront`) settle, kept until a cancel can roll it back.
+ * A `deposit` charge also moved funds onchain, so its cancel receipt echoes the deposit.
+ */
+export type CommittedBeforeHandlerCharge =
+  | { kind: "voucher" }
+  | { kind: "deposit"; transaction: string; amount: string };
+
 export interface BatchSettlementRequestContext {
   channelId?: string;
   pendingId?: string;
@@ -123,6 +132,7 @@ export interface BatchSettlementRequestContext {
   reservationCommitted?: boolean;
   correctiveChannelState?: BatchSettlementChannelStateExtra;
   correctiveVoucherState?: BatchSettlementVoucherStateExtra;
+  committedBeforeHandler?: CommittedBeforeHandlerCharge;
 }
 
 type VoucherStoreHandlers = {
@@ -177,8 +187,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
   readonly scheme = BATCH_SETTLEMENT_SCHEME;
   readonly defaultAssetTransferMethod: BatchSettlementAssetTransferMethod = "eip3009";
   readonly paymentFlows = {
-    eip3009: { supported: ["authorization"], default: "authorization" },
-    permit2: { supported: ["authorization"], default: "authorization" },
+    eip3009: { supported: ["authorization", "upfront"], default: "authorization" },
+    permit2: { supported: ["authorization", "upfront"], default: "authorization" },
   } as const satisfies Record<BatchSettlementAssetTransferMethod, PaymentFlowConfig>;
   readonly schemeHooks: SchemeServerHooks;
 
@@ -260,19 +270,20 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     this.requireHandlers(ctx.requirements).enrichSettlementPayload(this, ctx);
 
   /**
-   * Managed cancel: settle so the facilitator can drop the admission lock.
-   * Enrichment stamps `cancel: true`; the facilitator must not charge, deposit,
-   * or refund. Self-managed cleanup stays on `onVerifiedPaymentCanceled`.
+   * Cancel settle. Managed: the facilitator drops the admission lock or, after an
+   * `upfront` before-handler settle, rolls back the committed charge. Self-managed:
+   * only an `upfront` charge rollback settles (locally, in `beforeSettle`); other
+   * cleanup stays on `onVerifiedPaymentCanceled`.
    *
    * @param ctx - Cancellation context from the resource server.
-   * @returns Zero-amount requirements for managed cancels; void otherwise.
+   * @returns Zero-amount requirements when a cancel settle is needed; void otherwise.
    */
   settleOnCancel(ctx: VerifiedPaymentCanceledContext): PaymentRequirements | void {
     switch (this.configuredMode) {
       case "facilitator":
         return handleManagedSettleOnCancel(this, ctx);
       case "self":
-        return;
+        return cancelsBeforeHandlerCharge(ctx) ? { ...ctx.requirements, amount: "0" } : undefined;
       default: {
         const _exhaustive: never = this.configuredMode;
         return _exhaustive;

@@ -62,15 +62,22 @@ export function verificationStateUnavailable(): {
  * When no local channel record exists, verification is delegated to the facilitator (which checks onchain state);
  * `handleAfterVerify` then checks the voucher against the onchain `totalClaimed` baseline.
  *
+ * Under `upfront`, which skips `/verify` by default, refunds and vouchers that cannot be
+ * verified locally return `requireVerify`; deposits settle without `/verify`.
+ *
  * @param scheme - Owning `BatchSettlementEvmScheme` instance for storage access.
  * @param ctx - Verify lifecycle context (payload, requirements, and related state).
- * @returns Nothing to continue verification; or an object with `abort` to fail with a reason.
+ * @returns Nothing to continue verification; `abort` to fail; `skip` with a local result;
+ *   `requireVerify` to force facilitator `/verify`.
  */
 export async function handleBeforeVerify(
   scheme: BatchSettlementEvmScheme,
   ctx: VerifyContext,
 ): Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: VerifyResponse }
+  | void
+  | { abort: true; reason: string; message?: string }
+  | { skip: true; result: VerifyResponse }
+  | { requireVerify: true }
 > {
   const { paymentPayload, requirements } = ctx;
 
@@ -167,7 +174,8 @@ export async function handleBeforeVerify(
  * @param state.channelId - Channel id from the voucher.
  * @param state.pendingId - Server-minted admission lock owner.
  * @param state.now - Wall-clock timestamp used for cached-state checks.
- * @returns Nothing to continue verification; `abort` to fail; `skip` with a local result.
+ * @returns Nothing to continue verification; `abort` to fail; `skip` with a local result;
+ *   `requireVerify` to force facilitator `/verify` under `upfront`.
  */
 async function reserveAndVerifyLocally(
   scheme: BatchSettlementEvmScheme,
@@ -175,10 +183,14 @@ async function reserveAndVerifyLocally(
   raw: BatchSettlementPayload,
   state: { isRefund: boolean; channelId: string; pendingId: string; now: number },
 ): Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: VerifyResponse }
+  | void
+  | { abort: true; reason: string; message?: string }
+  | { skip: true; result: VerifyResponse }
+  | { requireVerify: true }
 > {
   const { paymentPayload, requirements } = ctx;
   const { isRefund, channelId, pendingId, now } = state;
+  const isUpfront = requirements.extra?.paymentFlow === "upfront";
 
   try {
     const locks = scheme.getLockStorage();
@@ -251,6 +263,12 @@ async function reserveAndVerifyLocally(
       scheme.mergeRequestContext(paymentPayload, { localVerify: true });
       return { skip: true, result: localResult };
     }
+    // Not verified locally, and self-managed `/settle` never checks vouchers, so `/verify` must.
+    return isUpfront ? { requireVerify: true } : undefined;
+  }
+
+  if (isRefund && isUpfront) {
+    return { requireVerify: true };
   }
 }
 
@@ -634,7 +652,9 @@ export async function handleVerifyFailure(
 }
 
 /**
- * Releases a reservation after verified payment handling is canceled.
+ * Releases a reservation after verified payment handling is canceled. When the cancel
+ * settle will roll back an `upfront` charge, the request context is left for
+ * `handleBeforeSettle` to consume.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Cancellation context.
@@ -651,7 +671,27 @@ export async function handleVerifiedPaymentCanceled(
   ) {
     return;
   }
+  if (cancelsBeforeHandlerCharge(ctx)) {
+    return;
+  }
   await scheme.clearPendingRequest(ctx.paymentPayload);
+}
+
+/**
+ * Whether a cancel must roll back a charge an `upfront` settle committed before the handler.
+ * Refunds skip the handler, so they never commit a charge to roll back.
+ *
+ * @param ctx - Cancellation context from the resource server.
+ * @returns True when the handler failed after a before-handler voucher or deposit settle.
+ */
+export function cancelsBeforeHandlerCharge(ctx: VerifiedPaymentCanceledContext): boolean {
+  const raw = ctx.paymentPayload.payload;
+  return (
+    ctx.settledPhases.includes("before-handler") &&
+    (ctx.reason === "handler_failed" || ctx.reason === "handler_threw") &&
+    isBatchSettlementPayload(raw) &&
+    !isBatchSettlementRefundPayload(raw)
+  );
 }
 
 /**
@@ -660,6 +700,6 @@ export async function handleVerifiedPaymentCanceled(
  * @param value - Candidate amount.
  * @returns Whether the amount is valid.
  */
-function isNonNegativeIntegerString(value: string): boolean {
+export function isNonNegativeIntegerString(value: string): boolean {
   return /^\d+$/.test(value);
 }

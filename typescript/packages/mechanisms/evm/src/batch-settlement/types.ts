@@ -69,6 +69,9 @@ export type BatchSettlementAssetTransferMethod = "eip3009" | "permit2";
 /** Voucher-management mode named on the wire (`extra.voucherManager`). */
 export type BatchSettlementVoucherManager = "server" | "facilitator";
 
+/** Payment flow named on the wire (`extra.paymentFlow`). `"upfront"` is fixed-price only. */
+export type BatchSettlementPaymentFlow = "authorization" | "upfront";
+
 export type BatchSettlementDepositAuthorization =
   | {
       erc3009Authorization: BatchSettlementErc3009Authorization;
@@ -139,6 +142,8 @@ export type BatchSettlementPaymentRequirementsExtra = {
   assetTransferMethod?: BatchSettlementAssetTransferMethod;
   /** Who manages vouchers for this 402. Omitted means `"server"`. */
   voucherManager?: BatchSettlementVoucherManager;
+  /** Payment flow for this 402. Omitted means `"authorization"`. */
+  paymentFlow?: BatchSettlementPaymentFlow;
   /** Address that consents to cooperative refunds. See spec "Refund authorizer". */
   refundAuthorizer?: `0x${string}`;
   channelState?: BatchSettlementChannelStateExtra;

@@ -8,6 +8,7 @@ import {
   paymentResponseExtra,
   pendingTtlMs,
   requestContextTtlMs,
+  revertVoucherCharge,
   voucherStoreMode,
 } from "../../../src/batch-settlement/voucherStore";
 import {
@@ -364,6 +365,120 @@ describe("voucherStore helpers — commitVoucherCharge", () => {
       balance: "10000",
       onchainSyncedAt: 200,
     });
+  });
+});
+
+describe("voucherStore helpers — revertVoucherCharge", () => {
+  const tail = { expectedCommitted: 2000n, preChargeWatermark: 1500n, signature: "0xaaa" };
+
+  it("restores the pre-charge watermark and keeps the voucher fields", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () => baseChannel());
+
+    const result = await revertVoucherCharge(storage, CHANNEL_ID, { ...tail, now: 42 });
+
+    expect(result.status).toBe("reverted");
+    expect(await storage.get(CHANNEL_ID)).toEqual(
+      baseChannel({ chargedCumulativeAmount: "1500", lastRequestTimestamp: 42 }),
+    );
+  });
+
+  it("applies map after a successful revert", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () => baseChannel());
+
+    const result = await revertVoucherCharge(storage, CHANNEL_ID, {
+      ...tail,
+      map: channel => ({ ...channel, refundNonce: 7 }),
+    });
+
+    expect(result.status).toBe("reverted");
+    if (result.status === "reverted") {
+      expect(result.current).toMatchObject({ chargedCumulativeAmount: "1500", refundNonce: 7 });
+    }
+    expect(await storage.get(CHANNEL_ID)).toMatchObject({ refundNonce: 7 });
+  });
+
+  it("rejects a replayed revert and leaves the reverted row unchanged", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () => baseChannel());
+    await revertVoucherCharge(storage, CHANNEL_ID, { ...tail, now: 42 });
+
+    const replay = await revertVoucherCharge(storage, CHANNEL_ID, { ...tail, now: 99 });
+
+    expect(replay).toEqual({ status: "not_revertible", reason: "watermark_mismatch" });
+    expect(await storage.get(CHANNEL_ID)).toEqual(
+      baseChannel({ chargedCumulativeAmount: "1500", lastRequestTimestamp: 42 }),
+    );
+  });
+
+  it("returns missing when there is no channel row", async () => {
+    const storage = new InMemoryChannelStorage();
+
+    const result = await revertVoucherCharge(storage, CHANNEL_ID, tail);
+
+    expect(result).toEqual({ status: "not_revertible", reason: "missing" });
+    expect(await storage.get(CHANNEL_ID)).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: "a later voucher advanced the watermark",
+      stored: baseChannel({ chargedCumulativeAmount: "2500" }),
+      input: tail,
+      reason: "watermark_mismatch",
+    },
+    {
+      name: "the pre-charge watermark is negative",
+      stored: baseChannel(),
+      input: { ...tail, preChargeWatermark: -1n },
+      reason: "watermark_mismatch",
+    },
+    {
+      name: "the stored signature belongs to another voucher",
+      stored: baseChannel(),
+      input: { ...tail, signature: "0xbbb" },
+      reason: "signature_mismatch",
+    },
+    {
+      name: "onchain claims passed the pre-charge watermark",
+      stored: baseChannel({ totalClaimed: "1800" }),
+      input: tail,
+      reason: "already_claimed",
+    },
+  ])("returns $reason without mutating storage when $name", async ({ stored, input, reason }) => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () => stored);
+
+    const result = await revertVoucherCharge(storage, CHANNEL_ID, input);
+
+    expect(result).toEqual({ status: "not_revertible", reason });
+    expect(await storage.get(CHANNEL_ID)).toEqual(stored);
+  });
+
+  it("allows a revert down to exactly the claimed amount", async () => {
+    const storage = new InMemoryChannelStorage();
+    await storage.updateChannel(CHANNEL_ID, () => baseChannel({ totalClaimed: "1500" }));
+
+    const result = await revertVoucherCharge(storage, CHANNEL_ID, tail);
+
+    expect(result.status).toBe("reverted");
+    expect(await storage.get(CHANNEL_ID)).toMatchObject({ chargedCumulativeAmount: "1500" });
+  });
+
+  it("returns conflict when storage does not apply the revert", async () => {
+    const storage: ChannelStorage = {
+      get: async () => baseChannel(),
+      list: async () => [],
+      updateChannel: async (_channelId, update) => {
+        update(baseChannel());
+        return { channel: baseChannel(), status: "unchanged" };
+      },
+    };
+
+    const result = await revertVoucherCharge(storage, CHANNEL_ID, tail);
+
+    expect(result).toEqual({ status: "conflict" });
   });
 });
 
