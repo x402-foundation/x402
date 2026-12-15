@@ -1,0 +1,62 @@
+{
+  "version": "network-map/v1",
+  "run": "c-20261213T032008Z",
+  "derivation": "Each v1 network name is mapped to the CAIP-2 id it was paired with in the SAME 402 response: a body offer (v1 name) and a PAYMENT-REQUIRED offer (CAIP-2) with equal (payTo, amount, asset). Every name below paired with exactly one id in this run; 'pairings' is how many offers support it.",
+  "map": {
+    "base": {
+      "caip2": "eip155:8453",
+      "pairings": 813
+    },
+    "solana": {
+      "caip2": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "pairings": 297
+    },
+    "polygon": {
+      "caip2": "eip155:137",
+      "pairings": 69
+    },
+    "arbitrum": {
+      "caip2": "eip155:42161",
+      "pairings": 46
+    },
+    "avalanche": {
+      "caip2": "eip155:43114",
+      "pairings": 15
+    },
+    "sei": {
+      "caip2": "eip155:1329",
+      "pairings": 15
+    },
+    "xlayer": {
+      "caip2": "eip155:196",
+      "pairings": 15
+    },
+    "solana-mainnet": {
+      "caip2": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "pairings": 10
+    },
+    "base-sepolia": {
+      "caip2": "eip155:84532",
+      "pairings": 2
+    },
+    "arc": {
+      "caip2": "eip155:5042",
+      "pairings": 1
+    }
+  },
+  "unmapped": [
+    "aubrains-internal",
+    "bsv-mainnet"
+  ],
+  "unmapped_rule": "A name with no in-run pairing is not mapped and is compared as the literal string; no CAIP-2 id is guessed.",
+  "effect_on_carrier_mismatch": {
+    "offer_key": "(payTo lowercased, amount, asset lowercased, network via this map)",
+    "both_carriers": 6000,
+    "differ": 388,
+    "header_superset": 323,
+    "header_subset": 20,
+    "disjoint": 45,
+    "partial_overlap": 0,
+    "note": "Without the arbitrum, solana-mainnet and arc entries, 56 rows move from equal to differing."
+  }
+}
