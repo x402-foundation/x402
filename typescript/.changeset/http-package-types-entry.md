@@ -2,6 +2,7 @@
 "@x402/aptos": patch
 "@x402/axios": patch
 "@x402/avm": patch
+"@x402/base": patch
 "@x402/canton": patch
 "@x402/cardano": patch
 "@x402/casper": patch

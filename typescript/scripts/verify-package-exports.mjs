@@ -137,11 +137,12 @@ function isLegacyPackage(packageDir) {
 }
 
 /**
- * Verifies every current package's explicit subpath export has a legacy-resolution mapping.
- * Frozen legacy packages are intentionally excluded.
+ * Verifies that each current package's root `types` matches its CJS declaration
+ * and that every explicit subpath has a `typesVersions` mapping.
+ * Frozen legacy packages are excluded.
  *
  * @param packageDir - Absolute path to the package directory
- * @returns Missing `typesVersions` mappings
+ * @returns Missing root `types` or `typesVersions` mappings
  */
 function verifyTypesVersions(packageDir) {
   if (isLegacyPackage(packageDir)) return []
@@ -151,6 +152,13 @@ function verifyTypesVersions(packageDir) {
 
   const mappings = pkg.typesVersions?.['*'] ?? {}
   const missing = []
+  const rootTarget = pkg.exports['.']?.require?.types
+  if (typeof rootTarget !== 'string') {
+    missing.push('.: missing an exports require.types target')
+  } else if (pkg.types !== rootTarget) {
+    missing.push(`types must be "${rootTarget}"`)
+  }
+
   for (const [subpath, exportMap] of Object.entries(pkg.exports)) {
     if (!subpath.startsWith('./')) continue
 
@@ -166,7 +174,6 @@ function verifyTypesVersions(packageDir) {
   }
   return missing
 }
-
 
 /**
  * Verifies declaration targets and legacy-resolution mappings for every current package.
@@ -205,7 +212,9 @@ function main() {
       missingCount += missing.length
       const name = readPackageJson(packageDir).name
       for (const target of missing) {
-        console.error(`[verify-package-exports] ${name}: missing "${target}" (declared in package.json)`)
+        console.error(
+          `[verify-package-exports] ${name}: missing "${target}" (declared in package.json)`,
+        )
       }
     }
   }
