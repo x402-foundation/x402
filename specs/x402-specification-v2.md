@@ -600,6 +600,7 @@ The optional `invalidMessage` and `errorMessage` fields provide human-readable d
 - **`invalid_exact_evm_payload_authorization_value_mismatch`**: Payment amount does not exactly match the required amount
 - **`invalid_exact_evm_payload_signature`**: Payment authorization signature is invalid or improperly signed
 - **`invalid_exact_evm_payload_recipient_mismatch`**: Recipient address does not match payment requirements
+- **`invalid_exact_evm_facilitator_insufficient_balance`**: The facilitator's own native balance cannot cover the gas for the settlement transaction. The payment itself is valid. Clients SHOULD NOT re-sign the payment; retrying later or using another facilitator may succeed.
 - **`invalid_network`**: Specified blockchain network is not supported
 - **`invalid_payload`**: Payment payload is malformed or contains invalid data
 - **`invalid_payment_requirements`**: Payment requirements object is invalid or malformed
