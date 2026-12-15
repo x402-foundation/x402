@@ -5,7 +5,6 @@ import express from "express";
 import { paymentMiddleware, setSettlementOverrides, x402ResourceServer } from "@x402/express";
 import { UptoEvmScheme } from "@x402/evm/upto/server";
 import { UptoSvmScheme } from "@x402/svm/upto/server";
-import { UPTO_CONTRACTS_BY_NETWORK as CASPER_UPTO_CONTRACTS_BY_NETWORK } from "@x402/casper";
 import { UptoCasperScheme } from "@x402/casper/upto/server";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { declareEip2612GasSponsoringExtension } from "@x402/extensions";

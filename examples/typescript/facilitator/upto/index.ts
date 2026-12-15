@@ -9,10 +9,7 @@
 
 import { base58 } from "@scure/base";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
-import {
-  UPTO_CONTRACTS_BY_NETWORK as CASPER_UPTO_CONTRACTS_BY_NETWORK,
-  createFacilitatorCasperSigner,
-} from "@x402/casper";
+import { createFacilitatorCasperSigner } from "@x402/casper";
 import { UptoCasperScheme } from "@x402/casper/upto/facilitator";
 import { x402Facilitator } from "@x402/core/facilitator";
 import type { Network } from "@x402/core/types";
