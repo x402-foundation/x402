@@ -318,24 +318,34 @@ class x402FacilitatorBase:
         """Build a FacilitatorContext from the registered extensions."""
         return FacilitatorContext(self._extensions)
 
-    def _require_facilitator(
-        self,
-        finder: Callable[[str, Network], FacilitatorT | None],
-        payload: PaymentPayload | PaymentPayloadV1,
-    ) -> FacilitatorT:
-        scheme = payload.get_scheme()
-        network = payload.get_network()
-        facilitator = finder(scheme, network)
-        if facilitator is None:
-            raise SchemeNotFoundError(scheme, network)
-        return facilitator
+    @staticmethod
+    def _unsupported_verify(payload: PaymentPayload | PaymentPayloadV1) -> VerifyResponse:
+        error = SchemeNotFoundError(payload.get_scheme(), payload.get_network())
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason="unsupported_scheme",
+            invalid_message=str(error),
+        )
+
+    @staticmethod
+    def _unsupported_settle(payload: PaymentPayload | PaymentPayloadV1) -> SettleResponse:
+        error = SchemeNotFoundError(payload.get_scheme(), payload.get_network())
+        return SettleResponse(
+            success=False,
+            error_reason="unsupported_scheme",
+            error_message=str(error),
+            transaction="",
+            network=error.network,
+        )
 
     def _verify_v2(
         self,
         payload: PaymentPayload,
         requirements: PaymentRequirements,
     ) -> VerifyResponse:
-        facilitator = self._require_facilitator(self._find_facilitator, payload)
+        facilitator = self._find_facilitator(payload.get_scheme(), payload.get_network())
+        if facilitator is None:
+            return self._unsupported_verify(payload)
         return facilitator.verify(payload, requirements, self._build_facilitator_context())
 
     def _verify_v1(
@@ -343,7 +353,9 @@ class x402FacilitatorBase:
         payload: PaymentPayloadV1,
         requirements: PaymentRequirementsV1,
     ) -> VerifyResponse:
-        facilitator = self._require_facilitator(self._find_facilitator_v1, payload)
+        facilitator = self._find_facilitator_v1(payload.get_scheme(), payload.get_network())
+        if facilitator is None:
+            return self._unsupported_verify(payload)
         return facilitator.verify(payload, requirements, self._build_facilitator_context())
 
     def _settle_v2(
@@ -351,7 +363,9 @@ class x402FacilitatorBase:
         payload: PaymentPayload,
         requirements: PaymentRequirements,
     ) -> SettleResponse:
-        facilitator = self._require_facilitator(self._find_facilitator, payload)
+        facilitator = self._find_facilitator(payload.get_scheme(), payload.get_network())
+        if facilitator is None:
+            return self._unsupported_settle(payload)
         return facilitator.settle(payload, requirements, self._build_facilitator_context())
 
     def _settle_v1(
@@ -359,7 +373,9 @@ class x402FacilitatorBase:
         payload: PaymentPayloadV1,
         requirements: PaymentRequirementsV1,
     ) -> SettleResponse:
-        facilitator = self._require_facilitator(self._find_facilitator_v1, payload)
+        facilitator = self._find_facilitator_v1(payload.get_scheme(), payload.get_network())
+        if facilitator is None:
+            return self._unsupported_settle(payload)
         return facilitator.settle(payload, requirements, self._build_facilitator_context())
 
     # ========================================================================

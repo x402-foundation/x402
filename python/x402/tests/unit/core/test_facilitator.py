@@ -12,7 +12,6 @@ from x402.schemas import (
     PaymentRequirements,
     RecoveredSettleResult,
     RecoveredVerifyResult,
-    SchemeNotFoundError,
     SettleError,
     SettleResponse,
     VerifyError,
@@ -453,18 +452,14 @@ class TestMixedNamespaceRegistration:
         assert evm_result.is_valid is True
 
         unlisted_evm = _requirements("eip155:11155111")
-        with pytest.raises(
-            SchemeNotFoundError,
-            match="No scheme 'exact' registered for network 'eip155:11155111'",
-        ):
-            facilitator.verify(_payload(unlisted_evm), unlisted_evm)
+        unlisted_evm_result = facilitator.verify(_payload(unlisted_evm), unlisted_evm)
+        assert unlisted_evm_result.is_valid is False
+        assert unlisted_evm_result.invalid_reason == "unsupported_scheme"
 
         unknown = _requirements("solana:mainnet")
-        with pytest.raises(
-            SchemeNotFoundError,
-            match="No scheme 'exact' registered for network 'solana:mainnet'",
-        ):
-            facilitator.verify(_payload(unknown), unknown)
+        unknown_result = facilitator.verify(_payload(unknown), unknown)
+        assert unknown_result.is_valid is False
+        assert unknown_result.invalid_reason == "unsupported_scheme"
 
     def test_derives_independent_wildcards_for_two_namespaces(self):
         facilitator = x402FacilitatorSync()
@@ -501,6 +496,55 @@ class TestMixedNamespaceRegistration:
         facilitator.verify(_payload(stellar), stellar)
         evm = _requirements("eip155:8453")
         facilitator.verify(_payload(evm), evm)
+
+
+class TestUnregisteredKind:
+    def test_verify_returns_unsupported_scheme_for_unregistered_network(self):
+        facilitator = x402FacilitatorSync()
+        scheme = MockSchemeNetworkFacilitator("exact")
+        facilitator.register(["eip155:8453"], scheme)
+        after_results = []
+        facilitator.on_after_verify(lambda ctx: after_results.append(ctx.result))
+        requirements = _requirements("eip155:1")
+
+        result = facilitator.verify(_payload(requirements), requirements)
+
+        assert result == VerifyResponse(
+            is_valid=False,
+            invalid_reason="unsupported_scheme",
+            invalid_message="No scheme 'exact' registered for network 'eip155:1'",
+        )
+        assert after_results == [result]
+        assert scheme.verify_calls == []
+
+    @pytest.mark.asyncio
+    async def test_verify_returns_unsupported_scheme_for_unregistered_version(self):
+        facilitator = x402Facilitator()
+        facilitator.register_v1(["eip155:8453"], MockSchemeNetworkFacilitatorV1("exact"))
+        requirements = _requirements("eip155:8453")
+
+        result = await facilitator.verify(_payload(requirements), requirements)
+
+        assert result.is_valid is False
+        assert result.invalid_reason == "unsupported_scheme"
+
+    @pytest.mark.asyncio
+    async def test_settle_returns_unsupported_scheme_for_unregistered_scheme(self):
+        facilitator = x402Facilitator()
+        scheme = MockSchemeNetworkFacilitator("exact")
+        facilitator.register(["eip155:8453"], scheme)
+        requirements = _requirements("eip155:8453", scheme="upto")
+
+        result = await facilitator.settle(_payload(requirements), requirements)
+
+        assert result == SettleResponse(
+            success=False,
+            error_reason="unsupported_scheme",
+            error_message="No scheme 'upto' registered for network 'eip155:8453'",
+            transaction="",
+            network="eip155:8453",
+        )
+        assert scheme.settle_calls == []
 
 
 # =============================================================================
