@@ -337,7 +337,7 @@ The resource server then sends the payment payload to the `/settle` endpoint. It
 To process an authorization request, the facilitator MUST ensure the following, in order:
 
 1. The `accepted` object equals the `paymentRequirements` object that the resource server sent, and both conform to [Section 4](#4-payment-requirements). Otherwise, the facilitator returns `invalid_payment_requirements`.
-2. The payload contains the members that the `assetTransferMethod` requires. Otherwise, the facilitator returns `invalid_payload`.
+2. The payload contains the members that the `assetTransferMethod` requires, and the `paymentId` conforms to [Section 6.1](#61-payment-identifier). Otherwise, the facilitator returns `invalid_payload`.
 3. The facilitator has authenticated the resource server and has assigned `payTo` to it. Otherwise, the facilitator returns `card_merchant_not_recognized`.
 4. The resource server has not used the `paymentId` before. Otherwise, the facilitator returns `card_payment_id_used`.
 5. For `encrypted-card`, the facilitator holds the private key that `kid` identifies. Otherwise, the facilitator returns `card_key_unavailable`.
@@ -346,7 +346,7 @@ To process an authorization request, the facilitator MUST ensure the following, 
    - The JWE decrypts, and the plaintext conforms to [Section 6.2](#62-encrypted-card-payload).
    - The `paymentId` in the plaintext equals `payload.paymentId`.
    - The `requirementsHash` equals the hash that the facilitator computes from the `paymentRequirements` object that the resource server sent.
-   - The `exp` time is in the future and is no later than the current time plus `maxTimeoutSeconds`. The facilitator MAY allow up to 60 seconds of clock skew.
+   - The `exp` time is in the future and is no later than the current time plus `maxTimeoutSeconds`. To allow for clock skew, the facilitator MAY accept a time that is outside either limit by up to 60 seconds.
    - No other payment has used the `cryptogram`.
    - The PSP supports the program that `programReferences` describes.
 7. The card belongs to the card network in `network`. For `token-reference`, the facilitator performs this check only if the token provider reports the card network. Otherwise, the facilitator returns `card_network_mismatch`.
@@ -364,7 +364,7 @@ The facilitator MUST classify the transaction according to the rules of the card
 
 ### 7.2. Capture and Void
 
-After a successful authorization, the resource server sends a capture request or a void request to the `/settle` endpoint. The resource server MAY send this request before or after it responds to the client.
+After a successful authorization, the resource server sends a capture request or a void request to the `/settle` endpoint. The resource server MAY send this request before or after it responds to the client. If the resource server does not know the outcome of an authorization, it MAY send a void request.
 
 The `payload` object of the request contains the following members:
 
@@ -387,14 +387,18 @@ The following example shows a `payload` object that captures 0.73 USD:
 To process a capture request or a void request, the facilitator MUST ensure the following, in order:
 
 1. The payload contains the members that this section requires. Otherwise, the facilitator returns `invalid_payload`.
-2. The facilitator has authenticated the resource server, and that resource server authorized the `paymentId` with the same `payTo`. Otherwise, the facilitator returns `card_payment_not_found`.
+2. The facilitator has authenticated the resource server, and that resource server authorized the `paymentId` with the same `payTo`. For a void, the authorization can be pending. Otherwise, the facilitator returns `card_payment_not_found`.
 3. The resource server has not captured or voided the payment. Otherwise, the facilitator returns `card_payment_closed`.
 4. For a capture, `amount` is greater than zero and does not exceed the authorized amount. Otherwise, the facilitator returns `card_invalid_capture_amount`.
 5. For a capture, the `captureDeadline` has not passed and the authorization has not expired. Otherwise, the facilitator returns `card_authorization_expired`.
 
+If a void request refers to a pending authorization, the facilitator MUST first ask the PSP for the outcome of that authorization. If the authorization succeeded, the facilitator voids it. If the authorization failed, the facilitator returns `card_payment_not_found`. If the outcome is still unknown, the facilitator returns `settlement_pending`.
+
 The resource server can capture or void a payment once. If the resource server captures less than the authorized amount, the facilitator MUST release the remainder.
 
 The resource server SHOULD void a payment as soon as it determines that it will not capture the payment. If the resource server neither captures nor voids a payment, the authorization expires and the issuer releases the funds. The client takes no action.
+
+Only the facilitator that authorized a payment can capture or void it. No public ledger records the state of a card payment, so another facilitator cannot read it. The resource server MUST send each capture request and void request to the facilitator that authorized the payment. A resource server that changes facilitators SHOULD first capture or void its open payments.
 
 This document does not define a refund operation. The merchant funds each refund and issues it through its PSP.
 
@@ -416,7 +420,7 @@ The following example shows the response to a successful authorization:
 }
 ```
 
-If the facilitator cannot determine the outcome of an operation, it returns the error `settlement_pending` [[X402]]. The facilitator MUST NOT report an unknown outcome as a decline. The facilitator MUST determine the outcome with the PSP before it submits the same operation or a conflicting operation.
+If the facilitator cannot determine the outcome of an operation, it returns the error `settlement_pending` [[X402]]. If the PSP has not assigned an identifier to the payment, the facilitator MUST set `transaction` to the `paymentId`. The facilitator MUST NOT report an unknown outcome as a decline. The facilitator MUST determine the outcome with the PSP before it submits the same operation or a conflicting operation.
 
 If a capture or a void fails, the authorization remains in effect. The facilitator MUST NOT report that it has released funds until the PSP confirms the release.
 
@@ -424,7 +428,10 @@ If a capture or a void fails, the authorization remains in effect. The facilitat
 
 The facilitator MUST NOT authorize a `paymentId` more than once, even if the first authorization failed or the facilitator uses a different PSP. To retry after a decline, the client MUST start a new payment with a new `paymentId` and a new credential.
 
-The facilitator MUST retain each `paymentId` until the resource server closes the payment and the credential expires.
+The facilitator MUST retain each `paymentId` until both of the following conditions are true:
+
+- The authorization has failed or expired, or the resource server has captured or voided the payment.
+- The facilitator no longer accepts the credential, including during any clock skew that it allows.
 
 If the client receives no response, it MUST NOT assume that the issuer has not reserved funds.
 
