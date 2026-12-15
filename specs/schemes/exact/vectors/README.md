@@ -31,10 +31,14 @@ Each case has an `id`, a `note` explaining it, and an `expect`.
   `http_binding`. Origin policy is exercised only in `http_server_adapter`.
 - In `http_server_adapter`, `config.trusted_proxy: true` means the request
   arrived through a proxy the server trusts, so the framework may have built
-  `url` from the proxy's `X-Forwarded-Host` and `X-Forwarded-Proto`. The
-  adapter then reads those headers as authority and scheme sources and
-  validates every hop, as it does `Host`. Every case that carries an
-  `X-Forwarded-*` line sets it.
+  `url` from the proxy's `X-Forwarded-Host` and `X-Forwarded-Proto` instead of
+  `Host`. Forwarded headers never choose the hashed origin. The adapter checks
+  them only so that an authority header cannot inject a request target: every
+  comma-separated hop of `Host`, `:authority` and `X-Forwarded-Host` must be a
+  well-formed authority, every hop of `X-Forwarded-Proto` must be a scheme
+  token, and when any authority hop is present, the authority in `url` must
+  equal one of them, in any position. Neither `Host` nor any hop is compared
+  with `public_origin`. Every case that carries an `X-Forwarded-*` line sets it.
 - `mcp_binding` gives `params` as a JSON value, or `params_json` as the raw text
   of the `params` object when the text itself is the point (number literals,
   escapes). Parse `params_json` with the SDK's normal JSON parser. If the parser
