@@ -3,6 +3,7 @@ import {
   x402ResourceServer,
   AfterSettleAbortError,
   isAfterSettleAborted,
+  resolvePercentAmount,
   resolveSettlementOverrideAmount,
   type SettlePhase,
 } from "../../../src/server/x402ResourceServer";
@@ -3670,6 +3671,19 @@ describe("x402ResourceServer", () => {
 
       expect(extensions).toEqual([]);
     });
+  });
+});
+
+describe("resolvePercentAmount", () => {
+  it("floors a share of the base to an atomic unit", () => {
+    expect(resolvePercentAmount("33.33%", 3000n)).toBe(999n);
+    expect(resolvePercentAmount("10.5%", 1000n)).toBe(105n);
+  });
+
+  it("returns undefined for anything but a percent with at most two decimals", () => {
+    for (const raw of ["1000", "$0.05", "-5%", "10.555%", "abc%", "10"]) {
+      expect(resolvePercentAmount(raw, 1000n)).toBeUndefined();
+    }
   });
 });
 
