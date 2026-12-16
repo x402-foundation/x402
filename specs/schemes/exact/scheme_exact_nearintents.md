@@ -200,11 +200,27 @@ Second `PaymentRequired`: the same `resource`, with the quoted entry in place of
 
 With `assetDeliveryMethod: "near-intents"`, 1Click delivers `extra.destination` to the merchant after the client's transfer:
 
-- **Capability**: clients MUST skip `accepts[]` entries whose `assetDeliveryMethod` they do not implement. Facilitators list their delivery methods in `/supported`, as `kinds[].extra.assetDeliveryMethods`, and `instrument` in `kinds[].extra.bindingModes` for each origin network.
+- **Capability**: clients MUST skip `accepts[]` entries whose `assetDeliveryMethod` they do not implement. A facilitator advertises `near-intents` delivery from an origin network in `/supported`, under `kinds[].extra["near-intents"]`, and `"instrument"` in `kinds[].extra["transaction-proof"].bindingModes`.
 - **Finality**: delivery to the merchant (`SUCCESS`) is a further finality stage after the origin transaction is final. A facilitator MUST NOT settle on origin finality alone. See [Settlement](#settlement-settle).
 - **Pending**: before delivery or a terminal failure, settlement returns `settlement_pending`, with the deposit `transactionId` as `transaction`. See [Settlement](#settlement-settle).
 - **Return path**: on a terminal failure, 1Click refunds `refundTo` or holds the deposit. See [Refunds](#refunds).
 - **Receipts**: on success, `network`, `transaction` and `amount` identify the client's deposit on the origin network, as in other `transaction-proof` receipts. Delivery details are in `extra`.
+
+A `/supported` `kinds[]` entry for an origin network:
+
+```json
+{
+  "x402Version": 2,
+  "scheme": "exact",
+  "network": "eip155:42161",
+  "extra": {
+    "transaction-proof": { "bindingModes": ["instrument"] },
+    "near-intents": {
+      "slippageTolerance": { "min": 10, "max": 300, "default": 50 }
+    }
+  }
+}
+```
 
 ---
 
@@ -417,7 +433,7 @@ Returned in `PAYMENT-RESPONSE`. Under `upfront` the receipt is returned even whe
 
 ### Retention
 
-The facilitator stores only the consumption key of each redeemed instrument, inserted at the claim. As `transaction-proof` requires for `instrument` mode, it keeps each key until at least the token's `expiry` plus skew. After that, step 2 and the claim both reject the token, so a dropped key cannot be replayed.
+The facilitator stores only the consumption key of each redeemed instrument, inserted at the claim. It keeps each key as long as [`transaction-proof`](./scheme_exact_transaction_proof.md#replay-and-retention) requires for `instrument` mode, with the token's `expiry` as the credential's expiry. After that, step 2 and the claim both reject the token, so a dropped key cannot be replayed.
 
 ---
 
@@ -425,7 +441,7 @@ The facilitator stores only the consumption key of each redeemed instrument, ins
 
 ### Replay Prevention
 
-- An instrument pays for one request. A later presentation, with any transaction that pays it, receives `duplicate_settlement`. A client that needs to recover a lost response uses the [`payment-identifier`](../../extensions/payment_identifier.md) extension.
+- An instrument pays for one request. A later presentation, with any transaction that pays it, receives `duplicate_settlement`. This means the instrument was already redeemed, not that the payment failed. A client can recover a lost response only if the resource server or facilitator supports the [`payment-identifier`](../../extensions/payment_identifier.md) extension.
 - The token binds the instrument, the quoted amount, the resource, the destination terms and an expiry. A deposit cannot be redeemed at another resource or merchant, or after `expiry`.
 - The token is a bearer credential: whoever holds it can redeem the operation. It is only returned to the request that minted the quote, so an observer of the origin network cannot redeem a deposit.
 
@@ -437,7 +453,7 @@ The client sends `amount` (`quote.amountIn`) in one transaction. It includes the
 
 Slippage is the client's choice. With `EXACT_OUTPUT` the merchant always receives `destination.amount`, and the unused buffer returns to `refundTo`. The tolerance only trades how much the client sends up front against the chance of a failed swap.
 
-The facilitator publishes its permitted range and default in `/supported`, as `kinds[].extra.slippageTolerance` (`min`, `max` and `default`, in basis points). It clamps the client's `slippageTolerance` into the range, and applies the default when the value is omitted.
+The facilitator publishes its permitted range and default in `/supported`, as `kinds[].extra["near-intents"].slippageTolerance` (`min`, `max` and `default`, in basis points). It clamps the client's `slippageTolerance` into the range, and applies the default when the value is omitted.
 
 ### Fees
 
