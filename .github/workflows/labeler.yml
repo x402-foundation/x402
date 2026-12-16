@@ -1,8 +1,9 @@
 name: "Pull Request Labeler"
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: ["Pull Request Labeler Trigger"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -11,15 +12,45 @@ permissions:
   id-token: none
 
 jobs:
+  pr:
+    runs-on: ubuntu-latest
+    outputs:
+      number: ${{ steps.find.outputs.number }}
+    steps:
+      - name: Find pull request
+        id: find
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const { owner, repo } = context.repo;
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+              per_page: 100
+            });
+            const pullRequest = pulls.find(pr => pr.head.sha === run.head_sha);
+            if (!pullRequest) {
+              core.notice(`No open pull request found for ${run.head_sha}.`);
+              return;
+            }
+            core.setOutput('number', pullRequest.number);
+
   labeler:
+    needs: pr
+    if: needs.pr.outputs.number
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@8558fd74291d67161a8a78ce36a881fa63b766a9 # v5.0.0
         with:
+          pr-number: ${{ needs.pr.outputs.number }}
           sync-labels: true
 
   check-verified-commits:
-    needs: labeler
+    needs: [pr, labeler]
+    if: needs.pr.outputs.number
     runs-on: ubuntu-latest
     steps:
       - name: Ensure commits are verified
@@ -27,7 +58,11 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const pullRequest = context.payload.pull_request;
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: Number('${{ needs.pr.outputs.number }}')
+            });
             const marker = '<!-- verified-commits-required -->';
             const unverifiedLabel = 'unverified';
             const ignoreNotFound = error => {

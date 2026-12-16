@@ -1,0 +1,16 @@
+name: "Pull Request Labeler Trigger"
+
+# Runs with no privileges on pull_request so that the privileged
+# "Pull Request Labeler" workflow can run from the base branch via workflow_run.
+# GitHub restricts pull_request_target on public repositories by default.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Requesting labeler run for PR #${{ github.event.pull_request.number }}"
