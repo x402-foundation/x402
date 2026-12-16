@@ -1780,7 +1780,8 @@ func (s *x402ResourceServer) CreatePaymentRequiredResponse(
 // and runs each registered scheme's PaymentRequiredEnricher (when implemented).
 // Pass the failing payment payload on the verify-failure branch so per-scheme
 // enrichers can attach corrective recovery state (e.g. batched ChannelState)
-// to matching requirements; pass nil otherwise.
+// to matching requirements; pass nil otherwise. An enricher may only add extra
+// keys on its own accept. Any other edit is logged and removed.
 func (s *x402ResourceServer) CreatePaymentRequiredResponseWithPayload(
 	requirements []types.PaymentRequirements,
 	resourceInfo *types.ResourceInfo,
@@ -1792,29 +1793,49 @@ func (s *x402ResourceServer) CreatePaymentRequiredResponseWithPayload(
 		X402Version: 2,
 		Error:       errorMsg,
 		Resource:    resourceInfo,
-		Accepts:     requirements,
+		Accepts:     SnapshotPaymentRequirementsList(requirements),
 		Extensions:  extensions,
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for i := range requirements {
-		scheme := findByNetworkAndScheme(s.schemes, requirements[i].Scheme, Network(requirements[i].Network))
-		enricher, ok := scheme.(PaymentRequiredEnricher)
+	for i := 0; i < len(response.Accepts); i++ {
+		schemeName := response.Accepts[i].Scheme
+		networkName := response.Accepts[i].Network
+		registered := findByNetworkAndScheme(s.schemes, schemeName, Network(networkName))
+		enricher, ok := registered.(PaymentRequiredEnricher)
 		if !ok {
 			continue
 		}
+		baseline := SnapshotPaymentRequirementsList(response.Accepts)
 		enricher.EnrichPaymentRequiredResponse(PaymentRequiredContext{
-			Requirements:            requirements,
+			Requirements:            response.Accepts,
 			PaymentPayload:          paymentPayload,
 			ResourceInfo:            resourceInfo,
 			Error:                   errorMsg,
 			PaymentRequiredResponse: &response,
 		})
+		err := AssertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, response.Accepts, schemeName, networkName)
+		if err != nil {
+			restoreAccepts(&response.Accepts, baseline)
+			log.Printf("[x402] scheme enrichPaymentRequiredResponse policy violation: %v", err)
+		}
 	}
 
 	return response
+}
+
+// restoreAccepts copies snapshot into the slice the response returns.
+// Equal lengths are copied in place so the enricher's slice sees the restore.
+func restoreAccepts(dst *[]types.PaymentRequirements, snapshot []types.PaymentRequirements) {
+	if len(*dst) != len(snapshot) {
+		restored := make([]types.PaymentRequirements, len(snapshot))
+		copy(restored, snapshot)
+		*dst = restored
+		return
+	}
+	copy(*dst, snapshot)
 }
 
 // BuildPaymentRequirementsFromConfig builds payment requirements from config
