@@ -24,8 +24,8 @@ import {
 } from "../../shared/verifySignature";
 import {
   diagnoseEip3009SimulationFailure,
-  eip3009SettleErrorReason,
   executeTransferWithAuthorization,
+  facilitatorCannotCoverTransferGas,
   parseEip3009TransferError,
   simulateEip3009TransferResult,
   verifyEip3009TransferEvent,
@@ -621,18 +621,21 @@ export async function settleEIP3009(
       },
     });
   } catch (error) {
-    // A signature-shaped failure of the transfer is first checked against the relayer balance.
-    let errorReason = sendingTransfer
-      ? await eip3009SettleErrorReason(signer, asset, settlePayload, dataSuffix, error)
-      : parseEip3009TransferError(error);
+    let errorReason = parseEip3009TransferError(error);
     // The token reports an ERC-1271 isValidSignature call that ran out of gas as an invalid
     // signature. Gas estimation for the broadcast can be capped below what the payer's check
-    // needs, for example by the sender's native balance, while an eth_call is not. If the same
-    // transfer still simulates, the signature is valid and the failure belongs to the transaction.
+    // needs, for example by the sender's native balance, while an eth_call is not.
     if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
-      const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
-      if (ok) {
-        errorReason = Errors.ErrTransactionFailed;
+      if (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix)) {
+        // The signer can read the relayer balance, and it is below what the transfer needs.
+        errorReason = Errors.ErrFacilitatorInsufficientBalance;
+      } else {
+        // No proven shortfall. If the same transfer still simulates, the signature is valid
+        // and the failure belongs to the transaction.
+        const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
+        if (ok) {
+          errorReason = Errors.ErrTransactionFailed;
+        }
       }
     }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many

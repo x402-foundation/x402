@@ -898,14 +898,22 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(getBalance).toHaveBeenCalledWith({ address: relayer });
     });
 
-    it("keeps invalid_exact_evm_signature when the uncapped transfer reverts", async () => {
-      mockFacilitatorSigner.writeContract = vi
-        .fn()
-        .mockRejectedValue(new Error("execution reverted: FiatTokenV2: invalid signature"));
-      const { estimateCallGas, getBalance } = gasReads(
-        0n,
-        new Error("execution reverted: FiatTokenV2: invalid signature"),
+    const invalidSignatureRevert = new Error("execution reverted: FiatTokenV2: invalid signature");
+
+    /** Makes the eth_call simulation of the transfer reject the signature too. */
+    function simulationRejectsSignature() {
+      mockFacilitatorSigner.readContract = rcWithSig(
+        ({ functionName }: { functionName?: string }) =>
+          functionName === "transferWithAuthorization"
+            ? Promise.reject(invalidSignatureRevert)
+            : 0n,
       );
+    }
+
+    it("keeps invalid_exact_evm_signature when the uncapped estimate and the simulation both revert", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+      simulationRejectsSignature();
+      const { estimateCallGas, getBalance } = gasReads(0n, invalidSignatureRevert);
 
       const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
 
@@ -915,10 +923,20 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(getBalance).not.toHaveBeenCalled();
     });
 
-    it("keeps invalid_exact_evm_signature when the uncapped transfer fits the relayer balance", async () => {
-      mockFacilitatorSigner.writeContract = vi
-        .fn()
-        .mockRejectedValue(new Error("execution reverted: FiatTokenV2: invalid signature"));
+    it("reports a transaction failure when the relayer balance covers the gas and the transfer still simulates", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("keeps invalid_exact_evm_signature when the relayer balance covers the gas and the simulation rejects the signature", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+      simulationRejectsSignature();
       const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
 
       const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
@@ -926,6 +944,15 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe(Errors.ErrInvalidSignature);
       expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("falls back to the simulation when the signer has no balance reads", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
     });
   });
 
