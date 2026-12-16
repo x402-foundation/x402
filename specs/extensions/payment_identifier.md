@@ -106,6 +106,12 @@ cached response. Later requests with the same `id` and a different fingerprint
 should fail with `409 Conflict` instead of reusing the cached response or
 executing a second operation.
 
+An `id` identifies one request and its retries. When a scheme settles one
+payment in several steps, such as an authorization and a later capture, each
+step should use a new `id`. The steps share the parts of the request that the
+fingerprint covers, so a reused `id` would return the cached response of the
+earlier step. The scheme, not the `id`, links the steps of one payment.
+
 Servers should avoid using `id` alone as the storage key for authorization
 decisions when the same backend handles multiple paid resources. Scope the key
 by tenant, merchant, route, or facilitator account when those boundaries exist.
