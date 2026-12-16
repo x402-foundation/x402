@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ResponseBodyTooLargeError, readLimitedText } from "../../../src/http/responseBody";
 
 /**
@@ -41,6 +41,35 @@ describe("readLimitedText", () => {
     const response = streamed([chunk, chunk, chunk]);
     expect(response.headers.get("content-length")).toBeNull();
     await expect(readLimitedText(response, 64)).rejects.toThrow(ResponseBodyTooLargeError);
+  });
+
+  it("preserves the size error when cancelling the stream fails", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("cleanup failed"));
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(65));
+        },
+        cancel,
+      }),
+    );
+    await expect(readLimitedText(response, 64)).rejects.toThrow(ResponseBodyTooLargeError);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("reports the size error while another stream branch is still open", async () => {
+    const [body, other] = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(65));
+      },
+    }).tee();
+    try {
+      await expect(readLimitedText(new Response(body), 64)).rejects.toThrow(
+        ResponseBodyTooLargeError,
+      );
+    } finally {
+      await other.cancel();
+    }
   });
 
   it("decodes a multi-byte character split across chunks", async () => {
