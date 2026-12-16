@@ -228,3 +228,33 @@ describe("verifyEIP3009: 0xef0101 payer whose account accepts, unrelated and emp
     expect(response.invalidReason).toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
   });
 });
+
+// viem names the error ContractFunctionRevertedError and leaves raw undefined when the RPC returns
+// the revert text without data. The reason is then only in the message.
+describe("verifyEIP3009: 0xef0101 payer, viem ContractFunctionRevertedError without raw data", () => {
+  const healthy = fixture.devnetResults.find(
+    r => r.state === "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271",
+  )!;
+
+  it("paused revert without raw data keeps its own reason, never the scheme reason", async () => {
+    const req = requirements();
+    const signer = signerFor(healthy.accountCode, true, { settled: false, revertDecoded: "" });
+    const reverted = Object.assign(
+      new Error(
+        'The contract function "transferWithAuthorization" reverted with the following reason:\nPausable: paused',
+      ),
+      { name: "ContractFunctionRevertedError", raw: undefined },
+    );
+    const read = signer.readContract as unknown as ReturnType<typeof vi.fn>;
+    read.mockImplementation(async (args: { functionName?: string }) => {
+      if (args?.functionName === "transferWithAuthorization") throw reverted;
+      if (args?.functionName === "isValidSignature") return "0x1626ba7e";
+      return "0x6080604052";
+    });
+    const { response } = await verifyEIP3009(signer, payload(req), req, eip3009());
+    expect(response.isValid).toBe(false);
+    expect(response.invalidReason).not.toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
+    expect(response.invalidReason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+    expect(response.invalidReason).toBe(Errors.ErrEip3009SimulationFailed);
+  });
+});
