@@ -1334,6 +1334,40 @@ func TestBuildFailurePathSettlementResponse_PrefersSuccessfulCancel(t *testing.T
 	}
 }
 
+func TestBuildFailurePathSettlementResponse_SuccessfulCancelEchoesBeforeHandlerFunds(t *testing.T) {
+	deposit := &CompletedSettlement{
+		Result: &SettleResponse{Success: true, Transaction: "0xdeposit", Amount: "100"},
+	}
+
+	t.Run("fills empty transaction and amount", func(t *testing.T) {
+		cancel := &SettleResponse{Success: true, Network: "eip155:8453", Extra: map[string]interface{}{"chargedAmount": "0"}}
+		got := BuildFailurePathSettlementResponse(cancel, deposit, nil)
+		if got == nil || got.Transaction != "0xdeposit" || got.Amount != "100" || got.Extra["chargedAmount"] != "0" {
+			t.Fatalf("expected deposit funds on the cancel receipt, got %+v", got)
+		}
+		if cancel.Transaction != "" || cancel.Amount != "" {
+			t.Fatalf("the scheme's cancel receipt must not be mutated, got %+v", cancel)
+		}
+	})
+
+	t.Run("keeps an amount the cancel receipt already carries", func(t *testing.T) {
+		cancel := &SettleResponse{Success: true, Amount: "40"}
+		got := BuildFailurePathSettlementResponse(cancel, deposit, nil)
+		if got.Transaction != "0xdeposit" || got.Amount != "40" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+
+	t.Run("offchain before-handler settle leaves the receipt unchanged", func(t *testing.T) {
+		cancel := &SettleResponse{Success: true}
+		voucher := &CompletedSettlement{Result: &SettleResponse{Success: true, Amount: "100"}}
+		got := BuildFailurePathSettlementResponse(cancel, voucher, nil)
+		if got != cancel || got.Transaction != "" || got.Amount != "" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
 func TestBuildFailurePathSettlementResponse_FailedCancelRecoveryExtras(t *testing.T) {
 	cancel := &SettleResponse{
 		Success:     false,

@@ -18,19 +18,11 @@ type PendingClaim struct {
 	StartedAt     int64  `json:"startedAt"`
 }
 
-// DepositReceipt is the onchain deposit behind the latest committed charge.
-// An upfront cancel echoes it when rolling that charge back.
-type DepositReceipt struct {
-	Transaction string `json:"transaction"`
-	Amount      string `json:"amount"`
-}
-
 // FacilitatorChannel is the facilitator-managed channel record.
 type FacilitatorChannel struct {
 	storage.Channel
-	ChargeCount  int             `json:"chargeCount"`
-	PendingClaim *PendingClaim   `json:"pendingClaim,omitempty"`
-	LastDeposit  *DepositReceipt `json:"lastDeposit,omitempty"`
+	ChargeCount  int           `json:"chargeCount"`
+	PendingClaim *PendingClaim `json:"pendingClaim,omitempty"`
 }
 
 // Base returns the shared channel fields.

@@ -2,12 +2,14 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
 	"strconv"
 	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
@@ -46,7 +48,7 @@ func handleManagedBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyConte
 	if abort := AbortIfChannelUnbound(raw, ctx.Requirements.GetNetwork()); abort != nil {
 		return abort, nil
 	}
-	if isUpfrontRequirements(ctx.Requirements.GetExtra()) && batchsettlement.IsRefundPayload(raw) {
+	if batchsettlement.IsUpfrontPaymentFlow(ctx.Requirements.GetExtra()) && batchsettlement.IsRefundPayload(raw) {
 		return &x402.BeforeHookResult{RequireVerify: true}, nil
 	}
 	return nil, nil
@@ -150,46 +152,86 @@ func handleManagedVerifiedPaymentCanceled(*BatchSettlementEvmScheme, x402.Verifi
 	return nil
 }
 
-// handleManagedSettleOnCancel returns zero-amount requirements so the
-// facilitator can drop the admission lock without charging, depositing, or
-// refunding. After an upfront before-handler settle there is no lock; the
-// facilitator rolls back the committed charge instead.
+// handleManagedSettleOnCancel returns zero-amount requirements for the cancel settle
+// that planCancel selects, and records the plan so the settle payload follows it.
+// CancelPlanRelease lets the facilitator drop the admission lock; CancelPlanRollback
+// (after an upfront before-handler settle, where there is no lock) has it roll back
+// the committed charge.
 func handleManagedSettleOnCancel(s *BatchSettlementEvmScheme, ctx x402.VerifiedPaymentCanceledContext) (*types.PaymentRequirements, error) {
-	if cancelsBeforeHandlerCharge(ctx) {
+	ttl := requestContextTtl(ctx.Requirements.GetMaxTimeoutSeconds())
+	switch plan := planCancel(ctx).(type) {
+	case CancelPlanNone:
+		return nil, nil
+	case CancelPlanRollback:
+		s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{CancelPlan: plan}, ttl)
 		return zeroAmountRequirements(ctx.Requirements), nil
-	}
-	switch ctx.Reason {
-	case x402.CancellationReasonHandlerFailed,
-		x402.CancellationReasonHandlerThrew,
-		x402.CancellationReasonAfterVerifyAborted,
-		x402.CancellationReasonSettlementPreflightFailed:
+	case CancelPlanRelease:
+		rc := s.ReadRequestContext(ctx.Payload)
+		pendingId := ""
+		if rc != nil {
+			pendingId = rc.PendingId
+		}
+		if pendingId == "" {
+			if ctx.VerifyResult != nil {
+				pendingId, _ = ctx.VerifyResult.Extra["pendingId"].(string)
+			}
+			if pendingId == "" {
+				s.TakeRequestContext(ctx.Payload)
+				return nil, nil
+			}
+		}
+		s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{PendingId: pendingId, CancelPlan: plan}, ttl)
+		return zeroAmountRequirements(ctx.Requirements), nil
 	default:
-		return nil, nil
+		panic(fmt.Sprintf("unhandled cancel plan: %T", plan))
 	}
-	if ctx.Payload == nil || !batchsettlement.IsBatchedPayload(ctx.Payload.GetPayload()) {
-		return nil, nil
+}
+
+// managedCancelFields builds the cancel settle payload fields from the CancelPlan that
+// SettleOnCancel recorded: release carries the pendingId, rollback carries the server's
+// CancelCharge consent when it owns a refund authorizer key. A missing plan is an error.
+func managedCancelFields(s *BatchSettlementEvmScheme, ctx x402.SettleContext, rc *BatchSettlementRequestContext) (map[string]interface{}, error) {
+	var plan CancelPlan
+	if rc != nil {
+		plan = rc.CancelPlan
 	}
-	if rc := s.ReadRequestContext(ctx.Payload); rc == nil || rc.PendingId == "" {
-		var verifiedPendingId string
-		if ctx.VerifyResult != nil {
-			verifiedPendingId, _ = ctx.VerifyResult.Extra["pendingId"].(string)
+	switch p := plan.(type) {
+	case CancelPlanRelease:
+		if rc.PendingId == "" {
+			return nil, errors.New("cancel release requires a pendingId")
 		}
-		if verifiedPendingId == "" {
-			s.TakeRequestContext(ctx.Payload)
-			return nil, nil
+		return map[string]interface{}{
+			"cancel":       true,
+			"cancelAction": batchsettlement.CancelActionRelease,
+			"pendingId":    rc.PendingId,
+		}, nil
+	case CancelPlanRollback:
+		out := map[string]interface{}{
+			"cancel":       true,
+			"cancelAction": batchsettlement.CancelActionRollback,
 		}
-		s.MergeRequestContext(
-			ctx.Payload,
-			BatchSettlementRequestContext{PendingId: verifiedPendingId},
-			requestContextTtl(ctx.Requirements.GetMaxTimeoutSeconds()),
-		)
+		signer := s.GetRefundAuthorizerSigner()
+		if signer == nil {
+			return out, nil
+		}
+		voucher, _ := ctx.Payload.GetPayload()["voucher"].(map[string]interface{})
+		channelId, _ := voucher["channelId"].(string)
+		maxClaimable, _ := voucher["maxClaimableAmount"].(string)
+		signature, err := signCancelChargeWith(ctx.Ctx, signer, channelId, maxClaimable, acceptedAmountOf(ctx), ctx.Requirements.GetNetwork())
+		if err != nil {
+			return nil, err
+		}
+		out["cancelAuthorizerSignature"] = evm.BytesToHex(signature)
+		return out, nil
+	case CancelPlanNone, nil:
+		return nil, errors.New("missing cancel plan for cancel settle")
+	default:
+		panic(fmt.Sprintf("unhandled cancel plan: %T", p))
 	}
-	return zeroAmountRequirements(ctx.Requirements), nil
 }
 
 // handleManagedEnrichSettlementPayload echoes verify pendingId onto settle and
-// completes a managed refund. Cancel stamps cancel: with a pendingId the
-// facilitator releases the lock, without one it rolls back an upfront charge.
+// completes a managed refund. Cancel follows the recorded CancelPlan.
 // Never sets claimAuthorizerSignature.
 func handleManagedEnrichSettlementPayload(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (map[string]interface{}, error) {
 	raw := ctx.Payload.GetPayload()
@@ -208,11 +250,7 @@ func handleManagedEnrichSettlementPayload(s *BatchSettlementEvmScheme, ctx x402.
 	}
 
 	if ctx.Phase == x402.SettlePhaseCancel {
-		out := map[string]interface{}{"cancel": true}
-		if pendingId != "" {
-			out["pendingId"] = pendingId
-		}
-		return out, nil
+		return managedCancelFields(s, ctx, rc)
 	}
 
 	if batchsettlement.IsRefundPayload(raw) {
@@ -270,7 +308,7 @@ func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResult
 	isRefund := batchsettlement.IsRefundPayload(raw)
 
 	if ctx.Phase == x402.SettlePhaseCancel {
-		if !isUpfrontRequirements(ctx.Requirements.GetExtra()) || isRefund {
+		if !batchsettlement.IsUpfrontPaymentFlow(ctx.Requirements.GetExtra()) || isRefund {
 			return nil
 		}
 		channelState, _ := ctx.Result.Extra["channelState"].(map[string]interface{})
@@ -280,6 +318,8 @@ func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResult
 		}
 		next := toChannelView(raw, reverted, ctx.Requirements.GetNetwork())
 		_, err := s.GetStorage().UpdateChannel(ctx.Ctx, channelId, func(current *ChannelSession) *ChannelSession {
+			// The replica yields to any writer that moved past this charge since it was
+			// committed; the facilitator's response is authoritative on the next request.
 			if current != nil &&
 				(current.Signature != next.Signature || current.ChargedCumulativeAmount != next.SignedMaxClaimable) {
 				return current

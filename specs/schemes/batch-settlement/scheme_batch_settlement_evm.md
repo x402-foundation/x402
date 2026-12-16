@@ -314,7 +314,7 @@ Under `upfront`, the charge commits before the resource handler. This ordering a
    - Self-managed: a `deposit` calls `/settle` directly. A `voucher` is verified locally; a cold or stale channel, or an EIP-1271 voucher, still calls `/verify`. The checks from step 1 above apply, and the server commits `chargedCumulativeAmount += paymentRequirements.amount` in one atomic conditional write.
    - Facilitator-managed: the server calls `/settle` without `pendingId`, so the facilitator fully re-verifies and commits.
 2. **Execute**: run the resource handler. No per-channel lock is held across it; a concurrent request on the same channel fails the cumulative check.
-3. **On failure**: roll back the charge under the `upfront` cancel rules of [POST /settle](#post-settle). A self-managed server applies them to its own channel store; a facilitator-managed server sends `cancel: true` on `/settle`.
+3. **On failure**: roll back the charge under the `upfront` cancel rules of [POST /settle](#post-settle). A self-managed server applies them to its own channel store; a facilitator-managed server sends `cancel: true` with `cancelAction: "rollback"` on `/settle`, carrying its [consent](#cancel).
 
 `refund` payloads still call `/verify` and bypass the handler (see [Cooperative refund flow](#cooperative-refund-flow)).
 
@@ -432,7 +432,7 @@ Verifies a deposit, voucher, or refund payment payload. Returns the onchain chan
 
 - The facilitator MUST take a short-lived exclusive lock per `channelId`, bound to the verified voucher so a replayed or guessed `pendingId` cannot admit a different voucher. A second in-flight request returns `invalid_batch_settlement_evm_channel_busy` (retryable). The facilitator SHOULD run stateless checks (`channelConfig` against the `channelId` and requirements, EOA voucher signatures) before acquiring the lock.
 - The lock is not a payment commit: the watermark does not advance until `/settle`.
-- A client-supplied `pendingId` or `cancel` MUST be rejected.
+- A client-supplied `pendingId`, `cancel`, `cancelAction`, or `cancelAuthorizerSignature` MUST be rejected.
 - Managed `deposit` and `refund` `/settle` MUST hold the channel lock from before the onchain submission until the result is persisted, so a voucher cannot commit against escrow the transaction is about to move. A reservation that lapsed before `/settle` is re-acquired; another live holder fails the settle with `invalid_batch_settlement_evm_pending_id_mismatch`.
 
 On `invalid_batch_settlement_evm_cumulative_amount_mismatch`, managed `/verify` returns `extra.channelState` and `extra.voucherState` (same objects as the corrective 402). The resource server copies those onto `accepts[].extra`.
@@ -458,12 +458,14 @@ In facilitator-managed mode, `deposit` and `voucher` settles commit a charge as 
 
 On `invalid_batch_settlement_evm_cumulative_amount_mismatch`, managed `/settle` returns `extra.channelState` and `extra.voucherState` (same objects as `/verify`). Under `upfront` a paid payload skips `/verify`, so the resource server relays the failed settlement response to the client, which verifies and adopts it as for a [corrective 402](#recovery-after-state-loss).
 
-Facilitator-managed `/settle` MAY add two server-authored fields on the existing `deposit` / `voucher` / `refund` payload:
+Facilitator-managed `/settle` MAY add these server-authored fields on the existing `deposit` / `voucher` / `refund` payload:
 
-| Field       | Type      | When                                                                                                                                             |
-| ----------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pendingId` | `string`  | Echo of `extra.pendingId` from `/verify`. A live reservation with a different voucher fails the settle; an omitted `pendingId` fully re-verifies. |
-| `cancel`    | `boolean` | `true` on handler cancel (`paymentRequirements.amount` is `"0"`). MUST NOT charge, deposit, or refund; see [Cancel](#cancel) for its effect per payment flow. |
+| Field                       | Type      | When                                                                                                                                             |
+| --------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pendingId`                 | `string`  | Echo of `extra.pendingId` from `/verify`. A live reservation with a different voucher fails the settle; an omitted `pendingId` fully re-verifies. |
+| `cancel`                    | `boolean` | `true` on handler cancel (`paymentRequirements.amount` is `"0"`). MUST NOT charge, deposit, or refund; see [Cancel](#cancel) for its effect per cancel action. |
+| `cancelAction`              | `string`  | With `cancel`: `"release"` or `"rollback"`. An absent value is `"release"`; any other value is invalid. |
+| `cancelAuthorizerSignature` | `string`  | With `cancelAction: "rollback"` when the 402 announced `extra.refundAuthorizer`: the `CancelCharge` signature of that key (see [Cancel](#cancel)). |
 
 ```json
 {
@@ -472,17 +474,27 @@ Facilitator-managed `/settle` MAY add two server-authored fields on the existing
     "channelConfig": { "...": "..." },
     "voucher": { "...": "..." },
     "pendingId": "0x...server-authored reservation",
-    "cancel": true
+    "cancel": true,
+    "cancelAction": "release"
   }
 }
 ```
 
 #### Cancel
 
-- **`authorization`** (with `pendingId`): the facilitator releases the admission reservation.
-- **`upfront`** (no `pendingId`): the facilitator atomically rolls back the committed offchain charge: `chargedCumulativeAmount -= payload.accepted.amount`, and `chargeCount` decrements by 1, floored at 0. With `preChargeWatermark = voucher.maxClaimableAmount - payload.accepted.amount`, it rolls back only when `stored.chargedCumulativeAmount == voucher.maxClaimableAmount`, `stored.signature == voucher.signature`, and `stored.totalClaimed <= preChargeWatermark`. It then returns `success: true` with `extra.chargedAmount: "0"` and the updated `extra.channelState`. For a `deposit` the onchain escrow remains, and `transaction` and `amount` echo the deposit. If the state already advanced (a concurrent request, or an onchain claim or refund), it leaves state unchanged and returns `invalid_batch_settlement_evm_charge_not_revertible`.
+A cancel names its effect with `cancelAction`. The facilitator MUST reject a payload whose fields the action does not allow with `invalid_batch_settlement_evm_invalid_payload`.
 
-These guards make an `upfront` rollback tail-only and at-most-once: a replayed cancel fails the watermark guard, and the claim guard keeps `chargedCumulativeAmount >= totalClaimed`. A self-managed server applies the same rules to its own channel store, without `chargeCount`, and returns the same response.
+- **`release`** (the `authorization` flow): `pendingId` is required and `cancelAuthorizerSignature` is forbidden. The facilitator releases the admission reservation.
+- **`rollback`** (the `upfront` flow): `pendingId` is forbidden, and the payload MUST be a `voucher` or `deposit` under an `upfront` route. The facilitator first checks that the payload's `channelConfig` matches the `channelId` and that the requirements match this facilitator (`receiverAuthorizer`, `withdrawDelay`, and `refundAuthorizer` against the channel salt), then checks the server's consent (below). It then atomically rolls back the committed offchain charge: `chargedCumulativeAmount -= payload.accepted.amount`, and `chargeCount` decrements by 1, floored at 0. With `preChargeWatermark = voucher.maxClaimableAmount - payload.accepted.amount`, it rolls back only when `stored.chargedCumulativeAmount == voucher.maxClaimableAmount`, `stored.signature == voucher.signature`, and `stored.totalClaimed <= preChargeWatermark`. It then returns `success: true` with `extra.chargedAmount: "0"` and the updated `extra.channelState`. For a `deposit` the onchain escrow remains. If the state already advanced (a concurrent request, or an onchain claim or refund), it leaves state unchanged and returns `invalid_batch_settlement_evm_charge_not_revertible`.
+
+The rollback decrement comes from `payload.accepted.amount`, which the payer controls, so a rollback is valid only with the server's consent, the same two forms as a [cooperative refund](#cooperative-refund-flow):
+
+- **`extra.refundAuthorizer` announced**: `cancelAuthorizerSignature` MUST recover to it over the EIP-712 `CancelCharge(bytes32 channelId, uint256 maxClaimableAmount, uint128 amount)` digest in the batch-settlement domain, where `amount` is `payload.accepted.amount`. `CancelCharge` is an offchain-only digest and a `Refund` signature MUST NOT satisfy it. A missing or wrong signature returns `invalid_batch_settlement_evm_refund_authorizer_signature`.
+- **`extra.refundAuthorizer` omitted**: the `/settle` caller MUST resolve to the identity bound to the channel at deposit, as for a delegated refund. A missing, unbound, or mismatched identity returns `invalid_batch_settlement_evm_delegated_settle_unauthenticated`.
+
+The receipt of a rolled-back `deposit` echoes the deposit `transaction` and `amount` at the top level. The facilitator does not store them: the resource server takes them from its own before-handler settle response and adds them to the cancel receipt.
+
+These guards make an `upfront` rollback tail-only and at-most-once: a replayed cancel fails the watermark guard, and the claim guard keeps `chargedCumulativeAmount >= totalClaimed`. A self-managed server applies the same rules to its own channel store, without `chargeCount`, and returns the same response. Its rollback is local and needs no consent signature, since only the server's own cancel path can reach it.
 
 Server-authored claim and settle payloads use the same `type` discriminator:
 
@@ -796,7 +808,7 @@ The recovery baseline is:
 | `invalid_batch_settlement_evm_cumulative_amount_mismatch`               | Corrective 402: client's cumulative voucher ceiling does not match the server's tracked `chargedCumulativeAmount` |
 | `invalid_batch_settlement_evm_cumulative_below_claimed`                  | Voucher `maxClaimableAmount` violates monotonicity vs onchain `totalClaimed` (voucher and deposit verify: must be at least `totalClaimed + requirements.amount` and strictly greater than `totalClaimed`; refund: must not be strictly below `totalClaimed`) |
 | `invalid_batch_settlement_evm_cumulative_exceeds_balance`                | Voucher `maxClaimableAmount` exceeds effective onchain balance               |
-| `invalid_batch_settlement_evm_delegated_settle_unauthenticated`          | Delegated `/verify` or `/settle` caller identity is missing, unbound, or does not match the caller bound at deposit |
+| `invalid_batch_settlement_evm_delegated_settle_unauthenticated`          | Delegated `/verify` or `/settle` (including an `upfront` rollback) caller identity is missing, unbound, or does not match the caller bound at deposit |
 | `invalid_batch_settlement_evm_deposit_below_min_deposit`                 | Server rejected a deposit below its local `extra.minDeposit` policy          |
 | `invalid_batch_settlement_evm_deposit_payload`                           | Deposit payload is malformed                                                 |
 | `invalid_batch_settlement_evm_deposit_simulation_failed`                 | Deposit simulation failed                                                    |
@@ -835,7 +847,7 @@ The recovery baseline is:
 | `invalid_batch_settlement_evm_receiver_mismatch`                         | Channel receiver does not match `payTo`                                      |
 | `invalid_batch_settlement_evm_refund_amount_invalid`                     | Refund `amount` is non-numeric or non-positive                               |
 | `invalid_batch_settlement_evm_refund_authorizer_mismatch`                | Address unpacked from `channelConfig.salt` does not match `extra.refundAuthorizer` |
-| `invalid_batch_settlement_evm_refund_authorizer_signature`               | `refundAuthorizerSignature` is missing or does not recover to `extra.refundAuthorizer` |
+| `invalid_batch_settlement_evm_refund_authorizer_signature`               | `refundAuthorizerSignature` (refund) or `cancelAuthorizerSignature` (upfront rollback) is missing or does not recover to `extra.refundAuthorizer` |
 | `invalid_batch_settlement_evm_refund_no_balance`                         | Cooperative refund requested but no refundable balance remains |
 | `invalid_batch_settlement_evm_refund_payload`                            | Refund payload is malformed, or a present settle `channelState` uint is not canonical |
 | `invalid_batch_settlement_evm_refund_simulation_failed`                  | Refund simulation failed                                                     |
@@ -848,7 +860,7 @@ The recovery baseline is:
 | `invalid_batch_settlement_evm_settle_transaction_failed`                 | Settle broadcast failed. A reverted receipt uses `transaction_reverted`      |
 | `invalid_batch_settlement_evm_token_mismatch`                            | Channel token does not match the payment requirements asset                  |
 | `invalid_batch_settlement_evm_transaction_reverted`                      | Submitted deposit, refund, claim, or settle transaction reverted             |
-| `invalid_batch_settlement_evm_unexpected_cancel`                         | Client supplied server-authored `cancel`                                     |
+| `invalid_batch_settlement_evm_unexpected_cancel`                         | Client supplied server-authored `cancel`, `cancelAction`, or `cancelAuthorizerSignature` |
 | `invalid_batch_settlement_evm_unexpected_pending_id`                     | Client supplied server-authored `pendingId`                                  |
 | `invalid_batch_settlement_evm_unknown_settle_action`                     | Settle payload requested an unknown action                                   |
 | `invalid_batch_settlement_evm_voucher_payload`                           | Voucher payload is malformed                                                 |
@@ -873,7 +885,7 @@ The recovery baseline is:
 
 4. **Voucher expiry via escrow depletion**: Vouchers carry no expiry field. A voucher remains claimable as long as `balance - totalClaimed > 0`; `finalizeWithdraw` and `refundWithSignature` close the claim window by draining available escrow. The ERC-3009 `validBefore`/`validAfter` fields bound only the deposit authorization, not the voucher.
 
-5. **Refund authorization**: A cooperative refund bypasses the timed-withdrawal delay, so it must carry receiver-side consent. In self-managed mode, when the server supplies its own `refundAuthorizerSignature` that signature is the consent; when the server delegates `receiverAuthorizer` to the facilitator, the facilitator MUST authenticate that each `refund` request originates from the service that created the channel (e.g. SIWX, JWT, or API credential bound at channel-creation time) and reject all others. In facilitator-managed mode the consent is the `refundAuthorizerSignature` from `extra.refundAuthorizer`, or out-of-band `/settle` caller authentication when the 402 omits `extra.refundAuthorizer` and the facilitator advertises `delegatedRefund: true` (see [Cooperative refund flow](#cooperative-refund-flow)). When caller authentication is configured, the facilitator MUST enforce the same channel caller binding on delegated `/verify`, top-up/reconcile `deposit`, managed `voucher`/cancel, and `claim` requests (including claims bundled in a refund), rejecting mismatches with `invalid_batch_settlement_evm_delegated_settle_unauthenticated`.
+5. **Refund authorization**: A cooperative refund bypasses the timed-withdrawal delay, so it must carry receiver-side consent. In self-managed mode, when the server supplies its own `refundAuthorizerSignature` that signature is the consent; when the server delegates `receiverAuthorizer` to the facilitator, the facilitator MUST authenticate that each `refund` request originates from the service that created the channel (e.g. SIWX, JWT, or API credential bound at channel-creation time) and reject all others. In facilitator-managed mode the consent is the `refundAuthorizerSignature` from `extra.refundAuthorizer`, or out-of-band `/settle` caller authentication when the 402 omits `extra.refundAuthorizer` and the facilitator advertises `delegatedRefund: true` (see [Cooperative refund flow](#cooperative-refund-flow)). An `upfront` cancel rollback is also a payer-influenced decrement of the committed charge, so it follows the same consent: a `CancelCharge` signature from `extra.refundAuthorizer`, or caller authentication when the 402 omits it. When caller authentication is configured, the facilitator MUST enforce the same channel caller binding on delegated `/verify`, top-up/reconcile `deposit`, managed `voucher`/cancel, and `claim` requests (including claims bundled in a refund), rejecting mismatches with `invalid_batch_settlement_evm_delegated_settle_unauthenticated`.
 
 6. **Admission reservation**: `/verify` and `/settle` that carry a `pendingId` SHOULD run over an authenticated facilitator channel. A facilitator that exposes `/settle` to untrusted callers MUST NOT treat `pendingId` as authorization.
 
@@ -897,6 +909,6 @@ The `x402BatchSettlement` contract uses `ReentrancyGuardTransient` (EIP-1153 tra
 
 | Version | Date       | Changes       | Authors                 |
 | ------- | ---------- | ------------- | ----------------------- |
-| v1.2    | 2026-12-15 | Fixed-price `upfront` payment flow | @phdargen |
+| v1.2    | 2026-12-15 | Fixed-price `upfront` payment flow, with consented cancel rollback (`cancelAction`, `CancelCharge`) | @phdargen |
 | v1.1    | 2026-10-06 | Facilitator-managed vouchers mode | @phdargen @CarsonRoscoe |
 | v1.0    | 2025-04-28 | Initial draft | @phdargen @CarsonRoscoe @ilikesymmetry |

@@ -3305,7 +3305,7 @@ func TestMapIntField(t *testing.T) {
 // Avoid unused-import error from context import.
 var _ = context.Background
 
-type depositSettleFacilitator struct{ channelId string }
+type depositSettleFacilitator struct{ channelId, amount string }
 
 func (f *depositSettleFacilitator) Verify(context.Context, []byte, []byte) (*x402.VerifyResponse, error) {
 	return nil, errors.New("verify is not expected")
@@ -3317,6 +3317,7 @@ func (f *depositSettleFacilitator) Settle(context.Context, []byte, []byte) (*x40
 		Transaction: "0xdeposittx",
 		Network:     "eip155:8453",
 		Payer:       testConfig().Payer,
+		Amount:      f.amount,
 		Extra: map[string]interface{}{
 			"channelState": map[string]interface{}{
 				"channelId":    f.channelId,
@@ -3500,11 +3501,6 @@ func TestResourceServer_UpfrontVoucherSettlesBeforeHandlerAndCancelRollsBack(t *
 	if got, _ := s.GetSession(fx.channelId); got.ChargedCumulativeAmount != "110" {
 		t.Fatalf("charged = %s, want 110 before the handler", got.ChargedCumulativeAmount)
 	}
-	rc := s.ReadRequestContext(payload)
-	if _, ok := rc.CommittedBeforeHandler.(CommittedBeforeHandlerVoucher); rc == nil || !ok {
-		t.Fatalf("request context = %+v, want a committed voucher charge", rc)
-	}
-
 	canceled := cancelAfterBeforeHandlerSettle(server, payload, requirements, x402.CancellationReasonHandlerFailed)
 	if canceled == nil || !canceled.Success {
 		t.Fatalf("cancel: %+v", canceled)
@@ -3585,7 +3581,7 @@ func TestResourceServer_UpfrontDepositSettlesBeforeHandlerAndCancelEchoesDeposit
 	ctx := context.Background()
 	id := testChannelId(t)
 	s := NewBatchSettlementEvmScheme(testConfig().Receiver, nil)
-	fac := &upfrontFacilitator{depositSettleFacilitator: depositSettleFacilitator{channelId: id}}
+	fac := &upfrontFacilitator{depositSettleFacilitator: depositSettleFacilitator{channelId: id, amount: "1000"}}
 	server := newUpfrontServer(t, s, fac)
 	payload, requirements := upfrontRequest(depositPayloadFor(id, "1000", "0xsig"), "1000")
 
@@ -3612,8 +3608,12 @@ func TestResourceServer_UpfrontDepositSettlesBeforeHandlerAndCancelEchoesDeposit
 	if canceled == nil || !canceled.Success {
 		t.Fatalf("cancel: %+v", canceled)
 	}
-	if canceled.Transaction != "0xdeposittx" || canceled.Amount != "1000" {
-		t.Fatalf("cancel receipt tx=%q amount=%q, want the deposit echoed", canceled.Transaction, canceled.Amount)
+	if canceled.Transaction != "" || canceled.Amount != "" {
+		t.Fatalf("scheme cancel receipt tx=%q amount=%q, want funds left to the core merge", canceled.Transaction, canceled.Amount)
+	}
+	receipt := x402.BuildFailurePathSettlementResponse(canceled, &x402.CompletedSettlement{Result: settle}, nil)
+	if receipt.Transaction != "0xdeposittx" || receipt.Amount != "1000" {
+		t.Fatalf("failure-path receipt tx=%q amount=%q, want the deposit echoed", receipt.Transaction, receipt.Amount)
 	}
 	if canceled.Extra["chargedAmount"] != "0" || channelStateField(canceled, "chargedCumulativeAmount") != "0" {
 		t.Fatalf("cancel extra = %+v", canceled.Extra)

@@ -135,7 +135,10 @@ func VerifyManaged(
 		payer := payloadPayer(raw)
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrUnexpectedPendingId, Payer: payer}, nil
 	}
-	if _, ok := raw["cancel"]; ok {
+	_, hasCancel := raw["cancel"]
+	_, hasCancelAction := raw["cancelAction"]
+	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
+	if hasCancel || hasCancelAction || hasCancelSignature {
 		payer := payloadPayer(raw)
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrUnexpectedCancel, Payer: payer}, nil
 	}
@@ -384,177 +387,6 @@ func managedChannelExists(
 	return stored != nil, "", nil
 }
 
-func settleManagedCancel(
-	ctx context.Context,
-	deps VoucherStoreDeps,
-	payment types.PaymentPayload,
-	requirements types.PaymentRequirements,
-	fctx *x402.FacilitatorContext,
-) (*x402.SettleResponse, error) {
-	raw := payment.Payload
-	channelConfig, voucher, payer, err := parseManagedChannel(raw)
-	if err != nil {
-		return nil, x402.NewSettleError(ErrInvalidPayload, "", x402.Network(requirements.Network), "", err.Error())
-	}
-	isFirstOpenDeposit := false
-	if batchsettlement.IsDepositPayload(raw) {
-		exists, reason, getErr := managedChannelExists(ctx, deps.Storage, voucher.ChannelId)
-		if getErr != nil {
-			return nil, getErr
-		}
-		if reason != "" {
-			return failSettle(requirements, reason), nil
-		}
-		isFirstOpenDeposit = !exists
-	}
-	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, channelConfig, voucher.ChannelId, "", payment, requirements, fctx, isFirstOpenDeposit, true); authErr != "" {
-		return failSettle(requirements, authErr), nil
-	}
-	switch action := classifyManagedCancel(payment, requirements, voucher).(type) {
-	case cancelReleaseReservation:
-		owner := boundAdmissionOwner(action.pendingId, voucher)
-		if impl := storage.RethrowLockImplementationError(releaseAdmission(ctx, deps, voucher.ChannelId, owner)); impl != nil {
-			return nil, impl
-		}
-		return cancelSettled(requirements, payer), nil
-	case cancelRevertUpfrontCharge:
-		return revertUpfrontCharge(ctx, deps, action, requirements, payer)
-	case cancelNoop:
-		return cancelSettled(requirements, payer), nil
-	default:
-		panic(fmt.Sprintf("unhandled managed cancel action: %T", action))
-	}
-}
-
-// managedCancelAction is what a managed cancel settle does: cancelReleaseReservation,
-// cancelRevertUpfrontCharge, or cancelNoop.
-type managedCancelAction interface {
-	managedCancelAction()
-}
-
-// cancelReleaseReservation drops the admission lock a verify reserved.
-type cancelReleaseReservation struct {
-	pendingId string
-}
-
-// cancelRevertUpfrontCharge rolls back the charge an upfront settle committed
-// before the handler. A deposit's onchain escrow stays, so its receipt echoes
-// the deposit transaction and amount.
-type cancelRevertUpfrontCharge struct {
-	voucher        batchsettlement.BatchSettlementVoucherFields
-	acceptedAmount string
-	isDeposit      bool
-	depositAmount  string
-}
-
-// cancelNoop has no reservation to release and no charge to roll back.
-type cancelNoop struct{}
-
-func (cancelReleaseReservation) managedCancelAction()  {}
-func (cancelRevertUpfrontCharge) managedCancelAction() {}
-func (cancelNoop) managedCancelAction()                {}
-
-func classifyManagedCancel(
-	payment types.PaymentPayload,
-	requirements types.PaymentRequirements,
-	voucher batchsettlement.BatchSettlementVoucherFields,
-) managedCancelAction {
-	raw := payment.Payload
-	if pendingId, _ := raw["pendingId"].(string); pendingId != "" {
-		return cancelReleaseReservation{pendingId: pendingId}
-	}
-	isDeposit := batchsettlement.IsDepositPayload(raw)
-	if !isUpfrontPaymentFlow(requirements.Extra) || (!isDeposit && !batchsettlement.IsVoucherPayload(raw)) {
-		return cancelNoop{}
-	}
-	deposit, _ := raw["deposit"].(map[string]interface{})
-	depositAmount, _ := deposit["amount"].(string)
-	return cancelRevertUpfrontCharge{
-		voucher:        voucher,
-		acceptedAmount: payment.Accepted.Amount,
-		isDeposit:      isDeposit,
-		depositAmount:  depositAmount,
-	}
-}
-
-// revertUpfrontCharge rolls back the tail charge when the stored watermark is
-// still this voucher's and nothing past the pre-charge watermark was claimed.
-func revertUpfrontCharge(
-	ctx context.Context,
-	deps VoucherStoreDeps,
-	action cancelRevertUpfrontCharge,
-	requirements types.PaymentRequirements,
-	payer string,
-) (*x402.SettleResponse, error) {
-	expectedCommitted, okCommitted := storage.ParseUint256(action.voucher.MaxClaimableAmount)
-	decrement, okDecrement := parseRequirementsAmount(action.acceptedAmount)
-	if !okCommitted || !okDecrement || decrement.Cmp(expectedCommitted) > 0 {
-		return failSettleWithPayer(requirements, payer, ErrChargeNotRevertible), nil
-	}
-	outcome, err := storage.RevertVoucherCharge(ctx, deps.Storage, action.voucher.ChannelId, storage.RevertVoucherChargeInput[*FacilitatorChannel]{
-		ExpectedCommitted:  expectedCommitted,
-		PreChargeWatermark: new(big.Int).Sub(expectedCommitted, decrement),
-		Signature:          action.voucher.Signature,
-		Map: func(channel *FacilitatorChannel) *FacilitatorChannel {
-			if channel.ChargeCount > 0 {
-				channel.ChargeCount--
-			}
-			channel.LastDeposit = nil
-			return channel
-		},
-	})
-	if impl := storage.RethrowLockImplementationError(err); impl != nil {
-		return nil, impl
-	}
-	if err != nil {
-		return failSettleWithPayer(requirements, payer, ErrVoucherStoreUnavailable), nil //nolint:nilerr // store errors map to wire ErrVoucherStoreUnavailable
-	}
-
-	switch res := outcome.(type) {
-	case storage.RevertReverted[*FacilitatorChannel]:
-		transaction, amount := "", ""
-		if action.isDeposit {
-			if res.Previous.LastDeposit != nil {
-				transaction, amount = res.Previous.LastDeposit.Transaction, res.Previous.LastDeposit.Amount
-			} else {
-				amount = action.depositAmount
-			}
-		}
-		zeroCharged := "0"
-		chargeCount := res.Current.ChargeCount
-		channelState := storage.ChannelStateExtra(res.Current.Base(), &res.Current.ChargedCumulativeAmount)
-		extra := storage.PaymentResponseExtra(channelState, &zeroCharged, &chargeCount)
-		return &x402.SettleResponse{
-			Success:     true,
-			Transaction: transaction,
-			Network:     x402.Network(requirements.Network),
-			Payer:       strings.ToLower(payer),
-			Amount:      amount,
-			Extra:       extra.ToMap(),
-		}, nil
-	case storage.RevertNotRevertible[*FacilitatorChannel], storage.RevertConflict[*FacilitatorChannel]:
-		return failSettleWithPayer(requirements, payer, ErrChargeNotRevertible), nil
-	default:
-		panic(fmt.Sprintf("unhandled revert outcome: %T", outcome))
-	}
-}
-
-func cancelSettled(requirements types.PaymentRequirements, payer string) *x402.SettleResponse {
-	return &x402.SettleResponse{
-		Success:     true,
-		Transaction: "",
-		Network:     x402.Network(requirements.Network),
-		Payer:       strings.ToLower(payer),
-		Amount:      "",
-	}
-}
-
-// isUpfrontPaymentFlow reports whether requirements select the upfront payment flow.
-func isUpfrontPaymentFlow(extra map[string]interface{}) bool {
-	flow, _ := extra["paymentFlow"].(string)
-	return flow == string(x402.PaymentFlowUpfront)
-}
-
 // settleChargeBounds re-checks the verify watermark at settle.
 // expectedCharged is signedCap minus acceptedAmount. A fixed price (upfront)
 // requires the actual charge to equal the accepted amount.
@@ -604,7 +436,7 @@ func settleManagedVoucher(
 	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
 		return failSettle(requirements, managedErr), nil
 	}
-	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount, isUpfrontPaymentFlow(requirements.Extra))
+	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount, batchsettlement.IsUpfrontPaymentFlow(requirements.Extra))
 	if boundReason != "" {
 		return failSettle(requirements, boundReason), nil
 	}
@@ -685,9 +517,7 @@ func settleManagedVoucher(
 		ResolveSnapshot: resolveSnapshot,
 		GuardBalance:    true,
 		Map: func(channel *FacilitatorChannel) *FacilitatorChannel {
-			next := incrementChargeCount(channel, requirements.Network)
-			next.LastDeposit = nil
-			return next
+			return incrementChargeCount(channel, requirements.Network)
 		},
 	})
 	if err != nil {
@@ -769,6 +599,12 @@ func settleManagedDeposit(
 		}
 	}
 
+	// An upfront deposit settles without /verify, so run its managed requirement
+	// checks here, before the channel lock and before funds move onchain.
+	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
+		return failSettle(requirements, managedErr), nil
+	}
+
 	held := boundAdmissionOwner(raw.PendingId, raw.Voucher)
 	defer func() {
 		_ = releaseAdmission(ctx, deps, channelId, held)
@@ -776,7 +612,7 @@ func settleManagedDeposit(
 
 	// Reject an actual above the accepted maximum before broadcast. The commit
 	// below still re-checks the watermark.
-	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount, isUpfrontPaymentFlow(requirements.Extra))
+	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount, batchsettlement.IsUpfrontPaymentFlow(requirements.Extra))
 	if boundReason != "" {
 		return failSettle(requirements, boundReason), nil
 	}
@@ -822,13 +658,7 @@ func settleManagedDeposit(
 			return depositChargeSnapshot(raw, requirements, settled.Extra, current, syncedAt)
 		},
 		Map: func(channel *FacilitatorChannel) *FacilitatorChannel {
-			next := incrementChargeCount(channel, requirements.Network)
-			depositAmount := settled.Amount
-			if depositAmount == "" {
-				depositAmount = raw.Deposit.Amount
-			}
-			next.LastDeposit = &DepositReceipt{Transaction: settled.Transaction, Amount: depositAmount}
-			return next
+			return incrementChargeCount(channel, requirements.Network)
 		},
 	})
 	if commitErr != nil {
@@ -1219,11 +1049,46 @@ func verifyRefundAuthorizerSignature(signature, refundAuthorizer, channelId, amo
 	if err != nil {
 		return false
 	}
+	return recoversToEOA(hash, signature, refundAuthorizer)
+}
+
+// verifyCancelAuthorizerSignature checks that signature recovers to the channel's refund
+// authorizer over the CancelCharge digest (channelId, maxClaimableAmount, amount).
+func verifyCancelAuthorizerSignature(signature, refundAuthorizer, channelId, maxClaimableAmount, amount, network string) bool {
+	chainID, err := evm.GetEvmChainId(network)
+	if err != nil {
+		return false
+	}
+	maxClaimable, ok := new(big.Int).SetString(maxClaimableAmount, 10)
+	if !ok {
+		return false
+	}
+	chargeAmount, ok := new(big.Int).SetString(amount, 10)
+	if !ok {
+		return false
+	}
+	hash, err := evm.HashTypedData(
+		batchsettlement.GetBatchSettlementEip712Domain(chainID),
+		batchsettlement.CancelChargeTypes,
+		"CancelCharge",
+		map[string]interface{}{
+			"channelId":          channelId,
+			"maxClaimableAmount": maxClaimable,
+			"amount":             chargeAmount,
+		},
+	)
+	if err != nil {
+		return false
+	}
+	return recoversToEOA(hash, signature, refundAuthorizer)
+}
+
+func recoversToEOA(hash []byte, signature, address string) bool {
 	sigBytes := common.FromHex(signature)
 	if !batchsettlement.IsContractRecoverableSignature(sigBytes) {
 		return false
 	}
-	ok, err = evm.VerifyEOASignature(hash, sigBytes, common.HexToAddress(refundAuthorizer))
+	ok, err := evm.VerifyEOASignature(hash, sigBytes, common.HexToAddress(address))
 	return err == nil && ok
 }
 

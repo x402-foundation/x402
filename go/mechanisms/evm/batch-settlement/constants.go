@@ -86,6 +86,18 @@ var RefundTypes = map[string][]evm.TypedDataField{
 	},
 }
 
+// CancelChargeTypes defines the EIP-712 types for the server's consent to roll back an
+// upfront charge on a facilitator-managed channel. It is offchain-only and is a
+// distinct primary type from Refund, so a cancel signature is never a valid refund.
+// CancelCharge(bytes32 channelId, uint256 maxClaimableAmount, uint128 amount)
+var CancelChargeTypes = map[string][]evm.TypedDataField{
+	"CancelCharge": {
+		{Name: "channelId", Type: "bytes32"},
+		{Name: "maxClaimableAmount", Type: "uint256"},
+		{Name: "amount", Type: "uint128"},
+	},
+}
+
 // ClaimBatchTypes defines the EIP-712 types for receiver-authorizer claim batches.
 var ClaimBatchTypes = map[string][]evm.TypedDataField{
 	"ClaimBatch": {

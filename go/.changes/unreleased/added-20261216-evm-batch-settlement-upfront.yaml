@@ -6,5 +6,8 @@ body: >-
   charge, and a deposit's receipt echoes its transaction. The facilitator-managed
   /settle charges the accepted fixed price, rejects a stale deposit before
   broadcast, and returns corrective channelState and voucherState on a
-  cumulative mismatch.
+  cumulative mismatch. A managed cancel names its effect with cancelAction
+  (release or rollback), and a rollback needs the server's consent: a
+  CancelCharge signature from the refund authorizer, or the authenticated
+  settle caller when the 402 omits extra.refundAuthorizer.
 time: 2026-12-16T12:00:00Z

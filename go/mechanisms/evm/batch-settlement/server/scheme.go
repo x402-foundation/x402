@@ -29,28 +29,10 @@ type BatchSettlementRequestContext struct {
 	ReservationCommitted   *bool
 	CorrectiveChannelState *batchsettlement.BatchSettlementChannelStateExtra
 	CorrectiveVoucherState *batchsettlement.BatchSettlementVoucherStateExtra
-	CommittedBeforeHandler CommittedBeforeHandlerCharge
+	// CancelPlan is set by SettleOnCancel so the cancel settle payload is built from
+	// an explicit plan, not inferred from other fields.
+	CancelPlan CancelPlan
 }
-
-// CommittedBeforeHandlerCharge is the charge an upfront settle committed before
-// the handler, kept until a cancel can roll it back: CommittedBeforeHandlerVoucher
-// or CommittedBeforeHandlerDeposit.
-type CommittedBeforeHandlerCharge interface {
-	committedBeforeHandlerCharge()
-}
-
-// CommittedBeforeHandlerVoucher is a voucher charge committed offchain.
-type CommittedBeforeHandlerVoucher struct{}
-
-// CommittedBeforeHandlerDeposit is a deposit charge. Its funds moved onchain, so
-// the cancel receipt echoes the deposit transaction and amount.
-type CommittedBeforeHandlerDeposit struct {
-	Transaction string
-	Amount      string
-}
-
-func (CommittedBeforeHandlerVoucher) committedBeforeHandlerCharge() {}
-func (CommittedBeforeHandlerDeposit) committedBeforeHandlerCharge() {}
 
 const requestContextGrace = 10 * time.Second
 
@@ -333,8 +315,8 @@ func (s *BatchSettlementEvmScheme) MergeRequestContext(
 	if partial.CorrectiveVoucherState != nil {
 		merged.CorrectiveVoucherState = partial.CorrectiveVoucherState
 	}
-	if partial.CommittedBeforeHandler != nil {
-		merged.CommittedBeforeHandler = partial.CommittedBeforeHandler
+	if partial.CancelPlan != nil {
+		merged.CancelPlan = partial.CancelPlan
 	}
 	s.requestContexts[key] = &requestContextEntry{rc: &merged, expiresAt: expiresAt}
 }
@@ -400,22 +382,6 @@ func (s *BatchSettlementEvmScheme) TakeChannelSnapshot(payload any) *ChannelSess
 		return nil
 	}
 	return rc.ChannelSnapshot
-}
-
-// ClearChannelSnapshot drops the channel snapshot for a payload and keeps the
-// rest of its request context.
-func (s *BatchSettlementEvmScheme) ClearChannelSnapshot(payload any) {
-	key := requestContextKey(payload)
-	if key == "" {
-		return
-	}
-	s.requestContextsMu.Lock()
-	defer s.requestContextsMu.Unlock()
-	if entry := s.requestContexts[key]; entry != nil {
-		next := *entry.rc
-		next.ChannelSnapshot = nil
-		entry.rc = &next
-	}
 }
 
 // ReleasePendingRequest releases this request's admission lock without
@@ -525,17 +491,17 @@ func (s *BatchSettlementEvmScheme) OnVerifiedPaymentCanceledHook() x402.OnVerifi
 }
 
 func handleVerifiedPaymentCanceled(s *BatchSettlementEvmScheme, ctx x402.VerifiedPaymentCanceledContext) error {
-	if ctx.Reason != x402.CancellationReasonHandlerThrew &&
-		ctx.Reason != x402.CancellationReasonHandlerFailed &&
-		ctx.Reason != x402.CancellationReasonAfterVerifyAborted &&
-		ctx.Reason != x402.CancellationReasonSettlementPreflightFailed {
+	switch plan := planCancel(ctx).(type) {
+	case CancelPlanNone:
 		return nil
-	}
-	// The cancel settle rolls the upfront charge back in BeforeSettle, which needs this request context.
-	if cancelsBeforeHandlerCharge(ctx) {
+	case CancelPlanRollback:
+		// The cancel settle rolls the upfront charge back in BeforeSettle.
 		return nil
+	case CancelPlanRelease:
+		return s.ClearPendingRequest(ctx.Payload)
+	default:
+		panic(fmt.Sprintf("unhandled cancel plan: %T", plan))
 	}
-	return s.ClearPendingRequest(ctx.Payload)
 }
 
 // SettleOnCancel returns zero-amount requirements when a cancel settle is needed.
@@ -548,30 +514,17 @@ func (s *BatchSettlementEvmScheme) SettleOnCancel(ctx x402.VerifiedPaymentCancel
 	case VoucherStoreModeFacilitator:
 		return handleManagedSettleOnCancel(s, ctx)
 	case VoucherStoreModeSelf:
-		if cancelsBeforeHandlerCharge(ctx) {
+		switch plan := planCancel(ctx).(type) {
+		case CancelPlanRollback:
 			return zeroAmountRequirements(ctx.Requirements), nil
+		case CancelPlanNone, CancelPlanRelease:
+			return nil, nil
+		default:
+			panic(fmt.Sprintf("unhandled cancel plan: %T", plan))
 		}
-		return nil, nil
 	default:
 		return nil, fmt.Errorf("unhandled voucher store mode: %s", s.configuredMode)
 	}
-}
-
-// cancelsBeforeHandlerCharge reports whether a cancel must roll back the charge an
-// upfront settle committed before the handler. Refunds skip the handler, so they
-// never commit a charge to roll back.
-func cancelsBeforeHandlerCharge(ctx x402.VerifiedPaymentCanceledContext) bool {
-	if !x402.SettledPhasesContain(ctx.SettledPhases, x402.SettlePhaseBeforeHandler) {
-		return false
-	}
-	if ctx.Reason != x402.CancellationReasonHandlerFailed && ctx.Reason != x402.CancellationReasonHandlerThrew {
-		return false
-	}
-	if ctx.Payload == nil {
-		return false
-	}
-	raw := ctx.Payload.GetPayload()
-	return batchsettlement.IsBatchedPayload(raw) && !batchsettlement.IsRefundPayload(raw)
 }
 
 // zeroAmountRequirements copies requirements for a cancel settle that charges nothing.
@@ -1019,6 +972,43 @@ func signRefundWith(ctx context.Context, signer AuthorizerSigner, channelId stri
 	}
 
 	return signer.SignTypedData(ctx, domain, allTypes, "Refund", message)
+}
+
+// signCancelChargeWith signs the CancelCharge EIP-712 message, the server's consent for
+// a facilitator-managed upfront rollback. The digest is offchain-only and distinct from Refund.
+func signCancelChargeWith(ctx context.Context, signer AuthorizerSigner, channelId, maxClaimableAmount, amount, network string) ([]byte, error) {
+	chainId, err := evm.GetEvmChainId(network)
+	if err != nil {
+		return nil, err
+	}
+	maxClaimable, ok := new(big.Int).SetString(maxClaimableAmount, 10)
+	if !ok {
+		return nil, fmt.Errorf("invalid maxClaimableAmount: %s", maxClaimableAmount)
+	}
+	chargeAmount, ok := new(big.Int).SetString(amount, 10)
+	if !ok {
+		return nil, fmt.Errorf("invalid cancel amount: %s", amount)
+	}
+	channelIdBytes, err := evm.HexToBytes(channelId)
+	if err != nil {
+		return nil, err
+	}
+
+	allTypes := map[string][]evm.TypedDataField{
+		"EIP712Domain": {
+			{Name: "name", Type: "string"},
+			{Name: "version", Type: "string"},
+			{Name: "chainId", Type: "uint256"},
+			{Name: "verifyingContract", Type: "address"},
+		},
+		"CancelCharge": batchsettlement.CancelChargeTypes["CancelCharge"],
+	}
+	message := map[string]interface{}{
+		"channelId":          channelIdBytes,
+		"maxClaimableAmount": maxClaimable,
+		"amount":             chargeAmount,
+	}
+	return signer.SignTypedData(ctx, batchsettlement.GetBatchSettlementEip712Domain(chainId), allTypes, "CancelCharge", message)
 }
 
 // SignClaimBatch signs a ClaimBatch EIP-712 message.

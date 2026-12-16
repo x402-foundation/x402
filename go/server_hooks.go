@@ -92,7 +92,8 @@ type CompletedSettlement struct {
 // BuildFailurePathSettlementResponse picks the settlement receipt to return when
 // the resource handler fails after a verified (and possibly before-handler settled)
 // payment. A cancel settle is included only when a before-handler settlement
-// exists; a failed cancel attaches deposit recovery facts in extra. Otherwise
+// exists; a successful cancel echoes the before-handler transaction and amount
+// (see withBeforeHandlerFunds); a failed cancel attaches deposit recovery facts in extra. Otherwise
 // the before-handler deposit receipt is echoed, or nil when there is none.
 func BuildFailurePathSettlementResponse(
 	cancelSettlement *SettleResponse,
@@ -101,7 +102,7 @@ func BuildFailurePathSettlementResponse(
 ) *SettleResponse {
 	if cancelSettlement != nil && beforeHandlerSettlement != nil {
 		if cancelSettlement.Success {
-			return cancelSettlement
+			return withBeforeHandlerFunds(cancelSettlement, beforeHandlerSettlement)
 		}
 		built := buildFailedCancelReceipt(cancelSettlement, beforeHandlerSettlement, paymentPayload)
 		return &built
@@ -110,6 +111,24 @@ func BuildFailurePathSettlementResponse(
 		return beforeHandlerSettlement.Result
 	}
 	return nil
+}
+
+// withBeforeHandlerFunds returns the successful cancel receipt with the onchain
+// transaction and amount of the before-handler settle (a deposit) filled in. Funds that
+// moved onchain before the handler stay moved, so the receipt echoes them. Fields the
+// cancel receipt already carries, and before-handler settles without a transaction
+// (offchain charges), leave it unchanged.
+func withBeforeHandlerFunds(cancelSettlement *SettleResponse, beforeHandlerSettlement *CompletedSettlement) *SettleResponse {
+	before := beforeHandlerSettlement.Result
+	if before == nil || before.Transaction == "" || cancelSettlement.Transaction != "" {
+		return cancelSettlement
+	}
+	merged := *cancelSettlement
+	merged.Transaction = before.Transaction
+	if merged.Amount == "" {
+		merged.Amount = before.Amount
+	}
+	return &merged
 }
 
 // buildFailedCancelReceipt builds a failed cancel receipt with deposit recovery

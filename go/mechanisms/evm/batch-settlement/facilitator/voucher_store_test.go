@@ -3514,10 +3514,17 @@ func upfrontCancelRequirements(authorizer string) types.PaymentRequirements {
 	return reqs
 }
 
+// withCancel turns a charge payload into the server's rollback cancel. Rollback consent
+// comes from the caller identity unless a cancelAuthorizerSignature is added.
 func withCancel(payload types.PaymentPayload) types.PaymentPayload {
 	m := copyExtra(payload.Payload)
 	m["cancel"] = true
+	m["cancelAction"] = batchsettlement.CancelActionRollback
 	return managedEnvelope(m)
+}
+
+func rollbackEnvelope(cfg batchsettlement.ChannelConfig, voucher batchsettlement.BatchSettlementVoucherFields) types.PaymentPayload {
+	return withCancel(voucherEnvelope(cfg, voucher, ""))
 }
 
 func TestSettleManaged_UpfrontVoucherWithoutPendingIdVerifiesAndCommits(t *testing.T) {
@@ -3538,7 +3545,7 @@ func TestSettleManaged_UpfrontVoucherWithoutPendingIdVerifiesAndCommits(t *testi
 		t.Fatalf("tryAggregate = %d, want the voucher re-verified onchain", rpc.tryAggregate)
 	}
 	got, _ := store.Get(context.Background(), channelId)
-	if got.ChargedCumulativeAmount != "2000" || got.ChargeCount != 1 || got.LastDeposit != nil {
+	if got.ChargedCumulativeAmount != "2000" || got.ChargeCount != 1 {
 		t.Fatalf("stored %+v", got)
 	}
 }
@@ -3880,7 +3887,7 @@ func TestSettleManaged_UpfrontCancelFloorsChargeCountAtZero(t *testing.T) {
 	}))
 
 	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
-		cancelEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), upfrontCancelRequirements(auth.addr), nil, nil)
+		rollbackEnvelope(cfg, voucherFields(channelId, "2000", dummySig)), upfrontCancelRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success || extraInt(resp, "chargeCount") != 0 {
 		t.Fatalf("got %+v %v", resp, err)
 	}
@@ -3890,7 +3897,7 @@ func TestSettleManaged_UpfrontCancelFloorsChargeCountAtZero(t *testing.T) {
 	}
 }
 
-func TestSettleManaged_UpfrontCancelRevertsDepositAndEchoesReceipt(t *testing.T) {
+func TestSettleManaged_UpfrontCancelRevertsDepositAndKeepsEscrow(t *testing.T) {
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	auth := managedAuthorizer()
 	cfg := managedConfig(auth.addr, "0d")
@@ -3902,16 +3909,12 @@ func TestSettleManaged_UpfrontCancelRevertsDepositAndEchoesReceipt(t *testing.T)
 	if err != nil || !settled.Success || settled.Transaction != successTxHash {
 		t.Fatalf("settle: %+v %v", settled, err)
 	}
-	if got, _ := store.Get(context.Background(), channelId); got.LastDeposit == nil || got.LastDeposit.Transaction != successTxHash {
-		t.Fatalf("stored %+v, want the deposit receipt recorded", got)
-	}
-
 	resp, err := SettleManaged(context.Background(), deps, withCancel(payload), upfrontCancelRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("cancel: %+v %v", resp, err)
 	}
-	if resp.Transaction != successTxHash || resp.Amount != "1000" {
-		t.Fatalf("cancel receipt tx=%q amount=%q, want the deposit echoed", resp.Transaction, resp.Amount)
+	if resp.Transaction != "" || resp.Amount != "" {
+		t.Fatalf("cancel receipt tx=%q amount=%q, want the resource server to fill the deposit funds", resp.Transaction, resp.Amount)
 	}
 	if extraString(resp.Extra, "chargedAmount") != "0" ||
 		extraString(extraMap(resp, "channelState"), "chargedCumulativeAmount") != "0" ||
@@ -3919,7 +3922,7 @@ func TestSettleManaged_UpfrontCancelRevertsDepositAndEchoesReceipt(t *testing.T)
 		t.Fatalf("cancel extra = %+v", resp.Extra)
 	}
 	got, _ := store.Get(context.Background(), channelId)
-	if got.ChargedCumulativeAmount != "0" || got.ChargeCount != 0 || got.LastDeposit != nil || got.Balance != "1000" {
+	if got.ChargedCumulativeAmount != "0" || got.ChargeCount != 0 || got.Balance != "1000" {
 		t.Fatalf("stored %+v, want charge rolled back and escrow kept", got)
 	}
 }
@@ -3944,7 +3947,7 @@ func TestSettleManaged_UpfrontCancelRejectsWhenNotRevertible(t *testing.T) {
 			before, _ := store.Get(context.Background(), channelId)
 
 			resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
-				cancelEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), upfrontCancelRequirements(auth.addr), nil, nil)
+				rollbackEnvelope(cfg, voucherFields(channelId, "2000", dummySig)), upfrontCancelRequirements(auth.addr), nil, nil)
 			if err != nil || resp.Success || resp.ErrorReason != ErrChargeNotRevertible {
 				t.Fatalf("got %+v %v, want %s", resp, err, ErrChargeNotRevertible)
 			}
@@ -3987,7 +3990,7 @@ func TestSettleManaged_AuthorizationCancelLeavesChargeUntouched(t *testing.T) {
 		}
 	})
 
-	t.Run("without pendingId is a no-op", func(t *testing.T) {
+	t.Run("without pendingId is rejected", func(t *testing.T) {
 		store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 		auth := managedAuthorizer()
 		cfg := managedConfig(auth.addr, "00")
@@ -4000,8 +4003,8 @@ func TestSettleManaged_AuthorizationCancelLeavesChargeUntouched(t *testing.T) {
 
 		resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
 			cancelEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), reqs, nil, nil)
-		if err != nil || !resp.Success || resp.Extra != nil {
-			t.Fatalf("got %+v %v", resp, err)
+		if err != nil || resp.Success || resp.ErrorReason != ErrInvalidPayload {
+			t.Fatalf("got %+v %v, want %s", resp, err, ErrInvalidPayload)
 		}
 		got, _ := store.Get(context.Background(), channelId)
 		if got.ChargedCumulativeAmount != "2000" || got.ChargeCount != 1 {
