@@ -182,6 +182,7 @@ class x402MCPSession:
                                 convert_mcp_result(result)
                             ),
                             payment_required=corrective,
+                            delivered=not result.isError,
                         )
                     )
                 except Exception as error:
@@ -473,6 +474,7 @@ class x402MCPClientSync:
                             requirements=accepted,
                             settle_response=extract_payment_response_from_result(mcp_result),
                             payment_required=corrective,
+                            delivered=not mcp_result.is_error,
                         )
                     )
                 except Exception as error:

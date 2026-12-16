@@ -794,6 +794,7 @@ class x402ClientBase:
 
                 raise PaymentAbortedError(result.reason)
 
+        created_payload: PaymentPayload | None = None
         try:
             # 4. Find scheme client
             client = find_by_network_and_scheme(self._schemes, selected.scheme, selected.network)
@@ -844,6 +845,7 @@ class x402ClientBase:
                 resource=resource or payment_required.resource,
                 extensions=final_extensions or None,
             )
+            created_payload = payload
 
             # 7. Execute after hooks
             result_context = PaymentCreatedContext(
@@ -868,6 +870,7 @@ class x402ClientBase:
                 payment_required=payment_required,
                 selected_requirements=selected,
                 error=e,
+                payment_payload=created_payload,
             )
             for _label, hook in get_labeled_client_hooks(
                 "on_payment_creation_failure",
