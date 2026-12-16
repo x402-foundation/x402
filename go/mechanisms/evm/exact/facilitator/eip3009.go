@@ -124,6 +124,12 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		payerCode,
 	)
 	if err != nil {
+		// A payer with the EIP-7851 marker whose ERC-1271 check reverts (a delegate without
+		// isValidSignature) fails here, before the simulation. Not a transport failure, so
+		// report the distinct reason rather than a retryable one.
+		if isEIP7851Code(payerCode) && evm.IsContractRevert(err) {
+			return nil, nil, x402.NewVerifyError(ErrPayerEcdsaDisabled, evmPayload.Authorization.From, err.Error())
+		}
 		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, err.Error())
 	}
 
@@ -175,6 +181,24 @@ func (f *ExactEvmScheme) verifyEIP3009(
 					tokenName,
 					tokenVersion,
 				)
+			}
+			// A signature-class revert, or a revert with no data, from a payer whose code is the
+			// EIP-7851 marker is not a bad signature: the legacy key recovers off chain, but
+			// ecrecover returns nothing for the account on chain. Report it distinctly, so the
+			// client is not told to sign again with the same key. The code was read above for
+			// this payer. Any other revert (balance, used nonce, expiry, paused token) keeps its
+			// own reason. Matches TS.
+			// When the account's own ERC-1271 check accepted the presented signature, the
+			// delegate is not refusing it: an ECDSA only token never asks the account and
+			// rejects through ecrecover, which EIP-8151 makes return empty output. That is a
+			// scheme limitation, not a signature made with the disabled key.
+			if reverted && isEIP7851Code(payerCode) && (reason == ErrInvalidSignature ||
+				isSignatureClassRevert(simErr) || emptyRevertData(simErr)) {
+				if classification.Valid {
+					reason = ErrPayerValidatedSchemeNoERC1271
+				} else {
+					reason = ErrPayerEcdsaDisabled
+				}
 			}
 			message := ""
 			if simErr != nil {
@@ -273,10 +297,61 @@ func (f *ExactEvmScheme) settleEIP3009(
 
 	txHash, err := ExecuteTransferWithAuthorization(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix)
 	if err != nil {
-		return nil, x402.NewSettleError(parseEIP3009TransferError(err), verifyResp.Payer, network, "", err.Error())
+		reason := parseEIP3009TransferError(err)
+		// Same mapping as verify, for the window where verify passed and the payer's code
+		// changed before settle: a signature-class failure from a payer that now carries the
+		// EIP-7851 marker (0xef0101 || delegate) is reported distinctly.
+		// Split by the account's own ERC-1271 answer for the presented signature, as verify
+		// does: accepted means the delegate is not refusing it, so a token that rejects through
+		// ecrecover (an ECDSA only token, or a payer that migrated after verify) is a scheme
+		// limitation; rejected or a reverted call is ECDSA disabled.
+		if reason == ErrInvalidSignature || isSignatureClassRevert(err) {
+			if code, codeErr := f.signer.GetCode(ctx, evmPayload.Authorization.From); codeErr == nil && isEIP7851Code(code) {
+				if f.payerAcceptsOverERC1271(ctx, requirements, evmPayload, classification) {
+					reason = ErrPayerValidatedSchemeNoERC1271
+				} else {
+					reason = ErrPayerEcdsaDisabled
+				}
+			}
+		}
+		return nil, x402.NewSettleError(reason, verifyResp.Payer, network, "", err.Error())
 	}
 
 	return f.awaitEIP3009Settlement(ctx, evmPayload.Signature, tokenAddress, parsedAuthorization, network, verifyResp.Payer, txHash)
+}
+
+// payerAcceptsOverERC1271 asks the payer's account whether it accepts the presented signature
+// over ERC-1271. A reverted call or a non-magic return counts as not accepted.
+func (f *ExactEvmScheme) payerAcceptsOverERC1271(
+	ctx context.Context,
+	requirements types.PaymentRequirements,
+	evmPayload *evm.ExactEIP3009Payload,
+	classification *EIP3009SignatureClassification,
+) bool {
+	chainID, err := evm.GetEvmChainId(string(requirements.Network))
+	if err != nil {
+		return false
+	}
+	tokenName, _ := requirements.Extra["name"].(string)
+	tokenVersion, _ := requirements.Extra["version"].(string)
+	hash, err := evm.HashEIP3009Authorization(
+		evmPayload.Authorization,
+		chainID,
+		evm.NormalizeAddress(requirements.Asset),
+		tokenName,
+		tokenVersion,
+	)
+	if err != nil {
+		return false
+	}
+	var hash32 [32]byte
+	copy(hash32[:], hash)
+	if classification.SigData == nil {
+		return false
+	}
+	signature := classification.SigData.InnerSignature
+	valid, err := evm.VerifyEIP1271Signature(ctx, f.signer, evmPayload.Authorization.From, hash32, signature)
+	return err == nil && valid
 }
 
 // reconcilePendingEIP3009 handles a pending-settlement store hit: it skips

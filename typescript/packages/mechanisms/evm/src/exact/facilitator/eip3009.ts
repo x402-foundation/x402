@@ -15,6 +15,7 @@ import { ExactEIP3009Payload, isUint256DecimalString } from "../../types";
 import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
+import { emptyRevertData, isEip7851Code, isSignatureClassRevert } from "./eip7851";
 import {
   verifyHashSignatureWithCode,
   classifyErc6492Payer,
@@ -232,10 +233,15 @@ export async function verifyEIP3009(
       isValid = false;
     }
     if (!isValid) {
+      // For a payer with code this is the account's own ERC-1271 answer. When the payer carries
+      // the EIP-7851 marker (0xef0101 || delegate), the legacy key no longer authorizes it, and
+      // signing again with that key does not help, so say so instead of invalid signature.
       return {
         response: {
           isValid: false,
-          invalidReason: Errors.ErrInvalidSignature,
+          invalidReason: isEip7851Code(payerCode)
+            ? Errors.ErrPayerEcdsaDisabled
+            : Errors.ErrInvalidSignature,
           payer,
         },
         classification,
@@ -339,6 +345,25 @@ export async function verifyEIP3009(
         );
       } else {
         response = { isValid: false, invalidReason: Errors.ErrEip3009SimulationFailed, payer };
+      }
+      // A signature-class revert, or a revert with no data, from a payer whose code is the
+      // EIP-7851 marker is not a bad signature: the legacy key recovers off chain, but ecrecover
+      // returns nothing for the account on chain. Report it distinctly. The code is the one
+      // classification read. Any other revert (balance, used nonce, expiry, paused token) keeps
+      // its own reason.
+      //
+      // Reaching the simulation means the account's own ERC-1271 check accepted the presented
+      // signature (a payer with code whose check fails returns above). The delegate is then not
+      // refusing it: an ECDSA only token never asks the account and rejects through ecrecover.
+      // That is a scheme limitation, not a signature made with the disabled key.
+      if (
+        reverted &&
+        isEip7851Code(payerCode) &&
+        (response.invalidReason === Errors.ErrInvalidSignature ||
+          isSignatureClassRevert(simError) ||
+          emptyRevertData(simError))
+      ) {
+        response = { ...response, invalidReason: Errors.ErrPayerValidatedSchemeNoErc1271 };
       }
       // Carry the raw revert text so the concrete reason survives the mapping to a code.
       const rawMessage =
@@ -636,6 +661,58 @@ export async function settleEIP3009(
         if (ok) {
           errorReason = Errors.ErrTransactionFailed;
         }
+      }
+    }
+    // Runs after the gas re-check above, so a signature check that ran out of gas keeps its
+    // transaction failure reason.
+    // Same mapping as verify, for the window where verify passed and the payer's code changed
+    // before settle: a signature-class failure from a payer that now carries the EIP-7851 marker
+    // (0xef0101 || delegate) is reported distinctly. A failed code read keeps the mapped reason.
+    if (errorReason === Errors.ErrInvalidSignature || isSignatureClassRevert(error)) {
+      try {
+        const payerCode = await signer.getCode({
+          address: getAddress(eip3009Payload.authorization.from),
+        });
+        if (isEip7851Code(payerCode)) {
+          // Split by the account's own ERC-1271 answer for the presented signature, as verify
+          // does: accepted means the delegate is not refusing it, so a token that rejects
+          // through ecrecover is a scheme limitation; rejected or a reverted call is ECDSA
+          // disabled. A failed check counts as not accepted.
+          let accountAccepts = false;
+          try {
+            accountAccepts = await verifyHashSignatureWithCode(
+              signer,
+              getAddress(eip3009Payload.authorization.from),
+              payerCode,
+              hashTypedData({
+                types: authorizationTypes,
+                primaryType: "TransferWithAuthorization" as const,
+                domain: {
+                  name: (requirements.extra?.name as string | undefined) ?? "",
+                  version: (requirements.extra?.version as string | undefined) ?? "",
+                  chainId: getEvmChainId(requirements.network),
+                  verifyingContract: getAddress(requirements.asset),
+                },
+                message: {
+                  from: getAddress(eip3009Payload.authorization.from),
+                  to: getAddress(eip3009Payload.authorization.to),
+                  value: BigInt(eip3009Payload.authorization.value),
+                  validAfter: BigInt(eip3009Payload.authorization.validAfter),
+                  validBefore: BigInt(eip3009Payload.authorization.validBefore),
+                  nonce: eip3009Payload.authorization.nonce,
+                },
+              }),
+              (settlePayload.signature ?? signature) as Hex,
+            );
+          } catch {
+            accountAccepts = false;
+          }
+          errorReason = accountAccepts
+            ? Errors.ErrPayerValidatedSchemeNoErc1271
+            : Errors.ErrPayerEcdsaDisabled;
+        }
+      } catch {
+        // keep the mapped reason
       }
     }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many
