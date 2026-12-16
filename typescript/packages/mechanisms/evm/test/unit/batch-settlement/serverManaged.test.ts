@@ -23,9 +23,14 @@ import type {
   VerifyResponse,
 } from "@x402/core/types";
 import { x402ResourceServer, type FacilitatorClient } from "@x402/core/server";
+import { recoverTypedDataAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import * as Errors from "../../../src/batch-settlement/errors";
-import { computeChannelId as computeChannelIdForNetwork } from "../../../src/batch-settlement/utils";
+import { cancelChargeTypes, refundTypes } from "../../../src/batch-settlement/constants";
+import {
+  computeChannelId as computeChannelIdForNetwork,
+  getBatchSettlementEip712Domain,
+} from "../../../src/batch-settlement/utils";
 import { requestContextTtlMs } from "../../../src/batch-settlement/voucherStore";
 
 const NETWORK = "eip155:84532";
@@ -50,28 +55,36 @@ function computeChannelId(config: ChannelConfig): `0x${string}` {
   return computeChannelIdForNetwork(config, NETWORK);
 }
 
+const REFUND_SIGNER = privateKeyToAccount(
+  "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+);
+
 function buildManagedServer(
   storage = new InMemoryChannelStorage(),
-  options: { enforceMinDeposit?: boolean } = {},
+  options: { enforceMinDeposit?: boolean; withoutRefundSigner?: boolean } = {},
 ): BatchSettlementEvmScheme {
-  const refundSigner = privateKeyToAccount(
-    "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
-  );
   return new BatchSettlementEvmScheme(RECEIVER, {
     voucherStoreMode: "facilitator",
     storage,
     enforceMinDeposit: options.enforceMinDeposit,
-    refundAuthorizerSigner: {
-      address: refundSigner.address,
-      signTypedData: msg =>
-        refundSigner.signTypedData({
-          domain: msg.domain,
-          types: msg.types,
-          primaryType: msg.primaryType,
-          message: msg.message,
-        } as Parameters<typeof refundSigner.signTypedData>[0]),
-    },
+    refundAuthorizerSigner: options.withoutRefundSigner
+      ? undefined
+      : {
+          address: REFUND_SIGNER.address,
+          signTypedData: msg =>
+            REFUND_SIGNER.signTypedData({
+              domain: msg.domain,
+              types: msg.types,
+              primaryType: msg.primaryType,
+              message: msg.message,
+            } as Parameters<typeof REFUND_SIGNER.signTypedData>[0]),
+        },
   });
+}
+
+/** A payload whose `accepted.amount` is the fixed price an `upfront` rollback decrements. */
+function withAcceptedAmount(paymentPayload: PaymentPayload, amount: string): PaymentPayload {
+  return { ...paymentPayload, accepted: { ...paymentPayload.accepted, amount } } as PaymentPayload;
 }
 
 function voucherPayload(channelId: string, maxClaimable = "1000"): PaymentPayload {
@@ -633,19 +646,22 @@ describe("facilitator-managed server hooks", () => {
     expect(server.settleOnCancel(cancelContext(schemePayload, reason))).toEqual(expected);
   });
 
-  it("stamps pendingId and cancel on managed cancel settle enrichment", async () => {
+  it("stamps cancel, cancelAction release and pendingId from a release plan", async () => {
     const server = buildManagedServer();
     const config = buildConfig();
     const channelId = computeChannelId(config);
     const paymentPayload = voucherPayload(channelId);
-    server.mergeRequestContext(paymentPayload, { pendingId: "0xabc123" });
+    server.mergeRequestContext(paymentPayload, {
+      pendingId: "0xabc123",
+      cancelPlan: { kind: "release" },
+    });
 
     const fields = await handleManagedEnrichSettlementPayload(server, {
       paymentPayload,
       requirements: { network: NETWORK, amount: "1000" } as never,
       phase: "cancel",
     } as never);
-    expect(fields).toEqual({ pendingId: "0xabc123", cancel: true });
+    expect(fields).toEqual({ cancel: true, cancelAction: "release", pendingId: "0xabc123" });
   });
 
   it("recovers the facilitator pendingId from the trusted verify result", () => {
@@ -673,26 +689,89 @@ describe("facilitator-managed server hooks", () => {
     expect(server.readRequestContext(paymentPayload)).toBeUndefined();
   });
 
-  it("stamps cancel on deposit and refund enrich without building refund fields", async () => {
+  it.each([
+    { name: "no recorded plan", context: {} },
+    { name: "a none plan", context: { cancelPlan: { kind: "none" as const } } },
+    {
+      name: "a release plan without a pendingId",
+      context: { cancelPlan: { kind: "release" as const } },
+    },
+  ])("rejects a cancel settle payload built from $name", async ({ context }) => {
     const server = buildManagedServer();
-    const config = buildConfig();
-    const channelId = computeChannelId(config);
+    const paymentPayload = voucherPayload(computeChannelId(buildConfig()));
+    server.mergeRequestContext(paymentPayload, context);
 
     await expect(
       handleManagedEnrichSettlementPayload(server, {
-        paymentPayload: depositPayload(channelId),
-        requirements: { network: NETWORK, amount: "1000" } as never,
-        phase: "cancel",
-      } as never),
-    ).resolves.toEqual({ cancel: true });
-
-    await expect(
-      handleManagedEnrichSettlementPayload(server, {
-        paymentPayload: refundPayload(channelId),
+        paymentPayload,
         requirements: { network: NETWORK, amount: "0" } as never,
         phase: "cancel",
       } as never),
-    ).resolves.toEqual({ cancel: true });
+    ).rejects.toThrow();
+  });
+
+  it("signs a CancelCharge consent from a rollback plan", async () => {
+    const server = buildManagedServer();
+    const channelId = computeChannelId(buildConfig());
+
+    for (const base of [voucherPayload(channelId, "3000"), depositPayload(channelId)]) {
+      const paymentPayload = withAcceptedAmount(base, "1000");
+      server.mergeRequestContext(paymentPayload, { cancelPlan: { kind: "rollback" } });
+
+      const fields = (await handleManagedEnrichSettlementPayload(server, {
+        paymentPayload,
+        requirements: { network: NETWORK, amount: "0" } as never,
+        phase: "cancel",
+      } as never)) as Record<string, unknown>;
+
+      expect(fields).toMatchObject({ cancel: true, cancelAction: "rollback" });
+      expect(fields).not.toHaveProperty("pendingId");
+      const maxClaimableAmount = (
+        paymentPayload.payload as { voucher: { maxClaimableAmount: string } }
+      ).voucher.maxClaimableAmount;
+      const message = {
+        channelId,
+        maxClaimableAmount: BigInt(maxClaimableAmount),
+        amount: 1000n,
+      };
+      const domain = getBatchSettlementEip712Domain(84532);
+      await expect(
+        recoverTypedDataAddress({
+          domain,
+          types: cancelChargeTypes,
+          primaryType: "CancelCharge",
+          message,
+          signature: fields.cancelAuthorizerSignature as `0x${string}`,
+        }),
+      ).resolves.toBe(REFUND_SIGNER.address);
+      // The consent is a distinct primary type: it never recovers as a Refund digest.
+      await expect(
+        recoverTypedDataAddress({
+          domain,
+          types: refundTypes,
+          primaryType: "Refund",
+          message: { channelId, nonce: message.maxClaimableAmount, amount: message.amount },
+          signature: fields.cancelAuthorizerSignature as `0x${string}`,
+        }),
+      ).resolves.not.toBe(REFUND_SIGNER.address);
+    }
+  });
+
+  it("adds no cancel signature when the server holds no refund authorizer key", async () => {
+    const server = buildManagedServer(undefined, { withoutRefundSigner: true });
+    const paymentPayload = withAcceptedAmount(
+      voucherPayload(computeChannelId(buildConfig())),
+      "1000",
+    );
+    server.mergeRequestContext(paymentPayload, { cancelPlan: { kind: "rollback" } });
+
+    await expect(
+      handleManagedEnrichSettlementPayload(server, {
+        paymentPayload,
+        requirements: { network: NETWORK, amount: "0" } as never,
+        phase: "cancel",
+      } as never),
+    ).resolves.toEqual({ cancel: true, cancelAction: "rollback" });
   });
 
   it("does not settle on cancel in self-managed mode", () => {
@@ -2146,7 +2225,9 @@ describe("facilitator-managed upfront flow", () => {
           ...upfrontRequirements,
           amount: "0",
         });
-        expect(server.readRequestContext(paymentPayload)).toBeUndefined();
+        expect(server.readRequestContext(paymentPayload)).toEqual({
+          cancelPlan: { kind: "rollback" },
+        });
       }
     },
   );

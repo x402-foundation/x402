@@ -46,12 +46,13 @@ import {
   type Channel,
 } from "./storage";
 import {
-  cancelsBeforeHandlerCharge,
+  type CancelPlan,
   handleAfterVerify,
   handleBeforeVerify,
   handleEnrichPaymentRequiredResponse,
   handleVerifyFailure,
   handleVerifiedPaymentCanceled,
+  planCancel,
 } from "./verify";
 import {
   handleAfterSettle,
@@ -115,14 +116,6 @@ export type BatchSettlementEvmSchemeServerConfig =
   | BatchSettlementSelfManagedServerConfig
   | BatchSettlementFacilitatorManagedServerConfig;
 
-/**
- * Charge committed by a before-handler (`upfront`) settle, kept until a cancel can roll it back.
- * A `deposit` charge also moved funds onchain, so its cancel receipt echoes the deposit.
- */
-export type CommittedBeforeHandlerCharge =
-  | { kind: "voucher" }
-  | { kind: "deposit"; transaction: string; amount: string };
-
 export interface BatchSettlementRequestContext {
   channelId?: string;
   pendingId?: string;
@@ -132,7 +125,8 @@ export interface BatchSettlementRequestContext {
   reservationCommitted?: boolean;
   correctiveChannelState?: BatchSettlementChannelStateExtra;
   correctiveVoucherState?: BatchSettlementVoucherStateExtra;
-  committedBeforeHandler?: CommittedBeforeHandlerCharge;
+  /** Set by `settleOnCancel` so the cancel settle payload is built from an explicit plan. */
+  cancelPlan?: CancelPlan;
 }
 
 type VoucherStoreHandlers = {
@@ -282,8 +276,20 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     switch (this.configuredMode) {
       case "facilitator":
         return handleManagedSettleOnCancel(this, ctx);
-      case "self":
-        return cancelsBeforeHandlerCharge(ctx) ? { ...ctx.requirements, amount: "0" } : undefined;
+      case "self": {
+        const plan = planCancel(ctx);
+        switch (plan.kind) {
+          case "rollback":
+            return { ...ctx.requirements, amount: "0" };
+          case "none":
+          case "release":
+            return undefined;
+          default: {
+            const _exhaustivePlan: never = plan;
+            return _exhaustivePlan;
+          }
+        }
+      }
       default: {
         const _exhaustive: never = this.configuredMode;
         return _exhaustive;

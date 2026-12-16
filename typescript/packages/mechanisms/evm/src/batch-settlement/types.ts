@@ -173,15 +173,28 @@ export type BatchSettlementSettlePayload = {
   token: `0x${string}`;
 };
 
-export type BatchSettlementEnrichedDepositPayload = BatchSettlementDepositPayload & {
-  pendingId?: string;
+/**
+ * Server-authored cancel action on a facilitator-managed cancel settle. An absent
+ * `cancelAction` is `"release"`. `"rollback"` undoes an `upfront` charge.
+ */
+export type BatchSettlementCancelAction = "release" | "rollback";
+
+/** Server-authored cancel fields of a `/settle` payload; never supplied by the client. */
+export type BatchSettlementCancelFields = {
   cancel?: boolean;
+  cancelAction?: BatchSettlementCancelAction;
+  cancelAuthorizerSignature?: `0x${string}`;
 };
 
-export type BatchSettlementEnrichedVoucherPayload = BatchSettlementVoucherPayload & {
-  pendingId?: string;
-  cancel?: boolean;
-};
+export type BatchSettlementEnrichedDepositPayload = BatchSettlementDepositPayload &
+  BatchSettlementCancelFields & {
+    pendingId?: string;
+  };
+
+export type BatchSettlementEnrichedVoucherPayload = BatchSettlementVoucherPayload &
+  BatchSettlementCancelFields & {
+    pendingId?: string;
+  };
 
 export type BatchSettlementEnrichedRefundPayload = BatchSettlementRefundPayload & {
   amount: string;

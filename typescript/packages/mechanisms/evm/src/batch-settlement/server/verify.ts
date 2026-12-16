@@ -20,6 +20,7 @@ import { createNonce } from "../../utils";
 import {
   channelIdBindingError,
   evaluateVoucherAgainstCachedState,
+  isUpfrontPaymentFlow,
   validateChannelConfig,
   verifyEoaVoucherSignature,
 } from "../utils";
@@ -190,7 +191,7 @@ async function reserveAndVerifyLocally(
 > {
   const { paymentPayload, requirements } = ctx;
   const { isRefund, channelId, pendingId, now } = state;
-  const isUpfront = requirements.extra?.paymentFlow === "upfront";
+  const isUpfront = isUpfrontPaymentFlow(requirements.extra);
 
   try {
     const locks = scheme.getLockStorage();
@@ -402,12 +403,14 @@ export function abortIfUnexpectedServerAuthoredSettleFields(
       message: "pendingId is server-authored and must not be supplied by the client",
     };
   }
-  if ("cancel" in raw && raw.cancel !== undefined) {
-    return {
-      abort: true,
-      reason: Errors.ErrUnexpectedCancel,
-      message: "cancel is server-authored and must not be supplied by the client",
-    };
+  for (const field of ["cancel", "cancelAction", "cancelAuthorizerSignature"] as const) {
+    if (field in raw && (raw as Record<string, unknown>)[field] !== undefined) {
+      return {
+        abort: true,
+        reason: Errors.ErrUnexpectedCancel,
+        message: `${field} is server-authored and must not be supplied by the client`,
+      };
+    }
   }
   return undefined;
 }
@@ -652,46 +655,70 @@ export async function handleVerifyFailure(
 }
 
 /**
+ * What a verified-payment cancellation does for a batch-settlement payment. `planCancel`
+ * computes it once; `settleOnCancel`, the cancel hook and the cancel settle payload all
+ * follow it instead of re-deriving the same conditions.
+ *
+ * - `none`: no cancel handling.
+ * - `release`: drop the admission reservation of a verified payment.
+ * - `rollback`: roll back the charge an `upfront` settle committed before the handler.
+ */
+export type CancelPlan = { kind: "none" } | { kind: "release" } | { kind: "rollback" };
+
+/**
+ * Classifies a cancellation from its reason, the completed settle phases and the payload kind.
+ * Refunds skip the handler, so they never have a charge to roll back.
+ *
+ * @param ctx - Cancellation context from the resource server.
+ * @returns The cancel plan.
+ */
+export function planCancel(ctx: VerifiedPaymentCanceledContext): CancelPlan {
+  const raw = ctx.paymentPayload.payload;
+  if (!isBatchSettlementPayload(raw)) {
+    return { kind: "none" };
+  }
+  switch (ctx.reason) {
+    case "handler_failed":
+    case "handler_threw":
+      return ctx.settledPhases.includes("before-handler") && !isBatchSettlementRefundPayload(raw)
+        ? { kind: "rollback" }
+        : { kind: "release" };
+    case "after_verify_aborted":
+    case "settlement_preflight_failed":
+      return { kind: "release" };
+    default: {
+      const _exhaustive: never = ctx.reason;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
  * Releases a reservation after verified payment handling is canceled. When the cancel
  * settle will roll back an `upfront` charge, the request context is left for
  * `handleBeforeSettle` to consume.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Cancellation context.
+ * @returns Resolves once any reservation is released.
  */
 export async function handleVerifiedPaymentCanceled(
   scheme: BatchSettlementEvmScheme,
   ctx: VerifiedPaymentCanceledContext,
 ): Promise<void> {
-  if (
-    ctx.reason !== "handler_threw" &&
-    ctx.reason !== "handler_failed" &&
-    ctx.reason !== "after_verify_aborted" &&
-    ctx.reason !== "settlement_preflight_failed"
-  ) {
-    return;
+  const plan = planCancel(ctx);
+  switch (plan.kind) {
+    case "none":
+    case "rollback":
+      return;
+    case "release":
+      await scheme.clearPendingRequest(ctx.paymentPayload);
+      return;
+    default: {
+      const _exhaustive: never = plan;
+      return _exhaustive;
+    }
   }
-  if (cancelsBeforeHandlerCharge(ctx)) {
-    return;
-  }
-  await scheme.clearPendingRequest(ctx.paymentPayload);
-}
-
-/**
- * Whether a cancel must roll back a charge an `upfront` settle committed before the handler.
- * Refunds skip the handler, so they never commit a charge to roll back.
- *
- * @param ctx - Cancellation context from the resource server.
- * @returns True when the handler failed after a before-handler voucher or deposit settle.
- */
-export function cancelsBeforeHandlerCharge(ctx: VerifiedPaymentCanceledContext): boolean {
-  const raw = ctx.paymentPayload.payload;
-  return (
-    ctx.settledPhases.includes("before-handler") &&
-    (ctx.reason === "handler_failed" || ctx.reason === "handler_threw") &&
-    isBatchSettlementPayload(raw) &&
-    !isBatchSettlementRefundPayload(raw)
-  );
 }
 
 /**

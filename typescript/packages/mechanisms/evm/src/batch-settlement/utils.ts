@@ -193,6 +193,16 @@ export function unpackRefundAuthorizer(salt: `0x${string}`): `0x${string}` {
 }
 
 /**
+ * Whether payment requirements select the fixed-price `upfront` payment flow.
+ *
+ * @param extra - `requirements.extra`
+ * @returns True when `extra.paymentFlow` is `"upfront"`
+ */
+export function isUpfrontPaymentFlow(extra: Record<string, unknown> | undefined): boolean {
+  return extra?.paymentFlow === "upfront";
+}
+
+/**
  * x402BatchSettlement recovers only a 65-byte low-s signature with `v` of 27 or 28.
  *
  * @param signature - r || s || v bytes to inspect

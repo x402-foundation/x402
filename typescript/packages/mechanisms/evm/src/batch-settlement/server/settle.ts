@@ -18,11 +18,10 @@ import {
   channelStateExtra,
   commitVoucherCharge,
   paymentResponseExtra,
-  requestContextTtlMs,
   revertVoucherCharge,
 } from "../voucherStore";
 import type { AuthorizerSigner } from "../types";
-import type { BatchSettlementEvmScheme, CommittedBeforeHandlerCharge } from "./scheme";
+import type { BatchSettlementEvmScheme } from "./scheme";
 import type { Channel } from "./storage";
 import { rethrowLockImplementationError } from "./storage";
 import {
@@ -193,14 +192,6 @@ export async function handleBeforeSettle(
     };
   }
 
-  if (ctx.phase === "before-handler") {
-    scheme.mergeRequestContext(
-      paymentPayload,
-      { committedBeforeHandler: { kind: "voucher" } },
-      requestContextTtlMs(requirements.maxTimeoutSeconds),
-    );
-  }
-
   const skipExtra = paymentResponseExtra({
     channelState: channelStateExtra(outcome.current, outcome.current.chargedCumulativeAmount),
     chargedAmount: requirements.amount,
@@ -222,8 +213,11 @@ export async function handleBeforeSettle(
 /**
  * Rolls back the `upfront` charge this payload committed before the handler.
  *
- * The decrement is the fixed price the client accepted. A deposit's onchain escrow stays,
- * so its receipt echoes the deposit transaction and amount with `chargedAmount: "0"`.
+ * The decrement is the fixed price the client accepted, read from `paymentPayload.accepted.amount`.
+ * This is the server's own local rollback (a cancel settle only exists after `settleOnCancel`
+ * planned it), so the payload is not an external caller's. A deposit's onchain escrow stays; the
+ * resource server fills the deposit transaction and amount into the receipt from the
+ * before-handler settle.
  *
  * @param scheme - Owning scheme for storage and request-context access.
  * @param ctx - Cancel-phase settle context.
@@ -238,7 +232,7 @@ async function revertBeforeHandlerCharge(
   { abort: true; reason: string; message: string } | { skip: true; result: SettleResponse }
 > {
   const { paymentPayload, requirements } = ctx;
-  const requestContext = scheme.takeRequestContext(paymentPayload);
+  scheme.takeRequestContext(paymentPayload);
   const notRevertible = {
     abort: true as const,
     reason: Errors.ErrChargeNotRevertible,
@@ -260,19 +254,15 @@ async function revertBeforeHandlerCharge(
   });
 
   switch (outcome.status) {
-    case "reverted": {
-      const { transaction, amount } = cancelReceiptFunds(
-        requestContext?.committedBeforeHandler,
-        raw,
-      );
+    case "reverted":
       return {
         skip: true,
         result: {
           success: true,
           payer: outcome.previous.channelConfig.payer.toLowerCase() as `0x${string}`,
-          transaction,
+          transaction: "",
           network: requirements.network,
-          amount,
+          amount: "",
           extra: paymentResponseExtra({
             channelState: channelStateExtra(
               outcome.current,
@@ -282,41 +272,11 @@ async function revertBeforeHandlerCharge(
           }),
         },
       };
-    }
     case "not_revertible":
     case "conflict":
       return notRevertible;
     default: {
       const _exhaustive: never = outcome;
-      return _exhaustive;
-    }
-  }
-}
-
-/**
- * Resolves the funds a cancel receipt echoes for a rolled-back before-handler charge.
- *
- * @param committed - Charge recorded by the before-handler settle, if still in context.
- * @param raw - Voucher or deposit payload being cancelled.
- * @returns Deposit transaction and amount, or empty strings for a voucher charge.
- */
-function cancelReceiptFunds(
-  committed: CommittedBeforeHandlerCharge | undefined,
-  raw: BatchSettlementVoucherPayload | BatchSettlementDepositPayload,
-): { transaction: string; amount: string } {
-  if (!committed) {
-    return {
-      transaction: "",
-      amount: isBatchSettlementDepositPayload(raw) ? raw.deposit.amount : "",
-    };
-  }
-  switch (committed.kind) {
-    case "deposit":
-      return { transaction: committed.transaction, amount: committed.amount };
-    case "voucher":
-      return { transaction: "", amount: "" };
-    default: {
-      const _exhaustive: never = committed;
       return _exhaustive;
     }
   }
@@ -650,19 +610,6 @@ export async function handleAfterSettle(
         case "updated":
           if (updateResult.channel) {
             scheme.rememberChannelSnapshot(paymentPayload, updateResult.channel);
-            if (ctx.phase === "before-handler") {
-              scheme.mergeRequestContext(
-                paymentPayload,
-                {
-                  committedBeforeHandler: {
-                    kind: "deposit",
-                    transaction: result.transaction,
-                    amount: result.amount || raw.deposit.amount,
-                  },
-                },
-                requestContextTtlMs(requirements.maxTimeoutSeconds),
-              );
-            }
           } else {
             abortReason = Errors.ErrChannelBusy;
           }
@@ -749,14 +696,7 @@ export async function handleEnrichSettlementResponse(
     return;
   }
 
-  let channel: Channel | undefined;
-  if (ctx.phase === "before-handler") {
-    // Keep the rest of the context: a later cancel needs `committedBeforeHandler`.
-    channel = scheme.readRequestContext(ctx.paymentPayload)?.channelSnapshot;
-    scheme.mergeRequestContext(ctx.paymentPayload, { channelSnapshot: undefined });
-  } else {
-    channel = scheme.takeChannelSnapshot(ctx.paymentPayload);
-  }
+  const channel = scheme.takeChannelSnapshot(ctx.paymentPayload);
   if (!channel) {
     return;
   }

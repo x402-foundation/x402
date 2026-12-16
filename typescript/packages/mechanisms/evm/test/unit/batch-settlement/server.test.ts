@@ -29,6 +29,7 @@ import {
   x402ResourceServer,
   AfterSettleAbortError,
   isAfterSettleAborted,
+  resolveFailurePathSettlement,
   type FacilitatorClient,
 } from "@x402/core/server";
 import { privateKeyToAccount } from "viem/accounts";
@@ -760,24 +761,31 @@ describe("BatchSettlementEvmScheme — onBeforeVerify", () => {
     expect(acquireSpy).not.toHaveBeenCalled();
   });
 
-  it("rejects a client-supplied cancel flag before taking the admission lock", async () => {
-    const config = buildChannelConfig();
-    const channelId = computeChannelId(config);
-    const paymentPayload = buildVoucherPayload(channelId, "2000", config);
-    (paymentPayload.payload as { cancel?: boolean }).cancel = true;
-    const acquireSpy = vi.spyOn(lockStorage(server), "acquire");
+  it.each([
+    { field: "cancel", value: true },
+    { field: "cancelAction", value: "rollback" },
+    { field: "cancelAuthorizerSignature", value: "0xdeadbeef" },
+  ])(
+    "rejects a client-supplied $field before taking the admission lock",
+    async ({ field, value }) => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      const paymentPayload = buildVoucherPayload(channelId, "2000", config);
+      (paymentPayload.payload as Record<string, unknown>)[field] = value;
+      const acquireSpy = vi.spyOn(lockStorage(server), "acquire");
 
-    const result = await server.schemeHooks.onBeforeVerify!({
-      paymentPayload,
-      requirements: makeRequirements({ amount: "1000" }),
-    } as never);
+      const result = await server.schemeHooks.onBeforeVerify!({
+        paymentPayload,
+        requirements: makeRequirements({ amount: "1000" }),
+      } as never);
 
-    expect(result).toMatchObject({
-      abort: true,
-      reason: Errors.ErrUnexpectedCancel,
-    });
-    expect(acquireSpy).not.toHaveBeenCalled();
-  });
+      expect(result).toMatchObject({
+        abort: true,
+        reason: Errors.ErrUnexpectedCancel,
+      });
+      expect(acquireSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("does nothing when payload is not a batch-settlement cumulative payload", async () => {
     const result = await server.schemeHooks.onBeforeVerify!({
@@ -2931,10 +2939,11 @@ describe("BatchSettlementEvmScheme — upfront flow through x402ResourceServer",
 
     const receipt = await cancelAfterHandler(resourceServer, payload);
 
+    // The scheme receipt leaves the deposit funds empty; core fills them from the before-handler settle.
     expect(receipt).toMatchObject({
       success: true,
-      transaction: "0xdeposittx",
-      amount: "10000",
+      transaction: "",
+      amount: "",
       extra: {
         channelState: { chargedCumulativeAmount: "0", balance: "10000" },
         chargedAmount: "0",
@@ -2944,6 +2953,12 @@ describe("BatchSettlementEvmScheme — upfront flow through x402ResourceServer",
     expect(await storage.get(channelId)).toMatchObject({
       chargedCumulativeAmount: "0",
       balance: "10000",
+    });
+    expect(resolveFailurePathSettlement(receipt, { result: settled })).toMatchObject({
+      success: true,
+      transaction: "0xdeposittx",
+      amount: settled.amount,
+      extra: { chargedAmount: "0" },
     });
   });
 
