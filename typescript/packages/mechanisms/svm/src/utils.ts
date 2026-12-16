@@ -246,7 +246,7 @@ export function selectHighestMutuallySupportedTransactionVersion(
 
 /**
  * Extract the token sender (owner of the source token account) from a TransferChecked instruction.
- * Works without resolving Address Lookup Tables: an owner loaded from a table is not found.
+ * Works without resolving Address Lookup Tables: an owner loaded from a table reads as "".
  *
  * @param transaction - The decoded transaction
  * @returns The token payer address as a base58 string
@@ -271,10 +271,7 @@ export function getTokenPayerFromTransaction(transaction: Transaction): string {
     ) {
       const accounts = ix.accounts ?? [];
       // TransferChecked account order: [source, mint, destination, owner, ...]
-      if (accounts.length >= 4) {
-        const ownerAddress = accounts[3].address.toString();
-        if (ownerAddress) return ownerAddress;
-      }
+      if (accounts.length >= 4) return accounts[3].address.toString();
     }
   }
 
