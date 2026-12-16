@@ -26,11 +26,14 @@ type PaymentCreatedContext struct {
 
 // PaymentCreationFailureContext contains payment creation failure and context.
 // PaymentRequired is set when the caller attached the challenge, so a scheme
-// handler can fall back to a sibling accept.
+// handler can fall back to a sibling accept. PaymentPayload is set when the
+// scheme created the payload but a later step, such as extension enrichment,
+// failed; it is nil when the scheme itself failed.
 type PaymentCreationFailureContext struct {
 	PaymentCreationContext
 	Error           error
 	PaymentRequired *types.PaymentRequired
+	PaymentPayload  *types.PaymentPayload
 }
 
 // ============================================================================

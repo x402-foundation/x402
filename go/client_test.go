@@ -573,6 +573,48 @@ func TestClientWildcardSchemeOnNetworkWithOtherRegistration(t *testing.T) {
 	}
 }
 
+func TestPaymentCreationFailureContextAttachesPaymentPayloadOnlyAfterSchemeCreation(t *testing.T) {
+	requirements := types.PaymentRequirements{Scheme: "mock", Network: "test", Amount: "1"}
+
+	t.Run("omitted when the scheme itself fails", func(t *testing.T) {
+		var failure *PaymentCreationFailureContext
+		client := Newx402Client()
+		client.Register(Network("test"), &mockFailableV2{fail: true})
+		client.OnPaymentCreationFailure(func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
+			failure = &ctx
+			return nil, nil
+		})
+
+		_, err := client.CreatePaymentPayload(context.Background(), requirements, nil, nil)
+		require.Error(t, err)
+		require.NotNil(t, failure)
+		require.Nil(t, failure.PaymentPayload)
+	})
+
+	t.Run("attached with the scheme payload when enrichment fails", func(t *testing.T) {
+		var failure *PaymentCreationFailureContext
+		client := Newx402Client()
+		client.Register(Network("test"), &mockSchemeNetworkClientV2{scheme: "mock"})
+		client.RegisterExtension(enrichingClientExtension{
+			key: "boom",
+			enrichFn: func(types.PaymentPayload, types.PaymentRequired) (types.PaymentPayload, error) {
+				return types.PaymentPayload{}, errors.New("enrichment failed")
+			},
+		})
+		client.OnPaymentCreationFailure(func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
+			failure = &ctx
+			return nil, nil
+		})
+
+		_, err := client.CreatePaymentPayload(context.Background(), requirements, nil, nil)
+		require.ErrorContains(t, err, "enrichment failed")
+		require.NotNil(t, failure)
+		require.NotNil(t, failure.PaymentPayload)
+		require.Equal(t, requirements, failure.PaymentPayload.Accepted)
+		require.Equal(t, "mock_signature", failure.PaymentPayload.Payload["signature"])
+	})
+}
+
 // mockFailableV1 and mockFailableV2 support failure simulation for hook tests
 
 type mockFailableV1 struct{ fail bool }

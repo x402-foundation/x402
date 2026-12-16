@@ -803,7 +803,7 @@ func (c *x402Client) CreatePaymentPayload(
 	partial.Extensions = mergeExtensions(extensions, partial.Extensions)
 
 	// Enrich payload via registered client extensions (for non-scheme extensions)
-	partial, err = c.enrichPaymentPayloadWithExtensions(ctx, partial, types.PaymentRequired{
+	enriched, err := c.enrichPaymentPayloadWithExtensions(ctx, partial, types.PaymentRequired{
 		X402Version: 2,
 		Accepts:     []types.PaymentRequirements{requirements},
 		Extensions:  extensions,
@@ -813,6 +813,7 @@ func (c *x402Client) CreatePaymentPayload(
 		recovered, recoveredOK, hookErr := recoverCreationFailure[types.PaymentPayload](c, ctx, client, PaymentCreationFailureContext{
 			PaymentCreationContext: creationCtxV2,
 			Error:                  err,
+			PaymentPayload:         &partial,
 		})
 		if hookErr != nil {
 			return types.PaymentPayload{}, hookErr
@@ -822,6 +823,7 @@ func (c *x402Client) CreatePaymentPayload(
 		}
 		return types.PaymentPayload{}, err
 	}
+	partial = enriched
 
 	for _, hook := range c.afterPaymentCreationHooks {
 		_ = hook(PaymentCreatedContext{
