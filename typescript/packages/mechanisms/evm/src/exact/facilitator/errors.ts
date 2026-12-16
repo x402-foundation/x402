@@ -42,6 +42,15 @@ export const ErrEip3009SimulationFailed = "invalid_exact_evm_transaction_simulat
  */
 export const ErrPayerEcdsaDisabled = "invalid_exact_evm_payer_ecdsa_disabled";
 
+/**
+ * The payer's code is the EIP-7851 marker 0xef0101 || delegate and the account's ERC-1271 check
+ * accepts the presented signature, but the token rejected it through ecrecover, which an ECDSA
+ * only token does without asking the account. Signing again does not help; the token or scheme
+ * has no ERC-1271 path. Matches Go.
+ */
+export const ErrPayerValidatedSchemeNoErc1271 =
+  "invalid_exact_evm_payer_validated_scheme_no_erc1271";
+
 // Permit2 verify errors
 export const ErrPermit2InvalidSpender = "invalid_permit2_spender";
 export const ErrPermit2RecipientMismatch = "invalid_permit2_recipient_mismatch";

@@ -134,10 +134,18 @@ describe("verifyEIP3009: EIP-7851 payer probe against the #4741 fixture", () => 
         }
         expect(response.isValid).toBe(false);
         if (migrated) {
-          expect(response.invalidReason).toBe(Errors.ErrPayerEcdsaDisabled);
+          // Split by the account's own ERC-1271 answer: rejected or reverted is ECDSA disabled;
+          // accepted, while the token still rejects, is the scheme limitation.
+          expect(response.invalidReason).toBe(
+            erc1271Accepts(row.state, family)
+              ? Errors.ErrPayerValidatedSchemeNoErc1271
+              : Errors.ErrPayerEcdsaDisabled,
+          );
         } else {
-          // 0xef0100 keeps its ECDSA key: never reported as ECDSA disabled.
+          // 0xef0100 keeps its ECDSA key: never reported as ECDSA disabled or as the scheme
+          // limitation.
           expect(response.invalidReason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+          expect(response.invalidReason).not.toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
         }
       });
     }
@@ -153,5 +161,36 @@ describe("isEip7851Code", () => {
     expect(isEip7851Code(`0xef0101${delegate}00`)).toBe(false);
     expect(isEip7851Code("0x")).toBe(false);
     expect(isEip7851Code(undefined)).toBe(false);
+  });
+});
+
+// In the fixture the healthy 0xef0101 row carries the old key's signature on the ECDSA only
+// family, and its delegate checks the new key, so the account rejects it there (ECDSA disabled,
+// asserted above). Here the same delegate gets the new key's signature, which it accepts over
+// ERC-1271, while an ECDSA only token still rejects through ecrecover.
+describe("verifyEIP3009: healthy 0xef0101 delegate with the new key's signature", () => {
+  const healthy = fixture.devnetResults.find(
+    r => r.state === "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271",
+  )!;
+
+  it("ECDSA only token rejects: scheme limitation, never ECDSA disabled", async () => {
+    const req = requirements();
+    const signer = signerFor(healthy.accountCode, true, {
+      settled: false,
+      revertDecoded: "ECDSAInvalidSignature()",
+    });
+    const { response } = await verifyEIP3009(signer, payload(req), req, eip3009());
+    expect(response.isValid).toBe(false);
+    expect(response.invalidReason).toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
+    expect(response.invalidReason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+  });
+
+  it("USDC style token accepts: still verifies", async () => {
+    const req = requirements();
+    const cell = healthy.families["eip3009_usdc_style"];
+    expect(cell.settled).toBe(true);
+    const signer = signerFor(healthy.accountCode, true, cell);
+    const { response } = await verifyEIP3009(signer, payload(req), req, eip3009());
+    expect(response.isValid).toBe(true);
   });
 });
