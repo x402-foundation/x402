@@ -1270,14 +1270,18 @@ Additional options:
 
 ### EVM Transfer Methods
 
-The EVM implementation supports two transfer methods:
+The EVM implementation supports four asset transfer methods:
 
 | Method | Description |
 |--------|-------------|
 | `eip3009` | Uses token-native `transferWithAuthorization`, commonly for USDC. This is the default when supported. |
 | `permit2` | Uses Uniswap Permit2 plus the x402 exact proxy, so it can support ERC-20 tokens without EIP-3009. |
+| `erc7710` | Uses ERC-7710 smart contract delegation for smart accounts (ERC-4337, ERC-7579, etc.). |
+| `transaction-proof` | The client broadcasts the transfer itself (any ERC-20 or native ETH) and presents the transaction ID as proof. The facilitator submits nothing and pays no gas. Uses the `upfront` payment flow only. |
 
 Permit2 may require a one-time approval. The gas sponsoring extensions can let the facilitator handle that approval path for compatible tokens.
+
+`transaction-proof` is a client-submitted method: the client pays gas and broadcasts the transfer before presenting the payload. It suits assets and networks without a transfer-with-authorization primitive, and works with custodial or exchange withdrawals when using `instrument` binding mode. Clients should prefer `eip3009` or `permit2` when available.
 
 ### Examples
 
