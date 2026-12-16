@@ -12,10 +12,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/make-software/casper-go-sdk/v2/types/keypair"
 	x402 "github.com/x402-foundation/x402/go/v2"
+	cantonFacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/facilitator"
+	cantonledger "github.com/x402-foundation/x402/go/v2/mechanisms/canton/ledger"
 	casperFacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/facilitator"
 	evm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/facilitator"
 	uptoevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/upto/facilitator"
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/facilitator"
+	cantonsigners "github.com/x402-foundation/x402/go/v2/signers/canton"
 	casperSigners "github.com/x402-foundation/x402/go/v2/signers/casper"
 )
 
@@ -33,16 +36,21 @@ const (
 	defaultPort = "4022"
 )
 
-func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey string) error {
+func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey, cantonParty string) error {
 	// Network configuration
 	evmNetwork := x402.Network("eip155:84532")                            // Base Sepolia
 	svmNetwork := x402.Network("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1") // Solana Devnet
 	casperNetwork := x402.Network("casper:casper-test")                   // Casper Testnet
+	cantonNetwork := x402.Network("canton:mainnet")                       // override with CANTON_NETWORK
+	if v := os.Getenv("CANTON_NETWORK"); v != "" {
+		cantonNetwork = x402.Network(v)
+	}
 
 	// Initialize signers based on available keys
 	var evmSigner *facilitatorEvmSigner
 	var svmSigner *facilitatorSvmSigner
 	var casperSigner *casperSigners.FacilitatorSigner
+	var cantonSigner *cantonsigners.FacilitatorSigner
 	var err error
 
 	if evmPrivateKey != "" {
@@ -75,6 +83,20 @@ func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey string
 		)
 	}
 
+	// The Canton signer relays through a participant and pays the traffic. It
+	// holds no payer key: it relays transactions the payer already signed.
+	if cantonParty != "" {
+		cantonSigner = cantonsigners.NewFacilitatorSigner(cantonsigners.FacilitatorSignerConfig{
+			Ledger: cantonledger.Config{
+				ParticipantURL: os.Getenv("CANTON_PARTICIPANT_URL"),
+				Token:          os.Getenv("CANTON_TOKEN"),
+				UserID:         os.Getenv("CANTON_USER_ID"),
+				SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+			},
+			FacilitatorParties: []string{cantonParty},
+		})
+	}
+
 	// Create facilitator
 	facilitator := x402.Newx402Facilitator()
 
@@ -97,6 +119,14 @@ func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey string
 	// Register Casper scheme if signer is available (only explicitly specified networks)
 	if casperSigner != nil {
 		facilitator.Register([]x402.Network{casperNetwork}, casperFacilitator.NewExactCasperScheme(casperSigner, &casperFacilitator.ExactCasperSchemeConfig{}))
+	}
+
+	// Register Canton scheme if signer is available (only explicitly specified networks)
+	if cantonSigner != nil {
+		facilitator.Register([]x402.Network{cantonNetwork}, cantonFacilitator.NewExactCantonScheme(cantonSigner, cantonFacilitator.Config{
+			SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+			Networks:       []x402.Network{cantonNetwork},
+		}))
 	}
 
 	// Add lifecycle hooks
@@ -194,6 +224,9 @@ func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey string
 	}
 	if casperSigner != nil {
 		fmt.Printf("   Casper: %s on %s\n", casperSigner.GetAddresses(context.Background(), string(casperNetwork))[0], casperNetwork)
+	}
+	if cantonSigner != nil {
+		fmt.Printf("   Canton: %s on %s\n", cantonSigner.GetAddresses()[0], cantonNetwork)
 	}
 	fmt.Println()
 

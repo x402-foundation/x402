@@ -4,6 +4,7 @@ import (
 	"fmt"
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
+	canton "github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/server"
 	casper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/server"
 	authcaptureserver "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/server"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
@@ -126,6 +127,7 @@ func SchemeBindings(cfg Config) []SchemeBinding {
 		uptoSVM     *uptosvm.UptoSvmScheme
 		batchSVM    *batchsvmserver.BatchSvmScheme
 		exactCasper *casper.ExactCasperScheme
+		exactCanton *canton.ExactCantonScheme
 	)
 
 	schemeFor := func(networkID, scheme string) x402.SchemeNetworkServer {
@@ -268,6 +270,14 @@ func SchemeBindings(cfg Config) []SchemeBinding {
 					exactCasper = casper.NewExactCasperScheme()
 				}
 				return exactCasper
+			}
+		case "canton":
+			switch scheme {
+			case "exact":
+				if exactCanton == nil {
+					exactCanton = canton.NewExactCantonScheme()
+				}
+				return exactCanton
 			}
 		}
 		return nil

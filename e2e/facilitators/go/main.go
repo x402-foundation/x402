@@ -37,6 +37,8 @@ import (
 	"github.com/x402-foundation/x402/go/v2/extensions/eip2612gassponsor"
 	"github.com/x402-foundation/x402/go/v2/extensions/erc20approvalgassponsor"
 	exttypes "github.com/x402-foundation/x402/go/v2/extensions/types"
+	exactcanton "github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/facilitator"
+	cantonledger "github.com/x402-foundation/x402/go/v2/mechanisms/canton/ledger"
 	exactcasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/facilitator"
 	evmmech "github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	authcapturefacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/facilitator"
@@ -51,6 +53,7 @@ import (
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/facilitator"
 	svmv1 "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/v1/facilitator"
 	uptosvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/upto/facilitator"
+	cantonsigners "github.com/x402-foundation/x402/go/v2/signers/canton"
 	caspersigners "github.com/x402-foundation/x402/go/v2/signers/casper"
 	x402types "github.com/x402-foundation/x402/go/v2/types"
 )
@@ -1037,12 +1040,14 @@ func main() {
 	evmNetwork := resolveNetworkCaip2("evm")
 	svmNetwork := resolveNetworkCaip2("svm")
 	casperNetwork := resolveNetworkCaip2("casper")
+	cantonNetwork := resolveNetworkCaip2("canton")
 
 	evmPrivateKey := os.Getenv("FACILITATOR_EVM_PRIVATE_KEY")
 	svmPrivateKey := os.Getenv("FACILITATOR_SVM_PRIVATE_KEY")
 	casperPrivateKey := os.Getenv("FACILITATOR_CASPER_PRIVATE_KEY")
-	if evmPrivateKey == "" && svmPrivateKey == "" && casperPrivateKey == "" {
-		log.Fatal("❌ At least one of FACILITATOR_EVM_PRIVATE_KEY, FACILITATOR_SVM_PRIVATE_KEY, or FACILITATOR_CASPER_PRIVATE_KEY is required")
+	cantonParty := os.Getenv("FACILITATOR_CANTON_PARTY")
+	if evmPrivateKey == "" && svmPrivateKey == "" && casperPrivateKey == "" && cantonParty == "" {
+		log.Fatal("❌ At least one of FACILITATOR_EVM_PRIVATE_KEY, FACILITATOR_SVM_PRIVATE_KEY, FACILITATOR_CASPER_PRIVATE_KEY, or FACILITATOR_CANTON_PARTY is required")
 	}
 
 	facilitator := x402.Newx402Facilitator()
@@ -1242,6 +1247,30 @@ func main() {
 		facilitator.Register(
 			[]x402.Network{x402.Network(casperNetwork)},
 			exactcasper.NewExactCasperScheme(casperSigner, nil),
+		)
+	}
+
+	if cantonParty != "" {
+		log.Printf("🌐 Canton Network: %s", cantonNetwork)
+		cantonSigner := cantonsigners.NewFacilitatorSigner(cantonsigners.FacilitatorSignerConfig{
+			Ledger: cantonledger.Config{
+				ParticipantURL: os.Getenv("CANTON_PARTICIPANT_URL"),
+				Token:          os.Getenv("CANTON_TOKEN"),
+				UserID:         os.Getenv("CANTON_USER_ID"),
+				SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+			},
+			FacilitatorParties: []string{cantonParty},
+		})
+
+		cantonAddresses := cantonSigner.GetAddresses()
+		log.Printf("Canton Facilitator account: %s", cantonAddresses[0])
+
+		facilitator.Register(
+			[]x402.Network{x402.Network(cantonNetwork)},
+			exactcanton.NewExactCantonScheme(cantonSigner, exactcanton.Config{
+				SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+				Networks:       []x402.Network{x402.Network(cantonNetwork)},
+			}),
 		)
 	}
 
@@ -1573,6 +1602,7 @@ func main() {
 			"evmNetwork":          evmNetwork,
 			"svmNetwork":          svmNetwork,
 			"casperNetwork":       casperNetwork,
+			"cantonNetwork":       cantonNetwork,
 			"facilitator":         "go",
 			"version":             "2.0.0",
 			"extensions":          []string{exttypes.BAZAAR.Key()},
@@ -1615,6 +1645,10 @@ func main() {
 	if casperPrivateKey != "" {
 		casperLabel = casperNetwork
 	}
+	cantonLabel := "(not configured)"
+	if cantonParty != "" {
+		cantonLabel = cantonNetwork
+	}
 	evmLabel := "(not configured)"
 	if evmPrivateKey != "" {
 		evmLabel = evmNetwork
@@ -1627,6 +1661,7 @@ func main() {
 ║  EVM Network:    %s                       ║
 ║  SVM Network:    %s                       ║
 ║  Casper Network: %s                      ║
+║  Canton Network: %s                      ║
 ║  Address:    %s     ║
 ║  Extensions: bazaar                                    ║
 ║                                                        ║
@@ -1638,7 +1673,7 @@ func main() {
 ║  • GET  /health              (health check)           ║
 ║  • POST /close               (shutdown server)        ║
 ╚════════════════════════════════════════════════════════╝
-`, port, evmLabel, svmLabel, casperLabel, evmAddr)
+`, port, evmLabel, svmLabel, casperLabel, cantonLabel, evmAddr)
 
 	// Log that facilitator is ready (needed for e2e test discovery)
 	log.Println("Facilitator listening")

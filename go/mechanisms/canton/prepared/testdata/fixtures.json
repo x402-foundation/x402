@@ -1,0 +1,21 @@
+{
+  "hasher": "hashPreparedTransaction of @canton-network/core-tx-visualizer 1.4.0",
+  "vectors": [
+    {
+      "file": "mainnet-preapproval-distinct-provider.b64",
+      "hash": "ffbbc9fe84ec1b951f37760bcbc62fec0dac6db20c3f17d8eef2611e36defb30"
+    },
+    {
+      "file": "mainnet-preapproval-self-provider.b64",
+      "hash": "5a6be644aa2e828c77c97e757ae37bf695c965015e564c5be2fd26607236f81f"
+    },
+    {
+      "file": "mainnet-transfer-preapproval-0.1.21.b64",
+      "hash": "8fc9359ed6eac326515bb3ab564a82e3248e930e6b104218c95312832f0b9173"
+    },
+    {
+      "file": "mainnet-usdcx-transfer-preapproval.b64",
+      "hash": "15f2c1a75e8393cc6e3165b57c35614bb75a674dcff2ff40065fcf4128b3f896"
+    }
+  ]
+}
