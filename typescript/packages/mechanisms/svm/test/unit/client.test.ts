@@ -7,6 +7,7 @@ import { registerExactSvmScheme } from "../../src/exact/client/register";
 import { NETWORKS } from "../../src/v1";
 import type { ClientSvmSigner } from "../../src/signer";
 import type { Network, PaymentRequirements } from "@x402/core/types";
+import { PaymentRequirementUnsupportedError } from "@x402/core/types";
 import { MAX_MEMO_BYTES, SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
 import { getCachedMintMetadata } from "../../src/mint-cache";
@@ -202,17 +203,18 @@ describe("ExactSvmScheme", () => {
       } as never);
       const payer = await generateKeyPairSigner();
       const client = new ExactSvmScheme(payer);
-      await expect(
-        client.createPaymentPayload(2, {
-          scheme: "exact",
-          network: SOLANA_DEVNET_CAIP2,
-          asset: USDC_DEVNET_ADDRESS,
-          amount: "100000",
-          payTo: payer.address,
-          maxTimeoutSeconds: 3600,
-          extra: { recentBlockhash: PROVIDED_BLOCKHASH },
-        }),
-      ).rejects.toThrow("feePayer is required");
+      const attempt = client.createPaymentPayload(2, {
+        scheme: "exact",
+        network: SOLANA_DEVNET_CAIP2,
+        asset: USDC_DEVNET_ADDRESS,
+        amount: "100000",
+        payTo: payer.address,
+        maxTimeoutSeconds: 3600,
+        extra: { recentBlockhash: PROVIDED_BLOCKHASH },
+      });
+      await expect(attempt).rejects.toThrow("feePayer is required");
+      // Typed preflight rejection: nothing was signed, so x402Client may try another requirement.
+      await expect(attempt).rejects.toBeInstanceOf(PaymentRequirementUnsupportedError);
     });
 
     it("rejects extra.memo that exceeds MAX_MEMO_BYTES", async () => {
