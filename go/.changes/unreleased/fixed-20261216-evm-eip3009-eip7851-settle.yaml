@@ -1,0 +1,7 @@
+kind: fixed
+body: >-
+  EVM exact EIP-3009 settle reports invalid_exact_evm_payer_ecdsa_disabled when
+  the broadcast fails its signature check and the payer's code is the EIP-7851
+  marker 0xef0101 || delegate. Payers with the EIP-7702 designator 0xef0100 keep
+  their previous reason.
+time: 2026-12-16T11:30:00Z
