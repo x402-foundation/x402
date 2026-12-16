@@ -122,16 +122,19 @@ func AbortIfUnexpectedPendingId(raw map[string]interface{}) *x402.BeforeHookResu
 	}
 }
 
-// AbortIfUnexpectedCancel rejects a client-supplied cancel flag. Cancel settle is server-authored.
+// AbortIfUnexpectedCancel rejects client-supplied cancel, cancelAction, or
+// cancelAuthorizerSignature fields. Cancel settle is server-authored.
 func AbortIfUnexpectedCancel(raw map[string]interface{}) *x402.BeforeHookResult {
-	if _, ok := raw["cancel"]; !ok {
-		return nil
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+		if _, ok := raw[field]; ok {
+			return &x402.BeforeHookResult{
+				Abort:   true,
+				Reason:  batchsettlement.ErrUnexpectedCancel,
+				Message: field + " is server-authored and must not be supplied by the client",
+			}
+		}
 	}
-	return &x402.BeforeHookResult{
-		Abort:   true,
-		Reason:  batchsettlement.ErrUnexpectedCancel,
-		Message: "cancel is server-authored and must not be supplied by the client",
-	}
+	return nil
 }
 
 // AbortIfUnexpectedServerAuthoredSettleFields rejects client-supplied pendingId or cancel.
@@ -1264,6 +1267,7 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 		}
 
 		missingRow := false
+		watermarkMismatch := false
 		updateRes, updateErr := s.storage.UpdateChannel(ctx.Ctx, normalizedId, func(current *ChannelSession) *ChannelSession {
 			existing := current
 			if existing == nil && hold == admissionSelf {
@@ -1275,6 +1279,11 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 				totalClaimed := "0"
 				if cs.claimedSet {
 					totalClaimed = cs.totalClaimed.String()
+				}
+				expectedMax := new(big.Int).Add(bigOrZero(totalClaimed), reqAmount)
+				if bigOrZero(dp.Voucher.MaxClaimableAmount).Cmp(expectedMax) != 0 {
+					watermarkMismatch = true
+					return current
 				}
 				existing = &ChannelSession{
 					ChannelId:               normalizedId,
@@ -1317,6 +1326,9 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 		if updateRes.Status == ChannelUpdated && updateRes.Channel != nil {
 			s.RememberChannelSnapshot(ctx.Payload, updateRes.Channel)
 			return nil
+		}
+		if watermarkMismatch {
+			return x402.NewAfterSettleAbort(batchsettlement.ErrCumulativeAmountMismatch, "")
 		}
 		if missingRow {
 			return x402.NewAfterSettleAbort(batchsettlement.ErrMissingChannel, "")

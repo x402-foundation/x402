@@ -137,6 +137,32 @@ func TestVerifyManaged_RejectsClientCancelFields(t *testing.T) {
 	}
 }
 
+func TestSettleManaged_RejectsStrayCancelFieldsWithoutCancelTrue(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	cases := []struct {
+		name  string
+		field string
+		value interface{}
+	}{
+		{"cancel false", "cancel", false},
+		{"cancelAction without cancel", "cancelAction", "rollback"},
+		{"cancelAuthorizerSignature without cancel", "cancelAuthorizerSignature", "0xaa"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+			m := copyExtra(voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "").Payload)
+			m[tc.field] = tc.value
+			resp, err := SettleManaged(context.Background(), managedDeps(t, store, store, auth, nil), managedEnvelope(m), upfrontRequirements(auth.addr), nil, nil)
+			if err != nil || resp.Success || resp.ErrorReason != ErrInvalidPayload {
+				t.Fatalf("got %+v %v, want %s", resp, err, ErrInvalidPayload)
+			}
+		})
+	}
+}
+
 // The rollback decrement is read from payload.accepted.amount, which the payer controls.
 // Without the server's consent over that amount, a payer could zero its own charge.
 func TestSettleManaged_UpfrontCancelRollbackConsentBySignature(t *testing.T) {

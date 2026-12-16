@@ -100,19 +100,23 @@ func TestManagedBeforeVerify_RejectsClientPendingId(t *testing.T) {
 }
 
 func TestManagedBeforeVerify_RejectsClientCancel(t *testing.T) {
-	s := buildManagedServer(t, nil, false)
-	id := testChannelId(t)
-	raw := voucherPayload(id, "1000", "0xdeadbeef")
-	raw["cancel"] = true
-	res, err := handleManagedBeforeVerify(s, x402.VerifyContext{
-		Payload:      managedPayload(raw),
-		Requirements: managedReqs(),
-	})
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrUnexpectedCancel {
-		t.Fatalf("got %+v", res)
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+		t.Run(field, func(t *testing.T) {
+			s := buildManagedServer(t, nil, false)
+			id := testChannelId(t)
+			raw := voucherPayload(id, "1000", "0xdeadbeef")
+			raw[field] = true
+			res, err := handleManagedBeforeVerify(s, x402.VerifyContext{
+				Payload:      managedPayload(raw),
+				Requirements: managedReqs(),
+			})
+			if err != nil {
+				t.Fatalf("err: %v", err)
+			}
+			if res == nil || !res.Abort || res.Reason != batchsettlement.ErrUnexpectedCancel {
+				t.Fatalf("got %+v", res)
+			}
+		})
 	}
 }
 

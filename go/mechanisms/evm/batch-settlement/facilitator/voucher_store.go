@@ -135,10 +135,7 @@ func VerifyManaged(
 		payer := payloadPayer(raw)
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrUnexpectedPendingId, Payer: payer}, nil
 	}
-	_, hasCancel := raw["cancel"]
-	_, hasCancelAction := raw["cancelAction"]
-	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
-	if hasCancel || hasCancelAction || hasCancelSignature {
+	if hasAnyCancelField(raw) {
 		payer := payloadPayer(raw)
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrUnexpectedCancel, Payer: payer}, nil
 	}
@@ -292,6 +289,9 @@ func SettleManaged(
 	}
 	if isCancelSettlePayload(raw) {
 		return settleManagedCancel(ctx, deps, payload, requirements, fctx)
+	}
+	if hasAnyCancelField(raw) {
+		return failSettle(requirements, ErrInvalidPayload), nil
 	}
 	if batchsettlement.IsVoucherPayload(raw) {
 		vp, err := batchsettlement.VoucherPayloadFromMap(raw)
@@ -463,7 +463,11 @@ func settleManagedVoucher(
 		if clearanceErr != "" {
 			return failSettle(requirements, clearanceErr), nil
 		}
-		_, fresh, err := acquireAdmission(ctx, deps, raw.Voucher, storage.PendingTtlMs(requirements.MaxTimeoutSeconds), ErrPendingIdMismatch)
+		busyReason := ErrPendingIdMismatch
+		if raw.PendingId == "" && batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
+			busyReason = ErrChannelBusy
+		}
+		_, fresh, err := acquireAdmission(ctx, deps, raw.Voucher, storage.PendingTtlMs(requirements.MaxTimeoutSeconds), busyReason)
 		if resp, settleErr := failSettleFromErr(requirements, err); settleErr != nil || resp != nil {
 			return resp, settleErr
 		}
@@ -636,6 +640,21 @@ func settleManagedDeposit(
 		resp := failSettleWithPayer(requirements, raw.ChannelConfig.Payer, ErrCumulativeAmountMismatch)
 		resp.Extra = mismatchVerifyExtra(channelId, nil, stored, stored.ChargedCumulativeAmount)
 		return resp, nil
+	}
+	if stored == nil && expectedCharged.Sign() > 0 {
+		state, stateErr := ReadChannelState(ctx, deps.Signer, channelId)
+		if stateErr != nil {
+			return failSettle(requirements, ErrChannelStateReadFailed), nil
+		}
+		totalClaimed := "0"
+		if state != nil && state.TotalClaimed != nil {
+			totalClaimed = state.TotalClaimed.String()
+		}
+		if !sameUint(totalClaimed, expectedCharged.String()) {
+			resp := failSettleWithPayer(requirements, raw.ChannelConfig.Payer, ErrCumulativeAmountMismatch)
+			resp.Extra = mismatchVerifyExtra(channelId, BuildVerifyExtra(channelId, state), nil, totalClaimed)
+			return resp, nil
+		}
 	}
 
 	settled, syncedAt, err := SettleDeposit(ctx, deps.Signer, raw, requirements, payment.Extensions, fctx, dataSuffix, deps.EIP6492AllowedFactories, deps.PendingStore,
@@ -1657,6 +1676,13 @@ func failDepositPersist(settled *x402.SettleResponse, errorReason string) *x402.
 func isCancelSettlePayload(raw map[string]interface{}) bool {
 	cancel, _ := raw["cancel"].(bool)
 	return cancel
+}
+
+func hasAnyCancelField(raw map[string]interface{}) bool {
+	_, hasCancel := raw["cancel"]
+	_, hasCancelAction := raw["cancelAction"]
+	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
+	return hasCancel || hasCancelAction || hasCancelSignature
 }
 
 func parseManagedChannel(raw map[string]interface{}) (batchsettlement.ChannelConfig, batchsettlement.BatchSettlementVoucherFields, string, error) {

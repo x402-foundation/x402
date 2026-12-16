@@ -2964,6 +2964,28 @@ describe("BatchSettlementEvmScheme — upfront flow through x402ResourceServer",
     });
   });
 
+  it("aborts afterSettle when a cold upfront deposit has a mismatched maxClaimableAmount", async () => {
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+    // totalClaimed is 0 and requirements.amount is 1000, but maxClaimableAmount is 5000.
+    const payload = upfront(buildDepositPayload(channelId, config, "10000", "5000"));
+
+    const verify = await resourceServer.verifyPayment(payload, requirements);
+    expect(verify.isValid).toBe(true);
+    const settled = await resourceServer.settlePayment(
+      payload,
+      requirements,
+      undefined,
+      undefined,
+      undefined,
+      "before-handler",
+    );
+    expect(settled.success).toBe(false);
+    expect(settled.errorReason).toBe(Errors.ErrCumulativeAmountMismatch);
+    expect(await storage.get(channelId)).toBeUndefined();
+  });
+
   it("keeps cancel as lock cleanup only when nothing settled before the handler", async () => {
     await seedChannel();
     const facilitator = mockFacilitator();

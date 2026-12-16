@@ -545,6 +545,7 @@ export async function handleAfterSettle(
     const recovered = requestContext?.channelSnapshot;
     const verifyStartedAt = requestContext?.verifyStartedAt;
     let missingRow = false;
+    let watermarkMismatch = false;
     let abortReason: string | undefined;
     let abortMessage: string | undefined;
     try {
@@ -559,6 +560,10 @@ export async function handleAfterSettle(
           snapshot?.balance !== undefined
         ) {
           const totalClaimed = snapshot.totalClaimed ?? "0";
+          if (BigInt(signedMaxClaimable) !== BigInt(totalClaimed) + BigInt(requirements.amount)) {
+            watermarkMismatch = true;
+            return current;
+          }
           existing = {
             channelId,
             channelConfig: config,
@@ -617,7 +622,11 @@ export async function handleAfterSettle(
         case "unchanged":
         case "conflict":
         case "deleted":
-          abortReason = missingRow ? Errors.ErrMissingChannel : Errors.ErrChannelBusy;
+          abortReason = watermarkMismatch
+            ? Errors.ErrCumulativeAmountMismatch
+            : missingRow
+              ? Errors.ErrMissingChannel
+              : Errors.ErrChannelBusy;
           break;
         default: {
           const exhaustive: never = updateResult.status;

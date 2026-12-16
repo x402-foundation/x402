@@ -745,21 +745,25 @@ func TestBeforeVerifyHook_RejectsClientPendingIdBeforeLock(t *testing.T) {
 }
 
 func TestBeforeVerifyHook_RejectsClientCancelBeforeLock(t *testing.T) {
-	inner := NewInMemoryChannelStorage()
-	rec := &recordingLockStorage{inner: inner}
-	s := NewBatchSettlementEvmScheme("0xreceiver", &BatchSettlementEvmSchemeServerConfig{
-		Storage:     inner,
-		LockStorage: rec,
-	})
-	fx := newSignedVoucherFixture(t)
-	raw := fx.payload(t, "10")
-	raw["cancel"] = true
-	res := runBeforeVerify(t, s, &stubPayload{data: raw})
-	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrUnexpectedCancel {
-		t.Fatalf("got %+v", res)
-	}
-	if rec.acquires != 0 {
-		t.Fatalf("cancel reject must not acquire, got %d", rec.acquires)
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+		t.Run(field, func(t *testing.T) {
+			inner := NewInMemoryChannelStorage()
+			rec := &recordingLockStorage{inner: inner}
+			s := NewBatchSettlementEvmScheme("0xreceiver", &BatchSettlementEvmSchemeServerConfig{
+				Storage:     inner,
+				LockStorage: rec,
+			})
+			fx := newSignedVoucherFixture(t)
+			raw := fx.payload(t, "10")
+			raw[field] = true
+			res := runBeforeVerify(t, s, &stubPayload{data: raw})
+			if res == nil || !res.Abort || res.Reason != batchsettlement.ErrUnexpectedCancel {
+				t.Fatalf("got %+v", res)
+			}
+			if rec.acquires != 0 {
+				t.Fatalf("cancel reject must not acquire, got %d", rec.acquires)
+			}
+		})
 	}
 }
 
@@ -3736,5 +3740,42 @@ func TestAfterSettle_UpfrontDepositEvictedRowWithExpiredLockFailsClosed(t *testi
 	}
 	if sess, _ := s.GetSession(id); sess != nil {
 		t.Fatalf("evicted row should not be recreated from totalClaimed: %+v", sess)
+	}
+}
+
+func TestAfterSettle_UpfrontColdDepositWatermarkMismatchAborts(t *testing.T) {
+	id := testChannelId(t)
+	s := NewBatchSettlementEvmScheme(testConfig().Receiver, nil)
+	// totalClaimed is 0 and req amount is 1000, but voucher maxClaimableAmount is 5000.
+	payload, requirements := upfrontRequest(depositPayloadFor(id, "5000", "0xdep"), "1000")
+
+	afterHook := s.AfterSettleHook()
+	err := afterHook(x402.SettleResultContext{
+		SettleContext: x402.SettleContext{
+			Ctx:          context.Background(),
+			Payload:      payload,
+			Requirements: requirements,
+			Phase:        x402.SettlePhaseBeforeHandler,
+		},
+		Result: &x402.SettleResponse{
+			Success:     true,
+			Transaction: "0xtxdep",
+			Network:     x402.Network(requirements.Network),
+			Extra: map[string]interface{}{
+				"channelState": map[string]interface{}{
+					"balance":             "10000",
+					"totalClaimed":        "0",
+					"withdrawRequestedAt": 0,
+					"refundNonce":         0,
+				},
+			},
+		},
+	})
+	var abort *x402.AfterSettleAbortError
+	if !errors.As(err, &abort) || abort.Reason != batchsettlement.ErrCumulativeAmountMismatch {
+		t.Fatalf("err = %v, want AfterSettleAbortError(%s)", err, batchsettlement.ErrCumulativeAmountMismatch)
+	}
+	if sess, _ := s.GetSession(id); sess != nil {
+		t.Fatalf("mismatched cold deposit should not persist a row: %+v", sess)
 	}
 }

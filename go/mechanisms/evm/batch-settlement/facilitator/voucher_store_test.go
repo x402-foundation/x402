@@ -3806,6 +3806,53 @@ func TestSettleManagedDeposit_UpfrontMismatchRejectsBeforeBroadcast(t *testing.T
 	}
 }
 
+func TestSettleManagedDeposit_UpfrontColdMismatchRejectsBeforeBroadcast(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "0c")
+	channelId := mustChannelId(t, cfg)
+	signer := depositSignerWithBalances(t, 0, 10000)
+	writes := 0
+	write := signer.writeContract
+	signer.writeContract = func(functionName string, args ...interface{}) (string, error) {
+		writes++
+		return write(functionName, args...)
+	}
+
+	payload := signedManagedDeposit(t, cfg, channelId)
+	voucherMap := payload.Payload["voucher"].(map[string]interface{})
+	voucherMap["maxClaimableAmount"] = "5000"
+
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, signer, channelId),
+		payload, upfrontRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrCumulativeAmountMismatch {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrCumulativeAmountMismatch)
+	}
+	if writes != 0 || resp.Transaction != "" {
+		t.Fatalf("writes=%d tx=%q, want no broadcast", writes, resp.Transaction)
+	}
+	if extraString(extraMap(resp, "channelState"), "chargedCumulativeAmount") != "0" {
+		t.Fatalf("extra = %+v, want onchain totalClaimed 0", resp.Extra)
+	}
+}
+
+func TestSettleManaged_UpfrontConcurrentVoucherReturnsChannelBusy(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "0d")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{ChargedCumulativeAmount: "1000"}))
+	if acquired, err := store.Acquire(context.Background(), channelId, "other-holder", 60_000); err != nil || !acquired {
+		t.Fatalf("acquire: %v %v", acquired, err)
+	}
+
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
+		voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), ""), upfrontRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrChannelBusy {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrChannelBusy)
+	}
+}
+
 func TestSettleManaged_UpfrontFixedPriceRejectsActualBelowAccepted(t *testing.T) {
 	auth := managedAuthorizer()
 	reqs := upfrontRequirements(auth.addr)
