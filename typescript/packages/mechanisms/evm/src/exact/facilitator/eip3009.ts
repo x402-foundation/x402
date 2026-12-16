@@ -26,7 +26,6 @@ import {
   diagnoseEip3009SimulationFailure,
   executeTransferWithAuthorization,
   facilitatorCannotCoverTransferGas,
-  isGasAllowanceCapError,
   parseEip3009TransferError,
   simulateEip3009TransferResult,
   verifyEip3009TransferEvent,
@@ -641,11 +640,13 @@ export async function settleEIP3009(
     } else if (
       sendingTransfer &&
       errorReason === Errors.ErrTransactionFailed &&
-      isGasAllowanceCapError(error) &&
       (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix))
     ) {
-      // The estimate ran out of gas at the node's cap, and the relayer balance is below what
-      // the transfer needs, so the cap came from that balance and not from the node's RPC cap.
+      // A relayer that is short of gas fails the broadcast with messages that name no cause:
+      // "gas required exceeds allowance (N)" when the balance does not cover intrinsic gas, and
+      // a bare "execution reverted" when it covers intrinsic gas but not the whole transfer.
+      // The message is therefore not used as a filter. The balance check decides: the transfer
+      // estimates without a fee cap, and the relayer balance is below that gas.
       errorReason = Errors.ErrFacilitatorInsufficientBalance;
     }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many

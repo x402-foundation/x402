@@ -960,7 +960,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       "Execution reverted with reason: gas required exceeds allowance (19039)",
     );
 
-    it("reports a facilitator gas shortfall when the estimation cap error comes with a short relayer balance", async () => {
+    it("reports a facilitator gas shortfall when the gas allowance error comes with a short relayer balance", async () => {
       mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
       const { estimateCallGas, getBalance } = gasReads(19_039n * maxFeePerGas, transferGas);
 
@@ -973,7 +973,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(getBalance).toHaveBeenCalledWith({ address: relayer });
     });
 
-    it("keeps the generic reason when the estimation cap error comes with a sufficient relayer balance", async () => {
+    it("keeps the generic reason when the gas allowance error comes with a sufficient relayer balance", async () => {
       // The cap was the node's RPC gas cap, not the relayer balance.
       mockFacilitatorSigner.writeContract = vi
         .fn()
@@ -987,7 +987,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(getBalance).toHaveBeenCalled();
     });
 
-    it("keeps the generic reason for the estimation cap error when the uncapped estimate reverts", async () => {
+    it("keeps the generic reason when the uncapped estimate reverts too", async () => {
       mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
       const { getBalance } = gasReads(0n, new Error("execution reverted"));
 
@@ -998,7 +998,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(getBalance).not.toHaveBeenCalled();
     });
 
-    it("keeps the generic reason for the estimation cap error when the signer has no balance reads", async () => {
+    it("keeps the generic reason when the signer has no balance reads", async () => {
       mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
 
       const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
@@ -1007,14 +1007,46 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
     });
 
-    it("does not read the relayer balance for other generic transfer failures", async () => {
-      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(new Error("unknown boom"));
-      const { estimateCallGas, getBalance } = gasReads(0n, transferGas);
+    // The balance covers intrinsic gas but not the whole transfer, so the estimate runs out of
+    // gas inside the token call and the node reports a bare revert (seen again in #4589).
+    it("reports a facilitator gas shortfall when a bare revert comes with a short relayer balance", async () => {
+      const bareRevert = new Error("Execution reverted for an unknown reason.");
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(bareRevert);
+      const { estimateCallGas } = gasReads(57_000n * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.errorMessage).toBe(bareRevert.message);
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the generic reason for a bare revert when the relayer balance covers the gas", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("Execution reverted for an unknown reason."));
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
 
       const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
 
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("does not read the relayer balance for failures that already have a specific reason", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(
+          new Error("execution reverted: FiatTokenV2: authorization is used or canceled"),
+        );
+      const { estimateCallGas, getBalance } = gasReads(0n, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrEip3009NonceAlreadyUsed);
       expect(estimateCallGas).not.toHaveBeenCalled();
       expect(getBalance).not.toHaveBeenCalled();
     });
