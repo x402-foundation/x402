@@ -3,7 +3,7 @@
   "version": "2.34.0",
   "description": "TVM (TON) mechanism for x402 payment protocol",
   "main": "./dist/cjs/index.js",
-  "module": "./dist/esm/index.js",
+  "module": "./dist/esm/index.mjs",
   "types": "./dist/cjs/index.d.ts",
   "license": "Apache-2.0",
   "author": "x402 Foundation",
