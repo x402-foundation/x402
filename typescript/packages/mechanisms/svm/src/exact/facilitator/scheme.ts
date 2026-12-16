@@ -1195,6 +1195,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
           legs,
         )
       : await this.verifyStaticPath(
+          transaction,
           compiled,
           decompiled,
           exactSvmPayload,
@@ -1305,6 +1306,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    * Verifies a standard-wallet transaction by instruction identity and order.
    * Lighthouse guards may appear anywhere in the list.
    *
+   * @param transaction - Decoded transaction to verify
    * @param compiled - Compiled message, whose version selects the layout and budget checks
    * @param decompiled - Pre-decompiled message (lookups already resolved)
    * @param exactSvmPayload - The raw SVM payload containing the base64 transaction
@@ -1313,6 +1315,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
    * @returns Verification result
    */
   private async verifyStaticPath(
+    transaction: ReturnType<typeof decodeTransactionFromPayload>,
     compiled: ReturnType<typeof compiledMessageDecoder.decode>,
     decompiled: ReturnType<typeof decompileTransactionMessage>,
     exactSvmPayload: ExactSvmPayloadV2,
@@ -1375,8 +1378,10 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
       }
     }
 
-    // The payer is the authority of the matched transfer, lookup tables resolved.
-    const payer = transferIx.accounts?.[3]?.address.toString() ?? "";
+    // The helper cannot see an authority loaded from a lookup table; transferIx has it resolved.
+    const payer =
+      getTokenPayerFromTransaction(transaction) ||
+      (transferIx.accounts?.[3]?.address.toString() ?? "");
     if (!payer) {
       return {
         isValid: false,
