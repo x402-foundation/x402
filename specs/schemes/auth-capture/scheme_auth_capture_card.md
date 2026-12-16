@@ -33,6 +33,8 @@
 | **Erik Reppel** | | | [@erikreppel](https://github.com/erikreppel) |
 | **Philippe d'Argent** | Coinbase | pdargent@icloud.com | [@phdargen](https://github.com/phdargen) |
 | **Jay Mock** | PayPal | | |
+| **Adithya Dinesh** | StarkWare | | [@RealAdii](https://github.com/RealAdii) |
+| **Akira Toyoshima** | | | [@rrrrayyyy](https://github.com/rrrrayyyy) |
 
 ## Abstract
 
@@ -338,7 +340,7 @@ To process an authorization request, the facilitator MUST ensure the following, 
 
 1. The `accepted` object equals the `paymentRequirements` object that the resource server sent, and both conform to [Section 4](#4-payment-requirements). Otherwise, the facilitator returns `invalid_payment_requirements`.
 2. The payload contains the members that the `assetTransferMethod` requires, and the `paymentId` conforms to [Section 6.1](#61-payment-identifier). Otherwise, the facilitator returns `invalid_payload`.
-3. The facilitator has authenticated the resource server and has assigned `payTo` to it. Otherwise, the facilitator returns `card_merchant_not_recognized`.
+3. The facilitator has authenticated the resource server and has assigned `payTo` to it. For `token-reference`, `extra.merchantReference` identifies the same merchant as `payTo`. Otherwise, the facilitator returns `card_merchant_not_recognized`.
 4. The resource server has not used the `paymentId` before. Otherwise, the facilitator returns `card_payment_id_used`.
 5. For `encrypted-card`, the facilitator holds the private key that `kid` identifies. Otherwise, the facilitator returns `card_key_unavailable`.
 6. For `encrypted-card`, the JWE and its plaintext meet all of the following conditions. Otherwise, the facilitator returns `card_credential_invalid`.
@@ -358,7 +360,7 @@ If all checks succeed, the facilitator MUST record the `paymentId` as used in on
 
 For `token-reference`, if the token provider rejects the token, the facilitator returns `card_credential_invalid`. The client can then start a new payment with a new token.
 
-The facilitator MUST pass `programReferences` to the PSP without modification. The facilitator MUST NOT submit a network token as a card number.
+The facilitator MUST pass `programReferences` to the PSP without modification. If `proofType` is `"cryptogram"`, the facilitator MUST submit the `pan` to the PSP as a network token.
 
 The facilitator MUST classify the transaction according to the rules of the card network. It MUST NOT infer from the use of x402, or from the presence of an agent, whether the cardholder or the merchant initiated the transaction. If the PSP supports an x402 indicator, the facilitator SHOULD set it.
 
@@ -392,6 +394,8 @@ To process a capture request or a void request, the facilitator MUST ensure the 
 4. For a capture, `amount` is greater than zero and does not exceed the authorized amount. Otherwise, the facilitator returns `card_invalid_capture_amount`.
 5. For a capture, the `captureDeadline` has not passed and the authorization has not expired. Otherwise, the facilitator returns `card_authorization_expired`.
 
+If all checks succeed, the facilitator MUST record the capture or the void in one atomic operation and then submit it to the PSP. If a concurrent request has already recorded a capture or a void, the facilitator returns `card_payment_closed`.
+
 If a void request refers to a pending authorization, the facilitator MUST first ask the PSP for the outcome of that authorization. If the authorization succeeded, the facilitator voids it. If the authorization failed, the facilitator returns `card_payment_not_found`. If the outcome is still unknown, the facilitator returns `settlement_pending`.
 
 The resource server can capture or void a payment once. If the resource server captures less than the authorized amount, the facilitator MUST release the remainder.
@@ -422,7 +426,7 @@ The following example shows the response to a successful authorization:
 
 If the facilitator cannot determine the outcome of an operation, it returns the error `settlement_pending` [[X402]]. If the PSP has not assigned an identifier to the payment, the facilitator MUST set `transaction` to the `paymentId`. The facilitator MUST NOT report an unknown outcome as a decline. The facilitator MUST determine the outcome with the PSP before it submits the same operation or a conflicting operation.
 
-If a capture or a void fails, the authorization remains in effect. The facilitator MUST NOT report that it has released funds until the PSP confirms the release.
+If a capture or a void fails, the authorization remains in effect and the resource server can send a new request. The facilitator MUST NOT report that it has released funds until the PSP confirms the release.
 
 ### 7.4. Duplicate Requests
 
@@ -433,7 +437,7 @@ The facilitator MUST retain each `paymentId` until both of the following conditi
 - The authorization has failed or expired, or the resource server has captured or voided the payment.
 - The facilitator no longer accepts the credential, including during any clock skew that it allows.
 
-If the client receives no response, it MUST NOT assume that the issuer has not reserved funds.
+If the client receives no response or the error `settlement_pending`, it MUST NOT assume that the issuer has not reserved funds.
 
 A client or resource server that needs to repeat a request SHOULD use the `payment-identifier` extension [[PAYMENT-ID]]. With that extension, the facilitator returns its earlier response to a repeated request. The extension identifies one request and its retries. The `paymentId` identifies one payment across its authorization, capture, and void.
 
@@ -486,7 +490,7 @@ This document uses the error codes `invalid_payment_requirements`, `invalid_payl
 | `card_declined` | The issuer or the PSP declined the authorization. |
 | `card_invalid_capture_amount` | The capture amount is zero or exceeds the authorized amount. |
 | `card_key_unavailable` | The facilitator does not hold the key that the wallet used. |
-| `card_merchant_not_recognized` | The facilitator has not assigned `payTo` to the resource server. |
+| `card_merchant_not_recognized` | The facilitator has not assigned `payTo` to the resource server, or `merchantReference` identifies a different merchant. |
 | `card_network_mismatch` | The card does not belong to the requested card network. |
 | `card_payment_closed` | The resource server has already captured or voided the payment. |
 | `card_payment_id_used` | The resource server has already used the `paymentId`. |
