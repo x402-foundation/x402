@@ -446,13 +446,34 @@ MUST NOT be told it is underpaying. Where the `payment-identifier` extension is 
 a server MUST use it as the idempotency key:
 
 - the first settlement with a given identifier proceeds normally;
-- a repeat with the same identifier and the same amount returns the original result,
-  including the original `callsRemaining`, and consumes no additional call;
+- a repeat with the same identifier, the same amount **and the same payer** returns the
+  original result, including the original `callsRemaining`, and consumes no additional
+  call;
 - a repeat with the same identifier and a different amount MUST be refused with
-  `409 payment_identifier_conflict`.
+  `409 payment_identifier_conflict`;
+- a repeat with the same identifier and the same amount but a different payer MUST be
+  refused with `409 payment_identifier_payer_mismatch`.
 
 The idempotency check MUST be evaluated **before** the payment nonce replay check,
 because a legitimate retry reuses the same authorization nonce.
+
+**The idempotency record is bound to its payer.** A server MUST NOT return a previously
+produced settlement result to a request whose payer it has not established. The payer of
+a request is the address recovered from the **verified** payment authorization — never a
+claim in a header, never the identifier itself. A server MUST therefore:
+
+1. verify the payment authorization before returning a cached result, and MUST NOT
+   short-circuit on an identifier match alone;
+2. bind the idempotency record to the payer that produced it, and compare the recovered
+   payer against that binding;
+3. refuse a mismatch with `409 payment_identifier_payer_mismatch`, without consuming a
+   call, burning a nonce, or returning any part of the cached result;
+4. refuse a request whose authorization does not verify with `402 invalid_payment`,
+   whatever the identifier says.
+
+Otherwise the identifier behaves as a bearer capability: any party that learns the
+identifier value and the amount receives the original settlement result without paying
+for it. An identifier is a key, not a credential.
 
 ### Atomic settlement
 
@@ -535,6 +556,7 @@ Protocol errors (request itself is invalid or abusive) use `4xx`:
 | `409` | `duplicate_nonce` | `(buyer, nonce)` already seen. |
 | `409` | `quote_binding_mismatch` | Quote id issued for different terms, bound to a different buyer, or header and payload echo disagree. |
 | `409` | `payment_identifier_conflict` | A `payment-identifier` was reused with a different amount. |
+| `409` | `payment_identifier_payer_mismatch` | A `payment-identifier` was replayed by a payer other than the one the record is bound to. |
 | `415` | `unsupported_format` | `format` not in `info.formats`. |
 | `422` | `resource_not_negotiable` | The offer's `(resourceUrl, scheme, network, asset, payTo)` does not match a negotiable resource the server serves. |
 | `429` | `rate_limited` | Per-buyer or per-IP budget exceeded. MUST include `Retry-After`. |
@@ -576,6 +598,7 @@ payment path.
 | Quote id replayed on another resource or merchant | `agreement.boundTo` check, `409 quote_binding_mismatch`. |
 | Stale quote silently charged at list price | Forbidden; fresh `402` with `info.reason`. |
 | Retried settlement charged twice | `payment-identifier` idempotency, evaluated before the nonce replay check. |
+| Free settlement via a leaked identifier | The idempotency record is bound to the payer recovered from the verified authorization; a cached result is returned only to that payer. An identifier is a key, not a credential. |
 | Tampered counter-offer | Counter-offer carried in the same signed `quotedOffer` envelope. |
 
 ### Known limitations (stated plainly)
