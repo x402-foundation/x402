@@ -26,6 +26,7 @@ import {
   diagnoseEip3009SimulationFailure,
   executeTransferWithAuthorization,
   facilitatorCannotCoverTransferGas,
+  isGasAllowanceCapError,
   parseEip3009TransferError,
   simulateEip3009TransferResult,
   verifyEip3009TransferEvent,
@@ -637,6 +638,15 @@ export async function settleEIP3009(
           errorReason = Errors.ErrTransactionFailed;
         }
       }
+    } else if (
+      sendingTransfer &&
+      errorReason === Errors.ErrTransactionFailed &&
+      isGasAllowanceCapError(error) &&
+      (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix))
+    ) {
+      // The estimate ran out of gas at the node's cap, and the relayer balance is below what
+      // the transfer needs, so the cap came from that balance and not from the node's RPC cap.
+      errorReason = Errors.ErrFacilitatorInsufficientBalance;
     }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many
     // distinct on-chain reverts into a single reason (e.g. ErrInvalidSignature), so without

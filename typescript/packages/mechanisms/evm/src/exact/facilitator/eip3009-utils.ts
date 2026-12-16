@@ -307,6 +307,22 @@ export function parseEip3009TransferError(error: unknown): string {
 }
 
 /**
+ * Reports whether a broadcast error is the node's gas estimation cap message.
+ *
+ * `eth_estimateGas` answers "gas required exceeds allowance (N)" when the call runs out of gas
+ * at the highest amount the node will try. With a fee set, that cap is the sender balance
+ * divided by the fee; it can also be the node's own RPC gas cap. The message alone therefore
+ * does not say which, and callers must check the balance before blaming the facilitator.
+ *
+ * @param error - The error thrown during transfer execution
+ * @returns True when the error text carries the estimation cap message
+ */
+export function isGasAllowanceCapError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return /gas required exceeds allowance/i.test(msg);
+}
+
+/**
  * ABI-encodes the `transferWithAuthorization` call that settle broadcasts, appending
  * `dataSuffix` when present. Builds the same arguments as
  * {@link executeTransferWithAuthorization}.

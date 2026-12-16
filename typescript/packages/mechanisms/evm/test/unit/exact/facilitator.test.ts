@@ -954,6 +954,70 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
     });
+
+    // The message reported in #4589: the estimate ran out of gas at the node's cap.
+    const gasAllowanceCapError = new Error(
+      "Execution reverted with reason: gas required exceeds allowance (19039)",
+    );
+
+    it("reports a facilitator gas shortfall when the estimation cap error comes with a short relayer balance", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
+      const { estimateCallGas, getBalance } = gasReads(19_039n * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.errorMessage).toBe(gasAllowanceCapError.message);
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+      expect(getBalance).toHaveBeenCalledWith({ address: relayer });
+    });
+
+    it("keeps the generic reason when the estimation cap error comes with a sufficient relayer balance", async () => {
+      // The cap was the node's RPC gas cap, not the relayer balance.
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("gas required exceeds allowance (50000000)"));
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("keeps the generic reason for the estimation cap error when the uncapped estimate reverts", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
+      const { getBalance } = gasReads(0n, new Error("execution reverted"));
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+
+    it("keeps the generic reason for the estimation cap error when the signer has no balance reads", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+    });
+
+    it("does not read the relayer balance for other generic transfer failures", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(new Error("unknown boom"));
+      const { estimateCallGas, getBalance } = gasReads(0n, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(estimateCallGas).not.toHaveBeenCalled();
+      expect(getBalance).not.toHaveBeenCalled();
+    });
   });
 
   describe("Error cases", () => {
