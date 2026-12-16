@@ -217,9 +217,141 @@ When payment settlement fails, servers return a tool result with `isError: true`
 | Payment Invalid | Tool result with `isError: true` | Payment verification failed, returns `PaymentRequired` with reason |
 | Settlement Failed | Tool result with `isError: true` | Settlement failed after execution, returns failure details |
 
+## Metered Streaming (Design)
+
+This section defines the MCP binding for [Metered Streaming](streaming.md). The chunk payment model, `extra.stream`, control-message payloads, refill validation, failure handling, and non-resumability rules are specified there.
+
+### Capability Negotiation (Opt-In)
+
+Both client and server advertise streaming support during MCP initialization using an experimental capability:
+
+```json
+{
+  "capabilities": {
+    "experimental": {
+      "x402/metered-stream": {
+        "version": 1
+      }
+    }
+  }
+}
+```
+
+If a streaming tool receives a paid `tools/call` from a client that did not advertise `x402/metered-stream`, the server MUST reject it with `isError: true` and `PaymentRequired.error: "streaming_not_supported"` before verifying or settling.
+
+### Opening the Stream and Control Notifications
+
+The client opens the stream with `tools/call` carrying chunk 1's `PaymentPayload` in `_meta["x402/payment"]`. While the tool runs, the server sends `notifications/x402/stream` JSON-RPC notifications:
+
+| `params` Field | Type | Required | Description |
+| -------------- | ---- | -------- | ----------- |
+| `relatedRequestId` | `string \| number` | Yes | JSON-RPC `id` of the open `tools/call` request |
+| `type` | `string` | Yes | `"data"` for application output, or `"payment-response"`, `"payment-required"`, `"end"` for [Metered Streaming control messages](streaming.md#control-messages) |
+| `payload` | `object` | Yes | Application output for `"data"`, or the matching control-message payload (`stream-end` for `"end"`) |
+
+**Example (`payment-required` notification):**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/x402/stream",
+  "params": {
+    "relatedRequestId": 1,
+    "type": "payment-required",
+    "payload": {
+      "x402Version": 2,
+      "resource": {
+        "url": "mcp://tool/generate_text",
+        "mimeType": "application/json"
+      },
+      "accepts": [
+        {
+          "scheme": "batch-settlement",
+          "network": "eip155:8453",
+          "amount": "1000",
+          "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+          "maxTimeoutSeconds": 600,
+          "extra": {
+            "name": "USDC",
+            "version": "2",
+            "stream": {
+              "id": "ms_9f3c7e2a81b44d0e9c6f1a2b3c4d5e6f",
+              "chunk": 2
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Refill Requests and Responses
+
+The client submits refills via JSON-RPC method `x402/stream/refill` with `_meta["x402/payment"]`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "x402/stream/refill",
+  "params": {
+    "_meta": {
+      "x402/payment": {
+        "x402Version": 2,
+        "accepted": { "...": "copied unchanged with extra.stream" },
+        "payload": { "...": "scheme-specific payment data" }
+      }
+    }
+  }
+}
+```
+
+For MCP implementations that do not expose custom JSON-RPC methods, the server MAY also expose a reserved tool named `x402_stream_refill`, invoked via `tools/call` with empty `arguments` and `_meta["x402/payment"]`.
+
+Refill outcomes map to JSON-RPC results:
+
+| Outcome | JSON-RPC Response |
+| ------- | ----------------- |
+| `granted` | `{ "result": { "status": "granted" } }` |
+| `rejected` | `{ "result": { "status": "rejected", "error": "<reason>" } }` |
+| `conflict` | `{ "result": { "status": "conflict" } }` |
+| `gone` | `{ "result": { "status": "gone" } }` |
+
+### Completion
+
+The tool runs once per stream. When the stream finishes, the server sends the terminal `notifications/x402/stream` (`type: "end"`) and resolves the open `tools/call` with the same `stream-end` payload in `_meta["x402/stream-end"]`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [],
+    "_meta": {
+      "x402/stream-end": {
+        "chunksPurchased": 2,
+        "unitsDelivered": 137,
+        "totalCharged": "1370",
+        "reason": "complete"
+      }
+    }
+  }
+}
+```
+
 ## References
 
 - [Core x402 Specification](../x402-specification-v2.md)
 - [MCP Specification](https://modelcontextprotocol.io/specification/)
 - [MCP \_meta Field Documentation](https://modelcontextprotocol.io/specification/2025-06-18/basic#meta)
 - [agents/x402-mcp](https://github.com/cloudflare/agents/blob/main/packages/agents/src/mcp/x402.ts)
+
+## Version History
+
+| Version | Date       | Changes                                                                                          | Authors                   |
+| ------- | ---------- | ------------------------------------------------------------------------------------------------ | ------------------------- |
+| v1.2    | 2026-12-16 | Metered streaming MCP binding ([#4759](https://github.com/x402-foundation/x402/pull/4759))       | @phdargen @patnir                 |
+| v1.1    | 2026-02-03 | Updated MCP tool-result wire format ([#1075](https://github.com/x402-foundation/x402/pull/1075)) | @CarsonRoscoe             |
+| v1.0    | 2025-12-11 | Initial v2 MCP transport ([#705](https://github.com/x402-foundation/x402/pull/705))              | @CarsonRoscoe @ethanniser |
