@@ -517,6 +517,12 @@ func parseEIP3009TransferError(err error) string {
 		return ErrValidAfterInFuture
 	case strings.Contains(msg, "authorization is used") || strings.Contains(msg, "AuthorizationAlreadyUsed") || strings.Contains(msg, "AuthorizationUsedOrCanceled"):
 		return ErrNonceAlreadyUsed
+	// The node rejects the transaction at broadcast with "insufficient funds for gas * price +
+	// value" when the facilitator's native balance cannot pay for gas. Only this explicit
+	// native-gas message is mapped: "gas required exceeds allowance (N)" from eth_estimateGas can
+	// also mean the node's RPC gas cap, so it does not establish the facilitator's balance.
+	case strings.Contains(strings.ToLower(msg), "insufficient funds for gas"):
+		return ErrFacilitatorInsufficientBalance
 	case strings.Contains(msg, "transfer amount exceeds balance") || strings.Contains(msg, "ERC20InsufficientBalance"):
 		return ErrInsufficientBalance
 	case strings.Contains(msg, "invalid signature") || strings.Contains(msg, "SignerMismatch") || strings.Contains(msg, "InvalidSignatureV") || strings.Contains(msg, "InvalidSignatureS"):
