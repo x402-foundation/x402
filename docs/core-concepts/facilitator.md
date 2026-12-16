@@ -65,7 +65,7 @@ Multiple facilitators are live in production, supporting various networks includ
 
 ### Facilitator insufficient balance
 
-When the facilitator's own native balance (e.g. ETH on EVM networks) is too low to cover the gas cost of a settlement transaction, the facilitator returns `invalid_exact_evm_facilitator_insufficient_balance` in the `errorReason` field of the `SettleResponse`. This means the **payment itself is valid** — the payer has sufficient funds and the authorization is correct — but the facilitator cannot broadcast the transaction.
+When the facilitator's own native balance (e.g. ETH on EVM networks) is too low to cover the gas cost of a settlement transaction, the facilitator can return `invalid_exact_evm_facilitator_insufficient_balance` in the `errorReason` field of the `SettleResponse`. This means the **payment itself passed verification**, but the facilitator cannot pay for the transaction. Not every facilitator detects this case; others report a generic settlement failure.
 
 Clients **should not re-sign the payment** when they receive this error. Retrying later (once the facilitator has been topped up) or switching to a different facilitator may succeed.
 
