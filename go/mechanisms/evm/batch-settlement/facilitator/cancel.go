@@ -46,7 +46,8 @@ func parseManagedCancel(
 	if err != nil {
 		return nil, ErrInvalidPayload
 	}
-	pendingId, _ := raw["pendingId"].(string)
+	rawPendingId, hasPendingId := raw["pendingId"]
+	pendingId, _ := rawPendingId.(string)
 	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
 
 	switch action {
@@ -57,7 +58,7 @@ func parseManagedCancel(
 		return cancelRelease{pendingId: pendingId}, ""
 	case batchsettlement.CancelActionRollback:
 		isChargePayload := batchsettlement.IsDepositPayload(raw) || batchsettlement.IsVoucherPayload(raw)
-		if pendingId != "" || !isChargePayload || !batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
+		if hasPendingId || !isChargePayload || !batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
 			return nil, ErrInvalidPayload
 		}
 		signature, _ := raw["cancelAuthorizerSignature"].(string)
@@ -249,6 +250,14 @@ func revertUpfrontCharge(
 		ExpectedCommitted:  expectedCommitted,
 		PreChargeWatermark: new(big.Int).Sub(expectedCommitted, decrement),
 		Signature:          cancel.voucher.Signature,
+		Guard: func(channel *FacilitatorChannel) storage.RevertNotRevertibleReason {
+			// An in-flight onchain claim has already attested ChargeCount and may
+			// claim up to expectedCommitted before TotalClaimed is written back.
+			if channel.PendingClaim != nil {
+				return storage.RevertReasonAlreadyClaimed
+			}
+			return ""
+		},
 		Map: func(channel *FacilitatorChannel) *FacilitatorChannel {
 			if channel.ChargeCount > 0 {
 				channel.ChargeCount--

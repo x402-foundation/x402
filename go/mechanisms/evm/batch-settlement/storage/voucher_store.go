@@ -330,6 +330,9 @@ type RevertVoucherChargeInput[T ChannelRecord[T]] struct {
 	// Signature must still match the stored voucher signature.
 	Signature string
 	Now       int64
+	// Guard, when non-nil, rejects the revert with the returned reason (non-empty)
+	// before any mutation occurs (e.g. an in-flight onchain claim on the channel).
+	Guard func(T) RevertNotRevertibleReason
 	// Map is applied after the charge fields are reverted (e.g. decrementing a charge count).
 	Map func(T) T
 }
@@ -409,6 +412,12 @@ func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 		if !ok || claimed.Cmp(input.PreChargeWatermark) > 0 {
 			outcome = RevertNotRevertible[T]{Reason: RevertReasonAlreadyClaimed}
 			return current
+		}
+		if input.Guard != nil {
+			if reason := input.Guard(current); reason != "" {
+				outcome = RevertNotRevertible[T]{Reason: reason}
+				return current
+			}
 		}
 
 		updated := current.Clone()

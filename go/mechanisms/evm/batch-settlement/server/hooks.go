@@ -1271,7 +1271,7 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			}
 			// An upfront deposit skips /verify, so a first deposit has no reserved row.
 			// Its charge base is the settled onchain totalClaimed.
-			if existing == nil && ctx.Phase == x402.SettlePhaseBeforeHandler && cs != nil && cs.balanceSet {
+			if existing == nil && recovered == nil && ctx.Phase == x402.SettlePhaseBeforeHandler && cs != nil && cs.balanceSet {
 				totalClaimed := "0"
 				if cs.claimedSet {
 					totalClaimed = cs.totalClaimed.String()

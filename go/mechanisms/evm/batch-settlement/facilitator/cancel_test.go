@@ -100,6 +100,8 @@ func TestParseManagedCancel_ActionFieldCombinations(t *testing.T) {
 		{"release without pendingId", mutate(cancelEnvelope(cfg, voucher, ""), func(m map[string]interface{}) { m["cancelAction"] = "release" }), managedRequirements(auth.addr), ErrInvalidPayload},
 		{"release carrying a consent signature", mutate(cancelEnvelope(cfg, voucher, "0xpending"), func(m map[string]interface{}) { m["cancelAuthorizerSignature"] = "0xaa" }), managedRequirements(auth.addr), ErrInvalidPayload},
 		{"rollback carrying a pendingId", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["pendingId"] = "0xpending" }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback carrying an empty pendingId", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["pendingId"] = "" }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback carrying a non-string pendingId", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["pendingId"] = 123 }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
 		{"rollback under the authorization flow", rollbackEnvelope(cfg, voucher), managedRequirements(auth.addr), ErrInvalidPayload},
 		{"rollback of a refund payload", mutate(refundEnvelope(cfg, voucher, "100", "", ""), func(m map[string]interface{}) {
 			m["cancel"] = true
@@ -360,5 +362,38 @@ func TestSettleManaged_UpfrontDepositChecksRequirementsBeforeOnchainWrite(t *tes
 				t.Fatal("a rejected deposit must not take the admission lock")
 			}
 		})
+	}
+}
+
+func TestSettleManaged_UpfrontCancelRollbackRejectsInFlightPendingClaim(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "0e")
+	channelId := mustChannelId(t, cfg)
+	store := chargedChannel(t, cfg, channelId)
+	_, err := store.UpdateChannel(context.Background(), channelId, func(current *FacilitatorChannel) *FacilitatorChannel {
+		next := current.Clone()
+		next.PendingClaim = &PendingClaim{AttestedCount: 1, ClaimedTo: "2000", StartedAt: 1}
+		return next
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := rollbackEnvelope(cfg, voucherFields(channelId, "2000", dummySig))
+	resp, err := SettleManaged(
+		context.Background(),
+		boundManagedDeps(t, store, store, auth, nil, channelId),
+		payload,
+		upfrontCancelRequirements(auth.addr),
+		nil,
+		nil,
+	)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrChargeNotRevertible {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrChargeNotRevertible)
+	}
+	assertChargeUnchanged(t, store, channelId)
+	got, _ := store.Get(context.Background(), channelId)
+	if got.PendingClaim == nil || got.PendingClaim.AttestedCount != 1 || got.PendingClaim.ClaimedTo != "2000" {
+		t.Fatalf("PendingClaim mutated: %+v", got.PendingClaim)
 	}
 }

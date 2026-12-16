@@ -3690,3 +3690,51 @@ func TestResourceServer_UpfrontCancelRejectsWhenChargeNotRevertible(t *testing.T
 		})
 	}
 }
+
+func TestAfterSettle_UpfrontDepositEvictedRowWithExpiredLockFailsClosed(t *testing.T) {
+	id := testChannelId(t)
+	s := NewBatchSettlementEvmScheme(testConfig().Receiver, nil)
+	payload, requirements := upfrontRequest(depositPayloadFor(id, "110", "0xdep"), "10")
+	// Simulate a channel row that existed at BeforeVerify, then was evicted while
+	// the admission lock expired before AfterSettle ran.
+	s.MergeRequestContext(payload, BatchSettlementRequestContext{
+		ChannelId: id,
+		PendingId: "0xexpired",
+		ChannelSnapshot: &ChannelSession{
+			ChannelId:               id,
+			Balance:                 "500",
+			TotalClaimed:            "0",
+			ChargedCumulativeAmount: "100",
+		},
+	}, time.Minute)
+
+	afterHook := s.AfterSettleHook()
+	err := afterHook(x402.SettleResultContext{
+		SettleContext: x402.SettleContext{
+			Ctx:          context.Background(),
+			Payload:      payload,
+			Requirements: requirements,
+			Phase:        x402.SettlePhaseBeforeHandler,
+		},
+		Result: &x402.SettleResponse{
+			Success:     true,
+			Transaction: "0xtxdep",
+			Network:     x402.Network(requirements.Network),
+			Extra: map[string]interface{}{
+				"channelState": map[string]interface{}{
+					"balance":             "1000",
+					"totalClaimed":        "0",
+					"withdrawRequestedAt": 0,
+					"refundNonce":         0,
+				},
+			},
+		},
+	})
+	var abort *x402.AfterSettleAbortError
+	if !errors.As(err, &abort) || abort.Reason != batchsettlement.ErrMissingChannel {
+		t.Fatalf("err = %v, want AfterSettleAbortError(%s)", err, batchsettlement.ErrMissingChannel)
+	}
+	if sess, _ := s.GetSession(id); sess != nil {
+		t.Fatalf("evicted row should not be recreated from totalClaimed: %+v", sess)
+	}
+}
