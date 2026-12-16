@@ -2301,10 +2301,6 @@ func TestVerifyManaged_ClearedEoaRefundSkipsTypedDataCheck(t *testing.T) {
 func TestManaged_UnclearedVouchersRunTypedDataCheck(t *testing.T) {
 	auth := managedAuthorizer()
 	reqs := managedRequirements(auth.addr)
-	eoaCfg := managedConfig(auth.addr, "00")
-	eoaCfg.PayerAuthorizer = managedPayer
-	eoaId := mustChannelId(t, eoaCfg)
-	eoaVoucher := voucherFields(eoaId, "2000", eoaVoucherSignature(t, eoaId, "2000", managedNetwork))
 	zeroCfg := managedConfig(auth.addr, "01")
 	zeroId := mustChannelId(t, zeroCfg)
 
@@ -2327,7 +2323,7 @@ func TestManaged_UnclearedVouchersRunTypedDataCheck(t *testing.T) {
 			return resp.InvalidReason, nil
 		}},
 		{name: "unheld settle", run: func(deps VoucherStoreDeps) (string, error) {
-			resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(eoaCfg, eoaVoucher, ""), reqs, nil, nil)
+			resp, err := SettleManaged(context.Background(), deps, voucherEnvelope(zeroCfg, voucherFields(zeroId, "2000", dummySig), ""), reqs, nil, nil)
 			if err != nil {
 				return "", err
 			}
@@ -2338,7 +2334,7 @@ func TestManaged_UnclearedVouchersRunTypedDataCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 			signer := chainIdFailingSigner{newManagedSigner(t, nil)}
-			reason, err := tc.run(boundManagedDeps(t, store, store, auth, signer, eoaId, zeroId))
+			reason, err := tc.run(boundManagedDeps(t, store, store, auth, signer, zeroId))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3544,6 +3540,194 @@ func TestSettleManaged_UpfrontVoucherWithoutPendingIdVerifiesAndCommits(t *testi
 	got, _ := store.Get(context.Background(), channelId)
 	if got.ChargedCumulativeAmount != "2000" || got.ChargeCount != 1 || got.LastDeposit != nil {
 		t.Fatalf("stored %+v", got)
+	}
+}
+
+func TestSettleManaged_UpfrontVoucherSkipsOnchainWhenCachedEOAFresh(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	cfg.PayerAuthorizer = managedPayer
+	channelId := mustChannelId(t, cfg)
+	synced := time.Now().UnixMilli()
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+		Balance:         "10000",
+		TotalClaimed:    "0",
+		OnchainSyncedAt: synced,
+	}))
+	sig := eoaVoucherSignature(t, channelId, "2000", managedNetwork)
+	rpc := &managedRPC{balance: bigInt(7777)}
+	deps := boundManagedDeps(t, store, store, auth, chainIdFailingSigner{newManagedSigner(t, rpc)}, channelId)
+
+	resp, err := SettleManaged(context.Background(), deps,
+		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), upfrontRequirements(auth.addr), nil, nil)
+	if err != nil || !resp.Success {
+		t.Fatalf("got %+v %v", resp, err)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if rpc.tryAggregate != 0 || got.Balance != "10000" || got.OnchainSyncedAt != synced || got.ChargedCumulativeAmount != "2000" || got.ChargeCount != 1 {
+		t.Fatalf("tryAggregate=%d stored=%+v", rpc.tryAggregate, got)
+	}
+}
+
+func TestSettleManaged_UpfrontVoucherStaleCacheReadsOnchainAndSkipsTypedData(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	cfg.PayerAuthorizer = managedPayer
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: 1}))
+	sig := eoaVoucherSignature(t, channelId, "2000", managedNetwork)
+	rpc := &managedRPC{balance: bigInt(7777)}
+	deps := boundManagedDeps(t, store, store, auth, chainIdFailingSigner{newManagedSigner(t, rpc)}, channelId)
+
+	before := time.Now().UnixMilli()
+	resp, err := SettleManaged(context.Background(), deps,
+		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), upfrontRequirements(auth.addr), nil, nil)
+	after := time.Now().UnixMilli()
+	if err != nil || !resp.Success {
+		t.Fatalf("got %+v %v", resp, err)
+	}
+	got, _ := store.Get(context.Background(), channelId)
+	if rpc.tryAggregate != 1 || got.Balance != "7777" || got.OnchainSyncedAt < before || got.OnchainSyncedAt > after || got.ChargedCumulativeAmount != "2000" {
+		t.Fatalf("tryAggregate=%d stored=%+v", rpc.tryAggregate, got)
+	}
+}
+
+func TestSettleManaged_UpfrontVoucherCacheBypassesReadOnchain(t *testing.T) {
+	zero := int64(0)
+	cases := []struct {
+		name               string
+		payerAuthorizer    string
+		withdrawRequested  int
+		ttlMs              *int64
+	}{
+		{name: "zero ttl", payerAuthorizer: managedPayer, ttlMs: &zero},
+		{name: "pending withdrawal", payerAuthorizer: managedPayer, withdrawRequested: 77},
+		{name: "smart wallet", payerAuthorizer: zeroAddress},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+			auth := managedAuthorizer()
+			cfg := managedConfig(auth.addr, "00")
+			cfg.PayerAuthorizer = tc.payerAuthorizer
+			channelId := mustChannelId(t, cfg)
+			seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+				OnchainSyncedAt:     time.Now().UnixMilli() - 1_000,
+				WithdrawRequestedAt: tc.withdrawRequested,
+			}))
+			sig := dummySig
+			if tc.payerAuthorizer == managedPayer {
+				sig = eoaVoucherSignature(t, channelId, "2000", managedNetwork)
+			}
+			rpc := &managedRPC{balance: bigInt(7777)}
+			deps := boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId)
+			deps.OnchainStateTtlMs = tc.ttlMs
+
+			resp, err := SettleManaged(context.Background(), deps,
+				voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), upfrontRequirements(auth.addr), nil, nil)
+			if err != nil || !resp.Success {
+				t.Fatalf("got %+v %v", resp, err)
+			}
+			got, _ := store.Get(context.Background(), channelId)
+			if rpc.tryAggregate != 1 || got.Balance != "7777" || got.ChargedCumulativeAmount != "2000" {
+				t.Fatalf("tryAggregate=%d stored=%+v", rpc.tryAggregate, got)
+			}
+		})
+	}
+}
+
+func TestSettleManaged_UpfrontForgedEOARejectedBeforeAcquire(t *testing.T) {
+	inner := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	store := &hookStore{inner: inner, acquireErr: errors.New("lock store down")}
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	cfg.PayerAuthorizer = managedPayer
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, inner, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: time.Now().UnixMilli()}))
+	forged := voucherFields(channelId, "2000", eoaVoucherSignature(t, channelId, "1000", managedNetwork))
+	rpc := &managedRPC{}
+
+	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId),
+		voucherEnvelope(cfg, forged, ""), upfrontRequirements(auth.addr), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success || resp.ErrorReason != ErrVoucherSignatureInvalid || rpc.tryAggregate != 0 {
+		t.Fatalf("got %+v tryAggregate=%d", resp, rpc.tryAggregate)
+	}
+}
+
+func TestSettleManaged_UpfrontVoucherFreshInsufficientCachedBalanceRefreshesOnchain(t *testing.T) {
+	cases := []struct {
+		name           string
+		onchainBalance int64
+		wantSuccess    bool
+		wantReason     string
+		wantBalance    string
+		wantCharged    string
+	}{
+		{name: "topup succeeds", onchainBalance: 10000, wantSuccess: true, wantBalance: "10000", wantCharged: "2000"},
+		{name: "shortfall rejects", onchainBalance: 1500, wantSuccess: false, wantReason: ErrMaxClaimableExceedsBal, wantBalance: "1500", wantCharged: "1000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+			auth := managedAuthorizer()
+			cfg := managedConfig(auth.addr, "00")
+			cfg.PayerAuthorizer = managedPayer
+			channelId := mustChannelId(t, cfg)
+			seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+				Balance:                 "1500",
+				ChargedCumulativeAmount: "1000",
+				OnchainSyncedAt:         time.Now().UnixMilli() - 1_000,
+			}))
+			sig := eoaVoucherSignature(t, channelId, "2000", managedNetwork)
+			rpc := &managedRPC{balance: bigInt(tc.onchainBalance)}
+			deps := boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId)
+
+			resp, err := SettleManaged(context.Background(), deps,
+				voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), upfrontRequirements(auth.addr), nil, nil)
+			if err != nil || resp.Success != tc.wantSuccess || resp.ErrorReason != tc.wantReason {
+				t.Fatalf("got %+v %v, want success=%v reason=%q", resp, err, tc.wantSuccess, tc.wantReason)
+			}
+			got, _ := store.Get(context.Background(), channelId)
+			if rpc.tryAggregate == 0 || got.Balance != tc.wantBalance || got.ChargedCumulativeAmount != tc.wantCharged {
+				t.Fatalf("tryAggregate=%d stored=%+v", rpc.tryAggregate, got)
+			}
+		})
+	}
+}
+
+func TestSettleManaged_UpfrontVoucherFreshBelowClaimedRejectsWithoutRPC(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	cfg.PayerAuthorizer = managedPayer
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+		Balance:                 "10000",
+		TotalClaimed:            "5000",
+		ChargedCumulativeAmount: "5000",
+		SignedMaxClaimable:      "5000",
+		OnchainSyncedAt:         time.Now().UnixMilli(),
+	}))
+	sig := eoaVoucherSignature(t, channelId, "2000", managedNetwork)
+	rpc := &managedRPC{}
+	deps := boundManagedDeps(t, store, store, auth, newManagedSigner(t, rpc), channelId)
+
+	resp, err := SettleManaged(context.Background(), deps,
+		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), upfrontRequirements(auth.addr), nil, nil)
+	if err != nil || resp.Success || resp.ErrorReason != ErrMaxClaimableTooLow {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrMaxClaimableTooLow)
+	}
+	if rpc.tryAggregate != 0 {
+		t.Fatalf("tryAggregate = %d, want 0", rpc.tryAggregate)
+	}
+	if extraString(extraMap(resp, "channelState"), "chargedCumulativeAmount") != "5000" ||
+		extraString(extraMap(resp, "voucherState"), "signedMaxClaimable") != "5000" {
+		t.Fatalf("extra = %+v, want stored channelState and voucherState", resp.Extra)
 	}
 }
 
