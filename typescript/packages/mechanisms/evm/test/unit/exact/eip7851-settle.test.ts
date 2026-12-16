@@ -40,19 +40,34 @@ function revertError(decoded: string): Error {
 }
 
 /**
- * Settle where verify passed (the payer's ERC-1271 check accepts and simulation is off in
- * settle), and the broadcast then fails with the fixture cell's revert. settleCode is the payer
- * code at settle time, which can differ from the code verify saw.
+ * Settle where the payer's code at settle time is settleCode, which can differ from the code
+ * verify saw, and the broadcast fails with the fixture cell's revert. erc1271 is the account's
+ * ERC-1271 answer for the presented signature: when it accepts and simulation is off in settle,
+ * verify passes and the broadcast failure is mapped; when it rejects, settle stops in verify.
  */
+
+/** Whether the payer's delegate accepts the presented signature over ERC-1271. */
+function erc1271Accepts(state: string, family: string): boolean {
+  if (state === "eip7702_0xef0100_delegate_ecdsa_1271") return true;
+  // The healthy row carries the new key's signature on the ERC-1271 capable paths.
+  if (state === "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271") {
+    return family === "eip3009_usdc_style";
+  }
+  return false;
+}
 async function settleReason(
   settleCode: string,
   cell: { settled: boolean; revertDecoded: string },
   simulationAlsoFails = true,
+  erc1271 = true,
 ): Promise<string | undefined> {
   const signer = {
     getAddresses: () => ["0x742D35CC6634c0532925A3b844BC9E7595F0BEb0"],
     readContract: vi.fn(async (args: { functionName?: string }) => {
-      if (args?.functionName === "isValidSignature") return "0x1626ba7e";
+      if (args?.functionName === "isValidSignature") {
+        if (erc1271) return "0x1626ba7e";
+        throw new Error("execution reverted");
+      }
       if (
         args?.functionName === "transferWithAuthorization" &&
         simulationAlsoFails &&
@@ -114,10 +129,19 @@ describe("settle: EIP-7851 payer mapping against the #4741 fixture", () => {
       const row = rows[state];
       const cell = row.families[family];
       it(`${state} / ${family}: payer migrated between verify and settle`, async () => {
-        // verify saw a plain EOA, settle sees the 0xef0101 marker
-        const reason = await settleReason(row.accountCode, cell);
-        if (cell.settled) expect(reason).not.toBe(Errors.ErrPayerEcdsaDisabled);
-        else expect(reason).toBe(Errors.ErrPayerEcdsaDisabled);
+        // verify saw a plain EOA, settle sees the 0xef0101 marker. Split by the account's own
+        // ERC-1271 answer: rejected or reverted is ECDSA disabled, accepted is the scheme
+        // limitation.
+        const accepts = erc1271Accepts(state, family);
+        const reason = await settleReason(row.accountCode, cell, true, accepts);
+        if (cell.settled) {
+          expect(reason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+          expect(reason).not.toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
+        } else {
+          expect(reason).toBe(
+            accepts ? Errors.ErrPayerValidatedSchemeNoErc1271 : Errors.ErrPayerEcdsaDisabled,
+          );
+        }
       });
     }
   }
@@ -132,8 +156,30 @@ describe("settle: EIP-7851 payer mapping against the #4741 fixture", () => {
       it(`${state} / ${family}: never reported as ECDSA disabled`, async () => {
         const reason = await settleReason(row.accountCode, cell);
         expect(reason).not.toBe(Errors.ErrPayerEcdsaDisabled);
-        if (cell.settled) expect(reason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+        expect(reason).not.toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
       });
     }
   }
+});
+
+// In the fixture the healthy 0xef0101 row carries the old key's signature on the ECDSA only
+// family, which its delegate (checking the new key) refuses. Here the same delegate gets the new
+// key's signature, which it accepts over ERC-1271, while the broadcast to an ECDSA only token
+// fails with ECDSAInvalidSignature().
+describe("settle: healthy 0xef0101 delegate with the new key's signature", () => {
+  const healthy = fixture.devnetResults.find(
+    r => r.state === "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271",
+  )!;
+  const rejected = { settled: false, revertDecoded: "ECDSAInvalidSignature()" };
+
+  it("account accepts, ECDSA only token rejects: scheme limitation, never ECDSA disabled", async () => {
+    const reason = await settleReason(healthy.accountCode, rejected, true, true);
+    expect(reason).toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
+    expect(reason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+  });
+
+  it("account refuses the presented signature: ECDSA disabled", async () => {
+    const reason = await settleReason(healthy.accountCode, rejected, true, false);
+    expect(reason).toBe(Errors.ErrPayerEcdsaDisabled);
+  });
 });

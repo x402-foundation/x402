@@ -664,7 +664,42 @@ export async function settleEIP3009(
           address: getAddress(eip3009Payload.authorization.from),
         });
         if (isEip7851Code(payerCode)) {
-          errorReason = Errors.ErrPayerEcdsaDisabled;
+          // Split by the account's own ERC-1271 answer for the presented signature, as verify
+          // does: accepted means the delegate is not refusing it, so a token that rejects
+          // through ecrecover is a scheme limitation; rejected or a reverted call is ECDSA
+          // disabled. A failed check counts as not accepted.
+          let accountAccepts = false;
+          try {
+            accountAccepts = await verifyHashSignatureWithCode(
+              signer,
+              getAddress(eip3009Payload.authorization.from),
+              payerCode,
+              hashTypedData({
+                types: authorizationTypes,
+                primaryType: "TransferWithAuthorization" as const,
+                domain: {
+                  name: (requirements.extra?.name as string | undefined) ?? "",
+                  version: (requirements.extra?.version as string | undefined) ?? "",
+                  chainId: getEvmChainId(requirements.network),
+                  verifyingContract: getAddress(requirements.asset),
+                },
+                message: {
+                  from: getAddress(eip3009Payload.authorization.from),
+                  to: getAddress(eip3009Payload.authorization.to),
+                  value: BigInt(eip3009Payload.authorization.value),
+                  validAfter: BigInt(eip3009Payload.authorization.validAfter),
+                  validBefore: BigInt(eip3009Payload.authorization.validBefore),
+                  nonce: eip3009Payload.authorization.nonce,
+                },
+              }),
+              (settlePayload.signature ?? signature) as Hex,
+            );
+          } catch {
+            accountAccepts = false;
+          }
+          errorReason = accountAccepts
+            ? Errors.ErrPayerValidatedSchemeNoErc1271
+            : Errors.ErrPayerEcdsaDisabled;
         }
       } catch {
         // keep the mapped reason
