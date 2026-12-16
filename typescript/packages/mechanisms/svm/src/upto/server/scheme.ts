@@ -58,6 +58,7 @@ export class UptoSvmScheme implements SchemeNetworkServer {
   } as const satisfies Record<string, PaymentFlowConfig>;
   /** Blockhash/slot hints regenerated per PaymentRequired; omitted from accepted-echo matching. */
   readonly dynamicExtraFields = ["recentBlockhash", "lastValidBlockHeight", "recentSlot"];
+  readonly supportsSettlementOverrides = true;
   private moneyParsers: MoneyParser[] = [];
   private readonly receiverAuthorizerSigner: MessagePartialSigner | undefined;
   private readonly withdrawDelay: number | undefined;
