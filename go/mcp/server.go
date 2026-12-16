@@ -148,7 +148,9 @@ func (w *PaymentWrapper) Wrap(handler ToolHandler) ToolHandler {
 		// SkipHandler: bypass the tool, settle inline, do not create a cancel dispatcher.
 		if verifyResp.SkipHandler != nil {
 			skipResult := createSkipHandlerResult(verifyResp.SkipHandler.Body)
-			return w.settlePaymentResult(ctx, hookCtx, payload, requirements, declaredExtensions, phases, skipResult, nil)
+			return w.settlePaymentResult(
+				ctx, hookCtx, payload, requirements, declaredExtensions, phases, skipResult, skipHandlerSettlementMode{},
+			)
 		}
 
 		var beforeHandlerSettlement *x402.CompletedSettlement
@@ -246,10 +248,31 @@ func (w *PaymentWrapper) Wrap(handler ToolHandler) ToolHandler {
 		}
 
 		return w.settlePaymentResult(
-			ctx, hookCtx, payload, requirements, declaredExtensions, phases, result, beforeHandlerSettlement,
+			ctx, hookCtx, payload, requirements, declaredExtensions, phases, result,
+			afterHandlerSettlementMode{beforeHandlerSettlement: beforeHandlerSettlement},
 		)
 	}
 }
+
+// settlementMode says why settlePaymentResult runs: a skipped handler or a
+// completed tool call.
+type settlementMode interface {
+	isSettlementMode()
+}
+
+// skipHandlerSettlementMode settles a SkipHandler directive. No settle ran
+// before it, so it always settles.
+type skipHandlerSettlementMode struct{}
+
+func (skipHandlerSettlementMode) isSettlementMode() {}
+
+// afterHandlerSettlementMode settles after a successful tool call, or echoes
+// beforeHandlerSettlement when the flow does not settle after the handler.
+type afterHandlerSettlementMode struct {
+	beforeHandlerSettlement *x402.CompletedSettlement
+}
+
+func (afterHandlerSettlementMode) isSettlementMode() {}
 
 // settlePaymentResult settles (or echoes before-handler settle) and attaches
 // payment-response meta. Used for successful tool results and SkipHandler.
@@ -261,34 +284,54 @@ func (w *PaymentWrapper) settlePaymentResult(
 	declaredExtensions map[string]interface{},
 	phases x402.PaymentFlowPhases,
 	result *mcp.CallToolResult,
-	beforeHandlerSettlement *x402.CompletedSettlement,
+	mode settlementMode,
 ) (*mcp.CallToolResult, error) {
 	if result == nil {
 		result = &mcp.CallToolResult{}
 	}
 
-	var settleResp *x402.SettleResponse
-	if !phases.SettleAfterHandler {
-		if beforeHandlerSettlement != nil {
-			settleResp = beforeHandlerSettlement.Result
+	var settlePhase x402.SettlePhase
+	switch m := mode.(type) {
+	case skipHandlerSettlementMode:
+		settlePhase = x402.SettlePhaseBeforeHandler
+		if phases.SettleAfterHandler {
+			settlePhase = x402.SettlePhaseAfterHandler
 		}
-	} else {
-		var settleErr error
-		settleResp, settleErr = w.server.SettlePaymentWithExtensions(
-			ctx, payload, requirements, nil, declaredExtensions, x402.SettlePhaseAfterHandler,
-		)
-		if settleErr != nil {
-			log.Printf("[x402] MCP settlement error: %v", settleErr)
-			return w.settlementFailedResult(hookCtx.ToolName, "Settlement failed"), nil
+	case afterHandlerSettlementMode:
+		if !phases.SettleAfterHandler {
+			if m.beforeHandlerSettlement == nil || m.beforeHandlerSettlement.Result == nil {
+				return result, nil
+			}
+			return w.attachSettlement(hookCtx, result, m.beforeHandlerSettlement.Result), nil
 		}
-		if !settleResp.Success {
-			return w.settlementFailedResultWithReceipt(
-				hookCtx.ToolName, fmt.Sprintf("Settlement failed: %s", settleResp.ErrorReason), settleResp), nil
-		}
+		settlePhase = x402.SettlePhaseAfterHandler
+	default:
+		panic(fmt.Sprintf("unhandled settlement mode: %T", mode))
 	}
 
+	settleResp, settleErr := w.server.SettlePaymentWithExtensions(
+		ctx, payload, requirements, nil, declaredExtensions, settlePhase,
+	)
+	if settleErr != nil {
+		log.Printf("[x402] MCP settlement error: %v", settleErr)
+		return w.settlementFailedResult(hookCtx.ToolName, "Settlement failed"), nil
+	}
+	if !settleResp.Success {
+		return w.settlementFailedResultWithReceipt(
+			hookCtx.ToolName, fmt.Sprintf("Settlement failed: %s", settleResp.ErrorReason), settleResp), nil
+	}
+	return w.attachSettlement(hookCtx, result, settleResp), nil
+}
+
+// attachSettlement runs OnAfterSettlement and attaches settleResp as
+// payment-response meta.
+func (w *PaymentWrapper) attachSettlement(
+	hookCtx ServerHookContext,
+	result *mcp.CallToolResult,
+	settleResp *x402.SettleResponse,
+) *mcp.CallToolResult {
 	// OnAfterSettlement hook
-	if settleResp != nil && w.config.Hooks != nil && w.config.Hooks.OnAfterSettlement != nil {
+	if w.config.Hooks != nil && w.config.Hooks.OnAfterSettlement != nil {
 		settlementCtx := SettlementContext{
 			ServerHookContext: hookCtx,
 			Settlement:        *settleResp,
@@ -296,14 +339,11 @@ func (w *PaymentWrapper) settlePaymentResult(
 		_ = (*w.config.Hooks.OnAfterSettlement)(settlementCtx) // Non-fatal
 	}
 
-	if settleResp != nil {
-		if result.Meta == nil {
-			result.Meta = mcp.Meta{}
-		}
-		result.Meta[PaymentResponseMetaKey] = settleResp
+	if result.Meta == nil {
+		result.Meta = mcp.Meta{}
 	}
-
-	return result, nil
+	result.Meta[PaymentResponseMetaKey] = settleResp
+	return result
 }
 
 // createSkipHandlerResult builds a tool result from the verifier's SkipHandler body.

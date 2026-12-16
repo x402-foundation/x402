@@ -139,6 +139,7 @@ const (
 	ErrRefundAmountInvalid           = batchsettlement.ErrRefundAmountInvalid
 	ErrMissingChannel                = batchsettlement.ErrMissingChannel
 	ErrChargeExceedsSignedCumulative = batchsettlement.ErrChargeExceedsSignedCumulative
+	ErrChargeNotRevertible           = batchsettlement.ErrChargeNotRevertible
 	// ErrDelegatedSettleUnauthenticated rejects a delegated verify or settle whose caller
 	// identity is missing, unbound when required, or different from the channel binding.
 	ErrDelegatedSettleUnauthenticated = "invalid_batch_settlement_evm_delegated_settle_unauthenticated"

@@ -168,6 +168,84 @@ func TestBeforeVerifyHook_Continue(t *testing.T) {
 	}
 }
 
+func TestBeforeVerifyHook_RequireVerifyUnderUpfront(t *testing.T) {
+	requireVerify := func(VerifyContext) (*BeforeHookResult, error) {
+		return &BeforeHookResult{RequireVerify: true}, nil
+	}
+	abort := func(VerifyContext) (*BeforeHookResult, error) {
+		return &BeforeHookResult{Abort: true, Reason: "verify_denied"}, nil
+	}
+	skip := func(VerifyContext) (*BeforeHookResult, error) {
+		return &BeforeHookResult{Skip: true, SkipVerifyResult: &VerifyResponse{IsValid: true, Payer: "0xlocal"}}, nil
+	}
+	abortAndRequire := func(VerifyContext) (*BeforeHookResult, error) {
+		return &BeforeHookResult{Abort: true, Reason: "verify_denied", RequireVerify: true}, nil
+	}
+	cases := []struct {
+		name            string
+		hooks           []BeforeVerifyHook
+		wantVerifyCalls int
+		wantAfterVerify bool
+		wantPayer       string
+		wantReason      string
+	}{
+		{name: "upfront skips verify by default"},
+		{name: "require verify runs verify and afterVerify", hooks: []BeforeVerifyHook{requireVerify}, wantVerifyCalls: 1, wantAfterVerify: true, wantPayer: "0xfacilitator"},
+		{name: "later abort wins over require verify", hooks: []BeforeVerifyHook{requireVerify, abort}, wantReason: "verify_denied"},
+		{name: "later skip wins over require verify", hooks: []BeforeVerifyHook{requireVerify, skip}, wantAfterVerify: true, wantPayer: "0xlocal"},
+		{name: "abort in the same result wins", hooks: []BeforeVerifyHook{abortAndRequire}, wantReason: "verify_denied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := Newx402ResourceServer()
+			server.Register("eip155:8453", &settleFailureScheme{
+				mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "exact"},
+				flow:                    PaymentFlowUpfront,
+			})
+			verifyCalls := 0
+			server.facilitatorClients[Network("eip155:8453")] = map[string]FacilitatorClient{
+				"exact": &mockFacilitatorClient{
+					verify: func(context.Context, []byte, []byte) (*VerifyResponse, error) {
+						verifyCalls++
+						return &VerifyResponse{IsValid: true, Payer: "0xfacilitator"}, nil
+					},
+				},
+			}
+			for _, hook := range tc.hooks {
+				server.OnBeforeVerify(hook)
+			}
+			afterVerifyCalled := false
+			server.OnAfterVerify(func(VerifyResultContext) (*AfterVerifyResult, error) {
+				afterVerifyCalled = true
+				return nil, nil
+			})
+
+			result, err := server.VerifyPayment(
+				context.Background(),
+				types.PaymentPayload{X402Version: 2, Payload: map[string]interface{}{}},
+				types.PaymentRequirements{Scheme: "exact", Network: "eip155:8453"},
+			)
+
+			if verifyCalls != tc.wantVerifyCalls {
+				t.Fatalf("facilitator verify calls = %d, want %d", verifyCalls, tc.wantVerifyCalls)
+			}
+			if afterVerifyCalled != tc.wantAfterVerify {
+				t.Fatalf("afterVerify called = %v, want %v", afterVerifyCalled, tc.wantAfterVerify)
+			}
+			if tc.wantReason != "" {
+				ve := &VerifyError{}
+				if !errors.As(err, &ve) || ve.InvalidReason != tc.wantReason {
+					t.Fatalf("err = %v, want VerifyError %q", err, tc.wantReason)
+				}
+				return
+			}
+			if err != nil || result == nil || !result.IsValid || result.Payer != tc.wantPayer {
+				t.Fatalf("result = %+v, err = %v, want valid payer %q", result, err, tc.wantPayer)
+			}
+		})
+	}
+}
+
 // Test AfterVerify hook
 func TestAfterVerifyHook(t *testing.T) {
 	var capturedResult *VerifyResponse

@@ -1665,3 +1665,103 @@ func TestManagedRefundAuthorizerSigner(t *testing.T) {
 		t.Fatal("managed mode should expose refund signer only")
 	}
 }
+
+func upfrontManagedReqs() stubRequirements {
+	reqs := managedReqs()
+	reqs.extra["paymentFlow"] = string(x402.PaymentFlowUpfront)
+	return reqs
+}
+
+func upfrontManagedCancelContext(payload x402.PaymentPayloadView, settledPhases []x402.SettlePhase) x402.VerifiedPaymentCanceledContext {
+	return x402.VerifiedPaymentCanceledContext{
+		SettleContext: x402.SettleContext{
+			Payload:      payload,
+			Requirements: upfrontManagedReqs(),
+			Phase:        x402.SettlePhaseCancel,
+		},
+		Reason:        x402.CancellationReasonHandlerFailed,
+		SettledPhases: settledPhases,
+	}
+}
+
+func TestManagedBeforeVerify_UpfrontRequiresVerifyOnlyForRefund(t *testing.T) {
+	s := buildManagedServer(t, nil, false)
+	id := testChannelId(t)
+	cases := []struct {
+		name string
+		raw  map[string]interface{}
+		reqs stubRequirements
+		want bool
+	}{
+		{name: "upfront refund", raw: refundPayload(id, "1000", "0xdeadbeef"), reqs: upfrontManagedReqs(), want: true},
+		{name: "upfront voucher", raw: voucherPayload(id, "2000", "0xdeadbeef"), reqs: upfrontManagedReqs(), want: false},
+		{name: "upfront deposit", raw: depositPayloadFor(id, "2000", "0xdeadbeef"), reqs: upfrontManagedReqs(), want: false},
+		{name: "authorization refund", raw: refundPayload(id, "1000", "0xdeadbeef"), reqs: managedReqs(), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := handleManagedBeforeVerify(s, x402.VerifyContext{Payload: managedPayload(tc.raw), Requirements: tc.reqs})
+			if err != nil || (res != nil && (res.Abort || res.Skip)) {
+				t.Fatalf("got %+v err=%v", res, err)
+			}
+			if got := res != nil && res.RequireVerify; got != tc.want {
+				t.Fatalf("RequireVerify = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestManagedSettleOnCancel_UpfrontSettlesWithoutPendingId(t *testing.T) {
+	s := buildManagedServer(t, nil, false)
+	id := testChannelId(t)
+	payload := managedPayload(voucherPayload(id, "2000", "0xdeadbeef"))
+
+	req, err := s.SettleOnCancel(upfrontManagedCancelContext(payload, []x402.SettlePhase{x402.SettlePhaseBeforeHandler}))
+	if err != nil || req == nil || req.Amount != "0" || req.Extra["paymentFlow"] != string(x402.PaymentFlowUpfront) {
+		t.Fatalf("got %+v err=%v, want zero-amount upfront requirements", req, err)
+	}
+	enrichment, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
+		Payload: payload, Requirements: upfrontManagedReqs(), Phase: x402.SettlePhaseCancel,
+	})
+	if err != nil || len(enrichment) != 1 || enrichment["cancel"] != true {
+		t.Fatalf("enrichment = %+v err=%v, want cancel without pendingId", enrichment, err)
+	}
+
+	if req, err := s.SettleOnCancel(upfrontManagedCancelContext(payload, nil)); err != nil || req != nil {
+		t.Fatalf("without a before-handler settle got %+v err=%v, want nothing to settle", req, err)
+	}
+}
+
+func TestManagedAfterSettle_UpfrontCancelMovesReplicaWatermarkDown(t *testing.T) {
+	store := NewInMemoryChannelStorage()
+	s := buildManagedServer(t, store, false)
+	id := testChannelId(t)
+	seedStore(t, store, id, &ChannelSession{
+		ChannelId: id, ChannelConfig: testConfig(), ChargedCumulativeAmount: "2000",
+		SignedMaxClaimable: "2000", Signature: "0xdeadbeef", Balance: "10000", Network: "eip155:8453",
+	})
+	if err := handleManagedAfterSettle(s, x402.SettleResultContext{
+		SettleContext: x402.SettleContext{
+			Payload:      managedPayload(voucherPayload(id, "2000", "0xdeadbeef")),
+			Requirements: upfrontManagedReqs(),
+			Phase:        x402.SettlePhaseCancel,
+		},
+		Result: &x402.SettleResponse{
+			Success: true,
+			Extra: map[string]interface{}{
+				"chargedAmount": "0",
+				"channelState": map[string]interface{}{
+					"channelId": id, "balance": "10000", "totalClaimed": "0", "chargedCumulativeAmount": "1000",
+					"withdrawRequestedAt": 0, "refundNonce": "0",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	got, _ := store.Get(context.Background(), id)
+	if got == nil || got.ChargedCumulativeAmount != "1000" || got.SignedMaxClaimable != "2000" ||
+		got.Signature != "0xdeadbeef" || got.Balance != "10000" || got.Network != "eip155:8453" {
+		t.Fatalf("got %+v, want the replica watermark rolled back to 1000", got)
+	}
+}

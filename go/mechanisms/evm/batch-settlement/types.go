@@ -186,6 +186,8 @@ type BatchSettlementPaymentRequirementsExtra struct {
 	AssetTransferMethod string `json:"assetTransferMethod,omitempty"` // "eip3009" or "permit2"
 	// VoucherManager is "server" or "facilitator". Omitted means "server".
 	VoucherManager string `json:"voucherManager,omitempty"`
+	// PaymentFlow is "authorization" or "upfront" (fixed price only). Omitted means "authorization".
+	PaymentFlow string `json:"paymentFlow,omitempty"`
 	// RefundAuthorizer is the server-owned EOA that consents to cooperative refunds. Set only
 	// when VoucherManager is "facilitator" and the server signs refunds with its own key; it
 	// is then packed into the channel salt. Omitted when the server relies on the

@@ -29,7 +29,28 @@ type BatchSettlementRequestContext struct {
 	ReservationCommitted   *bool
 	CorrectiveChannelState *batchsettlement.BatchSettlementChannelStateExtra
 	CorrectiveVoucherState *batchsettlement.BatchSettlementVoucherStateExtra
+	CommittedBeforeHandler CommittedBeforeHandlerCharge
 }
+
+// CommittedBeforeHandlerCharge is the charge an upfront settle committed before
+// the handler, kept until a cancel can roll it back: CommittedBeforeHandlerVoucher
+// or CommittedBeforeHandlerDeposit.
+type CommittedBeforeHandlerCharge interface {
+	committedBeforeHandlerCharge()
+}
+
+// CommittedBeforeHandlerVoucher is a voucher charge committed offchain.
+type CommittedBeforeHandlerVoucher struct{}
+
+// CommittedBeforeHandlerDeposit is a deposit charge. Its funds moved onchain, so
+// the cancel receipt echoes the deposit transaction and amount.
+type CommittedBeforeHandlerDeposit struct {
+	Transaction string
+	Amount      string
+}
+
+func (CommittedBeforeHandlerVoucher) committedBeforeHandlerCharge() {}
+func (CommittedBeforeHandlerDeposit) committedBeforeHandlerCharge() {}
 
 const requestContextGrace = 10 * time.Second
 
@@ -312,6 +333,9 @@ func (s *BatchSettlementEvmScheme) MergeRequestContext(
 	if partial.CorrectiveVoucherState != nil {
 		merged.CorrectiveVoucherState = partial.CorrectiveVoucherState
 	}
+	if partial.CommittedBeforeHandler != nil {
+		merged.CommittedBeforeHandler = partial.CommittedBeforeHandler
+	}
 	s.requestContexts[key] = &requestContextEntry{rc: &merged, expiresAt: expiresAt}
 }
 
@@ -376,6 +400,22 @@ func (s *BatchSettlementEvmScheme) TakeChannelSnapshot(payload any) *ChannelSess
 		return nil
 	}
 	return rc.ChannelSnapshot
+}
+
+// ClearChannelSnapshot drops the channel snapshot for a payload and keeps the
+// rest of its request context.
+func (s *BatchSettlementEvmScheme) ClearChannelSnapshot(payload any) {
+	key := requestContextKey(payload)
+	if key == "" {
+		return
+	}
+	s.requestContextsMu.Lock()
+	defer s.requestContextsMu.Unlock()
+	if entry := s.requestContexts[key]; entry != nil {
+		next := *entry.rc
+		next.ChannelSnapshot = nil
+		entry.rc = &next
+	}
 }
 
 // ReleasePendingRequest releases this request's admission lock without
@@ -491,20 +531,54 @@ func handleVerifiedPaymentCanceled(s *BatchSettlementEvmScheme, ctx x402.Verifie
 		ctx.Reason != x402.CancellationReasonSettlementPreflightFailed {
 		return nil
 	}
+	// The cancel settle rolls the upfront charge back in BeforeSettle, which needs this request context.
+	if cancelsBeforeHandlerCharge(ctx) {
+		return nil
+	}
 	return s.ClearPendingRequest(ctx.Payload)
 }
 
-// SettleOnCancel settles a cancel so the facilitator can drop the admission lock.
-// Self-managed cleanup stays on OnVerifiedPaymentCanceled.
+// SettleOnCancel returns zero-amount requirements when a cancel settle is needed.
+// Facilitator-managed: the facilitator drops the admission lock or, after an
+// upfront before-handler settle, rolls back the committed charge. Self-managed:
+// only an upfront charge rollback settles, locally in BeforeSettle; other cleanup
+// stays on OnVerifiedPaymentCanceled.
 func (s *BatchSettlementEvmScheme) SettleOnCancel(ctx x402.VerifiedPaymentCanceledContext) (*types.PaymentRequirements, error) {
 	switch s.configuredMode {
 	case VoucherStoreModeFacilitator:
 		return handleManagedSettleOnCancel(s, ctx)
 	case VoucherStoreModeSelf:
+		if cancelsBeforeHandlerCharge(ctx) {
+			return zeroAmountRequirements(ctx.Requirements), nil
+		}
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("unhandled voucher store mode: %s", s.configuredMode)
 	}
+}
+
+// cancelsBeforeHandlerCharge reports whether a cancel must roll back the charge an
+// upfront settle committed before the handler. Refunds skip the handler, so they
+// never commit a charge to roll back.
+func cancelsBeforeHandlerCharge(ctx x402.VerifiedPaymentCanceledContext) bool {
+	if !x402.SettledPhasesContain(ctx.SettledPhases, x402.SettlePhaseBeforeHandler) {
+		return false
+	}
+	if ctx.Reason != x402.CancellationReasonHandlerFailed && ctx.Reason != x402.CancellationReasonHandlerThrew {
+		return false
+	}
+	if ctx.Payload == nil {
+		return false
+	}
+	raw := ctx.Payload.GetPayload()
+	return batchsettlement.IsBatchedPayload(raw) && !batchsettlement.IsRefundPayload(raw)
+}
+
+// zeroAmountRequirements copies requirements for a cancel settle that charges nothing.
+func zeroAmountRequirements(requirements x402.PaymentRequirementsView) *types.PaymentRequirements {
+	req := paymentRequirementsFromView(requirements)
+	req.Amount = "0"
+	return &req
 }
 
 // extractChannelIdFromPayload pulls voucher.channelId from a deposit/voucher/refund payload map.
@@ -532,13 +606,13 @@ func (s *BatchSettlementEvmScheme) DefaultAssetTransferMethod() string {
 
 // PaymentFlows returns ATM-keyed payment flow support for batch-settlement EVM.
 func (s *BatchSettlementEvmScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
-	auth := x402.PaymentFlowConfig{
-		Supported: []x402.PaymentFlowName{x402.PaymentFlowAuthorization},
+	flows := x402.PaymentFlowConfig{
+		Supported: []x402.PaymentFlowName{x402.PaymentFlowAuthorization, x402.PaymentFlowUpfront},
 		Default:   x402.PaymentFlowAuthorization,
 	}
 	return map[string]x402.PaymentFlowConfig{
-		string(evm.AssetTransferMethodEIP3009): auth,
-		string(evm.AssetTransferMethodPermit2): auth,
+		string(evm.AssetTransferMethodEIP3009): flows,
+		string(evm.AssetTransferMethodPermit2): flows,
 	}
 }
 

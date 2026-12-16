@@ -940,7 +940,8 @@ func MarshalSettlementOverrides(overrides *x402.SettlementOverrides) string {
 //
 // beforeHandlerSettlement is the before-handler settle from ProcessHTTPRequest
 // (for PAYMENT-RESPONSE echo when the flow does not settle after the handler).
-// Empty phase derives from the payment flow (after-handler settle path).
+// Empty phase derives from the payment flow (after-handler settle path). For a
+// SkipHandler directive, pass SkipHandlerSettlePhase.
 func (s *x402HTTPResourceServer) ProcessSettlement(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -1056,6 +1057,23 @@ func (s *x402HTTPResourceServer) ProcessSettlement(
 		SettleResponse: settleResult,
 		Requirements:   requirements,
 	}
+}
+
+// SkipHandlerSettlePhase returns the phase for the inline settle of a SkipHandler
+// directive. Flows that do not settle after the handler (upfront) settle it
+// before-handler; otherwise ProcessSettlement would treat it as an echo and
+// skip the settle. A flow resolution error falls back to after-handler so
+// ProcessSettlement reports it.
+func (s *x402HTTPResourceServer) SkipHandlerSettlePhase(requirements types.PaymentRequirements) x402.SettlePhase {
+	flow, err := s.GetPaymentFlow(requirements)
+	if err != nil {
+		return x402.SettlePhaseAfterHandler
+	}
+	phases, err := x402.ResolvePaymentFlowPhases(flow)
+	if err != nil || phases.SettleAfterHandler {
+		return x402.SettlePhaseAfterHandler
+	}
+	return x402.SettlePhaseBeforeHandler
 }
 
 // CreateCompletedSettlementHeaders returns headers for echoing a completed

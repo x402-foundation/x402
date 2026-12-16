@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -366,6 +367,10 @@ func handleBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyContext) (*x
 		VerifyStartedAt: now,
 	})
 
+	// Under upfront, /verify runs only for a refund or a voucher that cannot be
+	// verified locally (self-managed /settle never checks vouchers). A deposit
+	// settles before the handler without it.
+	isUpfront := isUpfrontRequirements(ctx.Requirements.GetExtra())
 	if batchsettlement.IsVoucherPayload(payload) {
 		localResult := s.evaluateVoucherAgainstCachedState(ctx.Requirements, payload, channelSnapshot, now)
 		if localResult != nil {
@@ -379,8 +384,20 @@ func handleBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyContext) (*x
 				SkipVerifyResult: localResult,
 			}, nil
 		}
+		if isUpfront {
+			return &x402.BeforeHookResult{RequireVerify: true}, nil
+		}
+	}
+	if isZeroCharge && isUpfront {
+		return &x402.BeforeHookResult{RequireVerify: true}, nil
 	}
 	return nil, nil
+}
+
+// isUpfrontRequirements reports whether requirements select the upfront payment flow.
+func isUpfrontRequirements(extra map[string]interface{}) bool {
+	flow, _ := extra["paymentFlow"].(string)
+	return flow == string(x402.PaymentFlowUpfront)
 }
 
 // evaluateVoucherAgainstCachedState returns a successful VerifyResponse when the
@@ -718,7 +735,8 @@ func (s *BatchSettlementEvmScheme) OnVerifyFailureHook() x402.OnVerifyFailureHoo
 //   - Returns a Skip result so onchain settlement is NOT triggered
 //
 // Refund and deposit payloads pass through to facilitator settlement; their
-// durable rows update in AfterSettleHook.
+// durable rows update in AfterSettleHook. A cancel settle rolls back an upfront
+// voucher or deposit charge locally.
 func (s *BatchSettlementEvmScheme) BeforeSettleHook() x402.BeforeSettleHook {
 	return func(ctx x402.SettleContext) (*x402.BeforeHookResult, error) {
 		if ctx.Requirements.GetScheme() != batchsettlement.SchemeBatched {
@@ -736,6 +754,13 @@ func (s *BatchSettlementEvmScheme) BeforeSettleHook() x402.BeforeSettleHook {
 
 func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x402.BeforeHookResult, error) {
 	payload := ctx.Payload.GetPayload()
+
+	if ctx.Phase == x402.SettlePhaseCancel {
+		if batchsettlement.IsVoucherPayload(payload) || batchsettlement.IsDepositPayload(payload) {
+			return revertBeforeHandlerCharge(s, ctx, payload)
+		}
+		return nil, nil
+	}
 
 	// Deposit and refund payloads pass through to the facilitator. Server-
 	// owned enrichment for refunds (claims + authorizer signatures) lives
@@ -839,6 +864,11 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 			Message: "Charged amount does not match the verified watermark",
 		}, nil
 	case storage.CommitCommitted:
+		if ctx.Phase == x402.SettlePhaseBeforeHandler {
+			s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{
+				CommittedBeforeHandler: CommittedBeforeHandlerVoucher{},
+			}, requestContextTtl(ctx.Requirements.GetMaxTimeoutSeconds()))
+		}
 		charged := outcome.Current.ChargedCumulativeAmount
 		reqAmount := ctx.Requirements.GetAmount()
 		skipExtra := storage.PaymentResponseExtra(
@@ -864,6 +894,108 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 			Message: "Concurrent request modified channel state",
 		}, nil
 	}
+}
+
+// revertBeforeHandlerCharge rolls back the upfront charge this payload committed
+// before the handler. The decrement is the fixed price the client accepted. A
+// deposit's onchain escrow stays, so its receipt echoes the deposit transaction
+// and amount with chargedAmount "0".
+func revertBeforeHandlerCharge(s *BatchSettlementEvmScheme, ctx x402.SettleContext, payload map[string]interface{}) (*x402.BeforeHookResult, error) {
+	rc := s.TakeRequestContext(ctx.Payload)
+	notRevertible := &x402.BeforeHookResult{
+		Abort:   true,
+		Reason:  batchsettlement.ErrChargeNotRevertible,
+		Message: "Committed voucher charge can no longer be reverted",
+	}
+	voucher, _ := payload["voucher"].(map[string]interface{})
+	channelId, _ := voucher["channelId"].(string)
+	maxClaimable, _ := voucher["maxClaimableAmount"].(string)
+	signature, _ := voucher["signature"].(string)
+	acceptedAmount := acceptedAmountOf(ctx)
+	if !isDecimalUint(maxClaimable) || !isDecimalUint(acceptedAmount) {
+		return notRevertible, nil
+	}
+
+	expectedCommitted := bigOrZero(maxClaimable)
+	outcome, err := storage.RevertVoucherCharge(ctx.Ctx, s.storage, channelId, storage.RevertVoucherChargeInput[*ChannelSession]{
+		ExpectedCommitted:  expectedCommitted,
+		PreChargeWatermark: new(big.Int).Sub(expectedCommitted, bigOrZero(acceptedAmount)),
+		Signature:          signature,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	switch res := outcome.(type) {
+	case storage.RevertReverted[*ChannelSession]:
+		var committed CommittedBeforeHandlerCharge
+		if rc != nil {
+			committed = rc.CommittedBeforeHandler
+		}
+		transaction, amount := cancelReceiptFunds(committed, payload)
+		zeroCharged := "0"
+		extra := storage.PaymentResponseExtra(
+			storage.ChannelStateExtra(res.Current, &res.Current.ChargedCumulativeAmount),
+			&zeroCharged,
+			nil,
+		)
+		return &x402.BeforeHookResult{
+			Skip: true,
+			SkipResult: &x402.SettleResponse{
+				Success:     true,
+				Payer:       strings.ToLower(res.Previous.ChannelConfig.Payer),
+				Transaction: transaction,
+				Network:     x402.Network(ctx.Requirements.GetNetwork()),
+				Amount:      amount,
+				Extra:       extra.ToMap(),
+			},
+		}, nil
+	case storage.RevertNotRevertible[*ChannelSession], storage.RevertConflict[*ChannelSession]:
+		return notRevertible, nil
+	default:
+		panic(fmt.Sprintf("unhandled revert outcome: %T", outcome))
+	}
+}
+
+// cancelReceiptFunds resolves the funds a cancel receipt echoes for a rolled-back
+// before-handler charge. Without a recorded charge a deposit still echoes its amount.
+func cancelReceiptFunds(committed CommittedBeforeHandlerCharge, payload map[string]interface{}) (transaction, amount string) {
+	switch c := committed.(type) {
+	case CommittedBeforeHandlerDeposit:
+		return c.Transaction, c.Amount
+	case CommittedBeforeHandlerVoucher:
+		return "", ""
+	case nil:
+		if !batchsettlement.IsDepositPayload(payload) {
+			return "", ""
+		}
+		deposit, _ := payload["deposit"].(map[string]interface{})
+		depositAmount, _ := deposit["amount"].(string)
+		return "", depositAmount
+	default:
+		panic(fmt.Sprintf("unhandled committed charge: %T", committed))
+	}
+}
+
+// acceptedAmountOf reads payload.accepted.amount, which the payload view does not expose.
+func acceptedAmountOf(ctx x402.SettleContext) string {
+	switch p := ctx.Payload.(type) {
+	case types.PaymentPayload:
+		return p.Accepted.Amount
+	case *types.PaymentPayload:
+		if p != nil {
+			return p.Accepted.Amount
+		}
+	}
+	var envelope struct {
+		Accepted struct {
+			Amount string `json:"amount"`
+		} `json:"accepted"`
+	}
+	if err := json.Unmarshal(ctx.PayloadBytes, &envelope); err != nil {
+		return ""
+	}
+	return envelope.Accepted.Amount
 }
 
 // OnSettleFailureHook releases a reservation when facilitator settlement fails.
@@ -1120,7 +1252,9 @@ func (s *BatchSettlementEvmScheme) AfterSettleHook() x402.AfterSettleHook {
 }
 
 func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext) error {
-	if ctx.Result == nil || !ctx.Result.Success {
+	// A cancel settle already rolled its charge back in BeforeSettle; applying the
+	// deposit again here would charge it twice.
+	if ctx.Result == nil || !ctx.Result.Success || ctx.Phase == x402.SettlePhaseCancel {
 		return nil
 	}
 
@@ -1170,6 +1304,20 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			if existing == nil && hold == admissionSelf {
 				existing = recovered
 			}
+			// An upfront deposit skips /verify, so a first deposit has no reserved row.
+			// Its charge base is the settled onchain totalClaimed.
+			if existing == nil && ctx.Phase == x402.SettlePhaseBeforeHandler && cs != nil && cs.balanceSet {
+				totalClaimed := "0"
+				if cs.claimedSet {
+					totalClaimed = cs.totalClaimed.String()
+				}
+				existing = &ChannelSession{
+					ChannelId:               normalizedId,
+					Balance:                 cs.balance.String(),
+					TotalClaimed:            totalClaimed,
+					ChargedCumulativeAmount: totalClaimed,
+				}
+			}
 			if existing == nil {
 				if current == nil {
 					missingRow = true
@@ -1202,6 +1350,18 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 			return x402.NewAfterSettleAbort(batchsettlement.ErrVoucherStoreUnavailable, updateErr.Error())
 		}
 		if updateRes.Status == ChannelUpdated && updateRes.Channel != nil {
+			if ctx.Phase == x402.SettlePhaseBeforeHandler {
+				depositAmount := ctx.Result.Amount
+				if depositAmount == "" {
+					depositAmount = dp.Deposit.Amount
+				}
+				s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{
+					CommittedBeforeHandler: CommittedBeforeHandlerDeposit{
+						Transaction: ctx.Result.Transaction,
+						Amount:      depositAmount,
+					},
+				}, requestContextTtl(ctx.Requirements.GetMaxTimeoutSeconds()))
+			}
 			s.RememberChannelSnapshot(ctx.Payload, updateRes.Channel)
 			return nil
 		}
@@ -1295,7 +1455,8 @@ func handleAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext
 // populated.
 //
 // The snapshot is set by EnrichSettlementPayload (refund) or by
-// AfterSettleHook (deposit) via RememberChannelSnapshot.
+// AfterSettleHook (deposit) via RememberChannelSnapshot. A charge committed
+// before the handler keeps its request context so a cancel can roll it back.
 func (s *BatchSettlementEvmScheme) EnrichSettlementResponse(ctx x402.SettleResultContext) (map[string]interface{}, error) {
 	if ctx.Requirements.GetScheme() != batchsettlement.SchemeBatched {
 		return nil, nil
@@ -1311,10 +1472,16 @@ func (s *BatchSettlementEvmScheme) EnrichSettlementResponse(ctx x402.SettleResul
 
 func handleEnrichSettlementResponse(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext) (map[string]interface{}, error) {
 	payload := ctx.Payload.GetPayload()
-	if batchsettlement.IsVoucherPayload(payload) {
+	if batchsettlement.IsVoucherPayload(payload) || ctx.Phase == x402.SettlePhaseCancel {
 		return nil, nil
 	}
-	channel := s.TakeChannelSnapshot(ctx.Payload)
+	var channel *ChannelSession
+	if rc := s.ReadRequestContext(ctx.Payload); rc != nil && rc.CommittedBeforeHandler != nil {
+		channel = rc.ChannelSnapshot
+		s.ClearChannelSnapshot(ctx.Payload)
+	} else {
+		channel = s.TakeChannelSnapshot(ctx.Payload)
+	}
 	if channel == nil {
 		return nil, nil
 	}

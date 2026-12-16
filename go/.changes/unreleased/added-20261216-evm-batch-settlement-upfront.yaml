@@ -1,0 +1,10 @@
+kind: added
+body: >-
+  EVM batch-settlement supports the upfront payment flow. Vouchers and deposits
+  settle before the handler, and only refunds or vouchers that cannot be
+  verified locally run /verify. A handler failure rolls back the committed
+  charge, and a deposit's receipt echoes its transaction. The facilitator-managed
+  /settle charges the accepted fixed price, rejects a stale deposit before
+  broadcast, and returns corrective channelState and voucherState on a
+  cumulative mismatch.
+time: 2026-12-16T12:00:00Z

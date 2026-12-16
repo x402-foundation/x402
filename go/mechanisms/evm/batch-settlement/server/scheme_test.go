@@ -805,3 +805,23 @@ func TestExtractChannelIdFromPayload(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestPaymentFlows_SupportsUpfrontWithAuthorizationDefault(t *testing.T) {
+	flows := NewBatchSettlementEvmScheme(testConfig().Receiver, nil).PaymentFlows()
+	for _, method := range []evm.AssetTransferMethod{evm.AssetTransferMethodEIP3009, evm.AssetTransferMethodPermit2} {
+		config, ok := flows[string(method)]
+		if !ok {
+			t.Fatalf("%s: missing payment flow config", method)
+		}
+		if config.Default != x402.PaymentFlowAuthorization {
+			t.Fatalf("%s: default = %q", method, config.Default)
+		}
+		supported := map[x402.PaymentFlowName]bool{}
+		for _, flow := range config.Supported {
+			supported[flow] = true
+		}
+		if len(config.Supported) != 2 || !supported[x402.PaymentFlowAuthorization] || !supported[x402.PaymentFlowUpfront] {
+			t.Fatalf("%s: supported = %v", method, config.Supported)
+		}
+	}
+}

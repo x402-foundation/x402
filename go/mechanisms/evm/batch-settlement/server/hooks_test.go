@@ -3398,3 +3398,295 @@ func TestResourceServer_DepositSettleFailsClosedOnPersistenceImplementationError
 		})
 	}
 }
+
+// upfrontFacilitator settles every call as a landed deposit and answers /verify
+// with verifyResult, counting both.
+type upfrontFacilitator struct {
+	depositSettleFacilitator
+	verifyResult *x402.VerifyResponse
+	verifies     int
+	settles      int
+}
+
+func (f *upfrontFacilitator) Verify(context.Context, []byte, []byte) (*x402.VerifyResponse, error) {
+	f.verifies++
+	if f.verifyResult == nil {
+		return nil, errors.New("verify is not expected")
+	}
+	return f.verifyResult, nil
+}
+
+func (f *upfrontFacilitator) Settle(ctx context.Context, payloadBytes, requirementsBytes []byte) (*x402.SettleResponse, error) {
+	f.settles++
+	return f.depositSettleFacilitator.Settle(ctx, payloadBytes, requirementsBytes)
+}
+
+func newUpfrontServer(t *testing.T, s *BatchSettlementEvmScheme, fac *upfrontFacilitator) *x402.X402ResourceServer {
+	t.Helper()
+	server := x402.Newx402ResourceServer(
+		x402.WithFacilitatorClient(fac),
+		x402.WithSchemeServer("eip155:8453", s),
+	)
+	if err := server.Initialize(context.Background()); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	return server
+}
+
+func upfrontRequest(raw map[string]interface{}, amount string) (types.PaymentPayload, types.PaymentRequirements) {
+	stub := batchedReqs()
+	stub.extra["paymentFlow"] = string(x402.PaymentFlowUpfront)
+	requirements := types.PaymentRequirements{
+		Scheme: stub.scheme, Network: stub.network, Asset: stub.asset, Amount: amount, PayTo: stub.payTo,
+		MaxTimeoutSeconds: 60, Extra: stub.extra,
+	}
+	return types.PaymentPayload{X402Version: 2, Accepted: requirements, Payload: raw}, requirements
+}
+
+func cancelAfterBeforeHandlerSettle(
+	server *x402.X402ResourceServer,
+	payload types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	reason x402.VerifiedPaymentCancellationReason,
+) *x402.SettleResponse {
+	return server.CreatePaymentCancellationDispatcherWithExtensions(context.Background(), payload, requirements, nil,
+		[]x402.SettlePhase{x402.SettlePhaseBeforeHandler}).Cancel(x402.VerifiedPaymentCancelOptions{Reason: reason})
+}
+
+func channelStateField(resp *x402.SettleResponse, key string) interface{} {
+	channelState, _ := resp.Extra["channelState"].(map[string]interface{})
+	return channelState[key]
+}
+
+// seedFreshVoucherSession seeds a row the local verify accepts: charged 100, fresh onchain state.
+func seedFreshVoucherSession(t *testing.T, s *BatchSettlementEvmScheme, fx *signedVoucherFixture) {
+	t.Helper()
+	sess := sampleSession(fx.channelId, "100")
+	sess.ChannelConfig = fx.cfg
+	sess.Balance = "1000"
+	sess.TotalClaimed = "0"
+	sess.SignedMaxClaimable = "100"
+	sess.OnchainSyncedAt = time.Now().UnixMilli()
+	seedSession(t, s, fx.channelId, sess)
+}
+
+// settledUpfrontVoucher settles a fresh voucher before the handler: charged 100 -> 110.
+func settledUpfrontVoucher(t *testing.T) (*BatchSettlementEvmScheme, *x402.X402ResourceServer, *upfrontFacilitator, *signedVoucherFixture, types.PaymentPayload, types.PaymentRequirements) {
+	t.Helper()
+	ctx := context.Background()
+	fx := newSignedVoucherFixture(t)
+	s := NewBatchSettlementEvmScheme(fx.cfg.Receiver, nil)
+	seedFreshVoucherSession(t, s, fx)
+	fac := &upfrontFacilitator{depositSettleFacilitator: depositSettleFacilitator{channelId: fx.channelId}}
+	server := newUpfrontServer(t, s, fac)
+	payload, requirements := upfrontRequest(fx.payload(t, "110"), "10")
+
+	verify, err := server.VerifyPayment(ctx, payload, requirements)
+	if err != nil || verify == nil || !verify.IsValid {
+		t.Fatalf("verify: %+v err=%v", verify, err)
+	}
+	settle, err := server.SettlePaymentWithExtensions(ctx, payload, requirements, nil, nil, x402.SettlePhaseBeforeHandler)
+	if err != nil || settle == nil || !settle.Success {
+		t.Fatalf("settle: %+v err=%v", settle, err)
+	}
+	return s, server, fac, fx, payload, requirements
+}
+
+func TestResourceServer_UpfrontVoucherSettlesBeforeHandlerAndCancelRollsBack(t *testing.T) {
+	s, server, fac, fx, payload, requirements := settledUpfrontVoucher(t)
+	if fac.verifies != 0 || fac.settles != 0 {
+		t.Fatalf("verifies=%d settles=%d, want a fresh voucher verified and settled locally", fac.verifies, fac.settles)
+	}
+	if got, _ := s.GetSession(fx.channelId); got.ChargedCumulativeAmount != "110" {
+		t.Fatalf("charged = %s, want 110 before the handler", got.ChargedCumulativeAmount)
+	}
+	rc := s.ReadRequestContext(payload)
+	if _, ok := rc.CommittedBeforeHandler.(CommittedBeforeHandlerVoucher); rc == nil || !ok {
+		t.Fatalf("request context = %+v, want a committed voucher charge", rc)
+	}
+
+	canceled := cancelAfterBeforeHandlerSettle(server, payload, requirements, x402.CancellationReasonHandlerFailed)
+	if canceled == nil || !canceled.Success {
+		t.Fatalf("cancel: %+v", canceled)
+	}
+	if canceled.Extra["chargedAmount"] != "0" || channelStateField(canceled, "chargedCumulativeAmount") != "100" {
+		t.Fatalf("cancel extra = %+v", canceled.Extra)
+	}
+	if canceled.Transaction != "" || canceled.Amount != "" {
+		t.Fatalf("voucher cancel must not echo funds: %+v", canceled)
+	}
+	if got, _ := s.GetSession(fx.channelId); got.ChargedCumulativeAmount != "100" {
+		t.Fatalf("charged = %s, want rolled back to 100", got.ChargedCumulativeAmount)
+	}
+	if fac.settles != 0 || s.requestContextCount() != 0 {
+		t.Fatalf("settles=%d contexts=%d, want a local rollback that drops the request context", fac.settles, s.requestContextCount())
+	}
+}
+
+func TestBeforeVerifyHook_UpfrontVoucherWithoutLocalVerifyRequiresVerify(t *testing.T) {
+	erc1271Cfg := testConfig()
+	erc1271Cfg.PayerAuthorizer = zeroAddress
+	erc1271Id, err := batchsettlement.ComputeChannelId(erc1271Cfg, "eip155:8453")
+	if err != nil {
+		t.Fatal(err)
+	}
+	erc1271Payload := voucherPayload(erc1271Id, "110", "0xsig")
+	erc1271Payload["channelConfig"] = batchsettlement.ChannelConfigToMap(erc1271Cfg)
+
+	cases := []struct {
+		name string
+		seed func(t *testing.T, s *BatchSettlementEvmScheme, fx *signedVoucherFixture)
+		raw  func(t *testing.T, fx *signedVoucherFixture) map[string]interface{}
+	}{
+		{
+			name: "cold",
+			seed: func(*testing.T, *BatchSettlementEvmScheme, *signedVoucherFixture) {},
+			raw:  func(t *testing.T, fx *signedVoucherFixture) map[string]interface{} { return fx.payload(t, "10") },
+		},
+		{
+			name: "stale",
+			seed: func(t *testing.T, s *BatchSettlementEvmScheme, fx *signedVoucherFixture) {
+				sess := sampleSession(fx.channelId, "100")
+				sess.ChannelConfig = fx.cfg
+				sess.OnchainSyncedAt = 1
+				seedSession(t, s, fx.channelId, sess)
+			},
+			raw: func(t *testing.T, fx *signedVoucherFixture) map[string]interface{} { return fx.payload(t, "110") },
+		},
+		{
+			name: "erc1271",
+			seed: func(t *testing.T, s *BatchSettlementEvmScheme, _ *signedVoucherFixture) {
+				sess := sampleSession(erc1271Id, "100")
+				sess.ChannelConfig = erc1271Cfg
+				sess.Balance = "1000"
+				sess.TotalClaimed = "0"
+				sess.OnchainSyncedAt = time.Now().UnixMilli()
+				seedSession(t, s, erc1271Id, sess)
+			},
+			raw: func(*testing.T, *signedVoucherFixture) map[string]interface{} { return erc1271Payload },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+			fx := newSignedVoucherFixture(t)
+			tc.seed(t, s, fx)
+			reqs := batchedReqs()
+			reqs.extra["paymentFlow"] = string(x402.PaymentFlowUpfront)
+			res, err := s.BeforeVerifyHook()(x402.VerifyContext{Payload: &stubPayload{data: tc.raw(t, fx)}, Requirements: reqs})
+			if err != nil || res == nil || !res.RequireVerify || res.Abort || res.Skip {
+				t.Fatalf("got %+v err=%v, want RequireVerify", res, err)
+			}
+		})
+	}
+}
+
+func TestResourceServer_UpfrontDepositSettlesBeforeHandlerAndCancelEchoesDeposit(t *testing.T) {
+	ctx := context.Background()
+	id := testChannelId(t)
+	s := NewBatchSettlementEvmScheme(testConfig().Receiver, nil)
+	fac := &upfrontFacilitator{depositSettleFacilitator: depositSettleFacilitator{channelId: id}}
+	server := newUpfrontServer(t, s, fac)
+	payload, requirements := upfrontRequest(depositPayloadFor(id, "1000", "0xsig"), "1000")
+
+	verify, err := server.VerifyPayment(ctx, payload, requirements)
+	if err != nil || verify == nil || !verify.IsValid || fac.verifies != 0 {
+		t.Fatalf("verify: %+v err=%v verifies=%d, want no facilitator verify", verify, err, fac.verifies)
+	}
+	settle, err := server.SettlePaymentWithExtensions(ctx, payload, requirements, nil, nil, x402.SettlePhaseBeforeHandler)
+	if err != nil || settle == nil || !settle.Success || settle.Transaction != "0xdeposittx" {
+		t.Fatalf("settle: %+v err=%v", settle, err)
+	}
+	if channelStateField(settle, "chargedCumulativeAmount") != "1000" {
+		t.Fatalf("settle extra = %+v", settle.Extra)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.ChargedCumulativeAmount != "1000" || got.Balance != "10000" || got.Signature != "0xsig" {
+		t.Fatalf("stored %+v, want the first deposit to bootstrap the channel row", got)
+	}
+	if lockHeld(t, s, id, "") {
+		t.Fatal("before-handler deposit must release the admission lock")
+	}
+
+	canceled := cancelAfterBeforeHandlerSettle(server, payload, requirements, x402.CancellationReasonHandlerThrew)
+	if canceled == nil || !canceled.Success {
+		t.Fatalf("cancel: %+v", canceled)
+	}
+	if canceled.Transaction != "0xdeposittx" || canceled.Amount != "1000" {
+		t.Fatalf("cancel receipt tx=%q amount=%q, want the deposit echoed", canceled.Transaction, canceled.Amount)
+	}
+	if canceled.Extra["chargedAmount"] != "0" || channelStateField(canceled, "chargedCumulativeAmount") != "0" {
+		t.Fatalf("cancel extra = %+v", canceled.Extra)
+	}
+	got, _ = s.GetSession(id)
+	if got.ChargedCumulativeAmount != "0" || got.Balance != "10000" {
+		t.Fatalf("stored %+v, want the charge rolled back and escrow kept", got)
+	}
+	if fac.settles != 1 || s.requestContextCount() != 0 {
+		t.Fatalf("settles=%d contexts=%d, want only the deposit settled onchain", fac.settles, s.requestContextCount())
+	}
+}
+
+func TestResourceServer_UpfrontRefundRequiresVerifyAndSkipsHandler(t *testing.T) {
+	id := testChannelId(t)
+	s := NewBatchSettlementEvmScheme(testConfig().Receiver, nil)
+	fac := &upfrontFacilitator{depositSettleFacilitator: depositSettleFacilitator{channelId: id}, verifyResult: validVerifyResult()}
+	server := newUpfrontServer(t, s, fac)
+	payload, requirements := upfrontRequest(refundPayload(id, "0", "0xsig"), "10")
+
+	verify, err := server.VerifyPayment(context.Background(), payload, requirements)
+	if err != nil || verify == nil || !verify.IsValid || verify.SkipHandler == nil {
+		t.Fatalf("verify: %+v err=%v, want a valid verify that skips the handler", verify, err)
+	}
+	if fac.verifies != 1 {
+		t.Fatalf("verifies = %d, want the refund verified by the facilitator", fac.verifies)
+	}
+}
+
+func TestResourceServer_UpfrontCancelRejectsWhenChargeNotRevertible(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, s *BatchSettlementEvmScheme, server *x402.X402ResourceServer, fx *signedVoucherFixture, payload types.PaymentPayload, requirements types.PaymentRequirements)
+	}{
+		{
+			name: "concurrent advance",
+			mutate: func(t *testing.T, s *BatchSettlementEvmScheme, _ *x402.X402ResourceServer, fx *signedVoucherFixture, _ types.PaymentPayload, _ types.PaymentRequirements) {
+				sess, _ := s.GetSession(fx.channelId)
+				sess.ChargedCumulativeAmount, sess.SignedMaxClaimable, sess.Signature = "120", "120", "0xnext"
+				seedSession(t, s, fx.channelId, sess)
+			},
+		},
+		{
+			name: "already claimed",
+			mutate: func(t *testing.T, s *BatchSettlementEvmScheme, _ *x402.X402ResourceServer, fx *signedVoucherFixture, _ types.PaymentPayload, _ types.PaymentRequirements) {
+				sess, _ := s.GetSession(fx.channelId)
+				sess.TotalClaimed = "105"
+				seedSession(t, s, fx.channelId, sess)
+			},
+		},
+		{
+			name: "replayed cancel",
+			mutate: func(t *testing.T, _ *BatchSettlementEvmScheme, server *x402.X402ResourceServer, _ *signedVoucherFixture, payload types.PaymentPayload, requirements types.PaymentRequirements) {
+				if first := cancelAfterBeforeHandlerSettle(server, payload, requirements, x402.CancellationReasonHandlerFailed); first == nil || !first.Success {
+					t.Fatalf("first cancel: %+v", first)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, server, _, fx, payload, requirements := settledUpfrontVoucher(t)
+			tc.mutate(t, s, server, fx, payload, requirements)
+			before, _ := s.GetSession(fx.channelId)
+
+			canceled := cancelAfterBeforeHandlerSettle(server, payload, requirements, x402.CancellationReasonHandlerFailed)
+			if canceled == nil || canceled.Success || canceled.ErrorReason != batchsettlement.ErrChargeNotRevertible {
+				t.Fatalf("cancel: %+v, want %s", canceled, batchsettlement.ErrChargeNotRevertible)
+			}
+			after, _ := s.GetSession(fx.channelId)
+			if after.ChargedCumulativeAmount != before.ChargedCumulativeAmount || after.TotalClaimed != before.TotalClaimed || after.Signature != before.Signature {
+				t.Fatalf("stored %+v, want unchanged from %+v", after, before)
+			}
+		})
+	}
+}

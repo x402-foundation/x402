@@ -289,6 +289,10 @@ type BeforeHookResult struct {
 	Skip             bool
 	SkipResult       *SettleResponse
 	SkipVerifyResult *VerifyResponse
+	// RequireVerify (verify hooks only) runs facilitator /verify and afterVerify
+	// even when the payment flow skips verify before the handler (upfront, escrow).
+	// Later hooks still run and may Abort or Skip.
+	RequireVerify bool
 }
 
 // VerifyFailureHookResult represents the result of a verify failure hook

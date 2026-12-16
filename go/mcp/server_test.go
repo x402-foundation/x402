@@ -1940,6 +1940,87 @@ func TestPaymentWrapper_SkipHandlerSettlesWithoutTool(t *testing.T) {
 	}
 }
 
+type mockUpfrontScheme struct {
+	mockSchemeNetworkServer
+}
+
+func (m *mockUpfrontScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
+	upfront := x402.PaymentFlowConfig{
+		Supported: []x402.PaymentFlowName{x402.PaymentFlowUpfront},
+		Default:   x402.PaymentFlowUpfront,
+	}
+	return map[string]x402.PaymentFlowConfig{x402.SDKDefaultAssetTransferMethod: upfront}
+}
+
+// Upfront does not settle after the handler, but a SkipHandler directive has no
+// before-handler settle to echo, so it must settle itself.
+func TestPaymentWrapper_SkipHandlerUnderUpfrontSettlesBeforeHandler(t *testing.T) {
+	verifyCalls := 0
+	settleCalls := 0
+	mockFacilitator := &mockFacilitatorClient{
+		verifyFunc: func(context.Context, []byte, []byte) (*x402.VerifyResponse, error) {
+			verifyCalls++
+			return &x402.VerifyResponse{IsValid: true, Payer: "p"}, nil
+		},
+		settleFunc: func(context.Context, []byte, []byte) (*x402.SettleResponse, error) {
+			settleCalls++
+			return &x402.SettleResponse{Success: true, Transaction: "0xrefund", Network: "x402:cash", Payer: "p"}, nil
+		},
+	}
+	server := x402.Newx402ResourceServer(
+		x402.WithFacilitatorClient(mockFacilitator),
+		x402.WithSchemeServer("x402:cash", &mockUpfrontScheme{mockSchemeNetworkServer{scheme: "cash"}}),
+	)
+	ctx := context.Background()
+	if err := server.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	server.OnBeforeVerify(func(x402.VerifyContext) (*x402.BeforeHookResult, error) {
+		return &x402.BeforeHookResult{RequireVerify: true}, nil
+	})
+	server.OnAfterVerify(func(x402.VerifyResultContext) (*x402.AfterVerifyResult, error) {
+		return &x402.AfterVerifyResult{
+			SkipHandler: true,
+			Response:    &x402.SkipHandlerDirective{Body: map[string]interface{}{"refunded": true}},
+		}, nil
+	})
+	var settlePhases []x402.SettlePhase
+	server.OnBeforeSettle(func(c x402.SettleContext) (*x402.BeforeHookResult, error) {
+		settlePhases = append(settlePhases, c.Phase)
+		return nil, nil
+	})
+
+	accepted := types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"}
+	wrapper := NewPaymentWrapper(server, PaymentWrapperConfig{Accepts: []types.PaymentRequirements{accepted}})
+	handlerCalled := false
+	wrapped := wrapper.Wrap(func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		handlerCalled = true
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "should not run"}}}, nil
+	})
+
+	payload := types.PaymentPayload{X402Version: 2, Accepted: accepted, Payload: map[string]interface{}{"signature": "~test-payer"}}
+	result, err := wrapped(ctx, makeCallToolRequest(nil, mcp.Meta{MCP_PAYMENT_META_KEY: payload}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if handlerCalled {
+		t.Fatal("tool handler should not run on SkipHandler")
+	}
+	if result.IsError {
+		t.Fatalf("expected success skip result, got %#v", result)
+	}
+	if verifyCalls != 1 {
+		t.Fatalf("facilitator verify calls = %d, want 1", verifyCalls)
+	}
+	if settleCalls != 1 || len(settlePhases) != 1 || settlePhases[0] != x402.SettlePhaseBeforeHandler {
+		t.Fatalf("settle calls = %d, phases = %v, want one before-handler settle", settleCalls, settlePhases)
+	}
+	resp, ok := result.Meta[MCP_PAYMENT_RESPONSE_META_KEY].(*x402.SettleResponse)
+	if !ok || resp == nil || resp.Transaction != "0xrefund" {
+		t.Fatalf("expected refund settlement in meta, got %#v", result.Meta[MCP_PAYMENT_RESPONSE_META_KEY])
+	}
+}
+
 func TestPaymentWrapper_CreatePaymentRequiredResponseEnricher(t *testing.T) {
 	scheme := &mockEnricherScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "cash"}}
 	server := x402.Newx402ResourceServer(

@@ -1232,6 +1232,9 @@ func (s *x402ResourceServer) VerifyPayment(ctx context.Context, payload types.Pa
 // on the supplied `declaredExtensions` map (keys must be present for the
 // extension's hook to fire). Hook execution order: manual → matched scheme →
 // declared extensions.
+//
+// Facilitator /verify runs only when the payment flow verifies before the
+// handler (authorization) or a beforeVerify hook returns RequireVerify.
 func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -1282,6 +1285,7 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	s.mu.RUnlock()
 
 	var skipVerifyResult *VerifyResponse
+	requireVerify := false
 	for _, lh := range beforeVerifyHooks {
 		result, err := lh.Hook(hookCtx)
 		if err != nil {
@@ -1299,6 +1303,9 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 			// Last skip wins, like SettleResponse for after-hooks
 			skipVerifyResult = result.SkipVerifyResult
 		}
+		if result.RequireVerify {
+			requireVerify = true
+		}
 	}
 
 	// Short-circuit: a BeforeVerify hook produced a local verify result. Still run
@@ -1315,7 +1322,7 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	if err != nil {
 		return nil, NewVerifyError(ErrCodeInvalidPayment, "", err.Error())
 	}
-	if !phases.VerifyBeforeHandler {
+	if !phases.VerifyBeforeHandler && !requireVerify {
 		return &VerifyResponse{IsValid: true}, nil
 	}
 

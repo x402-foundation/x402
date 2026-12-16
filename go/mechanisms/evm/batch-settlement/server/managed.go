@@ -25,7 +25,9 @@ func isCorrectiveMismatch(reason string) bool {
 }
 
 // handleManagedBeforeVerify is a pass-through verify: min-deposit and
-// channel-id binding only. Admission stays with the facilitator.
+// channel-id binding only. Admission stays with the facilitator. Under upfront,
+// only a refund runs /verify; the facilitator re-verifies vouchers and deposits
+// at settle.
 func handleManagedBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyContext) (*x402.BeforeHookResult, error) {
 	raw := ctx.Payload.GetPayload()
 	if !batchsettlement.IsBatchedPayload(raw) {
@@ -41,7 +43,13 @@ func handleManagedBeforeVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyConte
 	if minDepositAbort != nil {
 		return minDepositAbort, nil
 	}
-	return AbortIfChannelUnbound(raw, ctx.Requirements.GetNetwork()), nil
+	if abort := AbortIfChannelUnbound(raw, ctx.Requirements.GetNetwork()); abort != nil {
+		return abort, nil
+	}
+	if isUpfrontRequirements(ctx.Requirements.GetExtra()) && batchsettlement.IsRefundPayload(raw) {
+		return &x402.BeforeHookResult{RequireVerify: true}, nil
+	}
+	return nil, nil
 }
 
 // handleManagedAfterVerify stashes a channel view for refund enrichment and
@@ -143,8 +151,13 @@ func handleManagedVerifiedPaymentCanceled(*BatchSettlementEvmScheme, x402.Verifi
 }
 
 // handleManagedSettleOnCancel returns zero-amount requirements so the
-// facilitator can drop the admission lock without charging, depositing, or refunding.
+// facilitator can drop the admission lock without charging, depositing, or
+// refunding. After an upfront before-handler settle there is no lock; the
+// facilitator rolls back the committed charge instead.
 func handleManagedSettleOnCancel(s *BatchSettlementEvmScheme, ctx x402.VerifiedPaymentCanceledContext) (*types.PaymentRequirements, error) {
+	if cancelsBeforeHandlerCharge(ctx) {
+		return zeroAmountRequirements(ctx.Requirements), nil
+	}
 	switch ctx.Reason {
 	case x402.CancellationReasonHandlerFailed,
 		x402.CancellationReasonHandlerThrew,
@@ -171,14 +184,13 @@ func handleManagedSettleOnCancel(s *BatchSettlementEvmScheme, ctx x402.VerifiedP
 			requestContextTtl(ctx.Requirements.GetMaxTimeoutSeconds()),
 		)
 	}
-	req := paymentRequirementsFromView(ctx.Requirements)
-	req.Amount = "0"
-	return &req, nil
+	return zeroAmountRequirements(ctx.Requirements), nil
 }
 
 // handleManagedEnrichSettlementPayload echoes verify pendingId onto settle and
-// completes a managed refund. Cancel stamps cancel so the facilitator only
-// releases the lock. Never sets claimAuthorizerSignature.
+// completes a managed refund. Cancel stamps cancel: with a pendingId the
+// facilitator releases the lock, without one it rolls back an upfront charge.
+// Never sets claimAuthorizerSignature.
 func handleManagedEnrichSettlementPayload(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (map[string]interface{}, error) {
 	raw := ctx.Payload.GetPayload()
 	if !batchsettlement.IsBatchedPayload(raw) {
@@ -240,11 +252,12 @@ func handleManagedEnrichSettlementPayload(s *BatchSettlementEvmScheme, ctx x402.
 }
 
 // handleManagedAfterSettle upserts the replica after a successful managed
-// settle. Cancel settles leave the replica watermark unchanged. Every managed
-// settle is terminal, so the request context is dropped on all paths.
+// settle. An upfront cancel moves the replica watermark down to the rolled-back
+// charge; other cancels leave it unchanged. Every managed settle is terminal,
+// so the request context is dropped on all paths.
 func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResultContext) error {
 	defer s.TakeRequestContext(ctx.Payload)
-	if ctx.Result == nil || !ctx.Result.Success || ctx.Phase == x402.SettlePhaseCancel {
+	if ctx.Result == nil || !ctx.Result.Success {
 		return nil
 	}
 	raw := ctx.Payload.GetPayload()
@@ -255,6 +268,26 @@ func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResult
 	voucher, _ := raw["voucher"].(map[string]interface{})
 	channelId, _ := voucher["channelId"].(string)
 	isRefund := batchsettlement.IsRefundPayload(raw)
+
+	if ctx.Phase == x402.SettlePhaseCancel {
+		if !isUpfrontRequirements(ctx.Requirements.GetExtra()) || isRefund {
+			return nil
+		}
+		channelState, _ := ctx.Result.Extra["channelState"].(map[string]interface{})
+		reverted, ok := parseManagedChannelState(channelState)
+		if !ok {
+			return nil
+		}
+		next := toChannelView(raw, reverted, ctx.Requirements.GetNetwork())
+		_, err := s.GetStorage().UpdateChannel(ctx.Ctx, channelId, func(current *ChannelSession) *ChannelSession {
+			view := next
+			if view.Network == "" && current != nil {
+				view.Network = current.Network
+			}
+			return &view
+		})
+		return err
+	}
 
 	replicaState, ok := managedReplicaState(s, ctx, isRefund)
 	if !ok {
