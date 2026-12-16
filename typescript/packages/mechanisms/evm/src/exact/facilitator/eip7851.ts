@@ -53,8 +53,12 @@ export function emptyRevertData(error: unknown): boolean {
     if (e.name === "ContractFunctionRevertedError") sawRevert = true;
     current = e.cause;
   }
-  if (sawRevert) return true;
   const msg = error instanceof Error ? error.message : String(error);
+  if (sawRevert) {
+    // viem names the error ContractFunctionRevertedError and leaves raw undefined when the RPC
+    // returns the revert text without data. The message then still carries the reason.
+    return !/reverted with the following (reason|signature)/i.test(msg);
+  }
   if (/reverted with the following (reason|signature)/i.test(msg)) return false;
   if (/execution reverted:?\s*(0x[0-9a-f]+|\S)/i.test(msg)) {
     return /execution reverted:?\s*0x(\s|$)/i.test(msg);
