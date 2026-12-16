@@ -36,6 +36,11 @@ export const ErrEip3009NotSupported = "invalid_exact_evm_eip3009_not_supported";
 export const ErrEip3009NonceAlreadyUsed = "invalid_exact_evm_nonce_already_used";
 export const ErrEip3009InsufficientBalance = "invalid_exact_evm_insufficient_balance";
 export const ErrEip3009SimulationFailed = "invalid_exact_evm_transaction_simulation_failed";
+/**
+ * The payer's code is the EIP-7851 marker `0xef0101 || delegate` and the token rejected the
+ * signature. Signing again with the same legacy key does not help. Matches Go.
+ */
+export const ErrPayerEcdsaDisabled = "invalid_exact_evm_payer_ecdsa_disabled";
 
 // Permit2 verify errors
 export const ErrPermit2InvalidSpender = "invalid_permit2_spender";

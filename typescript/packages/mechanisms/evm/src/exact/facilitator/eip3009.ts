@@ -15,6 +15,7 @@ import { ExactEIP3009Payload, isUint256DecimalString } from "../../types";
 import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
+import { isEip7851Code, isSignatureClassRevert } from "./eip7851";
 import {
   verifyHashSignatureWithCode,
   classifyErc6492Payer,
@@ -231,10 +232,15 @@ export async function verifyEIP3009(
       isValid = false;
     }
     if (!isValid) {
+      // For a payer with code this is the account's own ERC-1271 answer. When the payer carries
+      // the EIP-7851 marker (0xef0101 || delegate), the legacy key no longer authorizes it, and
+      // signing again with that key does not help, so say so instead of invalid signature.
       return {
         response: {
           isValid: false,
-          invalidReason: Errors.ErrInvalidSignature,
+          invalidReason: isEip7851Code(payerCode)
+            ? Errors.ErrPayerEcdsaDisabled
+            : Errors.ErrInvalidSignature,
           payer,
         },
         classification,
@@ -338,6 +344,19 @@ export async function verifyEIP3009(
         );
       } else {
         response = { isValid: false, invalidReason: Errors.ErrEip3009SimulationFailed, payer };
+      }
+      // A signature-class or unclassified revert from a payer whose code is the EIP-7851 marker
+      // is not a bad signature: the legacy key recovers off chain, but ecrecover returns nothing
+      // for the account on chain. Report it distinctly. The code is the one classification read.
+      if (
+        reverted &&
+        isEip7851Code(payerCode) &&
+        (response.invalidReason === Errors.ErrInvalidSignature ||
+          response.invalidReason === Errors.ErrEip3009SimulationFailed ||
+          response.invalidReason === Errors.ErrTransactionFailed ||
+          isSignatureClassRevert(simError))
+      ) {
+        response = { ...response, invalidReason: Errors.ErrPayerEcdsaDisabled };
       }
       // Carry the raw revert text so the concrete reason survives the mapping to a code.
       const rawMessage =
