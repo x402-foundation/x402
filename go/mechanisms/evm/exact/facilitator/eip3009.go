@@ -182,17 +182,18 @@ func (f *ExactEvmScheme) verifyEIP3009(
 					tokenVersion,
 				)
 			}
-			// A signature-class or unclassified revert from a payer whose code is the EIP-7851
-			// marker is not a bad signature: the legacy key recovers off chain, but ecrecover
-			// returns nothing for the account on chain. Report it distinctly, so the client is
-			// not told to sign again with the same key. The code was read above for this payer.
+			// A signature-class revert, or a revert with no data, from a payer whose code is the
+			// EIP-7851 marker is not a bad signature: the legacy key recovers off chain, but
+			// ecrecover returns nothing for the account on chain. Report it distinctly, so the
+			// client is not told to sign again with the same key. The code was read above for
+			// this payer. Any other revert (balance, used nonce, expiry, paused token) keeps its
+			// own reason. Matches TS.
 			// When the account's own ERC-1271 check accepted the presented signature, the
 			// delegate is not refusing it: an ECDSA only token never asks the account and
 			// rejects through ecrecover, which EIP-8151 makes return empty output. That is a
 			// scheme limitation, not a signature made with the disabled key.
 			if reverted && isEIP7851Code(payerCode) && (reason == ErrInvalidSignature ||
-				reason == ErrEip3009SimulationFailed || reason == ErrFailedToExecuteTransfer ||
-				isSignatureClassRevert(simErr)) {
+				isSignatureClassRevert(simErr) || emptyRevertData(simErr)) {
 				if classification.Valid {
 					reason = ErrPayerValidatedSchemeNoERC1271
 				} else {

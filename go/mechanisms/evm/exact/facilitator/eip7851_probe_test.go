@@ -316,3 +316,63 @@ func TestVerifyEIP3009_EIP7851AccountAcceptsEmptyRevertData(t *testing.T) {
 		t.Fatalf("expected %q, got %q", ErrPayerValidatedSchemeNoERC1271, ve.InvalidReason)
 	}
 }
+
+// A 0xef0101 payer whose account accepts the presented signature keeps its own reason when the
+// simulated transfer reverts for a reason unrelated to the signature: balance, used nonce, or a
+// paused token. None of them is the scheme limitation or ECDSA disabled.
+func TestVerifyEIP3009_EIP7851AccountAcceptsUnrelatedReverts(t *testing.T) {
+	f := loadFixture(t)
+	var code []byte
+	for _, row := range f.DevnetResults {
+		if row.State == "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271" {
+			code = decodeCode(row.AccountCode)
+		}
+	}
+	if code == nil {
+		t.Fatal("healthy 0xef0101 row missing from the fixture")
+	}
+	payload, requirements := fixturePayload()
+	for _, tc := range []struct {
+		revert string
+		own    string
+	}{
+		{"ERC20: transfer amount exceeds balance", ErrInsufficientBalance},
+		{"FiatTokenV2: authorization is used or canceled", ErrNonceAlreadyUsed},
+		{"Pausable: paused", ""},
+	} {
+		t.Run(tc.revert, func(t *testing.T) {
+			signer := &fixtureSigner{code: code, erc1271: true, simulateErr: revertError(tc.revert)}
+			_, err := NewExactEvmScheme(signer, &ExactEvmSchemeConfig{}).Verify(context.Background(), payload, requirements, nil)
+			ve := &x402.VerifyError{}
+			if !errors.As(err, &ve) {
+				t.Fatalf("expected verify to fail with *x402.VerifyError, got %v", err)
+			}
+			if ve.InvalidReason == ErrPayerValidatedSchemeNoERC1271 || ve.InvalidReason == ErrPayerEcdsaDisabled {
+				t.Fatalf("revert %q reported as %q", tc.revert, ve.InvalidReason)
+			}
+			if tc.own != "" && ve.InvalidReason != tc.own {
+				t.Fatalf("revert %q: expected %q, got %q", tc.revert, tc.own, ve.InvalidReason)
+			}
+		})
+	}
+}
+
+func TestEmptyRevertData(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("execution reverted"), true},
+		{errors.New("contract call failed: execution reverted"), true},
+		{errors.New("execution reverted: 0x"), true},
+		{errors.New("execution reverted: Pausable: paused"), false},
+		{errors.New("execution reverted: ERC20: transfer amount exceeds balance"), false},
+		{errors.New("execution reverted: 0xf645eedf"), false},
+		{errors.New("execution reverted: custom error 0xf645eedf"), false},
+	} {
+		if got := emptyRevertData(tc.err); got != tc.want {
+			t.Errorf("emptyRevertData(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
