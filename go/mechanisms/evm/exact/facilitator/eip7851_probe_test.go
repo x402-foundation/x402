@@ -164,9 +164,18 @@ func revertError(decoded string) error {
 	return errors.New("execution reverted: " + d)
 }
 
-// Verify over the fixture rows of the two EIP-3009 families: an 0xef0101 payer is reported with
-// the distinct reason whenever the token rejects it, an 0xef0100 payer never is, and the cells
-// that settle on the devnet still verify.
+// Verify over the fixture rows of the two EIP-3009 families, split by the account's own ERC-1271
+// answer for the presented signature:
+//   - 0xef0101, account rejects or its ERC-1271 call reverts: ErrPayerEcdsaDisabled;
+//   - 0xef0101, account accepts, the ECDSA only token rejects: ErrPayerValidatedSchemeNoERC1271;
+//   - 0xef0100: never either reason;
+//
+// and the cells that settle on the devnet still verify.
+//
+// In the fixture the healthy 0xef0101 row carries the old key's signature on the ECDSA only
+// family, and its delegate checks the new key, so the account rejects it there and the cell is
+// ECDSA disabled. TestVerifyEIP3009_EIP7851HealthyDelegateNewKeyOnECDSAOnly covers the same
+// delegate with the new key's signature, which the account accepts.
 func TestVerifyEIP3009_EIP7851ProbeAgainstFixture(t *testing.T) {
 	f := loadFixture(t)
 	for _, row := range f.DevnetResults {
@@ -206,10 +215,16 @@ func TestVerifyEIP3009_EIP7851ProbeAgainstFixture(t *testing.T) {
 				if !errors.As(err, &ve) {
 					t.Fatalf("expected verify to fail with *x402.VerifyError, got resp=%+v err=%v", resp, err)
 				}
-				if migrated && ve.InvalidReason != ErrPayerEcdsaDisabled {
-					t.Fatalf("0xef0101 payer: expected %q, got %q", ErrPayerEcdsaDisabled, ve.InvalidReason)
+				if migrated {
+					want := ErrPayerEcdsaDisabled
+					if erc1271Accepts(row.State, family) {
+						want = ErrPayerValidatedSchemeNoERC1271
+					}
+					if ve.InvalidReason != want {
+						t.Fatalf("0xef0101 payer: expected %q, got %q", want, ve.InvalidReason)
+					}
 				}
-				if is7702 && ve.InvalidReason == ErrPayerEcdsaDisabled {
+				if is7702 && (ve.InvalidReason == ErrPayerEcdsaDisabled || ve.InvalidReason == ErrPayerValidatedSchemeNoERC1271) {
 					t.Fatalf("0xef0100 payer reported as %q", ve.InvalidReason)
 				}
 
@@ -234,5 +249,44 @@ func TestIsEIP7851Code(t *testing.T) {
 		if got := isEIP7851Code(decodeCode(c.code)); got != c.want {
 			t.Fatalf("isEIP7851Code(%s) = %v, want %v", c.code, got, c.want)
 		}
+	}
+}
+
+// The healthy 0xef0101 delegate checks the account's new key. When that new key's signature is
+// presented, the account's ERC-1271 check accepts it, but an ECDSA only token never asks the
+// account and rejects through ecrecover. The reason is the scheme limitation, never ECDSA
+// disabled. On the USDC style token the same signature settles, so verify passes.
+func TestVerifyEIP3009_EIP7851HealthyDelegateNewKeyOnECDSAOnly(t *testing.T) {
+	f := loadFixture(t)
+	var code []byte
+	for _, row := range f.DevnetResults {
+		if row.State == "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271" {
+			code = decodeCode(row.AccountCode)
+		}
+	}
+	if code == nil {
+		t.Fatal("healthy 0xef0101 row missing from the fixture")
+	}
+	payload, requirements := fixturePayload()
+
+	signer := &fixtureSigner{
+		code:        code,
+		erc1271:     true,
+		simulateErr: revertError("ECDSAInvalidSignature()"),
+	}
+	scheme := NewExactEvmScheme(signer, &ExactEvmSchemeConfig{})
+	_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+	ve := &x402.VerifyError{}
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected verify to fail with *x402.VerifyError, got %v", err)
+	}
+	if ve.InvalidReason != ErrPayerValidatedSchemeNoERC1271 {
+		t.Fatalf("expected %q, got %q", ErrPayerValidatedSchemeNoERC1271, ve.InvalidReason)
+	}
+
+	settling := &fixtureSigner{code: code, erc1271: true, settles: true}
+	resp, err := NewExactEvmScheme(settling, &ExactEvmSchemeConfig{}).Verify(context.Background(), payload, requirements, nil)
+	if err != nil || resp == nil || !resp.IsValid {
+		t.Fatalf("healthy 0xef0101 payer accepted by the token: verify failed: resp=%+v err=%v", resp, err)
 	}
 }
