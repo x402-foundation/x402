@@ -340,7 +340,7 @@ Wire values MAY use EIP-55 checksum casing. Implementations MUST lowercase them 
 
 ### Supported Binding Modes
 
-This EVM binding supports **`signature`** (default) and **`instrument`**. Facilitators advertise the modes they support in `/supported` as `kinds[].extra.bindingModes` (a non-empty subset of `["signature", "instrument"]`).
+This EVM binding supports **`signature`** (default) and **`instrument`**. Facilitators advertise the modes they support in `/supported` as `kinds[].extra["transaction-proof"].bindingModes` (a non-empty subset of `["signature", "instrument"]`).
 
 - **`signature`** (default when `extra.bindingMode` is omitted): usable with static `402` responses and a shared `payTo`. Uses EIP-191 `personal_sign` as defined in [Signature](#signature).
 - **`instrument`**: **single-use `payTo` addresses only** (such as a per-challenge deposit address). Shared `payTo` with `extra.depositMemo` is not supported on EVM. This document defines no `payTo`-allocation or off-chain credential format, so `instrument` on EVM is usable only with a specification that defines them. The client broadcasts a plain ERC-20 or native ETH transfer to `payTo` and presents `{ "transactionId": "0x..." }`.
@@ -368,7 +368,7 @@ The transaction receipt `status` MUST be `1`. Let `expectedPayTo` and `expectedA
 
 Internal ETH transfers leave no log in `eth_getTransactionReceipt`, so verifying them requires call tracing on the facilitator's RPC. Because `transaction-proof` uses `upfront`, a smart contract account that broadcasts an internal ETH transfer to a facilitator without trace support would lose its payment on `/settle`. Support is therefore advertised explicitly:
 
-- **Facilitator (`/supported`)**: advertises `"internalNativeTransfers": true` in the `extra` object of the `exact` `kinds[]` entry for `network` when it supports call tracing on that network. Absence or `false` means top-level native transfers only. A facilitator that does not support internal native transfers on `network` MUST reject `paymentRequirements` carrying `extra.internalNativeTransfers: true` with `invalid_payment_requirements`.
+- **Facilitator (`/supported`)**: advertises `"internalNativeTransfers": true` in `kinds[].extra["transaction-proof"]` for `network` when it supports call tracing on that network. Absence or `false` means top-level native transfers only. A facilitator that does not support internal native transfers on `network` MUST reject `paymentRequirements` carrying `extra.internalNativeTransfers: true` with `invalid_payment_requirements`.
 - **Resource server (`PaymentRequirements.extra`)**: MAY set `"internalNativeTransfers": true` on a native ETH `accepts[]` entry only when its facilitator advertises `"internalNativeTransfers": true` in `/supported` for `network`.
 - **Client**: an account that moves native ETH via an internal call (such as an ERC-4337 account or Safe, as opposed to an EOA or top-level EIP-7702 sender) MUST NOT select a native ETH `transaction-proof` entry unless `extra.internalNativeTransfers` is `true`.
 
@@ -378,17 +378,34 @@ Internal ETH transfers leave no log in `eth_getTransactionReceipt`, so verifying
 
 A transaction is final when its block is at least the facilitator's configured confirmation depth below the chain head, or when the facilitator uses the `safe` or `finalized` block tag and the block is at or below it. The facilitator chooses the policy per network. `blockTime` is the including block's `timestamp`.
 
-Resource servers SHOULD set `maxTimeoutSeconds` well above the time the facilitator's policy takes to reach finality on the network.
+Facilitators MUST set `kinds[].extra["transaction-proof"].maxTimeoutSeconds` well above the time their policy takes to reach finality on the network.
 
 ### Account Requirements
 
 - **Payer**: holds at least `amount` of `asset`, and native ETH for gas unless a paymaster or relayer sponsors it.
 - **`payTo`**: in `signature` mode, receives `asset` only through `transaction-proof`, unless the facilitator prevents other methods' settlements to it from being accepted here (see [Resource Server](./scheme_exact_transaction_proof.md#resource-server)). For EVM facilitator-submitted methods (`eip3009`, `permit2`, `erc7710`), rejecting transactions whose `tx.from` is one of the facilitator's dedicated submitter addresses satisfies this rule without writing those settlements to the consumption store. In `instrument` mode, MUST be a fresh single-use address per challenge. A native transfer to a contract that rejects ETH reverts and moves no funds.
-- **Facilitator**: an RPC endpoint for the network, plus call-tracing support (`debug_traceTransaction` with `callTracer`, or `trace_transaction`) over blocks within its maximum proof age when advertising `extra.internalNativeTransfers: true`. It holds and spends no funds.
+- **Facilitator**: an RPC endpoint for the network, plus call-tracing support (`debug_traceTransaction` with `callTracer`, or `trace_transaction`) over blocks within its `maxTimeoutSeconds` window when advertising `internalNativeTransfers: true`. It holds and spends no funds.
 
 ### Example (`signature` mode)
 
 `extra.bindingMode` is omitted and defaults to `"signature"`.
+
+`/supported` `kinds[]` entry:
+
+```json
+{
+  "x402Version": 2,
+  "scheme": "exact",
+  "network": "eip155:8453",
+  "extra": {
+    "transaction-proof": {
+      "bindingModes": ["signature", "instrument"],
+      "maxTimeoutSeconds": 300,
+      "internalNativeTransfers": true
+    }
+  }
+}
+```
 
 `PaymentPayload`:
 
