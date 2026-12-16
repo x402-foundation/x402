@@ -1338,6 +1338,13 @@ describe("ExactEvmScheme (Facilitator)", () => {
       mockFacilitatorSigner.writeContract = vi
         .fn()
         .mockRejectedValue(new Error("execution reverted: invalid signature"));
+      // A simulation of the same transfer against the deployed wallet rejects it too.
+      mockFacilitatorSigner.readContract = rcWithSig(
+        ({ functionName }: { functionName?: string }) =>
+          functionName === "transferWithAuthorization"
+            ? Promise.reject(new Error("execution reverted: invalid signature"))
+            : 0n,
+      );
 
       const result = await facilitatorWithFactory.settle(
         makeERC6492Payload(nonEcdsaErc6492Sig),

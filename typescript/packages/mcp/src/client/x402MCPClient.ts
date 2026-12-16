@@ -742,6 +742,7 @@ export class x402MCPClient {
       ? await this._paymentClient.handlePaymentResponse({
         paymentPayload,
         requirements: paymentPayload.accepted,
+        delivered: !result.isError,
         ...(paymentResponse ? { settleResponse: paymentResponse } : {}),
         ...(paymentRequired ? { paymentRequired } : {}),
       })
@@ -828,6 +829,7 @@ export class x402MCPClient {
         await this._paymentClient.handlePaymentResponse({
           paymentPayload: freshPayload,
           requirements: freshPayload.accepted,
+          delivered: !retryResult.isError,
           ...(retryPaymentResponse ? { settleResponse: retryPaymentResponse } : {}),
           ...(retryCorrectivePaymentRequired
             ? { paymentRequired: retryCorrectivePaymentRequired }

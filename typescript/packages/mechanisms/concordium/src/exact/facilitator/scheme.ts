@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   AccountAddress,
   Cbor,
@@ -7,6 +8,10 @@ import {
   Transaction,
 } from "@concordium/web-sdk";
 import {
+  InMemoryPendingSettlementStore,
+  type PendingSettlementStore,
+} from "@x402/core/facilitator";
+import {
   Network,
   PaymentPayload,
   PaymentRequirements,
@@ -14,7 +19,7 @@ import {
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
-import type { FacilitatorConcordiumSigner } from "../../signer";
+import { TransactionOnchainFailureError, type FacilitatorConcordiumSigner } from "../../signer";
 import {
   ExactConcordiumPayloadV2,
   SignableV1Transaction,
@@ -22,8 +27,15 @@ import {
   SimpleTransferPayload,
   SimpleTransferWithMemoPayload,
   TokenUpdatePayload,
+  type TransactionInfo,
 } from "../../types";
 import { MAX_EXPIRY_OFFSET_SECONDS, DEFAULT_FINALIZATION_TIMEOUT_MS } from "../../constants";
+
+/** Retryable settle outcome. The resource server retries this reason once. */
+const SETTLEMENT_PENDING = "settlement_pending";
+
+/** Terminal finalization failure. Also used when a pending result cannot be stored. */
+const FINALIZATION_FAILED = "finalization_failed";
 
 export interface ExactConcordiumSchemeConfig {
   /**
@@ -53,6 +65,13 @@ export interface ExactConcordiumSchemeConfig {
    * @default 600
    */
   maxExpiryOffsetSeconds?: number;
+
+  /**
+   * Remembers a broadcast transaction hash so a later settle for the same
+   * payload polls that hash instead of submitting again.
+   * Defaults to a fresh in-memory store on this scheme instance.
+   */
+  pendingSettlementStore?: PendingSettlementStore;
 }
 
 /**
@@ -66,6 +85,7 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
   private readonly requireFinalization: boolean;
   private readonly finalizationTimeoutMs: number;
   private readonly maxExpiryOffsetSeconds: number;
+  private readonly pendingStore: PendingSettlementStore;
 
   /**
    * Creates a new ExactConcordiumScheme facilitator instance.
@@ -77,6 +97,7 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
     this.requireFinalization = config.requireFinalization ?? true;
     this.finalizationTimeoutMs = config.finalizationTimeoutMs ?? DEFAULT_FINALIZATION_TIMEOUT_MS;
     this.maxExpiryOffsetSeconds = config.maxExpiryOffsetSeconds ?? MAX_EXPIRY_OFFSET_SECONDS;
+    this.pendingStore = config.pendingSettlementStore ?? new InMemoryPendingSettlementStore();
   }
 
   /**
@@ -294,6 +315,20 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
     const concordiumPayload = payload.payload as unknown as ExactConcordiumPayloadV2;
     const network = payload.accepted.network as Network;
     const payer = "";
+    const pendingKey = settlementKey(concordiumPayload);
+
+    if (pendingKey) {
+      const cachedHash = await this.pendingStore.get(pendingKey);
+      if (cachedHash) {
+        return this.reconcilePending(
+          concordiumPayload,
+          requirements,
+          network,
+          pendingKey,
+          cachedHash,
+        );
+      }
+    }
 
     const valid = await this.verify(payload, requirements);
     if (!valid.isValid) {
@@ -351,32 +386,143 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
       );
     }
 
-    let txInfo;
+    return this.observeSettlement(pendingKey, () =>
+      this.waitForSettlement(sponsorSigner, txHash, verifiedPayer, requirements, network),
+    );
+  }
+
+  /**
+   * Polls a previously broadcast hash and records the outcome.
+   * Does not verify or submit.
+   *
+   * @param concordiumPayload - Client payment payload
+   * @param requirements - Payment requirements from the resource server
+   * @param network - CAIP-2 network
+   * @param pendingKey - Store key for this payload
+   * @param txHash - Broadcast transaction hash
+   * @returns Settlement result for the stored hash
+   */
+  private async reconcilePending(
+    concordiumPayload: ExactConcordiumPayloadV2,
+    requirements: PaymentRequirements,
+    network: Network,
+    pendingKey: string,
+    txHash: string,
+  ): Promise<SettleResponse> {
+    let tx: SignableV1Transaction;
     try {
-      txInfo = await sponsorSigner.waitForFinalization(txHash, this.finalizationTimeoutMs);
+      tx = this.parseTransaction(concordiumPayload);
+    } catch {
+      return this.failure(network, txHash, "", "invalid_transaction_format");
+    }
+
+    const payer = tx.header.sender ?? "";
+    const feePayer = requirements.extra?.feePayer;
+    if (typeof feePayer !== "string" || !feePayer) {
+      return this.failure(network, txHash, payer, "missing_fee_payer");
+    }
+    const sponsorSigner = this.resolveSigner(feePayer, requirements.network);
+    if (!sponsorSigner) {
+      return this.failure(network, txHash, payer, "fee_payer_not_managed_by_facilitator");
+    }
+
+    return this.observeSettlement(pendingKey, () =>
+      this.waitForSettlement(sponsorSigner, txHash, payer, requirements, network),
+    );
+  }
+
+  /**
+   * Waits for `txHash` and maps the outcome to a settle response.
+   * An onchain failure is terminal. Any other wait failure, and a non-final
+   * status when finalization is required, is `settlement_pending`.
+   *
+   * @param signer - Facilitator signer that polls finalization
+   * @param txHash - Broadcast transaction hash
+   * @param payer - Payer address expected onchain
+   * @param requirements - Payment requirements from the resource server
+   * @param network - CAIP-2 network
+   * @returns Settlement result before pending-store bookkeeping
+   */
+  private async waitForSettlement(
+    signer: FacilitatorConcordiumSigner,
+    txHash: string,
+    payer: string,
+    requirements: PaymentRequirements,
+    network: Network,
+  ): Promise<SettleResponse> {
+    let txInfo: TransactionInfo;
+    try {
+      txInfo = await signer.waitForFinalization(txHash, this.finalizationTimeoutMs);
     } catch (err) {
-      // waitForFinalization throws on on-chain failure or timeout
-      return this.failure(
-        network,
-        txHash,
-        verifiedPayer,
-        `finalization_failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (err instanceof TransactionOnchainFailureError) {
+        return this.failure(network, txHash, payer, `${FINALIZATION_FAILED}: ${err.message}`);
+      }
+      return this.pending(network, txHash, payer, err);
     }
 
     if (this.requireFinalization && txInfo.status !== "finalized") {
-      return this.failure(network, txHash, verifiedPayer, "finalization_timeout");
+      return this.pending(
+        network,
+        txHash,
+        payer,
+        new Error(`Transaction ${txHash} was not finalized before the timeout`),
+      );
     }
 
-    if (txInfo.sender && txInfo.sender !== verifiedPayer) {
-      return this.failure(network, txHash, verifiedPayer, "on_chain_sender_mismatch");
+    if (txInfo.sender && txInfo.sender !== payer) {
+      return this.failure(network, txHash, payer, "on_chain_sender_mismatch");
     }
 
     if (!txInfo.recipient || txInfo.recipient !== requirements.payTo) {
-      return this.failure(network, txHash, verifiedPayer, "on_chain_recipient_mismatch");
+      return this.failure(network, txHash, payer, "on_chain_recipient_mismatch");
     }
 
-    return { success: true, network, transaction: txHash, payer: verifiedPayer };
+    return { success: true, network, transaction: txHash, payer };
+  }
+
+  /**
+   * Records a retryable pending hash and clears every other outcome.
+   * When the store cannot record the hash, the result becomes terminal so a
+   * retry does not submit a second transaction.
+   *
+   * @param pendingKey - Store key for this payload, absent when the payload has no transaction
+   * @param attempt - Settle attempt that already has a broadcast hash, or a reconcile poll
+   * @returns The attempt result, or a terminal failure when a pending write fails
+   */
+  private async observeSettlement(
+    pendingKey: string | undefined,
+    attempt: () => Promise<SettleResponse>,
+  ): Promise<SettleResponse> {
+    const result = await attempt();
+    if (!pendingKey) {
+      return result;
+    }
+
+    const retryable =
+      !result.success && result.errorReason === SETTLEMENT_PENDING && result.transaction !== "";
+
+    if (retryable) {
+      try {
+        await this.pendingStore.set(pendingKey, result.transaction);
+      } catch (storeError) {
+        const detail = storeError instanceof Error ? storeError.message : String(storeError);
+        return this.failure(
+          result.network,
+          result.transaction,
+          result.payer ?? "",
+          FINALIZATION_FAILED,
+          `settlement_pending, but failed to persist for retry: ${detail}`,
+        );
+      }
+      return result;
+    }
+
+    try {
+      await this.pendingStore.delete(pendingKey);
+    } catch {
+      // The settle outcome is already decided.
+    }
+    return result;
   }
 
   /**
@@ -769,6 +915,7 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
    * @param transaction - The transaction hash (empty if not yet submitted)
    * @param payer - The payer address
    * @param errorReason - The reason for failure
+   * @param errorMessage - Detail for the caller, when the reason code is not enough
    * @returns A failed SettleResponse
    */
   private failure(
@@ -776,9 +923,54 @@ export class ExactConcordiumScheme implements SchemeNetworkFacilitator {
     transaction: string,
     payer: string,
     errorReason: string,
+    errorMessage?: string,
   ): SettleResponse {
-    return { success: false, network, transaction, payer, errorReason };
+    return {
+      success: false,
+      network,
+      transaction,
+      payer,
+      errorReason,
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+    };
   }
+
+  /**
+   * Builds the retryable failure for a broadcast whose outcome is still unknown.
+   *
+   * @param network - CAIP-2 network
+   * @param transaction - Broadcast transaction hash
+   * @param payer - Payer address
+   * @param error - Wait error or timeout description
+   * @returns Failed settle response with reason `settlement_pending`
+   */
+  private pending(
+    network: Network,
+    transaction: string,
+    payer: string,
+    error: unknown,
+  ): SettleResponse {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    return this.failure(network, transaction, payer, SETTLEMENT_PENDING, errorMessage);
+  }
+}
+
+/**
+ * Hashes the client signed transaction so a retry of the same payload finds
+ * the broadcast hash.
+ *
+ * @param payload - Concordium payment payload
+ * @returns Hex SHA-256 of the signed transaction, or undefined when it is absent
+ */
+function settlementKey(payload: ExactConcordiumPayloadV2 | undefined): string | undefined {
+  if (typeof payload !== "object" || payload === null) {
+    return undefined;
+  }
+  const signedTransaction = payload.signedTransaction;
+  if (typeof signedTransaction !== "object" || signedTransaction === null) {
+    return undefined;
+  }
+  return createHash("sha256").update(JSON.stringify(signedTransaction)).digest("hex");
 }
 
 /**

@@ -615,7 +615,39 @@ describe("x402MCPClient", () => {
       expect(mockPaymentClient.handlePaymentResponse).toHaveBeenCalledWith({
         paymentPayload: mockPaymentPayload,
         requirements: mockPaymentPayload.accepted,
+        delivered: true,
         settleResponse: mockSettleResponse,
+      });
+    });
+
+    it("should pass delivered: false when a paid tool fails with isError and carries an upfront settle receipt", async () => {
+      mockMcpClient.callTool.mockResolvedValueOnce({
+        content: [{ type: "text", text: "tool failed" }],
+        isError: true,
+        _meta: { "x402/payment-response": mockSettleResponse },
+      });
+
+      await client.callToolWithPayment("paid_tool", {}, mockPaymentPayload);
+
+      expect(mockPaymentClient.handlePaymentResponse).toHaveBeenCalledWith({
+        paymentPayload: mockPaymentPayload,
+        requirements: mockPaymentPayload.accepted,
+        delivered: false,
+        settleResponse: mockSettleResponse,
+      });
+    });
+
+    it("should pass delivered: true when a paid tool succeeds without a settle receipt", async () => {
+      mockMcpClient.callTool.mockResolvedValueOnce({
+        content: [{ type: "text", text: "ok" }],
+      });
+
+      await client.callToolWithPayment("paid_tool", {}, mockPaymentPayload);
+
+      expect(mockPaymentClient.handlePaymentResponse).toHaveBeenCalledWith({
+        paymentPayload: mockPaymentPayload,
+        requirements: mockPaymentPayload.accepted,
+        delivered: true,
       });
     });
 
@@ -667,6 +699,7 @@ describe("x402MCPClient", () => {
       expect(mockPaymentClient.handlePaymentResponse).toHaveBeenNthCalledWith(1, {
         paymentPayload: mockPaymentPayload,
         requirements: mockPaymentPayload.accepted,
+        delivered: false,
         paymentRequired: correctivePaymentRequired,
       });
       const retryCall = mockMcpClient.callTool.mock.calls[2][0];
