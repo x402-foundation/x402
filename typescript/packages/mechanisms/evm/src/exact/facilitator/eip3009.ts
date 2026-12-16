@@ -348,6 +348,11 @@ export async function verifyEIP3009(
       // A signature-class or unclassified revert from a payer whose code is the EIP-7851 marker
       // is not a bad signature: the legacy key recovers off chain, but ecrecover returns nothing
       // for the account on chain. Report it distinctly. The code is the one classification read.
+      //
+      // Reaching the simulation means the account's own ERC-1271 check accepted the presented
+      // signature (a payer with code whose check fails returns above). The delegate is then not
+      // refusing it: an ECDSA only token never asks the account and rejects through ecrecover.
+      // That is a scheme limitation, not a signature made with the disabled key.
       if (
         reverted &&
         isEip7851Code(payerCode) &&
@@ -356,7 +361,7 @@ export async function verifyEIP3009(
           response.invalidReason === Errors.ErrTransactionFailed ||
           isSignatureClassRevert(simError))
       ) {
-        response = { ...response, invalidReason: Errors.ErrPayerEcdsaDisabled };
+        response = { ...response, invalidReason: Errors.ErrPayerValidatedSchemeNoErc1271 };
       }
       // Carry the raw revert text so the concrete reason survives the mapping to a code.
       const rawMessage =
