@@ -194,3 +194,37 @@ describe("verifyEIP3009: healthy 0xef0101 delegate with the new key's signature"
     expect(response.isValid).toBe(true);
   });
 });
+
+// A 0xef0101 payer whose account accepts the presented signature reaches the simulation. Only a
+// signature-class revert, or a revert with no data, is the scheme limitation. Any other revert
+// keeps its own reason.
+describe("verifyEIP3009: 0xef0101 payer whose account accepts, unrelated and empty reverts", () => {
+  const healthy = fixture.devnetResults.find(
+    r => r.state === "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271",
+  )!;
+
+  it.each([
+    ["ERC20: transfer amount exceeds balance", Errors.ErrEip3009InsufficientBalance],
+    ["FiatTokenV2: authorization is used or canceled", Errors.ErrEip3009NonceAlreadyUsed],
+    ["Pausable: paused", undefined],
+  ])("revert %j keeps its own reason, never the scheme reason", async (text, own) => {
+    const req = requirements();
+    const signer = signerFor(healthy.accountCode, true, { settled: false, revertDecoded: text });
+    const { response } = await verifyEIP3009(signer, payload(req), req, eip3009());
+    expect(response.isValid).toBe(false);
+    expect(response.invalidReason).not.toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
+    expect(response.invalidReason).not.toBe(Errors.ErrPayerEcdsaDisabled);
+    if (own) expect(response.invalidReason).toBe(own);
+  });
+
+  it("revert with empty data (delegate without isValidSignature): scheme reason", async () => {
+    const req = requirements();
+    const signer = signerFor(healthy.accountCode, true, {
+      settled: false,
+      revertDecoded: "empty revert data",
+    });
+    const { response } = await verifyEIP3009(signer, payload(req), req, eip3009());
+    expect(response.isValid).toBe(false);
+    expect(response.invalidReason).toBe(Errors.ErrPayerValidatedSchemeNoErc1271);
+  });
+});
