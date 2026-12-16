@@ -538,6 +538,18 @@
       "expect": {"request_hash":"0d6623f775e025501fa7f0a30b54da25aad62b6ccfe35c85da38016711e6c018"}
     },
     {
+      "id": "forwarded-host-later-hop",
+      "note": "The request URL's authority may equal any X-Forwarded-Host hop, not only the first.",
+      "config": {"public_origin":"https://api.example.com","bound_headers":[],"trusted_proxy":true},
+      "input": {
+        "method": "GET",
+        "url": "https://api.example.com/article/A",
+        "header_lines": [["Host","internal:8080"],["X-Forwarded-Host","proxy:8080, api.example.com"]],
+        "body_hex": ""
+      },
+      "expect": {"request_hash":"0d6623f775e025501fa7f0a30b54da25aad62b6ccfe35c85da38016711e6c018"}
+    },
+    {
       "id": "forwarded-proto-hops",
       "note": "X-Forwarded-Proto hops that are scheme tokens.",
       "config": {"public_origin":"https://api.example.com","bound_headers":[],"trusted_proxy":true},
