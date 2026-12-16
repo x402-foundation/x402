@@ -1375,10 +1375,7 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
       }
     }
 
-    // The payer is the authority of the transfer the layout matched. Read it
-    // from that instruction, whose lookup-table accounts are already resolved:
-    // getTokenPayerFromTransaction re-reads the compiled message without lookup
-    // tables and throws when any instruction names a lookup-table account.
+    // The payer is the authority of the matched transfer, lookup tables resolved.
     const payer = transferIx.accounts?.[3]?.address.toString() ?? "";
     if (!payer) {
       return {

@@ -996,7 +996,10 @@ describe("ExactSvmScheme", () => {
         .mockResolvedValue({ [lookupTable.address]: tableAddresses }) as never;
       mockSigner.signTransaction = vi.fn().mockResolvedValue("signed-wire") as never;
       mockSigner.sendTransaction = vi.fn().mockResolvedValue("settleSig") as never;
-      mockSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined) as never;
+      mockSigner.confirmTransaction = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("confirmation timed out"))
+        .mockResolvedValue(undefined) as never;
       const facilitator = new ExactSvmScheme(mockSigner);
       const overrides = { extra: { feePayer: feePayer.address }, payTo: payTo.address };
 
@@ -1007,14 +1010,21 @@ describe("ExactSvmScheme", () => {
       expect(verified.isValid).toBe(true);
       expect(verified.payer).toBe(payer.address);
 
-      // The checks after the payer still read the resolved accounts.
-      const wrongAmount = await facilitator.verify(
-        v2Payment(transaction, { ...overrides, amount: "100001" }),
-        v2Requirements({ ...overrides, amount: "100001" }),
+      // The destination is read through the table.
+      const other = { ...overrides, payTo: (await generateKeyPairSigner()).address };
+      const wrongRecipient = await facilitator.verify(
+        v2Payment(transaction, other),
+        v2Requirements(other),
       );
-      expect(wrongAmount.invalidReason).toBe(Errors.ErrAmountMismatch);
-      expect(wrongAmount.payer).toBe(payer.address);
+      expect(wrongRecipient.invalidReason).toBe(Errors.ErrRecipientMismatch);
 
+      // A settle whose confirmation times out, then its retry, keep the payer.
+      const pending = await facilitator.settle(
+        v2Payment(transaction, overrides),
+        v2Requirements(overrides),
+      );
+      expect(pending.errorReason).toBe(Errors.ErrSettlementPending);
+      expect(pending.payer).toBe(payer.address);
       const settled = await facilitator.settle(
         v2Payment(transaction, overrides),
         v2Requirements(overrides),
