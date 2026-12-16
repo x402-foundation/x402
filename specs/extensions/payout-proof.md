@@ -250,7 +250,10 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
 - **Addresses copied from transaction history:** a proof protects a client that checks the quoted `payTo` against
   it, not an agent, cache or script that takes an address from past transfers. Address poisoning fills those
   histories with look-alikes (same leading and trailing characters, often the same amount, sent minutes after a
-  real payment); a measurement on #4320 found them at 19 of 24 large sellers on Base. An address seen before is
+  real payment). An hourly reading on Base found them at 46 of 117 listed sellers that received $10 or more, in
+  the seven days to 12 December 2026, with no payment to a copy found
+  ([rule](https://agenticfinancegraph.com/def/poison.watch.extra.v2); the live count is
+  `poison_sellers_targeted_7d` in https://agenticfinancegraph.com/api/state; see #4320). An address seen before is
   not a verified one: payment destinations, including a seller's own payouts, SHOULD come from a proof or another
   verifiable source.
 - **Per-payment addresses:** sellers that quote a fresh address per payment can't use this extension as defined;
