@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	x402 "github.com/x402-foundation/x402/go/v2"
+
 	solana "github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -160,7 +162,7 @@ func TestCreatePaymentPayloadBuildsAVerifiableOpen(t *testing.T) {
 	requirements := newRequirements(t, feePayer, authorizer, challengeOptions{memo: &memo})
 	scheme := NewUptoSvmScheme(signer)
 
-	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements)
+	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
 	require.NoError(t, err)
 
 	assert.Equal(t, 2, payload.X402Version)
@@ -216,7 +218,7 @@ func TestCreatePaymentPayloadTreatsAnEmptyMemoAsUnset(t *testing.T) {
 	requirements := newRequirements(t, feePayer, authorizer, challengeOptions{memo: &empty})
 	scheme := NewUptoSvmScheme(signer)
 
-	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements)
+	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
 	require.NoError(t, err)
 
 	decoded, err := svm.UptoPayloadFromMap(payload.Payload)
@@ -258,7 +260,7 @@ func TestCreatePaymentPayloadFallsBackToRPCHints(t *testing.T) {
 	rpcURL := stubRPC(t, 341_000_123, solana.Hash(solana.SysVarRentPubkey))
 	scheme := NewUptoSvmScheme(signer, &svm.ClientConfig{RPCURL: rpcURL})
 
-	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements)
+	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
 	require.NoError(t, err)
 
 	decoded, err := svm.UptoPayloadFromMap(payload.Payload)
@@ -279,7 +281,7 @@ func TestCreatePaymentPayloadUsesChallengeHintsWithoutRPC(t *testing.T) {
 	requirements := newRequirements(t, feePayer, authorizer, challengeOptions{})
 	scheme := NewUptoSvmScheme(signer, &svm.ClientConfig{RPCURL: unreachableRPC(t)})
 
-	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements)
+	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
 	require.NoError(t, err)
 
 	decoded, err := svm.UptoPayloadFromMap(payload.Payload)
@@ -291,8 +293,6 @@ func TestCreatePaymentPayloadUsesChallengeHintsWithoutRPC(t *testing.T) {
 	assert.Equal(t, solana.Hash(solana.SystemProgramID), transaction.Message.RecentBlockhash)
 }
 
-// The open's ComputeBudget prefix is fixed by the scheme, not the caller: the
-// facilitator's compute-unit and priority-fee caps are verified against it.
 func TestCreatePaymentPayloadUsesTheOpenComputeBudgetDefaults(t *testing.T) {
 	signer := newTestSigner(t)
 	feePayer := solana.MustPrivateKeyFromBase58(mustNewKey(t)).PublicKey()
@@ -300,7 +300,7 @@ func TestCreatePaymentPayloadUsesTheOpenComputeBudgetDefaults(t *testing.T) {
 	requirements := newRequirements(t, feePayer, authorizer, challengeOptions{})
 	scheme := NewUptoSvmScheme(signer, &svm.ClientConfig{})
 
-	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements)
+	payload, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
 	require.NoError(t, err)
 
 	decoded, err := svm.UptoPayloadFromMap(payload.Payload)
@@ -323,6 +323,48 @@ func TestCreatePaymentPayloadUsesTheOpenComputeBudgetDefaults(t *testing.T) {
 		uint64(svm.DefaultComputeUnitPriceMicrolamports),
 		binary.LittleEndian.Uint64(instructions[1].Data[1:9]),
 	)
+}
+
+func TestCreatePaymentPayloadUsesTheConfiguredComputeUnitPrice(t *testing.T) {
+	price := uint64(10_000)
+	zero := uint64(0)
+	tests := []struct {
+		name      string
+		price     *uint64
+		wantPrice uint64
+		wantIx    bool
+	}{
+		{name: "configured price", price: &price, wantPrice: price, wantIx: true},
+		{name: "zero omits the price instruction", price: &zero},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			signer := newTestSigner(t)
+			feePayer := solana.MustPrivateKeyFromBase58(mustNewKey(t)).PublicKey()
+			authorizer := solana.MustPrivateKeyFromBase58(mustNewKey(t)).PublicKey()
+			requirements := newRequirements(t, feePayer, authorizer, challengeOptions{})
+			scheme := NewUptoSvmScheme(signer, &svm.ClientConfig{ComputeUnitPriceMicroLamports: test.price})
+
+			payload, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
+			require.NoError(t, err)
+			decoded, err := svm.UptoPayloadFromMap(payload.Payload)
+			require.NoError(t, err)
+			transaction, err := svm.DecodeTransaction(decoded.OpenTransaction)
+			require.NoError(t, err)
+
+			var got uint64
+			found := false
+			for _, instruction := range transaction.Message.Instructions {
+				program, err := transaction.Message.Program(instruction.ProgramIDIndex)
+				require.NoError(t, err)
+				if program.Equals(solana.ComputeBudget) && instruction.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
+					got, found = binary.LittleEndian.Uint64(instruction.Data[1:9]), true
+				}
+			}
+			assert.Equal(t, test.wantIx, found)
+			assert.Equal(t, test.wantPrice, got)
+		})
+	}
 }
 
 func TestCreatePaymentPayloadRejectsInvalidChallenges(t *testing.T) {
@@ -398,7 +440,7 @@ func TestCreatePaymentPayloadRejectsInvalidChallenges(t *testing.T) {
 			test.mutate(&requirements)
 			scheme := NewUptoSvmScheme(newTestSigner(t))
 
-			_, err := scheme.CreatePaymentPayload(context.Background(), requirements)
+			_, err := scheme.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
 
 			require.ErrorContains(t, err, test.wantError)
 		})
@@ -407,6 +449,27 @@ func TestCreatePaymentPayloadRejectsInvalidChallenges(t *testing.T) {
 
 func TestSchemeIdentifier(t *testing.T) {
 	assert.Equal(t, "upto", NewUptoSvmScheme(newTestSigner(t)).Scheme())
+}
+
+func TestDefaultSpendControlsAllowTheNetworkStablecoin(t *testing.T) {
+	client := x402.Newx402Client()
+	client.Register(svm.SolanaDevnetCAIP2, NewUptoSvmScheme(newTestSigner(t)))
+
+	requirements := func(amount string) types.PaymentRequirements {
+		return types.PaymentRequirements{
+			Scheme:  svm.SchemeUpto,
+			Network: svm.SolanaDevnetCAIP2,
+			Asset:   svm.USDCDevnetAddress,
+			Amount:  amount,
+		}
+	}
+
+	selected, err := client.SelectPaymentRequirements([]types.PaymentRequirements{requirements("1000000")})
+	require.NoError(t, err)
+	assert.Equal(t, svm.SchemeUpto, selected.Scheme)
+
+	_, err = client.SelectPaymentRequirements([]types.PaymentRequirements{requirements("1000001")})
+	require.ErrorContains(t, err, "maxAmountPerPayment")
 }
 
 // mustNewKey returns a fresh base58 private key.

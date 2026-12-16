@@ -16,6 +16,7 @@ uv add x402[fastapi]    # FastAPI middleware
 uv add x402[flask]      # Flask middleware
 
 # Blockchain mechanisms (pick one or more)
+uv add x402[cardano]    # Cardano
 uv add x402[evm]        # EVM/Ethereum
 uv add x402[svm]        # Solana
 uv add x402[tvm]        # TON/TVM
@@ -89,7 +90,7 @@ from x402 import x402ResourceServer, ResourceConfig
 from x402.http import HTTPFacilitatorClient
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 
-facilitator = HTTPFacilitatorClient(url="https://x402.org/facilitator")
+facilitator = HTTPFacilitatorClient({"url": "https://x402.org/facilitator"})
 server = x402ResourceServer(facilitator)
 server.register("eip155:*", ExactEvmServerScheme())
 server.initialize()
@@ -114,7 +115,7 @@ from x402 import x402ResourceServerSync, ResourceConfig
 from x402.http import HTTPFacilitatorClientSync
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 
-facilitator = HTTPFacilitatorClientSync(url="https://x402.org/facilitator")
+facilitator = HTTPFacilitatorClientSync({"url": "https://x402.org/facilitator"})
 server = x402ResourceServerSync(facilitator)
 server.register("eip155:*", ExactEvmServerScheme())
 server.initialize()
@@ -124,6 +125,8 @@ result = server.verify_payment(payload, requirements[0])
 
 ### Facilitator (Async)
 
+In both facilitator examples, `facilitator_signer` is an instance implementing `FacilitatorEvmSigner`, such as `FacilitatorWeb3Signer`.
+
 ```python
 from x402 import x402Facilitator
 from x402.mechanisms.evm.exact import ExactEvmFacilitatorScheme
@@ -131,7 +134,7 @@ from x402.mechanisms.evm.exact import ExactEvmFacilitatorScheme
 facilitator = x402Facilitator()
 facilitator.register(
     ["eip155:8453", "eip155:84532"],
-    ExactEvmFacilitatorScheme(wallet=wallet),
+    ExactEvmFacilitatorScheme(signer=facilitator_signer),
 )
 
 result = await facilitator.verify(payload, requirements)
@@ -148,7 +151,7 @@ from x402.mechanisms.evm.exact import ExactEvmFacilitatorScheme
 facilitator = x402FacilitatorSync()
 facilitator.register(
     ["eip155:8453", "eip155:84532"],
-    ExactEvmFacilitatorScheme(wallet=wallet),
+    ExactEvmFacilitatorScheme(signer=facilitator_signer),
 )
 
 result = facilitator.verify(payload, requirements)
@@ -321,6 +324,7 @@ client.register("eip155:8453", CustomScheme())
 ## Related Modules
 
 - `x402.http` - HTTP clients, middleware, and facilitator client
+- [`x402.mechanisms.cardano`](mechanisms/cardano/README.md) - Cardano payments, script locks, and Masumi escrow
 - `x402.mechanisms.evm` - EVM/Ethereum implementation
 - `x402.mechanisms.svm` - Solana implementation
 - `x402.mechanisms.tvm` - TON/TVM implementation

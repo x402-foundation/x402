@@ -11,12 +11,12 @@ const channelMocks = vi.hoisted(() => ({
   channelExists: vi.fn(),
   fetchAndVerifyOpenChannel: vi.fn(),
   simulateOpenSettleDistribute: vi.fn(),
-  submitSettle: vi.fn(),
+  submitChannelTransactionWithSigner: vi.fn(),
 }));
 
-vi.mock("../../src/upto/facilitator/channel", async () => {
-  const actual = await vi.importActual<typeof import("../../src/upto/facilitator/channel")>(
-    "../../src/upto/facilitator/channel",
+vi.mock("../../src/payment-channels/facilitator", async () => {
+  const actual = await vi.importActual<typeof import("../../src/payment-channels/facilitator")>(
+    "../../src/payment-channels/facilitator",
   );
   return {
     ...actual,
@@ -24,7 +24,7 @@ vi.mock("../../src/upto/facilitator/channel", async () => {
     channelExists: channelMocks.channelExists,
     fetchAndVerifyOpenChannel: channelMocks.fetchAndVerifyOpenChannel,
     simulateOpenSettleDistribute: channelMocks.simulateOpenSettleDistribute,
-    submitSettle: channelMocks.submitSettle,
+    submitChannelTransactionWithSigner: channelMocks.submitChannelTransactionWithSigner,
   };
 });
 
@@ -46,6 +46,7 @@ vi.mock("../../src/utils", async () => {
 import { TOKEN_PROGRAM_ADDRESS, SOLANA_DEVNET_CAIP2 } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
 import { buildOpenPaymentChannelTransaction } from "../../src/payment-channels/open";
+import { InMemoryPaymentChannelStorage } from "../../src/payment-channels/storage";
 import { signVoucher } from "../../src/payment-channels/voucher";
 import { toFacilitatorSvmSigner } from "../../src/signer";
 import {
@@ -56,9 +57,9 @@ import {
 import { UptoSvmScheme } from "../../src/upto/facilitator/scheme";
 import { ErrSettlementPending } from "../../src/exact/facilitator/errors";
 import {
-  ChannelOpenConfirmationError,
+  ChannelBroadcastConfirmationError as ChannelOpenConfirmationError,
   SettlementConfirmationTimeoutError,
-} from "../../src/upto/facilitator/channel";
+} from "../../src/payment-channels/facilitator";
 import type { UptoSvmPayloadV2 } from "../../src/types";
 import { challengeExpiresAt, MAX_TIMEOUT_SECONDS } from "./upto.testUtils";
 
@@ -150,7 +151,7 @@ async function buildFixture(config: ConstructorParameters<typeof UptoSvmScheme>[
  * retry can't reconcile against a stale signature.
  */
 function depositKeyFor(requirements: PaymentRequirements, uptoPayload: UptoSvmPayloadV2): string {
-  return `upto:deposit:${requirements.network}:${transactionMessageHash(
+  return `upto:deposit:${requirements.network}:${uptoPayload.channelId}:${transactionMessageHash(
     decodeTransactionFromPayload({ transaction: uptoPayload.openTransaction }),
   )}`;
 }
@@ -163,7 +164,7 @@ describe("UptoSvmScheme deposit pending-settlement store integration", () => {
     channelMocks.channelExists.mockResolvedValue(false);
     channelMocks.simulateOpenSettleDistribute.mockResolvedValue(undefined);
     channelMocks.broadcastOpen.mockResolvedValue(USDC_MAINNET_ADDRESS);
-    channelMocks.submitSettle.mockResolvedValue(USDC_MAINNET_ADDRESS);
+    channelMocks.submitChannelTransactionWithSigner.mockResolvedValue(USDC_MAINNET_ADDRESS);
     store = new InMemoryPendingSettlementStore();
   });
 
@@ -281,7 +282,7 @@ describe("UptoSvmScheme claim pending-settlement store integration", () => {
     channelMocks.channelExists.mockResolvedValue(false);
     channelMocks.simulateOpenSettleDistribute.mockResolvedValue(undefined);
     channelMocks.broadcastOpen.mockResolvedValue(USDC_MAINNET_ADDRESS);
-    channelMocks.submitSettle.mockResolvedValue(USDC_MAINNET_ADDRESS);
+    channelMocks.submitChannelTransactionWithSigner.mockResolvedValue(USDC_MAINNET_ADDRESS);
     store = new InMemoryPendingSettlementStore();
   });
 
@@ -305,12 +306,12 @@ describe("UptoSvmScheme claim pending-settlement store integration", () => {
     const result = await fixture.facilitator.settle(payload, requirements);
 
     expect(result.success).toBe(true);
-    expect(channelMocks.submitSettle).toHaveBeenCalledTimes(1);
+    expect(channelMocks.submitChannelTransactionWithSigner).toHaveBeenCalledTimes(1);
     expect(await store.get(settlementKey)).toBeUndefined();
   });
 
   it("cache-miss + settle confirmation timeout: returns settlement_pending and populates the store keyed by the channel", async () => {
-    channelMocks.submitSettle.mockRejectedValue(
+    channelMocks.submitChannelTransactionWithSigner.mockRejectedValue(
       new SettlementConfirmationTimeoutError(
         "ClaimSig1111111111111111111111111111111111111" as never,
       ),
@@ -341,7 +342,7 @@ describe("UptoSvmScheme claim pending-settlement store integration", () => {
     expect(result.success).toBe(true);
     expect(result.transaction).toBe("CachedClaimSig11111111111111111111111111111");
     expect(channelMocks.fetchAndVerifyOpenChannel).not.toHaveBeenCalled();
-    expect(channelMocks.submitSettle).not.toHaveBeenCalled();
+    expect(channelMocks.submitChannelTransactionWithSigner).not.toHaveBeenCalled();
     expect(confirmTransaction).toHaveBeenCalledWith(
       "CachedClaimSig11111111111111111111111111111",
       requirements.network,
@@ -363,7 +364,7 @@ describe("UptoSvmScheme claim pending-settlement store integration", () => {
     expect(result.success).toBe(false);
     expect(result.errorReason).toBe(ErrSettlementPending);
     expect(result.transaction).toBe("CachedClaimSig22222222222222222222222222222");
-    expect(channelMocks.submitSettle).not.toHaveBeenCalled();
+    expect(channelMocks.submitChannelTransactionWithSigner).not.toHaveBeenCalled();
     expect(await store.get(settlementKey)).toBe("CachedClaimSig22222222222222222222222222222");
   });
 
@@ -379,7 +380,383 @@ describe("UptoSvmScheme claim pending-settlement store integration", () => {
 
     expect(result.success).toBe(false);
     expect(result.errorReason).toBe("invalid_upto_svm_payload_settlement_exceeds_amount");
-    expect(channelMocks.submitSettle).not.toHaveBeenCalled();
+    expect(channelMocks.submitChannelTransactionWithSigner).not.toHaveBeenCalled();
     expect(await store.get(settlementKey)).toBeUndefined();
+  });
+});
+
+describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
+  let store: PendingSettlementStore;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    channelMocks.channelExists.mockResolvedValue(false);
+    channelMocks.simulateOpenSettleDistribute.mockResolvedValue(undefined);
+    channelMocks.broadcastOpen.mockResolvedValue(USDC_MAINNET_ADDRESS);
+    channelMocks.fetchAndVerifyOpenChannel.mockResolvedValue(undefined);
+    channelMocks.submitChannelTransactionWithSigner.mockResolvedValue(USDC_MAINNET_ADDRESS);
+    store = new InMemoryPendingSettlementStore();
+  });
+
+  it("deposit pending hit rejects different caller and non-delegated downgrade while preserving pending entry for owner", async () => {
+    let caller = "project-a";
+    const authorizerSigner = await generateKeyPairSigner();
+    const payer = await generateKeyPairSigner();
+    const feePayer = await generateKeyPairSigner();
+    const open = await buildOpenPaymentChannelTransaction({
+      authorizedSigner: authorizerSigner.address,
+      blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
+      deposit: 1_000_000n,
+      feePayer: feePayer.address,
+      gracePeriod: WITHDRAW_DELAY,
+      mint: USDC_DEVNET_ADDRESS,
+      openSlot: OPEN_SLOT,
+      payee: feePayer.address,
+      payer,
+      recipients: [{ bps: 10_000, recipient: authorizerSigner.address }],
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const requirements: PaymentRequirements = {
+      scheme: "upto",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "1000000",
+      payTo: authorizerSigner.address,
+      maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        receiverAuthorizer: authorizerSigner.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const uptoPayload: UptoSvmPayloadV2 = {
+      type: "deposit",
+      from: payer.address,
+      channelId: open.channelId,
+      openSlot: OPEN_SLOT.toString(),
+      nonce: open.salt.toString(),
+      maxAmount: "1000000",
+      deposit: "1000000",
+      validAfter: 0,
+      expiresAt: challengeExpiresAt(),
+      authorizedSigner: authorizerSigner.address,
+      openTransaction: open.transaction,
+    };
+    const payload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: uptoPayload as unknown as Record<string, unknown>,
+    };
+    const rawSigner = toFacilitatorSvmSigner(feePayer);
+    rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
+    const facilitator = new UptoSvmScheme(rawSigner, {
+      authorizerSigner,
+      pendingSettlementStore: store,
+      resolveCallerIdentity: () => caller,
+    });
+
+    // Project A's delegated deposit times out into pendingStore.
+    const pendingSig = "DelegatedOpenSig111111111111111111111111111";
+    channelMocks.broadcastOpen.mockRejectedValueOnce(
+      new ChannelOpenConfirmationError(pendingSig, new Error("rpc: confirmation timeout")),
+    );
+    const first = await facilitator.settle(payload, requirements);
+    expect(first.success).toBe(false);
+    expect(first.errorReason).toBe(ErrSettlementPending);
+
+    const depositKey = depositKeyFor(requirements, uptoPayload);
+    expect(await store.get(depositKey)).toBe(pendingSig);
+
+    // Project B tries to reconcile Project A's pending deposit.
+    caller = "project-b";
+    const crossProject = await facilitator.settle(payload, requirements);
+    expect(crossProject.success).toBe(false);
+    expect(crossProject.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(depositKey)).toBe(pendingSig);
+
+    // A request without extra.receiverAuthorizer is still checked against the binding.
+    const downgradedReqs: PaymentRequirements = {
+      ...requirements,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const downgraded = await facilitator.settle(payload, downgradedReqs);
+    expect(downgraded.success).toBe(false);
+    expect(downgraded.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(depositKey)).toBe(pendingSig);
+
+    // Project A retries and reconciles cleanly.
+    caller = "project-a";
+    const reconciled = await facilitator.settle(payload, requirements);
+    expect(reconciled.success).toBe(true);
+    expect(reconciled.transaction).toBe(pendingSig);
+    expect(await store.get(depositKey)).toBeUndefined();
+  });
+
+  it("claim pending hit rejects forged voucherSignature on a delegated channel and preserves pending entry", async () => {
+    const authorizerSigner = await generateKeyPairSigner();
+    const payer = await generateKeyPairSigner();
+    const feePayer = await generateKeyPairSigner();
+    const open = await buildOpenPaymentChannelTransaction({
+      authorizedSigner: authorizerSigner.address,
+      blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
+      deposit: 1_000_000n,
+      feePayer: feePayer.address,
+      gracePeriod: WITHDRAW_DELAY,
+      mint: USDC_DEVNET_ADDRESS,
+      openSlot: OPEN_SLOT,
+      payee: feePayer.address,
+      payer,
+      recipients: [{ bps: 10_000, recipient: authorizerSigner.address }],
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const requirements: PaymentRequirements = {
+      scheme: "upto",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "1000000",
+      payTo: authorizerSigner.address,
+      maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        receiverAuthorizer: authorizerSigner.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const depositPayload: UptoSvmPayloadV2 = {
+      type: "deposit",
+      from: payer.address,
+      channelId: open.channelId,
+      openSlot: OPEN_SLOT.toString(),
+      nonce: open.salt.toString(),
+      maxAmount: "1000000",
+      deposit: "1000000",
+      validAfter: 0,
+      expiresAt: challengeExpiresAt(),
+      authorizedSigner: authorizerSigner.address,
+      openTransaction: open.transaction,
+    };
+    let caller = "project-a";
+    const rawSigner = toFacilitatorSvmSigner(feePayer);
+    rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
+    const facilitator = new UptoSvmScheme(rawSigner, {
+      authorizerSigner,
+      pendingSettlementStore: store,
+      resolveCallerIdentity: () => caller,
+    });
+
+    // Open the delegated channel for project-a.
+    const opened = await facilitator.settle(
+      {
+        x402Version: 2,
+        accepted: requirements,
+        payload: depositPayload as unknown as Record<string, unknown>,
+      },
+      requirements,
+    );
+    expect(opened.success).toBe(true);
+
+    // Seed a pending claim for project-a's channel.
+    const settlementKey = `upto:${requirements.network}:${open.channelId}`;
+    const pendingClaimSig = "DelegatedClaimSig11111111111111111111111111";
+    await store.set(settlementKey, pendingClaimSig);
+
+    const claimRequirements: PaymentRequirements = { ...requirements, amount: "250000" };
+    const forgedPayload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: {
+        ...depositPayload,
+        type: "claim",
+        voucherSignature: "forged-voucher-sig",
+      },
+    };
+
+    caller = "project-b";
+    const forged = await facilitator.settle(forgedPayload, claimRequirements);
+    expect(forged.success).toBe(false);
+    expect(forged.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(settlementKey)).toBe(pendingClaimSig);
+
+    // Project A retries without voucherSignature and reconciles cleanly.
+    caller = "project-a";
+    const ownerClaimPayload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: { ...depositPayload, type: "claim" },
+    };
+    const reconciled = await facilitator.settle(ownerClaimPayload, claimRequirements);
+    expect(reconciled.success).toBe(true);
+    expect(reconciled.transaction).toBe(pendingClaimSig);
+    expect(await store.get(settlementKey)).toBeUndefined();
+  });
+
+  it("claim pending hit with voucherSignature rejects missing binding on delegated requirements and preserves pending entry", async () => {
+    const authorizerSigner = await generateKeyPairSigner();
+    const payer = await generateKeyPairSigner();
+    const feePayer = await generateKeyPairSigner();
+    const open = await buildOpenPaymentChannelTransaction({
+      authorizedSigner: authorizerSigner.address,
+      blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
+      deposit: 1_000_000n,
+      feePayer: feePayer.address,
+      gracePeriod: WITHDRAW_DELAY,
+      mint: USDC_DEVNET_ADDRESS,
+      openSlot: OPEN_SLOT,
+      payee: feePayer.address,
+      payer,
+      recipients: [{ bps: 10_000, recipient: authorizerSigner.address }],
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const requirements: PaymentRequirements = {
+      scheme: "upto",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "250000",
+      payTo: authorizerSigner.address,
+      maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        receiverAuthorizer: authorizerSigner.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const rawSigner = toFacilitatorSvmSigner(feePayer);
+    rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
+    const facilitator = new UptoSvmScheme(rawSigner, {
+      authorizerSigner,
+      pendingSettlementStore: store,
+      resolveCallerIdentity: () => "project-a",
+    });
+
+    const settlementKey = `upto:${requirements.network}:${open.channelId}`;
+    const pendingClaimSig = "DelegatedMissingBindingSig11111111111111111";
+    await store.set(settlementKey, pendingClaimSig);
+
+    const claimPayload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: {
+        type: "claim",
+        from: payer.address,
+        channelId: open.channelId,
+        openSlot: OPEN_SLOT.toString(),
+        nonce: open.salt.toString(),
+        maxAmount: "1000000",
+        deposit: "1000000",
+        validAfter: 0,
+        expiresAt: challengeExpiresAt(),
+        authorizedSigner: authorizerSigner.address,
+        openTransaction: open.transaction,
+        voucherSignature: "dummy-voucher-sig",
+      },
+    };
+
+    const res = await facilitator.settle(claimPayload, requirements);
+    expect(res.success).toBe(false);
+    expect(res.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(settlementKey)).toBe(pendingClaimSig);
+  });
+
+  it("delegated claim pending hit reconciles for owner after record expiry, while rejecting wrong caller and expired cache misses", async () => {
+    const authorizerSigner = await generateKeyPairSigner();
+    const payer = await generateKeyPairSigner();
+    const feePayer = await generateKeyPairSigner();
+    const open = await buildOpenPaymentChannelTransaction({
+      authorizedSigner: authorizerSigner.address,
+      blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
+      deposit: 1_000_000n,
+      feePayer: feePayer.address,
+      gracePeriod: WITHDRAW_DELAY,
+      mint: USDC_DEVNET_ADDRESS,
+      openSlot: OPEN_SLOT,
+      payee: feePayer.address,
+      payer,
+      recipients: [{ bps: 10_000, recipient: authorizerSigner.address }],
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const requirements: PaymentRequirements = {
+      scheme: "upto",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "250000",
+      payTo: authorizerSigner.address,
+      maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
+      extra: {
+        feePayer: feePayer.address,
+        recentSlot: OPEN_SLOT.toString(),
+        receiverAuthorizer: authorizerSigner.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        withdrawDelay: WITHDRAW_DELAY,
+      },
+    };
+    const channelStorage = new InMemoryPaymentChannelStorage();
+    await channelStorage.recordOpen({
+      network: requirements.network,
+      channelId: open.channelId,
+      payTo: requirements.payTo,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      expiresAt: Math.floor(Date.now() / 1000) - 60,
+      callerIdentity: "project-a",
+    });
+
+    let caller = "project-b";
+    const rawSigner = toFacilitatorSvmSigner(feePayer);
+    rawSigner.confirmTransaction = vi.fn().mockResolvedValue(undefined);
+    const facilitator = new UptoSvmScheme(rawSigner, {
+      authorizerSigner,
+      channelStorage,
+      pendingSettlementStore: store,
+      resolveCallerIdentity: () => caller,
+    });
+
+    const settlementKey = `upto:${requirements.network}:${open.channelId}`;
+    const pendingClaimSig = "DelegatedExpiredClaimSig1111111111111111111";
+    await store.set(settlementKey, pendingClaimSig);
+
+    const claimPayload: PaymentPayload = {
+      x402Version: 2,
+      accepted: requirements,
+      payload: {
+        type: "claim",
+        from: payer.address,
+        channelId: open.channelId,
+        openSlot: OPEN_SLOT.toString(),
+        nonce: open.salt.toString(),
+        maxAmount: "1000000",
+        deposit: "1000000",
+        validAfter: 0,
+        expiresAt: challengeExpiresAt(),
+        authorizedSigner: authorizerSigner.address,
+        openTransaction: open.transaction,
+      },
+    };
+
+    // Wrong caller cannot evict pending entry.
+    const wrong = await facilitator.settle(claimPayload, requirements);
+    expect(wrong.success).toBe(false);
+    expect(wrong.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
+    expect(await store.get(settlementKey)).toBe(pendingClaimSig);
+
+    // Owner reconciles pending claim even after record expiry.
+    caller = "project-a";
+    const reconciled = await facilitator.settle(claimPayload, requirements);
+    expect(reconciled.success).toBe(true);
+    expect(reconciled.transaction).toBe(pendingClaimSig);
+    expect(await store.get(settlementKey)).toBeUndefined();
+
+    // Without a pending entry, the expired record is rejected before any RPC.
+    const expiredMiss = await facilitator.settle(claimPayload, requirements);
+    expect(expiredMiss.success).toBe(false);
+    expect(expiredMiss.errorReason).toBe("invalid_upto_svm_delegated_settle_unauthenticated");
   });
 });

@@ -245,6 +245,23 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 		if feePayer, ok := supportedKind.Extra["feePayer"]; ok {
 			requirements.Extra["feePayer"] = feePayer
 		}
+		// Forward the facilitator's accepted transaction message versions so
+		// the client can pick one it is able to build.
+		if versions, ok := supportedKind.Extra[svm.ExtraTransactionVersions]; ok {
+			requirements.Extra[svm.ExtraTransactionVersions] = versions
+		}
+	}
+
+	// Reject splits the selected facilitator does not advertise (§5.5)
+	// before the client signs.
+	if svm.UsesSplitTerms(requirements) {
+		legs, err := svm.ParsePaymentLegs(requirements)
+		if err != nil {
+			return requirements, err
+		}
+		if err := svm.AssertWithinCapabilities(legs, svm.GetSplitCapabilities(supportedKind.Extra)); err != nil {
+			return requirements, err
+		}
 	}
 
 	s.enrichRecentBlockhash(ctx, requirements.Extra)

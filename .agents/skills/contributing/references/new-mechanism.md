@@ -27,7 +27,8 @@ Checklist for adding a new payment mechanism / scheme. Follow the [general contr
 
 ### Unit tests
 
-Pure-logic tests that run offline with no live RPC or network calls. Add them with comparable coverage to the EVM reference under **TS** `typescript/packages/mechanisms/<chain>/test/unit/`; **Go** `go/mechanisms/<chain>/` or **Py** `python/x402/tests/unit/mechanisms/<chain>/`. Run them and confirm all pass.
+- Pure-logic tests that run offline with no live RPC or network calls. Add them with comparable coverage to the EVM reference under **TS** `typescript/packages/mechanisms/<chain>/test/unit/`; **Go** `go/mechanisms/<chain>/` or **Py** `python/x402/tests/unit/mechanisms/<chain>/`. Run them and confirm all pass.
+- New additions must have **>80%** line coverage.
 
 ```bash
 # typescript/
@@ -70,6 +71,7 @@ pnpm install:all && pnpm test --testnet --min --families=<chain> --versions=2
 
 - Add network to server, client and facilitator examples under `examples/<sdk>/*/advanced/all_networks`. 
 - Manually confirm a successful payment by running facilitator, server and client examples locally.
+- Keep example code inline in the existing entry file; examples have no test files.
 
 ## Docs
 

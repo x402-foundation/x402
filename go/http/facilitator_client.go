@@ -53,7 +53,7 @@ type FacilitatorConfig struct {
 	// AuthProvider provides authentication headers (optional)
 	AuthProvider AuthProvider
 
-	// Timeout for requests (optional, defaults to 30s)
+	// Timeout for requests (optional, defaults to 90s)
 	Timeout time.Duration
 
 	// Identifier for this facilitator (optional)
@@ -267,7 +267,7 @@ func NewHTTPFacilitatorClient(config *FacilitatorConfig) *HTTPFacilitatorClient 
 		config = &FacilitatorConfig{}
 	}
 
-	url := config.URL
+	url := strings.TrimRight(config.URL, "/")
 	if url == "" {
 		url = DefaultFacilitatorURL
 	}
@@ -276,7 +276,7 @@ func NewHTTPFacilitatorClient(config *FacilitatorConfig) *HTTPFacilitatorClient 
 	if httpClient == nil {
 		timeout := config.Timeout
 		if timeout == 0 {
-			timeout = 30 * time.Second
+			timeout = 90 * time.Second
 		}
 		httpClient = &http.Client{
 			Timeout: timeout,
@@ -545,13 +545,15 @@ func (c *HTTPFacilitatorClient) settleHTTP(ctx context.Context, version int, pay
 			if settleResponse.Transaction != nil {
 				transaction = *settleResponse.Transaction
 			}
-			return nil, x402.NewSettleError(
+			settleErr := x402.NewSettleError(
 				settleResponse.ErrorReason,
 				settleResponse.Payer,
 				network,
 				transaction,
 				fmt.Sprintf("facilitator returned %d", resp.StatusCode),
 			)
+			settleErr.Extra = settleResponse.Extra
+			return nil, settleErr
 		}
 		return nil, fmt.Errorf("facilitator settle failed (%d): %s", resp.StatusCode, string(responseBody))
 	}
