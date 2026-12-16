@@ -288,7 +288,16 @@ func (f *ExactEvmScheme) settleEIP3009(
 
 	txHash, err := ExecuteTransferWithAuthorization(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix)
 	if err != nil {
-		return nil, x402.NewSettleError(parseEIP3009TransferError(err), verifyResp.Payer, network, "", err.Error())
+		reason := parseEIP3009TransferError(err)
+		// Same mapping as verify, for the window where verify passed and the payer's code
+		// changed before settle: a signature-class failure from a payer that now carries the
+		// EIP-7851 marker (0xef0101 || delegate) is reported distinctly.
+		if reason == ErrInvalidSignature || isSignatureClassRevert(err) {
+			if code, codeErr := f.signer.GetCode(ctx, evmPayload.Authorization.From); codeErr == nil && isEIP7851Code(code) {
+				reason = ErrPayerEcdsaDisabled
+			}
+		}
+		return nil, x402.NewSettleError(reason, verifyResp.Payer, network, "", err.Error())
 	}
 
 	return f.awaitEIP3009Settlement(ctx, evmPayload.Signature, tokenAddress, parsedAuthorization, network, verifyResp.Payer, txHash)
