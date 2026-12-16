@@ -1,0 +1,458 @@
+"""Sync `BatchSettlementChannelManagerSync` for periodic claim/settle/refund."""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from .....schemas import SettleError
+from ..authorizer_signer import sign_claim_batch, sign_refund
+from ..claims import apply_claimed_totals
+from ..storage import Channel
+from ..types import VoucherClaim
+from .channel_manager_common import (
+    AUTO_JOB_PRIORITY,
+    AutoJob,
+    AutoSettlementConfig,
+    AutoSettlementContext,
+    BatchClaimError,
+    ChannelManagerConfigSync,
+    ClaimOptions,
+    ClaimQuarantine,
+    ClaimRejectedError,
+    ClaimResult,
+    RefundResult,
+    SettleResult,
+    assert_refund_allowed,
+    balance_capped_channel_ids,
+    build_claim_payment_payload,
+    build_payment_requirements,
+    build_probe_claims,
+    build_refund_claims,
+    build_refund_payment_payload,
+    build_settle_payment_payload,
+    channel_is_held,
+    filter_in_network,
+    format_facilitator_failure,
+    get_claimable_vouchers_from_channels,
+    get_idle_channels_for_refund,
+    has_refundable_balance,
+    is_claim_simulation_failure,
+    normalize_settle_error,
+    now_ms,
+    sync_unclaimable_channel,
+)
+
+
+class BatchSettlementChannelManagerSync:
+    """Sync channel manager for claim / settle / refund lifecycle."""
+
+    def __init__(self, config: ChannelManagerConfigSync) -> None:
+        self._scheme = config.scheme
+        self._facilitator = config.facilitator
+        self._receiver = config.receiver
+        self._token = config.token
+        self._network = config.network
+
+        self._timers: dict[AutoJob, threading.Event] = {}
+        self._timer_threads: dict[AutoJob, threading.Thread] = {}
+        self._last_claim_time = 0
+        self._last_settle_time = 0
+        self._pending_settle = False
+        self._running = False
+        self._pending_jobs: set[AutoJob] = set()
+        self._draining_jobs = False
+        self._drain_lock = threading.Lock()
+        self._auto_settle_config = AutoSettlementConfig()
+        self._quarantine = ClaimQuarantine()
+
+    def claim(self, opts: ClaimOptions | None = None) -> list[ClaimResult]:
+        targets = self._select_claim_targets(opts)
+        max_per_batch = (opts.max_claims_per_batch if opts else None) or 100
+        idle_secs = opts.idle_secs if opts else None
+        return self._claim_from_channels(
+            targets, max_claims_per_batch=max_per_batch, idle_secs=idle_secs
+        )
+
+    def settle(self) -> SettleResult:
+        requirements = build_payment_requirements(self._receiver, self._token, self._network)
+        payload = build_settle_payment_payload(requirements, self._receiver, self._token)
+        response = self._facilitator.settle(payload, requirements)
+        if not response.success:
+            raise RuntimeError(format_facilitator_failure("Settle", response))
+        self._pending_settle = False
+        return SettleResult(transaction=response.transaction)
+
+    def claim_and_settle(self, opts: ClaimOptions | None = None) -> dict[str, Any]:
+        claim_error: BatchClaimError | None = None
+        try:
+            claims = self.claim(opts)
+        except BatchClaimError as err:
+            claims = err.results
+            claim_error = err
+        settle: SettleResult | None = None
+        if claims:
+            try:
+                settle = self.settle()
+            except Exception as settle_error:
+                if claim_error is None:
+                    raise
+                raise BatchClaimError([*claim_error.errors, settle_error], claims) from settle_error
+        if claim_error is not None:
+            raise BatchClaimError(claim_error.errors, claims, settle) from claim_error
+        return {"claims": claims, "settle": settle}
+
+    def refund(self, channel_ids: list[str] | None = None) -> list[RefundResult]:
+        assert_refund_allowed(self._scheme, self._network)
+        channels = self._scheme.get_storage().list()
+
+        if channel_ids is not None:
+            requested = {c.lower() for c in channel_ids}
+            channels = [c for c in channels if c.channel_id.lower() in requested]
+        lock = self._scheme.get_lock_storage()
+        targets = [c for c in channels if not channel_is_held(lock, c.channel_id)]
+
+        if not targets:
+            return []
+        return self._refund_channels(targets)
+
+    def refund_idle_channels(self, idle_secs: int) -> list[RefundResult]:
+        assert_refund_allowed(self._scheme, self._network)
+        targets = get_idle_channels_for_refund(
+            self._scheme.get_storage().list(), idle_secs, self._scheme.get_lock_storage()
+        )
+        return self._refund_channels(targets)
+
+    def get_claimable_vouchers(self, idle_secs: int | None = None) -> list[VoucherClaim]:
+        channels = filter_in_network(self._scheme.get_storage().list(), self._network)
+        return get_claimable_vouchers_from_channels(channels, idle_secs)
+
+    def get_withdrawal_pending_sessions(self) -> list[Channel]:
+        channels = filter_in_network(self._scheme.get_storage().list(), self._network)
+        return [c for c in channels if c.withdraw_requested_at > 0]
+
+    def start(self, config: AutoSettlementConfig | None = None) -> None:
+        if self._running:
+            return
+        now = now_ms()
+        self._last_claim_time = now
+        self._last_settle_time = now
+        self._running = True
+        self._auto_settle_config = config or AutoSettlementConfig()
+
+        self._start_auto_timer("claim", self._auto_settle_config.claim_interval_secs)
+        self._start_auto_timer("settle", self._auto_settle_config.settle_interval_secs)
+        if not self._scheme.is_facilitator_managed_voucher_store(self._network):
+            self._start_auto_timer("refund", self._auto_settle_config.refund_interval_secs)
+
+    def stop(self, flush: bool = False) -> None:
+        self._running = False
+        for stop_event in self._timers.values():
+            stop_event.set()
+        for t in self._timer_threads.values():
+            if t.is_alive():
+                t.join(timeout=1.0)
+        self._timers.clear()
+        self._timer_threads.clear()
+        self._pending_jobs.clear()
+
+        if flush:
+            opts = ClaimOptions(
+                max_claims_per_batch=self._auto_settle_config.max_claims_per_batch,
+                select_claim_channels=self._auto_settle_config.select_claim_channels,
+            )
+            self.claim_and_settle(opts)
+
+    def _start_auto_timer(self, job: AutoJob, interval_secs: int | None) -> None:
+        if interval_secs is None:
+            return
+        stop_event = threading.Event()
+        self._timers[job] = stop_event
+
+        def loop() -> None:
+            while not stop_event.is_set():
+                if stop_event.wait(interval_secs):
+                    return
+                self._enqueue_job(job)
+
+        thread = threading.Thread(target=loop, daemon=True, name=f"bs-{job}")
+        self._timer_threads[job] = thread
+        thread.start()
+
+    def _enqueue_job(self, job: AutoJob) -> None:
+        if not self._running:
+            return
+        with self._drain_lock:
+            self._pending_jobs.add(job)
+            already_draining = self._draining_jobs
+        if not already_draining:
+            self._drain_jobs()
+
+    def _drain_jobs(self) -> None:
+        with self._drain_lock:
+            if self._draining_jobs:
+                return
+            self._draining_jobs = True
+        try:
+            while True:
+                with self._drain_lock:
+                    if not self._running or not self._pending_jobs:
+                        return
+                    next_job: AutoJob | None = next(
+                        (j for j in AUTO_JOB_PRIORITY if j in self._pending_jobs),
+                        None,
+                    )
+                    if next_job is None:
+                        return
+                    self._pending_jobs.discard(next_job)
+                self._run_auto_job(next_job)
+        finally:
+            with self._drain_lock:
+                self._draining_jobs = False
+
+    def _run_auto_job(self, job: AutoJob) -> None:
+        try:
+            if job == "claim":
+                self._run_claim_job()
+            elif job == "settle":
+                self._run_settle_job()
+            elif job == "refund":
+                self._run_refund_job()
+        except BaseException as err:  # noqa: BLE001
+            on_error = self._auto_settle_config.on_error
+            if on_error is not None:
+                on_error(err)
+
+    def _run_claim_job(self) -> None:
+        cfg = self._auto_settle_config
+        targets = self._select_claim_targets(
+            ClaimOptions(select_claim_channels=cfg.select_claim_channels)
+        )
+        try:
+            results = self._claim_from_channels(
+                targets,
+                max_claims_per_batch=cfg.max_claims_per_batch or 100,
+                idle_secs=None,
+            )
+        except BatchClaimError as err:
+            if cfg.on_error is not None:
+                cfg.on_error(err)
+            if not err.results:
+                return
+            results = err.results
+        self._last_claim_time = now_ms()
+        if cfg.on_claim is not None:
+            for r in results:
+                cfg.on_claim(r)
+
+    def _run_settle_job(self) -> None:
+        cfg = self._auto_settle_config
+        ctx = self._build_auto_settlement_context(now_ms())
+        if not ctx.pending_settle:
+            return
+        if cfg.should_settle is not None and not cfg.should_settle(ctx):
+            return
+        result = self.settle()
+        self._last_settle_time = now_ms()
+        if cfg.on_settle is not None:
+            cfg.on_settle(result)
+
+    def _run_refund_job(self) -> None:
+        if self._scheme.is_facilitator_managed_voucher_store(self._network):
+            return
+        cfg = self._auto_settle_config
+        if cfg.select_refund_channels is None:
+            return
+        ctx = self._build_auto_settlement_context(now_ms())
+        channels = filter_in_network(self._scheme.get_storage().list(), self._network)
+        targets = cfg.select_refund_channels(channels, ctx)
+        for r in self._refund_channels(targets):
+            if cfg.on_refund is not None:
+                cfg.on_refund(r)
+
+    def _select_claim_targets(self, opts: ClaimOptions | None) -> list[Channel]:
+        channels = filter_in_network(self._scheme.get_storage().list(), self._network)
+        if opts is None or opts.select_claim_channels is None:
+            return channels
+        ctx = self._build_auto_settlement_context(now_ms())
+        selected = filter_in_network(opts.select_claim_channels(channels, ctx), self._network)
+        selected_ids = {c.channel_id.lower() for c in selected}
+        withdraw_pending = [
+            c
+            for c in channels
+            if c.withdraw_requested_at > 0 and c.channel_id.lower() not in selected_ids
+        ]
+        return [*withdraw_pending, *selected]
+
+    def _claim_from_channels(
+        self,
+        channels: list[Channel],
+        *,
+        max_claims_per_batch: int,
+        idle_secs: int | None,
+    ) -> list[ClaimResult]:
+        run_started_at = now_ms()
+        targets = self._quarantine.filter(channels)
+        all_claims = get_claimable_vouchers_from_channels(targets, idle_secs)
+        if not all_claims:
+            return []
+        capped = balance_capped_channel_ids(targets)
+        results: list[ClaimResult] = []
+        errors: list[BaseException] = []
+        for i in range(0, len(all_claims), max_claims_per_batch):
+            self._claim_bisecting(all_claims[i : i + max_claims_per_batch], results, errors)
+        probes = build_probe_claims(self._scheme.get_storage(), capped, run_started_at)
+        for i in range(0, len(probes), max_claims_per_batch):
+            self._claim_bisecting(probes[i : i + max_claims_per_batch], results, errors, probe=True)
+        if errors:
+            raise BatchClaimError(errors, results)
+        return results
+
+    def _claim_bisecting(
+        self,
+        batch: list[VoucherClaim],
+        results: list[ClaimResult],
+        errors: list[BaseException],
+        probe: bool = False,
+    ) -> None:
+        """Submit a batch, splitting it when simulation fails.
+
+        A `probe` rejection only resyncs its row. It is not reported or retried.
+        """
+        claim_started_at = now_ms()
+        try:
+            result = self._submit_claim(batch)
+            results.append(result)
+            self._pending_settle = True
+            apply_claimed_totals(self._scheme.get_storage(), batch, self._network)
+        except Exception as err:
+            if not is_claim_simulation_failure(err):
+                errors.append(err)
+            elif len(batch) > 1:
+                mid = len(batch) // 2
+                self._claim_bisecting(batch[:mid], results, errors, probe)
+                self._claim_bisecting(batch[mid:], results, errors, probe)
+            else:
+                if not probe:
+                    errors.append(err)
+                try:
+                    sync = sync_unclaimable_channel(
+                        self._scheme.get_storage(),
+                        batch[0],
+                        err.response,
+                        self._network,
+                        claim_started_at=claim_started_at,
+                    )
+                except Exception as sync_err:
+                    errors.append(sync_err)
+                    if not probe:
+                        self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                    return
+                if probe:
+                    return
+                if sync.unavailable:
+                    self._quarantine.add(self._scheme.get_storage(), batch[0], self._network)
+                elif sync.channel is not None:
+                    self._retry_capped_claim(sync.channel, results, errors)
+
+    def _retry_capped_claim(
+        self,
+        channel: Channel,
+        results: list[ClaimResult],
+        errors: list[BaseException],
+    ) -> None:
+        """Claim the resynced row once, capped at the balance. A failure is not resynced or retried."""
+        claims = get_claimable_vouchers_from_channels([channel], None)
+        if not claims:
+            return
+        try:
+            results.append(self._submit_claim(claims))
+        except Exception as err:
+            errors.append(err)
+            return
+        self._pending_settle = True
+        apply_claimed_totals(self._scheme.get_storage(), claims, self._network)
+
+    def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
+        lock = self._scheme.get_lock_storage()
+        results: list[RefundResult] = []
+        for c in filter_in_network(channels, self._network):
+            if not has_refundable_balance(c) or channel_is_held(lock, c.channel_id):
+                continue
+            results.append(self._refund_channel(c))
+        return results
+
+    def _refund_channel(self, target: Channel) -> RefundResult:
+        signer = self._scheme.get_receiver_authorizer_signer()
+        claims = build_refund_claims(target)
+        refund_amount = str(int(target.balance) - int(target.charged_cumulative_amount))
+        nonce = str(target.refund_nonce or 0)
+
+        refund_authorizer_signature = (
+            sign_refund(signer, target.channel_id, refund_amount, nonce, self._network)
+            if signer is not None
+            else None
+        )
+        claim_authorizer_signature = (
+            sign_claim_batch(signer, claims, self._network)
+            if signer is not None and claims
+            else None
+        )
+
+        requirements = build_payment_requirements(
+            self._receiver,
+            self._token,
+            self._network,
+            receiver_authorizer=target.channel_config.receiver_authorizer,
+        )
+        payment_payload = build_refund_payment_payload(
+            target,
+            claims,
+            requirements,
+            refund_amount,
+            nonce,
+            refund_authorizer_signature,
+            claim_authorizer_signature,
+        )
+
+        response = self._facilitator.settle(payment_payload, requirements)
+        if not response.success:
+            raise RuntimeError(format_facilitator_failure("Refund", response))
+
+        if not channel_is_held(self._scheme.get_lock_storage(), target.channel_id):
+            self._scheme.get_storage().update_channel(
+                target.channel_id, lambda current: None if current else current
+            )
+
+        return RefundResult(channel=target.channel_id, transaction=response.transaction)
+
+    def _submit_claim(self, claims: list[VoucherClaim]) -> ClaimResult:
+        signer = self._scheme.get_receiver_authorizer_signer()
+        claim_authorizer_signature = (
+            sign_claim_batch(signer, claims, self._network) if signer is not None else None
+        )
+        requirements = build_payment_requirements(self._receiver, self._token, self._network)
+        payment_payload = build_claim_payment_payload(
+            claims, requirements, claim_authorizer_signature
+        )
+        try:
+            response = self._facilitator.settle(payment_payload, requirements)
+        except SettleError as err:
+            normalized = normalize_settle_error(err, self._network)
+            if normalized is not None:
+                raise normalized from err
+            raise
+        if not response.success:
+            raise ClaimRejectedError(response)
+        return ClaimResult(vouchers=len(claims), transaction=response.transaction)
+
+    def _build_auto_settlement_context(self, now_ms_val: int) -> AutoSettlementContext:
+        return AutoSettlementContext(
+            now=now_ms_val,
+            last_claim_time=self._last_claim_time,
+            last_settle_time=self._last_settle_time,
+            pending_settle=self._pending_settle,
+        )
+
+
+__all__ = ["BatchSettlementChannelManagerSync", "ChannelManagerConfigSync"]
