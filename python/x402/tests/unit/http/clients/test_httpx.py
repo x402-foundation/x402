@@ -120,10 +120,6 @@ class TestX402AsyncTransport:
 
         assert transport._http_client == http_client
 
-    def test_retry_key_constant(self):
-        """Test that RETRY_KEY constant is set."""
-        assert x402AsyncTransport.RETRY_KEY == "_x402_is_retry"
-
     @pytest.mark.asyncio
     async def test_non_402_passes_through(self):
         """Test that non-402 responses pass through unchanged."""
@@ -1133,8 +1129,34 @@ class TestErrorHandlingTransport:
 
         transport = x402AsyncTransport(mock_client, mock_transport)
 
-        with pytest.raises(PaymentError, match="Failed to handle payment"):
+        with pytest.raises(PaymentError) as raised:
             await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: Exception: Client error"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_empty_timeout_message_names_exception_type(self, blank: str):
+        """A blank or whitespace timeout message names only the exception type."""
+        mock_client = MagicMock()
+        mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(blank))
+
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[make_payment_requirements()],
+        )
+        encoded = encode_payment_required_header(payment_required)
+
+        mock_402 = _create_mock_response(402, b"{}")
+        mock_402.headers = {"PAYMENT-REQUIRED": encoded}
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(return_value=mock_402)
+
+        transport = x402AsyncTransport(mock_client, mock_transport)
+
+        with pytest.raises(PaymentError) as raised:
+            await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: ReadTimeout"
 
     @pytest.mark.asyncio
     async def test_should_propagate_payment_error(self):

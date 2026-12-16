@@ -26,7 +26,7 @@ import {
 import * as Errors from "../errors";
 import { pendingTtlMs, requestContextTtlMs } from "../voucherStore";
 import type { BatchSettlementEvmScheme } from "./scheme";
-import { rethrowLockImplementationError, type Channel } from "./storage";
+import { raiseWithdrawRequestedAt, rethrowLockImplementationError, type Channel } from "./storage";
 import { readExtraNumber, readExtraString, readExtraUintString } from "./utils";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -227,7 +227,7 @@ async function reserveAndVerifyLocally(
     }
   }
 
-  scheme.mergeRequestContext(paymentPayload, { channelSnapshot });
+  scheme.mergeRequestContext(paymentPayload, { channelSnapshot, verifyStartedAt: now });
 
   if (isBatchSettlementVoucherPayload(raw)) {
     let localResult: VerifyResponse | undefined;
@@ -480,7 +480,18 @@ export async function handleAfterVerify(
   | { abort: true; reason: string; message?: string }
 > {
   const { paymentPayload, requirements, result } = ctx;
-  if (!result.isValid || !result.payer) {
+  if (!result.isValid) {
+    if (result.invalidReason === Errors.ErrWithdrawalPending) {
+      await mirrorWithdrawRequestedAt(
+        scheme,
+        paymentPayload,
+        readExtraNumber(result.extra, "withdrawRequestedAt", 0),
+      );
+    }
+    await scheme.clearPendingRequest(paymentPayload);
+    return;
+  }
+  if (!result.payer) {
     return;
   }
 
@@ -510,6 +521,11 @@ export async function handleAfterVerify(
 
   if (totalClaimed === undefined) {
     return verificationStateUnavailable();
+  }
+  if (!isRefundVoucher && withdrawRequestedAt !== 0) {
+    await mirrorWithdrawRequestedAt(scheme, paymentPayload, withdrawRequestedAt);
+    await scheme.clearPendingRequest(paymentPayload);
+    return withdrawalPendingAbort();
   }
 
   const prior = requestContext.channelSnapshot;
@@ -553,7 +569,7 @@ export async function handleAfterVerify(
     totalClaimed,
     withdrawRequestedAt,
     refundNonce,
-    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : now,
+    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : (requestContext.verifyStartedAt ?? now),
     lastRequestTimestamp: now,
   };
 
@@ -561,6 +577,46 @@ export async function handleAfterVerify(
 
   if (isRefundVoucher) {
     return skipHandlerForRefund(channelId);
+  }
+}
+
+/**
+ * Builds the abort for a voucher or deposit against a channel with a pending withdrawal.
+ *
+ * @returns An abort directive with the withdrawal-pending reason.
+ */
+export function withdrawalPendingAbort(): { abort: true; reason: string; message: string } {
+  return {
+    abort: true,
+    reason: Errors.ErrWithdrawalPending,
+    message: "Channel has a pending withdrawal",
+  };
+}
+
+/**
+ * Best-effort mirror of a pending withdrawal onto the stored channel so it is claimed first.
+ *
+ * @param scheme - Owning scheme for storage and request-context access.
+ * @param paymentPayload - Request-scoped payment payload object.
+ * @param at - Onchain `withdrawRequestedAt`.
+ * @param hook - Lifecycle hook name for warning logs.
+ */
+export async function mirrorWithdrawRequestedAt(
+  scheme: BatchSettlementEvmScheme,
+  paymentPayload: VerifyResultContext["paymentPayload"],
+  at: number,
+  hook = "AfterVerify",
+): Promise<void> {
+  const channelId = scheme.readRequestContext(paymentPayload)?.channelId;
+  if (!channelId) {
+    return;
+  }
+  try {
+    await raiseWithdrawRequestedAt(scheme.getStorage(), channelId, at);
+  } catch (err) {
+    console.warn(
+      `[batched] ${hook}: mirror pending withdrawal for channel ${channelId} failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 

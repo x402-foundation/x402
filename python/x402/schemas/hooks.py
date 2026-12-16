@@ -335,9 +335,11 @@ class SettleFailureContext(SettleContext):
 
     Attributes:
         error: The exception that caused the failure.
+        result: Structured failed SettleResponse when the facilitator returned ``success=False``.
     """
 
     error: Exception = None  # type: ignore[assignment]
+    result: SettleResponse | None = None
 
     def __post_init__(self) -> None:
         if self.error is None:

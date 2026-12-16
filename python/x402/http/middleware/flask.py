@@ -426,7 +426,13 @@ class PaymentMiddleware:
                 plain_text = _declared_plain_text_body(response)
 
                 if response.is_html:
-                    headers.append(("Content-Type", "text/html; charset=utf-8"))
+                    content_type = "text/html; charset=utf-8"
+                    for index, (key, _value) in enumerate(headers):
+                        if key.lower() == "content-type":
+                            headers[index] = (key, content_type)
+                            break
+                    else:
+                        headers.append(("Content-Type", content_type))
                     body = (
                         response.body.encode("utf-8")
                         if isinstance(response.body, str)
@@ -435,7 +441,8 @@ class PaymentMiddleware:
                 elif plain_text is not None:
                     body = plain_text.encode("utf-8")
                 else:
-                    headers.append(("Content-Type", "application/json"))
+                    if not any(key.lower() == "content-type" for key, _value in headers):
+                        headers.append(("Content-Type", "application/json"))
                     body = json.dumps(response.body or {}).encode("utf-8")
 
                 start_response(status, headers)
@@ -453,8 +460,16 @@ class PaymentMiddleware:
                 body_chunks: list[bytes] = []
 
                 try:
-                    for chunk in self._original_wsgi(environ, response_wrapper):
-                        body_chunks.append(chunk)
+                    app_iter = self._original_wsgi(environ, response_wrapper)
+                    try:
+                        for chunk in app_iter:
+                            body_chunks.append(chunk)
+                    finally:
+                        # The server iterates a new body, never this one, so it never calls close().
+                        # close() runs call_on_close callbacks and closes send_file.
+                        close = getattr(app_iter, "close", None)
+                        if callable(close):
+                            close()
                 except BaseException as error:
                     cancel_settlement = None
                     if dispatcher is not None:
@@ -471,6 +486,13 @@ class PaymentMiddleware:
                     return _internal_error_wsgi_response(start_response, failure_headers)
 
                 if response_wrapper.status_code is not None and response_wrapper.status_code >= 400:
+                    # Overrides only apply when a settlement runs; never send the
+                    # internal header to the client.
+                    response_wrapper.headers = [
+                        (k, v)
+                        for k, v in response_wrapper.headers
+                        if k.lower() != SETTLEMENT_OVERRIDES_HEADER.lower()
+                    ]
                     cancel_settlement = None
                     if dispatcher is not None:
                         cancel_settlement = dispatcher.cancel_sync(

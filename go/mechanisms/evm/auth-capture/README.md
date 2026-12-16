@@ -35,6 +35,18 @@ client.Register("eip155:*", authcaptureclient.NewAuthCaptureEvmScheme(signer))
 
 `ClientEvmSigner` only needs `Address()` and `SignTypedData`; no RPC is required for payload construction.
 
+### Capture window limit
+
+The server announces `extra.captureDeadline` in the 402, and it becomes the escrow's `authorizationExpiry`: the payer cannot reclaim uncaptured funds before then. The client therefore refuses, before signing, any requirement whose `captureDeadline` is more than `MaxCaptureWindowSeconds` from now. The default is 7 days (`authcapture.DefaultMaxCaptureWindowSeconds`). Raise it for long escrow or delayed-delivery holds, or lower it to tighten the exposure:
+
+```go
+client.Register("eip155:*", authcaptureclient.NewAuthCaptureEvmSchemeWithConfig(signer, &authcaptureclient.AuthCaptureEvmSchemeConfig{
+    MaxCaptureWindowSeconds: 30 * 24 * 60 * 60,
+}))
+```
+
+A zero value selects the default. This is separate from core spend controls, which cap amounts rather than time.
+
 The client participates in the collect (`authorize` / `charge`) step only. Capture, void, and refund lifecycle payloads are server/facilitator responsibilities.
 
 ## Server Usage
@@ -65,7 +77,7 @@ Each route's terms come from a route extra, then `Config`, then what the facilit
 | `CaptureDeadline`, `RefundDeadline` | Unix seconds | Absolute deadlines. |
 | `CaptureDeadlineSeconds`, `RefundDeadlineSeconds` | seconds | Offsets from issue time, added to the start of the current minute so 402s issued in the same minute match. |
 
-`captureDeadline` and `refundDeadline` are dynamic extra fields, so the core server ignores them when matching a payment to its requirements. Set both deadlines of one form, never a mix. `maxTimeoutSeconds` must not exceed the capture window. With no fee terms the server publishes the zero address and `0`/`0` bounds, and the facilitator rejects a zero recipient paired with a non-zero bound.
+`captureDeadline` and `refundDeadline` are dynamic extra fields, so the core server ignores them when matching a payment to its requirements. Set both deadlines of one form, never a mix. `maxTimeoutSeconds` must not exceed the capture window. Default clients reject a capture window over 7 days; see [Capture window limit](#capture-window-limit). With no fee terms the server publishes the zero address and `0`/`0` bounds, and the facilitator rejects a zero recipient paired with a non-zero bound.
 
 ### Settlement flow
 

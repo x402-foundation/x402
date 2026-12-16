@@ -21,25 +21,35 @@ python/
 └── x402/
     ├── pyproject.toml
     ├── uv.lock
-    ├── src/
-    │   └── x402/
-    │       ├── __init__.py
-    │       ├── types.py           # Core types (Pydantic models)
-    │       ├── encoding.py        # Base64 encoding utilities
-    │       ├── exact.py           # Exact scheme implementation
-    │       ├── facilitator.py     # Facilitator client
-    │       ├── clients/
-    │       │   ├── base.py        # Base client logic
-    │       │   ├── httpx.py       # httpx client integration
-    │       │   └── requests.py    # requests client integration
-    │       ├── fastapi/
-    │       │   └── middleware.py  # FastAPI middleware
-    │       └── flask/
-    │           └── middleware.py  # Flask middleware
+    ├── __init__.py                  # Public exports
+    ├── client.py                    # x402Client / x402ClientSync
+    ├── server.py                    # x402ResourceServer / x402ResourceServerSync
+    ├── facilitator.py               # x402Facilitator / x402FacilitatorSync
+    ├── client_base.py               # Client base classes and internal types
+    ├── server_base.py               # Server base classes and internal types
+    ├── facilitator_base.py          # Facilitator base classes and internal types
+    ├── interfaces.py                # Scheme protocol definitions
+    ├── payment_flow.py              # Payment-flow phase tables and 402 wire-extra helpers
+    ├── hook_adapters.py             # Scheme and extension lifecycle hook adapters
+    ├── hook_policy.py               # Hook mutation policy guards
+    ├── pending_settlement_store.py  # Pending-settlement store shared by EVM and SVM
+    ├── schemas/                     # Payment, response, hook, error and config types
+    ├── mechanisms/                  # Per-chain payment mechanisms
+    │   ├── evm/
+    │   ├── svm/
+    │   ├── cardano/
+    │   └── tvm/
+    ├── extensions/                  # Protocol extensions (for example bazaar, payment_identifier)
+    ├── http/
+    │   ├── clients/                 # httpx and requests clients
+    │   ├── middleware/              # FastAPI and Flask middleware
+    │   └── paywall/                 # Paywall HTML templates
+    ├── mcp/                         # MCP client and server support
+    ├── changelog.d/                 # Towncrier changelog fragments
     └── tests/
-        ├── clients/
-        ├── fastapi_tests/
-        └── flask_tests/
+        ├── unit/
+        ├── integrations/
+        └── mocks/
 ```
 
 ## Development Setup
@@ -98,56 +108,40 @@ uv run python -c "from x402 import PaymentRequirements; print(PaymentRequirement
 
 To add support for a new HTTP client library:
 
-1. Create a new file in `src/x402/clients/`:
+1. Create a new module in `http/clients/` (for example `http/clients/your_client.py`). Wrap the library and delegate 402 handling to `x402HTTPClient` (async) or `x402HTTPClientSync` (sync) from `http/x402_http_client.py`. Use `http/clients/httpx.py` (async) and `http/clients/requests.py` (sync) as references.
 
-```python
-# src/x402/clients/your_client.py
-from x402.clients.base import BaseX402Client
+2. Add an optional dependency extra for the library in `pyproject.toml`, next to the existing `httpx` and `requests` extras:
 
-class x402YourClient(BaseX402Client):
-    """x402 client wrapper for your-library."""
-    
-    def __init__(self, account, **kwargs):
-        super().__init__(account)
-        # Initialize your client
-    
-    # Implement payment handling hooks
+```toml
+[project.optional-dependencies]
+your_client = ["your-client>=1.0.0"]
 ```
 
-2. Export from `src/x402/clients/__init__.py`
+3. Export the public names from `http/clients/__init__.py`, following the existing pattern there.
 
-3. Add tests in `tests/clients/test_your_client.py`
+4. Add tests in `tests/unit/http/clients/`.
 
 ### Adding a New Framework Middleware
 
 To add middleware for a new web framework:
 
-1. Create a new directory in `src/x402/`:
+1. Create a new module in `http/middleware/` (for example `http/middleware/your_framework.py`). Use `http/middleware/fastapi.py` (async) and `http/middleware/flask.py` (sync) as references.
 
-```
-src/x402/your_framework/
-├── __init__.py
-└── middleware.py
-```
+2. Implement an adapter for the framework's request object that satisfies the `HTTPAdapter` protocol in `http/types.py` (`get_header`, `get_method`, `get_path`, `get_url`, `get_accept_header`, `get_user_agent`). See `FastAPIAdapter` and `FlaskAdapter`.
 
-2. Implement the middleware pattern. Reference `src/x402/fastapi/middleware.py` or `src/x402/flask/middleware.py`.
+3. Delegate the payment flow to `x402HTTPResourceServer` (async frameworks) or `x402HTTPResourceServerSync` (sync frameworks) from `http/x402_http_server.py`:
+   - Build the request context from your adapter and call `process_http_request` for protected routes
+   - Convert the returned response instructions into your framework's response type when payment is missing or invalid (for example a 402)
+   - Settle the payment after the protected handler succeeds, as `payment_middleware` does in the FastAPI and Flask modules
 
-3. Key responsibilities:
-   - Check for payment header on protected routes
-   - Return 402 with `PaymentRequiredResponse` if no/invalid payment
-   - Call facilitator to verify and settle payments
-   - Add `X-PAYMENT-RESPONSE` header on success
-
-4. Add the dependency to `pyproject.toml`:
+4. Add the framework as an optional extra in `pyproject.toml`, next to the existing `flask` and `fastapi` extras:
 
 ```toml
-dependencies = [
-    # ... existing deps
-    "your-framework>=1.0.0",
-]
+[project.optional-dependencies]
+your_framework = ["your-framework>=1.0.0"]
 ```
 
-5. Add tests in `tests/your_framework_tests/`
+5. Add tests in `tests/unit/http/middleware/`.
 
 ### Adding a New Chain Mechanism
 
@@ -155,24 +149,18 @@ See [New Chains](../CONTRIBUTING.md#new-chains) in the root contributing guide f
 
 To add support for a new blockchain in Python:
 
-1. Create the mechanism file in `src/x402/your_chain.py`
+1. Create `mechanisms/your_chain/` with one subpackage per payment scheme (for example `mechanisms/your_chain/exact/`). Use `mechanisms/evm/exact/` and `mechanisms/svm/exact/` as references. Each contains `client.py`, `server.py`, `facilitator.py` and `register.py`.
 
-```python
-# src/x402/your_chain.py
-from x402.types import PaymentPayload, PaymentRequirements
+2. Implement the scheme interfaces from `interfaces.py`:
+   - `SchemeNetworkClient` in `client.py`
+   - `SchemeNetworkServer` in `server.py`
+   - `SchemeNetworkFacilitator` in `facilitator.py`
 
-def sign_payload(
-    payload: PaymentPayload,
-    requirements: PaymentRequirements,
-    signer: YourChainSigner
-) -> PaymentPayload:
-    """Sign a payment payload for your chain."""
-    # Implement signing logic
-    pass
-```
+3. Add registration helpers in `register.py`, following `register_exact_evm_client`, `register_exact_evm_server` and `register_exact_evm_facilitator` in `mechanisms/evm/exact/register.py`.
 
-2. Integrate with the client in `src/x402/clients/base.py`
-3. Reference `src/x402/exact.py` for the existing EVM implementation pattern
+4. Add an optional extra for the chain's dependencies in `pyproject.toml`, next to the existing `evm`, `svm` and `cardano` extras.
+
+5. Add tests in `tests/unit/mechanisms/your_chain/`.
 
 ## Testing
 
@@ -183,10 +171,10 @@ def sign_payload(
 uv run pytest
 
 # Specific test file
-uv run pytest tests/test_types.py
+uv run pytest tests/unit/core/test_client.py
 
 # Specific test
-uv run pytest tests/test_types.py::test_payment_requirements
+uv run pytest tests/unit/core/test_client.py -k test_register_v2_scheme
 
 # With verbose output
 uv run pytest -v
@@ -199,25 +187,26 @@ uv run pytest --cov=x402
 
 ```
 tests/
-├── clients/
-│   ├── test_base.py
-│   ├── test_httpx.py
-│   └── test_requests.py
-├── fastapi_tests/
-│   └── test_middleware.py
-├── flask_tests/
-│   └── test_middleware.py
-├── test_encoding.py
-├── test_exact.py
-├── test_paywall.py
-└── test_types.py
+├── conftest.py
+├── mocks/
+├── unit/
+│   ├── core/          # client, server, facilitator, hooks
+│   ├── extensions/
+│   ├── http/
+│   ├── mcp/
+│   ├── mechanisms/
+│   └── schemas/
+└── integrations/      # Exercise real RPC endpoints (see below)
 ```
 
 ### Async Tests
 
-The package uses `pytest-asyncio` with auto mode. Async tests work automatically:
+The package uses `pytest-asyncio` in its default (strict) mode, so async tests need the `asyncio` marker:
 
 ```python
+import pytest
+
+@pytest.mark.asyncio
 async def test_async_operation():
     result = await some_async_function()
     assert result is not None
@@ -320,7 +309,7 @@ uv run towncrier build --yes --version=X.Y.Z
 
 Examples live in `examples/python/`. When adding a new example:
 
-1. Create a directory under the appropriate category (`clients/`, `servers/`, `fullstack/`)
+1. Create a directory under the appropriate category (`clients/`, `servers/`, `facilitator/`)
 2. Add a `pyproject.toml` with dependencies
 3. Add a `README.md` with setup and run instructions
 

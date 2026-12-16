@@ -1,5 +1,38 @@
 # @x402/near
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [82b67b9](https://github.com/x402-foundation/x402/commit/82b67b9): Evict settlement-cache entries once their delegate max_block_height has passed, as spec section 10 describes. Previously evictExpired had no production caller, so expired entries were removed only by the TTL safety net. ([#4342](https://github.com/x402-foundation/x402/pull/4342)) - Thanks [@KhomDev](https://github.com/KhomDev) and [@claude](https://github.com/claude)!
+
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/core@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+
 ## 2.30.0
 
 ### Minor Changes

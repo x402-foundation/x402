@@ -13,6 +13,10 @@ const (
 	// SchemeAuthCapture is the scheme identifier for auth-capture payments.
 	SchemeAuthCapture = "auth-capture"
 
+	// DefaultMaxCaptureWindowSeconds is the default ceiling, in seconds from now, on the
+	// captureDeadline a client will sign (7 days).
+	DefaultMaxCaptureWindowSeconds uint64 = 7 * 24 * 60 * 60
+
 	// AuthCaptureEscrowV1_0Address is the commerce-payments v1.0 AuthCaptureEscrow deployment.
 	AuthCaptureEscrowV1_0Address = "0xBdEA0D1bcC5966192B070Fdf62aB4EF5b4420cff"
 

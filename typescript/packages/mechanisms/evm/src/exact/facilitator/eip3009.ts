@@ -11,7 +11,7 @@ import { authorizationTypes } from "../../constants";
 import { FacilitatorEvmSigner } from "../../signer";
 import { startAssetContractCheck } from "../../assetCache";
 import { getEvmChainId } from "../../utils";
-import { ExactEIP3009Payload } from "../../types";
+import { ExactEIP3009Payload, isUint256DecimalString } from "../../types";
 import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
@@ -281,7 +281,16 @@ export async function verifyEIP3009(
     };
   }
 
-  // Verify amount exactly matches requirements
+  if (!isUint256DecimalString(requirements.amount)) {
+    return {
+      response: {
+        isValid: false,
+        invalidReason: Errors.ErrInvalidRequiredAmount,
+        payer,
+      },
+      classification,
+    };
+  }
   if (BigInt(eip3009Payload.authorization.value) !== BigInt(requirements.amount)) {
     return {
       response: {
@@ -497,6 +506,18 @@ export async function settleEIP3009(
     };
   }
 
+  // When the original signature was ERC-6492 wrapped (deployed wallet), use the
+  // extracted inner signature for the on-chain transferWithAuthorization call.
+  // FiatTokenV2_2's isValidSignature on the deployed contract expects the compact inner signature
+  const settlePayload =
+    classification.innerSignature && classification.innerSignature !== signature
+      ? { ...eip3009Payload, signature: classification.innerSignature }
+      : eip3009Payload;
+
+  const asset = getAddress(requirements.asset);
+  // Set while the transfer is being sent, so the catch below only re-checks that call's errors.
+  let sendingTransfer = false;
+
   try {
     const deployment = classification.eip6492Deployment;
     if (deployment) {
@@ -556,16 +577,9 @@ export async function settleEIP3009(
       paymentRequirements: requirements,
     });
 
-    // When the original signature was ERC-6492 wrapped (deployed wallet), use the
-    // extracted inner signature for the on-chain transferWithAuthorization call.
-    // FiatTokenV2_2's isValidSignature on the deployed contract expects the compact inner signature
-    const settlePayload =
-      classification.innerSignature && classification.innerSignature !== signature
-        ? { ...eip3009Payload, signature: classification.innerSignature }
-        : eip3009Payload;
-
-    const asset = getAddress(requirements.asset);
+    sendingTransfer = true;
     const tx = await executeTransferWithAuthorization(signer, asset, settlePayload, dataSuffix);
+    sendingTransfer = false;
 
     // Receipt status only proves the tx did not revert.
     // When logs are present, require the expected ERC-20 Transfer event.
@@ -604,12 +618,23 @@ export async function settleEIP3009(
       },
     });
   } catch (error) {
+    let errorReason = parseEip3009TransferError(error);
+    // The token reports an ERC-1271 isValidSignature call that ran out of gas as an invalid
+    // signature. Gas estimation for the broadcast can be capped below what the payer's check
+    // needs, for example by the sender's native balance, while an eth_call is not. If the same
+    // transfer still simulates, the signature is valid and the failure belongs to the transaction.
+    if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
+      const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
+      if (ok) {
+        errorReason = Errors.ErrTransactionFailed;
+      }
+    }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many
     // distinct on-chain reverts into a single reason (e.g. ErrInvalidSignature), so without
     // the original message the true cause is invisible to callers/operators.
     return {
       success: false,
-      errorReason: parseEip3009TransferError(error),
+      errorReason,
       errorMessage: error instanceof Error ? error.message : String(error),
       transaction: "",
       network: payload.accepted.network,

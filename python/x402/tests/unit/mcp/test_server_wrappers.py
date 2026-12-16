@@ -222,11 +222,13 @@ class _MismatchOnlyEnricherMixin:
     """Mirrors batch-settlement: writes recovery extra only on a corrective 402."""
 
     calls = 0
+    corrective_payload = None
 
-    def _enrich_if_mismatch(self, accepts, error_msg) -> None:
+    def _enrich_if_mismatch(self, accepts, error_msg, payment_payload=None) -> None:
         if error_msg != MISMATCH_REASON:
             return
         self.calls += 1
+        self.corrective_payload = payment_payload
         for req in accepts:
             if req.extra is None:
                 req.extra = {}
@@ -265,9 +267,15 @@ class _MismatchSyncServer(_MismatchOnlyEnricherMixin):
         return None
 
     def create_payment_required_response(  # noqa: PLR0913
-        self, accepts, resource_info, error_msg, extensions=None, *args, **kwargs
+        self,
+        accepts,
+        resource_info,
+        error_msg,
+        extensions=None,
+        transport_context=None,
+        payment_payload=None,
     ):
-        self._enrich_if_mismatch(accepts, error_msg)
+        self._enrich_if_mismatch(accepts, error_msg, payment_payload)
         return PaymentRequired(
             x402_version=2,
             accepts=accepts,
@@ -311,9 +319,15 @@ class _MismatchAsyncServer(_MismatchOnlyEnricherMixin):
         return None
 
     async def create_payment_required_response(  # noqa: PLR0913
-        self, accepts, resource_info, error_msg, extensions=None, *args, **kwargs
+        self,
+        accepts,
+        resource_info,
+        error_msg,
+        extensions=None,
+        transport_context=None,
+        payment_payload=None,
     ):
-        self._enrich_if_mismatch(accepts, error_msg)
+        self._enrich_if_mismatch(accepts, error_msg, payment_payload)
         return PaymentRequired(
             x402_version=2,
             accepts=accepts,
@@ -367,6 +381,16 @@ async def test_async_payment_wrapper_payment_required_does_not_mutate_config_acc
     second = await wrapped({}, extra)
     assert second.is_error is False
     assert server.verify_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["fast-async", "fast-sync", "async", "sync"])
+async def test_payment_wrapper_invalid_verify_passes_payload_to_payment_required(kind):
+    server = _MismatchAsyncServer() if kind in ("fast-async", "async") else _MismatchSyncServer()
+    result = await _run_generic_wrapper(kind, server, _cash_requirements(), lambda: "ok")
+
+    assert getattr(result, "isError", getattr(result, "is_error", False))
+    assert server.corrective_payload.payload == {"signature": "payer"}
 
 
 class MockFastMCPContext:

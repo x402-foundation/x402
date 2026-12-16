@@ -287,6 +287,15 @@ export function parseEip3009TransferError(error: unknown): string {
   if (/authorization.*used|AuthorizationAlreadyUsed|AuthorizationUsedOrCanceled/i.test(msg)) {
     return Errors.ErrEip3009NonceAlreadyUsed;
   }
+  // The node rejects the transaction at broadcast with "insufficient funds for gas * price +
+  // value" when the facilitator's native balance cannot pay for gas. Checked before the payer
+  // balance pattern, which this message would otherwise match. Only this explicit native-gas
+  // message is mapped: "gas required exceeds allowance (N)" from eth_estimateGas can also mean
+  // the node's RPC gas cap, and "insufficient funds for transfer" is not about gas, so neither
+  // establishes the facilitator's balance and both keep their previous classification.
+  if (/insufficient funds for gas/i.test(msg)) {
+    return Errors.ErrFacilitatorInsufficientBalance;
+  }
   if (/transfer.*exceeds.*balance|insufficient.*balance|ERC20InsufficientBalance/i.test(msg)) {
     return Errors.ErrEip3009InsufficientBalance;
   }
