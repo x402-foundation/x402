@@ -85,6 +85,6 @@ Facilitators MUST return these canonical error codes in `VerifyResponse.invalidR
 
 ## Version History
 
-| Revision | Date | Changes | Authors |
-| -------- | ---- | ------- | ------- |
-| [#4619](https://github.com/x402-foundation/x402/pull/4619) | 2026-12-11 | Initial draft | @patnir |
+| Version | Date       | Changes | Authors |
+| ------- | ---------- | ------- | ------- |
+| v1.0    | 2026-12-11 | Initial draft ([#4619](https://github.com/x402-foundation/x402/pull/4619)) | @patnir |

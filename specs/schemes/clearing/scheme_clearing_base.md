@@ -338,10 +338,6 @@ Verify is intentionally offline and MUST NOT submit to the operator (stateless b
 
 ## Version History
 
-| Revision | Date | Changes | Authors |
-| -------- | ---- | ------- | ------- |
-| [#4735](https://github.com/x402-foundation/x402/pull/4735) | 2026-12-15 | Remove obsolete shard routing guidance | @patnir |
-| [#4719](https://github.com/x402-foundation/x402/pull/4719) | 2026-12-14 | Clarify recovery after a client restart | @phdargen |
-| [#4724](https://github.com/x402-foundation/x402/pull/4724) | 2026-12-14 | Remove the operator access key | @patnir |
-| [#4687](https://github.com/x402-foundation/x402/pull/4687) | 2026-12-14 | Document steady-state local signing | @patnir |
-| [#4619](https://github.com/x402-foundation/x402/pull/4619) | 2026-12-11 | Initial draft | @patnir |
+| Version | Date       | Changes | Authors |
+| ------- | ---------- | ------- | ------- |
+| v1.0    | 2026-12-11 | Initial draft ([#4619](https://github.com/x402-foundation/x402/pull/4619)) | @patnir |
