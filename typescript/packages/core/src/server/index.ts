@@ -60,6 +60,51 @@ export {
 } from "./hookPolicy";
 export type { SettleResponseCoreSnapshot } from "./hookPolicy";
 
+export {
+  STREAMING_NOT_SUPPORTED_ERROR,
+  STREAM_CONTROL_EVENT_PREFIX,
+  STREAM_CONTROL_EVENTS,
+  PaymentStreamController,
+  validateStreamConfig,
+  createStreamOpenOfferExtra,
+} from "./paymentStream";
+export type {
+  StreamOpenOfferExtra,
+  StreamRefillOfferExtra,
+  StreamExtra,
+  StreamConfig,
+  StreamEndReason,
+  StreamPaymentResponseEvent,
+  StreamEndEvent,
+  StreamFrame,
+  StreamFrameSink,
+  PaymentStream,
+  StreamOpenContext,
+} from "./paymentStream";
+export {
+  MAX_REFILL_ATTEMPTS_PER_CHUNK,
+  STREAM_ID_PATTERN,
+  InMemoryStreamRegistry,
+  createStreamId,
+  isValidStreamId,
+  pinStreamTerms,
+  matchesStreamPinnedTerms,
+} from "./streamRegistry";
+export type {
+  StreamPinnedTerms,
+  StreamRegistryState,
+  StreamRegistration,
+  StreamRegistryEntry,
+  ClaimedStreamEntry,
+  StreamClaimResult,
+  StreamRefillResolution,
+  StreamRefillWaitResult,
+  StreamPubSubAdapter,
+  StreamRegistry,
+} from "./streamRegistry";
+export { handleStreamRefill, parseStreamRefillTarget, readStreamRefillExtra } from "./streamRefill";
+export type { StreamRefillOutcome, StreamRefillRequest } from "./streamRefill";
+
 export { HTTPFacilitatorClient } from "../http/httpFacilitatorClient";
 export type { FacilitatorClient, FacilitatorConfig } from "../http/httpFacilitatorClient";
 export {
