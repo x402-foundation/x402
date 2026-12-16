@@ -124,6 +124,12 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		payerCode,
 	)
 	if err != nil {
+		// A payer with the EIP-7851 marker whose ERC-1271 check reverts (a delegate without
+		// isValidSignature) fails here, before the simulation. Not a transport failure, so
+		// report the distinct reason rather than a retryable one.
+		if isEIP7851Code(payerCode) && evm.IsContractRevert(err) {
+			return nil, nil, x402.NewVerifyError(ErrPayerEcdsaDisabled, evmPayload.Authorization.From, err.Error())
+		}
 		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, err.Error())
 	}
 
@@ -175,6 +181,15 @@ func (f *ExactEvmScheme) verifyEIP3009(
 					tokenName,
 					tokenVersion,
 				)
+			}
+			// A signature-class or unclassified revert from a payer whose code is the EIP-7851
+			// marker is not a bad signature: the legacy key recovers off chain, but ecrecover
+			// returns nothing for the account on chain. Report it distinctly, so the client is
+			// not told to sign again with the same key. The code was read above for this payer.
+			if reverted && isEIP7851Code(payerCode) && (reason == ErrInvalidSignature ||
+				reason == ErrEip3009SimulationFailed || reason == ErrFailedToExecuteTransfer ||
+				isSignatureClassRevert(simErr)) {
+				reason = ErrPayerEcdsaDisabled
 			}
 			message := ""
 			if simErr != nil {
