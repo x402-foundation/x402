@@ -657,3 +657,17 @@ price; it does not move funds.
 4. **Does negotiation belong in the core spec as an extension, and if so should the
    optional Profile B (`ceiling`) remain, or should only Profile A (`requote`) be
    standardised?**
+
+---
+
+## Where this is being discussed
+
+| Venue | Link |
+| --- | --- |
+| Feature issue with the review thread | https://github.com/x402-foundation/x402/issues/4710 |
+| This pull request | https://github.com/x402-foundation/x402/pull/4749 |
+| Technical Steering Committee agenda topic | https://github.com/x402-foundation/tsc/issues/23 |
+| Full draft, schemas and a reference implementation | https://github.com/oleenwang/x402-negotiation |
+
+A short answer to any one of the open questions above, in the issue, is more useful than a
+merge. Closing the proposal as "not planned" is a perfectly good outcome for a proposal.
