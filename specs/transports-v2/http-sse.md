@@ -45,7 +45,7 @@ Once the SSE stream is open, the server requests a prepaid grant for the next st
 | `streamId` | `string` | Yes | Opaque ASCII token (`[A-Za-z0-9_-]`, 22 to 128 chars) with at least 128 bits of random entropy, matching `PAYMENT-STREAM-ID` |
 | `sequence` | `integer` | Yes | Consecutive positive integer starting at `1` (`1, 2, 3, ...`) identifying this demand |
 | `paymentUrl` | `string` | Yes | Static absolute `https://` URL (`http://` allowed for loopback testing) or `/`-prefixed same-origin path (MUST NOT be scheme-relative `//...`) |
-| `timeoutSeconds` | `integer` | Yes | Positive integer seconds (`5` to `30` recommended) starting at event emission, paused while settling, and resumed (not restarted) after `402` or `503` |
+| `timeoutSeconds` | `integer` | Yes | Positive integer seconds (`5` to `30` recommended) starting at event emission. Pause while the `settling` lease is held. Resume the remaining time when the lease ends if the demand is still outstanding. |
 | `paymentRequired` | `PaymentRequired` | Yes | Standard v2 `PaymentRequired` object; every mid-stream `accepts[]` entry MUST resolve to `extra.paymentFlow: "upfront"` |
 
 Mid-stream `accepts[]` entries MUST declare `"paymentFlow": "upfront"` in `extra` (schemes that cannot settle before delivery, such as `upto`, are valid on the opening payment only). Servers SHOULD use a static `paymentUrl` path (such as `/v1/x402/stream-pay`) rather than embedding `streamId` in the URL path, avoiding browser CORS preflight cache busting and keeping the secret `streamId` out of access logs.
@@ -91,8 +91,8 @@ Signature bytes above are illustrative placeholders. Before sending a mid-stream
 1. Resolve `paymentUrl` against the final stream `response.url` and verify it shares the same origin unless another payment host is explicitly trusted. Forward opening application authentication headers (`Authorization`, cookies) only when `paymentUrl` is same-origin; MUST NOT send them cross-origin.
 2. Disable redirects on the top-up `POST` (`redirect: "error"`) so `PAYMENT-SIGNATURE` cannot leak across origins or convert to `GET`.
 3. Verify `accepted` against the client's per-payment and cumulative stream budget, and reject unexpected mid-stream changes to `payTo`, `asset`, or `network`.
-4. Verify `sequence` is strictly greater than the last sequence the client paid on `streamId`.
-5. Reuse the exact same `PaymentPayload` (and `extensions["payment-identifier"].info.id`, if advertised) when retrying after a network error or `503`.
+4. For a new top-up, verify that `sequence` is strictly greater than the last sequence paid on `streamId`.
+5. When retrying after a network error or `503`, reuse the original `streamId`, `sequence`, `PaymentPayload`, and `extensions["payment-identifier"].info.id` (if advertised), even if the SSE receipt has already arrived. Count the payment only once against the stream budget.
 
 For a new top-up, the server MUST match `PAYMENT-STREAM-ID` (and any `streamId` embedded in `paymentUrl`) and `PAYMENT-STREAM-SEQUENCE` to the active demand, validate that `PaymentPayload.accepted` matches one of the demand's `accepts[]` entries (on `scheme`, `network`, `amount`, `asset`, `payTo`, and `extra.paymentFlow`), and claim the demand as described in [Atomic Claim and Idempotency](#atomic-claim-and-idempotency) before sending `{ "x402Version": 2, "paymentPayload": ..., "paymentRequirements": ... }` to `/settle` (omitting `/verify`, per `upfront` flow).
 
@@ -206,7 +206,11 @@ data: {"streamId":"str_9f3c7e2a8b1d40f6c5e2a19d84b7c0e3","sequence":1,"errorReas
 
 ### Disconnects, expiry, and payer binding
 
-When the client disconnects, the server MUST abort upstream generation and MUST NOT issue further mid-stream charges. Under `upfront` mid-stream grants, an already-settled chunk is not refunded if the client disconnects mid-chunk ([`scheme_exact.md`](../schemes/exact/scheme_exact.md)). For `authorization`-flow opening payments (such as `upto`), the server MUST settle before the authorization's validity deadline (ending the stream if needed) and MAY settle delivered usage on disconnect. Servers MUST enforce `timeoutSeconds` and cap concurrent paused streams per payer or IP, and SHOULD require mid-stream payloads to match the opening payer when a payer is present.
+When the client disconnects, the server MUST abort upstream generation and MUST NOT issue further mid-stream charges. Under `upfront` mid-stream grants, an already-settled chunk is not refunded if the client disconnects mid-chunk ([`scheme_exact.md`](../schemes/exact/scheme_exact.md)). For `authorization` opening payments, the server MAY settle delivered usage on disconnect as permitted by the scheme.
+
+For opening payments using `authorization` or `escrow`, the server MUST complete any required settlement or escrow finalization before the applicable scheme or network deadline. Waiting for a top-up or pausing `timeoutSeconds` during settlement does not extend that deadline. The server MUST end the stream early if needed to allow time for final settlement.
+
+Servers MUST enforce `timeoutSeconds` and cap concurrent paused streams per payer or IP, and SHOULD require mid-stream payloads to match the opening payer when a payer is present.
 
 ## References
 
