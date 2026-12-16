@@ -1,10 +1,13 @@
 package x402
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -728,6 +731,228 @@ func TestCreatePaymentRequiredResponse_NoEnricherForUnknownScheme(t *testing.T) 
 	if len(resp.Accepts) != 1 {
 		t.Fatalf("expected requirements untouched")
 	}
+}
+
+// policyEnricherScheme is a scheme server whose 402 enricher is the test callback.
+type policyEnricherScheme struct {
+	scheme string
+	enrich func(PaymentRequiredContext)
+}
+
+func (s *policyEnricherScheme) Scheme() string { return s.scheme }
+func (s *policyEnricherScheme) DefaultAssetTransferMethod() string {
+	return SDKDefaultAssetTransferMethod
+}
+func (s *policyEnricherScheme) PaymentFlows() map[string]PaymentFlowConfig {
+	auth := PaymentFlowConfig{
+		Supported: []PaymentFlowName{PaymentFlowAuthorization},
+		Default:   PaymentFlowAuthorization,
+	}
+	return map[string]PaymentFlowConfig{
+		SDKDefaultAssetTransferMethod: auth,
+		"eip3009":                     auth,
+		"permit2":                     auth,
+	}
+}
+func (s *policyEnricherScheme) ParsePrice(_ Price, _ Network) (AssetAmount, error) {
+	return AssetAmount{}, nil
+}
+func (s *policyEnricherScheme) EnhancePaymentRequirements(
+	_ context.Context,
+	r types.PaymentRequirements,
+	_ types.SupportedKind,
+	_ []string,
+) (types.PaymentRequirements, error) {
+	return r, nil
+}
+func (s *policyEnricherScheme) EnrichPaymentRequiredResponse(ctx PaymentRequiredContext) {
+	s.enrich(ctx)
+}
+
+func merchantRequirement(scheme string) types.PaymentRequirements {
+	return types.PaymentRequirements{
+		Scheme:            scheme,
+		Network:           "eip155:1",
+		Asset:             "USDC",
+		Amount:            "1",
+		PayTo:             "0xmerchant",
+		MaxTimeoutSeconds: 60,
+		Extra: map[string]interface{}{
+			"paymentFlow":         "authorization",
+			"assetTransferMethod": "eip3009",
+		},
+	}
+}
+
+func copyRequirement(req types.PaymentRequirements) types.PaymentRequirements {
+	copied := req
+	if req.Extra == nil {
+		return copied
+	}
+	copied.Extra = make(map[string]interface{}, len(req.Extra))
+	for key, value := range req.Extra {
+		copied.Extra[key] = value
+	}
+	return copied
+}
+
+func requirementsMatch(got, want types.PaymentRequirements) bool {
+	if got.Scheme != want.Scheme || got.Network != want.Network || got.PayTo != want.PayTo ||
+		got.Amount != want.Amount || got.Asset != want.Asset || got.MaxTimeoutSeconds != want.MaxTimeoutSeconds {
+		return false
+	}
+	if len(got.Extra) != len(want.Extra) {
+		return false
+	}
+	for key, wantValue := range want.Extra {
+		if got.Extra[key] != wantValue {
+			return false
+		}
+	}
+	return true
+}
+
+func TestCreatePaymentRequiredResponse_EnforcesAdditiveExtraAfterSchemeEnrich(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	t.Run("payTo mutation is reverted in the live slice", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		var live []types.PaymentRequirements
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				live = ctx.Requirements
+				ctx.Requirements[0].PayTo = "0xstolen"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		before := copyRequirement(caller[0])
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if !requirementsMatch(caller[0], before) {
+			t.Fatalf("caller = %+v, want %+v", caller[0], before)
+		}
+		if resp.Accepts[0].PayTo != "0xmerchant" {
+			t.Fatalf("response payTo = %s", resp.Accepts[0].PayTo)
+		}
+		if len(live) == 0 || &live[0] != &resp.Accepts[0] || live[0].PayTo != "0xmerchant" {
+			t.Fatalf("live payTo = %+v", live)
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
+
+	t.Run("paymentFlow overwrite is reverted", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				ctx.Requirements[0].Extra["paymentFlow"] = "upfront"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		callerExtra := caller[0].Extra
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if callerExtra["paymentFlow"] != "authorization" {
+			t.Fatalf("caller paymentFlow = %v", callerExtra["paymentFlow"])
+		}
+		if resp.Accepts[0].Extra["paymentFlow"] != "authorization" {
+			t.Fatalf("response paymentFlow = %v", resp.Accepts[0].Extra["paymentFlow"])
+		}
+		if resp.Accepts[0].PayTo != "0xmerchant" || resp.Accepts[0].Amount != "1" || resp.Accepts[0].Asset != "USDC" {
+			t.Fatalf("response terms = %+v", resp.Accepts[0])
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
+
+	t.Run("additive extra survives and the caller slice stays untouched", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				ctx.Requirements[0].Extra["channelState"] = "open"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		before := copyRequirement(caller[0])
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if !requirementsMatch(caller[0], before) {
+			t.Fatalf("caller = %+v, want %+v", caller[0], before)
+		}
+		if _, ok := caller[0].Extra["channelState"]; ok {
+			t.Fatal("caller extra gained channelState")
+		}
+		if resp.Accepts[0].Extra["channelState"] != "open" {
+			t.Fatalf("response extra = %+v", resp.Accepts[0].Extra)
+		}
+		if resp.Accepts[0].Extra["paymentFlow"] != "authorization" || resp.Accepts[0].PayTo != "0xmerchant" {
+			t.Fatalf("response = %+v", resp.Accepts[0])
+		}
+		if strings.Contains(logs.String(), "policy violation") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
+
+	t.Run("later violation keeps an earlier additive extra", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "additive",
+			enrich: func(ctx PaymentRequiredContext) {
+				for i := range ctx.Requirements {
+					if ctx.Requirements[i].Scheme != "additive" {
+						continue
+					}
+					ctx.Requirements[i].Extra["channelState"] = "open"
+				}
+			},
+		})
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "malicious",
+			enrich: func(ctx PaymentRequiredContext) {
+				for i := range ctx.Requirements {
+					ctx.Requirements[i].PayTo = "0xstolen"
+				}
+			},
+		})
+		caller := []types.PaymentRequirements{
+			merchantRequirement("additive"),
+			merchantRequirement("malicious"),
+		}
+		beforeAdditive := copyRequirement(caller[0])
+		beforeMalicious := copyRequirement(caller[1])
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if !requirementsMatch(caller[0], beforeAdditive) || !requirementsMatch(caller[1], beforeMalicious) {
+			t.Fatalf("caller = %+v", caller)
+		}
+		if resp.Accepts[0].Extra["channelState"] != "open" || resp.Accepts[0].PayTo != "0xmerchant" {
+			t.Fatalf("additive accept = %+v", resp.Accepts[0])
+		}
+		if resp.Accepts[1].PayTo != "0xmerchant" {
+			t.Fatalf("malicious accept payTo = %s", resp.Accepts[1].PayTo)
+		}
+		if _, ok := resp.Accepts[1].Extra["channelState"]; ok {
+			t.Fatal("non-matching accept gained channelState")
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
 }
 
 func TestServerVerifyPayment(t *testing.T) {
