@@ -491,6 +491,70 @@ class TestPaymentCreationFailureHooks:
 
         assert failure_errors == [after_error]
 
+    @pytest.mark.asyncio
+    async def test_failure_context_has_no_payload_when_scheme_creation_fails(self):
+        class FailingScheme(MockSchemeClient):
+            def create_payment_payload(self, requirements, context=None):
+                raise RuntimeError("scheme threw")
+
+        client = x402Client().register("eip155:8453", FailingScheme("exact"))
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+        )
+        failure_payloads: list[PaymentPayload | None] = []
+        client.on_payment_creation_failure(lambda ctx: failure_payloads.append(ctx.payment_payload))
+
+        with pytest.raises(RuntimeError, match="scheme threw"):
+            await client.create_payment_payload(payment_required)
+
+        assert failure_payloads == [None]
+
+    @pytest.mark.asyncio
+    async def test_failure_context_has_payload_when_after_hook_fails(self):
+        client = x402Client().register("eip155:8453", MockSchemeClient("exact"))
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+        )
+        created: list[PaymentPayload] = []
+        failure_payloads: list[PaymentPayload | None] = []
+
+        def after_hook(ctx):
+            created.append(ctx.payment_payload)
+            raise RuntimeError("after hook failed")
+
+        client.on_after_payment_creation(after_hook)
+        client.on_payment_creation_failure(lambda ctx: failure_payloads.append(ctx.payment_payload))
+
+        with pytest.raises(RuntimeError, match="after hook failed"):
+            await client.create_payment_payload(payment_required)
+
+        assert failure_payloads == created
+        assert failure_payloads[0] is not None
+
+    def test_sync_failure_context_has_payload_when_after_hook_fails(self):
+        client = x402ClientSync().register("eip155:8453", MockSchemeClient("exact"))
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+        )
+        created: list[PaymentPayload] = []
+        failure_payloads: list[PaymentPayload | None] = []
+
+        def after_hook(ctx):
+            created.append(ctx.payment_payload)
+            raise RuntimeError("after hook failed")
+
+        client.on_after_payment_creation(after_hook)
+        client.on_payment_creation_failure(lambda ctx: failure_payloads.append(ctx.payment_payload))
+
+        with pytest.raises(RuntimeError, match="after hook failed"):
+            client.create_payment_payload(payment_required)
+
+        assert failure_payloads == created
+        assert failure_payloads[0] is not None
+
 
 class _LoopGatedSchemeClient(MockSchemeClient):
     """Scheme whose payload creation blocks until the event loop releases it.

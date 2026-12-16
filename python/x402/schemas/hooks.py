@@ -413,9 +413,12 @@ class PaymentCreationFailureContext(PaymentCreationContext):
 
     Attributes:
         error: The exception that caused the failure.
+        payment_payload: The payment payload, set once scheme payload creation succeeded
+            and a later step (such as an after-payment-creation hook) failed.
     """
 
     error: Exception = None  # type: ignore[assignment]
+    payment_payload: PaymentPayload | None = None
 
     def __post_init__(self) -> None:
         if self.error is None:
