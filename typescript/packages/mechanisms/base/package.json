@@ -7,6 +7,16 @@
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.mjs",
   "types": "./dist/cjs/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "clearing/client": [
+        "./dist/cjs/clearing/client/index.d.ts"
+      ],
+      "clearing/server": [
+        "./dist/cjs/clearing/server/index.d.ts"
+      ]
+    }
+  },
   "scripts": {
     "build": "NODE_OPTIONS=--max-old-space-size=4096 tsup && node ../../../scripts/mirror-cjs-dts.mjs",
     "test": "vitest run --coverage",
