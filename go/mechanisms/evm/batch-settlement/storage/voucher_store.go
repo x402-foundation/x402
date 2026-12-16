@@ -389,7 +389,10 @@ func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 			return current
 		}
 		stored := current.Base()
-		if input.ExpectedCommitted == nil || input.PreChargeWatermark == nil || input.PreChargeWatermark.Sign() < 0 {
+		if input.ExpectedCommitted == nil ||
+			input.PreChargeWatermark == nil ||
+			input.PreChargeWatermark.Sign() < 0 ||
+			input.PreChargeWatermark.Cmp(input.ExpectedCommitted) >= 0 {
 			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch}
 			return current
 		}

@@ -1404,7 +1404,7 @@ func heldVoucherMirror(
 	}
 	if getErr != nil {
 		return nil, x402.NewSettleError(
-			ErrRpcReadFailed, "", x402.Network(requirements.Network), "", getErr.Error(),
+			ErrVoucherStoreUnavailable, "", x402.Network(requirements.Network), "", getErr.Error(),
 		)
 	}
 	balanceCovers := false
@@ -1448,7 +1448,7 @@ func verifiedVoucherMirror(
 		return nil, impl
 	}
 	if getErr != nil {
-		return mirrorRejected{reason: ErrRpcReadFailed}, nil
+		return mirrorRejected{reason: ErrVoucherStoreUnavailable}, nil //nolint:nilerr // non-lock-implementation store read errors map to a rejected outcome
 	}
 	if cached := batchsettlement.EvaluateVoucherAgainstCachedState(raw, requirements, cachedOnchain(stored), time.Now().UnixMilli(), onchainStateTtlMs(deps)); cached != nil {
 		if cached.IsValid {

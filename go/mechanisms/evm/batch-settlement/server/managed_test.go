@@ -1765,3 +1765,49 @@ func TestManagedAfterSettle_UpfrontCancelMovesReplicaWatermarkDown(t *testing.T)
 		t.Fatalf("got %+v, want the replica watermark rolled back to 1000", got)
 	}
 }
+
+func TestManagedAfterSettle_UpfrontCancelDoesNotClobberNewerReplica(t *testing.T) {
+	cases := []struct {
+		name      string
+		charged   string
+		maxClaim  string
+		signature string
+	}{
+		{name: "newer charge with different signature at same watermark", charged: "2000", maxClaim: "2000", signature: "0xnewer"},
+		{name: "newer charge at higher watermark", charged: "3000", maxClaim: "3000", signature: "0xdeadbeef"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryChannelStorage()
+			s := buildManagedServer(t, store, false)
+			id := testChannelId(t)
+			seedStore(t, store, id, &ChannelSession{
+				ChannelId: id, ChannelConfig: testConfig(), ChargedCumulativeAmount: tc.charged,
+				SignedMaxClaimable: tc.maxClaim, Signature: tc.signature, Balance: "10000", Network: "eip155:8453",
+			})
+			if err := handleManagedAfterSettle(s, x402.SettleResultContext{
+				SettleContext: x402.SettleContext{
+					Payload:      managedPayload(voucherPayload(id, "2000", "0xdeadbeef")),
+					Requirements: upfrontManagedReqs(),
+					Phase:        x402.SettlePhaseCancel,
+				},
+				Result: &x402.SettleResponse{
+					Success: true,
+					Extra: map[string]interface{}{
+						"chargedAmount": "0",
+						"channelState": map[string]interface{}{
+							"channelId": id, "balance": "10000", "totalClaimed": "0", "chargedCumulativeAmount": "1000",
+							"withdrawRequestedAt": 0, "refundNonce": "0",
+						},
+					},
+				},
+			}); err != nil {
+				t.Fatalf("err: %v", err)
+			}
+			got, _ := store.Get(context.Background(), id)
+			if got == nil || got.ChargedCumulativeAmount != tc.charged || got.Signature != tc.signature {
+				t.Fatalf("got %+v, want newer replica preserved", got)
+			}
+		})
+	}
+}

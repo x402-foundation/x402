@@ -280,6 +280,10 @@ func handleManagedAfterSettle(s *BatchSettlementEvmScheme, ctx x402.SettleResult
 		}
 		next := toChannelView(raw, reverted, ctx.Requirements.GetNetwork())
 		_, err := s.GetStorage().UpdateChannel(ctx.Ctx, channelId, func(current *ChannelSession) *ChannelSession {
+			if current != nil &&
+				(current.Signature != next.Signature || current.ChargedCumulativeAmount != next.SignedMaxClaimable) {
+				return current
+			}
 			view := next
 			if view.Network == "" && current != nil {
 				view.Network = current.Network

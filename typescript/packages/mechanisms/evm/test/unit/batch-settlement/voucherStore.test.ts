@@ -435,6 +435,18 @@ describe("voucherStore helpers — revertVoucherCharge", () => {
       reason: "watermark_mismatch",
     },
     {
+      name: "the decrement is zero (pre-charge equals expected)",
+      stored: baseChannel(),
+      input: { ...tail, preChargeWatermark: 2000n },
+      reason: "watermark_mismatch",
+    },
+    {
+      name: "the pre-charge watermark is above expected",
+      stored: baseChannel(),
+      input: { ...tail, preChargeWatermark: 2500n },
+      reason: "watermark_mismatch",
+    },
+    {
       name: "the stored signature belongs to another voucher",
       stored: baseChannel(),
       input: { ...tail, signature: "0xbbb" },

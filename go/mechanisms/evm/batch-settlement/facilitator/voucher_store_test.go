@@ -3597,10 +3597,10 @@ func TestSettleManaged_UpfrontVoucherStaleCacheReadsOnchainAndSkipsTypedData(t *
 func TestSettleManaged_UpfrontVoucherCacheBypassesReadOnchain(t *testing.T) {
 	zero := int64(0)
 	cases := []struct {
-		name               string
-		payerAuthorizer    string
-		withdrawRequested  int
-		ttlMs              *int64
+		name              string
+		payerAuthorizer   string
+		withdrawRequested int
+		ttlMs             *int64
 	}{
 		{name: "zero ttl", payerAuthorizer: managedPayer, ttlMs: &zero},
 		{name: "pending withdrawal", payerAuthorizer: managedPayer, withdrawRequested: 77},
@@ -4008,4 +4008,52 @@ func TestSettleManaged_AuthorizationCancelLeavesChargeUntouched(t *testing.T) {
 			t.Fatalf("stored %+v, want unchanged", got)
 		}
 	})
+}
+
+type failingGetChannelStore struct {
+	*storage.InMemoryChannelStorage[*FacilitatorChannel]
+}
+
+func (failingGetChannelStore) Get(context.Context, string) (*FacilitatorChannel, error) {
+	return nil, errors.New("store read down")
+}
+
+func TestSettleManaged_UpfrontVoucherStorageReadFailureReturnsUnavailable(t *testing.T) {
+	mem := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	cfg.PayerAuthorizer = managedPayer
+	channelId := mustChannelId(t, cfg)
+	sig := eoaVoucherSignature(t, channelId, "2000", managedNetwork)
+	rpc := &managedRPC{balance: bigInt(10000)}
+	deps := boundManagedDeps(t, failingGetChannelStore{mem}, mem, auth, newManagedSigner(t, rpc), channelId)
+
+	resp, err := SettleManaged(context.Background(), deps,
+		voucherEnvelope(cfg, voucherFields(channelId, "2000", sig), ""), upfrontRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrVoucherStoreUnavailable {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrVoucherStoreUnavailable)
+	}
+	if rpc.tryAggregate != 0 {
+		t.Fatalf("tryAggregate = %d, want 0", rpc.tryAggregate)
+	}
+}
+
+func TestSettleManaged_HeldVoucherStorageReadFailureReturnsUnavailable(t *testing.T) {
+	mem := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "00")
+	channelId := mustChannelId(t, cfg)
+	voucher := voucherFields(channelId, "2000", dummySig)
+	acquireBound(t, mem, "0xpending", voucher)
+	rpc := &managedRPC{balance: bigInt(10000)}
+	deps := boundManagedDeps(t, failingGetChannelStore{mem}, mem, auth, newManagedSigner(t, rpc), channelId)
+
+	resp, err := SettleManaged(context.Background(), deps,
+		voucherEnvelope(cfg, voucher, "0xpending"), managedRequirements(auth.addr), nil, nil)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrVoucherStoreUnavailable {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrVoucherStoreUnavailable)
+	}
+	if rpc.tryAggregate != 0 {
+		t.Fatalf("tryAggregate = %d, want 0", rpc.tryAggregate)
+	}
 }

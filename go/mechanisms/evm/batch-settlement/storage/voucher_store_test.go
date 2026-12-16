@@ -416,6 +416,12 @@ func TestRevertVoucherCharge(t *testing.T) {
 		{name: "negative pre-charge watermark", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
 			in.PreChargeWatermark = big.NewInt(-1)
 		}, wantReason: RevertReasonWatermarkMismatch},
+		{name: "zero decrement (pre-charge equals expected)", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.PreChargeWatermark = big.NewInt(2000)
+		}, wantReason: RevertReasonWatermarkMismatch},
+		{name: "pre-charge above expected", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.PreChargeWatermark = big.NewInt(2500)
+		}, wantReason: RevertReasonWatermarkMismatch},
 		{name: "missing expected committed", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
 			in.ExpectedCommitted = nil
 		}, wantReason: RevertReasonWatermarkMismatch},

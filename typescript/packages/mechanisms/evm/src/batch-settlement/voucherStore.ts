@@ -326,6 +326,7 @@ export async function revertVoucherCharge<T extends Channel = Channel>(
     }
     if (
       input.preChargeWatermark < 0n ||
+      input.preChargeWatermark >= input.expectedCommitted ||
       BigInt(current.chargedCumulativeAmount) !== input.expectedCommitted
     ) {
       outcome = { status: "not_revertible", reason: "watermark_mismatch" };

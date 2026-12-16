@@ -2203,6 +2203,40 @@ describe("facilitator-managed upfront flow", () => {
     expect(await storage.get(channelId)).toEqual(before);
   });
 
+  it.each([
+    {
+      name: "a newer charge with a different signature at the same watermark",
+      charged: "2000",
+      signature: "0xnewer" as `0x${string}`,
+    },
+    {
+      name: "a newer charge at a higher watermark",
+      charged: "3000",
+      signature: "0xdeadbeef" as `0x${string}`,
+    },
+  ])(
+    "does not clobber the replica when an upfront cancel races with $name",
+    async ({ charged, signature }) => {
+      const storage = new InMemoryChannelStorage();
+      const server = buildManagedServer(storage);
+      await seedReplica(storage, charged);
+      await storage.updateChannel(channelId, current =>
+        current ? { ...current, signature } : current,
+      );
+      const before = await storage.get(channelId);
+
+      await handleManagedAfterSettle(
+        server,
+        cancelSettle(voucherPayload(channelId, "2000"), {
+          channelState: channelState("1000"),
+          chargedAmount: "0",
+        }),
+      );
+
+      expect(await storage.get(channelId)).toEqual(before);
+    },
+  );
+
   it("rolls back a voucher charge through x402ResourceServer", async () => {
     const storage = new InMemoryChannelStorage();
     const server = buildManagedServer(storage);

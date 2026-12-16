@@ -375,10 +375,19 @@ async function upsertReplicaAfterSettle(
       return;
     }
     const state = toChannelView(raw, reverted, ctx.requirements.network);
-    await storage.updateChannel(channelId, current => ({
-      ...state,
-      network: state.network || current?.network,
-    }));
+    await storage.updateChannel(channelId, current => {
+      if (
+        current &&
+        (current.signature !== state.signature ||
+          current.chargedCumulativeAmount !== state.signedMaxClaimable)
+      ) {
+        return current;
+      }
+      return {
+        ...state,
+        network: state.network || current?.network,
+      };
+    });
     return;
   }
   const replicaState = managedReplicaState(scheme, ctx, isRefund);
