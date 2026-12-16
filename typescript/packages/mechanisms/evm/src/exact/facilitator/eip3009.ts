@@ -15,7 +15,7 @@ import { ExactEIP3009Payload, isUint256DecimalString } from "../../types";
 import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
-import { isEip7851Code, isSignatureClassRevert } from "./eip7851";
+import { emptyRevertData, isEip7851Code, isSignatureClassRevert } from "./eip7851";
 import {
   verifyHashSignatureWithCode,
   classifyErc6492Payer,
@@ -345,9 +345,11 @@ export async function verifyEIP3009(
       } else {
         response = { isValid: false, invalidReason: Errors.ErrEip3009SimulationFailed, payer };
       }
-      // A signature-class or unclassified revert from a payer whose code is the EIP-7851 marker
-      // is not a bad signature: the legacy key recovers off chain, but ecrecover returns nothing
-      // for the account on chain. Report it distinctly. The code is the one classification read.
+      // A signature-class revert, or a revert with no data, from a payer whose code is the
+      // EIP-7851 marker is not a bad signature: the legacy key recovers off chain, but ecrecover
+      // returns nothing for the account on chain. Report it distinctly. The code is the one
+      // classification read. Any other revert (balance, used nonce, expiry, paused token) keeps
+      // its own reason.
       //
       // Reaching the simulation means the account's own ERC-1271 check accepted the presented
       // signature (a payer with code whose check fails returns above). The delegate is then not
@@ -357,9 +359,8 @@ export async function verifyEIP3009(
         reverted &&
         isEip7851Code(payerCode) &&
         (response.invalidReason === Errors.ErrInvalidSignature ||
-          response.invalidReason === Errors.ErrEip3009SimulationFailed ||
-          response.invalidReason === Errors.ErrTransactionFailed ||
-          isSignatureClassRevert(simError))
+          isSignatureClassRevert(simError) ||
+          emptyRevertData(simError))
       ) {
         response = { ...response, invalidReason: Errors.ErrPayerValidatedSchemeNoErc1271 };
       }

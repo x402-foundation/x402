@@ -33,3 +33,31 @@ export function isSignatureClassRevert(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
   return /invalid.*signature|SignerMismatch|InvalidSignature/i.test(msg);
 }
+
+/**
+ * Returns true when a reverted call carried no revert data, which a delegate without
+ * isValidSignature produces. viem reports it as The contract function "..." reverted. with the
+ * raw data "0x" or none, and nodes and test doubles as a bare "execution reverted". A revert
+ * that carries a reason or a custom error signature is not empty.
+ *
+ * @param error - The error the simulation threw.
+ * @returns Whether the revert carried no data.
+ */
+export function emptyRevertData(error: unknown): boolean {
+  if (error === undefined || error === null) return false;
+  let sawRevert = false;
+  let current: unknown = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 10; depth++) {
+    const e = current as { name?: unknown; raw?: unknown; cause?: unknown };
+    if (typeof e.raw === "string") return e.raw === "" || e.raw === "0x";
+    if (e.name === "ContractFunctionRevertedError") sawRevert = true;
+    current = e.cause;
+  }
+  if (sawRevert) return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  if (/reverted with the following (reason|signature)/i.test(msg)) return false;
+  if (/execution reverted:?\s*(0x[0-9a-f]+|\S)/i.test(msg)) {
+    return /execution reverted:?\s*0x(\s|$)/i.test(msg);
+  }
+  return /execution reverted/i.test(msg) || /\breverted\.?\s*$/im.test(msg);
+}
