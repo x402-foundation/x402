@@ -456,6 +456,24 @@ class TestProcessPaymentResult:
         assert result.recovered is False
         assert result.settle_response is not None
         assert len(mock_client.handle_payment_response_calls) == 1
+        assert mock_client.handle_payment_response_calls[0].delivered is True
+
+    @pytest.mark.asyncio
+    async def test_v2_delivered_follows_http_status(self):
+        mock_client = MockX402Client()
+        http_client = x402HTTPClient(mock_client)
+        payload = make_v2_payload()
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        encoded = encode_payment_response_header(settle)
+
+        def get_header(name):
+            return encoded if name == PAYMENT_RESPONSE_HEADER else None
+
+        await http_client.process_payment_result(payload, get_header, 200)
+        await http_client.process_payment_result(payload, get_header, 500)
+
+        delivered = [ctx.delivered for ctx in mock_client.handle_payment_response_calls]
+        assert delivered == [True, False]
 
     @pytest.mark.asyncio
     async def test_v2_corrective_402_dispatches_hooks(self):
@@ -477,6 +495,7 @@ class TestProcessPaymentResult:
         assert result.recovered is False
         assert len(mock_client.handle_payment_response_calls) == 1
         assert mock_client.handle_payment_response_calls[0].payment_required is not None
+        assert mock_client.handle_payment_response_calls[0].delivered is False
 
     @pytest.mark.asyncio
     async def test_recovery_from_hook(self):

@@ -439,6 +439,8 @@ class PaymentResponseContext:
     settle_response: SettleResponse | None = None
     payment_required: PaymentRequired | PaymentRequiredV1 | None = None
     error: Any = None
+    # Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP not ``is_error``).
+    delivered: bool | None = None
 
 
 @dataclass
