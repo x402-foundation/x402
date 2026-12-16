@@ -290,3 +290,29 @@ func TestVerifyEIP3009_EIP7851HealthyDelegateNewKeyOnECDSAOnly(t *testing.T) {
 		t.Fatalf("healthy 0xef0101 payer accepted by the token: verify failed: resp=%+v err=%v", resp, err)
 	}
 }
+
+// A 0xef0101 payer whose account accepts the presented signature reaches the simulation. A revert
+// with no data, which a delegate without isValidSignature produces, is unclassified by its text
+// and is reported as the scheme limitation.
+func TestVerifyEIP3009_EIP7851AccountAcceptsEmptyRevertData(t *testing.T) {
+	f := loadFixture(t)
+	var code []byte
+	for _, row := range f.DevnetResults {
+		if row.State == "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271" {
+			code = decodeCode(row.AccountCode)
+		}
+	}
+	if code == nil {
+		t.Fatal("healthy 0xef0101 row missing from the fixture")
+	}
+	payload, requirements := fixturePayload()
+	signer := &fixtureSigner{code: code, erc1271: true, simulateErr: revertError("empty revert data")}
+	_, err := NewExactEvmScheme(signer, &ExactEvmSchemeConfig{}).Verify(context.Background(), payload, requirements, nil)
+	ve := &x402.VerifyError{}
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected verify to fail with *x402.VerifyError, got %v", err)
+	}
+	if ve.InvalidReason != ErrPayerValidatedSchemeNoERC1271 {
+		t.Fatalf("expected %q, got %q", ErrPayerValidatedSchemeNoERC1271, ve.InvalidReason)
+	}
+}
