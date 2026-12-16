@@ -429,13 +429,14 @@ class PaymentCreationFailureContext(PaymentCreationContext):
 
 @dataclass
 class PaymentResponseContext:
-    """Context for payment response hooks after a paid HTTP request."""
+    """Payment response hook context. http_status is absent on non-HTTP transports."""
 
     payment_payload: PaymentPayload | PaymentPayloadV1
     requirements: PaymentRequirements | PaymentRequirementsV1
     settle_response: SettleResponse | None = None
     payment_required: PaymentRequired | PaymentRequiredV1 | None = None
     error: Any = None
+    http_status: int | None = None
 
 
 @dataclass

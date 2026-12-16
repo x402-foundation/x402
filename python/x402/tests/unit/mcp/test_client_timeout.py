@@ -350,6 +350,7 @@ async def test_paid_response_dispatches_core_hooks(client_kind, settled):
     assert (result.payment_response is not None) is settled
     assert result.payment_made is True
     context = payment.handle_payment_response.call_args.args[0]
+    assert context.http_status is None
     assert context.payment_payload is payment.create_payment_payload.return_value
     assert context.requirements == context.payment_payload.accepted
     assert context.settle_response.transaction == "pending-tx"

@@ -436,7 +436,8 @@ class TestProcessPaymentResult:
         assert len(mock_client.handle_payment_response_calls) == 0
 
     @pytest.mark.asyncio
-    async def test_v2_settle_header_dispatches_hooks(self):
+    @pytest.mark.parametrize("status", [200, 500])
+    async def test_v2_settle_header_dispatches_hooks(self, status):
         mock_client = MockX402Client()
         http_client = x402HTTPClient(mock_client)
         payload = make_v2_payload()
@@ -450,12 +451,28 @@ class TestProcessPaymentResult:
         result = await http_client.process_payment_result(
             payload,
             lambda name: encoded if name == PAYMENT_RESPONSE_HEADER else None,
-            200,
+            status,
         )
 
         assert result.recovered is False
         assert result.settle_response is not None
         assert len(mock_client.handle_payment_response_calls) == 1
+        ctx = mock_client.handle_payment_response_calls[0]
+        assert ctx.http_status == status
+        assert ctx.settle_response.success is True
+
+    def test_sync_upfront_settlement_preserves_failed_handler_status(self):
+        client = x402ClientSync()
+        seen = []
+        client.on_payment_response(seen.append)
+        header = encode_payment_response_header(
+            SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        )
+        x402HTTPClientSync(client).process_payment_result(
+            make_v2_payload(), lambda name: header if name == PAYMENT_RESPONSE_HEADER else None, 500
+        )
+        assert seen[0].http_status == 500
+        assert seen[0].settle_response.success is True
 
     @pytest.mark.asyncio
     async def test_v2_corrective_402_dispatches_hooks(self):
@@ -477,6 +494,7 @@ class TestProcessPaymentResult:
         assert result.recovered is False
         assert len(mock_client.handle_payment_response_calls) == 1
         assert mock_client.handle_payment_response_calls[0].payment_required is not None
+        assert mock_client.handle_payment_response_calls[0].http_status == 402
 
     @pytest.mark.asyncio
     async def test_recovery_from_hook(self):

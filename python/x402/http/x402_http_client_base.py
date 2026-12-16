@@ -239,6 +239,7 @@ class x402HTTPClientBase:
                 requirements=requirements,
                 settle_response=settle_response,
                 payment_required=payment_required,
+                http_status=status,
             ),
             settle_response,
         )
