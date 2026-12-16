@@ -14,6 +14,7 @@ import {
   AccountRole,
   appendTransactionMessageInstructions,
   compileTransactionMessage,
+  compressTransactionMessageUsingAddressLookupTables,
   createTransactionMessage,
   getBase64Codec,
   getBase64EncodedWireTransaction,
@@ -175,6 +176,10 @@ export async function buildExactPaymentTransaction(args: {
   v1Config?: Parameters<typeof setTransactionMessageConfig>[0];
   /** Instructions placed before the transfer (e.g. a smuggled ComputeBudget instruction). */
   leadingInstructions?: Parameters<typeof appendTransactionMessageInstructions>[0];
+  /** Lookup tables whose addresses the version-0 message loads by index instead of listing. */
+  addressesByLookupTableAddress?: Parameters<
+    typeof compressTransactionMessageUsingAddressLookupTables
+  >[1];
 }): Promise<string> {
   const tokenProgram = args.tokenProgram ?? TOKEN_PROGRAM_ADDRESS;
   const [sourceATA] = await findAssociatedTokenPda({
@@ -242,9 +247,15 @@ export async function buildExactPaymentTransaction(args: {
           m => before.reduceRight((acc, ix) => prependTransactionMessageInstruction(ix, acc), m),
           m => setTransactionMessageLifetimeUsingBlockhash(FAKE_BLOCKHASH, m),
         );
-  const messageBytes = getCompiledTransactionMessageEncoder().encode(
-    compileTransactionMessage(msg),
-  );
+  const compiled = args.addressesByLookupTableAddress
+    ? compileTransactionMessage(
+        compressTransactionMessageUsingAddressLookupTables(
+          msg as Parameters<typeof compressTransactionMessageUsingAddressLookupTables>[0],
+          args.addressesByLookupTableAddress,
+        ) as typeof msg,
+      )
+    : compileTransactionMessage(msg);
+  const messageBytes = getCompiledTransactionMessageEncoder().encode(compiled);
   return encodeSignedTransaction(
     messageBytes,
     [args.payer],
