@@ -26,6 +26,10 @@ import (
 // is unset.
 const DefaultFacilitatorTransactionVersion = paymentchannels.FacilitatorTransactionVersion1
 
+// PayoutRetention is how long the default PayoutStore keeps a payout record.
+// The shared in-memory store keeps entries for five minutes, which is too short for a failing payout hook.
+const PayoutRetention = 24 * time.Hour
+
 // Config is the optional configuration of the batch-settlement SVM facilitator.
 type Config struct {
 	// PaymentChannelsTreasuryOwner overrides the treasury owner the
@@ -36,10 +40,14 @@ type Config struct {
 	// PendingSettlementStore remembers a broadcast whose confirmation was not
 	// observed, so a retry reconciles that signature instead of sending again.
 	// It is read once per settle and written only on a confirmation timeout.
-	// With OnDistributionConfirmed set it also holds the payout record until the
-	// hook has run, so its retention bounds how long a failing hook can be retried.
-	// Unset uses a process-local store that keeps entries for PendingRetention.
+	// Unset uses x402.NewInMemoryPendingSettlementStore.
 	PendingSettlementStore x402.PendingSettlementStore
+	// PayoutStore holds each observed payout until OnDistributionConfirmed has
+	// run, so its retention bounds how long a failing hook can be retried. It is
+	// used only with OnDistributionConfirmed set. It may be the same instance as
+	// PendingSettlementStore, whose TTL must then be at least PayoutRetention.
+	// Unset uses an in-memory store that keeps entries for PayoutRetention.
+	PayoutStore x402.PendingSettlementStore
 	// DuplicateSettlementStore rejects concurrent settles of one operation
 	// across workers: a worker reserves the signature it is about to send and
 	// a loser answers duplicate_settlement. Share one backed by a networked store
@@ -85,6 +93,9 @@ type Config struct {
 	// for a network without transaction v1 (SIMD-0385), lowers the advertised
 	// maxClaimChannels and maxSettleChannels to 4.
 	FacilitatorTransactionVersion *int
+	// ComputeUnitPriceMicroLamports prices facilitator-built transactions. Nil uses the default; 0 omits it.
+	// A value above MaxPriorityFeeMicroLamports, including that default, panics at construction.
+	ComputeUnitPriceMicroLamports *uint64
 }
 
 type schemeHooks struct {
@@ -115,6 +126,7 @@ type BatchSvmScheme struct {
 	signer         *recordingSigner
 	channelStorage paymentchannels.PaymentChannelStorage
 	pendingStore   x402.PendingSettlementStore
+	payoutStore    x402.PendingSettlementStore
 	duplicateStore svm.DuplicateSettlementStore
 	maxIdleSecs    int64
 	history        ReceiverBindingHistoryReader
@@ -159,13 +171,20 @@ func NewBatchSvmScheme(ctx context.Context, signer svm.FacilitatorSvmSigner, con
 	if err != nil {
 		panic("BatchSvmScheme: " + err.Error())
 	}
+	if err := paymentchannels.AssertComputeUnitPriceWithinCap(config.ComputeUnitPriceMicroLamports, config.MaxPriorityFeeMicroLamports); err != nil {
+		panic("BatchSvmScheme: " + err.Error())
+	}
 	facilitatorVersion := resolveFacilitatorTransactionVersion(config.FacilitatorTransactionVersion)
 	if config.ChannelStorage == nil {
 		config.ChannelStorage = paymentchannels.NewInMemoryPaymentChannelStorage()
 	}
 	pending := config.PendingSettlementStore
 	if pending == nil {
-		pending = newRetainedPendingStore()
+		pending = x402.NewInMemoryPendingSettlementStore()
+	}
+	payouts := config.PayoutStore
+	if payouts == nil && config.OnDistributionConfirmed != nil {
+		payouts = x402.NewInMemoryPendingSettlementStore(x402.WithPendingSettlementTTL(PayoutRetention))
 	}
 	duplicates := config.DuplicateSettlementStore
 	if duplicates == nil {
@@ -176,6 +195,7 @@ func NewBatchSvmScheme(ctx context.Context, signer svm.FacilitatorSvmSigner, con
 		raw:                 raw,
 		channelStorage:      config.ChannelStorage,
 		pendingStore:        pending,
+		payoutStore:         payouts,
 		duplicateStore:      duplicates,
 		maxIdleSecs:         idle,
 		history:             config.ReceiverBindingHistoryReader,
@@ -260,7 +280,11 @@ func (f *BatchSvmScheme) maxSettleChannels() int {
 // instruction plus 25,000, never below the single-channel default and capped
 // at the runtime maximum.
 func (f *BatchSvmScheme) redemptionOptions(instructions []solana.Instruction, onPrepared func(string, string) error) paymentchannels.SubmitSettleOptions {
-	opts := paymentchannels.SubmitSettleOptions{OnPrepared: onPrepared, FacilitatorTransactionVersion: f.facilitatorTransactionVersion}
+	opts := paymentchannels.SubmitSettleOptions{
+		OnPrepared:                    onPrepared,
+		FacilitatorTransactionVersion: f.facilitatorTransactionVersion,
+		ComputeUnitPriceMicroLamports: f.config.ComputeUnitPriceMicroLamports,
+	}
 	if f.buildsTransactionV0() {
 		return opts
 	}
@@ -313,6 +337,7 @@ func (f *BatchSvmScheme) CreateRentCleanupManager(network x402.Network) *BatchSv
 		Storage:                       f.channelStorage,
 		FacilitatorTransactionVersion: &f.facilitatorTransactionVersion,
 		TreasuryOwner:                 f.config.PaymentChannelsTreasuryOwner,
+		ComputeUnitPriceMicroLamports: f.config.ComputeUnitPriceMicroLamports,
 	})
 }
 
@@ -345,7 +370,7 @@ func (f *BatchSvmScheme) DiscoverChannels(ctx context.Context, network x402.Netw
 }
 
 // Verify checks a client payload without broadcasting.
-func (f *BatchSvmScheme) Verify(ctx context.Context, payload types.PaymentPayload, requirements types.PaymentRequirements, _ *x402.FacilitatorContext) (*x402.VerifyResponse, error) {
+func (f *BatchSvmScheme) Verify(ctx context.Context, payload types.PaymentPayload, requirements types.PaymentRequirements, fctx *x402.FacilitatorContext) (*x402.VerifyResponse, error) {
 	record, ok := payloadRecord(payload.Payload)
 	if !ok || !batchsettlement.IsBatchPayload(record) {
 		return VerifyFailure(batchsettlement.ErrPayloadType, "", ""), nil
@@ -358,7 +383,11 @@ func (f *BatchSvmScheme) Verify(ctx context.Context, payload types.PaymentPayloa
 	if reason := EnvelopeFailure(payload.Accepted, requirements); reason != "" {
 		return VerifyFailure(reason, payer, ""), nil
 	}
-	response, err := f.verifyParsed(ctx, record, parsed, requirements)
+	var facilitatorContext any
+	if fctx != nil {
+		facilitatorContext = fctx
+	}
+	response, err := f.verifyParsed(ctx, record, parsed, requirements, facilitatorContext)
 	if err != nil {
 		if reason, ok := classifyKnownError(err); ok {
 			return VerifyFailure(reason, payer, err.Error()), nil
@@ -404,11 +433,14 @@ func recordPayer(record map[string]any) string {
 	return payer
 }
 
-func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any, parsed batchsettlement.ParsedBatchPayload, requirements types.PaymentRequirements) (*x402.VerifyResponse, error) {
+func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any, parsed batchsettlement.ParsedBatchPayload, requirements types.PaymentRequirements, facilitatorContext any) (*x402.VerifyResponse, error) {
 	switch parsed.Type {
 	case batchsettlement.PayloadTypeDeposit:
 		validated, err := f.validateDeposit(ctx, parsed, requirements, ProofAmountExact)
 		if err != nil {
+			return nil, err
+		}
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, validated.ChannelID, validated.Terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, validated.Existing != nil, facilitatorContext); err != nil {
 			return nil, err
 		}
 		return &x402.VerifyResponse{
@@ -428,6 +460,9 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if parsed.Voucher.ChannelID != channelID {
 			return VerifyFailure(batchsettlement.ErrChannelIDMismatch, parsed.ChannelConfig.Payer, ""), nil
 		}
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
+			return nil, err
+		}
 		channel, err := f.validateVoucherOnly(ctx, parsed, requirements, terms, channelID)
 		if err != nil {
 			return nil, err
@@ -444,6 +479,9 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		}
 		channelID, err := f.deriveChannelID(ctx, parsed.ChannelConfig, terms.FeePayer)
 		if err != nil {
+			return nil, err
+		}
+		if err := f.checkDelegatedStep(ctx, DelegatedStepVerify, channelID, terms.ReceiverAuthorizer, parsed.ChannelConfig.Payer, requirements.Network, true, facilitatorContext); err != nil {
 			return nil, err
 		}
 		if err := f.assertServerModeProof(parsed, channelID, requirements, ProofAmountExact); err != nil {
@@ -475,7 +513,7 @@ func (f *BatchSvmScheme) verifyParsed(ctx context.Context, record map[string]any
 		if _, ok := record["amount"]; ok {
 			return nil, fmt.Errorf("%s: refund returns the full unused escrow", batchsettlement.ErrCloseAmountUnsupported)
 		}
-		response, err := f.verifyRefund(ctx, parsed, requirements)
+		response, err := f.verifyRefund(ctx, parsed, requirements, facilitatorContext)
 		if err != nil {
 			return nil, err
 		}
@@ -522,7 +560,7 @@ func (f *BatchSvmScheme) settleParsed(ctx context.Context, record map[string]any
 		if err != nil {
 			return nil, err
 		}
-		return f.settleClaims(ctx, claim, requirements)
+		return f.settleClaimsWithContext(ctx, claim, requirements, facilitatorContext)
 	case batchsettlement.PayloadTypeSettle:
 		settle, err := decodeAs[batchsettlement.BatchSettlePayload](record)
 		if err != nil {
@@ -722,6 +760,51 @@ func (f *BatchSvmScheme) fetchChannel(ctx context.Context, network, channelID st
 		return nil, fmt.Errorf("%s: channel is not visible after confirmation", batchsettlement.ErrChannelState)
 	}
 	return channel, nil
+}
+
+// closeGateSlot remembers one cluster slot for a batch of close-gate checks.
+type closeGateSlot struct {
+	value uint64
+	known bool
+}
+
+// Cache avoids a GetSlot per channel in one batch.
+func (f *BatchSvmScheme) channelPastCloseGate(ctx context.Context, network string, openSlot int64, cache *closeGateSlot) bool {
+	if openSlot <= 0 {
+		return false
+	}
+	if cache == nil || !cache.known {
+		current, err := f.signer.GetSlot(ctx, network, paymentchannels.SlotCommitment)
+		if err != nil {
+			return false
+		}
+		if cache != nil {
+			cache.value = current
+			cache.known = true
+		}
+		return current > uint64(openSlot)+paymentchannels.OpenSlotWindow
+	}
+	return cache.value > uint64(openSlot)+paymentchannels.OpenSlotWindow
+}
+
+// An account past the close gate is closed without polling, so the caller resyncs instead of waiting.
+func (f *BatchSvmScheme) fetchChannelOrClosed(ctx context.Context, network, channelID string, openSlot int64, cache *closeGateSlot) (*generated.Channel, bool, error) {
+	if f.hooks.fetchChannel != nil {
+		channel, err := f.hooks.fetchChannel(ctx, network, channelID)
+		return channel, false, err
+	}
+	channel, err := f.readChannel(ctx, network, channelID)
+	if err != nil {
+		return nil, false, err
+	}
+	if channel != nil {
+		return channel, false, nil
+	}
+	if f.channelPastCloseGate(ctx, network, openSlot, cache) {
+		return nil, true, nil
+	}
+	channel, err = f.fetchChannel(ctx, network, channelID)
+	return channel, false, err
 }
 
 func (f *BatchSvmScheme) fetchChannelUntil(ctx context.Context, network, channelID string, predicate func(*generated.Channel) bool) (*generated.Channel, bool, error) {
@@ -1036,6 +1119,7 @@ func (f *BatchSvmScheme) sealDependencies() SealDependencies {
 func (f *BatchSvmScheme) defaultSealDependencies() SealDependencies {
 	return SealDependencies{
 		PendingStore: f.pendingStore,
+		PayoutStore:  f.payoutStore,
 		ResolveTerms: f.resolveTerms,
 		ReadBinding: func(ctx context.Context, network, channelID string) (ChannelBinding, error) {
 			return ReadReceiverAuthorizer(ctx, f.channelStorage, f.history, network, channelID, nil)
@@ -1044,9 +1128,11 @@ func (f *BatchSvmScheme) defaultSealDependencies() SealDependencies {
 		ResolveDelegatedIdentity: func(ctx context.Context, settle DelegatedSettleContext) (string, error) {
 			return ResolveDelegatedIdentity(ctx, f.delegated, settle)
 		},
-		DeriveChannelID:         f.deriveChannelID,
-		FetchChannel:            f.fetchChannel,
-		ReadChannel:             f.readChannel,
+		DeriveChannelID: f.deriveChannelID,
+		FetchChannel:    f.fetchChannel,
+		FetchChannelOrClosed: func(ctx context.Context, network, channelID string, openSlot int64) (*generated.Channel, bool, error) {
+			return f.fetchChannelOrClosed(ctx, network, channelID, openSlot, nil)
+		},
 		AssertClaimChannel:      f.assertClaimChannel,
 		DistributeInstruction:   f.distributeInstruction,
 		SubmitRedemption:        f.submitRedemption,

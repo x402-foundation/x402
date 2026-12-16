@@ -52,6 +52,7 @@ func TestExportedErrorReasonsAreStable(t *testing.T) {
 		"ErrMaxClaimableTooLow":      ErrMaxClaimableTooLow,
 		"ErrMaxClaimableExceedsBal":  ErrMaxClaimableExceedsBal,
 		"ErrInsufficientBalance":     ErrInsufficientBalance,
+		"ErrWithdrawalPending":       ErrWithdrawalPending,
 
 		// Channel state errors
 		"ErrChannelStateReadFailed": ErrChannelStateReadFailed,
@@ -77,6 +78,7 @@ func TestExportedErrorReasonsAreStable(t *testing.T) {
 		"ErrUnknownSettleAction":       ErrUnknownSettleAction,
 		"ErrNothingToSettle":           ErrNothingToSettle,
 		"ErrRefundedEventMismatch":     ErrRefundedEventMismatch,
+		"ErrReceiptLogsUnavailable":    ErrReceiptLogsUnavailable,
 		"ErrRefundNoBalance":           ErrRefundNoBalance,
 
 		// Permit2 deposit authorization errors
@@ -142,7 +144,7 @@ func TestNoLegacyBatchSettlementEvmPrefix(t *testing.T) {
 		ErrValidBeforeExpired, ErrValidAfterInFuture, ErrErc3009SignatureInvalid,
 		ErrErc3009AuthorizationRequired, ErrMissingEip712Domain,
 		ErrVoucherSignatureInvalid, ErrMaxClaimableTooLow, ErrMaxClaimableExceedsBal,
-		ErrInsufficientBalance,
+		ErrInsufficientBalance, ErrWithdrawalPending,
 		ErrChannelStateReadFailed, ErrChannelNotFound, ErrRpcReadFailed,
 		ErrDepositTransactionFailed, ErrClaimTransactionFailed,
 		ErrSettleTransactionFailed, ErrRefundTransactionFailed,
@@ -150,7 +152,7 @@ func TestNoLegacyBatchSettlementEvmPrefix(t *testing.T) {
 		ErrDepositSimulationFailed, ErrClaimSimulationFailed,
 		ErrSettleSimulationFailed, ErrRefundSimulationFailed,
 		ErrAuthorizerAddressMismatch, ErrUnknownSettleAction, ErrNothingToSettle,
-		ErrRefundedEventMismatch, ErrRefundNoBalance,
+		ErrRefundedEventMismatch, ErrReceiptLogsUnavailable, ErrRefundNoBalance,
 		ErrPermit2AuthorizationRequired, ErrPermit2InvalidSpender,
 		ErrPermit2AmountMismatch, ErrPermit2DeadlineExpired,
 		ErrPermit2InvalidSignature, ErrPermit2AllowanceRequired,

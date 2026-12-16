@@ -82,7 +82,7 @@ These server-level hooks run for every payment regardless of which extensions ar
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402ResourceServer } from "@x402/core";
+    import { x402ResourceServer } from "@x402/core/server";
 
     const server = new x402ResourceServer(facilitatorClient);
 
@@ -133,7 +133,9 @@ These server-level hooks run for every payment regardless of which extensions ar
     ```go
     import x402 "github.com/x402-foundation/x402/go/v2"
 
-    server := x402.Newx402ResourceServer(facilitatorClient)
+    server := x402.Newx402ResourceServer(
+        x402.WithFacilitatorClient(facilitatorClient),
+    )
 
     server.OnAfterSettle(func(ctx x402.SettleResultContext) error {
         return db.RecordPayment(Payment{
@@ -159,7 +161,7 @@ Register hooks for HTTP-specific request handling before payment processing. Use
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402ResourceServer, x402HTTPResourceServer } from "@x402/core";
+    import { x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 
     const server = new x402ResourceServer(facilitatorClient);
     const httpServer = new x402HTTPResourceServer(server, routes);
@@ -229,15 +231,15 @@ Register hooks on the core client for payment payload creation lifecycle events.
 
 * **onBeforePaymentCreation** — Runs before creating a payment payload. Return `{ abort: true, reason }` to cancel.
 * **onAfterPaymentCreation** — Runs after successful payload creation.
-* **onPaymentCreationFailure** — Runs on failure. Return `{ recovered: true, payload }` to provide fallback.
-* **onPaymentResponse** — Runs after a paid request completes. Return `{ recovered: true }` to tell the transport to retry with a fresh payload.
+* **onPaymentCreationFailure** — Runs on failure. The context includes an optional `paymentPayload` field populated when the payload was created but a subsequent step failed (e.g. extension enrichment or an `afterPaymentCreation` hook). Return `{ recovered: true, payload }` to provide fallback.
+* **onPaymentResponse** — Runs after a paid request completes. The context includes an optional `delivered` boolean: `true` when the server delivered the paid resource (HTTP 2xx or MCP tool result without error), `false` when the server charged but did not deliver, and `undefined` when delivery status is unknown (e.g. v1 payments). Return `{ recovered: true }` to tell the transport to retry with a fresh payload.
 
 For static USD caps and asset allowlists, use [`spendControls`](/getting-started/quickstart-for-buyers#spend-controls) on the client config — it runs before hooks and is the preferred way to enforce spend limits. Use `onBeforePaymentCreation` for dynamic or interactive checks (e.g. prompting the user for approval).
 
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Client } from "@x402/core";
+    import { x402Client } from "@x402/core/client";
 
     const client = new x402Client();
 
@@ -247,6 +249,33 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
       const approved = await promptUser(context.selectedRequirements);
       if (!approved) {
         return { abort: true, reason: "User declined payment" };
+      }
+    });
+    ```
+
+    For a deterministic policy check, evaluate the challenge in the same hook and return the rule that rejected it. The reason is surfaced as `Payment creation aborted: <reason>`:
+
+    ```typescript
+    import { x402Client } from "@x402/core/client";
+
+    const allowedPayees = new Set(["0x742d35cc6634c0532925a3b844bc454e4438f44e"]);
+    const maxAmount = 250_000n; // 0.25 USDC (6 decimals)
+
+    const client = new x402Client();
+
+    client.onBeforePaymentCreation(async ({ selectedRequirements: challenge }) => {
+      if (!allowedPayees.has(challenge.payTo.toLowerCase())) {
+        return {
+          abort: true,
+          reason: `payee_not_allowlisted: ${challenge.payTo}`,
+        };
+      }
+
+      if (BigInt(challenge.amount) > maxAmount) {
+        return {
+          abort: true,
+          reason: `amount_cap_exceeded: ${challenge.amount} > ${maxAmount}`,
+        };
       }
     });
     ```
@@ -318,7 +347,7 @@ Register hooks for HTTP-specific payment required handling. Use cases include tr
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Client, x402HTTPClient } from "@x402/core";
+    import { x402Client, x402HTTPClient } from "@x402/core/client";
 
     const client = new x402Client();
     const httpClient = new x402HTTPClient(client);
@@ -375,7 +404,7 @@ Register hooks on the facilitator for verification and settlement lifecycle even
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    import { x402Facilitator } from "@x402/core";
+    import { x402Facilitator } from "@x402/core/facilitator";
     import { extractDiscoveryInfo } from "@x402/extensions/bazaar";
 
     const facilitator = new x402Facilitator();
@@ -516,6 +545,9 @@ Register hooks on the MCP client for payment lifecycle events specific to tool c
     receipt details remain in `raw_result` and reach `on_payment_response` hooks
     for recovery.
 
+    `structured_content` on a tool result contains the tool's structured output
+    when the MCP server returns it, for both free and paid calls.
+
     `call_tool` and `call_tool_with_payment` raise `PaymentResponseError` when
     core receipt processing fails. Its `result` retains the paid tool output and
     its `__cause__` retains the processing error. Resolve an uncertain payment
@@ -553,7 +585,9 @@ Register hooks on the MCP client for payment lifecycle events specific to tool c
 
 Register hooks in the `PaymentWrapperConfig.hooks` object when creating a payment wrapper. Use cases include rate limiting, logging tool executions or sending payment receipts.
 
-* **onBeforeExecution** — Runs after payment verification, before the tool handler executes. Return `false` to abort execution. May set the settlement amount within its verified ceiling.
+* **onBeforeExecution** — Runs before the tool handler. Return `false` when your policy denies the call. May set the settlement amount within its verified ceiling.
+
+  An `upfront` payment has already settled at this point, and an `escrow` payment has already locked funds. Apply buyer spend limits on the client before it creates a payment payload.
 * **onAfterExecution** — Runs after the tool handler returns, before settlement. May set the settlement amount within its verified ceiling.
 * **onAfterSettlement** — Runs after successful payment settlement.
 
@@ -565,11 +599,8 @@ Register hooks in the `PaymentWrapperConfig.hooks` object when creating a paymen
     const paid = createPaymentWrapper(resourceServer, {
       accepts,
       hooks: {
-        onBeforeExecution: async ({ toolName, paymentPayload }) => {
-          if (await isRateLimited(paymentPayload.payer)) {
-            return false; // Abort execution
-          }
-        },
+        onBeforeExecution: ({ toolName, arguments: args }) =>
+          isToolCallAllowed(toolName, args),
         onAfterExecution: async ({ toolName, result }) => {
           console.log(`Tool ${toolName} executed successfully`);
         },

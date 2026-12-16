@@ -335,9 +335,11 @@ class SettleFailureContext(SettleContext):
 
     Attributes:
         error: The exception that caused the failure.
+        result: Structured failed SettleResponse when the facilitator returned ``success=False``.
     """
 
     error: Exception = None  # type: ignore[assignment]
+    result: SettleResponse | None = None
 
     def __post_init__(self) -> None:
         if self.error is None:
@@ -411,9 +413,12 @@ class PaymentCreationFailureContext(PaymentCreationContext):
 
     Attributes:
         error: The exception that caused the failure.
+        payment_payload: The payment payload, set once scheme payload creation succeeded
+            and a later step (such as an after-payment-creation hook) failed.
     """
 
     error: Exception = None  # type: ignore[assignment]
+    payment_payload: PaymentPayload | None = None
 
     def __post_init__(self) -> None:
         if self.error is None:
@@ -434,6 +439,8 @@ class PaymentResponseContext:
     settle_response: SettleResponse | None = None
     payment_required: PaymentRequired | PaymentRequiredV1 | None = None
     error: Any = None
+    # Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP not ``is_error``).
+    delivered: bool | None = None
 
 
 @dataclass

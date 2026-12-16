@@ -23,6 +23,7 @@ import {
   abortIfUnexpectedServerAuthoredSettleFields,
   skipHandlerForRefund,
   verificationStateUnavailable,
+  withdrawalPendingAbort,
   writeCorrectiveAcceptExtra,
 } from "./verify";
 import { buildRefundSettlementFields } from "./settle";
@@ -152,6 +153,9 @@ export async function handleManagedAfterVerify(
   const state = parseManagedChannelState(ex);
   if (!state) {
     return verificationStateUnavailable();
+  }
+  if (!isBatchSettlementRefundPayload(raw) && state.withdrawRequestedAt !== 0) {
+    return withdrawalPendingAbort();
   }
 
   scheme.mergeRequestContext(paymentPayload, {

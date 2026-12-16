@@ -1015,7 +1015,7 @@ For testnet funds, get test ADA from the [Cardano testnets faucet](https://docs.
 
 ### Network Implementations
 
-The `exact` scheme has network specifications for EVM, SVM, AVM, Stellar, Aptos, Casper, Hedera, TON, Canton, Cardano, Keeta, Sui, Concordium, NEAR, XRPL, and Bitcoin Lightning (`lnbtc`).
+The `exact` scheme has network specifications for EVM, SVM, AVM, Stellar, Aptos, Casper, Hedera, TON, Canton, Cardano, Keeta, Sui, Concordium, NEAR, XRPL, TRON, Bitcoin Lightning (`lnbtc`), and Atto.
 
 ### SVM Multi-Payee Splits
 
@@ -1026,6 +1026,10 @@ Splits are declared by the server in `extra.splits` and must be within the limit
 **Server: declaring splits**
 
 Add `splits` to the route's `extra` config. Each split is an absolute carve-out from the total `amount`; `payTo` receives the remainder.
+
+In the TypeScript SDK, a split's `amount` also accepts a price (`"$0.05"`, a number, or an asset amount) or a percent of the total (`"10%"`).
+
+The server resolves these to base units before building the requirements, so the payload is unchanged. `payTo` keeps the remainder, including any rounding dust, and the splits must leave it a positive amount (for example, percentages summing to 100 or more are rejected).
 
 <Tabs>
   <Tab title="TypeScript">
@@ -1309,7 +1313,9 @@ Permit2 may require a one-time approval. The gas sponsoring extensions can let t
 * [`exact` NEAR spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_near.md)
 * [`exact` XRPL spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_xrpl.md)
 * [`exact` Canton spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_canton.md)
+* [`exact` TRON spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_tron.md)
 * [`exact` Bitcoin Lightning spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_lnbtc.md)
+* [`exact` Atto spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_atto.md)
 
 ### See Also
 
