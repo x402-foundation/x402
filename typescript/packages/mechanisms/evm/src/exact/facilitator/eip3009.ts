@@ -648,6 +648,23 @@ export async function settleEIP3009(
         errorReason = Errors.ErrTransactionFailed;
       }
     }
+    // Runs after the gas re-check above, so a signature check that ran out of gas keeps its
+    // transaction failure reason.
+    // Same mapping as verify, for the window where verify passed and the payer's code changed
+    // before settle: a signature-class failure from a payer that now carries the EIP-7851 marker
+    // (0xef0101 || delegate) is reported distinctly. A failed code read keeps the mapped reason.
+    if (errorReason === Errors.ErrInvalidSignature || isSignatureClassRevert(error)) {
+      try {
+        const payerCode = await signer.getCode({
+          address: getAddress(eip3009Payload.authorization.from),
+        });
+        if (isEip7851Code(payerCode)) {
+          errorReason = Errors.ErrPayerEcdsaDisabled;
+        }
+      } catch {
+        // keep the mapped reason
+      }
+    }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many
     // distinct on-chain reverts into a single reason (e.g. ErrInvalidSignature), so without
     // the original message the true cause is invisible to callers/operators.
