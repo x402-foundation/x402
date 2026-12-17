@@ -749,6 +749,7 @@ export class x402HTTPResourceServer {
         extensions,
         transportContext,
         beforeHandlerSettlement ? ["before-handler"] : [],
+        beforeHandlerSettlement?.result,
       );
 
       return {

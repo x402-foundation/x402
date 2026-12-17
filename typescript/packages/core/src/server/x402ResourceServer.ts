@@ -171,6 +171,8 @@ export interface VerifiedPaymentCanceledContext extends SettleContext {
   responseStatus?: number;
   readonly verifyResult?: DeepReadonly<VerifyResponse>;
   readonly settledPhases: readonly SettlePhase[];
+  /** Receipt of the before-handler settle, when one completed for this payment. */
+  readonly beforeHandlerSettlement?: DeepReadonly<SettleResponse>;
 }
 
 export interface VerifiedPaymentCancelOptions {
@@ -1206,6 +1208,7 @@ export class x402ResourceServer {
    * @param declaredExtensions - Optional per-extension declarations for the request
    * @param transportContext - Optional transport-specific context
    * @param settledPhases - Settle phases that already completed for this payment
+   * @param beforeHandlerSettlement - Receipt of the before-handler settle, when one completed
    * @returns Dispatcher with cancel only
    */
   createPaymentCancellationDispatcher(
@@ -1214,6 +1217,7 @@ export class x402ResourceServer {
     declaredExtensions?: Record<string, unknown>,
     transportContext?: unknown,
     settledPhases: readonly SettlePhase[] = [],
+    beforeHandlerSettlement?: SettleResponse,
   ): PaymentCancellationDispatcher {
     const resolvedDeclaredExtensions = declaredExtensions ?? {};
     const resolvedSettledPhases = settledPhases;
@@ -1229,6 +1233,7 @@ export class x402ResourceServer {
             options,
             transportContext,
             resolvedSettledPhases,
+            beforeHandlerSettlement,
           );
         }
         return cancelPromise;
@@ -1895,6 +1900,7 @@ export class x402ResourceServer {
    * @param options - Cancellation reason and optional diagnostics
    * @param fallbackTransportContext - Optional transport-specific context
    * @param settledPhases - Settle phases that already completed for this payment
+   * @param beforeHandlerSettlement - Receipt of the before-handler settle, when one completed
    * @returns Cancel settle response when the scheme provides settleOnCancel requirements, otherwise undefined
    */
   private async dispatchVerifiedPaymentCanceled(
@@ -1904,6 +1910,7 @@ export class x402ResourceServer {
     options: VerifiedPaymentCancelOptions,
     fallbackTransportContext?: unknown,
     settledPhases: readonly SettlePhase[] = [],
+    beforeHandlerSettlement?: DeepReadonly<SettleResponse>,
   ): Promise<SettleResponse | void> {
     const extensionKeysInUse = Object.keys(declaredExtensions);
     const matchedScheme = {
@@ -1921,6 +1928,7 @@ export class x402ResourceServer {
       responseStatus: options.responseStatus,
       verifyResult: options.verifyResult,
       settledPhases,
+      beforeHandlerSettlement,
     };
 
     for (const { label, hook } of this.getLabeledHooks(

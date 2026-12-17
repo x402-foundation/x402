@@ -32,6 +32,9 @@ type BatchSettlementRequestContext struct {
 	// CancelPlan is set by SettleOnCancel so the cancel settle payload is built from
 	// an explicit plan, not inferred from other fields.
 	CancelPlan CancelPlan
+	// CancelCommitStamp is the before-handler commit's extra.commitStamp, set by a
+	// facilitator-managed SettleOnCancel that plans a rollback.
+	CancelCommitStamp string
 }
 
 const requestContextGrace = 10 * time.Second
@@ -318,6 +321,9 @@ func (s *BatchSettlementEvmScheme) MergeRequestContext(
 	if partial.CancelPlan != nil {
 		merged.CancelPlan = partial.CancelPlan
 	}
+	if partial.CancelCommitStamp != "" {
+		merged.CancelCommitStamp = partial.CancelCommitStamp
+	}
 	s.requestContexts[key] = &requestContextEntry{rc: &merged, expiresAt: expiresAt}
 }
 
@@ -525,7 +531,10 @@ func (CancelPlanRelease) cancelPlan()  {}
 func (CancelPlanRollback) cancelPlan() {}
 
 // planCancel classifies a cancellation from its reason, the completed settle phases and
-// the payload kind. Refunds skip the handler, so they never have a charge to roll back.
+// the payload kind. A charge committed before the handler is rolled back whenever the
+// handler did not deliver: it failed, threw, or never ran (after_verify_aborted, e.g. an
+// MCP onBeforeExecution rejection). Refunds skip the handler, so they never have a charge
+// to roll back.
 func planCancel(ctx x402.VerifiedPaymentCanceledContext) CancelPlan {
 	if ctx.Payload == nil {
 		return CancelPlanNone{}
@@ -535,12 +544,12 @@ func planCancel(ctx x402.VerifiedPaymentCanceledContext) CancelPlan {
 		return CancelPlanNone{}
 	}
 	switch ctx.Reason {
-	case x402.CancellationReasonHandlerFailed, x402.CancellationReasonHandlerThrew:
+	case x402.CancellationReasonHandlerFailed, x402.CancellationReasonHandlerThrew, x402.CancellationReasonAfterVerifyAborted:
 		if x402.SettledPhasesContain(ctx.SettledPhases, x402.SettlePhaseBeforeHandler) && !batchsettlement.IsRefundPayload(raw) {
 			return CancelPlanRollback{}
 		}
 		return CancelPlanRelease{}
-	case x402.CancellationReasonAfterVerifyAborted, x402.CancellationReasonSettlementPreflightFailed:
+	case x402.CancellationReasonSettlementPreflightFailed:
 		return CancelPlanRelease{}
 	default:
 		return CancelPlanNone{}
@@ -1019,7 +1028,7 @@ func signRefundWith(ctx context.Context, signer AuthorizerSigner, channelId stri
 
 // signCancelChargeWith signs the CancelCharge EIP-712 message, the server's consent for
 // a facilitator-managed upfront rollback. The digest is offchain-only and distinct from Refund.
-func signCancelChargeWith(ctx context.Context, signer AuthorizerSigner, channelId, maxClaimableAmount, amount, network string) ([]byte, error) {
+func signCancelChargeWith(ctx context.Context, signer AuthorizerSigner, channelId, maxClaimableAmount, amount string, commitStamp int64, network string) ([]byte, error) {
 	chainId, err := evm.GetEvmChainId(network)
 	if err != nil {
 		return nil, err
@@ -1050,6 +1059,7 @@ func signCancelChargeWith(ctx context.Context, signer AuthorizerSigner, channelI
 		"channelId":          channelIdBytes,
 		"maxClaimableAmount": maxClaimable,
 		"amount":             chargeAmount,
+		"commitStamp":        big.NewInt(commitStamp),
 	}
 	return signer.SignTypedData(ctx, batchsettlement.GetBatchSettlementEip712Domain(chainId), allTypes, "CancelCharge", message)
 }

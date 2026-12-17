@@ -745,7 +745,7 @@ func TestBeforeVerifyHook_RejectsClientPendingIdBeforeLock(t *testing.T) {
 }
 
 func TestBeforeVerifyHook_RejectsClientCancelBeforeLock(t *testing.T) {
-	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature", "cancelCommitStamp"} {
 		t.Run(field, func(t *testing.T) {
 			inner := NewInMemoryChannelStorage()
 			rec := &recordingLockStorage{inner: inner}

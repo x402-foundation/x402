@@ -19,11 +19,13 @@ type mockAuthorizerSigner struct {
 	sig     []byte
 	err     error
 	calls   int
+	message map[string]interface{}
 }
 
 func (m *mockAuthorizerSigner) Address() string { return m.address }
-func (m *mockAuthorizerSigner) SignTypedData(_ context.Context, _ evm.TypedDataDomain, _ map[string][]evm.TypedDataField, _ string, _ map[string]interface{}) ([]byte, error) {
+func (m *mockAuthorizerSigner) SignTypedData(_ context.Context, _ evm.TypedDataDomain, _ map[string][]evm.TypedDataField, _ string, message map[string]interface{}) ([]byte, error) {
 	m.calls++
+	m.message = message
 	return m.sig, m.err
 }
 

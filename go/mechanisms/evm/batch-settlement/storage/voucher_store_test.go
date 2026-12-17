@@ -12,6 +12,20 @@ import (
 
 const voucherChannelId = "0xabc1230000000000000000000000000000000000000000000000000000000001"
 
+func TestNextRequestTimestamp_StrictlyIncreases(t *testing.T) {
+	cases := []struct{ prev, now, want int64 }{
+		{prev: 0, now: 100, want: 100},
+		{prev: 100, now: 200, want: 200},
+		{prev: 100, now: 100, want: 101},
+		{prev: 100, now: 50, want: 101},
+	}
+	for _, tc := range cases {
+		if got := NextRequestTimestamp(tc.prev, tc.now); got != tc.want {
+			t.Fatalf("NextRequestTimestamp(%d, %d) = %d, want %d", tc.prev, tc.now, got, tc.want)
+		}
+	}
+}
+
 func voucherBaseChannel(overrides *Channel) *Channel {
 	out := &Channel{
 		ChannelId: voucherChannelId,

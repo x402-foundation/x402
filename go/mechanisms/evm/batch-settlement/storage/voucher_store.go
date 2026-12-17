@@ -208,6 +208,17 @@ func PaymentResponseExtra(
 	return out
 }
 
+// NextRequestTimestamp returns the LastRequestTimestamp for a write after prev: now, or
+// prev+1 when the clock has not advanced past prev. A managed upfront commit returns the
+// stamp as extra.commitStamp and the cancel rollback is bound to it, so a stamp must
+// never repeat on a channel.
+func NextRequestTimestamp(prev, now int64) int64 {
+	if now > prev {
+		return now
+	}
+	return prev + 1
+}
+
 // CommitVoucherCharge atomically increments chargedCumulativeAmount under the
 // storage CAS.
 //
@@ -301,7 +312,7 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 		ub.ChargedCumulativeAmount = newCharged.String()
 		ub.SignedMaxClaimable = input.Voucher.MaxClaimableAmount
 		ub.Signature = input.Voucher.Signature
-		ub.LastRequestTimestamp = now
+		ub.LastRequestTimestamp = NextRequestTimestamp(base.Base().LastRequestTimestamp, now)
 		if input.Map != nil {
 			updated = input.Map(updated)
 		}
@@ -345,6 +356,9 @@ const (
 	RevertReasonWatermarkMismatch RevertNotRevertibleReason = "watermark_mismatch"
 	RevertReasonSignatureMismatch RevertNotRevertibleReason = "signature_mismatch"
 	RevertReasonAlreadyClaimed    RevertNotRevertibleReason = "already_claimed"
+	// RevertReasonCommitStampMismatch: the row was written after the commit the
+	// rollback names.
+	RevertReasonCommitStampMismatch RevertNotRevertibleReason = "commit_stamp_mismatch"
 )
 
 // RevertVoucherChargeResult is the CAS outcome of RevertVoucherCharge:
@@ -423,7 +437,7 @@ func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 		updated := current.Clone()
 		ub := updated.Base()
 		ub.ChargedCumulativeAmount = input.PreChargeWatermark.String()
-		ub.LastRequestTimestamp = now
+		ub.LastRequestTimestamp = NextRequestTimestamp(stored.LastRequestTimestamp, now)
 		if input.Map != nil {
 			updated = input.Map(updated)
 		}

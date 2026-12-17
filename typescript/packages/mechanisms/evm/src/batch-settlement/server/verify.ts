@@ -403,7 +403,12 @@ export function abortIfUnexpectedServerAuthoredSettleFields(
       message: "pendingId is server-authored and must not be supplied by the client",
     };
   }
-  for (const field of ["cancel", "cancelAction", "cancelAuthorizerSignature"] as const) {
+  for (const field of [
+    "cancel",
+    "cancelAction",
+    "cancelAuthorizerSignature",
+    "cancelCommitStamp",
+  ] as const) {
     if (field in raw && (raw as Record<string, unknown>)[field] !== undefined) {
       return {
         abort: true,
@@ -667,7 +672,9 @@ export type CancelPlan = { kind: "none" } | { kind: "release" } | { kind: "rollb
 
 /**
  * Classifies a cancellation from its reason, the completed settle phases and the payload kind.
- * Refunds skip the handler, so they never have a charge to roll back.
+ * A charge committed before the handler is rolled back whenever the handler did not deliver:
+ * it failed, threw, or never ran (`after_verify_aborted`, e.g. an MCP `onBeforeExecution`
+ * rejection). Refunds skip the handler, so they never have a charge to roll back.
  *
  * @param ctx - Cancellation context from the resource server.
  * @returns The cancel plan.
@@ -680,10 +687,10 @@ export function planCancel(ctx: VerifiedPaymentCanceledContext): CancelPlan {
   switch (ctx.reason) {
     case "handler_failed":
     case "handler_threw":
+    case "after_verify_aborted":
       return ctx.settledPhases.includes("before-handler") && !isBatchSettlementRefundPayload(raw)
         ? { kind: "rollback" }
         : { kind: "release" };
-    case "after_verify_aborted":
     case "settlement_preflight_failed":
       return { kind: "release" };
     default: {

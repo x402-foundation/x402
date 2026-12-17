@@ -9,5 +9,10 @@ body: >-
   cumulative mismatch. A managed cancel names its effect with cancelAction
   (release or rollback), and a rollback needs the server's consent: a
   CancelCharge signature from the refund authorizer, or the authenticated
-  settle caller when the 402 omits extra.refundAuthorizer.
+  settle caller when the 402 omits extra.refundAuthorizer. A rollback names the
+  commit it reverts with cancelCommitStamp (the before-handler response's
+  extra.commitStamp), so its consent cannot revert a later recommit of the same
+  voucher. CreatePaymentCancellationDispatcherForSettlement exposes the
+  before-handler receipt to cancel hooks, and an MCP OnBeforeExecution block
+  after an upfront settle rolls the charge back.
 time: 2026-12-16T12:00:00Z

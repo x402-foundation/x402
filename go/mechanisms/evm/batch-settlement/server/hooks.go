@@ -122,10 +122,10 @@ func AbortIfUnexpectedPendingId(raw map[string]interface{}) *x402.BeforeHookResu
 	}
 }
 
-// AbortIfUnexpectedCancel rejects client-supplied cancel, cancelAction, or
-// cancelAuthorizerSignature fields. Cancel settle is server-authored.
+// AbortIfUnexpectedCancel rejects client-supplied cancel, cancelAction,
+// cancelAuthorizerSignature, or cancelCommitStamp fields. Cancel settle is server-authored.
 func AbortIfUnexpectedCancel(raw map[string]interface{}) *x402.BeforeHookResult {
-	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature", "cancelCommitStamp"} {
 		if _, ok := raw[field]; ok {
 			return &x402.BeforeHookResult{
 				Abort:   true,

@@ -174,22 +174,21 @@ func (w *PaymentWrapper) Wrap(handler ToolHandler) ToolHandler {
 			}
 		}
 
-		var settledPhases []x402.SettlePhase
-		if beforeHandlerSettlement != nil {
-			settledPhases = []x402.SettlePhase{x402.SettlePhaseBeforeHandler}
-		}
-		dispatcher := w.server.CreatePaymentCancellationDispatcherWithExtensions(
-			ctx, payload, requirements, declaredExtensions, settledPhases,
+		dispatcher := w.server.CreatePaymentCancellationDispatcherForSettlement(
+			ctx, payload, requirements, declaredExtensions, beforeHandlerSettlement,
 		)
 
 		// OnBeforeExecution hook
 		if w.config.Hooks != nil && w.config.Hooks.OnBeforeExecution != nil {
 			ok, err := (*w.config.Hooks.OnBeforeExecution)(hookCtx)
 			if err != nil {
-				return w.paymentRequiredResult(toolName, fmt.Sprintf("before execution hook error: %v", err), nil), nil
+				blocked := w.paymentRequiredResult(toolName, fmt.Sprintf("before execution hook error: %v", err), nil)
+				return cancelBlockedExecution(dispatcher, beforeHandlerSettlement, &payload, blocked, err), nil
 			}
 			if !ok {
-				return w.paymentRequiredResult(toolName, "Execution aborted by OnBeforeExecution hook", nil), nil
+				blocked := w.paymentRequiredResult(toolName, "Execution aborted by OnBeforeExecution hook", nil)
+				return cancelBlockedExecution(dispatcher, beforeHandlerSettlement, &payload, blocked,
+					errors.New("execution aborted by OnBeforeExecution hook")), nil
 			}
 		}
 
@@ -483,6 +482,38 @@ func (w *PaymentWrapper) settlementFailedResultWithReceipt(toolName, errorMsg st
 
 // internalServerErrorResult returns a generic internal error, optionally echoing
 // a settlement receipt in _meta.
+// cancelBlockedExecution cancels a payment settled before the handler when the tool
+// will not run, and attaches the failure receipt to the payment-required result.
+// Without a before-handler settle the result is returned unchanged.
+func cancelBlockedExecution(
+	dispatcher *x402.PaymentCancellationDispatcher,
+	beforeHandlerSettlement *x402.CompletedSettlement,
+	payload *types.PaymentPayload,
+	blocked *mcp.CallToolResult,
+	cause error,
+) *mcp.CallToolResult {
+	if beforeHandlerSettlement == nil {
+		return blocked
+	}
+	cancelSettlement := dispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+		Reason: x402.CancellationReasonAfterVerifyAborted,
+		Err:    cause,
+	})
+	if dispatcher.Err() != nil {
+		blocked.Content = append(blocked.Content, &mcp.TextContent{
+			Text: x402.ErrCancellationOutcomeUnknown.Error(),
+		})
+	}
+	receipt := x402.BuildFailurePathSettlementResponse(cancelSettlement, beforeHandlerSettlement, payload)
+	if receipt != nil {
+		if blocked.Meta == nil {
+			blocked.Meta = mcp.Meta{}
+		}
+		blocked.Meta[PaymentResponseMetaKey] = receipt
+	}
+	return blocked
+}
+
 func (w *PaymentWrapper) internalServerErrorResult(settleResp *x402.SettleResponse) *mcp.CallToolResult {
 	result := &mcp.CallToolResult{
 		Content: []mcp.Content{

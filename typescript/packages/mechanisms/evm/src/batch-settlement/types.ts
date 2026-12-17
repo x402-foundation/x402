@@ -159,6 +159,8 @@ export type BatchSettlementPaymentResponseExtra = {
   chargedAmount?: string;
   chargeCount?: number;
   voucherState?: BatchSettlementVoucherStateExtra;
+  /** Facilitator-managed `upfront` only: identifies the committed charge a cancel rollback targets. */
+  commitStamp?: string;
 };
 
 export type BatchSettlementClaimPayload = {
@@ -184,6 +186,7 @@ export type BatchSettlementCancelFields = {
   cancel?: boolean;
   cancelAction?: BatchSettlementCancelAction;
   cancelAuthorizerSignature?: `0x${string}`;
+  cancelCommitStamp?: string;
 };
 
 export type BatchSettlementEnrichedDepositPayload = BatchSettlementDepositPayload &

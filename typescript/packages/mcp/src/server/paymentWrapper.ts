@@ -450,6 +450,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
     extMap,
     transportContext,
     beforeHandlerSettlement ? ["before-handler"] : [],
+    beforeHandlerSettlement?.result,
   );
   // Re-bind after the null checks. A nested function does not keep that narrowing.
   const verifiedPayload = paymentPayload;
@@ -535,17 +536,58 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
     };
   }
 
+  /**
+   * Cancel a payment settled before the handler when the tool will not run, and attach
+   * the failure receipt to the payment-required result.
+   *
+   * @param blocked - Payment-required result to return to the client
+   * @returns The result, with the failure receipt or the unknown-outcome text attached
+   */
+  async function cancelBlockedExecution(blocked: WrappedToolResult): Promise<WrappedToolResult> {
+    let cancelSettlement: SettleResponse | undefined;
+    try {
+      const settled = await cancellationDispatcher.cancel({
+        reason: "after_verify_aborted",
+        error: new Error("Execution blocked by hook"),
+      });
+      if (settled) {
+        cancelSettlement = settled;
+      }
+    } catch {
+      return {
+        ...blocked,
+        content: [...blocked.content, { type: "text", text: PAYMENT_CANCELLATION_UNKNOWN }],
+      };
+    }
+    const failureReceipt = resolveFailurePathSettlement(
+      cancelSettlement,
+      beforeHandlerSettlement,
+      verifiedPayload,
+    );
+    if (!failureReceipt) {
+      return blocked;
+    }
+    return {
+      ...blocked,
+      _meta: {
+        ...(blocked._meta as Record<string, unknown> | undefined),
+        [MCP_PAYMENT_RESPONSE_META_KEY]: failureReceipt,
+      },
+    };
+  }
+
   // Run onBeforeExecution hook if present
   if (config.hooks?.onBeforeExecution) {
     const hookResult = await config.hooks.onBeforeExecution(hookContext);
     if (hookResult === false) {
-      return createPaymentRequiredResult(
+      const blocked = await createPaymentRequiredResult(
         resourceServer,
         toolName,
         config,
         "Execution blocked by hook",
         transportContext,
       );
+      return beforeHandlerSettlement ? cancelBlockedExecution(blocked) : blocked;
     }
     try {
       hookRequirements.amount = meteredSettlementAmount(

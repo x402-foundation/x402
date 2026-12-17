@@ -1290,6 +1290,82 @@ func TestPaymentWrapper_CancelOnHandlerThrow(t *testing.T) {
 	}
 }
 
+// A blocked tool after a before-handler settle delivered nothing, so the charge must be canceled.
+func TestPaymentWrapper_BeforeExecutionBlockCancelsBeforeHandlerSettle(t *testing.T) {
+	cases := map[string]BeforeExecutionHook{
+		"hook rejects": func(ServerHookContext) (bool, error) { return false, nil },
+		"hook errors":  func(ServerHookContext) (bool, error) { return false, fmt.Errorf("blocked") },
+	}
+	for name, hook := range cases {
+		t.Run(name, func(t *testing.T) {
+			mockFacilitator := &mockFacilitatorClient{
+				settleFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error) {
+					var reqs types.PaymentRequirements
+					_ = json.Unmarshal(requirementsBytes, &reqs)
+					tx := "0xdeposit"
+					if reqs.Amount == "0" {
+						tx = "0xrollback"
+					}
+					return &x402.SettleResponse{
+						Success: true, Transaction: tx, Amount: reqs.Amount, Network: "x402:cash", Payer: "p",
+						Extra: map[string]interface{}{"commitStamp": "42"},
+					}, nil
+				},
+			}
+			var canceled *x402.VerifiedPaymentCanceledContext
+			scheme := &mockEscrowScheme{
+				mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "cash"},
+				settleOnCancel: func(c x402.VerifiedPaymentCanceledContext) (*types.PaymentRequirements, error) {
+					canceled = &c
+					reqs := c.Requirements.(types.PaymentRequirements)
+					reqs.Amount = "0"
+					return &reqs, nil
+				},
+			}
+			server := x402.Newx402ResourceServer(
+				x402.WithFacilitatorClient(mockFacilitator),
+				x402.WithSchemeServer("x402:cash", scheme),
+			)
+			ctx := context.Background()
+			if err := server.Initialize(ctx); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+
+			accepted := types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"}
+			wrapper := NewPaymentWrapper(server, PaymentWrapperConfig{
+				Accepts: []types.PaymentRequirements{accepted},
+				Hooks:   &PaymentWrapperHooks{OnBeforeExecution: &hook},
+			})
+			wrapped := wrapper.Wrap(func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				t.Fatal("tool handler must not run when OnBeforeExecution blocks")
+				return nil, nil
+			})
+
+			payload := types.PaymentPayload{X402Version: 2, Accepted: accepted, Payload: map[string]interface{}{"signature": "~test-payer"}}
+			result, err := wrapped(ctx, makeCallToolRequest(nil, mcp.Meta{MCP_PAYMENT_META_KEY: payload}))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !result.IsError {
+				t.Fatal("expected a payment-required result")
+			}
+			if canceled == nil || canceled.Reason != x402.CancellationReasonAfterVerifyAborted {
+				t.Fatalf("cancel context = %+v, want after_verify_aborted", canceled)
+			}
+			if len(canceled.SettledPhases) != 1 || canceled.SettledPhases[0] != x402.SettlePhaseBeforeHandler {
+				t.Fatalf("settled phases = %v, want before-handler", canceled.SettledPhases)
+			}
+			if canceled.BeforeHandlerSettlement == nil || canceled.BeforeHandlerSettlement.Extra["commitStamp"] != "42" {
+				t.Fatalf("before-handler settlement = %+v, want the deposit receipt", canceled.BeforeHandlerSettlement)
+			}
+			resp, ok := result.Meta[MCP_PAYMENT_RESPONSE_META_KEY].(*x402.SettleResponse)
+			if !ok || resp == nil || resp.Transaction != "0xrollback" {
+				t.Fatalf("expected cancel receipt in meta, got %#v", result.Meta[MCP_PAYMENT_RESPONSE_META_KEY])
+			}
+		})
+	}
+}
+
 func TestPaymentWrapper_SettleOnCancelPrefersCancelReceipt(t *testing.T) {
 	var settleCalls int
 	mockFacilitator := &mockFacilitatorClient{

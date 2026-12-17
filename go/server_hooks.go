@@ -228,6 +228,9 @@ type VerifiedPaymentCanceledContext struct {
 	SettledPhases  []SettlePhase
 	// VerifyResult is the trusted verify response. Set only for after_verify_aborted.
 	VerifyResult *VerifyResponse
+	// BeforeHandlerSettlement is the completed before-handler settle response, when the
+	// dispatcher was created with one.
+	BeforeHandlerSettlement *SettleResponse
 }
 
 // SettledPhasesContain reports whether phases includes want. Schemes use it in

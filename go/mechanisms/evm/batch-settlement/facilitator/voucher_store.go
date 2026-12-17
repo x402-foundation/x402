@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -549,6 +550,7 @@ func settleManagedVoucher(
 	chargeCount := outcome.Current.ChargeCount
 	channelState := storage.ChannelStateExtra(outcome.Current.Base(), &outcome.Current.ChargedCumulativeAmount)
 	extra := storage.PaymentResponseExtra(channelState, &chargedAmt, &chargeCount)
+	setUpfrontCommitStamp(&extra, requirements, outcome.Current)
 	return &x402.SettleResponse{
 		Success:     true,
 		Transaction: "",
@@ -557,6 +559,19 @@ func settleManagedVoucher(
 		Amount:      "",
 		Extra:       extra.ToMap(),
 	}, nil
+}
+
+// setUpfrontCommitStamp adds the committed row's stamp to an upfront commit response, so
+// the server can bind a later cancel rollback to this exact commit.
+func setUpfrontCommitStamp(
+	extra *batchsettlement.BatchSettlementPaymentResponseExtra,
+	requirements types.PaymentRequirements,
+	committed *FacilitatorChannel,
+) {
+	if !batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
+		return
+	}
+	extra.CommitStamp = strconv.FormatInt(committed.LastRequestTimestamp, 10)
 }
 
 func settleManagedDeposit(
@@ -705,12 +720,14 @@ func settleManagedDeposit(
 		chargeCount := outcome.Current.ChargeCount
 		cs := channelStateFromMap(merged)
 		extra := storage.PaymentResponseExtra(cs, &chargedAmt, &chargeCount)
+		setUpfrontCommitStamp(&extra, requirements, outcome.Current)
 		settled.Extra = extra.ToMap()
 		return settled, nil
 	}
 	chargedAmt := requirements.Amount
 	chargeCount := outcome.Current.ChargeCount
 	extra := storage.PaymentResponseExtra(channelState, &chargedAmt, &chargeCount)
+	setUpfrontCommitStamp(&extra, requirements, outcome.Current)
 	merged := copyExtra(settled.Extra)
 	for k, v := range extra.ToMap() {
 		merged[k] = v
@@ -933,7 +950,7 @@ func settleManagedRefund(
 		} else {
 			next.RefundNonce = current.RefundNonce + 1
 		}
-		next.LastRequestTimestamp = time.Now().UnixMilli()
+		next.LastRequestTimestamp = storage.NextRequestTimestamp(current.LastRequestTimestamp, time.Now().UnixMilli())
 		if ShouldDeleteNeverClaimedRefundRow(deps.KeepFinishedRows, next, next.ChargeCount, next.TotalClaimed) {
 			return nil
 		}
@@ -1072,8 +1089,8 @@ func verifyRefundAuthorizerSignature(signature, refundAuthorizer, channelId, amo
 }
 
 // verifyCancelAuthorizerSignature checks that signature recovers to the channel's refund
-// authorizer over the CancelCharge digest (channelId, maxClaimableAmount, amount).
-func verifyCancelAuthorizerSignature(signature, refundAuthorizer, channelId, maxClaimableAmount, amount, network string) bool {
+// authorizer over the CancelCharge digest (channelId, maxClaimableAmount, amount, commitStamp).
+func verifyCancelAuthorizerSignature(signature, refundAuthorizer, channelId, maxClaimableAmount, amount string, commitStamp int64, network string) bool {
 	chainID, err := evm.GetEvmChainId(network)
 	if err != nil {
 		return false
@@ -1094,6 +1111,7 @@ func verifyCancelAuthorizerSignature(signature, refundAuthorizer, channelId, max
 			"channelId":          channelId,
 			"maxClaimableAmount": maxClaimable,
 			"amount":             chargeAmount,
+			"commitStamp":        big.NewInt(commitStamp),
 		},
 	)
 	if err != nil {
@@ -1682,7 +1700,8 @@ func hasAnyCancelField(raw map[string]interface{}) bool {
 	_, hasCancel := raw["cancel"]
 	_, hasCancelAction := raw["cancelAction"]
 	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
-	return hasCancel || hasCancelAction || hasCancelSignature
+	_, hasCommitStamp := raw["cancelCommitStamp"]
+	return hasCancel || hasCancelAction || hasCancelSignature || hasCommitStamp
 }
 
 func parseManagedChannel(raw map[string]interface{}) (batchsettlement.ChannelConfig, batchsettlement.BatchSettlementVoucherFields, string, error) {

@@ -24,10 +24,11 @@ type cancelRelease struct {
 }
 
 // cancelRollback rolls back the charge an upfront settle committed before the handler.
-// A deposit's onchain escrow stays.
+// A deposit's onchain escrow stays. commitStamp is the extra.commitStamp of that commit.
 type cancelRollback struct {
 	voucher         batchsettlement.BatchSettlementVoucherFields
 	acceptedAmount  string
+	commitStamp     int64
 	cancelSignature string
 }
 
@@ -49,10 +50,11 @@ func parseManagedCancel(
 	rawPendingId, hasPendingId := raw["pendingId"]
 	pendingId, _ := rawPendingId.(string)
 	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
+	rawCommitStamp, hasCommitStamp := raw["cancelCommitStamp"]
 
 	switch action {
 	case batchsettlement.CancelActionRelease:
-		if pendingId == "" || hasCancelSignature {
+		if pendingId == "" || hasCancelSignature || hasCommitStamp {
 			return nil, ErrInvalidPayload
 		}
 		return cancelRelease{pendingId: pendingId}, ""
@@ -61,10 +63,16 @@ func parseManagedCancel(
 		if hasPendingId || !isChargePayload || !batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
 			return nil, ErrInvalidPayload
 		}
+		commitStampStr, _ := rawCommitStamp.(string)
+		commitStamp, ok := batchsettlement.ParseCommitStamp(commitStampStr)
+		if !ok {
+			return nil, ErrInvalidPayload
+		}
 		signature, _ := raw["cancelAuthorizerSignature"].(string)
 		return cancelRollback{
 			voucher:         voucher,
 			acceptedAmount:  payment.Accepted.Amount,
+			commitStamp:     commitStamp,
 			cancelSignature: signature,
 		}, ""
 	default:
@@ -221,6 +229,7 @@ func checkCancelConsent(
 				cancel.voucher.ChannelId,
 				cancel.voucher.MaxClaimableAmount,
 				cancel.acceptedAmount,
+				cancel.commitStamp,
 				requirements.Network,
 			) {
 			return ErrRefundAuthorizerSignature
@@ -232,8 +241,9 @@ func checkCancelConsent(
 }
 
 // revertUpfrontCharge rolls back the tail charge when the stored watermark is
-// still this voucher's and nothing past the pre-charge watermark was claimed. The
-// resource server fills a deposit's transaction and amount into the receipt.
+// still this voucher's, the row is still the commit the cancel names, and nothing
+// past the pre-charge watermark was claimed. The resource server fills a deposit's
+// transaction and amount into the receipt.
 func revertUpfrontCharge(
 	ctx context.Context,
 	deps VoucherStoreDeps,
@@ -251,6 +261,11 @@ func revertUpfrontCharge(
 		PreChargeWatermark: new(big.Int).Sub(expectedCommitted, decrement),
 		Signature:          cancel.voucher.Signature,
 		Guard: func(channel *FacilitatorChannel) storage.RevertNotRevertibleReason {
+			// A later commit of the same voucher restores the watermark and signature
+			// but not the stamp, so a replayed cancel cannot roll it back.
+			if channel.LastRequestTimestamp != cancel.commitStamp {
+				return storage.RevertReasonCommitStampMismatch
+			}
 			// An in-flight onchain claim has already attested ChargeCount and may
 			// claim up to expectedCommitted before TotalClaimed is written back.
 			if channel.PendingClaim != nil {

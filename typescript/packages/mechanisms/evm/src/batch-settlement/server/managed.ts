@@ -21,7 +21,7 @@ import type {
 import { BATCH_SETTLEMENT_SCHEME } from "../constants";
 import * as Errors from "../errors";
 import { signCancelCharge } from "../authorizerSigner";
-import { isUpfrontPaymentFlow } from "../utils";
+import { isCanonicalCommitStamp, isUpfrontPaymentFlow } from "../utils";
 import { requestContextTtlMs } from "../voucherStore";
 import type { Channel } from "./storage";
 import {
@@ -256,9 +256,19 @@ export function handleManagedSettleOnCancel(
   switch (plan.kind) {
     case "none":
       return;
-    case "rollback":
-      scheme.mergeRequestContext(ctx.paymentPayload, { cancelPlan: plan }, ttlMs);
+    case "rollback": {
+      const cancelCommitStamp = ctx.beforeHandlerSettlement?.extra?.commitStamp;
+      if (!isCanonicalCommitStamp(cancelCommitStamp)) {
+        scheme.takeRequestContext(ctx.paymentPayload);
+        throw new Error("upfront cancel rollback requires the before-handler commitStamp");
+      }
+      scheme.mergeRequestContext(
+        ctx.paymentPayload,
+        { cancelPlan: plan, cancelCommitStamp },
+        ttlMs,
+      );
       return { ...ctx.requirements, amount: "0" };
+    }
     case "release": {
       const pendingId =
         scheme.readRequestContext(ctx.paymentPayload)?.pendingId ??
@@ -304,7 +314,11 @@ async function managedCancelFields(
       return { cancel: true, cancelAction: "release", pendingId: requestContext.pendingId };
     }
     case "rollback": {
-      const fields = { cancel: true, cancelAction: "rollback" };
+      const cancelCommitStamp = requestContext?.cancelCommitStamp;
+      if (!isCanonicalCommitStamp(cancelCommitStamp)) {
+        throw new Error("cancel rollback requires a commitStamp");
+      }
+      const fields = { cancel: true, cancelAction: "rollback", cancelCommitStamp };
       const signer = scheme.getRefundAuthorizerSigner();
       const raw = ctx.paymentPayload.payload;
       if (
@@ -319,6 +333,7 @@ async function managedCancelFields(
         raw.voucher.channelId,
         raw.voucher.maxClaimableAmount,
         ctx.paymentPayload.accepted.amount,
+        cancelCommitStamp,
         ctx.requirements.network,
       );
       return { ...fields, cancelAuthorizerSignature };

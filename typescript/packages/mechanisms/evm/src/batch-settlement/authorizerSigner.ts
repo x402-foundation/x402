@@ -73,14 +73,16 @@ export async function signRefund(
  * @param channelId - Channel whose tail charge is rolled back.
  * @param maxClaimableAmount - Signed cumulative ceiling of the voucher that committed the charge.
  * @param amount - Charge decrement (the fixed price the client accepted).
+ * @param commitStamp - `extra.commitStamp` of the before-handler commit being rolled back.
  * @param network - CAIP-2 network identifier (e.g. `"eip155:84532"`).
- * @returns EIP-712 signature over `CancelCharge(channelId, maxClaimableAmount, amount)`.
+ * @returns EIP-712 signature over `CancelCharge(channelId, maxClaimableAmount, amount, commitStamp)`.
  */
 export async function signCancelCharge(
   signer: AuthorizerSigner,
   channelId: `0x${string}`,
   maxClaimableAmount: string,
   amount: string,
+  commitStamp: string,
   network: string,
 ): Promise<`0x${string}`> {
   const chainId = getEvmChainId(network);
@@ -93,6 +95,7 @@ export async function signCancelCharge(
       channelId,
       maxClaimableAmount: BigInt(maxClaimableAmount),
       amount: BigInt(amount),
+      commitStamp: BigInt(commitStamp),
     },
   });
 }

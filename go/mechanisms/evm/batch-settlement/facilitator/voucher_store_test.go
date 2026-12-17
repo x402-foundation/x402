@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -3514,17 +3515,23 @@ func upfrontCancelRequirements(authorizer string) types.PaymentRequirements {
 	return reqs
 }
 
-// withCancel turns a charge payload into the server's rollback cancel. Rollback consent
-// comes from the caller identity unless a cancelAuthorizerSignature is added.
-func withCancel(payload types.PaymentPayload) types.PaymentPayload {
+// testCommitStamp is the LastRequestTimestamp of a seeded charged row, and the
+// cancelCommitStamp rollbackEnvelope names.
+const testCommitStamp int64 = 1_700_000_000_000
+
+// withCancel turns a charge payload into the server's rollback cancel of the commit
+// stamped commitStamp. Rollback consent comes from the caller identity unless a
+// cancelAuthorizerSignature is added.
+func withCancel(payload types.PaymentPayload, commitStamp string) types.PaymentPayload {
 	m := copyExtra(payload.Payload)
 	m["cancel"] = true
 	m["cancelAction"] = batchsettlement.CancelActionRollback
+	m["cancelCommitStamp"] = commitStamp
 	return managedEnvelope(m)
 }
 
 func rollbackEnvelope(cfg batchsettlement.ChannelConfig, voucher batchsettlement.BatchSettlementVoucherFields) types.PaymentPayload {
-	return withCancel(voucherEnvelope(cfg, voucher, ""))
+	return withCancel(voucherEnvelope(cfg, voucher, ""), strconv.FormatInt(testCommitStamp, 10))
 }
 
 func TestSettleManaged_UpfrontVoucherWithoutPendingIdVerifiesAndCommits(t *testing.T) {
@@ -3905,8 +3912,12 @@ func TestSettleManaged_UpfrontCancelRevertsVoucherCharge(t *testing.T) {
 	if err != nil || !settled.Success {
 		t.Fatalf("settle: %+v %v", settled, err)
 	}
+	committed, _ := store.Get(context.Background(), channelId)
+	if stamp := extraString(settled.Extra, "commitStamp"); stamp != strconv.FormatInt(committed.LastRequestTimestamp, 10) {
+		t.Fatalf("commitStamp = %q, want the committed row's %d", stamp, committed.LastRequestTimestamp)
+	}
 
-	resp, err := SettleManaged(context.Background(), deps, withCancel(payload), upfrontCancelRequirements(auth.addr), nil, nil)
+	resp, err := SettleManaged(context.Background(), deps, withCancel(payload, extraString(settled.Extra, "commitStamp")), upfrontCancelRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("cancel: %+v %v", resp, err)
 	}
@@ -3930,7 +3941,7 @@ func TestSettleManaged_UpfrontCancelFloorsChargeCountAtZero(t *testing.T) {
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
-		ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000",
+		ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000", LastRequestTimestamp: testCommitStamp,
 	}))
 
 	resp, err := SettleManaged(context.Background(), boundManagedDeps(t, store, store, auth, nil, channelId),
@@ -3956,7 +3967,7 @@ func TestSettleManaged_UpfrontCancelRevertsDepositAndKeepsEscrow(t *testing.T) {
 	if err != nil || !settled.Success || settled.Transaction != successTxHash {
 		t.Fatalf("settle: %+v %v", settled, err)
 	}
-	resp, err := SettleManaged(context.Background(), deps, withCancel(payload), upfrontCancelRequirements(auth.addr), nil, nil)
+	resp, err := SettleManaged(context.Background(), deps, withCancel(payload, extraString(settled.Extra, "commitStamp")), upfrontCancelRequirements(auth.addr), nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("cancel: %+v %v", resp, err)
 	}
@@ -3979,9 +3990,10 @@ func TestSettleManaged_UpfrontCancelRejectsWhenNotRevertible(t *testing.T) {
 		name   string
 		stored channelFields
 	}{
-		{name: "concurrent advance", stored: channelFields{ChargedCumulativeAmount: "3000", SignedMaxClaimable: "3000", Signature: "0xlater", ChargeCount: 2}},
-		{name: "replayed cancel", stored: channelFields{ChargedCumulativeAmount: "1000", SignedMaxClaimable: "2000", ChargeCount: 1}},
-		{name: "already claimed", stored: channelFields{ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000", TotalClaimed: "1500", ChargeCount: 1}},
+		{name: "concurrent advance", stored: channelFields{ChargedCumulativeAmount: "3000", SignedMaxClaimable: "3000", Signature: "0xlater", ChargeCount: 2, LastRequestTimestamp: testCommitStamp + 1}},
+		{name: "replayed cancel", stored: channelFields{ChargedCumulativeAmount: "1000", SignedMaxClaimable: "2000", ChargeCount: 1, LastRequestTimestamp: testCommitStamp + 1}},
+		{name: "already claimed", stored: channelFields{ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000", TotalClaimed: "1500", ChargeCount: 1, LastRequestTimestamp: testCommitStamp}},
+		{name: "same voucher committed again after a rollback", stored: channelFields{ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000", ChargeCount: 1, LastRequestTimestamp: testCommitStamp + 2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -839,13 +839,8 @@ func (s *x402HTTPResourceServer) ProcessHTTPRequest(ctx context.Context, reqCtx 
 			}
 		}
 		result.BeforeHandlerSettlement = beforeHandlerSettlement
-
-		var settledPhases []x402.SettlePhase
-		if beforeHandlerSettlement != nil {
-			settledPhases = []x402.SettlePhase{x402.SettlePhaseBeforeHandler}
-		}
-		result.CancellationDispatcher = s.CreatePaymentCancellationDispatcherWithExtensions(
-			ctx, *typedPayload, *matchingReqs, extensions, settledPhases,
+		result.CancellationDispatcher = s.CreatePaymentCancellationDispatcherForSettlement(
+			ctx, *typedPayload, *matchingReqs, extensions, beforeHandlerSettlement,
 		)
 	}
 	return result

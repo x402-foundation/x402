@@ -767,6 +767,7 @@ describe("BatchSettlementEvmScheme — onBeforeVerify", () => {
     { field: "cancel", value: true },
     { field: "cancelAction", value: "rollback" },
     { field: "cancelAuthorizerSignature", value: "0xdeadbeef" },
+    { field: "cancelCommitStamp", value: "1" },
   ])(
     "rejects a client-supplied $field before taking the admission lock",
     async ({ field, value }) => {
@@ -3080,7 +3081,7 @@ describe("planCancel", () => {
     phases: VerifiedPaymentCanceledContext["settledPhases"];
     expected: CancelPlan;
   }> = [];
-  for (const reason of ["handler_failed", "handler_threw"] as const) {
+  for (const reason of ["handler_failed", "handler_threw", "after_verify_aborted"] as const) {
     cases.push(
       { kind: "voucher", reason, phases: ["before-handler"], expected: rollback },
       { kind: "deposit", reason, phases: ["before-handler"], expected: rollback },
@@ -3091,14 +3092,22 @@ describe("planCancel", () => {
       { kind: "foreign", reason, phases: ["before-handler"], expected: none },
     );
   }
-  for (const reason of ["after_verify_aborted", "settlement_preflight_failed"] as const) {
-    for (const kind of ["voucher", "deposit", "refund"] as const) {
-      cases.push({ kind, reason, phases: [], expected: release });
-      // Only a handler failure rolls back; an earlier abort never has a before-handler charge.
-      cases.push({ kind, reason, phases: ["before-handler"], expected: release });
-    }
-    cases.push({ kind: "foreign", reason, phases: [], expected: none });
+  for (const kind of ["voucher", "deposit", "refund"] as const) {
+    cases.push({ kind, reason: "settlement_preflight_failed", phases: [], expected: release });
+    // A preflight failure can follow a delivered handler, so it never rolls the charge back.
+    cases.push({
+      kind,
+      reason: "settlement_preflight_failed",
+      phases: ["before-handler"],
+      expected: release,
+    });
   }
+  cases.push({
+    kind: "foreign",
+    reason: "settlement_preflight_failed",
+    phases: [],
+    expected: none,
+  });
 
   it.each(cases)(
     "$kind payload, reason $reason, phases $phases -> $expected.kind",

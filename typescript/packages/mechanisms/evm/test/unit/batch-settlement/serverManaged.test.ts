@@ -38,6 +38,7 @@ const RECEIVER = "0x9876543210987654321098765432109876543210" as `0x${string}`;
 const PAYER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" as `0x${string}`;
 const TOKEN = "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as `0x${string}`;
 const RECEIVER_AUTHORIZER = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+const COMMIT_STAMP = "1700000000000";
 
 function buildConfig(): ChannelConfig {
   return {
@@ -716,7 +717,10 @@ describe("facilitator-managed server hooks", () => {
 
     for (const base of [voucherPayload(channelId, "3000"), depositPayload(channelId)]) {
       const paymentPayload = withAcceptedAmount(base, "1000");
-      server.mergeRequestContext(paymentPayload, { cancelPlan: { kind: "rollback" } });
+      server.mergeRequestContext(paymentPayload, {
+        cancelPlan: { kind: "rollback" },
+        cancelCommitStamp: COMMIT_STAMP,
+      });
 
       const fields = (await handleManagedEnrichSettlementPayload(server, {
         paymentPayload,
@@ -724,7 +728,11 @@ describe("facilitator-managed server hooks", () => {
         phase: "cancel",
       } as never)) as Record<string, unknown>;
 
-      expect(fields).toMatchObject({ cancel: true, cancelAction: "rollback" });
+      expect(fields).toMatchObject({
+        cancel: true,
+        cancelAction: "rollback",
+        cancelCommitStamp: COMMIT_STAMP,
+      });
       expect(fields).not.toHaveProperty("pendingId");
       const maxClaimableAmount = (
         paymentPayload.payload as { voucher: { maxClaimableAmount: string } }
@@ -733,6 +741,7 @@ describe("facilitator-managed server hooks", () => {
         channelId,
         maxClaimableAmount: BigInt(maxClaimableAmount),
         amount: 1000n,
+        commitStamp: BigInt(COMMIT_STAMP),
       };
       const domain = getBatchSettlementEip712Domain(84532);
       await expect(
@@ -763,6 +772,26 @@ describe("facilitator-managed server hooks", () => {
       voucherPayload(computeChannelId(buildConfig())),
       "1000",
     );
+    server.mergeRequestContext(paymentPayload, {
+      cancelPlan: { kind: "rollback" },
+      cancelCommitStamp: COMMIT_STAMP,
+    });
+
+    await expect(
+      handleManagedEnrichSettlementPayload(server, {
+        paymentPayload,
+        requirements: { network: NETWORK, amount: "0" } as never,
+        phase: "cancel",
+      } as never),
+    ).resolves.toEqual({ cancel: true, cancelAction: "rollback", cancelCommitStamp: COMMIT_STAMP });
+  });
+
+  it("refuses a rollback cancel settle without a recorded commitStamp", async () => {
+    const server = buildManagedServer();
+    const paymentPayload = withAcceptedAmount(
+      voucherPayload(computeChannelId(buildConfig())),
+      "1000",
+    );
     server.mergeRequestContext(paymentPayload, { cancelPlan: { kind: "rollback" } });
 
     await expect(
@@ -771,7 +800,7 @@ describe("facilitator-managed server hooks", () => {
         requirements: { network: NETWORK, amount: "0" } as never,
         phase: "cancel",
       } as never),
-    ).resolves.toEqual({ cancel: true, cancelAction: "rollback" });
+    ).rejects.toThrow("commitStamp");
   });
 
   it("does not settle on cancel in self-managed mode", () => {
@@ -2149,12 +2178,18 @@ describe("facilitator-managed upfront flow", () => {
 
   function upfrontCancelContext(
     paymentPayload: PaymentPayload,
-    reason: "handler_failed" | "handler_threw" = "handler_failed",
+    reason: "handler_failed" | "handler_threw" | "after_verify_aborted" = "handler_failed",
   ) {
     return {
       ...cancelContext(paymentPayload, reason),
       requirements: upfrontRequirements,
       settledPhases: ["before-handler"] as const,
+      beforeHandlerSettlement: {
+        success: true,
+        transaction: "",
+        network: NETWORK,
+        extra: { commitStamp: COMMIT_STAMP },
+      } as SettleResponse | undefined,
     };
   }
 
@@ -2216,7 +2251,7 @@ describe("facilitator-managed upfront flow", () => {
     ).resolves.toBeUndefined();
   });
 
-  it.each(["handler_failed", "handler_threw"] as const)(
+  it.each(["handler_failed", "handler_threw", "after_verify_aborted"] as const)(
     "settles an upfront rollback on %s without a pendingId",
     reason => {
       const server = buildManagedServer();
@@ -2227,10 +2262,49 @@ describe("facilitator-managed upfront flow", () => {
         });
         expect(server.readRequestContext(paymentPayload)).toEqual({
           cancelPlan: { kind: "rollback" },
+          cancelCommitStamp: COMMIT_STAMP,
         });
       }
     },
   );
+
+  it.each([
+    { name: "no before-handler receipt", settlement: undefined },
+    {
+      name: "a receipt without a commitStamp",
+      settlement: { success: true, transaction: "", network: NETWORK },
+    },
+    {
+      name: "a non-canonical commitStamp",
+      settlement: {
+        success: true,
+        transaction: "",
+        network: NETWORK,
+        extra: { commitStamp: `0${COMMIT_STAMP}` },
+      },
+    },
+    {
+      name: "a numeric commitStamp",
+      settlement: {
+        success: true,
+        transaction: "",
+        network: NETWORK,
+        extra: { commitStamp: Number(COMMIT_STAMP) },
+      },
+    },
+  ])("refuses an upfront rollback with $name", ({ settlement }) => {
+    const server = buildManagedServer();
+    const paymentPayload = voucherPayload(channelId);
+    server.mergeRequestContext(paymentPayload, { channelId });
+
+    expect(() =>
+      server.settleOnCancel({
+        ...upfrontCancelContext(paymentPayload),
+        beforeHandlerSettlement: settlement as SettleResponse | undefined,
+      }),
+    ).toThrow("commitStamp");
+    expect(server.readRequestContext(paymentPayload)).toBeUndefined();
+  });
 
   it("does not settle an upfront refund cancel without a pendingId", () => {
     const server = buildManagedServer();
@@ -2328,7 +2402,11 @@ describe("facilitator-managed upfront flow", () => {
         transaction: "",
         network: NETWORK,
         payer: PAYER,
-        extra: { channelState: channelState("1000"), chargedAmount: "1000" },
+        extra: {
+          channelState: channelState("1000"),
+          chargedAmount: "1000",
+          commitStamp: COMMIT_STAMP,
+        },
       } as SettleResponse)
       .mockResolvedValueOnce({
         success: true,
@@ -2349,7 +2427,7 @@ describe("facilitator-managed upfront flow", () => {
     await expect(
       resourceServer.verifyPayment(paymentPayload, upfrontRequirements),
     ).resolves.toEqual({ isValid: true });
-    await resourceServer.settlePayment(
+    const committed = await resourceServer.settlePayment(
       paymentPayload,
       upfrontRequirements,
       undefined,
@@ -2366,6 +2444,7 @@ describe("facilitator-managed upfront flow", () => {
         undefined,
         undefined,
         ["before-handler"],
+        committed,
       )
       .cancel({ reason: "handler_failed" });
 
@@ -2373,7 +2452,11 @@ describe("facilitator-managed upfront flow", () => {
     expect(settle).toHaveBeenCalledTimes(2);
     const [cancelPayload, cancelRequirements] = settle.mock.calls[1]!;
     expect(cancelRequirements).toMatchObject({ amount: "0" });
-    expect(cancelPayload.payload).toMatchObject({ cancel: true });
+    expect(cancelPayload.payload).toMatchObject({
+      cancel: true,
+      cancelAction: "rollback",
+      cancelCommitStamp: COMMIT_STAMP,
+    });
     expect(cancelPayload.payload).not.toHaveProperty("pendingId");
     expect(receipt).toMatchObject({ success: true, extra: { chargedAmount: "0" } });
     expect(await storage.get(channelId)).toMatchObject({ chargedCumulativeAmount: "0" });

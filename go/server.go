@@ -675,6 +675,38 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 	declaredExtensions map[string]interface{},
 	settledPhases []SettlePhase,
 ) *PaymentCancellationDispatcher {
+	return s.newPaymentCancellationDispatcher(ctx, payload, requirements, declaredExtensions, settledPhases, nil)
+}
+
+// CreatePaymentCancellationDispatcherForSettlement is
+// CreatePaymentCancellationDispatcherWithExtensions for a payment whose before-handler
+// settle is beforeHandlerSettlement (nil when none completed). It derives the settled
+// phases and exposes the settle response to cancel hooks as
+// VerifiedPaymentCanceledContext.BeforeHandlerSettlement.
+func (s *x402ResourceServer) CreatePaymentCancellationDispatcherForSettlement(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	declaredExtensions map[string]interface{},
+	beforeHandlerSettlement *CompletedSettlement,
+) *PaymentCancellationDispatcher {
+	var settledPhases []SettlePhase
+	var beforeHandlerResult *SettleResponse
+	if beforeHandlerSettlement != nil {
+		settledPhases = []SettlePhase{SettlePhaseBeforeHandler}
+		beforeHandlerResult = beforeHandlerSettlement.Result
+	}
+	return s.newPaymentCancellationDispatcher(ctx, payload, requirements, declaredExtensions, settledPhases, beforeHandlerResult)
+}
+
+func (s *x402ResourceServer) newPaymentCancellationDispatcher(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	declaredExtensions map[string]interface{},
+	settledPhases []SettlePhase,
+	beforeHandlerResult *SettleResponse,
+) *PaymentCancellationDispatcher {
 	payloadBytes, _ := json.Marshal(payload)
 	requirementsBytes, _ := json.Marshal(requirements)
 	settleCtx := SettleContext{
@@ -690,12 +722,13 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 	dispatcher := &PaymentCancellationDispatcher{}
 	dispatcher.fire = func(opts VerifiedPaymentCancelOptions) *SettleResponse {
 		cancelCtx := VerifiedPaymentCanceledContext{
-			SettleContext:  settleCtx,
-			Reason:         opts.Reason,
-			Err:            opts.Err,
-			ResponseStatus: opts.ResponseStatus,
-			SettledPhases:  resolvedSettledPhases,
-			VerifyResult:   opts.VerifyResult,
+			SettleContext:           settleCtx,
+			Reason:                  opts.Reason,
+			Err:                     opts.Err,
+			ResponseStatus:          opts.ResponseStatus,
+			SettledPhases:           resolvedSettledPhases,
+			VerifyResult:            opts.VerifyResult,
+			BeforeHandlerSettlement: beforeHandlerResult,
 		}
 		s.mu.RLock()
 		matchedScheme := s.matchedSchemeHooks(Network(requirements.Network), requirements.Scheme)

@@ -167,10 +167,13 @@ type BatchSettlementVoucherStateExtra struct {
 
 // BatchSettlementPaymentResponseExtra carries channel state in settle/verify responses.
 type BatchSettlementPaymentResponseExtra struct {
-	ChargedAmount string                            `json:"chargedAmount,omitempty"`
-	ChargeCount   *int                              `json:"chargeCount,omitempty"`
-	ChannelState  *BatchSettlementChannelStateExtra `json:"channelState,omitempty"`
-	VoucherState  *BatchSettlementVoucherStateExtra `json:"voucherState,omitempty"`
+	ChargedAmount string `json:"chargedAmount,omitempty"`
+	ChargeCount   *int   `json:"chargeCount,omitempty"`
+	// CommitStamp is set on a facilitator-managed voucher or deposit commit. An upfront
+	// cancel rollback echoes it as cancelCommitStamp and is bound to it.
+	CommitStamp  string                            `json:"commitStamp,omitempty"`
+	ChannelState *BatchSettlementChannelStateExtra `json:"channelState,omitempty"`
+	VoucherState *BatchSettlementVoucherStateExtra `json:"voucherState,omitempty"`
 }
 
 // BatchSettlementPaymentRequirementsExtra is the typed shape of the `extra`
@@ -764,6 +767,9 @@ func (e *BatchSettlementPaymentResponseExtra) ToMap() map[string]interface{} {
 	if e.ChargeCount != nil {
 		out["chargeCount"] = *e.ChargeCount
 	}
+	if e.CommitStamp != "" {
+		out["commitStamp"] = e.CommitStamp
+	}
 	if csMap := e.ChannelState.ToMap(); csMap != nil {
 		out["channelState"] = csMap
 	}
@@ -785,6 +791,9 @@ func PaymentResponseExtraFromMap(data map[string]interface{}) (*BatchSettlementP
 	}
 	if n, ok := ExtraInt(data["chargeCount"]); ok {
 		extra.ChargeCount = &n
+	}
+	if v, ok := data["commitStamp"].(string); ok {
+		extra.CommitStamp = v
 	}
 	if csRaw, ok := data["channelState"].(map[string]interface{}); ok && csRaw != nil {
 		cs := &BatchSettlementChannelStateExtra{}

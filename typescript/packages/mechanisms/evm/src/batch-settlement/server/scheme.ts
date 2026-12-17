@@ -127,6 +127,8 @@ export interface BatchSettlementRequestContext {
   correctiveVoucherState?: BatchSettlementVoucherStateExtra;
   /** Set by `settleOnCancel` so the cancel settle payload is built from an explicit plan. */
   cancelPlan?: CancelPlan;
+  /** Set with a `rollback` plan: the before-handler commit the cancel rolls back. */
+  cancelCommitStamp?: string;
 }
 
 type VoucherStoreHandlers = {

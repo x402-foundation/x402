@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
 
+	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/storage"
@@ -17,7 +19,7 @@ import (
 )
 
 // signCancelCharge signs the CancelCharge digest the way a server-owned refund authorizer does.
-func signCancelCharge(t *testing.T, keyHex, channelId, maxClaimable, amount, network string) string {
+func signCancelCharge(t *testing.T, keyHex, channelId, maxClaimable, amount string, commitStamp int64, network string) string {
 	t.Helper()
 	key, err := crypto.HexToECDSA(keyHex)
 	if err != nil {
@@ -37,6 +39,7 @@ func signCancelCharge(t *testing.T, keyHex, channelId, maxClaimable, amount, net
 			"channelId":          channelId,
 			"maxClaimableAmount": maxClaimableInt,
 			"amount":             amountInt,
+			"commitStamp":        big.NewInt(commitStamp),
 		},
 	)
 	if err != nil {
@@ -58,12 +61,13 @@ func withCancelSignature(payload types.PaymentPayload, signature string) types.P
 	return out
 }
 
-// chargedChannel seeds a channel whose tail charge (maxClaimable 2000, price 1000) a rollback targets.
+// chargedChannel seeds a channel whose tail charge (maxClaimable 2000, price 1000), committed
+// at testCommitStamp, a rollback targets.
 func chargedChannel(t *testing.T, cfg batchsettlement.ChannelConfig, channelId string) *storage.InMemoryChannelStorage[*FacilitatorChannel] {
 	t.Helper()
 	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
-		ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000", ChargeCount: 1,
+		ChargedCumulativeAmount: "2000", SignedMaxClaimable: "2000", ChargeCount: 1, LastRequestTimestamp: testCommitStamp,
 	}))
 	return store
 }
@@ -99,6 +103,12 @@ func TestParseManagedCancel_ActionFieldCombinations(t *testing.T) {
 		{"non-string action", mutate(cancelEnvelope(cfg, voucher, "0xpending"), func(m map[string]interface{}) { m["cancelAction"] = 1 }), managedRequirements(auth.addr), ErrInvalidPayload},
 		{"release without pendingId", mutate(cancelEnvelope(cfg, voucher, ""), func(m map[string]interface{}) { m["cancelAction"] = "release" }), managedRequirements(auth.addr), ErrInvalidPayload},
 		{"release carrying a consent signature", mutate(cancelEnvelope(cfg, voucher, "0xpending"), func(m map[string]interface{}) { m["cancelAuthorizerSignature"] = "0xaa" }), managedRequirements(auth.addr), ErrInvalidPayload},
+		{"release carrying a commitStamp", mutate(cancelEnvelope(cfg, voucher, "0xpending"), func(m map[string]interface{}) { m["cancelCommitStamp"] = "1" }), managedRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback without a commitStamp", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { delete(m, "cancelCommitStamp") }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback with a non-string commitStamp", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["cancelCommitStamp"] = testCommitStamp }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback with a zero commitStamp", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["cancelCommitStamp"] = "0" }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback with a non-canonical commitStamp", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["cancelCommitStamp"] = "0" + strconv.FormatInt(testCommitStamp, 10) }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
+		{"rollback with an out-of-range commitStamp", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["cancelCommitStamp"] = "18446744073709551616" }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
 		{"rollback carrying a pendingId", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["pendingId"] = "0xpending" }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
 		{"rollback carrying an empty pendingId", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["pendingId"] = "" }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
 		{"rollback carrying a non-string pendingId", mutate(rollbackEnvelope(cfg, voucher), func(m map[string]interface{}) { m["pendingId"] = 123 }), upfrontCancelRequirements(auth.addr), ErrInvalidPayload},
@@ -124,7 +134,7 @@ func TestVerifyManaged_RejectsClientCancelFields(t *testing.T) {
 	auth := managedAuthorizer()
 	cfg := managedConfig(auth.addr, "00")
 	channelId := mustChannelId(t, cfg)
-	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature", "cancelCommitStamp"} {
 		t.Run(field, func(t *testing.T) {
 			store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
 			m := copyExtra(voucherEnvelope(cfg, voucherFields(channelId, "1000", dummySig), "").Payload)
@@ -149,6 +159,7 @@ func TestSettleManaged_RejectsStrayCancelFieldsWithoutCancelTrue(t *testing.T) {
 		{"cancel false", "cancel", false},
 		{"cancelAction without cancel", "cancelAction", "rollback"},
 		{"cancelAuthorizerSignature without cancel", "cancelAuthorizerSignature", "0xaa"},
+		{"cancelCommitStamp without cancel", "cancelCommitStamp", "1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,7 +189,7 @@ func TestSettleManaged_UpfrontCancelRollbackConsentBySignature(t *testing.T) {
 		return r
 	}
 	sign := func(t *testing.T, key, channel, maxClaimable, amount string) string {
-		return signCancelCharge(t, key, channel, maxClaimable, amount, managedNetwork)
+		return signCancelCharge(t, key, channel, maxClaimable, amount, testCommitStamp, managedNetwork)
 	}
 	_, refundTypedSig := signRefundWithKey(t, serverRefundKeyHex, channelId, "1000", "0", managedNetwork)
 
@@ -198,6 +209,9 @@ func TestSettleManaged_UpfrontCancelRollbackConsentBySignature(t *testing.T) {
 		{name: "signed for another amount", signature: func(t *testing.T) string { return sign(t, serverRefundKeyHex, channelId, "2000", "500") }, wantReason: ErrRefundAuthorizerSignature},
 		{name: "signed for another maxClaimableAmount", signature: func(t *testing.T) string { return sign(t, serverRefundKeyHex, channelId, "3000", "1000") }, wantReason: ErrRefundAuthorizerSignature},
 		{name: "signed for another channel", signature: func(t *testing.T) string { return sign(t, serverRefundKeyHex, otherChannel, "2000", "1000") }, wantReason: ErrRefundAuthorizerSignature},
+		{name: "signed for another commitStamp", signature: func(t *testing.T) string {
+			return signCancelCharge(t, serverRefundKeyHex, channelId, "2000", "1000", testCommitStamp-1, managedNetwork)
+		}, wantReason: ErrRefundAuthorizerSignature},
 		{name: "refund-typed signature is not cancel consent", signature: func(*testing.T) string { return refundTypedSig }, wantReason: ErrRefundAuthorizerSignature},
 		{name: "spoofed requirements refundAuthorizer", announced: addressOfKey(t, managedAuthKeyHex), signature: func(t *testing.T) string { return sign(t, managedAuthKeyHex, channelId, "2000", "1000") }, wantReason: ErrRefundAuthorizerMismatch},
 	}
@@ -256,6 +270,61 @@ func TestSettleManaged_UpfrontCancelRollbackRejectsForgedClientCancel(t *testing
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrRefundAuthorizerSignature)
 	}
 	assertChargeUnchanged(t, store, channelId)
+}
+
+// A rollback leaves the voucher signature and watermark in place, so the same voucher can be
+// committed again. The first rollback's consent must not revert that later charge.
+func TestSettleManaged_UpfrontCancelRollbackRejectsReplayAfterRecommit(t *testing.T) {
+	serverEOA := addressOfKey(t, serverRefundKeyHex)
+	auth := managedAuthorizer()
+	cfg := managedConfigWithRefundAuthorizer(t, auth.addr, serverEOA)
+	channelId := mustChannelId(t, cfg)
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{OnchainSyncedAt: 1}))
+	deps := managedDeps(t, store, store, auth, nil)
+	chargeReqs := upfrontRequirements(auth.addr)
+	chargeReqs.Extra["refundAuthorizer"] = serverEOA
+	cancelReqs := upfrontCancelRequirements(auth.addr)
+	cancelReqs.Extra["refundAuthorizer"] = serverEOA
+	payload := voucherEnvelope(cfg, voucherFields(channelId, "2000", dummySig), "")
+
+	commit := func() string {
+		t.Helper()
+		settled, err := SettleManaged(context.Background(), deps, payload, chargeReqs, nil, nil)
+		if err != nil || !settled.Success {
+			t.Fatalf("settle: %+v %v", settled, err)
+		}
+		return extraString(settled.Extra, "commitStamp")
+	}
+	rollback := func(stamp string) *x402.SettleResponse {
+		t.Helper()
+		parsed, ok := batchsettlement.ParseCommitStamp(stamp)
+		if !ok {
+			t.Fatalf("commitStamp %q", stamp)
+		}
+		sig := signCancelCharge(t, serverRefundKeyHex, channelId, "2000", "1000", parsed, managedNetwork)
+		resp, err := SettleManaged(context.Background(), deps, withCancelSignature(withCancel(payload, stamp), sig), cancelReqs, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	firstStamp := commit()
+	if resp := rollback(firstStamp); !resp.Success {
+		t.Fatalf("first rollback: %+v", resp)
+	}
+	secondStamp := commit()
+	if secondStamp == firstStamp {
+		t.Fatalf("recommit reused commitStamp %s", firstStamp)
+	}
+	if resp := rollback(firstStamp); resp.Success || resp.ErrorReason != ErrChargeNotRevertible {
+		t.Fatalf("replayed rollback: %+v, want %s", resp, ErrChargeNotRevertible)
+	}
+	assertChargeUnchanged(t, store, channelId)
+	if resp := rollback(secondStamp); !resp.Success {
+		t.Fatalf("rollback of the recommit: %+v", resp)
+	}
 }
 
 type failingBindingGetStore struct {
