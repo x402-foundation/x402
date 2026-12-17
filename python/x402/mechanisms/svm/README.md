@@ -152,4 +152,6 @@ For full details on the race condition and mitigation strategy, see the [Exact S
 
 Valid SVM exact requirements with `extra.splits` are accepted by default. The quoted total is distributed among the primary `payTo` and the declared split recipients; splits do not add to that total. The facilitator pays transaction fees and any authorized ATA rent.
 
+A split's `amount` on the server accepts a base-unit string (`"50000"`), a percent of the total (`"10%"`), or any price the route accepts (`"$0.05"`, a number, an `AssetAmount`), which is resolved to base units before the requirements are built. `payTo` keeps the remainder, including rounding dust, and the splits must leave it a positive amount.
+
 Applications that screen recipients can inspect all split terms in the core client's `on_before_payment_creation` hook and abort before construction or signing, just as for `payTo`. Recipient policy is optional; schema, amount, transfer-matching, and sponsorship validation remain mandatory.
