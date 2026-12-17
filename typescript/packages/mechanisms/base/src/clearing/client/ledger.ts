@@ -78,9 +78,8 @@ export interface ClearingLedgerOptions {
   /** Optional viem `LocalAccount` used when constructing a wallet client from `rpcUrl`. */
   account?: LocalAccount;
   /**
-   * Optional JSON-RPC endpoint URL used to create viem clients when not provided directly.
-   * When omitted on Base (`eip155:8453`) or Base Sepolia (`eip155:84532`), falls back to viem's
-   * default public RPC; pass a dedicated `rpcUrl` or viem clients in production.
+   * JSON-RPC URL used when viem clients are not passed in.
+   * Base and Base Sepolia use viem's public RPC when this is omitted.
    */
   rpcUrl?: string;
   /** Optional viem chain definition for custom/devnet chains. */
@@ -486,9 +485,8 @@ function resolveWaitTimeoutMs(waitTimeoutMs: number | undefined, defaultTimeoutM
 }
 
 /**
- * Polls `GET /v1/accounts/{address}` after onchain deposit confirmation until `open.spendable`
- * reaches `targetSpendable`, retrying transient 503 and transport errors up to `waitTimeoutMs`.
- * Any failure after confirmation includes both onchain transaction hashes in the error message.
+ * Polls `GET /v1/accounts/{address}` until `open.spendable` reaches `targetSpendable`.
+ * Failures after confirmation include both transaction hashes. Transient 503 and transport errors retry.
  *
  * @param params - Operator client, account, target spendable, confirmed tx hashes, and polling bounds
  * @param params.operator - Clearing operator HTTP client
@@ -803,9 +801,7 @@ async function waitForPayout(params: {
 }
 
 /**
- * Signs an EIP-712 `Withdrawal` request, submits it to `POST /v1/withdrawals`, waits until the
- * withdrawal is `ready`, fetches the epoch payout proof, and claims it onchain via
- * `settlement.withdrawPayout(uint64, bytes)`.
+ * Signs a withdrawal, waits until it is `ready`, and claims the epoch payout onchain.
  *
  * @param params - Deployment, operator client, signer, withdrawal amount or `"all"`, and RPC/polling options
  * @returns Withdrawal identifier, epoch, released atomic amount, and claim transaction hash

@@ -288,12 +288,8 @@ export function parseEip3009TransferError(error: unknown): string {
   if (/authorization.*used|AuthorizationAlreadyUsed|AuthorizationUsedOrCanceled/i.test(msg)) {
     return Errors.ErrEip3009NonceAlreadyUsed;
   }
-  // The node rejects the transaction at broadcast with "insufficient funds for gas * price +
-  // value" when the facilitator's native balance cannot pay for gas. Checked before the payer
-  // balance pattern, which this message would otherwise match. Only this explicit native-gas
-  // message is mapped: "gas required exceeds allowance (N)" from eth_estimateGas can also mean
-  // the node's RPC gas cap, and "insufficient funds for transfer" is not about gas, so neither
-  // establishes the facilitator's balance and both keep their previous classification.
+  // Before the payer-balance patterns. "gas required exceeds allowance" and
+  // "insufficient funds for transfer" are not this code.
   if (/insufficient funds for gas/i.test(msg)) {
     return Errors.ErrFacilitatorInsufficientBalance;
   }
@@ -306,20 +302,39 @@ export function parseEip3009TransferError(error: unknown): string {
   return Errors.ErrTransactionFailed;
 }
 
+type EcdsaTransferArgs = readonly [
+  `0x${string}`,
+  `0x${string}`,
+  bigint,
+  bigint,
+  bigint,
+  `0x${string}`,
+  number,
+  Hex,
+  Hex,
+];
+
+type BytesTransferArgs = readonly [
+  `0x${string}`,
+  `0x${string}`,
+  bigint,
+  bigint,
+  bigint,
+  `0x${string}`,
+  Hex,
+];
+
 /**
- * ABI-encodes the `transferWithAuthorization` call that settle broadcasts, appending
- * `dataSuffix` when present. Builds the same arguments as
- * {@link executeTransferWithAuthorization}.
+ * Builds `transferWithAuthorization` arguments for the ECDSA or bytes overload.
  *
  * @param payload - EIP-3009 transfer authorization payload
- * @param dataSuffix - Optional hex bytes appended after the encoded call
- * @returns Calldata for an `eth_estimateGas` that sets no fee cap
+ * @returns The ABI overload and its arguments
  */
-function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex): Hex {
+function transferWithAuthorizationArgs(
+  payload: ExactEIP3009Payload,
+): { kind: "ecdsa"; args: EcdsaTransferArgs } | { kind: "bytes"; args: BytesTransferArgs } {
   const { signature } = parseErc6492Signature(payload.signature!);
   const signatureLength = signature.startsWith("0x") ? signature.length - 2 : signature.length;
-  const isECDSA = signatureLength === 130;
-
   const auth = payload.authorization;
   const baseArgs = [
     getAddress(auth.from),
@@ -330,46 +345,50 @@ function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex):
     auth.nonce,
   ] as const;
 
-  if (isECDSA) {
+  if (signatureLength === 130) {
     const parsedSig = parseSignature(signature);
-    return appendDataSuffix(
-      encodeFunctionData({
-        abi: eip3009ABI,
-        functionName: "transferWithAuthorization",
-        args: [
-          ...baseArgs,
-          parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
-          parsedSig.r,
-          parsedSig.s,
-        ],
-      }),
-      dataSuffix,
-    );
+    return {
+      kind: "ecdsa",
+      args: [
+        ...baseArgs,
+        parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
+        parsedSig.r,
+        parsedSig.s,
+      ],
+    };
   }
 
-  return appendDataSuffix(
-    encodeFunctionData({
-      abi: eip3009ABI,
-      functionName: "transferWithAuthorization",
-      args: [...baseArgs, signature],
-    }),
-    dataSuffix,
-  );
+  return { kind: "bytes", args: [...baseArgs, signature] };
 }
 
 /**
- * Reports whether the relayer's native balance is below what the transfer needs at the
- * signer's fee.
+ * ABI-encodes the `transferWithAuthorization` call that settle broadcasts, appending
+ * `dataSuffix` when present.
  *
- * Clients that fill `maxFeePerGas` before estimating make the node cap the gas it will try
- * at balance / maxFeePerGas. A transfer that needs more than that cap fails, and an ERC-1271
- * payer whose signature check runs out of gas reverts as an invalid signature. This prices
- * the same calldata with an `eth_estimateGas` that sets no fee cap and compares it with the
- * relayer balance.
- *
- * The check needs `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the signer.
- * They are optional; a signer without them gets `false`. The fee is read now, after the
- * failed broadcast, so it can differ from the fee that broadcast used.
+ * @param payload - EIP-3009 transfer authorization payload
+ * @param dataSuffix - Optional hex bytes appended after the encoded call
+ * @returns Calldata for an `eth_estimateGas` that sets no fee cap
+ */
+function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex): Hex {
+  const call = transferWithAuthorizationArgs(payload);
+  const data =
+    call.kind === "ecdsa"
+      ? encodeFunctionData({
+          abi: eip3009ABI,
+          functionName: "transferWithAuthorization",
+          args: call.args,
+        })
+      : encodeFunctionData({
+          abi: eip3009ABI,
+          functionName: "transferWithAuthorization",
+          args: call.args,
+        });
+  return appendDataSuffix(data, dataSuffix);
+}
+
+/**
+ * Reports whether the relayer balance is below an uncapped estimate of the transfer gas.
+ * Missing estimate or balance reads return false. The fee sample is after the failed broadcast.
  *
  * @param signer - Facilitator signer that broadcast the transfer
  * @param erc20Address - ERC-20 token contract address
@@ -424,37 +443,12 @@ export async function executeTransferWithAuthorization(
   payload: ExactEIP3009Payload,
   dataSuffix?: Hex,
 ): Promise<Hex> {
-  const { signature } = parseErc6492Signature(payload.signature!);
-  const signatureLength = signature.startsWith("0x") ? signature.length - 2 : signature.length;
-  const isECDSA = signatureLength === 130;
-
-  const auth = payload.authorization;
-  const baseArgs = [
-    getAddress(auth.from),
-    getAddress(auth.to),
-    BigInt(auth.value),
-    BigInt(auth.validAfter),
-    BigInt(auth.validBefore),
-    auth.nonce,
-  ] as const;
-
-  let signatureArgs: readonly unknown[];
-  if (isECDSA) {
-    const parsedSig = parseSignature(signature);
-    signatureArgs = [
-      parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
-      parsedSig.r,
-      parsedSig.s,
-    ];
-  } else {
-    signatureArgs = [signature];
-  }
-
+  const call = transferWithAuthorizationArgs(payload);
   return signer.writeContract({
     address: erc20Address,
     abi: eip3009ABI,
     functionName: "transferWithAuthorization",
-    args: [...baseArgs, ...signatureArgs],
+    args: call.args,
     dataSuffix,
   });
 }

@@ -111,6 +111,36 @@ export function validateDeployment(deployment: ClearingDeployment): ResolvedClea
 }
 
 /**
+ * Operator URLs for lazy discovery, using canonical URLs or one override.
+ *
+ * @param operatorUrl - Optional single URL override
+ * @param label - Error prefix (`"clearing client"` or `"clearing server"`)
+ * @returns Network to operator base URL
+ */
+export function canonicalOperatorUrls(
+  operatorUrl: string | undefined,
+  label: string,
+): Map<Network, string> {
+  const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
+    (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
+  );
+  if (operatorUrl !== undefined && canonicalEntries.length > 1) {
+    throw new Error(
+      `${label}: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead`,
+    );
+  }
+  const overrideUrl = operatorUrl !== undefined ? normalizeOperatorUrl(operatorUrl) : undefined;
+  const urls = new Map<Network, string>();
+  for (const [network, canonicalUrl] of canonicalEntries) {
+    urls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
+  }
+  if (urls.size === 0) {
+    throw new Error(`${label}: no deployments`);
+  }
+  return urls;
+}
+
+/**
  * Collects explicit `(network, deployment)` pairs from optional `{ deployment, deployments }` options.
  * Returns an empty array when neither option is supplied so callers can fall back to lazy discovery.
  *
