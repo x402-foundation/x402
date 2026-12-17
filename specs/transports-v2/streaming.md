@@ -10,7 +10,7 @@ This specification defines the transport-agnostic protocol. Concrete wire bindin
 
 - **Unit and chunk**: the resource server counts delivered output in application units (such as tokens, bytes, or seconds) and groups them into fixed-size **chunks**. Each `accepts[].amount` is the maximum price of one chunk.
 - **Open**: the paid request that buys chunk 1 and starts the stream.
-- **Refill**: a client payment message or separate request that buys chunk `k` (`k >= 2`) while the stream pauses at a chunk boundary.
+- **Refill**: a client payment message or separate request that buys chunk `k` (`k >= 2`) at a chunk boundary (or ahead of the boundary when prefetching via `refillAt`).
 - **Payment flow per chunk**: every chunk replays the payment flow resolved at open (`authorization`, `upfront`, or `escrow`, see [Core x402 Specification §6.1](../x402-specification-v2.md#61-asset-transfer-methods-and-payment-flow-models)), with chunk delivery in place of a single request handler:
   - `authorization`: verify, deliver chunk, settle when the chunk closes.
   - `upfront`: settle, then deliver chunk.
@@ -108,17 +108,17 @@ Every refill offer MUST preserve the `scheme`, `network`, `asset`, `payTo`, `amo
 
 Refills are routed by `accepted.extra.stream.id` and MUST NOT invoke the application handler again. Before calling `/verify` or `/settle` on a refill, the server MUST check in order:
 
-1. `extra.stream.id` matches an open, paused stream (otherwise **gone**).
+1. `extra.stream.id` matches an open stream (otherwise **gone**).
 2. The payment's `payer` equals the stream's `payer` (otherwise **rejected**).
-3. `extra.stream.chunk` equals the stream's next expected chunk (otherwise **conflict**).
+3. The stream has an outstanding refill offer (whether delivery is paused or still in progress during `refillAt` prefetch) and `extra.stream.chunk` equals that offered chunk (otherwise **conflict**).
 4. The accepted requirements match the stream's pinned terms (otherwise **rejected**).
-5. Atomically claim `(id, chunk)` via compare-and-set on the next expected chunk (if already claimed, **conflict** without settling). Multi-instance servers MUST back this claim state with a shared atomic store, since a refill may hit a different replica than the one holding the open stream.
+5. Atomically claim `(id, chunk)` via compare-and-set on the offered chunk (if already claimed, **conflict** without settling). Multi-instance servers MUST back this claim state with a shared atomic store, since a refill may hit a different replica than the one holding the open stream.
 
 Each refill produces one of four outcomes (returned as a transport response or in-band message); receipts always travel in the stream as `payment-response`:
 
 | Outcome | Meaning |
 | ------- | ------- |
-| `granted` | Refill accepted (verified for `authorization`, settled for `upfront`/`escrow`); stream resumes |
+| `granted` | Refill accepted (verified for `authorization`, settled for `upfront`/`escrow`); stream resumes (or continues without pausing if prefetched) |
 | `rejected` | Refill rejected; the next stream control message indicates a re-offer or `stream-end` |
 | `conflict` | Chunk already claimed or out of order; never settled |
 | `gone` | Stream closed or unknown; never settled |
@@ -133,14 +133,14 @@ The server classifies every payment failure and drives the client through the ne
 2. **Outcome unknown** (`settlement_pending` still unresolved after server-side retry, or lost facilitator connection): the server MUST NOT re-offer the chunk, because the transaction may still confirm. It emits `payment-response` with the pending `SettlementResponse` (including `transaction`) and closes with `stream-end` (`reason: "payment_unresolved"`).
 3. **Post-delivery settlement failure** (`authorization` or `escrow` without buffering): the server emits `payment-response` with `success: false` and closes with `stream-end` (`reason: "payment_failed"`).
 
-**No resume across connections**: paid streams are not resumable. Clients MUST NOT replay a `PaymentPayload` on reconnect. On client disconnect, the server aborts generation and issues no further charges: unused prepaid units are forfeited on `upfront`, while settle-after flows settle the units already delivered before the authorization expires.
+**No resume across connections**: paid streams are not resumable. Clients MUST NOT replay a `PaymentPayload` on reconnect. On client disconnect, the server aborts generation and issues no further charges: unused prepaid units are forfeited on `upfront`, while settle-after flows settle the units already delivered before the authorization expires. A transport refill status (such as `granted`) is not a `SettlementResponse` receipt; if the stream disconnects after a payment is submitted and before its `payment-response` arrives (in particular on `upfront` flows where settlement may already have completed, or on settle-after flows where delivered units settle after disconnect), the client MUST treat that payment as unresolved, MUST NOT replay the refill, and MUST follow the payment scheme's recovery and reconciliation rules before advancing local payer state.
 
 ## Security Considerations
 
-- **Stream IDs**: `extra.stream.id` MUST carry at least 128 bits of entropy and MUST be bound to the stream's `payer` so a third party cannot hijack or probe a paused stream.
+- **Stream IDs**: `extra.stream.id` MUST carry at least 128 bits of entropy and MUST be bound to the stream's `payer` so a third party cannot hijack or probe an open stream.
 - **No server-supplied refill targets**: transport bindings MUST send refills to the client's original request target and MUST NOT follow server-supplied URLs or redirects.
 - **Upstream isolation**: a server proxying an upstream stream MUST strip or reject upstream protocol control messages so an untrusted upstream cannot forge payment offers or receipts.
-- **Resource bounds**: servers SHOULD cap concurrent paused streams per payer (and per client address where applicable).
+- **Resource bounds**: servers SHOULD cap concurrent open streams per payer (and per client address where applicable).
 
 ## Error Codes
 
