@@ -12,6 +12,7 @@ import {
 import { eip3009ABI } from "../../constants";
 import { multicall, ContractCall, RawContractCall } from "../../multicall";
 import { FacilitatorEvmSigner } from "../../signer";
+import { appendDataSuffix } from "../../shared/extensions";
 import { ExactEIP3009Payload } from "../../types";
 import * as Errors from "./errors";
 
@@ -303,6 +304,108 @@ export function parseEip3009TransferError(error: unknown): string {
     return Errors.ErrInvalidSignature;
   }
   return Errors.ErrTransactionFailed;
+}
+
+/**
+ * ABI-encodes the `transferWithAuthorization` call that settle broadcasts, appending
+ * `dataSuffix` when present. Builds the same arguments as
+ * {@link executeTransferWithAuthorization}.
+ *
+ * @param payload - EIP-3009 transfer authorization payload
+ * @param dataSuffix - Optional hex bytes appended after the encoded call
+ * @returns Calldata for an `eth_estimateGas` that sets no fee cap
+ */
+function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex): Hex {
+  const { signature } = parseErc6492Signature(payload.signature!);
+  const signatureLength = signature.startsWith("0x") ? signature.length - 2 : signature.length;
+  const isECDSA = signatureLength === 130;
+
+  const auth = payload.authorization;
+  const baseArgs = [
+    getAddress(auth.from),
+    getAddress(auth.to),
+    BigInt(auth.value),
+    BigInt(auth.validAfter),
+    BigInt(auth.validBefore),
+    auth.nonce,
+  ] as const;
+
+  if (isECDSA) {
+    const parsedSig = parseSignature(signature);
+    return appendDataSuffix(
+      encodeFunctionData({
+        abi: eip3009ABI,
+        functionName: "transferWithAuthorization",
+        args: [
+          ...baseArgs,
+          parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
+          parsedSig.r,
+          parsedSig.s,
+        ],
+      }),
+      dataSuffix,
+    );
+  }
+
+  return appendDataSuffix(
+    encodeFunctionData({
+      abi: eip3009ABI,
+      functionName: "transferWithAuthorization",
+      args: [...baseArgs, signature],
+    }),
+    dataSuffix,
+  );
+}
+
+/**
+ * Reports whether the relayer's native balance is below what the transfer needs at the
+ * signer's fee.
+ *
+ * Clients that fill `maxFeePerGas` before estimating make the node cap the gas it will try
+ * at balance / maxFeePerGas. A transfer that needs more than that cap fails, and an ERC-1271
+ * payer whose signature check runs out of gas reverts as an invalid signature. This prices
+ * the same calldata with an `eth_estimateGas` that sets no fee cap and compares it with the
+ * relayer balance.
+ *
+ * The check needs `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the signer.
+ * They are optional; a signer without them gets `false`. The fee is read now, after the
+ * failed broadcast, so it can differ from the fee that broadcast used.
+ *
+ * @param signer - Facilitator signer that broadcast the transfer
+ * @param erc20Address - ERC-20 token contract address
+ * @param payload - EIP-3009 transfer authorization payload
+ * @param dataSuffix - Optional hex bytes appended to the transfer calldata
+ * @returns True only when the uncapped estimate succeeds and the balance cannot cover it
+ */
+export async function facilitatorCannotCoverTransferGas(
+  signer: FacilitatorEvmSigner,
+  erc20Address: `0x${string}`,
+  payload: ExactEIP3009Payload,
+  dataSuffix?: Hex,
+): Promise<boolean> {
+  const estimateCallGas = signer.estimateCallGas;
+  const getBalance = signer.getBalance;
+  const estimateFeesPerGas = signer.estimateFeesPerGas;
+  const relayer = signer.getAddresses()[0];
+  if (!estimateCallGas || !getBalance || !estimateFeesPerGas || relayer === undefined) {
+    return false;
+  }
+
+  try {
+    const gas = await estimateCallGas({
+      to: erc20Address,
+      data: encodeTransferCalldata(payload, dataSuffix),
+      account: relayer,
+    });
+    const [fees, balance] = await Promise.all([
+      estimateFeesPerGas(),
+      getBalance({ address: relayer }),
+    ]);
+    return balance < gas * fees.maxFeePerGas;
+  } catch {
+    // The uncapped call reverted, or the balance or fee read failed. Neither proves a shortfall.
+    return false;
+  }
 }
 
 /**
