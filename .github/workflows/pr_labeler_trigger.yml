@@ -13,4 +13,5 @@ jobs:
   trigger:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Requesting labeler run for PR #${{ github.event.pull_request.number }}"
+      - run: |
+          echo "Requesting labeler run for PR #${{ github.event.pull_request.number }}"
