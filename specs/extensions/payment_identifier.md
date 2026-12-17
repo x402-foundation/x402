@@ -123,6 +123,6 @@ by tenant, merchant, route, or facilitator account when those boundaries exist.
 
 Both resource servers and facilitators consume `PaymentPayload`, so this extension can be leveraged at either or both points:
 
-- **Resource server**: May use `id` for request deduplication and response caching; generates the `id` of a settle step it starts, reuses it on retries
+- **Resource server**: May use `id` for request deduplication and response caching; generates the `id` of a settle step it starts, reuses same `id` on retries
 - **Facilitator**: May use `id` for verify/settle idempotency
 - **Client**: Generates unique `id`, reuses same `id` on retries; must provide `id` if server sets `required: true`
