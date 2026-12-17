@@ -214,6 +214,7 @@ type ClientHarness = {
     paymentPayload: PaymentPayload;
     requirements: PaymentRequirements;
     success?: boolean;
+    paymentRequired?: PaymentRequired;
   }>;
   initialPayload: PaymentPayload;
   initialRequirements?: PaymentRequirements;
@@ -234,6 +235,7 @@ function createClientHarness(): ClientHarness {
       paymentPayload: context.paymentPayload,
       requirements: context.requirements,
       success: context.settleResponse?.success,
+      paymentRequired: context.paymentRequired,
     });
   });
   const requirements = buildPaymentRequirements({
@@ -433,8 +435,103 @@ describe("x402HTTPClient.consumePaymentStream", () => {
       { id: STREAM_ID, chunk: 2 },
     ]);
     expect(result.events.map(event => event.data)).toEqual(["still open"]);
-    expect(harness.hookCalls).toHaveLength(0);
+    expect(harness.hookCalls.filter(call => call.success !== undefined)).toHaveLength(0);
+    expect(harness.hookCalls).toHaveLength(3);
+    expect(harness.hookCalls[0]).toMatchObject({
+      paymentPayload: result.refills[0],
+      paymentRequired: { x402Version: 2 },
+    });
     expect(result.getSummary()).toMatchObject({ reason: "payment_failed", chunksPurchased: 1 });
+  });
+
+  it("fires onPaymentResponse with a same-chunk re-offer before signing the retry", async () => {
+    const harness = createClientHarness();
+    const order: string[] = [];
+    const baseCreate = harness.schemeClient.createPaymentPayload.bind(harness.schemeClient);
+    let attempt = 0;
+    harness.schemeClient.createPaymentPayload = async (version, requirements) => {
+      attempt += 1;
+      order.push(`sign:${attempt}`);
+      return baseCreate(version, requirements);
+    };
+    harness.httpClient.client.onPaymentResponse(async context => {
+      if (context.paymentRequired) {
+        order.push("reoffer_hook");
+      }
+    });
+    const result = await consume(harness, [
+      receiptFrame(1),
+      offerFrame(harness, 2),
+      offerFrame(harness, 2),
+      receiptFrame(2),
+      endFrame(),
+    ]);
+
+    await result.run();
+
+    expect(order).toEqual(["sign:1", "reoffer_hook", "sign:2"]);
+    expect(
+      harness.hookCalls.map(call => ({
+        chunk: (call.requirements.extra.stream as { chunk: number }).chunk,
+        hasSettle: call.success !== undefined,
+        hasOffer: call.paymentRequired !== undefined,
+      })),
+    ).toEqual([
+      { chunk: 1, hasSettle: true, hasOffer: false },
+      { chunk: 2, hasSettle: false, hasOffer: true },
+      { chunk: 2, hasSettle: true, hasOffer: false },
+    ]);
+  });
+
+  it("reports unreceipted payments as unresolved when the stream disconnects before payment-response", async () => {
+    const harness = createClientHarness();
+    const result = await consume(harness, [receiptFrame(1), offerFrame(harness, 2)]);
+
+    await result.run();
+
+    expect(harness.hookCalls).toHaveLength(2);
+    expect(harness.hookCalls[0]).toMatchObject({
+      paymentPayload: harness.initialPayload,
+      success: true,
+    });
+    expect(harness.hookCalls[1]).toMatchObject({
+      paymentPayload: result.refills[0],
+      success: undefined,
+      paymentRequired: undefined,
+    });
+  });
+
+  it("reports unreceipted payments without masking a stream error", async () => {
+    const harness = createClientHarness();
+    const encoder = new TextEncoder();
+    const streamError = new Error("connection reset");
+    async function* failingBytes(): AsyncGenerator<Uint8Array> {
+      yield encoder.encode(receiptFrame(1));
+      yield encoder.encode(offerFrame(harness, 2));
+      throw streamError;
+    }
+    harness.httpClient.client.onPaymentResponse(async context => {
+      if (!context.settleResponse && !context.paymentRequired) {
+        throw new Error("hook failed");
+      }
+    });
+
+    const consumeFailing = async () => {
+      for await (const event of harness.httpClient.consumePaymentStream({
+        byteStream: failingBytes(),
+        initialPayload: harness.initialPayload,
+        sendRefill: async () => ({ status: 204 }),
+      })) {
+        expect(event).toBeDefined();
+      }
+    };
+
+    await expect(consumeFailing()).rejects.toThrow("connection reset");
+    expect(harness.hookCalls).toHaveLength(2);
+    expect(harness.hookCalls[1]).toMatchObject({
+      success: undefined,
+      paymentRequired: undefined,
+    });
   });
 
   it("pins refill terms to initialRequirements over the payload's accepted option", async () => {
