@@ -280,7 +280,7 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
     });
     ```
 
-    For a check that calls an external service, guard the call itself. A `before` hook that throws cancels the payment, so an unreachable service would otherwise stop every payment the client makes. Bound the call with a timeout and decide explicitly what a failed check means:
+    For a check that calls an external service, guard the call itself. A `before` hook that throws cancels the payment, so an unreachable service would otherwise stop every payment the client makes. Bound the call with a timeout and decide explicitly what a failed check means. The example below fails closed: if the check cannot run, the payment is not made. Failing open should be a deliberate choice:
 
     ```typescript
     import { x402Client } from "@x402/core/client";
@@ -297,10 +297,11 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
           signal: AbortSignal.timeout(1_500),
         });
       } catch (error) {
-        // Fail open: an outage of the check does not block the payment.
-        // To fail closed, return { abort: true, reason: "check_unavailable" } here.
+        // Fail closed: if the check cannot run, do not pay.
+        // To fail open instead, log and `return` here, accepting that payments
+        // go through unchecked while the service is down.
         console.warn("Pre-payment check unavailable:", error);
-        return;
+        return { abort: true, reason: "check_unavailable" };
       }
 
       if (finding) {
