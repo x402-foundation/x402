@@ -622,8 +622,10 @@ export async function settleEIP3009(
     });
   } catch (error) {
     let errorReason = parseEip3009TransferError(error);
-    // A short relayer balance is reported on its own. Simulation runs only when that check is false
-    // and the token still says the signature is invalid, which is how an ERC-1271 gas cap shows up.
+    // A short relayer balance is reported on its own, whatever the broadcast error was: this checks
+    // the balance and does not classify the error, so a transport or nonce failure reports it too.
+    // Simulation runs only when that check is false and the token still says the signature is
+    // invalid, which is how an ERC-1271 gas cap shows up.
     const relayerShortOfGas =
       sendingTransfer &&
       (errorReason === Errors.ErrInvalidSignature || errorReason === Errors.ErrTransactionFailed) &&
