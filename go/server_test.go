@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
@@ -1753,6 +1754,27 @@ func TestSupportedCache(t *testing.T) {
 	if _, ok := cache.Get("test"); ok {
 		t.Fatal("Expected cache miss after Clear")
 	}
+}
+
+func TestResolvePercentAmount(t *testing.T) {
+	t.Run("floors a share of the base to an atomic unit", func(t *testing.T) {
+		share, ok := ResolvePercentAmount("33.33%", big.NewInt(3000))
+		if !ok || share.String() != "999" {
+			t.Errorf("ResolvePercentAmount(33.33%%, 3000) = %v, %v, want 999, true", share, ok)
+		}
+		share, ok = ResolvePercentAmount("10.5%", big.NewInt(1000))
+		if !ok || share.String() != "105" {
+			t.Errorf("ResolvePercentAmount(10.5%%, 1000) = %v, %v, want 105, true", share, ok)
+		}
+	})
+
+	t.Run("rejects anything but a percent with at most two decimals", func(t *testing.T) {
+		for _, raw := range []string{"1000", "$0.05", "-5%", "10.555%", "abc%", "10"} {
+			if share, ok := ResolvePercentAmount(raw, big.NewInt(1000)); ok {
+				t.Errorf("ResolvePercentAmount(%q) = %v, want not a percent", raw, share)
+			}
+		}
+	})
 }
 
 func TestResolveSettlementOverrideAmount(t *testing.T) {
