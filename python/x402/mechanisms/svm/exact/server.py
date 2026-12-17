@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from ....http.x402_http_server_base import resolve_percent_amount
 from ....schemas import AssetAmount, Network, PaymentRequirements, Price, SupportedKind
-from ....schemas.helpers import convert_to_token_amount, parse_money
+from ....schemas.helpers import convert_to_token_amount, parse_money, resolve_percent_amount
 from ..constants import SCHEME_EXACT
 from ..default_assets import find_default_asset, get_default_asset
 from .splits import (

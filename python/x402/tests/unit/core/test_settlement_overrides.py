@@ -8,7 +8,6 @@ import pytest
 
 from x402.http.types import RouteConfig
 from x402.http.x402_http_server_base import (
-    resolve_percent_amount,
     with_private_cache_control,
     x402HTTPServerBase,
 )
@@ -29,16 +28,6 @@ def _requirements(amount: str = "2000") -> PaymentRequirements:
 
 def _dollar_requirements() -> PaymentRequirements:
     return _requirements(amount="10000000")
-
-
-class TestResolvePercentAmount:
-    def test_floors_a_share_of_the_base_to_an_atomic_unit(self):
-        assert resolve_percent_amount("33.33%", 3000) == 999
-        assert resolve_percent_amount("10.5%", 1000) == 105
-
-    @pytest.mark.parametrize("raw", ["1000", "$0.05", "-5%", "10.555%", "abc%", "10"])
-    def test_returns_none_for_anything_but_a_percent_with_at_most_two_decimals(self, raw):
-        assert resolve_percent_amount(raw, 1000) is None
 
 
 class TestRawAtomicUnits:
