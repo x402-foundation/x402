@@ -1710,6 +1710,7 @@ class x402ResourceServerBase:
                     transport_context=transport_context,
                     phase=phase,
                     error=Exception(settle_result.error_reason or "Settlement failed"),
+                    result=settle_result,
                 )
                 for _label, hook in get_labeled_server_hooks(
                     "on_settle_failure",

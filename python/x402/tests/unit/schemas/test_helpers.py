@@ -7,6 +7,7 @@ from x402.schemas import (
     parse_payment_payload,
     parse_payment_required,
 )
+from x402.schemas.helpers import resolve_percent_amount
 
 NON_OBJECT_JSON = ["[]", '"s"', "1", "null", "true", "false"]
 
@@ -60,3 +61,13 @@ def test_v2_helpers_reject_non_object_accepted(helper, json_value):
 
     with pytest.raises(ValueError, match="accepted must be a JSON object"):
         helper(payload)
+
+
+class TestResolvePercentAmount:
+    def test_floors_a_share_of_the_base_to_an_atomic_unit(self):
+        assert resolve_percent_amount("33.33%", 3000) == 999
+        assert resolve_percent_amount("10.5%", 1000) == 105
+
+    @pytest.mark.parametrize("raw", ["1000", "$0.05", "-5%", "10.555%", "abc%", "10"])
+    def test_returns_none_for_anything_but_a_percent_with_at_most_two_decimals(self, raw):
+        assert resolve_percent_amount(raw, 1000) is None

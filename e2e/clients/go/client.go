@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -179,14 +180,17 @@ func BuildPaymentClientWithOptions(opts PaymentClientOptions) *PaymentClientCont
 		}
 
 		svmRpcURL := os.Getenv("SVM_RPC_URL")
+		computeUnitPrice := svmComputeUnitPriceMicroLamports()
 		svmCfg := &svmconfig.ClientConfig{
-			RPCURL:              svmRpcURL,
-			TransactionVersions: opts.SvmTransactionVersions,
+			RPCURL:                        svmRpcURL,
+			TransactionVersions:           opts.SvmTransactionVersions,
+			ComputeUnitPriceMicroLamports: &computeUnitPrice,
 		}
 
 		batchCfg := &batchsvmclient.BatchSvmClientConfig{
-			RPCURL:              svmRpcURL,
-			TransactionVersions: opts.SvmTransactionVersions,
+			RPCURL:                        svmRpcURL,
+			TransactionVersions:           opts.SvmTransactionVersions,
+			ComputeUnitPriceMicroLamports: &computeUnitPrice,
 		}
 		if saltHex := batchSettlementChannelSalt(); saltHex != "" {
 			if salt, err := svmChannelSaltU64(saltHex); err != nil {
@@ -338,7 +342,7 @@ func RunPhasedScenario(
 			"refund":  refundResult,
 		}))
 	case "":
-		Emit(ToAggregate(issueRequest(ctx)))
+		EmitSingle(issueRequest(ctx))
 	default:
 		OutputError(fmt.Sprintf("Unknown BATCH_SETTLEMENT_PHASE: %s", batchPhase))
 	}
@@ -563,6 +567,18 @@ func Emit(result AggregateResult) {
 	fmt.Println(string(data))
 }
 
+func EmitSingle(step StepResult) {
+	if !step.Success {
+		data, err := json.Marshal(step)
+		if err != nil {
+			log.Fatalf("Failed to marshal result: %v", err)
+		}
+		fmt.Println(string(data))
+		os.Exit(1)
+	}
+	Emit(ToAggregate(step))
+}
+
 func batchSettlementChannelSalt() string {
 	if salt := strings.TrimSpace(os.Getenv("BATCH_SETTLEMENT_CHANNEL")); salt != "" {
 		return salt
@@ -584,6 +600,20 @@ func svmChannelSaltU64(channelSalt string) (uint64, error) {
 	mask := new(big.Int).Lsh(big.NewInt(1), 64)
 	value.Mod(value, mask)
 	return value.Uint64(), nil
+}
+
+const defaultSvmComputeUnitPriceMicroLamports uint64 = 100_000
+
+func svmComputeUnitPriceMicroLamports() uint64 {
+	raw := strings.TrimSpace(os.Getenv("SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS"))
+	if raw == "" {
+		return defaultSvmComputeUnitPriceMicroLamports
+	}
+	price, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		log.Fatalf("Invalid SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS %q: %v", raw, err)
+	}
+	return price
 }
 
 func parseCommaSeparated(raw string) []string {

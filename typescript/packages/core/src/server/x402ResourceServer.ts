@@ -142,6 +142,8 @@ export interface SettleResultContext extends SettleContext {
 
 export interface SettleFailureContext extends SettleContext {
   error: Error;
+  /** Structured failed settle response when the facilitator returned `success: false`. */
+  result?: DeepReadonly<SettleResponse>;
 }
 
 /**
@@ -319,6 +321,21 @@ export interface SettlementOverrides {
 }
 
 /**
+ * Resolves a percent string with up to two decimals to a floored share of `base`.
+ *
+ * @param rawAmount - The candidate percent string
+ * @param base - The atomic-unit amount the percent applies to
+ * @returns The floored share, or undefined when `rawAmount` is not a percent string
+ */
+export function resolvePercentAmount(rawAmount: string, base: bigint): bigint | undefined {
+  const percentMatch = rawAmount.match(/^(\d+(?:\.\d{0,2})?)%$/);
+  if (!percentMatch) return undefined;
+  const [intPart, decPart = ""] = percentMatch[1].split(".");
+  const scaledPercent = BigInt(intPart) * 100n + BigInt(decPart.padEnd(2, "0").slice(0, 2));
+  return (base * scaledPercent) / 10000n;
+}
+
+/**
  * Resolves a settlement override amount string to a final atomic-unit string.
  *
  * Supports three input formats (see {@link SettlementOverrides.amount}):
@@ -339,12 +356,9 @@ export function resolveSettlementOverrideAmount(
   let resolved: string;
 
   // Percent format: "50%" or "33.33%"
-  const percentMatch = rawAmount.match(/^(\d+(?:\.\d{0,2})?)%$/);
-  if (percentMatch) {
-    const [intPart, decPart = ""] = percentMatch[1].split(".");
-    const scaledPercent = BigInt(intPart) * 100n + BigInt(decPart.padEnd(2, "0").slice(0, 2));
-    const base = BigInt(requirements.amount);
-    resolved = ((base * scaledPercent) / 10000n).toString();
+  const percentAmount = resolvePercentAmount(rawAmount, BigInt(requirements.amount));
+  if (percentAmount !== undefined) {
+    resolved = percentAmount.toString();
   } else {
     // Dollar price format: "$0.05"
     const dollarMatch = rawAmount.match(/^\$(\d+(?:\.\d+)?)$/);
@@ -1532,6 +1546,7 @@ export class x402ResourceServer {
         const failureContext: SettleFailureContext = {
           ...context,
           error: settleResponseToError(settleResult),
+          result: settleResult,
         };
 
         for (const { label, hook } of this.getLabeledHooks(

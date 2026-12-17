@@ -1,5 +1,17 @@
 # @x402/core Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0): Reject batch-settlement `voucher` and `deposit` payloads while the channel has a pending timed withdrawal, with the new `invalid_batch_settlement_evm_withdrawal_pending` reason, and mirror `withdrawRequestedAt` so outstanding vouchers are claimed first. `refund` payloads stay allowed. A failed deposit settle carries the channel snapshot in `extra.channelState`, and a self-managed server now also releases its admission lock on any structured `/verify` rejection. ([#4571](https://github.com/x402-foundation/x402/pull/4571)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent), [@erkancamli](https://github.com/erkancamli)!
+
+## 2.33.0
+
+### Minor Changes
+
+- [e014e31](https://github.com/x402-foundation/x402/commit/e014e31): Resolve a scheme registered for a network pattern such as `eip155:*` on a network that also has a different scheme registered for it, in both the client and the resource server. ([#4372](https://github.com/x402-foundation/x402/pull/4372)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
 ## 2.32.0
 
 ### Minor Changes

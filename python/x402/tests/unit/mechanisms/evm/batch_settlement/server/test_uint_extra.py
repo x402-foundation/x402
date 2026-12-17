@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 try:
-    from x402.mechanisms.evm.batch_settlement.server.verify import _read_required_uint_extra
+    from x402.mechanisms.evm.batch_settlement.errors import ERR_REFUND_PAYLOAD
+    from x402.mechanisms.evm.batch_settlement.server.utils import (
+        RefundSettlementSnapshot,
+        parse_refund_settlement_snapshot,
+        read_extra_uint_string,
+    )
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
 
@@ -13,7 +18,7 @@ MAX_SAFE_INTEGER = 2**53 - 1
 
 
 def _read(value):
-    return _read_required_uint_extra({"totalClaimed": value}, "totalClaimed")
+    return read_extra_uint_string({"totalClaimed": value}, "totalClaimed")
 
 
 @pytest.mark.parametrize(
@@ -58,4 +63,45 @@ def test_rejects_non_canonical_values(value):
 
 
 def test_rejects_missing_key():
-    assert _read_required_uint_extra({}, "totalClaimed") is None
+    assert read_extra_uint_string({}, "totalClaimed") is None
+
+
+class TestRefundSettlementSnapshot:
+    def test_omitted_channel_state_keeps_stored_channel(self):
+        assert parse_refund_settlement_snapshot(None) is None
+        assert parse_refund_settlement_snapshot({}) is None
+
+    def test_omitted_fields_stay_none(self):
+        snapshot = parse_refund_settlement_snapshot(
+            {"channelState": {"channelId": "0x" + "11" * 32, "totalClaimed": "5"}}
+        )
+        assert snapshot == RefundSettlementSnapshot(total_claimed="5")
+
+    def test_all_fields_parse(self):
+        snapshot = parse_refund_settlement_snapshot(
+            {
+                "channelState": {
+                    "balance": "10",
+                    "totalClaimed": "5",
+                    "withdrawRequestedAt": 7,
+                    "refundNonce": "3",
+                }
+            }
+        )
+        assert snapshot == RefundSettlementSnapshot(
+            balance="10", total_claimed="5", withdraw_requested_at=7, refund_nonce=3
+        )
+
+    @pytest.mark.parametrize(
+        "channel_state",
+        [
+            "not-an-object",
+            {"balance": "007"},
+            {"totalClaimed": -1},
+            {"withdrawRequestedAt": MAX_SAFE_INTEGER + 1},
+            {"refundNonce": "1.5"},
+        ],
+    )
+    def test_malformed_field_raises_refund_payload(self, channel_state):
+        with pytest.raises(ValueError, match=ERR_REFUND_PAYLOAD):
+            parse_refund_settlement_snapshot({"channelState": channel_state})

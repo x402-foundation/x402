@@ -199,7 +199,7 @@ class x402HTTPClientBase:
         if body:
             try:
                 body_data = json.loads(body)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
 
         return get_header, body_data
@@ -239,6 +239,7 @@ class x402HTTPClientBase:
                 requirements=requirements,
                 settle_response=settle_response,
                 payment_required=payment_required,
+                delivered=200 <= status < 300,
             ),
             settle_response,
         )

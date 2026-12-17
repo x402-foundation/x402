@@ -1,9 +1,7 @@
-import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import {
   findAssociatedTokenPda,
   getCreateAssociatedTokenIdempotentInstruction,
   getTransferCheckedInstruction,
-  TOKEN_2022_PROGRAM_ADDRESS,
 } from "@solana-program/token-2022";
 import {
   appendTransactionMessageInstructions,
@@ -22,7 +20,6 @@ import {
   ATA_CREATION_COMPUTE_UNITS,
   DEFAULT_COMPUTE_UNIT_LIMIT,
   DEFAULT_MAX_COMPUTE_UNITS,
-  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   MAX_MEMO_BYTES,
   MEMO_PROGRAM_ADDRESS,
   SPLIT_TRANSFER_COMPUTE_UNITS,
@@ -31,13 +28,14 @@ import type { ClientSvmConfig, ClientSvmSigner } from "../../signer";
 import type { ExactSvmPayloadV2 } from "../../types";
 import {
   applyTransactionV1Config,
+  clientComputeUnitPrice,
   computeBudgetInstructions,
   maxTransactionSize,
 } from "../../transactionV1";
 import { createRpcClient, resolveBlockhash, resolveTransactionVersion } from "../../utils";
 import { getCachedMintMetadata, type MintMetadataCache } from "../../mint-cache";
 import { findDefaultAsset } from "../../defaultAssets";
-import { parsePaymentLegs } from "../splits";
+import { parsePaymentLegs, TOKEN_PROGRAMS } from "../splits";
 
 /**
  * SVM client implementation for the Exact payment scheme.
@@ -89,10 +87,7 @@ export class ExactSvmScheme implements SchemeNetworkClient {
     );
     const tokenProgramAddress = mintMetadata.programAddress;
 
-    if (
-      tokenProgramAddress.toString() !== TOKEN_PROGRAM_ADDRESS.toString() &&
-      tokenProgramAddress.toString() !== TOKEN_2022_PROGRAM_ADDRESS.toString()
-    ) {
+    if (!TOKEN_PROGRAMS.has(tokenProgramAddress.toString())) {
       throw new Error("Asset was not created by a known token program");
     }
 
@@ -181,7 +176,10 @@ export class ExactSvmScheme implements SchemeNetworkClient {
     // version 1 carries it in the message config and has no such prefix.
     const budget = {
       computeUnitLimit,
-      computeUnitPriceMicroLamports: DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config?.computeUnitPriceMicroLamports,
+      ),
+      emitZeroComputeUnitPrice: true,
     };
     const tx = pipe(
       createTransactionMessage({ version: transactionVersion }),
