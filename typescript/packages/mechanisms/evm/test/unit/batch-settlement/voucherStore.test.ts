@@ -406,10 +406,16 @@ describe("voucherStore helpers — revertVoucherCharge", () => {
 
     const replay = await revertVoucherCharge(storage, CHANNEL_ID, { ...tail, now: 99 });
 
-    expect(replay).toEqual({ status: "not_revertible", reason: "watermark_mismatch" });
-    expect(await storage.get(CHANNEL_ID)).toEqual(
-      baseChannel({ chargedCumulativeAmount: "1500", lastRequestTimestamp: 42 }),
-    );
+    const expectedStored = baseChannel({
+      chargedCumulativeAmount: "1500",
+      lastRequestTimestamp: 42,
+    });
+    expect(replay).toEqual({
+      status: "not_revertible",
+      reason: "watermark_mismatch",
+      current: expectedStored,
+    });
+    expect(await storage.get(CHANNEL_ID)).toEqual(expectedStored);
   });
 
   it("returns missing when there is no channel row", async () => {
@@ -417,7 +423,7 @@ describe("voucherStore helpers — revertVoucherCharge", () => {
 
     const result = await revertVoucherCharge(storage, CHANNEL_ID, tail);
 
-    expect(result).toEqual({ status: "not_revertible", reason: "missing" });
+    expect(result).toEqual({ status: "missing" });
     expect(await storage.get(CHANNEL_ID)).toBeUndefined();
   });
 
@@ -464,7 +470,7 @@ describe("voucherStore helpers — revertVoucherCharge", () => {
 
     const result = await revertVoucherCharge(storage, CHANNEL_ID, input);
 
-    expect(result).toEqual({ status: "not_revertible", reason });
+    expect(result).toEqual({ status: "not_revertible", reason, current: stored });
     expect(await storage.get(CHANNEL_ID)).toEqual(stored);
   });
 

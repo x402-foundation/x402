@@ -429,11 +429,18 @@ func (c *BatchSettlementEvmScheme) OnPaymentResponse(
 ) (x402.PaymentResponseResult, error) {
 	if prCtx.SettleResponse != nil {
 		if !prCtx.SettleResponse.Success {
-			recovered, err := c.ProcessCorrectiveSettleFailure(ctx, prCtx.Requirements, prCtx.SettleResponse)
+			outcome, err := c.handleFailedSettleResponse(ctx, prCtx.Requirements, prCtx.SettleResponse)
 			if err != nil {
-				return x402.PaymentResponseResult{}, fmt.Errorf("process corrective settle failure: %w", err)
+				return x402.PaymentResponseResult{}, fmt.Errorf("handle failed settle response: %w", err)
 			}
-			return x402.PaymentResponseResult{Recovered: recovered}, nil
+			switch outcome.(type) {
+			case settleFailureRetry:
+				return x402.PaymentResponseResult{Recovered: true}, nil
+			case settleFailureResynced, settleFailureUnhandled:
+				return x402.PaymentResponseResult{Recovered: false}, nil
+			default:
+				panic(fmt.Sprintf("unhandled settle failure outcome: %T", outcome))
+			}
 		}
 
 		config, err := c.BuildChannelConfig(prCtx.Requirements)
@@ -702,6 +709,58 @@ func (c *BatchSettlementEvmScheme) ProcessCorrectivePaymentRequired(
 	}
 
 	return c.recoverFromCorrectiveExtras(ctx, *accept, accept.Extra)
+}
+
+// settleFailureOutcome is the sealed sum type for handling a failed settle response.
+type settleFailureOutcome interface {
+	isSettleFailureOutcome()
+}
+
+// settleFailureRetry means a pre-handler cumulative mismatch was resynced and
+// the transport may retry once with a fresh payload.
+type settleFailureRetry struct{}
+
+// settleFailureResynced means local channel state was resynced from a
+// non-revertible upfront cancel; the transport MUST NOT retry.
+type settleFailureResynced struct{}
+
+// settleFailureUnhandled means the failure was not resyncable or resync did not apply.
+type settleFailureUnhandled struct{}
+
+func (settleFailureRetry) isSettleFailureOutcome()     {}
+func (settleFailureResynced) isSettleFailureOutcome()  {}
+func (settleFailureUnhandled) isSettleFailureOutcome() {}
+
+// handleFailedSettleResponse classifies and resyncs a failed settle response.
+func (c *BatchSettlementEvmScheme) handleFailedSettleResponse(
+	ctx context.Context,
+	requirements types.PaymentRequirements,
+	settleResponse *x402.SettleResponse,
+) (settleFailureOutcome, error) {
+	if settleResponse == nil || settleResponse.Success {
+		return settleFailureUnhandled{}, nil
+	}
+	if isCorrectiveMismatchReason(settleResponse.ErrorReason) {
+		recovered, err := c.recoverFromCorrectiveExtras(ctx, requirements, settleResponse.Extra)
+		if err != nil {
+			return nil, err
+		}
+		if recovered {
+			return settleFailureRetry{}, nil
+		}
+		return settleFailureUnhandled{}, nil
+	}
+	if settleResponse.ErrorReason == batchsettlement.ErrChargeNotRevertible {
+		resynced, err := c.recoverFromCorrectiveExtras(ctx, requirements, settleResponse.Extra)
+		if err != nil {
+			return nil, err
+		}
+		if resynced {
+			return settleFailureResynced{}, nil
+		}
+		return settleFailureUnhandled{}, nil
+	}
+	return settleFailureUnhandled{}, nil
 }
 
 // ProcessCorrectiveSettleFailure handles a failed settle whose reason is a

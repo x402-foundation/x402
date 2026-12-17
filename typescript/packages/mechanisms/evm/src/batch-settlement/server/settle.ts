@@ -85,7 +85,9 @@ export async function handleBeforeSettle(
   scheme: BatchSettlementEvmScheme,
   ctx: SettleContext,
 ): Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: SettleResponse }
+  | void
+  | { abort: true; reason: string; message?: string; extra?: Record<string, unknown> }
+  | { skip: true; result: SettleResponse }
 > {
   const { paymentPayload, requirements } = ctx;
 
@@ -229,7 +231,8 @@ async function revertBeforeHandlerCharge(
   ctx: SettleContext,
   raw: BatchSettlementVoucherPayload | BatchSettlementDepositPayload,
 ): Promise<
-  { abort: true; reason: string; message: string } | { skip: true; result: SettleResponse }
+  | { abort: true; reason: string; message: string; extra?: Record<string, unknown> }
+  | { skip: true; result: SettleResponse }
 > {
   const { paymentPayload, requirements } = ctx;
   scheme.takeRequestContext(paymentPayload);
@@ -273,6 +276,17 @@ async function revertBeforeHandlerCharge(
         },
       };
     case "not_revertible":
+      return {
+        ...notRevertible,
+        extra: {
+          channelState: channelStateExtra(outcome.current, outcome.current.chargedCumulativeAmount),
+          voucherState: {
+            signedMaxClaimable: outcome.current.signedMaxClaimable,
+            signature: outcome.current.signature,
+          },
+        },
+      };
+    case "missing":
     case "conflict":
       return notRevertible;
     default: {

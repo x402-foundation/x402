@@ -419,14 +419,15 @@ func TestCommitVoucherCharge_ExpectedCharged(t *testing.T) {
 
 func TestRevertVoucherCharge(t *testing.T) {
 	cases := []struct {
-		name       string
-		seed       *Channel
-		input      func(*RevertVoucherChargeInput[*Channel])
-		wantReason RevertNotRevertibleReason
+		name        string
+		seed        *Channel
+		input       func(*RevertVoucherChargeInput[*Channel])
+		wantMissing bool
+		wantReason  RevertNotRevertibleReason
 	}{
 		{name: "reverts the tail charge", seed: voucherBaseChannel(nil)},
 		{name: "claimed exactly to the pre-charge watermark", seed: voucherBaseChannel(&Channel{TotalClaimed: "1500"})},
-		{name: "missing row", wantReason: RevertReasonMissing},
+		{name: "missing row", wantMissing: true},
 		{name: "negative pre-charge watermark", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
 			in.PreChargeWatermark = big.NewInt(-1)
 		}, wantReason: RevertReasonWatermarkMismatch},
@@ -471,10 +472,22 @@ func TestRevertVoucherCharge(t *testing.T) {
 			}
 			got, _ := store.Get(context.Background(), voucherChannelId)
 
+			if tc.wantMissing {
+				if _, ok := result.(RevertMissing[*Channel]); !ok {
+					t.Fatalf("result = %#v, want RevertMissing", result)
+				}
+				if got != nil {
+					t.Fatalf("row = %+v, want nil", got)
+				}
+				return
+			}
 			if tc.wantReason != "" {
 				notRevertible, ok := result.(RevertNotRevertible[*Channel])
 				if !ok || notRevertible.Reason != tc.wantReason {
 					t.Fatalf("result = %#v, want not revertible %q", result, tc.wantReason)
+				}
+				if !reflect.DeepEqual(notRevertible.Current, tc.seed) {
+					t.Fatalf("notRevertible.Current = %+v, want %+v", notRevertible.Current, tc.seed)
 				}
 				if !reflect.DeepEqual(got, tc.seed) {
 					t.Fatalf("row changed: %+v, want %+v", got, tc.seed)

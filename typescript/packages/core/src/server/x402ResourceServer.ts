@@ -228,7 +228,9 @@ export type OnVerifyFailureHook = (
 export type BeforeSettleHook = (
   context: SettleContext,
 ) => Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: SettleResponse }
+  | void
+  | { abort: true; reason: string; message?: string; extra?: Record<string, unknown> }
+  | { skip: true; result: SettleResponse }
 >;
 
 /**
@@ -1468,6 +1470,7 @@ export class x402ResourceServer {
             errorMessage: result.message,
             transaction: "",
             network: requirements.network,
+            ...(result.extra ? { extra: result.extra } : {}),
           });
         }
         if (result && "skip" in result && result.skip) {
@@ -1974,8 +1977,10 @@ export class x402ResourceServer {
         errorReason:
           error instanceof SettleError ? (error.errorReason ?? errorMessage) : errorMessage,
         errorMessage: error instanceof SettleError ? error.errorMessage : undefined,
+        ...(error instanceof SettleError && error.payer ? { payer: error.payer } : {}),
         transaction: "",
         network: requirements.network as Network,
+        ...(error instanceof SettleError && error.extra ? { extra: error.extra } : {}),
       };
     }
   }

@@ -52,9 +52,11 @@ export type RevertVoucherChargeInput<T extends Channel = Channel> = {
 /** CAS outcome of {@link revertVoucherCharge}; only `reverted` mutated storage. */
 export type RevertVoucherChargeResult<T extends Channel = Channel> =
   | { status: "reverted"; previous: Channel; current: T }
+  | { status: "missing" }
   | {
       status: "not_revertible";
-      reason: "missing" | "watermark_mismatch" | "signature_mismatch" | "already_claimed";
+      reason: "watermark_mismatch" | "signature_mismatch" | "already_claimed";
+      current: T;
     }
   | { status: "conflict" };
 
@@ -321,7 +323,7 @@ export async function revertVoucherCharge<T extends Channel = Channel>(
 
   const updateResult = await storage.updateChannel(channelId, current => {
     if (!current) {
-      outcome = { status: "not_revertible", reason: "missing" };
+      outcome = { status: "missing" };
       return current;
     }
     if (
@@ -329,15 +331,15 @@ export async function revertVoucherCharge<T extends Channel = Channel>(
       input.preChargeWatermark >= input.expectedCommitted ||
       BigInt(current.chargedCumulativeAmount) !== input.expectedCommitted
     ) {
-      outcome = { status: "not_revertible", reason: "watermark_mismatch" };
+      outcome = { status: "not_revertible", reason: "watermark_mismatch", current };
       return current;
     }
     if (current.signature !== input.signature) {
-      outcome = { status: "not_revertible", reason: "signature_mismatch" };
+      outcome = { status: "not_revertible", reason: "signature_mismatch", current };
       return current;
     }
     if (BigInt(current.totalClaimed) > input.preChargeWatermark) {
-      outcome = { status: "not_revertible", reason: "already_claimed" };
+      outcome = { status: "not_revertible", reason: "already_claimed", current };
       return current;
     }
 
@@ -353,7 +355,7 @@ export async function revertVoucherCharge<T extends Channel = Channel>(
     return updatedChannel;
   });
 
-  if (outcome?.status === "not_revertible") {
+  if (outcome?.status === "missing" || outcome?.status === "not_revertible") {
     return outcome;
   }
 

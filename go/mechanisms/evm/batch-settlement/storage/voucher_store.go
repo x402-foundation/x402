@@ -348,11 +348,10 @@ type RevertVoucherChargeInput[T ChannelRecord[T]] struct {
 	Map func(T) T
 }
 
-// RevertNotRevertibleReason says why RevertVoucherCharge left the row unchanged.
+// RevertNotRevertibleReason says why RevertVoucherCharge left an existing row unchanged.
 type RevertNotRevertibleReason string
 
 const (
-	RevertReasonMissing           RevertNotRevertibleReason = "missing"
 	RevertReasonWatermarkMismatch RevertNotRevertibleReason = "watermark_mismatch"
 	RevertReasonSignatureMismatch RevertNotRevertibleReason = "signature_mismatch"
 	RevertReasonAlreadyClaimed    RevertNotRevertibleReason = "already_claimed"
@@ -362,8 +361,8 @@ const (
 )
 
 // RevertVoucherChargeResult is the CAS outcome of RevertVoucherCharge:
-// RevertReverted, RevertNotRevertible, or RevertConflict. Only RevertReverted
-// changed storage.
+// RevertReverted, RevertMissing, RevertNotRevertible, or RevertConflict. Only
+// RevertReverted changed storage.
 type RevertVoucherChargeResult[T ChannelRecord[T]] interface {
 	isRevertVoucherChargeResult()
 }
@@ -374,15 +373,20 @@ type RevertReverted[T ChannelRecord[T]] struct {
 	Current  T
 }
 
-// RevertNotRevertible left the row unchanged.
+// RevertMissing means no channel row existed for the channelId.
+type RevertMissing[T ChannelRecord[T]] struct{}
+
+// RevertNotRevertible left an existing row unchanged. Current is a clone of the stored row.
 type RevertNotRevertible[T ChannelRecord[T]] struct {
-	Reason RevertNotRevertibleReason
+	Reason  RevertNotRevertibleReason
+	Current T
 }
 
 // RevertConflict means the storage compare-and-write did not apply the revert.
 type RevertConflict[T ChannelRecord[T]] struct{}
 
 func (RevertReverted[T]) isRevertVoucherChargeResult()      {}
+func (RevertMissing[T]) isRevertVoucherChargeResult()       {}
 func (RevertNotRevertible[T]) isRevertVoucherChargeResult() {}
 func (RevertConflict[T]) isRevertVoucherChargeResult()      {}
 
@@ -402,7 +406,7 @@ func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 
 	updateResult, err := store.UpdateChannel(ctx, channelId, func(current T) T {
 		if isZeroRecord(current) {
-			outcome = RevertNotRevertible[T]{Reason: RevertReasonMissing}
+			outcome = RevertMissing[T]{}
 			return current
 		}
 		stored := current.Base()
@@ -410,26 +414,26 @@ func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 			input.PreChargeWatermark == nil ||
 			input.PreChargeWatermark.Sign() < 0 ||
 			input.PreChargeWatermark.Cmp(input.ExpectedCommitted) >= 0 {
-			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch}
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch, Current: current.Clone()}
 			return current
 		}
 		charged, ok := new(big.Int).SetString(stored.ChargedCumulativeAmount, 10)
 		if !ok || charged.Cmp(input.ExpectedCommitted) != 0 {
-			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch}
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch, Current: current.Clone()}
 			return current
 		}
 		if stored.Signature != input.Signature {
-			outcome = RevertNotRevertible[T]{Reason: RevertReasonSignatureMismatch}
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonSignatureMismatch, Current: current.Clone()}
 			return current
 		}
 		claimed, ok := new(big.Int).SetString(stored.TotalClaimed, 10)
 		if !ok || claimed.Cmp(input.PreChargeWatermark) > 0 {
-			outcome = RevertNotRevertible[T]{Reason: RevertReasonAlreadyClaimed}
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonAlreadyClaimed, Current: current.Clone()}
 			return current
 		}
 		if input.Guard != nil {
 			if reason := input.Guard(current); reason != "" {
-				outcome = RevertNotRevertible[T]{Reason: reason}
+				outcome = RevertNotRevertible[T]{Reason: reason, Current: current.Clone()}
 				return current
 			}
 		}
@@ -449,7 +453,7 @@ func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 	}
 
 	switch o := outcome.(type) {
-	case RevertNotRevertible[T]:
+	case RevertMissing[T], RevertNotRevertible[T]:
 		return o, nil
 	case RevertReverted[T]:
 		if updateResult.Status != ChannelUpdated {

@@ -939,9 +939,25 @@ func revertBeforeHandlerCharge(s *BatchSettlementEvmScheme, ctx x402.SettleConte
 				Extra:       extra.ToMap(),
 			},
 		}, nil
-	default:
-		// RevertNotRevertible, RevertConflict, or an unknown outcome: fail closed.
+	case storage.RevertNotRevertible[*ChannelSession]:
+		cs := storage.ChannelStateExtra(res.Current, &res.Current.ChargedCumulativeAmount)
+		vs := batchsettlement.BatchSettlementVoucherStateExtra{
+			SignedMaxClaimable: res.Current.SignedMaxClaimable,
+			Signature:          res.Current.Signature,
+		}
+		return &x402.BeforeHookResult{
+			Abort:   true,
+			Reason:  batchsettlement.ErrChargeNotRevertible,
+			Message: "Committed voucher charge can no longer be reverted",
+			Extra: map[string]interface{}{
+				"channelState": cs.ToMap(),
+				"voucherState": vs.ToMap(),
+			},
+		}, nil
+	case storage.RevertMissing[*ChannelSession], storage.RevertConflict[*ChannelSession]:
 		return notRevertible, nil
+	default:
+		panic(fmt.Sprintf("unhandled revert outcome: %T", outcome))
 	}
 }
 

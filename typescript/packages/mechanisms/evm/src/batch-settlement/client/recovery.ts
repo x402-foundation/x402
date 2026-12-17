@@ -45,6 +45,43 @@ export async function processCorrectivePaymentRequired(
 }
 
 /**
+ * Outcome of handling a failed settle response on the client.
+ *
+ * - `retry`: pre-handler cumulative mismatch was resynced; transport may retry once with a fresh payment.
+ * - `resynced`: post-handler non-revertible cancel was resynced locally; transport MUST NOT retry.
+ * - `unhandled`: failure was not resyncable or resync did not apply.
+ */
+export type SettleFailureOutcome = { kind: "retry" } | { kind: "resynced" } | { kind: "unhandled" };
+
+/**
+ * Handles a failed settle response: resyncs and signals retry for pre-handler cumulative
+ * mismatches, or resyncs local state without retry for a non-revertible `upfront` cancel.
+ *
+ * @param deps - Signer + storage + identity inputs.
+ * @param requirements - Payment requirements the failed payment was built against.
+ * @param settleResponse - The failed settle response.
+ * @returns Discriminated {@link SettleFailureOutcome}.
+ */
+export async function handleFailedSettleResponse(
+  deps: BatchSettlementClientDeps,
+  requirements: PaymentRequirements,
+  settleResponse: SettleResponse,
+): Promise<SettleFailureOutcome> {
+  if (settleResponse.success) {
+    return { kind: "unhandled" };
+  }
+  if (isCorrectiveMismatchReason(settleResponse.errorReason)) {
+    const recovered = await recoverFromCorrectiveExtras(deps, requirements, settleResponse.extra);
+    return recovered ? { kind: "retry" } : { kind: "unhandled" };
+  }
+  if (settleResponse.errorReason === Errors.ErrChargeNotRevertible) {
+    const resynced = await recoverFromCorrectiveExtras(deps, requirements, settleResponse.extra);
+    return resynced ? { kind: "resynced" } : { kind: "unhandled" };
+  }
+  return { kind: "unhandled" };
+}
+
+/**
  * Handles a failed settle whose reason is a cumulative-base mismatch, as an `upfront`
  * before-handler `/settle` reports it. Corrective `channelState` / `voucherState` ride on
  * the settle response `extra`, in the same shape as a corrective 402.

@@ -254,7 +254,7 @@ func revertUpfrontCharge(
 	expectedCommitted, okCommitted := storage.ParseUint256(cancel.voucher.MaxClaimableAmount)
 	decrement, okDecrement := parseRequirementsAmount(cancel.acceptedAmount)
 	if !okCommitted || !okDecrement || decrement.Cmp(expectedCommitted) > 0 {
-		return failSettleWithPayer(requirements, payer, ErrChargeNotRevertible), nil
+		return failSettleWithPayer(requirements, payer, ErrInvalidPayload), nil
 	}
 	outcome, err := storage.RevertVoucherCharge(ctx, deps.Storage, cancel.voucher.ChannelId, storage.RevertVoucherChargeInput[*FacilitatorChannel]{
 		ExpectedCommitted:  expectedCommitted,
@@ -301,7 +301,19 @@ func revertUpfrontCharge(
 			Amount:      "",
 			Extra:       extra.ToMap(),
 		}, nil
-	case storage.RevertNotRevertible[*FacilitatorChannel], storage.RevertConflict[*FacilitatorChannel]:
+	case storage.RevertNotRevertible[*FacilitatorChannel]:
+		resp := failSettleWithPayer(requirements, payer, ErrChargeNotRevertible)
+		cs := storage.ChannelStateExtra(res.Current.Base(), &res.Current.ChargedCumulativeAmount)
+		vs := batchsettlement.BatchSettlementVoucherStateExtra{
+			SignedMaxClaimable: res.Current.SignedMaxClaimable,
+			Signature:          res.Current.Signature,
+		}
+		resp.Extra = map[string]interface{}{
+			"channelState": cs.ToMap(),
+			"voucherState": vs.ToMap(),
+		}
+		return resp, nil
+	case storage.RevertMissing[*FacilitatorChannel], storage.RevertConflict[*FacilitatorChannel]:
 		return failSettleWithPayer(requirements, payer, ErrChargeNotRevertible), nil
 	default:
 		panic(fmt.Sprintf("unhandled revert outcome: %T", outcome))

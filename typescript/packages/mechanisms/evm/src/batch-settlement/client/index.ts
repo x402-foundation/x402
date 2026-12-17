@@ -49,8 +49,10 @@ export {
 export type { BatchSettlementClientDeps, ChannelSettleLocal } from "./channel";
 
 export {
+  handleFailedSettleResponse,
   processCorrectivePaymentRequired,
   processCorrectiveSettleFailure,
   recoverFromOnChainState,
   recoverFromSignature,
 } from "./recovery";
+export type { SettleFailureOutcome } from "./recovery";

@@ -1748,6 +1748,37 @@ describe("processCorrectiveSettleFailure", () => {
     });
   });
 
+  it("resyncs local state on charge_not_revertible without requesting a retry", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 500n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+
+    const result = await createBatchSettlementClientHooks(deps).onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements,
+      settleResponse: failedSettle(Errors.ErrChargeNotRevertible, {
+        channelState: { chargedCumulativeAmount: "3000" },
+        voucherState: {
+          signedMaxClaimable: signed.maxClaimableAmount,
+          signature: signed.signature,
+        },
+      }),
+    });
+
+    expect(result).toBeUndefined();
+    expect(await storage.get(channelId.toLowerCase())).toMatchObject({
+      chargedCumulativeAmount: "3000",
+      signedMaxClaimable: "3000",
+      signature: signed.signature,
+      balance: "10000",
+      totalClaimed: "500",
+    });
+  });
+
   it("ignores a failed settle with a non-corrective reason", async () => {
     const readContract = vi.fn();
     const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);

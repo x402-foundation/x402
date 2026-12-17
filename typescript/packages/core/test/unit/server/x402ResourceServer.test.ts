@@ -1867,6 +1867,52 @@ describe("x402ResourceServer", () => {
         expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("settleOnCancel"));
         warnSpy.mockRestore();
       });
+
+      it("preserves beforeSettle abort extra on a failed settleOnCancel receipt", async () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const settleClient = new MockFacilitatorClient(
+          buildSupportedResponse({
+            kinds: [{ x402Version: 2, scheme: "upto", network: "eip155:8453" as Network }],
+          }),
+        );
+        const server = new x402ResourceServer(settleClient);
+        const scheme = new MockSchemeNetworkServer("upto");
+        scheme.settleOnCancel = async context => ({ ...context.requirements, amount: "0" });
+        server.register("eip155:*" as Network, scheme);
+        server.onBeforeSettle(async ctx => {
+          if (ctx.phase === "cancel") {
+            return {
+              abort: true,
+              reason: "charge_not_revertible",
+              message: "state advanced",
+              extra: { channelState: { chargedCumulativeAmount: "3000" } },
+            };
+          }
+        });
+
+        const cancellation = server.createPaymentCancellationDispatcher(
+          buildPaymentPayload({
+            accepted: buildPaymentRequirements({
+              scheme: "upto",
+              network: "eip155:8453" as Network,
+            }),
+          }),
+          buildPaymentRequirements({ scheme: "upto", network: "eip155:8453" as Network }),
+          undefined,
+          undefined,
+          ["before-handler"],
+        );
+
+        await expect(cancellation.cancel({ reason: "handler_failed" })).resolves.toEqual({
+          success: false,
+          errorReason: "charge_not_revertible",
+          errorMessage: "state advanced",
+          transaction: "",
+          network: "eip155:8453",
+          extra: { channelState: { chargedCumulativeAmount: "3000" } },
+        });
+        warnSpy.mockRestore();
+      });
     });
   });
 

@@ -3687,6 +3687,13 @@ func TestResourceServer_UpfrontCancelRejectsWhenChargeNotRevertible(t *testing.T
 			if canceled == nil || canceled.Success || canceled.ErrorReason != batchsettlement.ErrChargeNotRevertible {
 				t.Fatalf("cancel: %+v, want %s", canceled, batchsettlement.ErrChargeNotRevertible)
 			}
+			cs, _ := canceled.Extra["channelState"].(map[string]interface{})
+			vs, _ := canceled.Extra["voucherState"].(map[string]interface{})
+			if cs["chargedCumulativeAmount"] != before.ChargedCumulativeAmount ||
+				vs["signedMaxClaimable"] != before.SignedMaxClaimable ||
+				vs["signature"] != before.Signature {
+				t.Fatalf("cancel extra = %+v, want channelState/voucherState matching %+v", canceled.Extra, before)
+			}
 			after, _ := s.GetSession(fx.channelId)
 			if after.ChargedCumulativeAmount != before.ChargedCumulativeAmount || after.TotalClaimed != before.TotalClaimed || after.Signature != before.Signature {
 				t.Fatalf("stored %+v, want unchanged from %+v", after, before)

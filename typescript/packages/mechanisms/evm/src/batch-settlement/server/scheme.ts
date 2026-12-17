@@ -913,11 +913,11 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param onMismatch - Fallback for a mode mismatch.
    * @returns The hook result.
    */
-  private runHook<T>(
+  private runHook<T, M = T>(
     requirements: PaymentRequirements,
     run: (handlers: VoucherStoreHandlers) => T | Promise<T>,
-    onMismatch: T,
-  ): Promise<T> {
+    onMismatch: M,
+  ): Promise<T | M> {
     const handlers = this.handlersFor(requirements);
     return Promise.resolve(handlers ? run(handlers) : onMismatch);
   }

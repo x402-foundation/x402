@@ -842,6 +842,9 @@ func failedCancelSettleResponse(requirements types.PaymentRequirements, err erro
 		if se.Network != "" {
 			resp.Network = se.Network
 		}
+		if len(se.Extra) > 0 {
+			resp.Extra = cloneStringAnyMap(se.Extra)
+		}
 	} else {
 		resp.ErrorReason = err.Error()
 	}
@@ -1640,7 +1643,11 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 		}
 		if result != nil {
 			if result.Abort {
-				return nil, NewSettleError(result.Reason, "", Network(effectiveRequirements.Network), "", result.Message)
+				se := NewSettleError(result.Reason, "", Network(effectiveRequirements.Network), "", result.Message)
+				if len(result.Extra) > 0 {
+					se.Extra = cloneStringAnyMap(result.Extra)
+				}
+				return nil, se
 			}
 			if result.Skip && result.SkipResult != nil {
 				// Execute afterSettle hooks even when skipping

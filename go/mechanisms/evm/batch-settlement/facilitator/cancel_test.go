@@ -486,9 +486,36 @@ func TestSettleManaged_UpfrontCancelRollbackRejectsInFlightPendingClaim(t *testi
 	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrChargeNotRevertible {
 		t.Fatalf("got %+v %v, want %s", resp, err, ErrChargeNotRevertible)
 	}
+	if extraString(extraMap(resp, "channelState"), "chargedCumulativeAmount") != "2000" ||
+		extraString(extraMap(resp, "voucherState"), "signedMaxClaimable") != "2000" ||
+		extraString(extraMap(resp, "voucherState"), "signature") != dummySig {
+		t.Fatalf("extra = %+v, want corrective channelState and voucherState", resp.Extra)
+	}
 	assertChargeUnchanged(t, store, channelId)
 	got, _ := store.Get(context.Background(), channelId)
 	if got.PendingClaim == nil || got.PendingClaim.AttestedCount != 1 || got.PendingClaim.ClaimedTo != "2000" {
 		t.Fatalf("PendingClaim mutated: %+v", got.PendingClaim)
 	}
+}
+
+func TestSettleManaged_UpfrontCancelRollbackRejectsDecrementExceedingCommitted(t *testing.T) {
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "0f")
+	channelId := mustChannelId(t, cfg)
+	store := chargedChannel(t, cfg, channelId)
+
+	payload := rollbackEnvelope(cfg, voucherFields(channelId, "2000", dummySig))
+	payload.Accepted.Amount = "2500"
+	resp, err := SettleManaged(
+		context.Background(),
+		boundManagedDeps(t, store, store, auth, nil, channelId),
+		payload,
+		upfrontCancelRequirements(auth.addr),
+		nil,
+		nil,
+	)
+	if err != nil || resp == nil || resp.Success || resp.ErrorReason != ErrInvalidPayload {
+		t.Fatalf("got %+v %v, want %s", resp, err, ErrInvalidPayload)
+	}
+	assertChargeUnchanged(t, store, channelId)
 }

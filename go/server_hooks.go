@@ -308,6 +308,7 @@ type BeforeHookResult struct {
 	Abort            bool
 	Reason           string
 	Message          string
+	Extra            map[string]interface{}
 	Skip             bool
 	SkipResult       *SettleResponse
 	SkipVerifyResult *VerifyResponse

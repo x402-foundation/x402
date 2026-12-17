@@ -2914,7 +2914,21 @@ describe("BatchSettlementEvmScheme — upfront flow through x402ResourceServer",
 
     const receipt = await cancelAfterHandler(resourceServer, payload);
 
-    expect(receipt).toMatchObject({ success: false, errorReason: Errors.ErrChargeNotRevertible });
+    expect(receipt).toMatchObject({
+      success: false,
+      errorReason: Errors.ErrChargeNotRevertible,
+      extra: {
+        channelState: {
+          channelId,
+          chargedCumulativeAmount: beforeCancel!.chargedCumulativeAmount,
+          totalClaimed: beforeCancel!.totalClaimed,
+        },
+        voucherState: {
+          signedMaxClaimable: beforeCancel!.signedMaxClaimable,
+          signature: beforeCancel!.signature,
+        },
+      },
+    });
     expect(await storage.get(channelId)).toEqual(beforeCancel);
   });
 

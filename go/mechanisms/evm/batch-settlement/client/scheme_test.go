@@ -731,18 +731,20 @@ func TestOnPaymentResponse_CorrectiveSettleFailure(t *testing.T) {
 	}
 
 	cases := []struct {
-		name        string
-		reason      string
-		extra       map[string]interface{}
-		wantSession *BatchSettlementClientContext
+		name          string
+		reason        string
+		extra         map[string]interface{}
+		wantSession   *BatchSettlementClientContext
+		wantRecovered bool
 	}{
-		{name: "cumulative mismatch with signed state", reason: batchsettlement.ErrCumulativeAmountMismatch, extra: correctiveExtra(signed), wantSession: signedSession},
-		{name: "below claimed with signed state", reason: batchsettlement.ErrCumulativeBelowClaimed, extra: correctiveExtra(signed), wantSession: signedSession},
+		{name: "cumulative mismatch with signed state", reason: batchsettlement.ErrCumulativeAmountMismatch, extra: correctiveExtra(signed), wantSession: signedSession, wantRecovered: true},
+		{name: "below claimed with signed state", reason: batchsettlement.ErrCumulativeBelowClaimed, extra: correctiveExtra(signed), wantSession: signedSession, wantRecovered: true},
 		{name: "no corrective state falls back to onchain", reason: batchsettlement.ErrCumulativeAmountMismatch, wantSession: &BatchSettlementClientContext{
 			ChargedCumulativeAmount: "500",
 			Balance:                 "10000",
 			TotalClaimed:            "500",
-		}},
+		}, wantRecovered: true},
+		{name: "charge not revertible resyncs without retry", reason: batchsettlement.ErrChargeNotRevertible, extra: correctiveExtra(signed), wantSession: signedSession, wantRecovered: false},
 		{name: "unrelated reason", reason: "settlement_failed", extra: correctiveExtra(signed)},
 		{name: "forged signature", reason: batchsettlement.ErrCumulativeAmountMismatch, extra: correctiveExtra(forged)},
 	}
@@ -766,8 +768,8 @@ func TestOnPaymentResponse_CorrectiveSettleFailure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OnPaymentResponse: %v", err)
 			}
-			if wantRecovered := tc.wantSession != nil; result.Recovered != wantRecovered {
-				t.Fatalf("Recovered = %v, want %v", result.Recovered, wantRecovered)
+			if result.Recovered != tc.wantRecovered {
+				t.Fatalf("Recovered = %v, want %v", result.Recovered, tc.wantRecovered)
 			}
 			got, _ := storage.Get(channelId)
 			if !reflect.DeepEqual(got, tc.wantSession) {
