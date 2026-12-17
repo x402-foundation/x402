@@ -46,12 +46,14 @@ function createMockContractEvent({
   amount,
   fnName = "transfer",
   contractId,
+  inSuccessfulContractCall = true,
 }: {
   from: string;
   to: string;
   amount: bigint;
   fnName?: string;
   contractId?: xdr.ContractId | null;
+  inSuccessfulContractCall?: boolean;
 }): xdr.DiagnosticEvent {
   // symbol for the function name
   const transferSymbol = xdr.ScVal.scvSymbol(fnName);
@@ -85,6 +87,7 @@ function createMockContractEvent({
     contractEventV0,
     xdr.ContractEventType.contract,
     contractId ?? null,
+    inSuccessfulContractCall,
   );
 }
 
@@ -112,6 +115,7 @@ function createMockDiagnosticEvent(
   v0: xdr.ContractEventV0,
   eventType: xdr.ContractEventType = xdr.ContractEventType.contract,
   contractId: xdr.ContractId | null = null,
+  inSuccessfulContractCall = true,
 ): xdr.DiagnosticEvent {
   const contractEvent = new xdr.ContractEvent({
     ext: xdr.ExtensionPoint.v0(),
@@ -120,7 +124,7 @@ function createMockDiagnosticEvent(
     body: xdr.ContractEventBody.v0(v0),
   });
   return new xdr.DiagnosticEvent({
-    inSuccessfulContractCall: true,
+    inSuccessfulContractCall,
     event: contractEvent,
   });
 }
@@ -1121,18 +1125,86 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
         expect(result.invalidReason).toBe("invalid_exact_stellar_payload_no_transfer_events");
       });
 
-      it("should reject when a contract event is not a transfer", async () => {
-        const mockNonTransferEvent = createMockContractEvent({
+      it("should accept smart-account auth events before the transfer event", async () => {
+        const authEvents = ["fn_call", "verify", "enforce"].map(fnName =>
+          createMockContractEvent({
+            from: CLIENT_PUBLIC,
+            to: FACILITATOR_PUBLIC,
+            amount: BigInt(10000),
+            fnName,
+          }),
+        );
+        const mockTransferEvent = createMockContractEvent({
           from: CLIENT_PUBLIC,
-          to: FACILITATOR_PUBLIC,
+          to: TRANSACTION_RECIPIENT,
           amount: BigInt(10000),
-          fnName: "mint", // ❌ event is not "transfer"
+          contractId: expectedAssetHash(),
         });
 
         vi.mocked(mockServer.simulateTransaction).mockResolvedValueOnce({
           id: "test",
           latestLedger: 123,
-          events: [mockNonTransferEvent],
+          events: [...authEvents, mockTransferEvent],
+          _parsed: true,
+          transactionData: new SorobanDataBuilder(),
+          minResourceFee: "100",
+          cost: { cpuInsns: "0", memBytes: "0" },
+          results: [],
+        } as Api.SimulateTransactionSuccessResponse);
+
+        const result = await facilitator.verify(validPayload, validRequirements);
+        expect(result.isValid).toBe(true);
+      });
+
+      it("should ignore transfer events from failed subcalls", async () => {
+        const failedTransferEvent = createMockContractEvent({
+          from: CLIENT_PUBLIC,
+          to: TRANSACTION_RECIPIENT,
+          amount: BigInt(10000),
+          contractId: expectedAssetHash(),
+          inSuccessfulContractCall: false,
+        });
+        const mockTransferEvent = createMockContractEvent({
+          from: CLIENT_PUBLIC,
+          to: TRANSACTION_RECIPIENT,
+          amount: BigInt(10000),
+          contractId: expectedAssetHash(),
+        });
+
+        vi.mocked(mockServer.simulateTransaction).mockResolvedValueOnce({
+          id: "test",
+          latestLedger: 123,
+          events: [failedTransferEvent, mockTransferEvent],
+          _parsed: true,
+          transactionData: new SorobanDataBuilder(),
+          minResourceFee: "100",
+          cost: { cpuInsns: "0", memBytes: "0" },
+          results: [],
+        } as Api.SimulateTransactionSuccessResponse);
+
+        const result = await facilitator.verify(validPayload, validRequirements);
+        expect(result.isValid).toBe(true);
+      });
+
+      it("should reject a transfer-topic event from the wrong asset after auth events", async () => {
+        const wrongAsset = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+        const authEvent = createMockContractEvent({
+          from: CLIENT_PUBLIC,
+          to: FACILITATOR_PUBLIC,
+          amount: BigInt(10000),
+          fnName: "verify",
+        });
+        const spoofedTransferEvent = createMockContractEvent({
+          from: CLIENT_PUBLIC,
+          to: TRANSACTION_RECIPIENT,
+          amount: BigInt(10000),
+          contractId: (new Address(wrongAsset).toScAddress() as xdr.ScAddressContract).contractId,
+        });
+
+        vi.mocked(mockServer.simulateTransaction).mockResolvedValueOnce({
+          id: "test",
+          latestLedger: 123,
+          events: [authEvent, spoofedTransferEvent],
           _parsed: true,
           transactionData: new SorobanDataBuilder(),
           minResourceFee: "100",
@@ -1142,7 +1214,7 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
 
         const result = await facilitator.verify(validPayload, validRequirements);
         expect(result.isValid).toBe(false);
-        expect(result.invalidReason).toBe("invalid_exact_stellar_payload_event_not_transfer");
+        expect(result.invalidReason).toBe("invalid_exact_stellar_payload_event_wrong_asset");
       });
 
       it("should ignore non-contract events and still accept valid transfer", async () => {
