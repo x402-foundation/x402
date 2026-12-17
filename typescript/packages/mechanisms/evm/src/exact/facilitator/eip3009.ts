@@ -647,6 +647,10 @@ export async function settleEIP3009(
       // a bare "execution reverted" when it covers intrinsic gas but not the whole transfer.
       // The message is therefore not used as a filter. The balance check decides: the transfer
       // estimates without a fee cap, and the relayer balance is below that gas.
+      //
+      // This arbitrates on the balance; it does not classify the error. Any broadcast failure
+      // without a specific reason, including a transport error or a nonce error, reports the
+      // shortfall when the balance is in fact too low. The original text stays in errorMessage.
       errorReason = Errors.ErrFacilitatorInsufficientBalance;
     }
     // Preserve the raw revert text alongside the mapped code. The mapper collapses many

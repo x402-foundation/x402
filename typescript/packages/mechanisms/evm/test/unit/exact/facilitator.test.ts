@@ -1035,6 +1035,32 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(getBalance).toHaveBeenCalled();
     });
 
+    // The branch arbitrates on the balance and does not classify the error: a failure that is
+    // not a revert still reports the shortfall when the relayer cannot cover the transfer.
+    it("reports a facilitator gas shortfall for a transport failure when the relayer balance is short", async () => {
+      const transportError = new Error("HTTP request failed. Status: 503");
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(transportError);
+      gasReads(19_039n * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.errorMessage).toBe(transportError.message);
+    });
+
+    it("keeps the generic reason for a transport failure when the relayer balance covers the gas", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("HTTP request failed. Status: 503"));
+      gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+    });
+
     it("does not read the relayer balance for failures that already have a specific reason", async () => {
       mockFacilitatorSigner.writeContract = vi
         .fn()
