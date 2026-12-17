@@ -288,12 +288,8 @@ export function parseEip3009TransferError(error: unknown): string {
   if (/authorization.*used|AuthorizationAlreadyUsed|AuthorizationUsedOrCanceled/i.test(msg)) {
     return Errors.ErrEip3009NonceAlreadyUsed;
   }
-  // The node rejects the transaction at broadcast with "insufficient funds for gas * price +
-  // value" when the facilitator's native balance cannot pay for gas. Checked before the payer
-  // balance pattern, which this message would otherwise match. Only this explicit native-gas
-  // message is mapped: "gas required exceeds allowance (N)" from eth_estimateGas can also mean
-  // the node's RPC gas cap, and "insufficient funds for transfer" is not about gas, so neither
-  // establishes the facilitator's balance and both keep their previous classification.
+  // Before the payer-balance patterns. "gas required exceeds allowance" and
+  // "insufficient funds for transfer" are not this code.
   if (/insufficient funds for gas/i.test(msg)) {
     return Errors.ErrFacilitatorInsufficientBalance;
   }
@@ -391,18 +387,8 @@ function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex):
 }
 
 /**
- * Reports whether the relayer's native balance is below what the transfer needs at the
- * signer's fee.
- *
- * Clients that fill `maxFeePerGas` before estimating make the node cap the gas it will try
- * at balance / maxFeePerGas. A transfer that needs more than that cap fails, and an ERC-1271
- * payer whose signature check runs out of gas reverts as an invalid signature. This prices
- * the same calldata with an `eth_estimateGas` that sets no fee cap and compares it with the
- * relayer balance.
- *
- * The check needs `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the signer.
- * They are optional; a signer without them gets `false`. The fee is read now, after the
- * failed broadcast, so it can differ from the fee that broadcast used.
+ * Reports whether the relayer balance is below an uncapped estimate of the transfer gas.
+ * Missing estimate or balance reads return false. The fee sample is after the failed broadcast.
  *
  * @param signer - Facilitator signer that broadcast the transfer
  * @param erc20Address - ERC-20 token contract address

@@ -383,13 +383,8 @@ function pendingFeeMatchesQuote(
 }
 
 /**
- * Client-side EVM implementation of the x402 `clearing` scheme.
- *
- * Signs steady-state dual-epoch payments locally from TLS-verified operator epoch state and
- * version-1 fee rules with zero per-request operator calls. Refreshes state over TLS against the
- * pinned operator on cold start, after idle periods, when cached spendable balance looks low, or
- * on resyncable refusals (`stale_state`, `fee_mismatch`), serializing in-flight payments per
- * deployment and guarding open unresolved authorizations up to a hard cap of 16.
+ * Client for the clearing scheme. Steady state signs from TLS-verified operator state with no operator call.
+ * Refreshes on cold start, idle, low spendable balance, or resyncable refusals, one in-flight payment per deployment.
  */
 export class ClearingEvmScheme implements SchemeNetworkClient {
   readonly scheme = CLEARING_SCHEME;
@@ -729,10 +724,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Builds and signs a dual-epoch `clearing` payment payload.
-   * Signs locally with zero operator calls in steady state; calls the pinned operator over TLS on
-   * cold start, after idle periods, when local spendable balance looks low, or when unresolved
-   * authorizations need reconciliation.
+   * Builds and signs a clearing payment payload.
+   * Steady state is local. TLS refresh runs on cold start, idle, low balance, or unresolved payments.
    *
    * @param x402Version - Protocol version (must be `2`)
    * @param paymentRequirements - Server-advertised payment requirements
