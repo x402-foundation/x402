@@ -152,6 +152,8 @@ JWS signing uses a `did:web` identifier, which means your server must host a DID
 
 JWS supports a wider range of key types than EIP-712 (secp256k1 only), including secp256r1 (EC P-256), Ed25519, and secp256k1 (ES256K). If your infrastructure is enterprise-oriented or Solana-native (Ed25519), JWS lets you use your existing key infrastructure.
 
+The JWS header MUST include `alg` and `kid`, and MAY include an optional `jwk` field carrying the public key inline (per [RFC 7515 §4.1.3](https://www.rfc-editor.org/rfc/rfc7515#section-4.1.3)). When `jwk` is present, verifiers MAY use it directly instead of resolving `kid`. If both are present and `kid` resolves successfully, the two keys MUST match (same JWK thumbprint per [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)); a mismatch causes the artifact to be rejected. Note that `jwk` supplies key material only — it does not establish that the key is authorized to sign for the service. Signer authorization still requires an external source such as a DID document or DNS TXT record (see [Signer Authorization Approaches](#signer-authorization-approaches)).
+
 ### Environment Variables
 
 ```bash
