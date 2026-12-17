@@ -104,9 +104,12 @@ export interface ConsumePaymentStreamParams {
 /** Client operations {@link runPaymentStream} needs. */
 export interface PaymentStreamClient {
   readonly createPaymentPayload: (offer: PaymentRequired) => Promise<PaymentPayload>;
-  readonly onSettleResponse: (
+  readonly onPaymentOutcome: (
     paymentPayload: PaymentPayload,
-    settleResponse: SettleResponse,
+    outcome: {
+      readonly settleResponse?: SettleResponse;
+      readonly paymentRequired?: PaymentRequired;
+    },
   ) => Promise<void>;
   readonly resolveMaxTotal: (maxTotal: Money, requirements: PaymentRequirements) => bigint;
 }
@@ -294,10 +297,12 @@ export async function* parseSSEStream(
 
 /**
  * Consumes a metered stream: yields application events, pays each valid refill offer through
- * `sendRefill`, and hands every in-stream receipt for a known chunk to `client.onSettleResponse`.
+ * `sendRefill`, and reports every payment outcome to `client.onPaymentOutcome` (in-stream
+ * receipts, same-chunk re-offers before signing the retry, and unreceipted payments if the
+ * stream ends or disconnects before `payment-response` arrives).
  *
  * @param params - Stream and limits
- * @param client - Payload creation, receipt handling, and money conversion
+ * @param client - Payload creation, outcome handling, and money conversion
  * @yields Application events
  * @throws PaymentStreamAbortError when an offer changes pinned terms, breaks chunk order, exceeds
  * the attempt cap, or exceeds a spend limit
@@ -314,35 +319,53 @@ export async function* runPaymentStream(
     params.options?.maxChunks,
     maxTotal === undefined ? undefined : client.resolveMaxTotal(maxTotal, requirements),
   );
-  const payloads = new Map<number, PaymentPayload>([[1, initialPayload]]);
-  for await (const frame of parseSSEStream(params.byteStream)) {
-    switch (frame.kind) {
-      case "application":
-        yield frame.event;
-        break;
-      case "payment_required": {
-        const chunk = guard.accept(frame.paymentRequired);
-        const payload = await client.createPaymentPayload(frame.paymentRequired);
-        payloads.set(chunk, payload);
-        sendRefill(payload).catch(() => undefined);
-        break;
-      }
-      case "payment_response": {
-        const { chunk, settlementResponse } = frame.paymentResponse;
-        const payload = payloads.get(chunk);
-        if (payload) {
-          await client.onSettleResponse(payload, settlementResponse);
+  const unreceipted = new Map<number, PaymentPayload>([[1, initialPayload]]);
+  try {
+    for await (const frame of parseSSEStream(params.byteStream)) {
+      switch (frame.kind) {
+        case "application":
+          yield frame.event;
+          break;
+        case "payment_required": {
+          const chunk = guard.accept(frame.paymentRequired);
+          const previous = unreceipted.get(chunk);
+          if (previous) {
+            unreceipted.delete(chunk);
+            await client.onPaymentOutcome(previous, { paymentRequired: frame.paymentRequired });
+          }
+          const payload = await client.createPaymentPayload(frame.paymentRequired);
+          unreceipted.set(chunk, payload);
+          sendRefill(payload).catch(() => undefined);
+          break;
         }
-        break;
+        case "payment_response": {
+          const { chunk, settlementResponse } = frame.paymentResponse;
+          const payload = unreceipted.get(chunk);
+          if (payload) {
+            unreceipted.delete(chunk);
+            await client.onPaymentOutcome(payload, { settleResponse: settlementResponse });
+          }
+          break;
+        }
+        case "stream_end":
+          params.onSummary?.(frame.summary);
+          return;
+        case "unknown_control":
+          break;
+        default: {
+          const exhaustive: never = frame;
+          throw new Error(`[x402] Unhandled stream frame: ${JSON.stringify(exhaustive)}`);
+        }
       }
-      case "stream_end":
-        params.onSummary?.(frame.summary);
-        return;
-      case "unknown_control":
-        break;
-      default: {
-        const exhaustive: never = frame;
-        throw new Error(`[x402] Unhandled stream frame: ${JSON.stringify(exhaustive)}`);
+    }
+  } finally {
+    const remaining = [...unreceipted.values()];
+    unreceipted.clear();
+    for (const payload of remaining) {
+      try {
+        await client.onPaymentOutcome(payload, {});
+      } catch {
+        // Never mask a stream error or abort, and still notify remaining unreceipted chunks.
       }
     }
   }

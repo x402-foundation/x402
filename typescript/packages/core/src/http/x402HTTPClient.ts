@@ -226,7 +226,8 @@ export class x402HTTPClient {
 
   /**
    * Consumes a metered stream: yields application events, pays each valid refill offer through
-   * `sendRefill`, and fires `onPaymentResponse` hooks (v2 only) for every in-stream receipt.
+   * `sendRefill`, and fires `onPaymentResponse` hooks (v2 only) for every in-stream receipt,
+   * same-chunk re-offer (before signing the retry), and unreceipted payment on disconnect or end.
    * Receipts include chunk 1 on `upfront` and `escrow` opens, so callers must not also process
    * the open response's `PAYMENT-RESPONSE` header.
    *
@@ -238,14 +239,15 @@ export class x402HTTPClient {
   consumePaymentStream(params: ConsumePaymentStreamParams): AsyncGenerator<SSEEvent> {
     return runPaymentStream(params, {
       createPaymentPayload: offer => this.client.createPaymentPayload(offer),
-      onSettleResponse: async (paymentPayload, settleResponse) => {
+      onPaymentOutcome: async (paymentPayload, outcome) => {
         if (paymentPayload.x402Version === 1) {
           return;
         }
         await this.client.handlePaymentResponse({
           paymentPayload,
           requirements: paymentPayload.accepted,
-          settleResponse,
+          ...(outcome.settleResponse ? { settleResponse: outcome.settleResponse } : {}),
+          ...(outcome.paymentRequired ? { paymentRequired: outcome.paymentRequired } : {}),
         });
       },
       resolveMaxTotal: (maxTotal, requirements) =>
