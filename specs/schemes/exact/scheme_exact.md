@@ -57,6 +57,13 @@ Each method MUST satisfy:
 
 `transaction-proof` ([`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md)) is a network-agnostic method in this family.
 
+### Nano (`nano:mainnet`)
+
+- **Binding:** [`scheme_exact_nano.md`](./scheme_exact_nano.md) (`scheme: "exact"`, `asset: "XNO"`, `raw` base units `1 XNO = 10^30 raw`, 65-character lowercase `nano_` addresses with Blake2b-40 checksum verification).
+- **Transfer correctness:** Multi-node archival RPC quorum (`>= 2` independent nodes via `block_info`/`blocks_info` with `json_block: true`) verifying `subtype === "send"`, `confirmed === "true"` (cemented ORV finality, zero reorg window), `link_as_account === payTo`, and `BigInt(amount) >= BigInt(requirements.amount)`.
+- **Facilitator safety:** `$0.00` protocol gas and client-signed P2P `state` send blocks eliminate facilitator fee-drain vectors by construction (`ZERO-KEY-GEN`, non-custodial).
+- **Replay & duplicate delivery:** Read-only `/verify` (per x402 v2 §7.1) paired with an atomic cross-process `/settle` deduplication lock keyed by `nano:mainnet:<TX_HASH>` returning `402` (`tx_already_consumed`) on reuse, with optional 60-second bitwise-identical idempotent retry grace.
+
 ## Multi-Payee Splits (Optional)
 
 The `exact` scheme MAY carry an optional `extra.splits` array that distributes a single client payment across the primary recipient (`payTo`) and one or more additional recipients in the same atomic settlement. This enables platform fees, revenue sharing, referral commissions, and fee-payer cost recovery without multiple round-trips or separate transactions.
@@ -71,7 +78,7 @@ The extension is network-agnostic in shape but network-specific in encoding and 
 
 When `extra.splits` is absent or empty, the scheme behaves as a single-payee `exact` payment. Networks that do not implement the extension MUST reject requirements that carry a non-empty `splits` array rather than silently ignoring it (which would misdirect the merchant's expected distribution).
 
-Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5). Other networks MAY specify their own encoding of the same model.
+Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5), and Nano defines multi-block `extra.splits` settlement (`payload.splitTxHashes`) in `scheme_exact_nano.md`. Other networks MAY specify their own encoding of the same model.
 
 ## Version History
 
