@@ -1027,7 +1027,7 @@ Splits are declared by the server in `extra.splits` and must be within the limit
 
 Add `splits` to the route's `extra` config. Each split is an absolute carve-out from the total `amount`; `payTo` receives the remainder.
 
-In the TypeScript, Python and Go SDKs, a split's `amount` also accepts a price (`"$0.05"`, a number, or an asset amount) or a percent of the total (`"10%"`).
+A split's `amount` also accepts a price (`"$0.05"`, a number, or an asset amount) or a percent of the total (`"10%"`).
 
 The server resolves these to base units before building the requirements, so the payload is unchanged. `payTo` keeps the remainder, including any rounding dust, and the splits must leave it a positive amount (for example, percentages summing to 100 or more are rejected).
 
