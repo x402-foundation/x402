@@ -143,7 +143,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
       }
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        void reader.cancel().catch(() => undefined);
         throw new ClearingOperatorError("malformed_response", "operator response body too large", {
           status: response.status,
         });
@@ -262,7 +262,7 @@ async function sendOperatorJson(
 
   // Never follow redirects so signed payment bodies reach only the pinned origin.
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-    await response.body?.cancel().catch(() => undefined);
+    void response.body?.cancel().catch(() => undefined);
     throw new ClearingOperatorError(
       "gateway_error",
       `operator gateway error: HTTP ${response.status}`,
@@ -274,7 +274,7 @@ async function sendOperatorJson(
   const isOk = acceptedStatuses.includes(response.status);
   const refused = response.headers.get(CLEARING_REFUSAL_HEADER)?.trim().toLowerCase() === "true";
   if (!isOk && !refused && !options.parseUnmarkedRefusal) {
-    await response.body?.cancel().catch(() => undefined);
+    void response.body?.cancel().catch(() => undefined);
     throw new ClearingOperatorError(
       "gateway_error",
       `operator gateway error: HTTP ${response.status}`,
