@@ -10,7 +10,6 @@ import type {
 import { findDefaultAsset } from "@x402/evm";
 import type { ClientEvmSigner } from "@x402/evm";
 import {
-  CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_EMPTY_ROOT,
@@ -24,6 +23,7 @@ import { ClearingOperatorClient, fetchClearingDeployment, isValidTimeoutMs } fro
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   buildStateTypedData,
+  canonicalOperatorUrls,
   collectDeployments,
   deploymentId,
   recoverStateSigner,
@@ -47,7 +47,6 @@ import {
   computeClearingFee,
   decodePayRequestPayload,
   isZeroAddress,
-  normalizeOperatorUrl,
   normalizeSignerSignature,
   parseStrictAddress,
 } from "../types";
@@ -477,22 +476,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         throw new Error("clearing client: no deployments");
       }
     } else {
-      const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
-        (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
-      );
-      if (options?.operatorUrl !== undefined && canonicalEntries.length > 1) {
-        throw new Error(
-          "clearing client: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
-        );
-      }
-      const overrideUrl =
-        options?.operatorUrl !== undefined ? normalizeOperatorUrl(options.operatorUrl) : undefined;
-      for (const [network, canonicalUrl] of canonicalEntries) {
-        this.lazyOperatorUrls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
-      }
-      if (this.lazyOperatorUrls.size === 0) {
-        throw new Error("clearing client: no deployments");
-      }
+      this.lazyOperatorUrls = canonicalOperatorUrls(options?.operatorUrl, "clearing client");
     }
 
     this.schemeHooks = {
@@ -568,24 +552,15 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               }
               return;
             }
-            if (isPending && account.pending) {
+            // Re-read pending after verification. A replacement wins; a cleared pending falls back to the captured record.
+            const settled = (isPending && account.pending) || record;
+            if (settled) {
               if (delivered === false) {
                 this.chargedNotServedCount += 1;
               } else {
                 this.paidCount += 1;
               }
-              this.acceptState(
-                account,
-                account.pending,
-                this.selectCountersigned(account.pending, countersigned),
-              );
-            } else if (record) {
-              if (delivered === false) {
-                this.chargedNotServedCount += 1;
-              } else {
-                this.paidCount += 1;
-              }
-              this.acceptState(account, record, this.selectCountersigned(record, countersigned));
+              this.acceptState(account, settled, this.selectCountersigned(settled, countersigned));
             }
             return;
           }
@@ -1110,23 +1085,17 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       message: { ...typedData.message },
     });
 
+    const invalidSignature = "clearing client: the signer's signature does not recover to it";
     let sig: `0x${string}`;
-    try {
-      sig = normalizeSignerSignature(
-        rawSig,
-        "clearing client: the signer's signature does not recover to it",
-      );
-    } catch {
-      throw new Error("clearing client: the signer's signature does not recover to it");
-    }
     let recovered: `0x${string}`;
     try {
+      sig = normalizeSignerSignature(rawSig, invalidSignature);
       recovered = await recoverStateSigner(deployment, state, sig);
     } catch {
-      throw new Error("clearing client: the signer's signature does not recover to it");
+      throw new Error(invalidSignature);
     }
     if (recovered.toLowerCase() !== this.payer.toLowerCase()) {
-      throw new Error("clearing client: the signer's signature does not recover to it");
+      throw new Error(invalidSignature);
     }
     return sig;
   }

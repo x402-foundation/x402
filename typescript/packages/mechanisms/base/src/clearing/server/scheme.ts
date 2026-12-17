@@ -11,7 +11,6 @@ import type {
 } from "@x402/core/types";
 import { findDefaultAsset } from "@x402/evm";
 import {
-  CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_MAX_U64,
   CLEARING_SCHEME,
@@ -20,6 +19,7 @@ import { payRequestDigest } from "../encoding";
 import { fetchClearingDeployment, isValidTimeoutMs } from "../operator";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
+  canonicalOperatorUrls,
   collectDeployments,
   recoverStateSigner,
   resolveClearingDecimals,
@@ -33,7 +33,6 @@ import {
   decodePayRequestPayload,
   isRecord,
   isZeroAddress,
-  normalizeOperatorUrl,
   parseClearingMoneyUnits,
   parseStrictAddress,
   parseU64String,
@@ -160,22 +159,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
         throw new Error("clearing server: no deployments");
       }
     } else {
-      const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
-        (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
-      );
-      if (options?.operatorUrl !== undefined && canonicalEntries.length > 1) {
-        throw new Error(
-          "clearing server: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
-        );
-      }
-      const overrideUrl =
-        options?.operatorUrl !== undefined ? normalizeOperatorUrl(options.operatorUrl) : undefined;
-      for (const [network, canonicalUrl] of canonicalEntries) {
-        this.lazyOperatorUrls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
-      }
-      if (this.lazyOperatorUrls.size === 0) {
-        throw new Error("clearing server: no deployments");
-      }
+      this.lazyOperatorUrls = canonicalOperatorUrls(options?.operatorUrl, "clearing server");
     }
 
     this.schemeHooks = {

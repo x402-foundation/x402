@@ -306,20 +306,39 @@ export function parseEip3009TransferError(error: unknown): string {
   return Errors.ErrTransactionFailed;
 }
 
+type EcdsaTransferArgs = readonly [
+  `0x${string}`,
+  `0x${string}`,
+  bigint,
+  bigint,
+  bigint,
+  `0x${string}`,
+  number,
+  Hex,
+  Hex,
+];
+
+type BytesTransferArgs = readonly [
+  `0x${string}`,
+  `0x${string}`,
+  bigint,
+  bigint,
+  bigint,
+  `0x${string}`,
+  Hex,
+];
+
 /**
- * ABI-encodes the `transferWithAuthorization` call that settle broadcasts, appending
- * `dataSuffix` when present. Builds the same arguments as
- * {@link executeTransferWithAuthorization}.
+ * Builds `transferWithAuthorization` arguments for the ECDSA or bytes overload.
  *
  * @param payload - EIP-3009 transfer authorization payload
- * @param dataSuffix - Optional hex bytes appended after the encoded call
- * @returns Calldata for an `eth_estimateGas` that sets no fee cap
+ * @returns The ABI overload and its arguments
  */
-function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex): Hex {
+function transferWithAuthorizationArgs(
+  payload: ExactEIP3009Payload,
+): { kind: "ecdsa"; args: EcdsaTransferArgs } | { kind: "bytes"; args: BytesTransferArgs } {
   const { signature } = parseErc6492Signature(payload.signature!);
   const signatureLength = signature.startsWith("0x") ? signature.length - 2 : signature.length;
-  const isECDSA = signatureLength === 130;
-
   const auth = payload.authorization;
   const baseArgs = [
     getAddress(auth.from),
@@ -330,31 +349,45 @@ function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex):
     auth.nonce,
   ] as const;
 
-  if (isECDSA) {
+  if (signatureLength === 130) {
     const parsedSig = parseSignature(signature);
-    return appendDataSuffix(
-      encodeFunctionData({
-        abi: eip3009ABI,
-        functionName: "transferWithAuthorization",
-        args: [
-          ...baseArgs,
-          parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
-          parsedSig.r,
-          parsedSig.s,
-        ],
-      }),
-      dataSuffix,
-    );
+    return {
+      kind: "ecdsa",
+      args: [
+        ...baseArgs,
+        parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
+        parsedSig.r,
+        parsedSig.s,
+      ],
+    };
   }
 
-  return appendDataSuffix(
-    encodeFunctionData({
-      abi: eip3009ABI,
-      functionName: "transferWithAuthorization",
-      args: [...baseArgs, signature],
-    }),
-    dataSuffix,
-  );
+  return { kind: "bytes", args: [...baseArgs, signature] };
+}
+
+/**
+ * ABI-encodes the `transferWithAuthorization` call that settle broadcasts, appending
+ * `dataSuffix` when present.
+ *
+ * @param payload - EIP-3009 transfer authorization payload
+ * @param dataSuffix - Optional hex bytes appended after the encoded call
+ * @returns Calldata for an `eth_estimateGas` that sets no fee cap
+ */
+function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex): Hex {
+  const call = transferWithAuthorizationArgs(payload);
+  const data =
+    call.kind === "ecdsa"
+      ? encodeFunctionData({
+          abi: eip3009ABI,
+          functionName: "transferWithAuthorization",
+          args: call.args,
+        })
+      : encodeFunctionData({
+          abi: eip3009ABI,
+          functionName: "transferWithAuthorization",
+          args: call.args,
+        });
+  return appendDataSuffix(data, dataSuffix);
 }
 
 /**
@@ -424,37 +457,12 @@ export async function executeTransferWithAuthorization(
   payload: ExactEIP3009Payload,
   dataSuffix?: Hex,
 ): Promise<Hex> {
-  const { signature } = parseErc6492Signature(payload.signature!);
-  const signatureLength = signature.startsWith("0x") ? signature.length - 2 : signature.length;
-  const isECDSA = signatureLength === 130;
-
-  const auth = payload.authorization;
-  const baseArgs = [
-    getAddress(auth.from),
-    getAddress(auth.to),
-    BigInt(auth.value),
-    BigInt(auth.validAfter),
-    BigInt(auth.validBefore),
-    auth.nonce,
-  ] as const;
-
-  let signatureArgs: readonly unknown[];
-  if (isECDSA) {
-    const parsedSig = parseSignature(signature);
-    signatureArgs = [
-      parsedSig.v !== undefined ? Number(parsedSig.v) : parsedSig.yParity + 27,
-      parsedSig.r,
-      parsedSig.s,
-    ];
-  } else {
-    signatureArgs = [signature];
-  }
-
+  const call = transferWithAuthorizationArgs(payload);
   return signer.writeContract({
     address: erc20Address,
     abi: eip3009ABI,
     functionName: "transferWithAuthorization",
-    args: [...baseArgs, ...signatureArgs],
+    args: call.args,
     dataSuffix,
   });
 }
