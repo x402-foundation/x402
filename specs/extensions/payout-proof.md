@@ -34,11 +34,19 @@ _x402-payto.example.com.  300  IN  TXT  "v=x402payto1; a=0x1234567890AbcdEF12345
 | `d` | with `s` | Issue date, `YYYY-MM-DD` (UTC). Used in the signed message; not an expiry. |
 | `s` | no | Signature over the message in [Signed message](#signed-message), hex with `0x`. |
 | `n` | for non-`0x` | The address's chain family, a CAIP-2 namespace (`solana`, `algorand`, ...). |
+| `c` | no | The payout network, a full CAIP-2 chain ID (`eip155:8453`). Scopes the proof to that one network. |
 
 - **Chain family.** Every new proof for an address that isn't a `0x` address SHOULD carry `n`. Clients infer a
   family in one case only: a `0x` address with 40 hex digits is `eip155`. `n` MUST match `[-a-z0-9]{3,8}`, and a
   record with `n=eip155` whose `a` isn't a `0x` address is `malformed`. Records published before `n` keep their
   earlier behaviour (see [Client verification](#client-verification)).
+- **Network scope.** `c` MUST be a CAIP-2 chain ID: a namespace as for `n`, a colon, and a reference matching
+  `[-_a-zA-Z0-9]{1,32}`. Its namespace is the proof's family; a record whose `c` doesn't parse, or whose `n` names
+  a different family, is `malformed`. A proof with `c` counts only for a quote whose `network` is exactly `c`; for
+  any other quote, including one with no `network`, it is as if not published. A proof without `c` counts across
+  its family, as before. A seller paying out to a contract wallet SHOULD set `c`, one record per network: the same
+  address on another chain of the family can be undeployed, or deployed by someone else, and funds have been lost
+  that way.
 
 - Fields are separated by `;`; keys are case-insensitive; surrounding whitespace is ignored.
 - Clients MUST join a TXT record's character strings before parsing (a signature exceeds 255 bytes).
@@ -73,8 +81,9 @@ exact host of the paid resource:
 ```
 
 - `domain` MUST equal the host the file is served from; the file covers only that host.
-- An entry's `namespace` is its chain family, with the same rules as `n`; an entry with a CAIP-2 `network` but
-  no `namespace` takes the part before the colon.
+- An entry's `network`, a CAIP-2 chain ID, scopes it the same way as `c`. Its `namespace` is the entry's chain
+  family, with the same rules as `n`; without one, the family is the part of `network` before the colon, and a
+  `namespace` that disagrees with `network` makes the entry `malformed`.
 - Clients MUST NOT follow redirects and SHOULD cap the response at 64 KB.
 - **DNS decides when it exists.** If a domain publishes any DNS proof, only DNS addresses count and file entries
   for other addresses are ignored: whoever takes over the web server can rewrite the file and sign it with a
@@ -121,14 +130,21 @@ x402 payout verification
 
 Domain: <domain, lowercase>
 Pay-to: <address, lowercase for 0x addresses>
+Network: <CAIP-2 chain ID>
 Issued: <YYYY-MM-DD>
 ```
+
+The `Network:` line is present only for a network-scoped proof (`c`, or a file entry's `network`), so an
+unscoped proof's message is unchanged.
 
 `<domain>` is the name the proof is published on (the TXT record's owner name without `_x402-payto.`, or the
 file's `domain`).
 
 - **EVM:** EIP-191 `personal_sign`. Valid if `ecrecover` returns the address, or, for a contract wallet,
-  `isValidSignature` (ERC-1271) on the payout network returns `0x1626ba7e`.
+  `isValidSignature` (ERC-1271) on the network the proof names (`c`, or the entry's `network`) returns
+  `0x1626ba7e`. A proof without a network names no chain to check on: clients MUST report a contract wallet's
+  signature on it as `unverifiable`, and MUST NOT check it on the quote's network, which a hijacked server
+  chooses.
 - **Forwarded list:** EIP-191 over `x402 payout forwarding\n\nDomain: <domain>\nIssued: <YYYY-MM-DD>\nForwarded:`
   followed by one address per line, built in this order: lower-case the `0x` addresses (others stay exact), remove
   duplicates, then sort by UTF-8 bytes (checksummed addresses can sort differently, so lower-casing comes first).
@@ -165,7 +181,7 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
 
 | Outcome | When | Client action |
 |---|---|---|
-| `verified` | A proof lists `P`. A verifier that keeps history adds `held` while `P` is inside the hold (see Rotation and the hold for new addresses) | Pay, unless `held`: then SHOULD NOT pay without explicit confirmation. MAY show the level and `Issued` date |
+| `verified` | A proof that counts for the quote lists `P`. A verifier that keeps history adds `held` while `P` is inside the hold (see Rotation and the hold for new addresses) | Pay, unless `held`: then SHOULD NOT pay without explicit confirmation. MAY show the level and `Issued` date |
 | `mismatch` | Proofs in `P`'s chain family exist and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3). A listed address inside the hold is never a `mismatch` | SHOULD NOT pay without explicit confirmation |
 | `forwarded` | `P` isn't one of the host's own addresses but is in its validly signed forwarded list | Normal policy, as for `absent`. MUST NOT be shown as `verified` |
 | `malformed` | An `x402payto1` record or file exists but can't be parsed or names another domain | Decide as if `absent`; MAY report to the seller |
@@ -179,10 +195,20 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
    seller's quote on a chain it hasn't proven reads `absent`, not `mismatch`; a swapped address in a proven family
    is still a `mismatch`.
 
+   **Network scope.** A proof with `c` (or a file entry with `network`) counts only for a quote on that network.
+   On any other network it is as if not published: it doesn't verify `P` there, even though it lists `P`, and it
+   never counts toward a `mismatch` there. A quote whose only proofs are scoped to other networks reads `absent`.
+
    Every result also reports `history`, the verifier's mode: `none` (no record of the domain's earlier
    addresses to consult), `local` (its own record) or `monitor` (a monitor's). `held` only appears with `local`
    or `monitor`, so a consumer comparing two results can tell "the address is in a hold" from "this verifier had
    no history to consult".
+
+   Results that rest on DNS also report `dnssec`: `validated` when every DNS answer the outcome rests on was
+   validated by a DNSSEC-validating resolver (the AD bit, which DNS-over-HTTPS resolvers return), `insecure` when
+   any of them came back unvalidated from such a resolver, and `unknown` when the resolver doesn't say. Like
+   `history`, it changes no outcome: it lets a consumer weigh a `dns` result resting on a signed zone differently
+   from one resting on an unsigned zone.
 
 3. **Caching.** Clients SHOULD cache a domain's proof set for min(record TTL, 24 h). The well-known file has no
    TTL: cache it for at most 24 h, revalidate only with a strong `ETag` (`If-None-Match`), never by date, and
@@ -245,6 +271,11 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
 - **Unproven chain families:** a quote in a family the seller hasn't proven reads `absent`, so an attacker with the
   server can move a route to such a family. Sellers close this by proving every family they quote; verifiers with
   history SHOULD alert when a host starts quoting a new family.
+- **Contract wallets across chains:** an EOA's key controls its address on every chain of the family; a contract
+  wallet's address on another chain can be undeployed, or deployed by someone else. Without `c`, a hijacked server
+  that moves a route to another chain can quote the seller's own proven address and read `verified`. A
+  network-scoped proof reads `absent` there instead, and verifiers with history SHOULD alert when a proven address
+  starts being quoted on a new network.
 - **Replay across domains:** the signed message names the domain.
 - **Lookalike domains:** a proof binds an address to a domain, not to a brand.
 - **Addresses copied from transaction history:** a proof protects a client that checks the quoted `payTo` against
@@ -260,7 +291,10 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   verifiers SHOULD only flag a mismatch for an address that is stable across checks.
 - **Revocation lag:** after a seller removes an address, a client may still match it until its cached copy
   expires (bounded by the TTL and 24 h).
-- **Resolver trust:** clients SHOULD use DNSSEC-validating resolvers or DNS-over-HTTPS to a resolver they trust.
+- **Resolver trust:** clients SHOULD use DNSSEC-validating resolvers or DNS-over-HTTPS to a resolver they trust,
+  and report whether the answers were validated (`dnssec`).
+- **Key custody:** a proof says an address is the seller's, not how its key is kept. The rollback note below
+  handles a key that has leaked; how it is kept before that is outside what any outside check can see.
 - **Rollback:** a wallet signature stays valid after the seller retires that address, so anyone who can write the
   record or the file can restore an old, honestly signed entry, and the most tempting one to restore is an
   address retired because its key leaked. A client that remembers a domain's addresses catches a restore it has
