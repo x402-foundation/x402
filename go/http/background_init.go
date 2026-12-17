@@ -86,6 +86,10 @@ func (i *StartupInitializer) Ensure(ctx context.Context) error {
 	if i == nil || i.done.Load() {
 		return nil
 	}
+	// A caller that is already gone must not start an attempt.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	i.mu.Lock()
 	if i.fatal != nil {
@@ -108,11 +112,12 @@ func (i *StartupInitializer) Ensure(ctx context.Context) error {
 		return ctx.Err()
 	}
 
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	// A later attempt may have succeeded before this caller took the lock.
 	if i.done.Load() {
 		return nil
 	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	if i.fatal != nil {
 		return i.fatal
 	}
@@ -129,6 +134,7 @@ func (i *StartupInitializer) retry(ctx context.Context, attempt chan struct{}) {
 	case IsFatalStartupInitError(err):
 		i.fatal = err
 	case err == nil || i.server.hasRouteFacilitatorSupport():
+		i.err = nil
 		i.done.Store(true)
 	default:
 		i.err = err

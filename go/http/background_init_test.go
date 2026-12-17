@@ -239,3 +239,22 @@ func TestStartupInitializerKeepsFatalRetryError(t *testing.T) {
 		t.Fatalf("expected no retry after a fatal error, got %d /supported calls", got)
 	}
 }
+
+func TestStartupInitializerSkipsRetryWhenContextAlreadyEnded(t *testing.T) {
+	var calls atomic.Int32
+	server := newStartupTestServer(func(ctx context.Context) (x402.SupportedResponse, error) {
+		calls.Add(1)
+		return unavailable(ctx)
+	})
+
+	startup := InitializeOnStart(server, 5*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := startup.Ensure(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected only the startup /supported call, got %d", got)
+	}
+}
