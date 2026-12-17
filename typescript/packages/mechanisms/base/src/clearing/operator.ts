@@ -185,11 +185,7 @@ function parseRefusal(status: number, headers: Headers, text: string): ClearingO
   try {
     parsed = JSON.parse(text);
   } catch {
-    return new ClearingOperatorError(
-      "malformed_response",
-      `operator: malformed refusal body: HTTP ${status}`,
-      { status },
-    );
+    parsed = undefined;
   }
   if (!isRecord(parsed) || !isRecord(parsed.error)) {
     return new ClearingOperatorError(
@@ -260,14 +256,15 @@ async function sendOperatorJson(
     throw new ClearingOperatorError("transport_error", "operator: transport request failed");
   }
 
+  const gatewayError = () =>
+    new ClearingOperatorError("gateway_error", `operator gateway error: HTTP ${response.status}`, {
+      status: response.status,
+    });
+
   // Never follow redirects so signed payment bodies reach only the pinned origin.
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     void response.body?.cancel().catch(() => undefined);
-    throw new ClearingOperatorError(
-      "gateway_error",
-      `operator gateway error: HTTP ${response.status}`,
-      { status: response.status },
-    );
+    throw gatewayError();
   }
 
   const acceptedStatuses = options.acceptedStatuses ?? [200];
@@ -275,22 +272,14 @@ async function sendOperatorJson(
   const refused = response.headers.get(CLEARING_REFUSAL_HEADER)?.trim().toLowerCase() === "true";
   if (!isOk && !refused && !options.parseUnmarkedRefusal) {
     void response.body?.cancel().catch(() => undefined);
-    throw new ClearingOperatorError(
-      "gateway_error",
-      `operator gateway error: HTTP ${response.status}`,
-      { status: response.status },
-    );
+    throw gatewayError();
   }
 
   const text = await readBoundedText(response, CLEARING_MAX_RESPONSE_BYTES);
   if (!isOk) {
     const parsedError = parseRefusal(response.status, response.headers, text);
     if (!refused && parsedError.code === "malformed_response") {
-      throw new ClearingOperatorError(
-        "gateway_error",
-        `operator gateway error: HTTP ${response.status}`,
-        { status: response.status },
-      );
+      throw gatewayError();
     }
     throw parsedError;
   }
