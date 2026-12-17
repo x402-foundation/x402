@@ -59,10 +59,10 @@ Each method MUST satisfy:
 
 ### Nano (`nano:mainnet`)
 
-- **Binding:** [`scheme_exact_nano.md`](./scheme_exact_nano.md) (`scheme: "exact"`, `asset: "XNO"`, `raw` base units `1 XNO = 10^30 raw`, 65-character lowercase `nano_` addresses with Blake2b-40 checksum verification).
-- **Transfer correctness:** Multi-node archival RPC quorum (`>= 2` independent nodes via `block_info`/`blocks_info` with `json_block: true`) verifying `subtype === "send"`, `confirmed === "true"` (cemented ORV finality, zero reorg window), `link_as_account === payTo`, and `BigInt(amount) >= BigInt(requirements.amount)`.
-- **Facilitator safety:** `$0.00` protocol gas and client-signed P2P `state` send blocks eliminate facilitator fee-drain vectors by construction (`ZERO-KEY-GEN`, non-custodial).
-- **Replay & duplicate delivery:** Read-only `/verify` (per x402 v2 §7.1) paired with an atomic cross-process `/settle` deduplication lock keyed by `nano:mainnet:<TX_HASH>` returning `402` (`tx_already_consumed`) on reuse, with optional 60-second bitwise-identical idempotent retry grace.
+- **Binding:** [`scheme_exact_nano.md`](./scheme_exact_nano.md) — Nano (`nano:mainnet`, `nano:beta`) network binding to [`transaction-proof`](./scheme_exact_transaction_proof.md) (`assetTransferMethod: "transaction-proof"`, `paymentFlow: "upfront"`, `asset: "XNO"`, `raw` base units `1 XNO = 10^30 raw`, 65-character lowercase `nano_` addresses with Blake2b-40 checksum verification; supports `signature` via Ed25519-Blake2b-512 and single-use `instrument` modes; `commitment` unsupported).
+- **Transfer correctness:** Multi-node archival RPC quorum (`>= 2` independent continuously operating synced archival nodes via `block_info`/`blocks_info` with `json_block: true`) verifying `subtype === "send"`, `confirmed === "true"` (cemented ORV finality, zero reorg window), `link_as_account === payTo`, `BigInt(amount) >= BigInt(requiredRaw)`, and fail-closed `local_timestamp > 0` within the proof-age window in `signature` mode.
+- **Facilitator safety:** Zero protocol fees and client-broadcast P2P `state` send blocks; the facilitator submits nothing, holds no wallet keys, and pays no network fees.
+- **Replay & duplicate delivery:** Follows [`transaction-proof`](./scheme_exact_transaction_proof.md) (`upfront` flow omitting `/verify`, atomic cross-process `/settle` consumption keys returning `duplicate_settlement` on reuse, permanent key retention in `signature` mode, and `settlement_pending` when uncemented).
 
 ## Multi-Payee Splits (Optional)
 
@@ -78,7 +78,7 @@ The extension is network-agnostic in shape but network-specific in encoding and 
 
 When `extra.splits` is absent or empty, the scheme behaves as a single-payee `exact` payment. Networks that do not implement the extension MUST reject requirements that carry a non-empty `splits` array rather than silently ignoring it (which would misdirect the merchant's expected distribution).
 
-Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5), and Nano defines multi-block `extra.splits` settlement (`payload.splitTxHashes`) in `scheme_exact_nano.md`. Other networks MAY specify their own encoding of the same model.
+Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5), and Nano defines multi-block `extra.splits` settlement (`payload.splitTransactionIds`) in `scheme_exact_nano.md`. Other networks MAY specify their own encoding of the same model.
 
 ## Version History
 

@@ -5,38 +5,46 @@
 - ❌ `v1`
 - ✅ `v2`
 
-**Version Support:** This specification supports the x402 v2 protocol only (`x402Version: 2`), using the core `PaymentRequirements`, `PaymentPayload`, and `SettlementResponse` types defined in [x402-specification-v2.md](../../x402-specification-v2.md).
+This specification targets x402 protocol version 2 (`x402Version: 2`) and uses the core `PaymentRequirements`, `PaymentPayload`, `SettleResponse` (`SettlementResponse`), and `VerifyResponse` types defined in [x402-specification-v2.md](../../x402-specification-v2.md).
 
 ## Supported Networks
 
 This specification uses [CAIP-2](https://chainagnostic.org/CAIPs/caip-2)-formatted identifiers under the `nano` namespace:
 
-- `nano:mainnet` — Nano mainnet (canonical production network)
-- `nano:beta` — Nano beta network (optional, for testing)
+- `nano:mainnet` — Nano mainnet (production network)
+- `nano:beta` — Nano beta network (testing)
 
-Wire messages MUST use a concrete network identifier above.
+Wire messages MUST use one of these concrete network identifiers.
 
 ## Summary
 
-The `exact` scheme on Nano transfers a specific amount of native Nano (`XNO`) directly peer-to-peer from the client to the resource server's recipient (`payTo`) using a feeless Nano `state` send block confirmed by Open Representative Voting (ORV). Once cemented by ORV quorum (~350ms typical latency), a Nano send block has deterministic finality with zero reorganization window and `$0.00` protocol gas.
+The `exact` scheme on Nano is Nano's network binding to the [`transaction-proof`](./scheme_exact_transaction_proof.md) asset transfer method (`extra.assetTransferMethod: "transaction-proof"`, `extra.paymentFlow: "upfront"`), belonging to the **client-submitted (payment proof)** family of [`scheme_exact.md`](./scheme_exact.md#client-submitted-payment-proof).
 
-### Asset Transfer Method Family and Invariants
+The client broadcasts a feeless peer-to-peer Nano `state` send block transferring native Nano (`XNO`) directly to `payTo`, then presents its block hash under the `signature` or `instrument` binding mode. Once cemented by Open Representative Voting (ORV), a Nano send block has deterministic finality with zero reorganization window. The facilitator submits no transaction, holds no wallet keys, and pays no network fees.
 
-This mechanism belongs to the **client-submitted (payment proof)** family defined in [`scheme_exact.md`](./scheme_exact.md#client-submitted-payment-proof). Its default `assetTransferMethod` is `"state-send-proof"` (MAY be omitted from `extra`) and its `paymentFlow` is `"upfront"` (the client broadcasts the feeless `state` send block and presents its confirmed `txHash`; `/settle` validates and atomically claims the proof before resource execution). Facilitators MAY also expose a strictly read-only `/verify` endpoint per [x402 v2 §7.1](../../x402-specification-v2.md) for pre-flight validation without mutating replay state.
+Per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#network-bindings), this document defines only the Nano network binding and Nano's optional multi-payee split extension ([`extra.splits`](#multi-payee-splits-optional)). It does not redefine base payload shapes, binding objects, request-binding profiles (`http:1` / `mcp:1`), settle ordering, consumption key formats, or canonical error codes; implementations MUST follow [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md) for all shared rules.
 
-This binding satisfies all four [`scheme_exact.md`](./scheme_exact.md) invariants:
+Because `transaction-proof` uses the `upfront` payment flow, resource servers MUST invoke `/settle` directly and MUST NOT invoke `/verify` to authorize resource execution ([`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#payment-flow), [x402 v2 §6.1](../../x402-specification-v2.md#61-asset-transfer-methods-and-payment-flow-models), [§7.1](../../x402-specification-v2.md#71-post-verify)). Where a facilitator optionally exposes a read-only `/verify` endpoint for diagnostics or pre-flight inspection, `/verify` MUST follow the distinct `VerifyResponse` rules in [Facilitator `/settle` and Optional Read-Only `/verify`](#facilitator-settle-and-optional-read-only-verify).
 
-- **Transfer correctness:** Facilitators MUST verify every payment against a multi-node archival RPC quorum (`>= 2` independent archival Nano nodes via `block_info` or `blocks_info` with `"json_block": "true"`), requiring `subtype === "send"`, `confirmed === "true"` (cemented ORV quorum, zero reorg window), `contents.link_as_account === payTo`, and `BigInt(amount) >= BigInt(requirements.amount)` (and exact per-leg verification when `extra.splits` is present).
-- **Facilitator safety:** Nano transactions carry `$0.00` protocol fees and are signed and broadcast directly by the client peer-to-peer. The facilitator holds no wallet keys, performs zero key generation (`ZERO-KEY-GEN`), never sponsors gas, never custodies funds, and cannot redirect value—eliminating facilitator fee-drain vectors by construction.
-- **Replay protection:** Because Nano has no on-chain "consumed for HTTP request" flag, `/settle` MUST enforce an atomic, restart-durable cross-process deduplication lock keyed by `<network>:<TX_HASH>` (e.g., `nano:mainnet:<TX_HASH>`). Any reuse of a consumed hash MUST fail with HTTP `402` (`tx_already_consumed` / `duplicate_settlement`).
-- **Duplicate delivery:** Of two concurrent `/settle` presentations referencing the same `<network>:<TX_HASH>`, the atomic insert guarantees at most one succeeds. Facilitators MAY optionally provide a 60-second bitwise-identical idempotent retry grace window to recover from transient network drops between settlement and response delivery (see [Settlement](#settlement)).
+## Network Binding
 
-## Identifiers and Primitives
+This section defines the Nano bindings required by [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#network-bindings).
 
-- **`scheme`:** MUST be `"exact"`.
-- **`network`:** MUST be `"nano:mainnet"` (or `"nano:beta"` for testing).
-- **`asset`:** MUST be `"XNO"`.
-- **Base unit (`raw`):** `1 XNO = 10^30 raw`. Every `amount` on the wire MUST be a canonical base-10 positive integer string matching `^[1-9][0-9]*$` (no sign, decimal point, exponent, separator, or leading zero). Because Nano's maximum supply (`~1.33248297 × 10^38 raw`) exceeds IEEE-754 double precision (`2^53 - 1`), implementations MUST parse, sum, subtract, and compare all `raw` amounts using arbitrary-precision integers (`BigInt` or unsigned 128-bit integers), NEVER floating-point numbers.
+### Canonical Encodings
+
+| Value | Canonical Encoding |
+| --- | --- |
+| `transactionId` | 32-byte Nano block hash encoded as 64 uppercase hexadecimal characters (`^[0-9A-F]{64}$`) without `0x` prefix. The all-zeros hash (`0000000000000000000000000000000000000000000000000000000000000000`) MUST be rejected. |
+| `payer`, `payTo` (and `splits[].payTo`) | 65-character lowercase Nano address matching `^nano_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$` that passes 5-byte Blake2b-40 checksum verification below. Legacy `xrb_` prefixes and uppercase characters MUST be rejected. |
+| `asset` | `"XNO"` (exact uppercase ASCII string; Nano carries only its native asset). |
+| `amount` | Base-10 positive integer string in `raw` (`1 XNO = 10^30 raw`), matching `^[1-9][0-9]*$` (no sign, decimal point, exponent, separator, or leading zero). |
+| `depositMemo` | Not supported on Nano. `extra.depositMemo` MUST be rejected if present. |
+
+Wire messages MUST use these canonical encodings directly in `PaymentRequirements`, `PaymentPayload`, binding objects, and consumption keys.
+
+#### `raw` Arbitrary-Precision Arithmetic
+
+Nano's maximum supply (`~1.33248297 × 10^38 raw`) exceeds IEEE-754 double precision (`2^53 - 1`). All roles MUST parse, sum, subtract, and compare `raw` amounts using arbitrary-precision integers (or unsigned 128-bit integers), NEVER floating-point numbers.
 
 | Human Amount | Wire `amount` (`raw`) |
 | --- | --- |
@@ -44,33 +52,104 @@ This binding satisfies all four [`scheme_exact.md`](./scheme_exact.md) invariant
 | `0.001 XNO` | `"1000000000000000000000000000"` |
 | `1 XNO` | `"1000000000000000000000000000000"` |
 
-- **Account address (`payTo`, `payer`, `splits[].payTo`):** MUST be a 65-character lowercase Nano address matching:
+#### Nano Address Blake2b-40 Checksum Verification
 
-```text
-^nano_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$
+Beyond syntax matching, every role MUST verify the mandatory 5-byte **Blake2b-40** checksum of every Nano address (`payTo`, `payer`, and `splits[].payTo`):
+
+1. Decode the 52 Nano-base32 characters following `nano_` (alphabet `13456789abcdefghijkmnopqrstuwxyz`, 260 bits total). Require the 4 leading padding bits to be zero and extract the remaining 256 bits as the 32-byte Ed25519 public key `A`.
+2. Compute `checksum = BLAKE2b-40(A)` (unkeyed 5-byte [RFC 7693](https://www.rfc-editor.org/rfc/rfc7693.html) BLAKE2b digest) and reverse its byte order.
+3. Encode the reversed 5 bytes into 8 Nano-base32 characters and require exact byte-for-byte equality with the final 8 characters of the address.
+
+### Supported Binding Modes
+
+This Nano binding supports **`signature`** (default) and **`instrument`**. Facilitators advertise supported modes in `/supported` under `kinds[].extra["transaction-proof"].bindingModes` as a non-empty subset of `["signature", "instrument"]`.
+
+- **`signature` (default when `extra.bindingMode` is omitted):** Supported. Usable with static `402` responses and a shared `payTo`. The debited account (`block_account` on the confirmed send block) signs the `UTF8(JCS(binding))` bytes from [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#1-signature-default) using Nano's Ed25519-Blake2b-512 primitive ([Signature](#signature)).
+- **`instrument`:** Supported for **single-use `payTo` addresses only**. Per-request unique `payTo` addresses bind the payment directly, allowing plain transfers including custodial or exchange withdrawals. Shared `payTo` with `extra.depositMemo` is NOT supported because Nano `state` blocks carry no memo or destination tag. Per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#3-instrument), every `instrument` challenge MUST also carry an off-chain presenter credential in `PaymentRequirements.extra` binding the single-use `payTo` (and any split `payTo` addresses) to the payment terms and an expiry; this document defines no `payTo`-allocation protocol or credential format, so `instrument` mode on Nano is usable with a challenge-allocation specification that defines them.
+- **`commitment`:** **Unsupported on `nano:*` and MUST be rejected** with `invalid_exact_transaction_proof_binding_mode`. Nano universal `state` send blocks have a fixed schema (`account`, `previous`, `representative`, `balance`, `link`, `signature`, `work`) and provide no free 32-byte memo, calldata, or payload carrier for a commitment.
+
+### Signature
+
+In `signature` mode, `payload.signature` MUST be a 64-byte signature encoded as 128 uppercase hexadecimal characters (`^[0-9A-F]{128}$`) without `0x` prefix, produced by `payload.payer` over the exact `bindingBytes = UTF8(JCS(binding))` defined in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#1-signature-default) (with no byte-order mark or trailing newline).
+
+Nano accounts use **Ed25519-Blake2b-512** (Twisted Edwards curve Edwards25519 per [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032.html), substituting unkeyed 64-byte **BLAKE2b-512** per [RFC 7693](https://www.rfc-editor.org/rfc/rfc7693.html) for SHA-512 in every hash operation). Implementers MUST NOT use standard SHA-512 Ed25519 verification routines, which will fail for Nano keys and signatures.
+
+- **Signing (`sk`, 32-byte private key; `M = bindingBytes`):**
+  1. Compute `h = BLAKE2b-512(sk)` (64 bytes). Clamp the lower 32 bytes (`h[0] &= 248`, `h[31] &= 127`, `h[31] |= 64`) to form little-endian scalar `a`, compute compressed public key `A = [a]B` (32 bytes), and set `prefix = h[32..63]`.
+  2. Compute `r = BLAKE2b-512(prefix || M) mod L` (64-byte digest interpreted as little-endian unsigned integer modulo curve order `L = 2^252 + 27742317777372353535851937790883648493`), and `R = [r]B` (32 bytes).
+  3. Compute `k = BLAKE2b-512(R || A || M) mod L` (little-endian).
+  4. Compute `S = (r + k * a) mod L` (32-byte little-endian). Output `R || S` as 128 uppercase hex characters.
+- **Verification (`payload.payer`, `M = bindingBytes`, `payload.signature`):**
+  1. Validate `payload.payer` syntax and Blake2b-40 checksum, and extract its 32-byte compressed public key `A`.
+  2. Decode `payload.signature` into 32-byte `R` and 32-byte little-endian integer `S`. Reject if `S >= L` (prevents malleability) or if either `A` or `R` fails canonical Edwards25519 point decoding ([RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.7)).
+  3. Compute `k = BLAKE2b-512(R || A || M) mod L` (little-endian).
+  4. Accept if and only if `[8][S]B == [8]R + [8][k]A` (or strict `[S]B == R + [k]A`). Otherwise reject with `invalid_exact_transaction_proof_signature`.
+
+Because `M = UTF8(JCS(binding))` is always strictly longer than 32 bytes and carries `"domain":"x402:exact:transaction-proof:1"`, a `transaction-proof` signature cannot collide with or be replayed as a Nano block signature (which signs a 32-byte BLAKE2b-256 block hash).
+
+### Transfer Identification and Archival RPC Quorum
+
+Nano has no smart-contract revert status: a valid `state` send block debits `block_account` and credits `contents.link_as_account` atomically upon ORV confirmation. Facilitators MUST query a quorum of **`>= 2` independent, continuously operating, synced archival Nano RPC nodes** using `block_info` (single payee) or `blocks_info` (with `extra.splits`) with `"json_block": "true"` (and `"include_not_found": "true"` when using `blocks_info` to distinguish missing hashes cleanly).
+
+Let `expectedPayTo` and `expectedPrimaryRaw` be derived from `paymentRequirements` in `signature` mode (or from `accepted` verified against the off-chain credential in `instrument` mode), with `expectedPrimaryRaw = BigInt(amount) - sum(BigInt(splits[].amount))` when `extra.splits` is present or `BigInt(amount)` otherwise.
+
+Evaluated across the queried archival RPC quorum for `payload.transactionId` (and every hash in `payload.splitTransactionIds` when `extra.splits` is present):
+
+1. **Quorum unavailable or field disagreement:** If fewer than `2` independent archival nodes return a well-formed RPC response (network timeout, transport failure, or RPC error other than block-not-found), or if responding nodes observe the block but disagree on `subtype`, `contents.link_as_account`, `amount`, or `block_account`, the facilitator MUST fail closed with `unexpected_settle_error` on `/settle` (or `unexpected_verify_error` on optional read-only `/verify`). **Zero consumption keys may be claimed.**
+2. **`"Block not found"` across quorum nodes:** If at least `2` independent archival nodes report `payload.transactionId` (or any hash in `payload.splitTransactionIds`) as unknown — `{"error": "Block not found"}` on `block_info`, or `{"error": "Block not found"}`, `{"error": "Blocks not found"}`, a missing entry in `"blocks"`, or an entry in `"blocks_not_found"` on `blocks_info` — the facilitator MUST return `invalid_exact_transaction_proof_transaction_not_found` (per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#error-codes)). **Zero consumption keys may be claimed or consumed.** The client MAY retry with the same payload once propagation completes.
+3. **Observed but not yet ORV-cemented on quorum:** If at least one healthy archival node observes the block(s) without contradicting any other node on observed fields, but fewer than `2` independent archival nodes report `confirmed === "true"` for every required hash (including `confirmed === "false"` across quorum, or mixed propagation where one node observes the block while another still returns `{"error": "Block not found"}`), the facilitator MUST return `settlement_pending` (with `transaction` set to `payload.transactionId` and `network` set to `paymentRequirements.network` on `/settle`). **Zero consumption keys may be claimed or consumed.** The client SHOULD retry with the same payload without broadcasting another transfer.
+4. **Quorum cemented (`confirmed === "true"` on `>= 2` independent archival nodes):** Verify all of the following for the primary block:
+   - `subtype === "send"` (otherwise `invalid_exact_transaction_proof_transfer_mismatch`).
+   - `contents.link_as_account === expectedPayTo` (otherwise `invalid_exact_transaction_proof_transfer_mismatch`).
+   - `block.block_account` is a valid 65-character Blake2b-40 `nano_` address. In `signature` mode, `block.block_account === payload.payer` MUST hold (otherwise `invalid_exact_transaction_proof_transfer_mismatch`). In `instrument` mode, `block.block_account` is reported as `payer` in `SettleResponse`.
+   - `BigInt(block.amount) >= expectedPrimaryRaw` (otherwise `invalid_exact_transaction_proof_insufficient_amount`).
+   - When `extra.splits` is present, every split block MUST additionally satisfy [Multi-Payee Splits](#multi-payee-splits-optional).
+
+### Finality and Proof Age
+
+- **Finality event:** A Nano send block is final when `>= 2` independent, continuously operating, synced archival Nano RPC nodes report `confirmed === "true"` (cemented ORV election, zero reorganization window). Confirmation is independent of whether the recipient has published a corresponding `receive` block.
+- **Proof age bound (`signature` mode, fail-closed on `local_timestamp === "0"`):** Nano `state` blocks carry no on-chain consensus timestamp; `local_timestamp` in `block_info` / `blocks_info` records only when a node locally observed the block (and historical blocks acquired via ledger bootstrap return `"0"` or omit the field). Accordingly, facilitators enforcing the proof age bound (`now <= blockTime + maxTimeoutSeconds + skew`, with default `skew = 60` seconds per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#replay-and-retention)) MUST enforce all of the following on `payload.transactionId` (and every hash in `payload.splitTransactionIds` when `extra.splits` is present):
+  1. Every counting quorum node (`>= 2` independent, continuously operating, synced archival nodes) MUST return `local_timestamp` as a canonical positive base-10 integer string (`^[1-9][0-9]*$`, Unix epoch seconds `> 0`).
+  2. Any node returning `local_timestamp === "0"`, omitting `local_timestamp`, or returning a non-positive or malformed value CANNOT establish block age and MUST fail closed (it is excluded from the counting quorum; if fewer than `2` counting quorum nodes remain with positive `local_timestamp > 0`, reject with `invalid_exact_transaction_proof_expired`).
+  3. Define `blockTime = min(local_timestamp)` across the counting quorum nodes (so a lagging or recently restarted node cannot extend an expired block's window). Require `now <= blockTime + maxTimeoutSeconds + skew`, failing with `invalid_exact_transaction_proof_expired` if any counting quorum node reports a timestamp outside the window.
+- **Proof age in `instrument` mode:** Presentation is bounded by the off-chain presenter credential's expiry per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#replay-and-retention) rather than `local_timestamp`.
+
+### Account Requirements
+
+- **Payer:** MUST hold an opened Nano account with sufficient confirmed `XNO` balance (`>= amount`). Proof-of-work is computed by the client or a work peer; no monetary transaction fee is charged.
+- **`payTo` (and `splits[].payTo`):** MAY be unopened accounts. Nano's block-lattice cements `send` blocks independently of recipient `receive` blocks. In `signature` mode, `payTo` MUST receive `XNO` only through `transaction-proof` and MUST be served by a single facilitator (or facilitators sharing one consumption store), per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#resource-server). In `instrument` mode, `payTo` (and every `splits[].payTo`, if used) MUST be a fresh single-use address allocated per challenge.
+- **Facilitator:** Requires `>= 2` independent, continuously operating, synced archival Nano RPC nodes and a shared restart-durable consumption store. The facilitator holds no wallet keys, submits no transactions, and spends no funds.
+
+## `/supported`, `PaymentRequirements`, and `PaymentPayload`
+
+### Facilitator `/supported` Advertisement
+
+Facilitators advertise Nano `transaction-proof` support in `/supported` under `kinds[].extra["transaction-proof"]` (per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#paymentrequirements)) and optional split support via `kinds[].extra.maxSplits` (per [`scheme_exact.md`](./scheme_exact.md#multi-payee-splits-optional)):
+
+```json
+{
+  "x402Version": 2,
+  "scheme": "exact",
+  "network": "nano:mainnet",
+  "extra": {
+    "maxSplits": 4,
+    "transaction-proof": {
+      "bindingModes": ["signature", "instrument"],
+      "maxTimeoutSeconds": 900
+    }
+  }
+}
 ```
 
-  Legacy `xrb_` prefixes and uppercase characters MUST be rejected. Beyond syntax matching, every role MUST verify the mandatory 5-byte **Blake2b-40 checksum**:
-  1. Decode the 52 Nano-base32 characters after `nano_` (alphabet `13456789abcdefghijkmnopqrstuwxyz`, 260 bits total with 4 leading zero padding bits) into the 32-byte Ed25519 public key.
-  2. Compute `checksum = BLAKE2b-40(publicKey)` (5-byte digest) and reverse its byte order.
-  3. Encode the reversed 5 bytes into 8 Nano-base32 characters and require exact byte-for-byte equality with the final 8 characters of the address.
+- `extra["transaction-proof"].bindingModes` (required): Non-empty subset of `["signature", "instrument"]`.
+- `extra["transaction-proof"].maxTimeoutSeconds` (required when `"signature"` is in `bindingModes`): Positive integer setting the proof age bound in seconds. Resource servers MUST copy this value verbatim into `PaymentRequirements.maxTimeoutSeconds` in `signature` mode.
+- `extra.maxSplits` (optional): Non-negative integer bounding the length of `PaymentRequirements.extra.splits`. **Absent means `0`**: facilitators not advertising `maxSplits > 0` MUST reject requirements carrying a non-empty `extra.splits` array with `split_count_exceeded`. Resource servers MUST NOT exceed the advertised `maxSplits`.
 
-- **Transaction hash (`txHash`):** MUST be a 64-character uppercase hexadecimal string matching `^[0-9A-F]{64}$`. The all-zeros hash (`0000000000000000000000000000000000000000000000000000000000000000`) MUST be rejected.
+### `PaymentRequirements`
 
-## Protocol Sequencing
+Nano uses the standard [`transaction-proof` `PaymentRequirements`](./scheme_exact_transaction_proof.md#paymentrequirements) fields (`extra.assetTransferMethod: "transaction-proof"`, `extra.paymentFlow: "upfront"`, optional `extra.bindingMode` defaulting to `"signature"`, optional `extra.requestBindingProfile` / `extra.requestBindingParams` / `extra.requestHash`, and `maxTimeoutSeconds`). Nano defines no custom quote-identifier or expiry `extra` fields: request binding uses `extra.requestBindingProfile` / `extra.requestBindingParams` / `extra.requestHash`, and presentation expiry uses `maxTimeoutSeconds` (`signature` mode) or the challenge's off-chain presenter credential (`instrument` mode). The only additional `extra` field defined by this binding is optional [`extra.splits`](#multi-payee-splits-optional).
 
-1. **Client** requests a protected resource from the **Resource Server**.
-2. **Resource Server** returns `HTTP 402 Payment Required` carrying `PaymentRequirements` (`scheme: "exact"`, `network: "nano:mainnet"`, `asset: "XNO"`, `amount` in `raw`, `payTo`, `maxTimeoutSeconds`, and optional `extra` fields including `extra.splits` or a server-signed quote identifier).
-3. **Client** validates `PaymentRequirements` (syntax, Blake2b-40 checksum on `payTo` and any `splits[].payTo`, `BigInt(amount) > 0n`, and split sum invariants) and evaluates its local **`AGENT_BUDGET_GUARDRAIL`** spend policy before authorizing any outflow.
-4. **Client** builds a feeless Nano `state` send block debiting its account by `amount` (or primary remainder plus one distinct `state` send block per split leg when `extra.splits` is present), signs locally with its Ed25519/Blake2b key, attaches proof-of-work (computed locally or via a work peer), and broadcasts the block(s) to the Nano network until ORV confirms them.
-5. **Client** retries the resource request with the `PAYMENT-SIGNATURE` header containing a base64-encoded v2 `PaymentPayload` with `payload.txHash` (and `payload.splitTxHashes` when `extra.splits` is present).
-6. **Optional read-only `/verify` (x402 v2 §7.1):** The **Resource Server** MAY submit the payload and its authoritative `paymentRequirements` to the **Facilitator's** `/verify` endpoint for pre-flight validation. `/verify` MUST be strictly read-only and MUST NOT reserve, claim, or mutate replay state.
-7. **Atomic `/settle`:** The **Resource Server** submits the payload and its authoritative `paymentRequirements` to the **Facilitator's** `/settle` endpoint. The facilitator independently re-runs every verification check against the archival RPC quorum and atomically claims the canonical consumption key `<network>:<TX_HASH>` (and all split leg keys) in a restart-durable store.
-8. **Resource Server** executes the protected request only after `/settle` returns `success: true`, and returns the resource response with the base64-encoded `PAYMENT-RESPONSE` header.
-
-## `PaymentRequirements` for `exact`
-
-Standard v2 `PaymentRequirements` with Nano parameters:
+Example (`signature` mode with `http:1` request binding; `extra.bindingMode` omitted and defaults to `"signature"`):
 
 ```json
 {
@@ -81,77 +160,27 @@ Standard v2 `PaymentRequirements` with Nano parameters:
   "payTo": "nano_16aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46ajbtsyew7c",
   "maxTimeoutSeconds": 900,
   "extra": {
-    "assetTransferMethod": "state-send-proof",
-    "paymentFlow": "upfront"
-  }
-}
-```
-
-### Field Descriptions
-
-- `scheme`: MUST be `"exact"`.
-- `network`: MUST be `"nano:mainnet"` or `"nano:beta"`.
-- `amount`: Required total payment in `raw` (`^[1-9][0-9]*$`, evaluated via `BigInt`).
-- `asset`: MUST be `"XNO"`.
-- `payTo`: Recipient's 65-character lowercase `nano_` address passing Blake2b-40 checksum verification.
-- `maxTimeoutSeconds`: Positive integer bounding how old a confirmed send block's local confirmation timestamp (or issued quote expiry) may be at settlement time.
-- `extra.assetTransferMethod` (optional): Defaults to `"state-send-proof"`. If present, MUST be `"state-send-proof"`.
-- `extra.paymentFlow`: MUST be `"upfront"`.
-- `extra.quoteId` / `extra.expiresAt` (optional): Server-issued challenge binding identifier and ISO-8601 expiry used to bind a payment quote to its price lock.
-- `extra.splits` (optional): Array of additional recipient legs (see [Multi-Payee Splits](#multi-payee-splits-optional)).
-
-### Facilitator `/supported` Advertisement
-
-Facilitators MUST advertise Nano support and capability limits in `/supported`:
-
-```json
-{
-  "x402Version": 2,
-  "scheme": "exact",
-  "network": "nano:mainnet",
-  "extra": {
-    "assetTransferMethod": "state-send-proof",
+    "assetTransferMethod": "transaction-proof",
     "paymentFlow": "upfront",
-    "quorumNodes": 2,
-    "maxSplits": 4,
-    "maxTimeoutSeconds": 900
+    "requestBindingProfile": "http:1",
+    "requestBindingParams": { "headers": [] },
+    "requestHash": "0728d95cc572f28747725dbbb951cb49139051c4599e6e7dd3ddcd5d98488fa1"
   }
 }
 ```
 
-- `quorumNodes`: Minimum number of independent archival Nano RPC nodes required to agree on block confirmation (`>= 2`).
-- `maxSplits`: Maximum number of `extra.splits` entries accepted (`0` when absent; facilitators that do not advertise `maxSplits > 0` MUST reject requirements containing a non-empty `extra.splits` array).
-- `maxTimeoutSeconds`: Maximum accepted proof age / quote validity window in seconds.
+### `PaymentPayload`
 
-## PaymentPayload `payload` Field
+Base `PaymentPayload.payload` shapes are defined in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#paymentpayload) (`{ "transactionId", "payer", "signature" }` in `signature` mode; `{ "transactionId" }` in `instrument` mode). When `extra.splits` is present and non-empty, `payload` additionally carries `splitTransactionIds` (see [Multi-Payee Splits](#multi-payee-splits-optional)).
 
-For single-payee payments, `PaymentPayload.payload` MUST contain:
-
-```json
-{
-  "txHash": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890"
-}
-```
-
-When `extra.splits` is present and non-empty, `payload` MUST also include `splitTxHashes` containing one distinct 64-character uppercase hex send block hash per split leg:
-
-```json
-{
-  "txHash": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890",
-  "splitTxHashes": [
-    "B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1"
-  ]
-}
-```
-
-Full v2 `PaymentPayload` object:
+Example (`signature` mode, matching the [Test Vector](#test-vector)):
 
 ```json
 {
   "x402Version": 2,
   "resource": {
-    "url": "https://api.example.com/resource",
-    "description": "Access to protected resource",
+    "url": "https://api.example.com/premium-data",
+    "description": "Access to premium market data",
     "mimeType": "application/json"
   },
   "accepted": {
@@ -162,76 +191,110 @@ Full v2 `PaymentPayload` object:
     "payTo": "nano_16aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46ajbtsyew7c",
     "maxTimeoutSeconds": 900,
     "extra": {
-      "assetTransferMethod": "state-send-proof",
-      "paymentFlow": "upfront"
+      "assetTransferMethod": "transaction-proof",
+      "paymentFlow": "upfront",
+      "requestBindingProfile": "http:1",
+      "requestBindingParams": { "headers": [] },
+      "requestHash": "0728d95cc572f28747725dbbb951cb49139051c4599e6e7dd3ddcd5d98488fa1"
     }
   },
   "payload": {
-    "txHash": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890"
+    "transactionId": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890",
+    "payer": "nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951",
+    "signature": "2B0B05F7F345DF51F78BD132D2CE67E5A73EBF8319B531B8F9435585DE4CD873EE0197E8E595DEFB47085FD9F81F3171566BBBFD699FBF8284B5C7E802AE7D04"
   }
 }
 ```
 
-## Verification
+## Facilitator `/settle` and Optional Read-Only `/verify`
 
-Facilitators MUST enforce every check below during read-only `/verify` and independently before claiming the consumption key during `/settle`. The facilitator MUST treat `PaymentPayload` and `accepted` as untrusted and validate against the resource server's authoritative `paymentRequirements`.
+### `/settle` Execution and Nano-Specific Rules
 
-Per [x402 v2 §7.1](../../x402-specification-v2.md), **`/verify` MUST be strictly read-only**: it checks whether `<network>:<TX_HASH>` is already consumed, but MUST NOT write to, lock, or mutate the replay store.
+`/settle` MUST execute steps 1–6 of [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#facilitator-settle) in order, treating `PaymentPayload` and `accepted` as untrusted and never writing to the consumption store before step 5:
 
-1. **Protocol version and scheme:** `x402Version` MUST be `2`; `requirements.scheme` and `accepted.scheme` MUST both be `"exact"`.
-2. **Network and asset:** `requirements.network` and `accepted.network` MUST match and be a supported concrete Nano network (`nano:mainnet` or `nano:beta`). `requirements.asset` and `accepted.asset` MUST both be `"XNO"`.
-3. **Flow and requirements parity:** Resolved `assetTransferMethod` MUST be `"state-send-proof"` and `paymentFlow` MUST be `"upfront"`. `accepted.payTo` MUST equal `requirements.payTo` and `accepted.amount` MUST equal `requirements.amount`.
-4. **Address validation:** `requirements.payTo` (and every `splits[].payTo` when present) MUST match `^nano_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$` and pass 5-byte Blake2b-40 checksum verification.
-5. **Amount validation:** `requirements.amount` (and every `splits[].amount`) MUST match `^[1-9][0-9]*$` and parse via `BigInt` strictly greater than `0n`.
-6. **Hash format:** `payload.txHash` (and every entry in `payload.splitTxHashes`) MUST match `^[0-9A-F]{64}$` and MUST NOT be the all-zeros hash.
-7. **Replay status check (read-only on `/verify`):** Check the shared consumption store for `<network>:<TX_HASH>` (and every split key). If already consumed (and not eligible for the optional idempotent retry grace window), fail with `tx_already_consumed`.
-8. **Multi-node archival RPC quorum (`>= 2` independent nodes):** Query at least two independent archival Nano RPC nodes using `block_info` (single payee) or `blocks_info` (multi-payee splits) with `"json_block": "true"`.
-   - If fewer than `quorumNodes` (`>= 2`) independent nodes respond or nodes disagree on `subtype`, `confirmed`, `link_as_account`, `amount`, or `block_account`, fail closed with `invalid_exact_nano_quorum_unavailable`.
-   - If the block exists on quorum nodes with `confirmed !== "true"`, do NOT consume the key; return `settlement_pending` so the client may retry once ORV cementing completes.
-   - Require `subtype === "send"`.
-   - Require `confirmed === "true"` (cemented ORV election, zero reorg window).
-   - Require `contents.link_as_account === requirements.payTo`.
-   - Require `BigInt(block.amount) >= BigInt(requiredPrimaryRaw)` (where `requiredPrimaryRaw` equals `BigInt(requirements.amount)` for single-payee, or `BigInt(requirements.amount) - sum(BigInt(split.amount))` when `extra.splits` is present).
-   - Verify `block.local_timestamp` (when non-zero on archival nodes) is within the facilitator's proof age bound (`maxTimeoutSeconds` plus clock-skew allowance, default `60` seconds).
-   - Extract `block.block_account` (validated via Blake2b-40) as `payer`.
-9. **Split leg checks (when `extra.splits` is present):** Enforce every rule in [Multi-Payee Splits](#multi-payee-splits-optional).
+1. **Structure (step 1):** In addition to all `transaction-proof` step 1 checks:
+   - Require `x402Version === 2`, `scheme === "exact"`, `network` in `{"nano:mainnet", "nano:beta"}`, `asset === "XNO"`, canonical Blake2b-40-verified `payTo`, canonical `raw` `amount`, and `extra.depositMemo` absent.
+   - Reject `extra.bindingMode === "commitment"` with `invalid_exact_transaction_proof_binding_mode`.
+   - Enforce `paymentRequirements.extra.splits` authoritatively: even if the client omits `extra.splits` from `accepted`, a non-empty `paymentRequirements.extra.splits` MUST be validated and enforced in full (facilitators MUST NOT fall back to single-payee verification). If `accepted.extra.splits` is present, it MUST match `paymentRequirements.extra.splits` exactly (same length, order, `payTo`, `amount`, and optional `memo`), otherwise reject with `invalid_exact_transaction_proof_requirements_mismatch`.
+   - Validate `payload.transactionId` (`^[0-9A-F]{64}$`, non-zero), `payload.payer` (Blake2b-40 in `signature` mode), `payload.signature` (`^[0-9A-F]{128}$` in `signature` mode), and `payload.splitTransactionIds` when `paymentRequirements.extra.splits` is present and non-empty.
+2. **Pre-RPC binding check (step 2):** Verify `payload.signature` using Ed25519-Blake2b-512 ([Signature](#signature)) in `signature` mode, or verify the off-chain presenter credential in `instrument` mode.
+3. **Transaction, proof age, and finality (steps 3–4):** Execute the archival RPC quorum rules in [Transfer Identification and Archival RPC Quorum](#transfer-identification-and-archival-rpc-quorum), [Finality and Proof Age](#finality-and-proof-age), and (when `extra.splits` is present) [Multi-Payee Splits](#multi-payee-splits-optional). On `"Block not found"`, uncemented blocks (`settlement_pending`), quorum unavailability, or any validation failure, **zero consumption keys may be claimed**.
+4. **Atomic claim and permanent retention (step 5):** Form the canonical consumption key per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#replay-and-retention) (applying the same key format per split leg using `splitTransactionIds[i]` and `splits[i].payTo` when `extra.splits` is present). Re-check proof age or credential expiry and atomically insert all keys as a single unit into a restart-durable store shared by all processes serving `payTo`, failing with `duplicate_settlement` if any key already exists or loses a concurrent insert race.
+   - **Permanent retention (REQUIRED in `signature` mode):** Because Nano blocks carry no on-chain consensus timestamp, a node rebuild or operator change cannot guarantee that expired `local_timestamp` checks remain permanently invariant across future RPC nodes. Facilitators MUST therefore retain consumed `signature`-mode consumption keys **permanently** (time-based eviction is NOT compliant for `signature` mode on Nano).
+   - **Retention in `instrument` mode:** Permanent retention is RECOMMENDED. Time-bounded retention per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#replay-and-retention) (retaining until at least the off-chain credential expiry plus `skew` and any step 5 margin) is compliant ONLY when every single-use `instrument` `payTo` address (and any signed challenge nonce bound in the off-chain credential) is strictly single-use and NEVER reissued across challenges, making cross-window replay impossible.
+   - **No stored-success replay:** `/settle` MUST return `success: true` at most once per payment proof; any subsequent presentation of a consumed key MUST fail with `duplicate_settlement`. Cross-request idempotency belongs to the [`payment-identifier`](../../extensions/payment_identifier.md) extension.
+5. **Amount acceptance and failure disposition:** Follows [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#amount). Primary-leg overpayment is accepted without granting additional resource or credit; underpayment fails with `invalid_exact_transaction_proof_insufficient_amount` without consuming any key. Cemented Nano `state` send blocks are irreversible peer-to-peer transfers with no protocol-defined refund path.
 
-## Settlement
+### `/settle` Response Schemas (`SettleResponse`)
 
-During `/settle`, the facilitator performs all verification checks above and then atomically claims the payment proof before returning `success: true`:
+`/settle` returns a core `SettleResponse` ([x402 v2 §5.3](../../x402-specification-v2.md#53-settlementresponse-schema) and [§9](../../x402-specification-v2.md#9-error-handling)).
 
-1. **Canonical consumption key:** Form the key as `<network>:<TX_HASH>` (for example, `nano:mainnet:A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890`). When `extra.splits` is present, form keys for `txHash` and every entry of `splitTxHashes`.
-2. **Atomic cross-process deduplication lock:** Execute a single atomic check-and-insert against a restart-durable store shared across every process serving `/settle` for `payTo` (e.g., transactional database `INSERT ... ON CONFLICT DO NOTHING` or Durable Object atomic lock).
-   - If the key already exists, return `success: false` with `errorReason: "tx_already_consumed"` (HTTP `402` at the resource server, equivalent to `duplicate_settlement`).
-   - Of two concurrent `/settle` calls presenting the same `txHash`, strictly one MUST succeed and the other MUST fail with `tx_already_consumed`.
-   - An in-memory per-process set is NOT compliant for multi-instance deployments.
-3. **Optional 60-second bitwise-identical idempotent retry grace:** Facilitators MAY optionally record a SHA-256 digest of the canonical request binding (`method`, `url`, `bodyHash`, `payTo`, `amount`, `txHash`, and `splitTxHashes`) alongside the settled `SettlementResponse` and settlement timestamp. If the identical client retries the exact same request within `<= 60` seconds after initial settlement (for example, after a dropped HTTP response), the facilitator MAY return the stored `SettlementResponse` without re-charging or re-executing payment settlement. Any differing request parameter, different resource URL, different `payTo`/`amount`, or retry arriving `> 60` seconds after settlement MUST fail with `tx_already_consumed`. Cross-request idempotency SHOULD otherwise use the [payment-identifier](../../extensions/payment_identifier.md) extension.
-4. **Retention bound:** Consumed keys MUST be retained for at least the proof age bound (`maxTimeoutSeconds` + clock skew) and SHOULD be retained permanently (or until any block older than `maxTimeoutSeconds` is unconditionally rejected by timestamp checks).
-5. **Amount acceptance and failure disposition:** For single-payee payments, `BigInt(block.amount) >= BigInt(requirements.amount)` is accepted; overpayment grants no additional resource or credit. Underpayment (`BigInt(block.amount) < BigInt(requirements.amount)`) MUST be rejected with `invalid_exact_nano_amount_insufficient` without consuming the key. Because cemented Nano `state` send blocks are irreversible peer-to-peer transfers, this specification defines no on-chain refund path; clients MUST NOT assume a return path exists.
-
-### `PAYMENT-RESPONSE` Header Payload
-
-The `PAYMENT-RESPONSE` header carries the base64-encoded JSON `SettlementResponse`:
+**Successful settlement (`success: true`):**
 
 ```json
 {
   "success": true,
   "transaction": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890",
   "network": "nano:mainnet",
-  "payer": "nano_1aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj4ykus34mi"
+  "payer": "nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951"
 }
 ```
 
-- `success`: `true` on atomic settlement claim, `false` otherwise.
-- `transaction`: The 64-character uppercase hex primary send block hash (`txHash`).
-- `network`: The concrete CAIP-2 Nano network identifier (`"nano:mainnet"` or `"nano:beta"`).
-- `payer`: The 65-character lowercase `nano_` sender address (`block_account`) observed on the confirmed send block.
+**Pending ORV confirmation (`settlement_pending`, `success: false`):**
+
+When the primary block (or any split leg block) is observed on the network but not yet ORV-cemented on quorum (`confirmed !== "true"`), `/settle` MUST return `success: false`, `errorReason: "settlement_pending"`, non-empty `transaction` set to `payload.transactionId` (the primary 64-character uppercase hex broadcast block hash), and `network` per [x402 v2 §9](../../x402-specification-v2.md#9-error-handling):
+
+```json
+{
+  "success": false,
+  "errorReason": "settlement_pending",
+  "transaction": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890",
+  "network": "nano:mainnet",
+  "payer": "nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951"
+}
+```
+
+When `extra.splits` is present, `SettleResponse.transaction` MUST remain the primary send block hash (`payload.transactionId`) on both `success: true` and `settlement_pending` responses (keeping `transaction` a single canonical 64-character hex block hash). On `settlement_pending`, zero keys (neither primary nor any split leg) are claimed, the client retries with the same `PaymentPayload` carrying both `transactionId` and `splitTransactionIds`, and `errorMessage` MAY diagnostically list uncemented split block hash(es) (clients MUST match on `errorReason: "settlement_pending"` and MUST NOT parse `errorMessage`, per [x402 v2 §9](../../x402-specification-v2.md#9-error-handling)).
+
+**Other `/settle` failures (`success: false`):**
+
+For terminal or pre-confirmation rejections other than `settlement_pending` (for example `invalid_exact_transaction_proof_transaction_not_found`, `duplicate_settlement`, or `unexpected_settle_error`), `/settle` returns `SettleResponse` with `success: false`, the canonical `errorReason`, `transaction: ""`, and `network`:
+
+```json
+{
+  "success": false,
+  "errorReason": "invalid_exact_transaction_proof_transaction_not_found",
+  "transaction": "",
+  "network": "nano:mainnet"
+}
+```
+
+### Optional Read-Only `/verify` (`VerifyResponse`)
+
+Per [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#payment-flow) and [x402 v2 §7.1](../../x402-specification-v2.md#71-post-verify), resource servers MUST NOT call `/verify` as part of the `upfront` payment flow and MUST NOT execute protected resources based on a `/verify` response.
+
+If a facilitator optionally exposes `/verify` for pre-flight diagnostics or tooling:
+
+- `/verify` MUST be strictly read-only: it runs steps 1–4 and checks read-only whether the consumption key(s) already exist in the store, and MUST NOT insert, lock, reserve, or mutate replay state.
+- `/verify` MUST return a core `VerifyResponse` ([x402 v2 §5.4](../../x402-specification-v2.md#54-verifyresponse-schema)) — `{ "isValid": true, "payer": "<payer>" }` when all checks pass and keys are unconsumed, or `{ "isValid": false, "invalidReason": "<code>" }` on failure — NEVER a `SettleResponse` (`success` / `errorReason`).
+
+Example failed `/verify` response:
+
+```json
+{
+  "isValid": false,
+  "invalidReason": "settlement_pending",
+  "payer": "nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951"
+}
+```
 
 ## Multi-Payee Splits (Optional)
 
-When advertised by the facilitator (`kinds[].extra.maxSplits > 0`), `PaymentRequirements.extra.splits` distributes a single payment across the primary recipient (`payTo`) and one or more additional recipients (such as protocol fees or referral splits).
+When advertised by the facilitator (`kinds[].extra.maxSplits > 0`), `PaymentRequirements.extra.splits` distributes a single client payment across the primary `payTo` and one or more additional recipients per [`scheme_exact.md`](./scheme_exact.md#multi-payee-splits-optional), layered onto `transaction-proof`. When `extra.splits` is absent or empty, the binding behaves strictly as single-payee `transaction-proof` with no extra payload fields.
 
-### `extra.splits` Schema
+### `extra.splits` Schema and Payload Extension
+
+Example `PaymentRequirements` (`0.001 XNO` total: `0.00001 XNO` split leg + `0.00099 XNO` primary remainder):
 
 ```json
 {
@@ -242,7 +305,7 @@ When advertised by the facilitator (`kinds[].extra.maxSplits > 0`), `PaymentRequ
   "payTo": "nano_16aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46ajbtsyew7c",
   "maxTimeoutSeconds": 900,
   "extra": {
-    "assetTransferMethod": "state-send-proof",
+    "assetTransferMethod": "transaction-proof",
     "paymentFlow": "upfront",
     "splits": [
       {
@@ -255,63 +318,117 @@ When advertised by the facilitator (`kinds[].extra.maxSplits > 0`), `PaymentRequ
 }
 ```
 
-In this example, the client pays `1000000000000000000000000000` raw (`0.001 XNO`) in total: `10000000000000000000000000` raw (`0.00001 XNO`, 1%) to the split recipient and the `990000000000000000000000000` raw (`0.00099 XNO`, 99%) remainder to the primary `payTo`.
+Corresponding `PaymentPayload.payload` (`signature` mode, with `splitTransactionIds` matching the order of `extra.splits`):
 
-### Split Rules (MUST)
+```json
+{
+  "transactionId": "A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890",
+  "payer": "nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951",
+  "signature": "91C69866B254446D6772FCEB3307038AA9B1C2CD465C97013FE49BB2D0599B8F34F5EDF1697BB45FE6F6482274F8D9431643B7BD9636A8A0DC53A73BBEBE4904",
+  "splitTransactionIds": [
+    "B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1"
+  ]
+}
+```
 
-1. **Exact positive `raw` integers only:** Every `splits[].amount` MUST be an exact positive base-10 integer string in `raw` (`^[1-9][0-9]*$`). Percentages and basis points MUST NOT appear on the wire; resource servers compute exact `raw` integers before issuing `PaymentRequirements`.
-2. **Positive primary remainder:** Let `primaryRaw = BigInt(requirements.amount) - sum(BigInt(split.amount))`. `primaryRaw` MUST be strictly greater than `0n`. Requirements where `primaryRaw <= 0n` MUST be rejected with `invalid_exact_nano_split_remainder_not_positive`.
-3. **Distinct valid recipients:** Every `splits[].payTo` MUST be a valid 65-character lowercase Blake2b-40 `nano_` address, distinct from every other split recipient and from the primary `payTo`.
-4. **Distinct confirmed send blocks:** Because each Nano `state` send block carries a single destination, the client MUST broadcast one distinct `state` send block for the primary `payTo` (`payload.txHash`) and one distinct `state` send block for each entry of `extra.splits` (`payload.splitTxHashes`, with `splitTxHashes.length === extra.splits.length`). All hashes across `[payload.txHash, ...payload.splitTxHashes]` MUST be mutually distinct (`invalid_exact_nano_split_duplicate_hash` otherwise) and confirmed (`subtype === "send"`, `confirmed === "true"`) on the archival RPC quorum.
-5. **Exact equality on split legs; overpayment strictly on primary `payTo`:** Each split leg `i` MUST satisfy `BigInt(splitBlock[i].amount) === BigInt(splits[i].amount)` and `splitBlock[i].contents.link_as_account === splits[i].payTo`. The primary leg MUST satisfy `BigInt(primaryBlock.amount) >= primaryRaw` and `primaryBlock.contents.link_as_account === requirements.payTo`. Any overpayment accrues strictly to `payTo`, never to a split recipient.
-6. **Atomic multi-leg claim:** `/settle` MUST claim `<network>:<txHash>` and every `<network>:<splitTxHashes[i]>` as a single atomic unit. If any leg fails verification or is already consumed, zero keys may be marked consumed.
-7. **Capability enforcement:** If `extra.splits` is non-empty and the facilitator does not advertise `maxSplits >= extra.splits.length`, the facilitator MUST reject the requirements rather than ignoring `extra.splits`.
-8. **Sub-threshold out-of-band batching:** For sub-cent micropayments where broadcasting an additional on-chain send block for a tiny protocol or referral leg adds unnecessary proof-of-work or RPC latency, resource servers MAY omit `extra.splits` on the wire so the client pays 100% of `amount` to `payTo` in a single send block and settle accrued protocol fees out-of-band in periodic threshold-batched settlements.
+- `splits[].payTo` (required): Valid 65-character lowercase Blake2b-40 `nano_` address, distinct from the primary `payTo` and from every other `splits[].payTo`.
+- `splits[].amount` (required): Absolute positive base-10 integer string in `raw` (`^[1-9][0-9]*$`, evaluated via `BigInt`). Percentages and basis points MUST NOT appear on the wire.
+- `splits[].memo` (optional): Human-readable label (not written on-chain). Any UI displaying `memo` MUST show it alongside that leg's `payTo` address and `amount`, never in place of the address.
 
-## Error Reasons
+### Split Verification and Settlement Rules (MUST)
 
-| Error Reason | Endpoint | Meaning |
-| --- | --- | --- |
-| `invalid_x402_version` | `/verify`, `/settle` | `x402Version` is not `2`. |
-| `invalid_scheme` | `/verify`, `/settle` | `scheme` is not `"exact"`. |
-| `invalid_network` | `/verify`, `/settle` | Unsupported or mismatched Nano CAIP-2 network. |
-| `invalid_payment_requirements` | `/verify`, `/settle` | Malformed requirements, invalid `asset`/`amount`, or `accepted` mismatch. |
-| `invalid_payload` | `/verify`, `/settle` | Missing or malformed `payload.txHash` or `payload.splitTxHashes`. |
-| `invalid_exact_nano_address_checksum` | `/verify`, `/settle` | `payTo` or `splits[].payTo` failed regex or Blake2b-40 checksum check. |
-| `invalid_exact_nano_tx_hash` | `/verify`, `/settle` | Hash is not 64 uppercase hex chars or is the all-zeros hash. |
-| `invalid_exact_nano_subtype` | `/verify`, `/settle` | Referenced block is not a `"send"` state block. |
-| `invalid_exact_nano_recipient_mismatch` | `/verify`, `/settle` | Block `link_as_account` does not match `payTo`. |
-| `invalid_exact_nano_amount_insufficient` | `/verify`, `/settle` | Confirmed `raw` amount is strictly less than required amount. |
-| `invalid_exact_nano_quorum_unavailable` | `/verify`, `/settle` | Fewer than `quorumNodes` (`>= 2`) independent archival nodes agreed. |
-| `invalid_exact_nano_expired` | `/verify`, `/settle` | Confirmed block timestamp exceeds `maxTimeoutSeconds` proof age bound. |
-| `invalid_exact_nano_split_remainder_not_positive` | `/verify`, `/settle` | `BigInt(amount) - sum(BigInt(splits[].amount)) <= 0n`. |
-| `invalid_exact_nano_split_mismatch` | `/verify`, `/settle` | Split leg count, recipient, or exact `raw` amount mismatch. |
-| `invalid_exact_nano_split_duplicate_hash` | `/verify`, `/settle` | Duplicate `txHash` reused across primary and split legs. |
-| `settlement_pending` | `/verify`, `/settle` | Block exists on network but `confirmed !== "true"` yet; key NOT consumed. |
-| `tx_already_consumed` | `/verify`, `/settle` | Canonical key `<network>:<TX_HASH>` was already consumed (`duplicate_settlement`). |
-| `unexpected_verify_error` | `/verify` | Retryable verification infrastructure failure. |
-| `unexpected_settle_error` | `/settle` | Retryable settlement store or infrastructure failure before claim. |
+1. **Authoritative `paymentRequirements.extra.splits`:** The resource server's `paymentRequirements.extra.splits` is always authoritative, even if the client omits `extra.splits` from `accepted`. Facilitators MUST NOT downgrade a split requirement to single-payee verification when `accepted.extra.splits` is omitted. If `accepted.extra.splits` is present, it MUST match `paymentRequirements.extra.splits` exactly (rejecting any mismatch or unexpected `accepted.extra.splits` with `invalid_exact_transaction_proof_requirements_mismatch`; in `instrument` mode with dynamic address allocation, the off-chain presenter credential binds the resolved single-use `splits[].payTo` addresses and terms). Clients SHOULD echo `extra.splits` unchanged in `accepted`.
+2. **Advertised capability:** If `extra.splits` is non-empty and its length exceeds the facilitator's advertised `maxSplits` (including when `maxSplits` is absent/`0`), reject with `split_count_exceeded`.
+3. **Positive primary remainder:** Let `primaryRaw = BigInt(amount) - sum(BigInt(splits[].amount))`. `primaryRaw` MUST be strictly greater than `0n`; otherwise reject with `split_remainder_not_positive`.
+4. **Distinct send blocks (`blocks_info`):** Because each Nano `state` send block has one destination, the client MUST broadcast one send block for the primary `payTo` (`payload.transactionId`) and one distinct send block per split leg (`payload.splitTransactionIds`, with `splitTransactionIds.length === extra.splits.length`). Every hash MUST match `^[0-9A-F]{64}$` (non-zero) and all hashes in `[payload.transactionId, ...payload.splitTransactionIds]` MUST be mutually distinct (otherwise `invalid_exact_transaction_proof_payload`). When `extra.splits` is absent or empty, `payload.splitTransactionIds` MUST be omitted (or empty; unexpected entries fail with `invalid_exact_transaction_proof_payload`).
+5. **Per-leg on-chain matching:** Query all `N + 1` hashes via `blocks_info` (`"json_block": "true"`, `"include_not_found": "true"`) on the `>= 2` archival RPC quorum, applying the same `"Block not found"`, `settlement_pending`, and fail-closed `local_timestamp > 0` proof-age rules across every leg:
+   - Primary leg (`transactionId`): `subtype === "send"`, `confirmed === "true"`, `contents.link_as_account === expectedPayTo`, `BigInt(amount) >= primaryRaw` (overpayment accrues strictly to `payTo`), and in `signature` mode `block_account === payload.payer`.
+   - Split leg `i` (`splitTransactionIds[i]`): `subtype === "send"`, `confirmed === "true"`, `contents.link_as_account === splits[i].payTo`, `BigInt(amount) === BigInt(splits[i].amount)` (exact equality), and in `signature` mode `block_account === payload.payer`. Any split leg recipient, payer, subtype, or exact-amount mismatch fails with `split_leg_unmatched`.
+   - In `instrument` mode, every `splits[i].payTo` MUST be a fresh single-use address bound alongside `payTo` and `amount` by the challenge's off-chain presenter credential.
+6. **Binding object unchanged:** In `signature` mode, the `signature` binding object retains the exact eight members defined in [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#1-signature-default) (`amount` is total `paymentRequirements.amount`, `payTo` is primary `paymentRequirements.payTo`, `transactionId` is the primary send block hash).
+7. **Atomic multi-leg claim:** In step 5, `/settle` MUST atomically insert the primary consumption key and every split leg consumption key (each formed using `transaction-proof`'s canonical consumption key format for that leg) as a single atomic unit. If any leg fails validation or any key already exists (`duplicate_settlement`), zero keys may be inserted.
 
-## Account Requirements and Security Considerations
+## Error Codes
 
-- **Account preconditions:** The **Client** (`payer`) MUST hold an opened Nano account with sufficient confirmed balance (`>= amount`). Recipient accounts (`payTo` and any `splits[].payTo`) MAY be unopened; Nano's block-lattice separates `send` from `receive`, so a cemented `send` block is permanently final regardless of when the recipient publishes its corresponding `receive` block.
-- **Facilitator non-custodial safety (`ZERO-KEY-GEN`):** The facilitator signs nothing, pays `$0.00` network fees, and never generates or stores client or merchant private keys. Compromising a facilitator cannot drain client funds or redirect payments away from `payTo`.
-- **Shared `payTo` and request binding:** Because `txHash` is public on the Nano ledger once broadcast, resource servers sharing a single `payTo` MUST route all `/settle` calls for that `payTo` through facilitators sharing one restart-durable consumption store, and SHOULD bind quotes with server-signed challenge metadata (`extra.quoteId`, `extra.expiresAt`) or per-request `payTo` addresses.
-- **Archival RPC quorum independence:** Quorum nodes (`>= 2`) MUST be operated independently (distinct operators or distinct synced archival nodes) so a single lagging, pruned, or compromised RPC endpoint cannot forge confirmation or falsely reject valid cemented blocks.
-- **Client budget enforcement:** Autonomous clients MUST enforce local spend ceilings (such as `AGENT_BUDGET_GUARDRAIL`) before signing and broadcasting irreversible feeless send blocks.
+Nano reuses the canonical error codes from [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#error-codes) and [x402 v2 §9](../../x402-specification-v2.md#9-error-handling) without defining network-prefixed duplicates, plus the shared `split_*` codes from [`scheme_exact_svm.md`](./scheme_exact_svm.md#5-multi-payee-splits-optional) for the optional `extra.splits` extension.
 
-## Reference Implementations and Conformance
+On `/settle`, codes are returned in `SettleResponse.errorReason` (`success: false`). On optional read-only `/verify`, codes are returned in `VerifyResponse.invalidReason` (`isValid: false`).
 
-- **Live Reference Deployment & Discovery:** [`https://withsilex.com/.well-known/x402`](https://withsilex.com/.well-known/x402)
-- **Open-Source Reference Client & MCP Implementation:** [`github.com/WithSilex/x402-mcp`](https://github.com/WithSilex/x402-mcp)
-- **Mainnet Conformance Run (`atsp-protocol/x402-conformance@v1.7.1`, `mode: url`):** [GitHub Actions Run #49733879057](https://github.com/WithSilex/x402-mcp/actions/runs/49733879057)
+| Code | `/settle` (`SettleResponse.errorReason`) | Optional `/verify` (`VerifyResponse.invalidReason`) | Nano Condition |
+| --- | --- | --- | --- |
+| `invalid_x402_version` | Yes | Yes | `x402Version` is not `2`. |
+| `invalid_scheme` | Yes | Yes | `scheme` is not `"exact"`. |
+| `invalid_network` | Yes | Yes | Unsupported or mismatched Nano CAIP-2 network (`nano:mainnet`, `nano:beta`). |
+| `invalid_payment_requirements` | Yes | Yes | Invalid `asset` (`!== "XNO"`), invalid `payTo` or `splits[].payTo` Blake2b-40 checksum, duplicate split recipient, malformed `raw` amount, unsupported `extra.depositMemo`, or malformed `extra.splits` schema. |
+| `invalid_exact_transaction_proof_payload` | Yes | Yes | Missing, unexpected, or malformed `transactionId`, `payer`, `signature`, or `splitTransactionIds`; all-zeros hash; wrong `splitTransactionIds` length; or duplicate hash across primary and split legs. |
+| `invalid_exact_transaction_proof_payment_flow` | Yes | Yes | `extra.paymentFlow` is missing or not `"upfront"`. |
+| `invalid_exact_transaction_proof_binding_mode` | Yes | Yes | `extra.bindingMode` is `"commitment"` (unsupported on Nano), unknown, unsupported by the facilitator, or differs between `paymentRequirements` and `accepted`. |
+| `invalid_exact_transaction_proof_requirements_mismatch` | Yes | Yes | `accepted` differs from `paymentRequirements` on `network`, `asset`, `amount`, `payTo` (per mode), or present `accepted.extra.splits`. |
+| `invalid_exact_transaction_proof_request_binding` | Yes | Yes | Partial, malformed, or unsupported request-binding fields in `paymentRequirements`. |
+| `invalid_exact_transaction_proof_request_mismatch` | Yes | Yes | Request-binding `extra` fields differ between `paymentRequirements` and `accepted`. |
+| `invalid_exact_transaction_proof_max_timeout` | Yes | Yes | In `signature` mode, `maxTimeoutSeconds` differs from the facilitator's advertised `maxTimeoutSeconds`. |
+| `invalid_exact_transaction_proof_signature` | Yes | Yes | In `signature` mode, Ed25519-Blake2b-512 verification failed over `UTF8(JCS(binding))` for `payload.payer`. |
+| `invalid_exact_transaction_proof_credential` | Yes | Yes | In `instrument` mode, off-chain presenter credential is missing, expired, invalid, or does not bind `payTo` (and split `payTo`s) and terms. |
+| `invalid_exact_transaction_proof_transaction_not_found` | Yes | Yes | Quorum (`>= 2` archival nodes) returned `{"error": "Block not found"}` (or missing hash / `blocks_not_found` in `blocks_info`) for `transactionId` or any split hash. Zero keys consumed; client MAY retry. |
+| `invalid_exact_transaction_proof_transfer_mismatch` | Yes | Yes | Primary block has `subtype !== "send"`, `contents.link_as_account !== expectedPayTo`, or (in `signature` mode) `block_account !== payload.payer`. |
+| `invalid_exact_transaction_proof_insufficient_amount` | Yes | Yes | Primary block `BigInt(amount) < expectedPrimaryRaw`. |
+| `invalid_exact_transaction_proof_expired` | Yes | Yes | In `signature` mode, fewer than `2` counting archival quorum nodes report a positive `local_timestamp > 0` (e.g., `"0"` or omitted on historical/bootstrapped blocks), or any counting node reports `now > local_timestamp + maxTimeoutSeconds + skew` on primary or any split block. |
+| `split_count_exceeded` | Yes | Yes | `extra.splits.length` exceeds facilitator's advertised `maxSplits` (including when `maxSplits` is absent/`0`). |
+| `split_remainder_not_positive` | Yes | Yes | `BigInt(amount) - sum(BigInt(splits[].amount)) <= 0n`. |
+| `split_leg_unmatched` | Yes | Yes | A split leg block fails `subtype === "send"`, recipient (`splits[i].payTo`), exact `raw` amount (`===`), or (`signature` mode) `block_account === payload.payer`. |
+| `settlement_pending` | Yes (`transaction` non-empty) | Yes (read-only) | Primary or split block is observed on the network but fewer than `2` archival quorum nodes report `confirmed === "true"`. Zero keys consumed; non-terminal. |
+| `duplicate_settlement` | Yes | Yes (read-only check) | Consumption key for primary or any split leg already exists, or the atomic insert lost a concurrent race. |
+| `unexpected_verify_error` | No | Yes | Retryable verification infrastructure failure (fewer than `2` archival RPC nodes reachable, observed field disagreement, or store read failure). |
+| `unexpected_settle_error` | Yes | No | Retryable settlement infrastructure failure (fewer than `2` archival RPC nodes reachable, observed field disagreement, or store outage before claim). Zero keys consumed. |
+
+Note: `invalid_exact_transaction_proof_commitment` is never emitted on Nano because `commitment` mode is rejected in step 1 with `invalid_exact_transaction_proof_binding_mode`. `invalid_exact_transaction_proof_transaction_failed` does not arise because Nano `state` blocks have no post-inclusion execution revert state.
+
+## Test Vector
+
+The `PaymentPayload` example in [`PaymentPayload`](#paymentpayload) is for `GET https://api.example.com/premium-data` with an empty body and no bound headers, signed by test-only 32-byte private key `0000000000000000000000000000000000000000000000000000000000000001`.
+
+Request binding object (`UTF8(JCS(request))`, no trailing newline):
+
+```json
+{"bodyHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","domain":"x402:exact:transaction-proof:http:1","headers":[],"method":"GET","url":"https://api.example.com/premium-data"}
+```
+
+Its SHA-256 digest is `0728d95cc572f28747725dbbb951cb49139051c4599e6e7dd3ddcd5d98488fa1` (changing only the URL to `https://api.example.com/other-data` yields `f2ddfb087d8bbc95f0a3e29af93e4f44628ac956a5d5819591619611a5b0ed9e`).
+
+Signature binding bytes (`UTF8(JCS(binding))`, no trailing newline):
+
+```json
+{"amount":"1000000000000000000000000000","asset":"XNO","domain":"x402:exact:transaction-proof:1","network":"nano:mainnet","payTo":"nano_16aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46aj46ajbtsyew7c","payer":"nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951","requestHash":"0728d95cc572f28747725dbbb951cb49139051c4599e6e7dd3ddcd5d98488fa1","transactionId":"A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890A1B2C3D4E5F67890"}
+```
+
+| Value | Result |
+| --- | --- |
+| Derived Ed25519-Blake2b-512 public key (`A`) | `C969EC348895A49E21824E10E6B829EDEA50CCC26A83CE8986A3B95D12576058` |
+| `payer` (`nano_` + Blake2b-40 checksum) | `nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951` |
+| `signature` (Ed25519-Blake2b-512 over binding bytes) | `2B0B05F7F345DF51F78BD132D2CE67E5A73EBF8319B531B8F9435585DE4CD873EE0197E8E595DEFB47085FD9F81F3171566BBBFD699FBF8284B5C7E802AE7D04` |
+
+Changing any member — such as substituting the `/other-data` request hash — fails Ed25519-Blake2b-512 verification with `invalid_exact_transaction_proof_signature`.
+
+## Security Considerations
+
+All security considerations of [`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md#security-considerations) apply. Nano-specific considerations:
+
+- **No on-chain timestamp:** Because Nano blocks carry no consensus timestamp, `local_timestamp` is strictly node-local observation time. Failing closed on `local_timestamp === "0"` (or omitted values) and requiring permanent consumption-key retention in `signature` mode prevents replay of historical or bootstrapped blocks across node restarts or operator migrations.
+- **Archival quorum independence:** Quorum nodes (`>= 2`) MUST be independently operated, continuously running synced archival nodes so a single lagging, pruned, or compromised RPC endpoint cannot forge confirmation, supply a bogus fresh `local_timestamp`, or falsely reject cemented blocks.
+- **Ed25519-Blake2b-512 vs. SHA-512 Ed25519:** Facilitators and clients MUST use BLAKE2b-512 for key derivation, nonce generation, and challenge hashing, and MUST enforce canonical `S < L` and point decoding checks per RFC 8032 §5.1.7.
+- **Multi-block split atomicity:** Nano send blocks for `extra.splits` are separate account-chain blocks rather than one multi-output transaction. If a client broadcasts the primary block and fails before broadcasting a split block, the facilitator rejects `/settle` without claiming any key; the client may finish broadcasting the remaining split block(s) and retry with the complete `PaymentPayload` within the proof age bound (or credential expiry).
 
 ## References
 
 - [x402 Protocol Specification v2](../../x402-specification-v2.md)
 - [Generic `exact` Scheme](./scheme_exact.md)
+- [`exact` Asset Transfer Method: `transaction-proof`](./scheme_exact_transaction_proof.md)
+- [Solana `exact` Scheme — Multi-Payee Splits (§5)](./scheme_exact_svm.md#5-multi-payee-splits-optional)
 - [HTTP Transport v2](../../transports-v2/http.md)
 - [Payment Identifier Extension](../../extensions/payment_identifier.md)
 - [Nano Protocol Documentation — Blocks & ORV](https://docs.nano.org/protocol-design/orv-consensus/)
 - [Nano Node RPC Protocol (`block_info` / `blocks_info`)](https://docs.nano.org/commands/rpc-protocol/#block_info)
+- [JSON Canonicalization Scheme (RFC 8785)](https://www.rfc-editor.org/rfc/rfc8785.html)
+- [Edwards-Curve Digital Signature Algorithm (RFC 8032)](https://www.rfc-editor.org/rfc/rfc8032.html)
+- [The BLAKE2 Cryptographic Hash and Message Authentication Code (RFC 7693)](https://www.rfc-editor.org/rfc/rfc7693.html)
 - [CAIP-2 Blockchain ID Specification](https://chainagnostic.org/CAIPs/caip-2)
