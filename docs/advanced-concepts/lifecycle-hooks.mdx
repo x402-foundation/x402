@@ -279,6 +279,36 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
       }
     });
     ```
+
+    For a check that calls an external service, guard the call itself. A `before` hook that throws cancels the payment, so an unreachable service would otherwise stop every payment the client makes. Bound the call with a timeout and decide explicitly what a failed check means. The example below fails closed: if the check cannot run, the payment is not made. Failing open should be a deliberate choice:
+
+    ```typescript
+    import { x402Client } from "@x402/core/client";
+
+    const client = new x402Client();
+
+    client.onBeforePaymentCreation(async ({ paymentRequired, selectedRequirements }) => {
+      let finding: { code: string; detail: string } | undefined;
+
+      try {
+        // checkChallenge is your own function. It receives the resource URL and the
+        // requirements about to be signed; no payment payload exists at this point.
+        finding = await checkChallenge(paymentRequired.resource.url, selectedRequirements, {
+          signal: AbortSignal.timeout(1_500),
+        });
+      } catch (error) {
+        // Fail closed: if the check cannot run, do not pay.
+        // To fail open instead, log and `return` here, accepting that payments
+        // go through unchecked while the service is down.
+        console.warn("Pre-payment check unavailable:", error);
+        return { abort: true, reason: "check_unavailable" };
+      }
+
+      if (finding) {
+        return { abort: true, reason: `${finding.code}: ${finding.detail}` };
+      }
+    });
+    ```
   </Tab>
   <Tab title="Python">
     ```python
