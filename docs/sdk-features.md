@@ -73,6 +73,13 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | auth-capture | evm | `permit2` | ✅ | ✅ | ❌ |
 | clearing | evm (Base) | - | ✅ | ❌ | ❌ |
 
+## Scheme Features
+
+| Feature | TypeScript | Go | Python |
+|---------|------------|-----|--------|
+| `exact` on svm: multi-payee splits (`extra.splits`) | ✅ | ✅ | ✅ |
+| `exact` on svm: split amounts as a price or percent | ✅ | ✅ | ✅ |
+
 ## Extensions
 
 | Extension | TypeScript | Go | Python |
