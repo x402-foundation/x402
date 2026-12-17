@@ -102,8 +102,7 @@ jobs:
               '- DO NOT add documentation for unrelated features, ecosystem partners, or missing content',
               '- If the code changes do not require documentation updates, report "No documentation updates needed" and exit without creating a PR',
               '- Focus on the specific files and commits mentioned, not the entire repository state',
-              '- Read the AGENTS.md file in the docs directory for additional guidance',
-              '- Never present a scheme, network or asset transfer method as supported or implemented unless SDK code for it exists in the repository; follow the spec-only rules in docs/AGENTS.md'
+              '- Read the AGENTS.md file in the docs directory for additional guidance'
             ].join('\n');
 
             // Build the user prompt

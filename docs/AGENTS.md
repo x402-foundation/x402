@@ -27,7 +27,7 @@
 - Changes to `go/` affect Go SDK references
 - Changes to `go/extensions/` affect Extensions docs
 - Changes to facilitator endpoints affect quickstart guides
-- Changes to `specs/schemes/` may require updates to Payment Schemes docs, but only for a scheme and network that an SDK implements (see "Spec-Only Schemes and Networks")
+- Changes to `specs/schemes/` may require updates to Payment Schemes docs (see "Spec-Only Schemes and Networks")
 - Changes to other `specs/` files may require updates to Core Concepts docs
 - Curated third-party SDK, extension, or facilitator listings → update `dev-tools/*.md`
 
@@ -126,7 +126,7 @@ When triggered by GitHub Actions or other automated workflows:
 | `go/mechanisms/**/*.go` API changes | Payment Schemes docs, SDK Features |
 | `go/extensions/*.go` Extensions changes | Extensions docs |
 | `java/src/**/*.java` API changes | Java SDK reference |
-| `specs/schemes/*.md` protocol changes | Payment Schemes docs (only if an SDK implements that scheme on that network; otherwise see "Spec-Only Schemes and Networks") |
+| `specs/schemes/*.md` protocol changes | Payment Schemes docs (see "Spec-Only Schemes and Networks") |
 | `specs/*.md` protocol changes | Core Concepts docs |
 | `specs/extensions/*.md` Extensions changes | Extensions docs (only if SDK implementation exists) |
 | Comment removal, formatting | NO update needed |
@@ -144,7 +144,7 @@ If the code changes are limited to:
 - Dependency updates without API changes (`package.json`, `go.mod`, etc.)
 - Ecosystem partner metadata (`typescript/site/app/ecosystem/partners-data/`)
 - Legacy packages (`typescript/packages/legacy/*`, `go/legacy`, `python/legacy`)
-- A new or changed spec for a scheme, network or asset transfer method that no SDK implements, apart from the one-line entry described in "Spec-Only Schemes and Networks"
+- Spec-only changes (see "Spec-Only Schemes and Networks")
 
 Then report "No documentation updates needed" and **do not create a PR**.
 
@@ -154,6 +154,5 @@ When SDK code changes involve:
 - New mechanisms in `*/mechanisms/`
 - New extensions in `*/extensions/`
 - New hooks in client/server/facilitator files
-- Scheme options that an SDK accepts or adds (recorded under "Scheme Features")
 
 Update `sdk-features.md` to reflect the current state. Check every SDK that has a column in `sdk-features.md` when updating.
