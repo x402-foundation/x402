@@ -40,7 +40,11 @@ import {
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
-import { type AuthorizerSigner, toFacilitatorEvmSigner } from "@x402/evm";
+import {
+  BATCH_SETTLEMENT_ADDRESS,
+  type AuthorizerSigner,
+  toFacilitatorEvmSigner,
+} from "@x402/evm";
 import { BatchSettlementEvmScheme } from "@x402/evm/batch-settlement/facilitator";
 import {
   AuthCaptureEvmScheme,
@@ -667,8 +671,6 @@ function extractPayloadAction(paymentPayload: PaymentPayload): string {
 }
 
 // Minimal ABI fragment for reading channel state from the BatchSettlement contract
-const BATCH_SETTLEMENT_ADDRESS =
-  "0x4020e07E964De72a79367828c9C6140fcaE00003" as const;
 const channelsAbi = [
   {
     type: "function",
@@ -743,16 +745,21 @@ async function waitForChannelDepositConfirmed(
 async function waitForBatchSettlementDepositConfirmed(
   extra: Record<string, unknown> | undefined,
 ): Promise<void> {
+  const channelState = extra?.channelState as
+    | Record<string, unknown>
+    | undefined;
   const channelId =
-    typeof extra?.channelId === "string"
-      ? (extra.channelId as `0x${string}`)
+    typeof channelState?.channelId === "string"
+      ? (channelState.channelId as `0x${string}`)
       : undefined;
   const balanceStr =
-    typeof extra?.balance === "string" ? extra.balance : undefined;
+    typeof channelState?.balance === "string"
+      ? channelState.balance
+      : undefined;
 
   if (!channelId || !balanceStr) {
     console.warn(
-      "⏳ deposit confirm: settle response missing channelId/balance, skipping on-chain wait",
+      "⏳ deposit confirm: settle response missing channelState.channelId/balance, skipping on-chain wait",
     );
     return;
   }

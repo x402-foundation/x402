@@ -37,7 +37,7 @@ from ..errors import (
     ERR_WITHDRAW_DELAY_MISMATCH,
     ERR_WITHDRAW_DELAY_OUT_OF_RANGE,
 )
-from ..types import ChannelConfig, ChannelState
+from ..types import ChannelConfig, ChannelState, ChannelStateExtra
 from ..utils import (
     coerce_bytes32,
     compute_channel_id,
@@ -237,13 +237,13 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
 
 def to_channel_state_extra(channel_id: str, state: ChannelState) -> dict[str, Any]:
     """Serialize channel state into the wire ``channelState`` shape."""
-    return {
-        "channelId": channel_id,
-        "balance": str(state.balance),
-        "totalClaimed": str(state.total_claimed),
-        "withdrawRequestedAt": state.withdraw_requested_at,
-        "refundNonce": str(state.refund_nonce),
-    }
+    return ChannelStateExtra(
+        channel_id=channel_id,
+        balance=str(state.balance),
+        total_claimed=str(state.total_claimed),
+        withdraw_requested_at=state.withdraw_requested_at,
+        refund_nonce=str(state.refund_nonce),
+    ).to_dict()
 
 
 def receipt_logs_unavailable_response(

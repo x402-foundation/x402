@@ -1,5 +1,16 @@
 # @x402/axios Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [5ebf80f](https://github.com/x402-foundation/x402/commit/5ebf80f): Removed the response-only Access-Control-Expose-Headers header automatically added to payment retry requests, avoiding unnecessary CORS preflight failures in browsers. Servers remain responsible for exposing payment response headers. ([#3478](https://github.com/x402-foundation/x402/pull/3478)) - Thanks [@sunruize93-cmyk](https://github.com/sunruize93-cmyk)!
+
 ## 2.33.0
 
 ### Minor Changes

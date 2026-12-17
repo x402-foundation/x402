@@ -196,8 +196,30 @@ describe("x402HTTPClient", () => {
       expect(receivedContext).toMatchObject({
         paymentPayload: payload,
         requirements,
+        delivered: false,
         settleResponse,
       });
+    });
+
+    it("passes delivered into v2 payment response hooks for 2xx and non-2xx responses", async () => {
+      const client = new x402Client();
+      const httpClient = new x402HTTPClient(client);
+      const settleResponse = buildSettleResponse({ success: true, transaction: "0xsettled" });
+      const payload = buildPaymentPayload();
+      const deliveredFlags: Array<boolean | undefined> = [];
+
+      client.onPaymentResponse(async ctx => {
+        deliveredFlags.push(ctx.delivered);
+      });
+
+      await httpClient.processPaymentResult(payload, () => null, 200);
+      await httpClient.processPaymentResult(
+        payload,
+        name => (name === "PAYMENT-RESPONSE" ? encodePaymentResponseHeader(settleResponse) : null),
+        500,
+      );
+
+      expect(deliveredFlags).toEqual([true, false]);
     });
 
     it("does not decode payment-required on v2 when a settle header is present", async () => {

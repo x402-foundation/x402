@@ -1347,6 +1347,84 @@ describe("x402Client", () => {
       expect(order).toEqual(["manual-failure", "scheme-failure", "extension-failure"]);
     });
 
+    it("should attach paymentPayload to failure context only after scheme payload creation succeeds", async () => {
+      // (a) When scheme createPaymentPayload itself throws, paymentPayload is omitted
+      const schemeFailClient = new x402Client();
+      let schemeFailCtx: { paymentPayload?: unknown } | undefined;
+      schemeFailClient.register(
+        "eip155:*" as Network,
+        new MockSchemeNetworkClient("exact", new Error("scheme threw"), {
+          onPaymentCreationFailure: async ctx => {
+            schemeFailCtx = ctx;
+          },
+        }),
+      );
+      await expect(
+        schemeFailClient.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("scheme threw");
+      expect(schemeFailCtx).toBeDefined();
+      expect(schemeFailCtx?.paymentPayload).toBeUndefined();
+
+      // (b) When enrichPaymentPayload throws, paymentPayload is attached
+      const enrichFailClient = new x402Client();
+      let enrichFailCtx: { paymentPayload?: unknown } | undefined;
+      enrichFailClient.register(
+        "eip155:*" as Network,
+        new MockSchemeNetworkClient("exact", undefined, {
+          onPaymentCreationFailure: async ctx => {
+            enrichFailCtx = ctx;
+          },
+        }),
+      );
+      enrichFailClient.registerExtension({
+        key: "boom",
+        enrichPaymentPayload: async () => {
+          throw new Error("enrichment failed");
+        },
+      });
+      await expect(
+        enrichFailClient.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("enrichment failed");
+      expect(enrichFailCtx?.paymentPayload).toBeDefined();
+
+      // (c) When afterPaymentCreation hook throws, paymentPayload is attached
+      const afterFailClient = new x402Client();
+      let afterFailCtx: { paymentPayload?: unknown } | undefined;
+      afterFailClient.register(
+        "eip155:*" as Network,
+        new MockSchemeNetworkClient("exact", undefined, {
+          onPaymentCreationFailure: async ctx => {
+            afterFailCtx = ctx;
+          },
+        }),
+      );
+      afterFailClient.onAfterPaymentCreation(async () => {
+        throw new Error("after hook failed");
+      });
+      await expect(
+        afterFailClient.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("after hook failed");
+      expect(afterFailCtx?.paymentPayload).toBeDefined();
+    });
+
     it("should run declared payment response hooks after manual and scheme hooks", async () => {
       const client = new x402Client();
       const order: string[] = [];

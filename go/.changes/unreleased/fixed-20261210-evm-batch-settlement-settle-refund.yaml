@@ -1,7 +1,0 @@
-kind: fixed
-body: >-
-  EVM batch-settlement voucher settle now requires the verify pending id and
-  channel snapshot, and commits a charge only when the stored watermark still
-  matches that snapshot. Delegated channel-manager refunds send the channel
-  receiverAuthorizer in the facilitator payment requirements.
-time: 2026-12-10T10:12:00Z

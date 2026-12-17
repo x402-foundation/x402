@@ -1,5 +1,12 @@
 # @x402/xrpl
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
 ## 2.33.0
 
 ### Minor Changes

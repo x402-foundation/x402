@@ -231,8 +231,8 @@ Register hooks on the core client for payment payload creation lifecycle events.
 
 * **onBeforePaymentCreation** — Runs before creating a payment payload. Return `{ abort: true, reason }` to cancel.
 * **onAfterPaymentCreation** — Runs after successful payload creation.
-* **onPaymentCreationFailure** — Runs on failure. Return `{ recovered: true, payload }` to provide fallback.
-* **onPaymentResponse** — Runs after a paid request completes. Return `{ recovered: true }` to tell the transport to retry with a fresh payload.
+* **onPaymentCreationFailure** — Runs on failure. The context includes an optional `paymentPayload` field populated when the payload was created but a subsequent step failed (e.g. extension enrichment or an `afterPaymentCreation` hook). Return `{ recovered: true, payload }` to provide fallback.
+* **onPaymentResponse** — Runs after a paid request completes. The context includes an optional `delivered` boolean: `true` when the server delivered the paid resource (HTTP 2xx or MCP tool result without error), `false` when the server charged but did not deliver, and `undefined` when delivery status is unknown (e.g. v1 payments). Return `{ recovered: true }` to tell the transport to retry with a fresh payload.
 
 For static USD caps and asset allowlists, use [`spendControls`](/getting-started/quickstart-for-buyers#spend-controls) on the client config — it runs before hooks and is the preferred way to enforce spend limits. Use `onBeforePaymentCreation` for dynamic or interactive checks (e.g. prompting the user for approval).
 
@@ -249,6 +249,33 @@ For static USD caps and asset allowlists, use [`spendControls`](/getting-started
       const approved = await promptUser(context.selectedRequirements);
       if (!approved) {
         return { abort: true, reason: "User declined payment" };
+      }
+    });
+    ```
+
+    For a deterministic policy check, evaluate the challenge in the same hook and return the rule that rejected it. The reason is surfaced as `Payment creation aborted: <reason>`:
+
+    ```typescript
+    import { x402Client } from "@x402/core/client";
+
+    const allowedPayees = new Set(["0x742d35cc6634c0532925a3b844bc454e4438f44e"]);
+    const maxAmount = 250_000n; // 0.25 USDC (6 decimals)
+
+    const client = new x402Client();
+
+    client.onBeforePaymentCreation(async ({ selectedRequirements: challenge }) => {
+      if (!allowedPayees.has(challenge.payTo.toLowerCase())) {
+        return {
+          abort: true,
+          reason: `payee_not_allowlisted: ${challenge.payTo}`,
+        };
+      }
+
+      if (BigInt(challenge.amount) > maxAmount) {
+        return {
+          abort: true,
+          reason: `amount_cap_exceeded: ${challenge.amount} > ${maxAmount}`,
+        };
       }
     });
     ```

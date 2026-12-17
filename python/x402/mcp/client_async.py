@@ -282,6 +282,7 @@ class x402MCPClient:
                             requirements=payload.accepted,
                             settle_response=settle_response,
                             payment_required=corrective,
+                            delivered=not result.is_error,
                         )
                     )
                     if hasattr(recovered, "__await__"):

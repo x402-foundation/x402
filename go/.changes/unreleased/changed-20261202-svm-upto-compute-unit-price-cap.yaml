@@ -1,3 +1,0 @@
-kind: changed
-body: '**Breaking:** `NewUptoSvmScheme` panics when `Config.ComputeUnitPriceMicroLamports` exceeds `MaxPriorityFeeMicroLamports` (or the 5,000,000 spec ceiling when it is unset), so a facilitator never pays more per compute unit than it accepts from clients. Lower the price or raise the cap; an unset price is checked as `svm.DefaultComputeUnitPriceMicrolamports`, so a cap of 0 now panics too. Prices within the cap are unchanged.'
-time: 2026-12-02T18:30:00Z
