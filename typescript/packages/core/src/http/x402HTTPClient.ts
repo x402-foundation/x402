@@ -6,6 +6,7 @@ import {
 import { SettleResponse } from "../types";
 import { PaymentPayload, PaymentRequired } from "../types/payments";
 import { x402Client, type PaymentResponseContext } from "../client/x402Client";
+import { runPaymentStream, type ConsumePaymentStreamParams, type SSEEvent } from "./paymentStream";
 
 /**
  * Context provided to onPaymentRequired hooks.
@@ -221,6 +222,37 @@ export class x402HTTPClient {
 
     const result = await this.client.handlePaymentResponse(ctx);
     return { recovered: result?.recovered === true, settleResponse };
+  }
+
+  /**
+   * Consumes a metered stream: yields application events, pays each valid refill offer through
+   * `sendRefill`, and fires `onPaymentResponse` hooks (v2 only) for every in-stream receipt,
+   * same-chunk re-offer (before signing the retry), and unreceipted payment on disconnect or end.
+   * Receipts include chunk 1 on `upfront` and `escrow` opens, so callers must not also process
+   * the open response's `PAYMENT-RESPONSE` header.
+   *
+   * @param params - Stream, refill sender, and limits
+   * @returns Application events
+   * @throws PaymentStreamAbortError when an offer changes pinned terms, breaks chunk order,
+   * exceeds the attempt cap, or exceeds a spend limit
+   */
+  consumePaymentStream(params: ConsumePaymentStreamParams): AsyncGenerator<SSEEvent> {
+    return runPaymentStream(params, {
+      createPaymentPayload: offer => this.client.createPaymentPayload(offer),
+      onPaymentOutcome: async (paymentPayload, outcome) => {
+        if (paymentPayload.x402Version === 1) {
+          return;
+        }
+        await this.client.handlePaymentResponse({
+          paymentPayload,
+          requirements: paymentPayload.accepted,
+          ...(outcome.settleResponse ? { settleResponse: outcome.settleResponse } : {}),
+          ...(outcome.paymentRequired ? { paymentRequired: outcome.paymentRequired } : {}),
+        });
+      },
+      resolveMaxTotal: (maxTotal, requirements) =>
+        this.client.resolveMoneyAmount(maxTotal, requirements),
+    });
   }
 
   /**

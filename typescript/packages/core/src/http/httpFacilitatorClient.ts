@@ -250,8 +250,6 @@ function isAbortOrTimeoutError(error: unknown): boolean {
   return false;
 }
 
-const EXTENSION_RESPONSE_LOG_FIELD_ALLOWLIST = ["status", "rejectedReason", "reason", "code"];
-
 /**
  * Decodes the facilitator `EXTENSION-RESPONSES` header into a plain object.
  * Returns undefined when the header is missing or malformed.
@@ -274,37 +272,6 @@ function extractExtensionResponsesHeader(response: Response): Record<string, unk
 }
 
 /**
- * Reads the `EXTENSION-RESPONSES` header from a facilitator HTTP response and logs
- * allowlisted fields. Silently ignores malformed headers.
- *
- * @param response - The HTTP response from the facilitator
- * @param decoded - Optional pre-decoded header object (avoids double-parse)
- */
-function logExtensionResponsesHeader(response: Response, decoded?: Record<string, unknown>): void {
-  const payload = decoded ?? extractExtensionResponsesHeader(response);
-  if (!payload) return;
-  try {
-    const sanitized: Record<string, Record<string, unknown>> = {};
-    for (const [extensionKey, value] of Object.entries(payload)) {
-      const source =
-        value && typeof value === "object" && !Array.isArray(value)
-          ? (value as Record<string, unknown>)
-          : {};
-      const filtered: Record<string, unknown> = {};
-      for (const key of EXTENSION_RESPONSE_LOG_FIELD_ALLOWLIST) {
-        if (source[key] !== undefined) {
-          filtered[key] = source[key];
-        }
-      }
-      sanitized[extensionKey] = filtered;
-    }
-    console.log(`[x402] extension responses: ${JSON.stringify(sanitized)}`);
-  } catch {
-    // Ignore malformed payload shapes
-  }
-}
-
-/**
  * Attach decoded EXTENSION-RESPONSES onto `extensionResponses` (server-internal
  * sidechannel). Never merges into `extensions`, which remains body-only and may
  * be forwarded to buyers via PAYMENT-RESPONSE.
@@ -317,7 +284,6 @@ function attachExtensionResponsesFromHeader<
   T extends { extensionResponses?: Record<string, unknown> },
 >(result: T, response: Response): T {
   const headerExtensions = extractExtensionResponsesHeader(response);
-  logExtensionResponsesHeader(response, headerExtensions);
   if (headerExtensions) {
     result.extensionResponses = headerExtensions;
   }

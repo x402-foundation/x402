@@ -180,6 +180,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     eip3009: { supported: ["authorization"], default: "authorization" },
     permit2: { supported: ["authorization"], default: "authorization" },
   } as const satisfies Record<BatchSettlementAssetTransferMethod, PaymentFlowConfig>;
+  readonly supportsSettlementOverrides = true;
   readonly schemeHooks: SchemeServerHooks;
 
   private readonly requestContexts = new WeakMap<

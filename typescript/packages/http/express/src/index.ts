@@ -13,11 +13,54 @@ import {
   SettlementOverrides,
   checkIfBazaarNeeded,
   withPrivateCacheControl,
+  InMemoryStreamRegistry,
+  PaymentStreamController,
 } from "@x402/core/server";
+import type {
+  HTTPProcessResult,
+  HTTPResponseInstructions,
+  PaymentStream,
+  StreamFrameSink,
+  StreamOpenContext,
+  StreamRegistry,
+} from "@x402/core/server";
+import { createSSEStreamHeaders, formatSSEEvent, SSE_KEEPALIVE_FRAME } from "@x402/core/http";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
 import type { OutgoingHttpHeaders } from "node:http";
 import { NextFunction, Request, Response } from "express";
 import { ExpressAdapter } from "./adapter";
+
+/**
+ * Options for the payment middleware.
+ */
+export interface PaymentMiddlewareOptions {
+  /**
+   * Registry shared by open metered streams and their refills. Defaults to an in-memory registry
+   * per middleware; pass a shared-store {@link StreamRegistry} implementation when refills can
+   * reach a different process than the open (`InMemoryStreamRegistry` keeps stream entries
+   * in-process even with a shared `StreamPubSubAdapter`).
+   */
+  streamRegistry?: StreamRegistry;
+}
+
+const paymentStreams = new WeakMap<Response, PaymentStream>();
+
+/**
+ * Get the metered payment stream for a route configured with `stream`.
+ *
+ * @param res - Express response of the paid open request
+ * @returns The stream to send units on
+ * @throws Error when the response has no metered payment stream
+ */
+export function getPaymentStream(res: Response): PaymentStream {
+  const stream = paymentStreams.get(res);
+  if (!stream) {
+    throw new Error(
+      "[x402] getPaymentStream(res) called on a response without a metered payment stream. Configure `stream` on the route and call it from that route's handler.",
+    );
+  }
+  return stream;
+}
 
 /**
  * Set settlement overrides on the response for partial settlement.
@@ -67,6 +110,21 @@ function sendInternalError(res: Response, error: unknown): void {
 }
 
 /**
+ * Sends a 502 for facilitator boundary failures, otherwise a generic 500.
+ *
+ * @param res - The Express response to write to
+ * @param error - The thrown error
+ */
+function sendUnexpectedError(res: Response, error: unknown): void {
+  const facilitatorError = getFacilitatorResponseError(error);
+  if (facilitatorError) {
+    sendFacilitatorError(res, facilitatorError);
+    return;
+  }
+  sendInternalError(res, error);
+}
+
+/**
  * Write a payment-error body without JSON-encoding a declared plain-text payload.
  *
  * @param res - The Express response to write to
@@ -106,6 +164,114 @@ function resetHeaders(res: Response, headers: OutgoingHttpHeaders): void {
 }
 
 /**
+ * Write a stream refill response; refills never reach the route handler.
+ *
+ * @param res - The Express response to write to
+ * @param response - Refill response instructions from the HTTP resource server
+ */
+function sendStreamRefillResponse(res: Response, response: HTTPResponseInstructions): void {
+  res.status(response.status);
+  Object.entries(response.headers).forEach(([key, value]) => {
+    res.setHeader(key, value);
+  });
+  if (response.status === 204) {
+    res.end();
+    return;
+  }
+  sendPaymentErrorBody(res, response);
+}
+
+/**
+ * Stream frame sink that writes unbuffered SSE frames to an Express response.
+ *
+ * @param res - The Express response carrying the stream
+ * @returns The sink
+ */
+function createSSEFrameSink(res: Response): StreamFrameSink {
+  const write = (frame: string): void => {
+    if (!res.writableEnded) {
+      res.write(frame);
+      (res as Response & { flush?: () => void }).flush?.();
+    }
+  };
+  return {
+    writeEvent: (event, data) => write(formatSSEEvent(event, data, { allowControlEvent: true })),
+    writeKeepalive: () => write(SSE_KEEPALIVE_FRAME),
+    close: () => {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    },
+  };
+}
+
+/**
+ * Open a metered stream on the response, expose it to the handler, and run the handler.
+ *
+ * @param res - The Express response carrying the stream
+ * @param next - Express next function that runs the route handler
+ * @param result - Verified payment result
+ * @param stream - Stream open context from the verified result
+ * @param registry - Stream registry shared with the refill path
+ */
+async function servePaymentStream(
+  res: Response,
+  next: NextFunction,
+  result: Extract<HTTPProcessResult, { type: "payment-verified" }>,
+  stream: StreamOpenContext,
+  registry: StreamRegistry,
+): Promise<void> {
+  const preStreamHeaders = { ...res.getHeaders() };
+  Object.entries(createSSEStreamHeaders(result.beforeHandlerSettlement)).forEach(([key, value]) => {
+    res.setHeader(key, value);
+  });
+
+  let controller: PaymentStreamController;
+  try {
+    controller = await PaymentStreamController.open(stream, createSSEFrameSink(res), registry);
+  } catch (error) {
+    await result.cancellationDispatcher.cancel({ reason: "handler_threw", error });
+    resetHeaders(res, preStreamHeaders);
+    sendInternalError(res, error);
+    return;
+  }
+  res.flushHeaders();
+  paymentStreams.set(res, controller);
+
+  const onClose = () => {
+    if (!res.writableFinished) {
+      controller.handleDisconnect().catch(error => {
+        console.error("[x402] Failed to close metered stream after client disconnect:", error);
+      });
+    }
+  };
+  res.on("close", onClose);
+  if (res.destroyed) {
+    onClose();
+  }
+
+  try {
+    await Promise.resolve(next());
+  } catch (error) {
+    console.error("[x402] Metered stream handler threw:", error);
+    await controller.fail().catch(failError => {
+      console.error("[x402] Failed to end metered stream after handler error:", failError);
+    });
+  }
+}
+
+/**
+ * Whether any route sells a metered stream.
+ *
+ * @param routes - Route configuration
+ * @returns True when a route declares `stream`
+ */
+function hasStreamRoutes(routes: RoutesConfig): boolean {
+  const configs = "accepts" in routes ? [routes] : Object.values(routes);
+  return configs.some(config => config.stream !== undefined);
+}
+
+/**
  * Decode percent-escapes in a request path.
  *
  * @param path - Request path
@@ -128,6 +294,7 @@ function decodedRoutePath(path: string): string {
  * @param paywallConfig - Optional configuration for the built-in paywall UI
  * @param paywall - Optional custom paywall provider (overrides default)
  * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ * @param options - Optional middleware options (for example a shared stream registry)
  * @returns Express middleware handler
  *
  * @example
@@ -148,12 +315,34 @@ export function paymentMiddlewareFromHTTPServer(
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
+  options?: PaymentMiddlewareOptions,
 ) {
   const { init: initializeHttpServer } = prepareHttpServer(
     httpServer,
     paywall,
     syncFacilitatorOnStart,
   );
+  const streamRegistry = options?.streamRegistry ?? new InMemoryStreamRegistry();
+  const acceptsStreamRefills = hasStreamRoutes(httpServer.routes);
+
+  /**
+   * Initialize the facilitator, writing an error response on failure.
+   *
+   * @param res - The Express response to write a failure to
+   * @returns True when the request can proceed
+   */
+  const initialize = async (res: Response): Promise<boolean> => {
+    if (!syncFacilitatorOnStart) {
+      return true;
+    }
+    try {
+      await initializeHttpServer();
+      return true;
+    } catch (error) {
+      sendUnexpectedError(res, error);
+      return false;
+    }
+  };
 
   let bazaarPromise: Promise<void> | null = null;
   if (checkIfBazaarNeeded(httpServer.routes)) {
@@ -186,24 +375,32 @@ export function paymentMiddlewareFromHTTPServer(
       paymentHeader: adapter.getHeader("payment-signature") || adapter.getHeader("x-payment"),
     };
 
+    // A refill is a paid POST to a streaming route's path, whatever method opened the stream
+    if (acceptsStreamRefills && context.method === "POST" && context.paymentHeader) {
+      if (!(await initialize(res))) {
+        return;
+      }
+      let refillResponse: HTTPResponseInstructions | null;
+      try {
+        refillResponse = await httpServer.tryHandleStreamRefill(context, streamRegistry);
+      } catch (error) {
+        sendUnexpectedError(res, error);
+        return;
+      }
+      if (refillResponse) {
+        sendStreamRefillResponse(res, refillResponse);
+        return;
+      }
+    }
+
     // Check if route requires payment before initializing facilitator
     if (!httpServer.requiresPayment(context)) {
       return next();
     }
 
     // Only initialize when processing a protected route
-    if (syncFacilitatorOnStart) {
-      try {
-        await initializeHttpServer();
-      } catch (error) {
-        const facilitatorError = getFacilitatorResponseError(error);
-        if (facilitatorError) {
-          sendFacilitatorError(res, facilitatorError);
-          return;
-        }
-        sendInternalError(res, error);
-        return;
-      }
+    if (!(await initialize(res))) {
+      return;
     }
 
     // Await bazaar extension loading if needed
@@ -242,6 +439,11 @@ export function paymentMiddlewareFromHTTPServer(
         return;
 
       case "payment-verified":
+        if (result.stream) {
+          await servePaymentStream(res, next, result, result.stream, streamRegistry);
+          return;
+        }
+
         // Payment is valid, need to wrap response for settlement
         const {
           cancellationDispatcher,
@@ -473,6 +675,7 @@ export function paymentMiddlewareFromHTTPServer(
  * @param paywallConfig - Optional configuration for the built-in paywall UI
  * @param paywall - Optional custom paywall provider (overrides default)
  * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ * @param options - Optional middleware options (for example a shared stream registry)
  * @returns Express middleware handler
  *
  * @example
@@ -491,6 +694,7 @@ export function paymentMiddleware(
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
+  options?: PaymentMiddlewareOptions,
 ) {
   // Create the x402 HTTP server instance with the resource server
   const httpServer = new x402HTTPResourceServer(server, routes);
@@ -500,6 +704,7 @@ export function paymentMiddleware(
     paywallConfig,
     paywall,
     syncFacilitatorOnStart,
+    options,
   );
 }
 
@@ -515,6 +720,7 @@ export function paymentMiddleware(
  * @param paywallConfig - Optional configuration for the built-in paywall UI
  * @param paywall - Optional custom paywall provider (overrides default)
  * @param syncFacilitatorOnStart - Whether to sync with the facilitator on startup (defaults to true)
+ * @param options - Optional middleware options (for example a shared stream registry)
  * @returns Express middleware handler
  *
  * @example
@@ -536,6 +742,7 @@ export function paymentMiddlewareFromConfig(
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
+  options?: PaymentMiddlewareOptions,
 ) {
   const ResourceServer = new x402ResourceServer(facilitatorClients);
 
@@ -547,10 +754,33 @@ export function paymentMiddlewareFromConfig(
 
   // Use the direct paymentMiddleware with the configured server
   // Note: paymentMiddleware handles dynamic bazaar registration
-  return paymentMiddleware(routes, ResourceServer, paywallConfig, paywall, syncFacilitatorOnStart);
+  return paymentMiddleware(
+    routes,
+    ResourceServer,
+    paywallConfig,
+    paywall,
+    syncFacilitatorOnStart,
+    options,
+  );
 }
 
-export { x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
+export {
+  x402ResourceServer,
+  x402HTTPResourceServer,
+  InMemoryStreamRegistry,
+  STREAMING_NOT_SUPPORTED_ERROR,
+} from "@x402/core/server";
+
+export type {
+  PaymentStream,
+  StreamConfig,
+  StreamEndEvent,
+  StreamEndReason,
+  StreamRegistry,
+  StreamPubSubAdapter,
+} from "@x402/core/server";
+
+export { PAYMENT_STREAM_HEADER, PAYMENT_STREAM_VERSION } from "@x402/core/http";
 
 export type {
   PaymentRequired,

@@ -22,6 +22,7 @@ export class UptoEvmScheme implements SchemeNetworkServer {
   readonly paymentFlows = {
     permit2: { supported: ["authorization"], default: "authorization" },
   } as const satisfies Record<"permit2", PaymentFlowConfig>;
+  readonly supportsSettlementOverrides = true;
   private moneyParsers: MoneyParser[] = [];
 
   /**

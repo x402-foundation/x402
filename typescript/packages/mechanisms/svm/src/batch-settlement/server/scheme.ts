@@ -113,6 +113,9 @@ export class BatchSvmScheme implements SchemeNetworkServer {
     channel: { default: "authorization", supported: ["authorization"] },
   } as const satisfies Record<string, PaymentFlowConfig>;
   readonly dynamicExtraFields = [...DYNAMIC_EXTRA_FIELDS];
+  /** Server-signed channels bill exact partial amounts; client-signed channels bill full chunks. */
+  readonly supportsSettlementOverrides = (requirements: PaymentRequirements): boolean =>
+    requirements.extra?.voucherSigner === "server";
   readonly schemeHooks: SchemeServerHooks;
 
   private readonly store: ChannelStore;

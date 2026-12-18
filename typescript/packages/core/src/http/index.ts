@@ -146,6 +146,26 @@ export {
   readLimitedText,
 } from "./responseBody";
 export {
+  PAYMENT_STREAM_HEADER,
+  PAYMENT_STREAM_VERSION,
+  SSE_EVENT_PAYMENT_REQUIRED,
+  SSE_EVENT_PAYMENT_RESPONSE,
+  SSE_EVENT_STREAM_END,
+  SSE_KEEPALIVE_FRAME,
+  PaymentStreamAbortError,
+  createSSEStreamHeaders,
+  formatSSEEvent,
+  isStreamingPaymentRequired,
+  parseSSEStream,
+} from "./paymentStream";
+export type {
+  SSEEvent,
+  ParsedStreamFrame,
+  PaymentStreamAbortReason,
+  PaymentStreamLimits,
+  ConsumePaymentStreamParams,
+} from "./paymentStream";
+export {
   x402HTTPClient,
   PaymentRequiredContext,
   PaymentRequiredHook,
