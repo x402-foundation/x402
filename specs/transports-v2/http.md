@@ -246,6 +246,10 @@ HTTP transport maps x402 errors to standard HTTP status codes:
 | Server Error     | 500         | Internal server error during payment processing |
 | Success          | 200         | Payment verified and settled successfully       |
 
+## Streaming (SSE)
+
+For `text/event-stream` responses that deliver post-stream receipts or mid-stream payment challenges after HTTP headers have flushed, see the [HTTP SSE transport](./http-sse.md).
+
 ## References
 
 - [Core x402 Specification](../x402-specification-v2.md)
