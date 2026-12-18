@@ -534,6 +534,113 @@ describe("x402HTTPClient.consumePaymentStream", () => {
     });
   });
 
+  it("delivers both lock and final receipts for escrow chunks", async () => {
+    const harness = createClientHarness();
+    harness.requirements = {
+      ...harness.requirements,
+      extra: { ...harness.requirements.extra, paymentFlow: "escrow" },
+    };
+    harness.initialPayload = buildPaymentPayload({ accepted: harness.requirements });
+
+    const result = await consume(harness, [
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 1,
+        unitsCharged: 0,
+        settlementResponse: buildSettleResponse({ network, success: true }),
+      }),
+      formatSSEEvent("message", "chunk1"),
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 1,
+        unitsCharged: 100,
+        settlementResponse: buildSettleResponse({ network, success: true }),
+      }),
+      offerFrame(harness, 2),
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 2,
+        unitsCharged: 0,
+        settlementResponse: buildSettleResponse({ network, success: true }),
+      }),
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 2,
+        unitsCharged: 1,
+        settlementResponse: buildSettleResponse({ network, success: false }),
+      }),
+      endFrame({
+        chunksPurchased: 1,
+        unitsDelivered: 100,
+        totalCharged: "1000",
+        reason: "payment_failed",
+      }),
+    ]);
+
+    await result.run();
+
+    expect(harness.hookCalls).toHaveLength(4);
+    expect(harness.hookCalls.map(call => [call.paymentPayload, call.success])).toEqual([
+      [harness.initialPayload, true],
+      [harness.initialPayload, true],
+      [result.refills[0], true],
+      [result.refills[0], false],
+    ]);
+  });
+
+  it("reports an escrow chunk as unresolved if the stream disconnects after the lock receipt", async () => {
+    const harness = createClientHarness();
+    harness.requirements = {
+      ...harness.requirements,
+      extra: { ...harness.requirements.extra, paymentFlow: "escrow" },
+    };
+    harness.initialPayload = buildPaymentPayload({ accepted: harness.requirements });
+
+    const result = await consume(harness, [
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 1,
+        unitsCharged: 0,
+        settlementResponse: buildSettleResponse({ network, success: true }),
+      }),
+      formatSSEEvent("message", "partial"),
+    ]);
+
+    await result.run();
+
+    expect(harness.hookCalls).toHaveLength(2);
+    expect(harness.hookCalls[0]).toMatchObject({
+      paymentPayload: harness.initialPayload,
+      success: true,
+    });
+    expect(harness.hookCalls[1]).toMatchObject({
+      paymentPayload: harness.initialPayload,
+      success: undefined,
+      paymentRequired: undefined,
+    });
+  });
+
+  it("does not report a locked escrow chunk as unresolved on clean complete stream-end", async () => {
+    const harness = createClientHarness();
+    harness.requirements = {
+      ...harness.requirements,
+      extra: { ...harness.requirements.extra, paymentFlow: "escrow" },
+    };
+    harness.initialPayload = buildPaymentPayload({ accepted: harness.requirements });
+
+    const result = await consume(harness, [
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 1,
+        unitsCharged: 0,
+        settlementResponse: buildSettleResponse({ network, success: true }),
+      }),
+      endFrame({ chunksPurchased: 0, unitsDelivered: 0, totalCharged: "0", reason: "complete" }),
+    ]);
+
+    await result.run();
+
+    expect(harness.hookCalls).toHaveLength(1);
+    expect(harness.hookCalls[0]).toMatchObject({
+      paymentPayload: harness.initialPayload,
+      success: true,
+    });
+  });
+
   it("pins refill terms to initialRequirements over the payload's accepted option", async () => {
     const harness = createClientHarness();
     harness.initialPayload = buildPaymentPayload({
@@ -567,6 +674,10 @@ describe("x402HTTPClient.consumePaymentStream", () => {
     ["payTo", { payTo: "0xEvil" }],
     ["asset", { asset: "0xOther" }],
     ["paymentFlow", { extra: { paymentFlow: "upfront", stream: { id: STREAM_ID, chunk: 2 } } }],
+    [
+      "assetTransferMethod",
+      { extra: { assetTransferMethod: "permit2", stream: { id: STREAM_ID, chunk: 2 } } },
+    ],
   ])("aborts when a refill offer changes %s", async (_, overrides) => {
     const harness = createClientHarness();
     const result = await consume(harness, [offerFrame(harness, 2, overrides)]);
