@@ -69,6 +69,29 @@ When the facilitator's own native balance (e.g. ETH on EVM networks) is too low 
 
 Clients **should not re-sign the payment** when they receive this error. Retrying later (once the facilitator has been topped up) or switching to a different facilitator may succeed.
 
+#### Improved gas shortfall detection (Go)
+
+The Go SDK's exact EVM facilitator can detect a relayer gas shortfall even when the node does not return an explicit "insufficient funds for gas" message — for example, when the broadcast fails for an ambiguous reason. To enable this, your `FacilitatorEvmSigner` implementation can additionally satisfy the `FacilitatorEvmSignerWithGasReads` interface:
+
+```go
+type FacilitatorEvmSignerWithGasReads interface {
+    FacilitatorEvmSigner
+
+    // EstimateCallGas runs eth_estimateGas with no fee cap, so the node
+    // does not cap the gas it tries against the relayer balance.
+    EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error)
+
+    // GetNativeBalance returns the relayer's native balance in wei.
+    GetNativeBalance(ctx context.Context, address string) (*big.Int, error)
+
+    // EstimateFeesPerGas returns the maxFeePerGas the signer attaches to
+    // the next settlement transaction.
+    EstimateFeesPerGas(ctx context.Context) (maxFeePerGas, maxPriorityFeePerGas *big.Int, err error)
+}
+```
+
+When the signer satisfies this interface and `GetAddresses()` returns exactly one address, the facilitator checks the relayer's native balance against the estimated gas cost after any ambiguous broadcast failure. If the balance is insufficient, it reports `invalid_exact_evm_facilitator_insufficient_balance` instead of a generic error. With multiple addresses, the check is skipped because the address that sent the failed broadcast is unknown.
+
 ### Settlement pending and auto-recovery
 
 When a settlement transaction is broadcast but its confirmation cannot be established — for example, due to an RPC error or a timeout while waiting for the receipt — the facilitator returns `settlement_pending` instead of a terminal failure. This is a **non-terminal** error: the transaction may still confirm on chain. The `SettlementResponse` carries the broadcast transaction hash in `transaction` and the network in `network`, so callers can reconcile on chain before deciding whether to retry.
