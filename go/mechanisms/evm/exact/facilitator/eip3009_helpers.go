@@ -532,6 +532,54 @@ func parseEIP3009TransferError(err error) string {
 	}
 }
 
+// facilitatorCannotCoverTransferGas reports whether the relayer's native balance is below an
+// uncapped estimate of the transfer gas. It is false for a signer without the gas reads, and
+// when the estimate reverts or a read fails: neither proves a shortfall. The fee is sampled
+// after the failed broadcast.
+func facilitatorCannotCoverTransferGas(
+	ctx context.Context,
+	signer evm.FacilitatorEvmSigner,
+	tokenAddress string,
+	parsed *ParsedEIP3009Authorization,
+	sigData *evm.ERC6492SignatureData,
+	dataSuffix []byte,
+) bool {
+	reads, ok := signer.(evm.FacilitatorEvmSignerWithGasReads)
+	addresses := signer.GetAddresses()
+	if !ok || len(addresses) == 0 || sigData == nil {
+		return false
+	}
+	relayer := addresses[0]
+
+	var data []byte
+	var err error
+	if len(sigData.InnerSignature) == 65 {
+		v, r, s := splitSignatureParts(sigData.InnerSignature)
+		data, err = packCallData(evm.TransferWithAuthorizationVRSABI, evm.FunctionTransferWithAuthorization,
+			parsed.From, parsed.To, parsed.Value, parsed.ValidAfter, parsed.ValidBefore, parsed.Nonce, v, r, s)
+	} else {
+		data, err = buildTransferWithAuthorizationBytesCalldata(parsed, sigData.InnerSignature)
+	}
+	if err != nil {
+		return false
+	}
+
+	gas, err := reads.EstimateCallGas(ctx, relayer, tokenAddress, evm.AppendDataSuffix(data, dataSuffix))
+	if err != nil {
+		return false
+	}
+	maxFeePerGas, _, err := reads.EstimateFeesPerGas(ctx)
+	if err != nil || maxFeePerGas == nil {
+		return false
+	}
+	balance, err := reads.GetNativeBalance(ctx, relayer)
+	if err != nil || balance == nil {
+		return false
+	}
+
+	return balance.Cmp(new(big.Int).Mul(new(big.Int).SetUint64(gas), maxFeePerGas)) < 0
+}
+
 func asBigInt(value interface{}) *big.Int {
 	switch v := value.(type) {
 	case *big.Int:
