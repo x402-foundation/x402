@@ -342,6 +342,49 @@ describe("x402HTTPClient", () => {
       expect(result.header).toEqual(settleResponse);
     });
 
+    it("reads the settlement receipt on a 204 with a JSON content type", async () => {
+      const httpClient = new x402HTTPClient(new x402Client());
+      const receipt = buildSettleResponse({ success: true });
+      const response = new Response(null, {
+        status: 204,
+        headers: {
+          "content-type": "application/json",
+          "PAYMENT-RESPONSE": encodePaymentResponseHeader(receipt),
+        },
+      });
+
+      const result = await httpClient.processResponse(response);
+
+      expect(result.body).toBe("");
+      expect(result.paymentStatus).toBe("settled");
+      expect(result.header).toEqual(receipt);
+    });
+
+    it("reads PAYMENT-REQUIRED on a 402 with a zero-length JSON body", async () => {
+      const httpClient = new x402HTTPClient(new x402Client());
+      const required = buildPaymentRequired();
+      const response = new Response("", {
+        status: 402,
+        headers: {
+          "content-type": "application/json",
+          "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required),
+        },
+      });
+
+      const result = await httpClient.processResponse(response);
+
+      expect(result.body).toBe("");
+      expect(result.paymentStatus).toBe("payment_required");
+      expect(result.header).toEqual(required);
+    });
+
+    it("still rejects malformed non-empty JSON", async () => {
+      const httpClient = new x402HTTPClient(new x402Client());
+      const response = new Response("{", { headers: { "content-type": "application/json" } });
+
+      await expect(httpClient.processResponse(response)).rejects.toThrow(SyntaxError);
+    });
+
     it("parses non-JSON bodies as text", async () => {
       const httpClient = new x402HTTPClient(new x402Client());
       const response = new Response("plain text payload", {

@@ -481,9 +481,8 @@ export class x402Client {
   }
 
   /**
-   * Register a hook to execute when payment payload creation fails.
-   * Can recover by returning { recovered: true, payload: PaymentPayload }, except
-   * when a before hook aborts or throws; those failures only notify hooks for cleanup.
+   * Register a hook for payment payload creation failure.
+   * Recovery is ignored when a before hook aborts or throws. Those runs only notify hooks.
    *
    * @param hook - The hook function to register
    * @returns The x402Client instance for chaining

@@ -276,9 +276,9 @@ export class x402HTTPClient {
   async processResponse(response: Response): Promise<HTTPResourceResponse> {
     const getHeader = (name: string) => response.headers.get(name);
     const contentType = response.headers.get("content-type") ?? "";
-    const body = contentType.includes("application/json")
-      ? await response.json()
-      : await response.text();
+    const text = await response.text();
+    const body: unknown =
+      text && contentType.includes("application/json") ? JSON.parse(text) : text;
 
     return this.parsePaymentResult({ status: response.status, getHeader, body });
   }

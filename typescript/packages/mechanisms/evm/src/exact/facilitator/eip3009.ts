@@ -622,40 +622,23 @@ export async function settleEIP3009(
     });
   } catch (error) {
     let errorReason = parseEip3009TransferError(error);
-    // The token reports an ERC-1271 isValidSignature call that ran out of gas as an invalid
-    // signature. Gas estimation for the broadcast can be capped below what the payer's check
-    // needs, for example by the sender's native balance, while an eth_call is not.
-    if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
-      if (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix)) {
-        // The signer can read the relayer balance, and it is below what the transfer needs.
-        errorReason = Errors.ErrFacilitatorInsufficientBalance;
-      } else {
-        // No proven shortfall. If the same transfer still simulates, the signature is valid
-        // and the failure belongs to the transaction.
-        const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
-        if (ok) {
-          errorReason = Errors.ErrTransactionFailed;
-        }
-      }
-    } else if (
+    // A short relayer balance is reported on its own, whatever the broadcast error was: this checks
+    // the balance and does not classify the error, so a transport or nonce failure reports it too.
+    // Simulation runs only when that check is false and the token still says the signature is
+    // invalid, which is how an ERC-1271 gas cap shows up.
+    const relayerShortOfGas =
       sendingTransfer &&
-      errorReason === Errors.ErrTransactionFailed &&
-      (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix))
-    ) {
-      // A relayer that is short of gas fails the broadcast with messages that name no cause:
-      // "gas required exceeds allowance (N)" when the balance does not cover intrinsic gas, and
-      // a bare "execution reverted" when it covers intrinsic gas but not the whole transfer.
-      // The message is therefore not used as a filter. The balance check decides: the transfer
-      // estimates without a fee cap, and the relayer balance is below that gas.
-      //
-      // This arbitrates on the balance; it does not classify the error. Any broadcast failure
-      // without a specific reason, including a transport error or a nonce error, reports the
-      // shortfall when the balance is in fact too low. The original text stays in errorMessage.
+      (errorReason === Errors.ErrInvalidSignature || errorReason === Errors.ErrTransactionFailed) &&
+      (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix));
+    if (relayerShortOfGas) {
       errorReason = Errors.ErrFacilitatorInsufficientBalance;
+    } else if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
+      const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
+      if (ok) {
+        errorReason = Errors.ErrTransactionFailed;
+      }
     }
-    // Preserve the raw revert text alongside the mapped code. The mapper collapses many
-    // distinct on-chain reverts into a single reason (e.g. ErrInvalidSignature), so without
-    // the original message the true cause is invisible to callers/operators.
+    // Keep the raw revert in `errorMessage`. The mapped reason collapses many reverts.
     return {
       success: false,
       errorReason,

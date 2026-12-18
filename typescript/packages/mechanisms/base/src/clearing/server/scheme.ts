@@ -11,7 +11,6 @@ import type {
 } from "@x402/core/types";
 import { findDefaultAsset } from "@x402/evm";
 import {
-  CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_MAX_U64,
   CLEARING_SCHEME,
@@ -20,6 +19,7 @@ import { payRequestDigest } from "../encoding";
 import { fetchClearingDeployment, isValidTimeoutMs } from "../operator";
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
+  canonicalOperatorUrls,
   collectDeployments,
   recoverStateSigner,
   resolveClearingDecimals,
@@ -33,7 +33,6 @@ import {
   decodePayRequestPayload,
   isRecord,
   isZeroAddress,
-  normalizeOperatorUrl,
   parseClearingMoneyUnits,
   parseStrictAddress,
   parseU64String,
@@ -77,18 +76,8 @@ interface ServerDeploymentEntry {
 }
 
 /**
- * Resource server EVM implementation of the x402 `clearing` scheme.
- *
- * Prices routes in the deployment's token, advertises only the `upfront` payment flow,
- * validates that the facilitator's `/supported` metadata matches the pinned deployment,
- * copies canonical `operator` and `feeAccount` into `PaymentRequirements.extra` (stripping
- * reserved `operatorUrl`), and verifies the operator's countersigned `entryReceipt` in
- * `onAfterSettle` before the resource handler executes. Because `entryReceipt` commits to the
- * epoch's cumulative total for `payTo` rather than a single-request increment, stateless servers
- * rely on the facilitator for per-request attribution and single-use deduplication; servers that
- * track the highest accounted cumulative total per `(deployment, payer, epoch, payTo)` prove that
- * previously unused aggregate credit to `payTo` increased by at least `amount`, while still
- * relying on the facilitator wherever per-request attribution is required.
+ * Resource server for the clearing scheme. Verifies `entryReceipt` before the handler runs.
+ * The receipt is the epoch cumulative for `payTo`, so per-request attribution stays with the facilitator.
  */
 export class ClearingEvmScheme implements SchemeNetworkServer {
   readonly scheme = CLEARING_SCHEME;
@@ -160,22 +149,7 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
         throw new Error("clearing server: no deployments");
       }
     } else {
-      const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
-        (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
-      );
-      if (options?.operatorUrl !== undefined && canonicalEntries.length > 1) {
-        throw new Error(
-          "clearing server: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
-        );
-      }
-      const overrideUrl =
-        options?.operatorUrl !== undefined ? normalizeOperatorUrl(options.operatorUrl) : undefined;
-      for (const [network, canonicalUrl] of canonicalEntries) {
-        this.lazyOperatorUrls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
-      }
-      if (this.lazyOperatorUrls.size === 0) {
-        throw new Error("clearing server: no deployments");
-      }
+      this.lazyOperatorUrls = canonicalOperatorUrls(options?.operatorUrl, "clearing server");
     }
 
     this.schemeHooks = {
@@ -294,10 +268,8 @@ export class ClearingEvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Validates that the facilitator's `/supported` kind carries valid `operator` and `feeAccount`
-   * matching the server's pinned deployment for `network` (or valid non-zero addresses when
-   * `network` is configured for lazy discovery, with exact pinning enforced in
-   * `enhancePaymentRequirements` and `onAfterSettle`).
+   * Checks that `/supported` has `operator` and `feeAccount` for `network`.
+   * A pinned deployment must match exactly. Lazy discovery accepts any non-zero pair until settle.
    *
    * @param network - CAIP-2 network identifier
    * @param supportedKind - Kind advertised by the facilitator
