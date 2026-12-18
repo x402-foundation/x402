@@ -167,6 +167,11 @@ A Concordium range statement proves `lower ≤ value < upper`: the upper bound i
 
 For `id-document-valid` the lower bound L satisfies D ≤ L ≤ D plus 31 days; for D = `20280131` that is `20280131` to `20280302`.
 
+D is the UTC date, for the wallet that builds the statements and for the verifier. Two SDK helpers differ from this profile, so build these ranges with `addRange`:
+
+- `addMinimumAge(18)` and `getPastDate` use the device's local date. East of UTC, just after local midnight, they give A(D plus 1 day), which a verifier refuses until UTC midnight. Use `addRange('dob', '18000101', A(D))` with D in UTC.
+- `documentExpiryNoEarlierThan` sets the upper bound `99990101`. This profile fixes `99991231`. Use `addRange('idDocExpiresAt', D, '99991231')`.
+
 ---
 
 ## In `buyer-requirements`
