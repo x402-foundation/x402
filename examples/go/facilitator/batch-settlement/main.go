@@ -325,20 +325,23 @@ func main() {
 		result, err := facilitator.Settle(ctx, payload, requirements)
 		if err != nil {
 			fmt.Printf("Settle error: %v\n", err)
+			var settleErr *x402.SettleError
+			if errors.As(err, &settleErr) {
+				writeJSON(w, http.StatusOK, x402.SettleResponse{
+					Success:      false,
+					ErrorReason:  settleErr.ErrorReason,
+					ErrorMessage: settleErr.ErrorMessage,
+					Payer:        settleErr.Payer,
+					Transaction:  settleErr.Transaction,
+					Network:      settleErr.Network,
+				})
+				return
+			}
 			if strings.Contains(err.Error(), "Settlement aborted:") {
 				writeJSON(w, http.StatusOK, x402.SettleResponse{
 					Success:     false,
 					ErrorReason: strings.TrimPrefix(err.Error(), "Settlement aborted: "),
 					Network:     networkFromSettleBody(payload),
-				})
-				return
-			}
-			var settleErr *x402.SettleError
-			if errors.As(err, &settleErr) && settleErr.ErrorReason != "" && settleErr.Transaction == "" {
-				writeJSON(w, http.StatusOK, x402.SettleResponse{
-					Success:     false,
-					ErrorReason: settleErr.ErrorReason,
-					Network:     settleErr.Network,
 				})
 				return
 			}
