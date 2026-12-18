@@ -75,7 +75,7 @@ func main() {
 		Routes:                 routes,
 		Facilitators:           e2eserver.NewFacilitatorClients(cfg),
 		Schemes:                schemes,
-		SyncFacilitatorOnStart: true,
+		SyncFacilitatorOnStart: nethttpmw.BoolPtr(true),
 		Timeout:                30 * time.Second,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			fmt.Printf("❌ [E2E SERVER ERROR] Payment error occurred\n")
