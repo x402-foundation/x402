@@ -17,20 +17,6 @@
 - `docs.json` — Mintlify navigation and configuration
 - `sdk-features.md` - Feature list of SDKs
 
-## Code-to-Doc Mapping
-- Changes to `typescript/packages/core/src/` affect Core Concepts docs
-- Changes to `typescript/packages/mechanisms/`, `go/mechanisms/`, or `python/x402/mechanisms/` affect Payment Schemes docs and `sdk-features.md`
-- Changes to `typescript/packages/extensions/src/` affect Extensions docs (Bazaar, etc.)
-- Changes to `typescript/packages/*/src/` affect SDK references and quickstart guides
-- Changes to `python/x402/` affect Python SDK references
-- Changes to `python/x402/extensions/` affect Extensions docs
-- Changes to `go/` affect Go SDK references
-- Changes to `go/extensions/` affect Extensions docs
-- Changes to facilitator endpoints affect quickstart guides
-- Changes to `specs/schemes/` may require updates to Payment Schemes docs (see "Spec-Only Schemes and Networks")
-- Changes to other `specs/` files may require updates to Core Concepts docs
-- Curated third-party SDK, extension, or facilitator listings → update `dev-tools/*.md`
-
 ## Style Guidelines
 - Use TypeScript for primary code examples (it's the reference SDK)
 - For scheme pages, lead with server setup before client setup
@@ -67,12 +53,12 @@ The docs must not state or imply support that the repository does not contain.
 - `introduction.md` — Landing page
 - `faq.md` — Frequently asked questions
 - `docs.json` — Navigation and configuration (MUST update when adding pages)
-- `core-concepts/*.md` — Conceptual documentation
+- `core-concepts/*` — Conceptual documentation
 - `schemes/*.mdx` — Payment scheme docs. Keep `overview` network-agnostic; individual scheme pages may include network-specific SDK setup and spec links
 - `extensions/*.mdx` — Extension documentation (Bazaar, future extensions)
 - `advanced-concepts/*.mdx` — Advanced topics (lifecycle hooks for custom workflows, etc.)
 - `getting-started/*.mdx` — Quickstart guides (MDX for tab components)
-- `guides/*.md` — How-to guides
+- `guides/*.mdx` — How-to guides
 - `dev-tools/*.md` — Curated third-party SDKs, extensions, and facilitators
 - `sdk-features.md` — Update when SDK capabilities change
 
@@ -100,8 +86,10 @@ When triggered by GitHub Actions or other automated workflows:
 ### DO
 - ONLY update documentation directly related to the specific code changes
 - Focus on the files and commits mentioned in the trigger
-- Update SDK references if API signatures change
+- Update `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, and `sdk-features.md` if API signatures change
 - Update quickstart guides if SDK usage patterns change
+- Do not open a second PR for a change that an open `mintlify/docs-update-*` pull request already documents
+- Title the pull request with the documented change, never "Pull request for mintlify/docs-update-…"
 - Update core-concepts if protocol behavior changes
 
 ### DO NOT
@@ -115,20 +103,19 @@ When triggered by GitHub Actions or other automated workflows:
 
 | Code Change | Doc Update Required |
 |-------------|---------------------|
-| `typescript/packages/core/src/*.ts` API changes | Core Concepts, quickstart guides |
-| `typescript/packages/extensions/src/*.ts` Extensions changes | Extensions docs (Bazaar, etc.) |
-| `typescript/packages/mechanisms/**/*.ts` API changes | Payment Schemes docs, SDK Features |
-| `typescript/packages/*/src/*.ts` API changes | SDK reference, quickstart guides |
-| `python/x402/*.py` API changes | Python SDK reference |
-| `python/x402/mechanisms/**/*.py` API changes | Payment Schemes docs, SDK Features |
-| `python/x402/extensions/*.py` Extensions changes | Extensions docs |
-| `go/*.go` API changes | Go SDK reference |
-| `go/mechanisms/**/*.go` API changes | Payment Schemes docs, SDK Features |
-| `go/extensions/*.go` Extensions changes | Extensions docs |
-| `java/src/**/*.java` API changes | Java SDK reference |
-| `specs/schemes/*.md` protocol changes | Payment Schemes docs (see "Spec-Only Schemes and Networks") |
-| `specs/*.md` protocol changes | Core Concepts docs |
-| `specs/extensions/*.md` Extensions changes | Extensions docs (only if SDK implementation exists) |
+| `typescript/packages/core/src/*.ts` API changes | `core-concepts/*`, `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx` |
+| `typescript/packages/extensions/src/*.ts` Extensions changes | `extensions/*.mdx` |
+| `typescript/packages/mechanisms/**/*.ts` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Add a newly implemented network to the identifier list and token table; if it is listed under "Spec-only networks", move it. |
+| `typescript/packages/*/src/*.ts` API changes | `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, `sdk-features.md` |
+| `python/x402/*.py` API changes | `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, `sdk-features.md` |
+| `python/x402/mechanisms/**/*.py` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Add a newly implemented network to the identifier list and token table; if it is listed under "Spec-only networks", move it. |
+| `python/x402/extensions/*.py` Extensions changes | `extensions/*.mdx` |
+| `go/*.go` API changes | `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, `sdk-features.md` |
+| `go/mechanisms/**/*.go` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Add a newly implemented network to the identifier list and token table; if it is listed under "Spec-only networks", move it. |
+| `go/extensions/*.go` Extensions changes | `extensions/*.mdx` |
+| `specs/schemes/*.md` protocol changes | `schemes/*.mdx` (see "Spec-Only Schemes and Networks") |
+| `specs/*.md` protocol changes | `core-concepts/*` |
+| `specs/extensions/*.md` Extensions changes | `extensions/*.mdx` (only if SDK implementation exists) |
 | Comment removal, formatting | NO update needed |
 | Test file changes | NO update needed |
 | Build/CI config changes | NO update needed |
