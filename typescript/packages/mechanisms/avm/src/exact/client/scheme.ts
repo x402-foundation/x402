@@ -23,7 +23,15 @@ import type { ClientAvmSigner, ClientAvmConfig } from "../../signer";
 import { findDefaultAsset } from "../../defaultAssets";
 import type { ExactAvmPayloadV2 } from "../../types";
 import { getDefaultAsset } from "../../defaultAssets";
-import { encodeTransaction, isTestnetNetwork, normalizeAlgorandNetwork } from "../../utils";
+import {
+  encodeTransaction,
+  hasPqsig,
+  isTestnetNetwork,
+  normalizeAlgorandNetwork,
+} from "../../utils";
+
+/** Falcon-1024 adds two minimum fees on top of the ordinary transaction fee. */
+const FALCON_1024_EXTRA_MIN_FEES = 2;
 
 /**
  * AVM client implementation for the Exact payment scheme.
@@ -57,6 +65,7 @@ export class ExactAvmScheme implements SchemeNetworkClient {
    * and fee pooling. For sponsored (gasless) transactions, exact fees are calculated
    * from actual encoded transaction sizes using the protocol fee formula:
    *   fee = max(fee_per_byte × txn_size_in_bytes, min_fee)
+   * A Falcon-1024 payer adds two extra base fees.
    *
    * @param x402Version - The x402 protocol version
    * @param paymentRequirements - The payment requirements
@@ -110,47 +119,52 @@ export class ExactAvmScheme implements SchemeNetworkClient {
 
     // Build transactions (assigns group ID, suggested params, fees)
     const built = await composer.build();
-    let transactions = built.transactions.map(tws => tws.txn);
+    const builtTxns = built.transactions.map(tws => tws.txn);
+    let transactions = builtTxns;
 
-    // For sponsored transactions: recalculate the fee payer's fee using
-    // exact encoded sizes of all transactions in the group.
-    // Algorand fee formula: fee = max(fee_per_byte × txn_size, min_fee)
-    //
+    // Sponsored fees use encoded size. A Falcon payer is only known after signing,
+    // so the group is priced once, then repriced and signed again when `pqsig` is present.
     // After changing fees, the group ID must be recomputed because it is
     // derived from each transaction's encoded bytes (which include the fee).
-    if (feePayer) {
+    const sponsoredGroup = async (falconPayer: boolean): Promise<Transaction[]> => {
       const sp = await algorandClient.getSuggestedParams();
       const feePerByte = Number(sp.fee);
       const minFee = Number(sp.minFee);
-
-      // Calculate exact fee for each transaction based on its actual encoded size
-      let totalGroupFee = BigInt(0);
-      for (const txn of transactions) {
+      let totalGroupFee = 0n;
+      for (const txn of builtTxns) {
         const txnSize = encodeTransactionRaw(txn).length;
-        const txnFee = feePerByte > 0 ? Math.max(feePerByte * txnSize, minFee) : minFee;
+        let txnFee = feePerByte > 0 ? Math.max(feePerByte * txnSize, minFee) : minFee;
+        if (falconPayer && txn.sender.toString() === this.signer.address) {
+          txnFee += minFee * FALCON_1024_EXTRA_MIN_FEES;
+        }
         totalGroupFee += BigInt(txnFee);
       }
-
-      // Strip group ID, set correct fees, then re-group.
-      // groupTransactions() requires group to be absent, computes the new group hash,
-      // and returns new Transaction objects with the correct group ID.
-      const ungrouped = transactions.map((txn, i) => {
-        const fee = i === 0 ? totalGroupFee : BigInt(0);
+      const ungrouped = builtTxns.map((txn, i) => {
+        const fee = i === 0 ? totalGroupFee : 0n;
         return new Transaction({ ...txn, fee, group: undefined });
       });
-      transactions = groupTransactions(ungrouped);
+      return groupTransactions(ungrouped);
+    };
+
+    if (feePayer) {
+      transactions = await sponsoredGroup(false);
     }
 
-    // Encode all transactions to raw bytes
-    const encodedTxns = transactions.map(txn => encodeTransactionRaw(txn));
+    const signGroup = async (txns: Transaction[]) => {
+      const encodedTxns = txns.map(txn => encodeTransactionRaw(txn));
+      const clientIndexes = txns
+        .map((txn, i) => (txn.sender.toString() === this.signer.address ? i : -1))
+        .filter(i => i !== -1);
+      const signedTxns = await this.signer.signTransactions(encodedTxns, clientIndexes);
+      return { encodedTxns, signedTxns };
+    };
 
-    // Determine which transactions the client should sign
-    const clientIndexes = transactions
-      .map((txn, i) => (txn.sender.toString() === this.signer.address ? i : -1))
-      .filter(i => i !== -1);
-
-    // Sign client's transactions
-    const signedTxns = await this.signer.signTransactions(encodedTxns, clientIndexes);
+    let signed = await signGroup(transactions);
+    if (feePayer && signed.signedTxns.some(txn => txn !== null && hasPqsig(txn))) {
+      transactions = await sponsoredGroup(true);
+      signed = await signGroup(transactions);
+    }
+    const { encodedTxns, signedTxns } = signed;
 
     // Build payment group with signed/unsigned transactions
     const paymentGroup: string[] = encodedTxns.map((txnBytes, i) => {
