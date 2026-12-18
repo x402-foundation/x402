@@ -5,6 +5,7 @@ description: "Community-maintained x402 SDKs."
 
 | Name | Description | Languages | Links |
 | ---- | ----------- | --------- | ----- |
+| [Allotr](https://allotr.xyz) | x402 client with spending limits, server middleware and facilitator for Base, plus an MCP server that lets AI agents pay within an on-chain budget | TypeScript | [GitHub](https://github.com/0xAlpErTunga/allotr) · [npm](https://www.npmjs.com/package/@allotrxyz/client) |
 | [Mogami](https://mogami.gitbook.io/mogami) | Java x402 stack | Java | [GitHub](https://github.com/mogami-tech/) |
 | [PipRail](https://piprail.com) | Multi-chain x402 SDK + MCP server; backendless self-custody (verify against your own RPC) | TypeScript | [GitHub](https://github.com/piprail/piprail) |
 | [raxol_payments](https://github.com/DROOdotFOO/raxol/tree/master/packages/raxol_payments) | x402 client for Elixir/OTP agents, with ledger-enforced spend limits | Elixir | [GitHub](https://github.com/DROOdotFOO/raxol/tree/master/packages/raxol_payments) · [Hex](https://hex.pm/packages/raxol_payments) |
