@@ -1378,7 +1378,10 @@ export class ExactSvmScheme implements SchemeNetworkFacilitator {
       }
     }
 
-    const payer = getTokenPayerFromTransaction(transaction);
+    // The helper cannot see an authority loaded from a lookup table; transferIx has it resolved.
+    const payer =
+      getTokenPayerFromTransaction(transaction) ||
+      (transferIx.accounts?.[3]?.address.toString() ?? "");
     if (!payer) {
       return {
         isValid: false,
