@@ -1,0 +1,512 @@
+{
+  "issue": "https://github.com/x402-foundation/x402/issues/4741",
+  "what": "Exact revert data per signature verification path when the signer account is EIP-7851 migrated (code 0xef0101 + delegate, EIP-8151: ecrecover returns empty output for it). Read only eth_calls with state overrides against a real hegota-devnet-0 client. The raw bytes are in revertData, nothing is edited.",
+  "note": "Account code is injected with a state override, not made by a migration transaction. Token and Permit2 code is injected the same way. The ECDSA signatures were made while the account was a plain EOA and recover to the owner off chain in every case. The 'eip3009_usdc_style' token is a harness mock that re-implements Circle's FiatTokenV2 verification, it is not USDC itself. Three migrated rows because the outcome depends on what the delegate does with ERC-1271: a delegate that does not implement isValidSignature, one that checks the old ECDSA key inside isValidSignature (the old key's ecrecover is then empty), and the healthy delegate that checks the account's new key (a stand-in for a post-quantum verifier; the ERC-1271 capable paths then carry the new key's signature, the ECDSA only paths can only carry the old one). Every eth_call reads the block by hash (EIP-1898).",
+  "devnet": {
+    "rpc": "https://rpc.hegota-devnet-0.ethpandaops.io",
+    "chainId": 705632405,
+    "block": 9490,
+    "blockHash": "0xcce77c793eca84f4c5eff04d1080f4025a5997b1520829ec5c837239d7cf8da9",
+    "blockParameter": "EIP-1898 { blockHash, requireCanonical: true }",
+    "clients": [
+      "erigon/3.10.0-dev-5b0d880c/linux-amd64/go1.27.5"
+    ]
+  },
+  "owner": "0xe05fcC23807536bEe418f142D19fa0d21BB0cfF7",
+  "offchainSignatureRecoversToOwner": {
+    "permit": true,
+    "auth": true,
+    "usdc": true,
+    "p2Sig": true,
+    "p2Allow": true
+  },
+  "newKey": "0xE15598dB504668160AE00B17d6fA3E949b0B2c03",
+  "offchainNewKeySignatureRecoversToNewKey": {
+    "usdc": true,
+    "p2Sig": true,
+    "p2Allow": true
+  },
+  "families": {
+    "eip2612_permit": {
+      "contract": "OpenZeppelin 5.4 ERC20Permit",
+      "flow": "permit(), then transferFrom"
+    },
+    "eip3009_ecdsa_only": {
+      "contract": "Auth3009Token (harness): ECDSA.recover only, never ERC-1271",
+      "flow": "transferWithAuthorization(v,r,s)"
+    },
+    "eip3009_usdc_style": {
+      "contract": "UsdcStyleToken (harness mock of Circle FiatTokenV2 verification): ERC-1271 only when the signer has code",
+      "flow": "transferWithAuthorization(bytes signature)"
+    },
+    "permit2_signature_transfer": {
+      "contract": "Uniswap Permit2 (mainnet runtime code)",
+      "flow": "permitTransferFrom(PermitTransferFrom, details, owner, signature)"
+    },
+    "permit2_allowance_transfer": {
+      "contract": "Uniswap Permit2 (mainnet runtime code)",
+      "flow": "permit(owner, PermitSingle, signature), then transferFrom"
+    }
+  },
+  "simulatedVsDevnet": {
+    "cells": 30,
+    "same": 30,
+    "differ": []
+  },
+  "devnetResults": [
+    {
+      "state": "control_plain_eoa",
+      "description": "plain EOA (control)",
+      "accountCode": "0x",
+      "families": {
+        "eip2612_permit": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "eip3009_ecdsa_only": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "eip3009_usdc_style": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "permit2_signature_transfer": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "permit2_allowance_transfer": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        }
+      }
+    },
+    {
+      "state": "eip7702_0xef0100_delegate_without_1271",
+      "description": "EIP-7702 delegation 0xef0100 to a delegate with no isValidSignature",
+      "accountCode": "0xef0100000000000000000000000000000000000000dead",
+      "families": {
+        "eip2612_permit": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "eip3009_ecdsa_only": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "eip3009_usdc_style": {
+          "settled": false,
+          "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001e46696174546f6b656e56323a20696e76616c6964207369676e61747572650000",
+          "revertDecoded": "Error(string): FiatTokenV2: invalid signature"
+        },
+        "permit2_signature_transfer": {
+          "settled": false,
+          "revertData": "0x",
+          "revertDecoded": "empty revert data"
+        },
+        "permit2_allowance_transfer": {
+          "settled": false,
+          "revertData": "0x",
+          "revertDecoded": "empty revert data"
+        }
+      }
+    },
+    {
+      "state": "eip7702_0xef0100_delegate_ecdsa_1271",
+      "description": "EIP-7702 delegation 0xef0100 to a delegate whose isValidSignature checks the old ECDSA key",
+      "accountCode": "0xef010000000000000000000000000000000000000d0001",
+      "families": {
+        "eip2612_permit": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "eip3009_ecdsa_only": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "eip3009_usdc_style": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "permit2_signature_transfer": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "permit2_allowance_transfer": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        }
+      }
+    },
+    {
+      "state": "eip7851_migrated_0xef0101_delegate_without_1271",
+      "description": "EIP-7851 migrated, code 0xef0101 to a delegate with no isValidSignature",
+      "accountCode": "0xef0101000000000000000000000000000000000000dead",
+      "families": {
+        "eip2612_permit": {
+          "settled": false,
+          "revertData": "0xf645eedf",
+          "revertDecoded": "ECDSAInvalidSignature()"
+        },
+        "eip3009_ecdsa_only": {
+          "settled": false,
+          "revertData": "0xf645eedf",
+          "revertDecoded": "ECDSAInvalidSignature()"
+        },
+        "eip3009_usdc_style": {
+          "settled": false,
+          "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001e46696174546f6b656e56323a20696e76616c6964207369676e61747572650000",
+          "revertDecoded": "Error(string): FiatTokenV2: invalid signature"
+        },
+        "permit2_signature_transfer": {
+          "settled": false,
+          "revertData": "0x",
+          "revertDecoded": "empty revert data"
+        },
+        "permit2_allowance_transfer": {
+          "settled": false,
+          "revertData": "0x",
+          "revertDecoded": "empty revert data"
+        }
+      }
+    },
+    {
+      "state": "eip7851_migrated_0xef0101_delegate_ecdsa_1271",
+      "description": "EIP-7851 migrated, code 0xef0101 to a delegate whose isValidSignature checks the old ECDSA key",
+      "accountCode": "0xef010100000000000000000000000000000000000d0001",
+      "families": {
+        "eip2612_permit": {
+          "settled": false,
+          "revertData": "0xf645eedf",
+          "revertDecoded": "ECDSAInvalidSignature()"
+        },
+        "eip3009_ecdsa_only": {
+          "settled": false,
+          "revertData": "0xf645eedf",
+          "revertDecoded": "ECDSAInvalidSignature()"
+        },
+        "eip3009_usdc_style": {
+          "settled": false,
+          "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001e46696174546f6b656e56323a20696e76616c6964207369676e61747572650000",
+          "revertDecoded": "Error(string): FiatTokenV2: invalid signature"
+        },
+        "permit2_signature_transfer": {
+          "settled": false,
+          "revertData": "0xb0669cbc",
+          "revertDecoded": "InvalidContractSignature()"
+        },
+        "permit2_allowance_transfer": {
+          "settled": false,
+          "revertData": "0xb0669cbc",
+          "revertDecoded": "InvalidContractSignature()"
+        }
+      }
+    },
+    {
+      "state": "eip7851_migrated_0xef0101_healthy_delegate_new_key_1271",
+      "description": "EIP-7851 migrated, code 0xef0101 to the healthy delegate: isValidSignature checks the account's new key (stand-in for a post-quantum verifier); the ERC-1271 capable paths carry the new key's signature",
+      "accountCode": "0xef010100000000000000000000000000000000000d0002",
+      "families": {
+        "eip2612_permit": {
+          "settled": false,
+          "revertData": "0xf645eedf",
+          "revertDecoded": "ECDSAInvalidSignature()"
+        },
+        "eip3009_ecdsa_only": {
+          "settled": false,
+          "revertData": "0xf645eedf",
+          "revertDecoded": "ECDSAInvalidSignature()"
+        },
+        "eip3009_usdc_style": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "permit2_signature_transfer": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        },
+        "permit2_allowance_transfer": {
+          "settled": true,
+          "revertData": "",
+          "revertDecoded": "",
+          "destinationBalance": "100"
+        }
+      }
+    }
+  ],
+  "simulatedResults": {
+    "code_ecdsa1271_delegate_ecrecover_empty|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "code_ecdsa1271_delegate_ecrecover_empty"
+    },
+    "code_ecdsa1271_delegate_ecrecover_empty|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "code_ecdsa1271_delegate_ecrecover_empty"
+    },
+    "code_ecdsa1271_delegate_ecrecover_empty|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001e46696174546f6b656e56323a20696e76616c6964207369676e61747572650000",
+      "revertDecoded": "Error(string): FiatTokenV2: invalid signature",
+      "settled": false,
+      "state": "code_ecdsa1271_delegate_ecrecover_empty"
+    },
+    "code_ecdsa1271_delegate_ecrecover_empty|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0xb0669cbc",
+      "revertDecoded": "InvalidContractSignature()",
+      "settled": false,
+      "state": "code_ecdsa1271_delegate_ecrecover_empty"
+    },
+    "code_ecdsa1271_delegate_ecrecover_empty|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0xb0669cbc",
+      "revertDecoded": "InvalidContractSignature()",
+      "settled": false,
+      "state": "code_ecdsa1271_delegate_ecrecover_empty"
+    },
+    "code_ecdsa1271_delegate_ecrecover_normal|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_ecdsa1271_delegate_ecrecover_normal"
+    },
+    "code_ecdsa1271_delegate_ecrecover_normal|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_ecdsa1271_delegate_ecrecover_normal"
+    },
+    "code_ecdsa1271_delegate_ecrecover_normal|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_ecdsa1271_delegate_ecrecover_normal"
+    },
+    "code_ecdsa1271_delegate_ecrecover_normal|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_ecdsa1271_delegate_ecrecover_normal"
+    },
+    "code_ecdsa1271_delegate_ecrecover_normal|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_ecdsa1271_delegate_ecrecover_normal"
+    },
+    "code_newkey1271_delegate_ecrecover_empty|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "code_newkey1271_delegate_ecrecover_empty"
+    },
+    "code_newkey1271_delegate_ecrecover_empty|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "code_newkey1271_delegate_ecrecover_empty"
+    },
+    "code_newkey1271_delegate_ecrecover_empty|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_newkey1271_delegate_ecrecover_empty"
+    },
+    "code_newkey1271_delegate_ecrecover_empty|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_newkey1271_delegate_ecrecover_empty"
+    },
+    "code_newkey1271_delegate_ecrecover_empty|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_newkey1271_delegate_ecrecover_empty"
+    },
+    "code_no1271_delegate_ecrecover_empty|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_empty"
+    },
+    "code_no1271_delegate_ecrecover_empty|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_empty"
+    },
+    "code_no1271_delegate_ecrecover_empty|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001e46696174546f6b656e56323a20696e76616c6964207369676e61747572650000",
+      "revertDecoded": "Error(string): FiatTokenV2: invalid signature",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_empty"
+    },
+    "code_no1271_delegate_ecrecover_empty|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0x",
+      "revertDecoded": "empty revert data",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_empty"
+    },
+    "code_no1271_delegate_ecrecover_empty|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0x",
+      "revertDecoded": "empty revert data",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_empty"
+    },
+    "code_no1271_delegate_ecrecover_normal|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_no1271_delegate_ecrecover_normal"
+    },
+    "code_no1271_delegate_ecrecover_normal|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "code_no1271_delegate_ecrecover_normal"
+    },
+    "code_no1271_delegate_ecrecover_normal|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001e46696174546f6b656e56323a20696e76616c6964207369676e61747572650000",
+      "revertDecoded": "Error(string): FiatTokenV2: invalid signature",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_normal"
+    },
+    "code_no1271_delegate_ecrecover_normal|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0x",
+      "revertDecoded": "empty revert data",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_normal"
+    },
+    "code_no1271_delegate_ecrecover_normal|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0x",
+      "revertDecoded": "empty revert data",
+      "settled": false,
+      "state": "code_no1271_delegate_ecrecover_normal"
+    },
+    "control_plain_eoa|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "control_plain_eoa"
+    },
+    "control_plain_eoa|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "control_plain_eoa"
+    },
+    "control_plain_eoa|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "control_plain_eoa"
+    },
+    "control_plain_eoa|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "control_plain_eoa"
+    },
+    "control_plain_eoa|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0x",
+      "revertDecoded": "",
+      "settled": true,
+      "state": "control_plain_eoa"
+    },
+    "no_code_ecrecover_empty|eip2612_permit": {
+      "family": "eip2612_permit",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "no_code_ecrecover_empty"
+    },
+    "no_code_ecrecover_empty|eip3009_ecdsa_only": {
+      "family": "eip3009_ecdsa_only",
+      "revertData": "0xf645eedf",
+      "revertDecoded": "ECDSAInvalidSignature()",
+      "settled": false,
+      "state": "no_code_ecrecover_empty"
+    },
+    "no_code_ecrecover_empty|eip3009_usdc_style": {
+      "family": "eip3009_usdc_style",
+      "revertData": "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001c45435265636f7665723a20696e76616c6964207369676e617475726500000000",
+      "revertDecoded": "Error(string): ECRecover: invalid signature",
+      "settled": false,
+      "state": "no_code_ecrecover_empty"
+    },
+    "no_code_ecrecover_empty|permit2_allowance_transfer": {
+      "family": "permit2_allowance_transfer",
+      "revertData": "0x8baa579f",
+      "revertDecoded": "InvalidSignature()",
+      "settled": false,
+      "state": "no_code_ecrecover_empty"
+    },
+    "no_code_ecrecover_empty|permit2_signature_transfer": {
+      "family": "permit2_signature_transfer",
+      "revertData": "0x8baa579f",
+      "revertDecoded": "InvalidSignature()",
+      "settled": false,
+      "state": "no_code_ecrecover_empty"
+    }
+  }
+}

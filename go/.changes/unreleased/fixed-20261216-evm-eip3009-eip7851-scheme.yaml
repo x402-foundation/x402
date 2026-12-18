@@ -1,0 +1,8 @@
+kind: fixed
+body: >-
+  EVM exact EIP-3009 verify reports
+  invalid_exact_evm_payer_validated_scheme_no_erc1271 when the payer's code is
+  the EIP-7851 marker 0xef0101 || delegate, the account's ERC-1271 check accepts
+  the presented signature, and the token still rejects it, instead of
+  invalid_exact_evm_payer_ecdsa_disabled.
+time: 2026-12-16T11:50:00Z
