@@ -31,12 +31,23 @@ jobs:
               head: `${run.head_repository.owner.login}:${run.head_branch}`,
               per_page: 100
             });
-            const pullRequest = pulls.find(pr => pr.head.sha === run.head_sha);
-            if (!pullRequest) {
+            let matches = pulls.filter(pr => pr.head.sha === run.head_sha);
+            // workflow_run.pull_requests is only filled in for same-repo PRs,
+            // but when present it names the PR that triggered the run.
+            const runNumbers = (run.pull_requests || []).map(pr => pr.number);
+            if (runNumbers.length > 0) {
+              matches = matches.filter(pr => runNumbers.includes(pr.number));
+            }
+            if (matches.length === 0) {
               core.notice(`No open pull request found for ${run.head_sha}.`);
               return;
             }
-            core.setOutput('number', pullRequest.number);
+            if (matches.length > 1) {
+              const numbers = matches.map(pr => `#${pr.number}`).join(', ');
+              core.warning(`Multiple open pull requests match ${run.head_sha} (${numbers}); skipping.`);
+              return;
+            }
+            core.setOutput('number', matches[0].number);
 
   labeler:
     needs: pr
