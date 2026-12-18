@@ -62,7 +62,7 @@ Use cases:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `facts` | `array[string]` | Required | Facts the person behind the payer MUST prove. All of them, from one proof. |
-| `accepted` | `array[object]` | Required | The ways of proving them that the server accepts. A proof of a type not listed here MUST NOT count. |
+| `accepted` | `array[object]` | Required | The ways of proving them that the server accepts. A proof of a type not listed here MUST NOT count. The order is not a preference: a client MAY use any entry it can satisfy, and a verifier MUST accept a proof that meets any one listed entry. |
 
 ### `facts`
 
