@@ -14,6 +14,15 @@
       ],
       "exact/facilitator": [
         "./dist/cjs/exact/facilitator/index.d.ts"
+      ],
+      "upto/client": [
+        "./dist/cjs/upto/client/index.d.ts"
+      ],
+      "upto/server": [
+        "./dist/cjs/upto/server/index.d.ts"
+      ],
+      "upto/facilitator": [
+        "./dist/cjs/upto/facilitator/index.d.ts"
       ]
     }
   },
@@ -61,7 +70,7 @@
   "dependencies": {
     "@casper-ecosystem/casper-eip-712": "1.2.1",
     "@x402/core": "workspace:~",
-    "casper-js-sdk": "5.1.1"
+    "casper-js-sdk": "5.3.1"
   },
   "exports": {
     ".": {
@@ -102,6 +111,36 @@
       "require": {
         "types": "./dist/cjs/exact/facilitator/index.d.ts",
         "default": "./dist/cjs/exact/facilitator/index.js"
+      }
+    },
+    "./upto/client": {
+      "import": {
+        "types": "./dist/esm/upto/client/index.d.mts",
+        "default": "./dist/esm/upto/client/index.mjs"
+      },
+      "require": {
+        "types": "./dist/cjs/upto/client/index.d.ts",
+        "default": "./dist/cjs/upto/client/index.js"
+      }
+    },
+    "./upto/server": {
+      "import": {
+        "types": "./dist/esm/upto/server/index.d.mts",
+        "default": "./dist/esm/upto/server/index.mjs"
+      },
+      "require": {
+        "types": "./dist/cjs/upto/server/index.d.ts",
+        "default": "./dist/cjs/upto/server/index.js"
+      }
+    },
+    "./upto/facilitator": {
+      "import": {
+        "types": "./dist/esm/upto/facilitator/index.d.mts",
+        "default": "./dist/esm/upto/facilitator/index.mjs"
+      },
+      "require": {
+        "types": "./dist/cjs/upto/facilitator/index.d.ts",
+        "default": "./dist/cjs/upto/facilitator/index.js"
       }
     }
   },

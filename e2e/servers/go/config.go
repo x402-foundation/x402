@@ -5,6 +5,7 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 	casper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/server"
+	uptocasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/server"
 	authcaptureserver "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/server"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	batchedserver "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/server"
@@ -126,6 +127,7 @@ func SchemeBindings(cfg Config) []SchemeBinding {
 		uptoSVM     *uptosvm.UptoSvmScheme
 		batchSVM    *batchsvmserver.BatchSvmScheme
 		exactCasper *casper.ExactCasperScheme
+		uptoCasper  *uptocasper.UptoCasperScheme
 	)
 
 	schemeFor := func(networkID, scheme string) x402.SchemeNetworkServer {
@@ -268,6 +270,13 @@ func SchemeBindings(cfg Config) []SchemeBinding {
 					exactCasper = casper.NewExactCasperScheme()
 				}
 				return exactCasper
+			case "upto":
+				// Upto is deployed on casper:casper-test only; the scheme reports a
+				// clear error for networks without a deployment.
+				if uptoCasper == nil {
+					uptoCasper = uptocasper.NewUptoCasperScheme()
+				}
+				return uptoCasper
 			}
 		}
 		return nil

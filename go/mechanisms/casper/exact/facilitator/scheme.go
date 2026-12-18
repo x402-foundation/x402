@@ -17,11 +17,11 @@ import (
 	casperrpc "github.com/make-software/casper-go-sdk/v2/rpc"
 	"github.com/make-software/casper-go-sdk/v2/types"
 	"github.com/make-software/casper-go-sdk/v2/types/clvalue"
-	"github.com/make-software/casper-go-sdk/v2/types/clvalue/cltype"
 	"github.com/make-software/casper-go-sdk/v2/types/key"
 	"github.com/make-software/casper-go-sdk/v2/types/keypair"
 
 	casperMechanism "github.com/x402-foundation/x402/go/v2/mechanisms/casper"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/casper/internal/chainstate"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402types "github.com/x402-foundation/x402/go/v2/types"
@@ -372,9 +372,9 @@ func (f *ExactCasperScheme) buildTransferWithAuthorizationArgs(p *casperMechanis
 		AddArgument(f.amountArgumentName(requirements.Asset), *clvalue.NewCLUInt256(amountInt)).
 		AddArgument("valid_after", *clvalue.NewCLUInt64(validAfterInt)).
 		AddArgument("valid_before", *clvalue.NewCLUInt64(validBeforeInt)).
-		AddArgument("nonce", clListU8WithBytes(nonceBytes)).
+		AddArgument("nonce", chainstate.CLListU8(nonceBytes)).
 		AddArgument("public_key", clvalue.NewCLPublicKey(pubKey)).
-		AddArgument("signature", clListU8WithBytes(sigBytes))
+		AddArgument("signature", chainstate.CLListU8(sigBytes))
 
 	return args, nil
 }
@@ -608,12 +608,4 @@ func payloadFromMap(data map[string]interface{}) (*casperMechanism.ExactCasperPa
 	}
 
 	return &payload, nil
-}
-
-func clListU8WithBytes(raw []byte) clvalue.CLValue {
-	list := clvalue.NewCLList(cltype.UInt8)
-	for _, b := range raw {
-		list.List.Append(*clvalue.NewCLUint8(b))
-	}
-	return list
 }

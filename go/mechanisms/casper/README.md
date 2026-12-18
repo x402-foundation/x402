@@ -8,7 +8,7 @@ This package provides scheme implementations for Casper networks that can be use
 
 ## Exact Payment Scheme
 
-The **exact** scheme implementation enables fixed-amount payments of CEP-18 tokens using [CEP-3009](https://github.com/casper-network/ceps/blob/master/text/3009-transfer-with-authorization.md) `transfer_with_authorization`. The client signs an EIP-712 authorization off-chain; the facilitator relays it on-chain and pays the gas. Casper supports the exact scheme only, on x402 v2.
+The **exact** scheme implementation enables fixed-amount payments of CEP-18 tokens using [CEP-3009](https://github.com/casper-network/ceps/blob/master/text/3009-transfer-with-authorization.md) `transfer_with_authorization`. The client signs an EIP-712 authorization off-chain; the facilitator relays it on-chain and pays the gas. Casper supports the exact and [upto](#upto-payment-scheme) schemes, on x402 v2.
 
 ### Export Paths
 
@@ -62,6 +62,60 @@ github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/facilitator
 | `LegacyPackagesWithAmountArg` | Token packages whose entry point takes `amount` instead of `value` |
 | `SettlementCache` | Duplicate-settlement cache; share one instance across scheme instances |
 
+## Upto Payment Scheme
+
+The **upto** scheme lets a client authorize a maximum amount while the resource server settles whatever was actually used (including zero). The client signs an EIP-712 `PermitWitnessTransferFrom` over a Permit2 contract; the facilitator submits it through the `x402UptoPermit2Proxy`, which pulls the settled amount with `transfer_from` and pays the gas. Upto is deployed on **`casper:casper-test` only**; every role fails on `casper:casper` with an "upto not deployed on network" error. Permit2 and proxy addresses always come from the SDK's built-in table, never from the payload or `extra`.
+
+### Export Paths
+
+| Role | Import path | Constructor |
+|---|---|---|
+| Client | `github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/client` | `NewUptoCasperScheme(signer)` |
+| Server | `github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/server` | `NewUptoCasperScheme()` (supports `RegisterMoneyParser()`) |
+| Facilitator | `github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/facilitator` | `NewUptoCasperScheme(signer, config)` |
+
+The scheme id is `casper.SchemeUpto` (`"upto"`). `casper.GetUptoContracts(network)` returns the canonical Permit2 and proxy packages, or an error on networks without a deployment. On networks with an upto deployment the facilitator announces its own 00-tagged `facilitatorAddress` in `GetExtra` (nil elsewhere); the client binds it into the signed witness. `GetSigners` returns the signer's addresses unchanged, like exact.
+
+```go
+import (
+    uptoclient "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/client"
+    uptoserver "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/server"
+    uptofacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/facilitator"
+)
+
+client.Register("casper:casper-test", uptoclient.NewUptoCasperScheme(clientSigner))
+resourceServer.Register("casper:casper-test", uptoserver.NewUptoCasperScheme())
+facilitator.Register([]x402.Network{"casper:casper-test"}, uptofacilitator.NewUptoCasperScheme(facilitatorSigner, nil))
+```
+
+### Facilitator Configuration
+
+`UptoCasperSchemeConfig` fields (all optional; pass `nil` for defaults):
+
+| Field | Purpose |
+|---|---|
+| `LimitedPaymentMotes` | Gas payment for the proxy settlement transaction (default 5.5 CSPR) |
+| `SettlementCache` | Duplicate-settlement cache; may be shared with exact scheme instances (keys differ) |
+| `DeadlineSkewSeconds` | Clock skew allowed beyond `maxTimeoutSeconds` when bounding `deadline` (default 60) |
+
+`SetPendingSettlementStore(store)` replaces the in-memory settlement-pending store, e.g. with a shared one for multi-replica facilitators.
+
+### One-Time Permit2 Approval (Phase 1)
+
+The payer must approve Permit2 on the CEP-18 token once, before the first upto payment: `token.approve(Permit2, amount)`. The SDK does not send this transaction. Verification fails with `permit2_allowance_required` when the allowance does not cover the authorized maximum; a balance below the maximum returns `insufficient_funds`. For the e2e harness, the client account must have approved Permit2 on the token beforehand.
+
+### Verification and Settlement
+
+- **Verification**: uses chain time from the latest block; checks the signature, payer, recipient, facilitator binding, validity window, the Permit2 nonce, that Permit2 is not paused (`invalid_upto_casper_permit2_paused`), and the CEP-18 allowance to Permit2 and balance at one block. When a speculative RPC URL is configured, it also runs a `speculative_exec` simulation (`permit2_simulation_failed` on failure).
+- **Trusted speculative endpoint**: the simulation sends the speculative RPC endpoint (signer `SpeculativeRpcURLs`) a settle deploy signed by the facilitator, for the full permitted amount at verify and for the settlement amount at settle, with a 16-second TTL. The endpoint could broadcast it within that window: the payer would be charged, and the facilitator's own settle transaction would then revert with `permit2_invalid_nonce`. Configure only your own node or an endpoint you trust.
+- **Settlement**: the resource server may settle any amount from 0 up to the authorized maximum; a larger amount is rejected (`invalid_upto_casper_payload_settlement_exceeds_amount`).
+- **Access control**: expose `/settle` only to trusted resource servers. Anyone holding a copied `PAYMENT-SIGNATURE` header could settle for 0 (locking the authorization until its deadline) or for a tiny amount.
+- **Zero settlement**: submits no transaction and checks only the payload, bindings, signature and `amount <= permitted.amount`; the validity window, nonce, pause, allowance and balance are not checked, and no RPC call is made. The authorization is blocked from replay until its `deadline`.
+- **Deduplication**: keyed on (network, payer, nonce); a concurrent second settle returns `duplicate_settlement`.
+- **Confirmation**: a confirmation timeout returns `settlement_pending` with the transaction hash; the resource server's retry reconciles instead of broadcasting again.
+
+Error codes follow the [Upto Casper scheme specification](../../../specs/schemes/upto/scheme_upto_casper.md); on-chain reverts map to the Casper-specific codes (e.g. `permit2_invalid_nonce`, `insufficient_funds`). The Go SDK has no HTTP-status hook for `permit2_allowance_required`, so it is returned as a reason only.
+
 ## Supported Networks
 
 Casper networks using CAIP-2 network identifiers:
@@ -107,4 +161,5 @@ testnetScheme := casperfacilitator.NewExactCasperScheme(signer, config)
 
 - **[Mechanisms Overview](../README.md)** - About mechanisms in general
 - **[Casper Signers](../../signers/casper/README.md)** - Client and facilitator signer helpers
+- **[Upto Casper Scheme Specification](../../../specs/schemes/upto/scheme_upto_casper.md)** - Wire format, verification rules and error codes
 - **[Exact Casper Scheme Specification](../../../specs/schemes/exact/scheme_exact_casper.md)** - Wire format and verification rules

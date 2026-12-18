@@ -6,6 +6,7 @@ const SettlementTTL = 120 * time.Second
 
 const (
 	SchemeExact = "exact"
+	SchemeUpto  = "upto"
 
 	CasperMainnetCAIP2 = "casper:casper"
 	CasperTestnetCAIP2 = "casper:casper-test"
@@ -25,5 +26,14 @@ var NetworkConfigs = map[string]NetworkConfig{
 	CasperTestnetCAIP2: {
 		ChainName: "casper-test",
 		RPCURL:    "https://node.testnet.casper.network/rpc",
+	},
+}
+
+// UptoContractsByNetwork maps CAIP-2 networks to the canonical upto contracts.
+// There is no mainnet deployment yet.
+var UptoContractsByNetwork = map[string]UptoContracts{
+	CasperTestnetCAIP2: {
+		Permit2Package: "d1549567f9fda00fd55ea3679a6014cd4c1e1fab20088b96189fb51ca1b99e30",
+		ProxyPackage:   "d81c118c879d7977eccd505b2bdb5cad793170302ec13493dbbe81a92bd97e2d",
 	},
 }

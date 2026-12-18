@@ -98,6 +98,35 @@
       "extensions": [
         "bazaar"
       ]
+    },
+    "/upto/casper": {
+      "scheme": "upto",
+      "sdks": [
+        "typescript",
+        "go"
+      ],
+      "price": {
+        "amount": "100000",
+        "asset": "0cb6f94834c60510d532b0ae077b18b4100874a4c867396d61c2b13c790ead52",
+        "assetEnv": "SERVER_CASPER_ASSET",
+        "extraEnv": {
+          "name": {
+            "env": "SERVER_CASPER_TOKEN_NAME"
+          },
+          "decimals": {
+            "env": "SERVER_CASPER_TOKEN_DECIMALS"
+          },
+          "version": {
+            "env": "SERVER_CASPER_TOKEN_VERSION"
+          }
+        }
+      },
+      "extensions": [
+        "bazaar"
+      ],
+      "settlementOverride": {
+        "amount": "10000"
+      }
     }
   }
 }

@@ -37,7 +37,9 @@ import (
 	"github.com/x402-foundation/x402/go/v2/extensions/eip2612gassponsor"
 	"github.com/x402-foundation/x402/go/v2/extensions/erc20approvalgassponsor"
 	exttypes "github.com/x402-foundation/x402/go/v2/extensions/types"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/casper"
 	exactcasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/facilitator"
+	uptocasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/facilitator"
 	evmmech "github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	authcapturefacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/facilitator"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
@@ -1243,6 +1245,13 @@ func main() {
 			[]x402.Network{x402.Network(casperNetwork)},
 			exactcasper.NewExactCasperScheme(casperSigner, nil),
 		)
+		// Upto is testnet-only; skip it when the configured network has no deployment.
+		if _, err := casper.GetUptoContracts(casperNetwork); err == nil {
+			facilitator.Register(
+				[]x402.Network{x402.Network(casperNetwork)},
+				uptocasper.NewUptoCasperScheme(casperSigner, nil),
+			)
+		}
 	}
 
 	// Register the Bazaar discovery extension
