@@ -16,6 +16,9 @@ import (
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
+	canton "github.com/x402-foundation/x402/go/v2/mechanisms/canton"
+	exactcanton "github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/client"
+	cantonledger "github.com/x402-foundation/x402/go/v2/mechanisms/canton/ledger"
 	exactcasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/client"
 	authcaptureclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/client"
 	batchedclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/client"
@@ -27,6 +30,7 @@ import (
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/client"
 	svmv1 "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/v1/client"
 	uptosvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/upto/client"
+	cantonsigners "github.com/x402-foundation/x402/go/v2/signers/canton"
 	casperSigners "github.com/x402-foundation/x402/go/v2/signers/casper"
 	evmsigners "github.com/x402-foundation/x402/go/v2/signers/evm"
 	svmsigners "github.com/x402-foundation/x402/go/v2/signers/svm"
@@ -108,8 +112,12 @@ func BuildPaymentClientWithOptions(opts PaymentClientOptions) *PaymentClientCont
 	if opts.SvmOnly {
 		casperPrivateKey = ""
 	}
-	if evmPrivateKey == "" && svmPrivateKey == "" && casperPrivateKey == "" {
-		log.Fatal("At least one of CLIENT_EVM_PRIVATE_KEY, CLIENT_SVM_PRIVATE_KEY, or CLIENT_CASPER_PRIVATE_KEY is required")
+	cantonPrivateKey := os.Getenv("CLIENT_CANTON_PRIVATE_KEY")
+	if opts.SvmOnly {
+		cantonPrivateKey = ""
+	}
+	if evmPrivateKey == "" && svmPrivateKey == "" && casperPrivateKey == "" && cantonPrivateKey == "" {
+		log.Fatal("At least one of CLIENT_EVM_PRIVATE_KEY, CLIENT_SVM_PRIVATE_KEY, CLIENT_CASPER_PRIVATE_KEY, or CLIENT_CANTON_PRIVATE_KEY is required")
 	}
 
 	x402Client := x402.Newx402Client().DisableSpendControls()
@@ -240,6 +248,29 @@ func BuildPaymentClientWithOptions(opts PaymentClientOptions) *PaymentClientCont
 
 		casperPattern := x402.Network(networkCaip2Pattern("casper"))
 		x402Client.Register(casperPattern, exactcasper.NewExactCasperScheme(casperSigner))
+	}
+
+	if cantonPrivateKey != "" {
+		cantonSigner, err := cantonsigners.NewClientSigner(cantonsigners.ClientSignerConfig{
+			Ledger: cantonledger.Config{
+				ParticipantURL: os.Getenv("CANTON_PARTICIPANT_URL"),
+				Token:          os.Getenv("CANTON_TOKEN"),
+				UserID:         os.Getenv("CANTON_USER_ID"),
+				SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+			},
+			Scan: cantonledger.ScanConfig{
+				ScanURL: os.Getenv("CANTON_SCAN_URL"),
+				Token:   os.Getenv("CANTON_SCAN_TOKEN"),
+			},
+			Party:         os.Getenv("CLIENT_CANTON_PARTY"),
+			PrivateKeyPEM: cantonPrivateKey,
+		})
+		if err != nil {
+			OutputError(fmt.Sprintf("Failed to create Canton signer: %v", err))
+			return nil
+		}
+
+		x402Client.Register(x402.Network(canton.CAIPFamily), exactcanton.NewExactCantonScheme(cantonSigner, nil))
 	}
 
 	return &PaymentClientContext{

@@ -14,6 +14,7 @@ These integration tests verify the complete x402 payment flows with real mechani
 - 🔐 **TestSVMIntegrationV2** - Full SVM V2 payment flow (Solana Devnet)
 - 🔐 **TestSVMIntegrationV1** - Full SVM V1 payment flow (Solana Devnet)
 - 🔐 **TestSVMIntegrationV2Upto** - SVM `upto` payment-channel escrow flow (Solana Devnet)
+- 🔐 **TestCantonIntegration** - Full Canton payment flow, authorization and upfront (real participant + SV Scan)
 
 ### Batch-Settlement (Batched) Integration Tests (Require Configuration)
 EVM batched mechanism tests in `evm_batch_settlement_test.go`. All tests
@@ -100,6 +101,26 @@ SVM_RESOURCE_SERVER_ADDRESS=<base58_solana_address>
 # SVM `upto` reuses the SVM_* keys above and adds the voucher-signing hot key
 SVM_RECEIVER_AUTHORIZER_PRIVATE_KEY=<base58_private_key>
 SVM_RPC_URL=https://api.devnet.solana.com          # optional, point `upto` at a dedicated RPC if the public one rate-limits
+
+# Canton Configuration (mainnet by default)
+# JSON Ledger API + SV Scan endpoints shared by the payer and facilitator.
+CANTON_PARTICIPANT_URL=<json_ledger_api_base_url>
+CANTON_TOKEN=<ledger_bearer_token>
+CANTON_USER_ID=<ledger_user_id>
+CANTON_SYNCHRONIZER_ID=<global_synchronizer_id>
+CANTON_SCAN_URL=<sv_scan_base_url>
+
+# Payer party + its PKCS8 Ed25519 private key (PEM), relay party, and payee party.
+CANTON_CLIENT_PARTY=<payer_party_id>
+CANTON_CLIENT_PRIVATE_KEY=<pkcs8_ed25519_pem>
+CANTON_FACILITATOR_PARTY=<facilitator_party_id>
+CANTON_RESOURCE_SERVER_ADDRESS=<merchant_payee_party_id>
+
+# Instrument admin for extra.instrumentId; Canton Coin is <admin>::Amulet.
+CANTON_INSTRUMENT_ADMIN=<amulet_instrument_admin_party>
+
+CANTON_NETWORK=canton:mainnet                      # optional, defaults to canton:mainnet
+# CANTON_SCAN_TOKEN=<sv_scan_bearer>               # optional, when the SV Scan needs a bearer
 ```
 
 ### Required Setup
