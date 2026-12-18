@@ -583,6 +583,68 @@ concrete URL path for cataloging.
 
 ---
 
+## Service Category Taxonomy
+
+Resource servers MAY declare a `category` in the bazaar extension to help facilitators and discovery surfaces classify and route compliance-relevant traffic. This section revives the taxonomy first proposed in #2322 (closed unmerged) and registers its first concrete `cryptographic` evidence shape, backed by a live reference implementation.
+
+| Value | Description |
+|---|---|
+| `"Compliance"` | Services that produce regulatory determinations, behavioral trust signals, or audit evidence about payment activity. |
+
+The category enumeration is **open**: future categories may be added via spec PR without invalidating existing entries. Facilitators MUST treat unrecognised category values as no category.
+
+### Compliance category: `evidenceType` and `evidenceShape`
+
+When `category: "Compliance"` is declared, the bazaar extension SHOULD include `evidenceType` and `evidenceShape` fields describing the evidence the service produces, so downstream consumers (settlement gates, audit pipelines) can configure themselves from registry metadata alone.
+
+| `evidenceType` | Description |
+|---|---|
+| `"regulatory"` | Point-in-time determination under a named legal framework. Deterministic within its validity window. |
+| `"behavioral"` | Accumulated signal from observed payment interactions. Non-deterministic. |
+| `"observational"` | Neutral count or measurement. Produces no ALLOW/BLOCK decision. `signedReceipt` MUST be `false`. |
+| `"cryptographic"` | A signed, independently verifiable proof about stated facts (e.g. on-chain state at a finalized block). `signedReceipt` is REQUIRED. Anchor-chain constraints are implementation-defined. |
+
+### Registered evidence shape: `onchain-control-mpt-v1`
+
+`evidenceShape: "onchain-control-mpt-v1"` declares that the service issues control-state receipts for a contract or wallet, proven against a finalized block:
+
+```json
+{
+  "extensions": {
+    "bazaar": {
+      "category": "Compliance",
+      "evidenceType": "cryptographic",
+      "evidenceShape": "onchain-control-mpt-v1",
+      "info": { }
+    }
+  }
+}
+```
+
+A receipt under this shape contains:
+
+| Field | Description |
+|---|---|
+| `class` | Verdict: `"PASS"`, `"EXPOSURE"`, or `"REJECT"`. A deterministic function of chain state at the pinned block. |
+| `effective_block_height` | The finalized block height the verdict is pinned to, together with `block_hash`. |
+| `chain_id` | CAIP-2 numeric chain id of the subject chain. |
+| `subject` | Contract or wallet address the verdict describes. |
+| `proved_in_evm` | Facts proven from chain state: Merkle Patricia Trie account and storage proofs verified against the pinned block's `state_root` (e.g. EIP-7702 `0xef0100` delegation state, proxy administration including non-standard admin paths, multisig guard/module posture). |
+| `external_assumptions` | Everything the verdict relies on that is **not** provable from chain state. The two sets MUST NOT be blended. |
+| `signer_kid` / `signature` | Ed25519 signature over the canonical receipt, verifiable offline against the signer's published key. |
+
+Verifier requirements for this shape:
+
+1. Canonical strings MUST be normalized to Unicode NFC before hashing and signing.
+2. Ed25519 verification MUST reject low-order / identity public keys and non-canonical signatures; a receipt failing these checks is a `REJECT`, never a soft pass.
+3. MPT proofs MUST verify against the `state_root` of the pinned finalized block, and `block_hash` MUST match the block at `effective_block_height`.
+
+The verifier for this shape is non-custodial and read-only: it holds no keys over, and moves, no assets (`t_custody = 0`, zero `transferFrom`). The evidence describes verification *about* a payment; it never sits inside the fund path.
+
+**Reference implementation (live):** public control index at https://verify.greatnode.org/index (machine-readable form at https://verify.greatnode.org/index.json); open specification, JSON Schema, and zero-dependency offline verifier (Apache-2.0) in the OCRS-1 section of https://github.com/Bastionascent/ocrs-transparency-log. Receipts in the reference implementation are currently signed under a SANDBOX_DEV operational key, labeled as such in-band.
+
+---
+
 ## Backwards Compatibility
 
 The `bazaar` extension was formalized in x402 v2. Discovery functionality unofficially existed in x402 v1 through the `outputSchema` field.
