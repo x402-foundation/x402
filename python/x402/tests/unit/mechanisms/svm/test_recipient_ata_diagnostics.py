@@ -9,7 +9,7 @@ from solders.pubkey import Pubkey
 from solders.transaction import VersionedTransaction
 
 from x402.mechanisms.svm import (
-    ERR_AMOUNT_INSUFFICIENT,
+    ERR_AMOUNT_MISMATCH,
     ERR_MINT_MISMATCH,
     ERR_RECIPIENT_ATA_MISSING,
     ERR_RECIPIENT_ATA_WRONG_PROGRAM_OWNER,
@@ -282,7 +282,7 @@ def test_amount_above_payment_is_not_diagnosed(exact_payment: ExactPayment) -> N
     result = _scheme(signer).verify(exact_payment.payload, requirements)
 
     assert result.is_valid is False
-    assert result.invalid_reason == ERR_AMOUNT_INSUFFICIENT
+    assert result.invalid_reason == ERR_AMOUNT_MISMATCH
     assert _calls(signer, "simulate_transaction") == []
     assert _calls(signer, "get_account_info") == []
     _assert_no_broadcast(signer)

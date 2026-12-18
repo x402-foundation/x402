@@ -1,0 +1,1 @@
+The exact SVM facilitator (V1 and V2) now rejects a static transfer whose amount differs from the price in either direction with `invalid_exact_svm_payload_amount_mismatch`, matching TypeScript, Go and the spec. It previously accepted an overpayment.
