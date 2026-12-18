@@ -2,7 +2,6 @@ package x402
 
 import (
 	"context"
-	"sync"
 
 	"github.com/x402-foundation/x402/go/v2/types"
 )
@@ -11,31 +10,18 @@ import (
 // Client Hook Context Types
 // ============================================================================
 
-// PaymentCreationCall is the state shared by the before, after and failure
-// hooks of one payment creation call. Every call gets its own, so hooks can
-// correlate what they did, for example release in a failure hook the
-// reservation a before hook made, also when concurrent calls use the same
-// requirements. Values stored on it live as long as the call.
+// PaymentCreationCall identifies one payment creation call. Its before, after
+// and failure hooks all receive the same pointer, and every call gets its own,
+// also when concurrent calls use the same requirements.
 //
-// It is safe for concurrent use. A nil *PaymentCreationCall holds no values.
+// Use the pointer as a map key to correlate what the hooks of one call did,
+// for example to release in a failure hook the reservation a before hook
+// made. Delete the entry in both the after and the failure hook, so it does
+// not outlive the call.
 type PaymentCreationCall struct {
-	values sync.Map
-}
-
-// Set stores a value for the rest of the call. As with context.WithValue, use
-// an unexported key type to avoid collisions between hooks.
-func (c *PaymentCreationCall) Set(key, value any) {
-	if c != nil {
-		c.values.Store(key, value)
-	}
-}
-
-// Value returns the value stored under key during this call.
-func (c *PaymentCreationCall) Value(key any) (any, bool) {
-	if c == nil {
-		return nil, false
-	}
-	return c.values.Load(key)
+	// Not zero-size on purpose: pointers to distinct zero-size variables may
+	// compare equal, which would make two calls indistinguishable.
+	_ byte
 }
 
 // PaymentCreationContext contains information passed to payment creation hooks

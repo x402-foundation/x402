@@ -133,8 +133,7 @@ type PaymentResponseResult struct {
 // PaymentCreationFailureHandler is an optional interface that SchemeNetworkClient
 // implementations satisfy to recover from a failed payload build. The client
 // invokes it after user-registered creation-failure hooks. The first recovered
-// payload wins. After a before hook aborted or returned an error it is called
-// for cleanup only, and its result and error are ignored.
+// payload wins.
 type PaymentCreationFailureHandler interface {
 	OnPaymentCreationFailure(ctx context.Context, failure PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error)
 }

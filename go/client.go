@@ -220,7 +220,6 @@ func paymentRequiredFromContext(ctx context.Context) (types.PaymentRequired, boo
 // rejection is returned.
 func (c *x402Client) runBeforePaymentCreationHooks(
 	ctx context.Context,
-	scheme any,
 	creationCtx PaymentCreationContext,
 ) error {
 	for _, hook := range c.beforePaymentCreationHooks {
@@ -232,7 +231,7 @@ func (c *x402Client) runBeforePaymentCreationHooks(
 			}
 		}
 		if err != nil {
-			c.notifyCreationFailure(ctx, scheme, PaymentCreationFailureContext{
+			c.notifyCreationFailure(ctx, PaymentCreationFailureContext{
 				PaymentCreationContext: creationCtx,
 				Error:                  err,
 			})
@@ -242,13 +241,14 @@ func (c *x402Client) runBeforePaymentCreationHooks(
 	return nil
 }
 
-// notifyCreationFailure tells every user hook, then the scheme handler, that a
-// before hook rejected the payment. The rejection stands: a recovered payload
-// is not used, and a failing hook neither replaces the rejection nor keeps the
-// remaining hooks from cleaning up.
+// notifyCreationFailure tells every user failure hook that a before hook
+// rejected the payment. The rejection stands: a recovered payload is not used,
+// and a failing hook neither replaces the rejection nor keeps the remaining
+// hooks from cleaning up. The scheme's PaymentCreationFailureHandler is not
+// called: no payload build was attempted, and schemes have no before hooks
+// whose state it would have to release.
 func (c *x402Client) notifyCreationFailure(
 	ctx context.Context,
-	scheme any,
 	failureCtx PaymentCreationFailureContext,
 ) {
 	if required, ok := paymentRequiredFromContext(ctx); ok {
@@ -256,9 +256,6 @@ func (c *x402Client) notifyCreationFailure(
 	}
 	for _, hook := range c.onPaymentCreationFailureHooks {
 		_, _ = hook(failureCtx)
-	}
-	if handler, ok := scheme.(PaymentCreationFailureHandler); ok {
-		_, _ = handler.OnPaymentCreationFailure(ctx, failureCtx)
 	}
 }
 
@@ -744,7 +741,7 @@ func (c *x402Client) CreatePaymentPayloadV1(
 		SelectedRequirements: requirements,
 		Call:                 &PaymentCreationCall{},
 	}
-	if err := c.runBeforePaymentCreationHooks(ctx, client, creationCtxV1); err != nil {
+	if err := c.runBeforePaymentCreationHooks(ctx, creationCtxV1); err != nil {
 		return types.PaymentPayloadV1{}, err
 	}
 
@@ -804,7 +801,7 @@ func (c *x402Client) CreatePaymentPayload(
 		SelectedRequirements: requirements,
 		Call:                 &PaymentCreationCall{},
 	}
-	if err := c.runBeforePaymentCreationHooks(ctx, client, creationCtxV2); err != nil {
+	if err := c.runBeforePaymentCreationHooks(ctx, creationCtxV2); err != nil {
 		return types.PaymentPayload{}, err
 	}
 

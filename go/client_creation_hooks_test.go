@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
@@ -70,8 +71,6 @@ func recoveredPayload(version int) PaymentPayloadView {
 	return types.PaymentPayload{X402Version: 2, Accepted: types.PaymentRequirements{Scheme: "recovered"}}
 }
 
-type reservationKey struct{}
-
 func forEachVersion(t *testing.T, test func(t *testing.T, version int)) {
 	t.Helper()
 	for _, version := range []int{1, 2} {
@@ -90,15 +89,9 @@ func TestPaymentCreationHooksShareOneCall(t *testing.T) {
 				return nil, nil
 			}
 			client.OnBeforePaymentCreation(before)
-			client.OnBeforePaymentCreation(func(ctx PaymentCreationContext) (*BeforePaymentCreationHookResult, error) {
-				ctx.Call.Set(reservationKey{}, "held")
-				return before(ctx)
-			})
+			client.OnBeforePaymentCreation(before)
 			client.OnAfterPaymentCreation(func(ctx PaymentCreatedContext) error {
 				calls = append(calls, ctx.Call)
-				value, ok := ctx.Call.Value(reservationKey{})
-				require.True(t, ok)
-				require.Equal(t, "held", value)
 				return nil
 			})
 
@@ -184,13 +177,14 @@ func TestPaymentCreationHooksKeepConcurrentCallsSeparate(t *testing.T) {
 			holds[ctx.Call] = true
 			return nil, nil
 		})
+		// The hooks run on the goroutines started below, where require must not be used.
 		client.OnAfterPaymentCreation(func(ctx PaymentCreatedContext) error {
-			require.True(t, release(ctx.Call))
+			assert.True(t, release(ctx.Call))
 			return nil
 		})
 		client.OnPaymentCreationFailure(func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
-			require.Same(t, failure, ctx.Error)
-			require.True(t, release(ctx.Call))
+			assert.Same(t, failure, ctx.Error)
+			assert.True(t, release(ctx.Call))
 			mu.Lock()
 			failed = ctx.Call
 			mu.Unlock()
@@ -222,7 +216,8 @@ func TestPaymentCreationHooksKeepConcurrentCallsSeparate(t *testing.T) {
 
 // A before hook that aborts or returns an error rejects the payment. The
 // failure hooks still run so they can release what earlier before hooks held,
-// but they can neither recover the payment nor replace the rejection.
+// but they can neither recover the payment nor replace the rejection. The
+// scheme's failure handler is not called: no payload build was attempted.
 func TestBeforePaymentCreationRejectionNotifiesFailureHooks(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, version int) {
 		for _, mode := range []string{"abort", "error"} {
@@ -233,9 +228,10 @@ func TestBeforePaymentCreationRejectionNotifiesFailureHooks(t *testing.T) {
 				var failures []PaymentCreationFailureContext
 				holds := map[*PaymentCreationCall]bool{}
 
+				schemeFailures := 0
 				scheme := &creationHookScheme{}
-				scheme.onFailure = func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
-					order = append(order, "scheme-failure")
+				scheme.onFailure = func(PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
+					schemeFailures++
 					return &PaymentCreationFailureHookResult{Recovered: true, Payload: recoveredPayload(version)}, nil
 				}
 				client := newCreationHookClient(scheme)
@@ -291,7 +287,7 @@ func TestBeforePaymentCreationRejectionNotifiesFailureHooks(t *testing.T) {
 					require.Empty(t, holds)
 				}
 
-				expected := []string{"recovering-failure", "failing-failure", "releasing-failure", "scheme-failure"}
+				expected := []string{"recovering-failure", "failing-failure", "releasing-failure"}
 				require.Equal(t, append(expected, expected...), order)
 				require.Equal(t, []bool{true, true}, released)
 				require.Len(t, failures, 2)
@@ -307,6 +303,7 @@ func TestBeforePaymentCreationRejectionNotifiesFailureHooks(t *testing.T) {
 					}
 				}
 				require.Zero(t, scheme.creates.Load())
+				require.Zero(t, schemeFailures)
 				require.Zero(t, afterCalls)
 			})
 		}
@@ -347,11 +344,4 @@ func TestPaymentCreationFailureAfterBeforeHooksKeepsRecovery(t *testing.T) {
 			require.Same(t, hookErr, err)
 		})
 	})
-}
-
-func TestPaymentCreationCallNilHoldsNoValues(t *testing.T) {
-	var call *PaymentCreationCall
-	call.Set(reservationKey{}, "held")
-	_, ok := call.Value(reservationKey{})
-	require.False(t, ok)
 }
