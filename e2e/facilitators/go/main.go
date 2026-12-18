@@ -425,8 +425,10 @@ func (s *realFacilitatorEvmSigner) GetCode(ctx context.Context, address string) 
 	return code, nil
 }
 
-// The three reads below make this signer an evmmech.FacilitatorEvmSignerWithGasReads, so exact
-// EIP-3009 settlement can report a relayer gas shortfall after an ambiguous broadcast failure.
+// The three reads below make this signer an evmmech.FacilitatorEvmSignerWithGasReads. They
+// matter only for broadcast failures the node does not label, such as transport or nonce errors:
+// this signer sends with a fixed gas limit and no estimate, so a short relayer already gets the
+// node's explicit "insufficient funds for gas", which settlement maps without these reads.
 var _ evmmech.FacilitatorEvmSignerWithGasReads = (*realFacilitatorEvmSigner)(nil)
 
 // EstimateCallGas sets no gas price and no fee cap: with one, the node limits the gas it tries

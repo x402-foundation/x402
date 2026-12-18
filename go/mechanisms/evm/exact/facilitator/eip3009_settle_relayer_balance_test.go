@@ -26,6 +26,8 @@ type gasReadsMockSigner struct {
 	balanceGas   int64
 	estimateErr  error
 	balanceErr   error
+	feeErr       error
+	noFee        bool
 	estimates    int
 	balanceReads int
 	estimateFrom string
@@ -71,6 +73,9 @@ func (m *gasReadsMockSigner) GetNativeBalance(ctx context.Context, address strin
 }
 
 func (m *gasReadsMockSigner) EstimateFeesPerGas(ctx context.Context) (*big.Int, *big.Int, error) {
+	if m.feeErr != nil || m.noFee {
+		return nil, nil, m.feeErr
+	}
 	return big.NewInt(maxFeePerGas), big.NewInt(0), nil
 }
 
@@ -104,6 +109,8 @@ func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testin
 		balanceGas       int64
 		estimateErr      error
 		balanceErr       error
+		feeErr           error
+		noFee            bool
 		simulateErr      error
 		wantReason       string
 		wantBalanceReads int
@@ -177,6 +184,18 @@ func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testin
 			wantSimulations: 1,
 		},
 		{
+			name:         "fee read fails",
+			broadcastErr: errors.New(gasAllowance),
+			feeErr:       errors.New("connection refused"),
+			wantReason:   ErrFailedToExecuteTransfer,
+		},
+		{
+			name:         "fee read returns no fee",
+			broadcastErr: errors.New(gasAllowance),
+			noFee:        true,
+			wantReason:   ErrFailedToExecuteTransfer,
+		},
+		{
 			name:             "balance read fails",
 			broadcastErr:     errors.New(gasAllowance),
 			balanceErr:       errors.New("connection refused"),
@@ -190,6 +209,8 @@ func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testin
 				balanceGas:              tt.balanceGas,
 				estimateErr:             tt.estimateErr,
 				balanceErr:              tt.balanceErr,
+				feeErr:                  tt.feeErr,
+				noFee:                   tt.noFee,
 			}
 			se := settleFailureWithGasReads(t, signer)
 

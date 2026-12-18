@@ -5,8 +5,7 @@ body: >-
   broadcast failure without a specific reason, settlement compared the
   relayer's native balance with an uncapped estimate of the transfer gas and
   returned `invalid_exact_evm_facilitator_insufficient_balance` on a
-  shortfall. Added the optional `FacilitatorEvmSignerWithGasReads` interface
-  (`EstimateCallGas`, `GetNativeBalance`, `EstimateFeesPerGas`) that a signer
-  implements to opt in; signers without it were unchanged. The check applied
-  only to signers that reported exactly one address.
+  shortfall. The check ran only for signers that implemented
+  `FacilitatorEvmSignerWithGasReads` and reported exactly one address; other
+  signers were unchanged.
 time: 2026-12-18T10:35:29Z
