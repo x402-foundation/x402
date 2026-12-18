@@ -627,6 +627,18 @@ The x402 protocol implements multiple layers of protection against replay attack
 
 The protocol supports integration with authentication systems (e.g., Sign-In with Ethereum - SIWE) to enable authenticated pricing models where verified users receive discounted rates or special access terms.
 
+### 10.3 Recipient Verification
+
+The `payTo` field arrives in the same `PaymentRequired` response that requests the payment. Whoever can alter that response (a compromised server or deployment, an intermediary, a stale discovery entry) can redirect the payment, and settlement is final. Spending limits bound the amount but not the recipient. A client that pays without a person reviewing each payment SHOULD decide, before it creates the `PaymentPayload`, whether `payTo` is the recipient it expects. These checks need no protocol change:
+
+- **Recipient pinning**: Record `network` and `payTo` for each resource the client pays, and compare them on later requests. A changed `payTo` is a reason to pause and confirm, not proof of an attack; servers rotate addresses.
+- **Code changes**: On EVM networks an address can change behavior while its value stays the same: an account can gain or replace an EIP-7702 delegation, and a proxy can point to a new implementation. A client can record the code hash, the delegation target and the implementation address, and treat a change like a changed `payTo`.
+- **Out-of-band bindings**: When the server publishes a binding outside the 402 response (for example, a DNS record listing its payout addresses, or an onchain identity registration that names its payment wallet), a binding that disagrees with `payTo` is a reason to stop. A missing binding is not evidence against the server.
+- **No result is not a match**: A lookup that fails or times out, or a network the client cannot read, yields no result. Clients SHOULD NOT treat it as a match.
+- **Placement**: Run these checks where the client creates the payment payload, so that no code path pays without them.
+
+These checks do not help when the response is altered on the client's initial request to a resource that publishes no binding. They show that a recipient has not changed, not who controls it.
+
 ## 11. Implementation Notes
 
 ### 11.1 Network Identifiers
