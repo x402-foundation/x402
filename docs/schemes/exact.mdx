@@ -486,7 +486,6 @@ Contract accounts cannot be resolved through `Keypair.fromPublicKey`, so the SDK
 ```typescript
 import { x402Client } from "@x402/core/client";
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
-import { authorizeEntry } from "@stellar/stellar-sdk";
 import type { ClientStellarSigner } from "@x402/stellar";
 
 // Build a signer for a contract (C) account
@@ -509,13 +508,14 @@ client.register("stellar:*", new ExactStellarScheme(contractSigner));
 Classic (G) keypair signers are unaffected — `createEd25519Signer` continues to work without any changes:
 
 ```typescript
+import { x402Client } from "@x402/core/client";
 import { ExactStellarScheme, createEd25519Signer } from "@x402/stellar";
 
 const stellarSigner = createEd25519Signer(
   process.env.STELLAR_PRIVATE_KEY!,
   "stellar:testnet",
 );
-client.register("stellar:*", new ExactStellarScheme(stellarSigner));
+const client = new x402Client().register("stellar:*", new ExactStellarScheme(stellarSigner));
 ```
 
 ### XRPL Setup
