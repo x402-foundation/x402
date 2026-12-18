@@ -62,7 +62,7 @@ Use cases:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `facts` | `array[string]` | Required | Facts the person behind the payer MUST prove. All of them, from one proof. |
-| `accepted` | `array[object]` | Required | The ways of proving them that the server accepts. A proof of a type not listed here MUST NOT count. The order is not a preference: a client MAY use any entry it can satisfy, and a verifier MUST accept a proof that meets any one listed entry. |
+| `accepted` | `array[object]` | Required | The ways of proving them that the server accepts. A proof of a type not listed here MUST NOT count. The order is not a preference and MUST NOT decide eligibility: a client MUST use an entry whose proof type, version, binding, issuers and minimum level its wallet can meet, and a verifier MUST accept a proof that meets any one listed entry. |
 
 ### `facts`
 
@@ -153,7 +153,7 @@ When `verifier` is `seller`, the server checks the proof before it calls `/verif
 
 A verifier MUST refuse the payment unless:
 
-1. an `accepted` entry for the network of the chosen `accepts` entry lists the proof's type, with the proof's version or without a `version`;
+1. an `accepted` entry for the network of the chosen `accepts` entry lists the proof's type, with the proof's version or without a `version`. The verifier matches the proof against every such entry, not only the first: the challenge commits to the `accepts` entry and the resource, not to an `accepted` entry, so no `accepted` entry is fixed when the challenge is fetched;
 2. the proof verifies under its type's spec, for that entry's binding;
 3. it establishes every fact in `facts`, each on the day of the payment;
 4. its issuer is in `issuers`, and its level is at least `minimumLevel`, when the entry gives them.
