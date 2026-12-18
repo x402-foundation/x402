@@ -96,8 +96,6 @@ type FacilitatorEvmSignerWithGasReads interface {
 }
 ```
 
-The Go check runs only when `GetAddresses()` returns exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
-
 In Python, `FacilitatorWeb3Signer` provides the three reads, so the check runs without further setup. A custom signer opts in by adding the methods of `FacilitatorEvmSignerWithGasReads` to its `FacilitatorEvmSigner`:
 
 ```python
@@ -112,7 +110,9 @@ class FacilitatorEvmSignerWithGasReads(Protocol):
         """Return (maxFeePerGas, maxPriorityFeePerGas) for the next settlement transaction."""
 ```
 
-With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee. The Python check runs only when `get_addresses()` returns exactly one address, for the same reason as in Go.
+With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee.
+
+The check runs only when the signer reports exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 
 ### Settlement pending and auto-recovery
 
