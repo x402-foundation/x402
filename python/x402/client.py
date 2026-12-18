@@ -218,11 +218,7 @@ class x402Client(x402ClientBase):
     ) -> PaymentPayload:
         """Create V2 payment payload using generator."""
         gen = self._create_payment_payload_v2_core(payment_required, resource, extensions)
-        payload = await self._run_payment_creation_generator(gen)
-        return await self._enrich_payment_payload_with_extensions_async(
-            payload,
-            payment_required,
-        )
+        return await self._run_payment_creation_generator(gen)
 
     async def _create_payment_payload_v1(
         self,
@@ -412,8 +408,7 @@ class x402ClientSync(x402ClientBase):
     ) -> PaymentPayload:
         """Create V2 payment payload using generator."""
         gen = self._create_payment_payload_v2_core(payment_required, resource, extensions)
-        payload = self._run_payment_creation_generator(gen)
-        return self._enrich_payment_payload_with_extensions(payload, payment_required)
+        return self._run_payment_creation_generator(gen)
 
     def _create_payment_payload_v1(
         self,
