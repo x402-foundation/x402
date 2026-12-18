@@ -1154,6 +1154,7 @@ func (s *x402HTTPResourceServer) buildSettlementFailureResultFromError(err error
 			Transaction:  sanitizedFailureTransaction(se.ErrorReason, se.Transaction),
 			Network:      network,
 			Payer:        se.Payer,
+			Extra:        se.Extra,
 		})
 	}
 	return s.buildSettlementFailureResult(err.Error(), fallbackNetwork, "", nil)

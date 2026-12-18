@@ -1229,6 +1229,58 @@ func TestSettleOnCancel_UnknownOutcomeIsNotAReceipt(t *testing.T) {
 	})
 }
 
+func TestSettleOnCancel_BeforeSettleAbortPreservesExtra(t *testing.T) {
+	ctx := context.Background()
+	requirements := types.PaymentRequirements{Scheme: "upto", Network: "eip155:8453", Asset: "USDC", Amount: "1", PayTo: "0x"}
+	payload := types.PaymentPayload{X402Version: 2, Accepted: requirements, Payload: map[string]interface{}{}}
+	scheme := &mockSettleOnCancelScheme{
+		mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "upto"},
+		settleOnCancel: func(c VerifiedPaymentCanceledContext) (*types.PaymentRequirements, error) {
+			reqs := c.Requirements.(types.PaymentRequirements)
+			reqs.Amount = "0"
+			return &reqs, nil
+		},
+	}
+
+	server := Newx402ResourceServer(
+		WithFacilitatorClient(&mockFacilitatorClient{
+			kinds: []SupportedKind{{X402Version: 2, Scheme: "upto", Network: "eip155:8453"}},
+		}),
+		WithSchemeServer("eip155:8453", scheme),
+	)
+	server.OnBeforeSettle(func(hookCtx SettleContext) (*BeforeHookResult, error) {
+		if hookCtx.Phase == SettlePhaseCancel {
+			return &BeforeHookResult{
+				Abort:   true,
+				Reason:  "charge_not_revertible",
+				Message: "state advanced",
+				Extra: map[string]interface{}{
+					"channelState": map[string]interface{}{"chargedCumulativeAmount": "3000"},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+	if err := server.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	dispatcher := server.CreatePaymentCancellationDispatcherWithExtensions(
+		ctx, payload, requirements, nil, []SettlePhase{SettlePhaseBeforeHandler},
+	)
+	got := dispatcher.Cancel(VerifiedPaymentCancelOptions{Reason: CancellationReasonHandlerFailed, ResponseStatus: 500})
+	if got == nil {
+		t.Fatal("expected failed cancel receipt")
+	}
+	if got.Success || got.ErrorReason != "charge_not_revertible" || got.ErrorMessage != "state advanced" || got.Network != "eip155:8453" {
+		t.Fatalf("unexpected cancel receipt: %+v", got)
+	}
+	channelState, _ := got.Extra["channelState"].(map[string]interface{})
+	if channelState["chargedCumulativeAmount"] != "3000" {
+		t.Fatalf("expected extra.channelState.chargedCumulativeAmount=3000, got %#v", got.Extra)
+	}
+}
+
 func TestSettleOnCancel_FacilitatorCallFailureIsUnknown(t *testing.T) {
 	ctx := context.Background()
 	requirements := types.PaymentRequirements{Scheme: "upto", Network: "eip155:8453", Asset: "USDC", Amount: "1", PayTo: "0x"}

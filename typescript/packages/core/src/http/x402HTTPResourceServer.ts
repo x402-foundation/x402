@@ -901,6 +901,7 @@ export class x402HTTPResourceServer {
           payer: error.payer,
           network: error.network,
           transaction: error.transaction,
+          ...(error.extra ? { extra: error.extra } : {}),
         };
         const failure = {
           ...settleResponse,

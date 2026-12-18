@@ -1250,6 +1250,41 @@ describe("x402HTTPResourceServer", () => {
       }
     });
 
+    it("preserves beforeSettle abort extra in PAYMENT-RESPONSE", async () => {
+      ResourceServer.onBeforeSettle(async () => ({
+        abort: true,
+        reason: "charge_not_revertible",
+        message: "state advanced",
+        extra: { channelState: { chargedCumulativeAmount: "3000" } },
+      }));
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, {
+        "/api/test": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      });
+
+      const payload = buildPaymentPayload();
+      const requirements = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+      });
+
+      const result = await httpServer.processSettlement(payload, requirements);
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.errorReason).toBe("charge_not_revertible");
+        const decoded = decodePaymentResponseHeader(result.headers["PAYMENT-RESPONSE"]);
+        expect(decoded.extra).toEqual({ channelState: { chargedCumulativeAmount: "3000" } });
+      }
+    });
+
     it("keeps the onchain receipt when an afterSettle abort fails the settle closed", async () => {
       mockFacilitator.settle = async () => ({
         success: true,
