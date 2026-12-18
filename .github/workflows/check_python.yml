@@ -32,6 +32,13 @@ jobs:
       - name: Run Tests
         run: uv run pytest
 
+      - name: Test both supported MCP SDK versions
+        run: |
+          for sdk in 1.30.0 2.3.0; do
+            uv run --frozen --with "mcp==$sdk" pytest \
+              mcp/tests tests/unit/mcp tests/unit/mechanisms/cardano/test_mcp.py
+          done
+
   lint-python:
     runs-on: ubuntu-latest
     defaults:

@@ -191,9 +191,10 @@ def test_fastmcp_settlement_failure_preserves_extensions() -> None:
         extensions=extensions,
     )
 
-    assert result.structuredContent is not None
-    assert result.structuredContent["extensions"] == extensions
-    assert result.structuredContent[MCP_PAYMENT_RESPONSE_META_KEY]["success"] is False
+    structured = result.model_dump(by_alias=True)["structuredContent"]
+    assert structured is not None
+    assert structured["extensions"] == extensions
+    assert structured[MCP_PAYMENT_RESPONSE_META_KEY]["success"] is False
 
 
 MISMATCH_REASON = "invalid_batch_settlement_evm_cumulative_amount_mismatch"
@@ -483,8 +484,9 @@ async def test_fastmcp_verify_failure_uses_bare_invalid_reason() -> None:
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
 
-    assert result.isError is True
-    assert result.structuredContent["error"] == reason
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"] is True
+    assert wire["structuredContent"]["error"] == reason
 
 
 @pytest.mark.asyncio
@@ -521,8 +523,9 @@ async def test_payment_wrapper_verify_abort_uses_invalid_reason() -> None:
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
 
-    assert result.isError is True
-    assert result.structuredContent["error"] == reason
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"] is True
+    assert wire["structuredContent"]["error"] == reason
 
 
 @pytest.mark.asyncio
@@ -553,8 +556,9 @@ async def test_payment_wrapper_facilitator_verify_error_uses_invalid_reason() ->
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
 
-    assert result.isError is True
-    assert result.structuredContent["error"] == reason
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"] is True
+    assert wire["structuredContent"]["error"] == reason
 
 
 @pytest.mark.asyncio
@@ -566,12 +570,13 @@ async def test_fastmcp_corrective_response_enriches_a_request_local_copy(server_
     wrapped = create_fastmcp_payment_wrapper(server, accepts=[requirements])(lambda: "ok")
     context = MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     first = await wrapped(ctx=context)
-    assert first.isError
-    assert first.structuredContent["accepts"][0]["extra"]["channelState"] == {
+    wire = first.model_dump(by_alias=True)
+    assert wire["isError"]
+    assert wire["structuredContent"]["accepts"][0]["extra"]["channelState"] == {
         "chargedCumulativeAmount": "2000"
     }
     assert requirements.extra == {}
-    assert (await wrapped(ctx=context)).isError is False
+    assert (await wrapped(ctx=context)).model_dump(by_alias=True)["isError"] is False
     assert server.calls == 1
 
 
@@ -592,9 +597,10 @@ async def test_fastmcp_failed_settlement_preserves_pending_receipt():
     result = await wrapped(
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
-    assert result.isError
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"]
     assert not result.meta
-    assert result.structuredContent[
+    assert wire["structuredContent"][
         MCP_PAYMENT_RESPONSE_META_KEY
     ] == server.settle_payment.return_value.model_dump(
         by_alias=True,
@@ -613,7 +619,7 @@ async def test_fastmcp_does_not_cancel_uncertain_settlement_exception():
     result = await wrapped(
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
-    assert result.isError
+    assert result.model_dump(by_alias=True)["isError"]
     server.create_payment_cancellation_dispatcher.assert_not_called()
 
 
