@@ -1,13 +1,17 @@
 package facilitator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/big"
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	x402 "github.com/x402-foundation/x402/go/v2"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 )
 
 const (
@@ -26,12 +30,31 @@ type gasReadsMockSigner struct {
 	balanceReads int
 	estimateFrom string
 	estimateTo   string
+	estimateData []byte
 	balanceOf    string
+	// addresses overrides the single relayer address of the embedded signer.
+	addresses []string
+	// What the broadcast was given, to compare with the calldata that is estimated.
+	writeABI    []byte
+	writeArgs   []interface{}
+	writeSuffix []byte
+}
+
+func (m *gasReadsMockSigner) GetAddresses() []string {
+	if m.addresses != nil {
+		return m.addresses
+	}
+	return m.contractPayerMockSigner.GetAddresses()
+}
+
+func (m *gasReadsMockSigner) WriteContract(ctx context.Context, address string, abi []byte, functionName string, dataSuffix []byte, args ...interface{}) (string, error) {
+	m.writeABI, m.writeArgs, m.writeSuffix = abi, args, dataSuffix
+	return m.contractPayerMockSigner.WriteContract(ctx, address, abi, functionName, dataSuffix, args...)
 }
 
 func (m *gasReadsMockSigner) EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error) {
 	m.estimates++
-	m.estimateFrom, m.estimateTo = from, to
+	m.estimateFrom, m.estimateTo, m.estimateData = from, to, data
 	if m.estimateErr != nil {
 		return 0, m.estimateErr
 	}
@@ -207,6 +230,78 @@ func TestSettleEIP3009_DoesNotReadRelayerBalanceForFailureWithSpecificReason(t *
 
 	if se.ErrorReason != ErrNonceAlreadyUsed {
 		t.Fatalf("expected reason %q, got %q", ErrNonceAlreadyUsed, se.ErrorReason)
+	}
+	if signer.estimates != 0 || signer.balanceReads != 0 {
+		t.Fatalf("expected no gas reads, got %d estimates and %d balance reads", signer.estimates, signer.balanceReads)
+	}
+}
+
+// The estimate must be made for the call that was broadcast. A plain wallet (65-byte signature)
+// and a contract wallet use different transferWithAuthorization overloads, and both carry the
+// data suffix.
+func TestFacilitatorCannotCoverTransferGas_EstimatesTheBroadcastCalldata(t *testing.T) {
+	const token = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+	parsed := &ParsedEIP3009Authorization{
+		From:        common.HexToAddress("0x4906Ae16bBCb3b366F82F7E4a612bd764B4B315D"),
+		To:          common.HexToAddress("0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb0"),
+		Value:       big.NewInt(1_000_000),
+		ValidAfter:  big.NewInt(0),
+		ValidBefore: big.NewInt(1_900_000_000),
+		Nonce:       [32]byte{0x22},
+	}
+	suffix := []byte{0xde, 0xad, 0xbe, 0xef}
+
+	for _, tt := range []struct {
+		name         string
+		signatureLen int
+		wantABI      []byte
+	}{
+		{name: "plain wallet signature", signatureLen: 65, wantABI: evm.TransferWithAuthorizationVRSABI},
+		{name: "contract wallet signature", signatureLen: 96, wantABI: evm.TransferWithAuthorizationBytesABI},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			signer := &gasReadsMockSigner{
+				contractPayerMockSigner: contractPayerMockSigner{writeErr: errors.New("execution reverted")},
+				balanceGas:              transferGas - 1,
+			}
+			sigData := &evm.ERC6492SignatureData{InnerSignature: bytes.Repeat([]byte{0x77}, tt.signatureLen)}
+			ctx := context.Background()
+
+			if _, err := ExecuteTransferWithAuthorization(ctx, signer, token, parsed, sigData, suffix); err == nil {
+				t.Fatal("expected the broadcast to fail")
+			}
+			if !bytes.Equal(signer.writeABI, tt.wantABI) {
+				t.Fatal("the broadcast used an unexpected transferWithAuthorization overload")
+			}
+			if !facilitatorCannotCoverTransferGas(ctx, signer, token, parsed, sigData, suffix) {
+				t.Fatal("expected a shortfall")
+			}
+
+			packed, err := packCallData(signer.writeABI, evm.FunctionTransferWithAuthorization, signer.writeArgs...)
+			if err != nil {
+				t.Fatalf("packing the broadcast arguments: %v", err)
+			}
+			want := append(packed, signer.writeSuffix...)
+			if !bytes.HasSuffix(want, suffix) {
+				t.Fatal("the broadcast did not carry the data suffix")
+			}
+			if !bytes.Equal(signer.estimateData, want) {
+				t.Fatalf("estimated calldata differs from the broadcast calldata:\n got %x\nwant %x", signer.estimateData, want)
+			}
+		})
+	}
+}
+
+// With several addresses the sender of the failed broadcast is unknown, so no balance is read.
+func TestSettleEIP3009_DoesNotReadRelayerBalanceForSignerWithSeveralAddresses(t *testing.T) {
+	signer := &gasReadsMockSigner{
+		contractPayerMockSigner: contractPayerMockSigner{writeErr: errors.New("execution reverted for an unknown reason")},
+		addresses:               []string{"0xFac11", "0xFac22"},
+	}
+	se := settleFailureWithGasReads(t, signer)
+
+	if se.ErrorReason != ErrFailedToExecuteTransfer {
+		t.Fatalf("expected reason %q, got %q", ErrFailedToExecuteTransfer, se.ErrorReason)
 	}
 	if signer.estimates != 0 || signer.balanceReads != 0 {
 		t.Fatalf("expected no gas reads, got %d estimates and %d balance reads", signer.estimates, signer.balanceReads)

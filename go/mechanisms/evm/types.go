@@ -288,6 +288,9 @@ type FacilitatorEvmSigner interface {
 // relayer gas shortfall apart from other broadcast failures. A signer that implements it lets
 // exact EIP-3009 settlement report the facilitator's insufficient native balance; without it,
 // only the node's explicit "insufficient funds for gas" message is reported that way.
+//
+// The check applies only when GetAddresses returns exactly one address. With several, the
+// address that sent the failed broadcast is unknown and the check is skipped.
 type FacilitatorEvmSignerWithGasReads interface {
 	FacilitatorEvmSigner
 
