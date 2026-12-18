@@ -174,6 +174,25 @@ export function getNetworkDisplayName(network: string): string {
 }
 
 /**
+ * Returns the Wallet Standard chain identifier for a Solana network.
+ *
+ * @param network - The Solana network (CAIP-2 format: solana:reference).
+ * @returns The chain the wallet must select accounts and sign transactions for.
+ */
+export function getSolanaWalletChain(
+  network: string,
+): "solana:mainnet" | "solana:devnet" | "solana:testnet" {
+  const ref = network.split(":")[1];
+  if (ref === SOLANA_NETWORK_REFS.MAINNET) {
+    return "solana:mainnet";
+  }
+  if (ref === SOLANA_NETWORK_REFS.TESTNET) {
+    return "solana:testnet";
+  }
+  return "solana:devnet";
+}
+
+/**
  * Indicates whether the provided network is a testnet.
  * Uses viem's testnet property for EVM chains.
  *
