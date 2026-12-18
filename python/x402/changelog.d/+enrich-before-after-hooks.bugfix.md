@@ -1,1 +1,0 @@
-Ran client extension enrichment before the after-payment-creation hooks, so they receive the enriched payload, and routed enrichment errors to the payment-creation failure hooks with `payment_payload` set, matching the TypeScript and Go clients.
