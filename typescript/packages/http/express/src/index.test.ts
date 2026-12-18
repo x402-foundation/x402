@@ -654,7 +654,8 @@ describe("paymentMiddleware", () => {
     const settlementArgs = mockProcessSettlement.mock.calls[0][3] as { responseBody: Buffer };
     expect(settlementArgs.responseBody.toString()).toBe("hello world");
     expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "max-age=60, private");
-    expect(originalWriteHead).toHaveBeenCalledWith(200, { "Content-Type": "text/plain" });
+    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "text/plain");
+    expect(originalWriteHead).toHaveBeenCalledWith(200);
     expect(originalWrite).toHaveBeenCalledWith("hello ");
     expect(originalFlushHeaders).toHaveBeenCalled();
     expect(originalEnd).toHaveBeenCalledWith("world");
@@ -692,7 +693,8 @@ describe("paymentMiddleware", () => {
     await middleware(req, res, next);
 
     expect(mockProcessSettlement).not.toHaveBeenCalled();
-    expect(originalWriteHead).toHaveBeenCalledWith(500, { "Content-Type": "application/json" });
+    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "application/json");
+    expect(originalWriteHead).toHaveBeenCalledWith(500);
     expect(originalWrite).toHaveBeenCalledWith('{"error":"upstream"}');
     expect(originalFlushHeaders).toHaveBeenCalled();
     expect(originalEnd).toHaveBeenCalled();
@@ -723,7 +725,8 @@ describe("paymentMiddleware", () => {
     await middleware(req, res, next);
 
     expect(mockProcessSettlement).not.toHaveBeenCalled();
-    expect(originalWriteHead).toHaveBeenCalledWith(500, { "Content-Type": "application/json" });
+    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "application/json");
+    expect(originalWriteHead).toHaveBeenCalledWith(500);
   });
 
   it("strips settlement override header from client response", async () => {
