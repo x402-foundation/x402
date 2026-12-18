@@ -660,6 +660,12 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
     for (const diagnosticEvent of events) {
       try {
+        // Diagnostic events include calls that reverted. Only events from
+        // successful contract calls can prove the payment transfer.
+        if (!diagnosticEvent.inSuccessfulContractCall) {
+          continue;
+        }
+
         const event = diagnosticEvent.event;
 
         if (event.type.name !== "contract") {
@@ -675,10 +681,11 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
           topic.type !== "scvSymbol" ||
           topic.sym.toString() !== "transfer"
         ) {
-          return invalidVerifyResponse(
-            "invalid_exact_stellar_payload_event_not_transfer",
-            fromAddress,
-          );
+          // Smart-account payers emit non-transfer contract events from
+          // __check_auth (for example verifier and policy events) before
+          // the token transfer. Skip those events; a transfer-topic event
+          // is still checked against the expected asset below.
+          continue;
         }
 
         const contractIdHash = event.contractId;
