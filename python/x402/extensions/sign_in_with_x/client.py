@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
+from ._origin import canonical_netloc, canonical_origin
 from .message import create_siwx_message
 from .sign import get_evm_address, get_solana_address, sign_evm_message, sign_solana_message
 from .types import SignatureType, SIWxExtensionInfo, SIWxPayload
@@ -18,6 +19,10 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
     Checks `domain` and `uri` only. EIP-4361 `resources` may be cross-origin URIs and are not
     validated here (matching server-side validate_siwx_message).
 
+    Hosts are compared after canonicalization (lowercasing, dropping default ports, IDN to
+    punycode), so a challenge is not rejected just because the 402 `response_url` spells the
+    origin differently from the declared `domain`.
+
     Args:
         info: Server extension info from the 402 response.
         response_url: Final URL of the 402 response (after redirects).
@@ -29,7 +34,16 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
     domain = info.domain if hasattr(info, "domain") else info["domain"]
     uri = info.uri if hasattr(info, "uri") else info["uri"]
 
-    if domain != origin.netloc:
+    try:
+        origin_value = canonical_origin(response_url)
+        origin_netloc = canonical_netloc(origin, response_url)
+        declared_netloc = canonical_netloc(urlparse(f"{origin.scheme}://{domain}"), domain)
+    except ValueError as exc:
+        raise ValueError(
+            f'SIWX challenge domain "{domain}" does not match response origin host "{origin.netloc}"'
+        ) from exc
+
+    if declared_netloc != origin_netloc:
         raise ValueError(
             f'SIWX challenge domain "{domain}" does not match response origin host "{origin.netloc}"'
         )
@@ -38,8 +52,11 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
     if not uri_parsed.scheme or not uri_parsed.netloc:
         raise ValueError(f'SIWX challenge uri "{uri}" is not a valid URL')
 
-    uri_origin = f"{uri_parsed.scheme}://{uri_parsed.netloc}"
-    origin_value = f"{origin.scheme}://{origin.netloc}"
+    try:
+        uri_origin = canonical_origin(uri)
+    except ValueError as exc:
+        raise ValueError(f'SIWX challenge uri "{uri}" is not a valid URL') from exc
+
     if uri_origin != origin_value:
         raise ValueError(
             f'SIWX challenge uri origin "{uri_origin}" does not match response origin "{origin_value}"'
