@@ -88,7 +88,7 @@ When triggered by GitHub Actions or other automated workflows:
 - Focus on the files and commits mentioned in the trigger
 - Update `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, and `sdk-features.md` if API signatures change
 - Update quickstart guides if SDK usage patterns change
-- Do not open a second PR for a change that an open `mintlify/docs-update-*` pull request already documents
+- Do not open a second PR for a change that an open `mintlify/docs-update-*` pull request already documents. A different change to the same page still gets its own PR
 - Title the pull request with the documented change, never "Pull request for mintlify/docs-update-…"
 - Update core-concepts if protocol behavior changes
 
