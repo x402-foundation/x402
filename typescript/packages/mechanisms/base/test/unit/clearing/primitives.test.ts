@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { bytesToHex, hexToBytes, sha256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
-import { CLEARING_EMPTY_ROOT, CLEARING_ZERO_ADDRESS } from "../../../src/clearing/constants";
+import {
+  CLEARING_EMPTY_ROOT,
+  CLEARING_MAX_RESPONSE_BYTES,
+  CLEARING_ZERO_ADDRESS,
+} from "../../../src/clearing/constants";
 import {
   decodeEntryReceipt,
   encodePayRequest,
@@ -505,6 +509,54 @@ describe("fetchClearingDeployment and ClearingOperatorClient", () => {
       /epochSeconds/,
     );
   });
+
+  it("preserves the operator size error when cancellation rejects", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("cleanup failed"));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(CLEARING_MAX_RESPONSE_BYTES + 1));
+      },
+      cancel,
+    });
+    await expect(
+      fetchClearingDeployment(BASE_DEPLOYMENT.network, {
+        operatorUrl: BASE_DEPLOYMENT.operatorUrl,
+        fetch: async () => new Response(body),
+      }),
+    ).rejects.toMatchObject({
+      code: "malformed_response",
+      status: 200,
+      message: "operator response body too large",
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [200, "malformed_response"],
+    [302, "gateway_error"],
+    [502, "gateway_error"],
+  ] as const)(
+    "reports HTTP %i operator errors while a tee branch stays open",
+    async (status, code) => {
+      const [body, other] = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (status === 200) {
+            controller.enqueue(new Uint8Array(CLEARING_MAX_RESPONSE_BYTES + 1));
+          }
+        },
+      }).tee();
+      try {
+        await expect(
+          fetchClearingDeployment(BASE_DEPLOYMENT.network, {
+            operatorUrl: BASE_DEPLOYMENT.operatorUrl,
+            fetch: async () => new Response(body, { status }),
+          }),
+        ).rejects.toMatchObject({ code, status });
+      } finally {
+        await other.cancel();
+      }
+    },
+  );
 
   it("refuses mismatched network/deploymentId, redirects, gateway/stream errors, and malformed refusals", async () => {
     const norm = validateDeployment(BASE_DEPLOYMENT);

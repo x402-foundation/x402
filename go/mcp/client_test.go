@@ -1506,6 +1506,64 @@ func TestX402MCPClient_CallToolWithPayment_DispatchesOnPaymentResponseOnSuccess(
 	}
 }
 
+func TestX402MCPClient_CallToolWithPayment_PassesDeliveredToPaymentResponseHooks(t *testing.T) {
+	settleMeta := map[string]interface{}{
+		MCP_PAYMENT_RESPONSE_META_KEY: map[string]interface{}{
+			"success":     true,
+			"transaction": "0xtx",
+			"network":     "eip155:1",
+		},
+	}
+
+	for _, tt := range []struct {
+		name          string
+		result        MCPToolResult
+		wantDelivered bool
+	}{
+		{
+			name: "tool succeeds with settle receipt",
+			result: MCPToolResult{
+				Content: []MCPContentItem{{Type: "text", Text: "ok"}},
+				Meta:    settleMeta,
+			},
+			wantDelivered: true,
+		},
+		{
+			name: "tool fails with an upfront settle receipt",
+			result: MCPToolResult{
+				IsError: true,
+				Content: []MCPContentItem{{Type: "text", Text: "tool failed"}},
+				Meta:    settleMeta,
+			},
+			wantDelivered: false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := &hookSchemeMCPClient{scheme: "test-scheme"}
+			paymentClient := x402.Newx402Client().DisableSpendControls()
+			paymentClient.Register("eip155:1", scheme)
+			var delivered []*bool
+			paymentClient.OnPaymentResponse(func(_ context.Context, prCtx x402.PaymentResponseContext) (x402.PaymentResponseResult, error) {
+				delivered = append(delivered, prCtx.Delivered)
+				return x402.PaymentResponseResult{}, nil
+			})
+
+			client := NewX402MCPClient(&mockMCPCaller{callToolResult: tt.result}, paymentClient, Options{})
+			payload := types.PaymentPayload{X402Version: 2, Accepted: testPaymentRequirements(), Payload: map[string]interface{}{"deposit": true}}
+
+			if _, err := client.CallToolWithPayment(context.Background(), "paid_tool", map[string]interface{}{}, payload); err != nil {
+				t.Fatalf("CallToolWithPayment: %v", err)
+			}
+			if len(delivered) != 1 || delivered[0] == nil {
+				t.Fatalf("expected one hook call with Delivered set, got %v", delivered)
+			}
+			if *delivered[0] != tt.wantDelivered {
+				t.Fatalf("Delivered = %v, want %v", *delivered[0], tt.wantDelivered)
+			}
+		})
+	}
+}
+
 func TestX402MCPClient_CallToolWithPayment_PropagatesPaymentResponseHookErrors(t *testing.T) {
 	hookErr := errors.New("payment response hook failed")
 	scheme := &hookSchemeMCPClient{scheme: "test-scheme", settleErr: hookErr}

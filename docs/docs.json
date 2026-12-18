@@ -68,7 +68,8 @@
           "schemes/overview",
           "schemes/exact",
           "schemes/upto",
-          "schemes/batch-settlement"
+          "schemes/batch-settlement",
+          "schemes/clearing"
         ]
       },
       {
@@ -95,6 +96,7 @@
         "group": "Guides",
         "pages": [
           "guides/mcp-server-with-x402",
+          "guides/testing-your-x402-resource",
           "guides/migration-v1-to-v2"
         ]
       },

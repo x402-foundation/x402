@@ -213,7 +213,9 @@ encodeState(state)         // 104 bytes
 
 ## 5. Operator HTTP Endpoints
 
-Full operator endpoint schemas live in the [Base Micropayments HTTP API reference](https://sepolia.micropayments.base.org/docs/api.md). This specification targets single-endpoint (or gateway-routed) operator URLs; direct client-side multi-pod shard routing (`GET /v1/layout` and `421 misrouted`) is out of scope for this version. Clients and facilitators MUST use `https://` for remote operator endpoints (plaintext `http://` is permitted only for loopback `localhost`, `127.0.0.1`, or `[::1]` in local development) and MUST NOT follow HTTP redirects on operator requests.
+All operator paths below are relative to the deployment's `operatorUrl`. See the [Base Micropayments HTTP API reference](https://sepolia.micropayments.base.org/docs/api.md) for the full schemas.
+
+Clients and facilitators MUST use `https://` for remote operator endpoints (plaintext `http://` is permitted only for loopback `localhost`, `127.0.0.1`, or `[::1]` in local development) and MUST NOT follow HTTP redirects on operator requests.
 
 ### `GET /v1/epochs/current` (Client -> Operator)
 
@@ -331,3 +333,11 @@ Verify is intentionally offline and MUST NOT submit to the operator (stateless b
    - **Halt escape hatch:** The settlement contract tracks a running hash over both the deposit and forced-withdrawal queues and reverts any close that skips queued items. If any queued deposit or forced withdrawal remains unprocessed for 86,400 seconds (24 hours), anyone may call `halt()` on `settlement`, permanently halting new closes. Posted payouts remain claimable, every account withdraws its last posted balance with `claimBalance` and a validator proof, and unprocessed deposits are refunded via `claimDeposit`.
 4. **Omission proofs against posted closes:** While the operator cannot forge debits or double-apply dual-epoch signatures, it can omit a payment for which it issued an offchain `entryReceipt` from the close of that receipt's epoch. Because `entryReceipt` commits to one concrete landed `epoch` (either `E` or `E + 1`) under the operator's secp256k1 acknowledgement over `state` and the Merkle opening for `(recipient, cumulative)`, and cumulative totals reset at epoch boundaries, a recipient proves an operator omission offchain by presenting its verified `entryReceipt` together with the validator opening (or non-inclusion proof) for that single signed `(entryReceipt.epoch, payer, recipient)` (`GET /validator/v1/epochs/{epoch}/openings/{sender}/{receiver}`) in the posted close of `entryReceipt.epoch` showing a settled cumulative credit below `entryReceipt.cumulative`.
 5. **Facilitator trust boundary (per-request attribution and single use):** Stateless resource server receipt verification (§7 step 5) proves that the operator countersigned the landed `(epoch, payer, payments)` state and that `(payer, payTo)` reached at least `cumulative >= amount` in that epoch (catching fabricated `success: true` answers, wrong-deployment receipts, and receipts below `amount`). However, because EIP-712 `State` and `entryReceipt` commit to the epoch's cumulative total for `payTo` and not to per-request `credits` or `requestDigest`, checking `cumulative >= amount` alone does not prove how much `cumulative` increased or which request caused the increase. A stateless resource server therefore trusts the facilitator both for **per-request attribution** (submitting `payRequest` to the operator rather than returning a prior countersigned state from the same epoch) and for **single-use deduplication** across replays. A resource server that wants to account for previously unused aggregate credit without trusting the facilitator for balance accounting MAY track the highest accounted cumulative total keyed by `(deployment, payer, epoch, payTo)`, requiring `entryReceipt.cumulative - highest >= amount` before advancing `highest` (and rejecting already-settled `requestDigest` values); even with that local accounting, the receipt proves only that aggregate credit to `payTo` increased in that epoch, so facilitator trust remains explicit wherever per-request attribution is required.
+
+---
+
+## Version History
+
+| Version | Date       | Changes | Authors |
+| ------- | ---------- | ------- | ------- |
+| v1.0    | 2026-12-11 | Initial draft ([#4619](https://github.com/x402-foundation/x402/pull/4619)) | @patnir |

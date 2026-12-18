@@ -354,7 +354,40 @@ async def test_paid_response_dispatches_core_hooks(client_kind, settled):
     assert context.requirements == context.payment_payload.accepted
     assert context.settle_response.transaction == "pending-tx"
     assert context.settle_response.success is settled
+    assert context.delivered is settled
     assert payment.handle_payment_response.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_kind", ["session", "async", "sync"])
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_delivered_follows_tool_result_not_settlement_receipt(client_kind, is_error):
+    """A successful tool without a receipt is delivered; a failed tool with a receipt is not."""
+    result_type = _SessionResult if client_kind == "session" else _McpResult
+    receipt = {"success": True, "network": "eip155:84532", "transaction": "settled-tx"}
+    meta = {"x402/payment-response": receipt} if is_error else None
+    mock_type = Mock if client_kind == "sync" else AsyncMock
+    transport = SimpleNamespace(
+        call_tool=mock_type(
+            side_effect=[
+                result_type(is_error=True, text=_payment_required_text()),
+                result_type(is_error=is_error, text="response", meta=meta),
+            ]
+        )
+    )
+    payment = SimpleNamespace(
+        create_payment_payload=mock_type(return_value=_payload()),
+        handle_payment_response=mock_type(return_value=None),
+    )
+    wrapper = {"session": x402MCPSession, "async": x402MCPClient, "sync": x402MCPClientSync}[
+        client_kind
+    ]
+    result = wrapper(transport, payment).call_tool("paid_tool", {})
+    if client_kind != "sync":
+        await result
+    context = payment.handle_payment_response.call_args.args[0]
+    assert context.delivered is (not is_error)
+    assert (context.settle_response is not None) is is_error
 
 
 @pytest.mark.asyncio
@@ -392,6 +425,7 @@ async def test_corrective_recovery_requires_hook_and_retries_once(client_kind, r
     assert payment.create_payment_payload.call_count == attempts
     assert payment.handle_payment_response.call_count == attempts
     assert payment.handle_payment_response.call_args.args[0].payment_required is not None
+    assert payment.handle_payment_response.call_args.args[0].delivered is False
     if recovered:
         assert payment.handle_payment_response.call_args.args[0].payment_payload is second
         original, retry = [call.args[0] for call in payment.create_payment_payload.call_args_list]

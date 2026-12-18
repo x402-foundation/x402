@@ -14,6 +14,7 @@ import { buildTopUpPaymentChannelTransaction, parseU64 } from "../../payment-cha
 import { requireTokenProgramHint } from "../../payment-channels/requirements";
 import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment-channels/voucher";
 import { discoverChannelsByPayer, type ProgramAccountScan } from "../../payment-channels/discovery";
+import { getChannelDistributionHash } from "../../payment-channels/facilitator";
 import { ChannelStatus } from "../../payment-channels/generated/types/channelStatus";
 import type { ClientSvmConfig } from "../../signer";
 import { clientComputeUnitPrice } from "../../transactionV1";
@@ -23,7 +24,7 @@ import {
   resolveOpenSlot,
   resolveTransactionVersion,
 } from "../../utils";
-import { MAX_WITHDRAW_DELAY, MIN_WITHDRAW_DELAY } from "../constants";
+import { FULL_SPLIT_BPS, MAX_WITHDRAW_DELAY, MIN_WITHDRAW_DELAY } from "../constants";
 import { BatchError } from "../errors";
 import { checkCorrectiveState } from "./corrective";
 import {
@@ -597,6 +598,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
       return undefined;
     }
     const salt = this.salt();
+    // A facilitator can sponsor channels for many payees, so only a channel
+    // that pays this route's payTo is reusable.
+    const distributionHash = getChannelDistributionHash([
+      { bps: FULL_SPLIT_BPS, recipient: requirements.payTo },
+    ]);
     const usable = found.filter(
       candidate =>
         candidate.channel.status === ChannelStatus.Open &&
@@ -605,7 +611,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
         candidate.channel.mint === requirements.asset &&
         candidate.channel.authorizedSigner === (terms.operator ?? this.signer.address) &&
         candidate.channel.gracePeriod === terms.withdrawDelay &&
-        candidate.channel.salt === salt,
+        candidate.channel.salt === salt &&
+        candidate.channel.distributionHash.length === distributionHash.length &&
+        candidate.channel.distributionHash.every(
+          (value, index) => value === distributionHash[index],
+        ),
     );
     // Prefer the newest, so a channel opened after an earlier one was drained
     // wins.

@@ -113,8 +113,11 @@ type DefaultAssetFinder interface {
 //
 // Mirrors the TS PaymentResponseContext shape consumed by SchemeClientHooks.onPaymentResponse.
 type PaymentResponseContext struct {
-	PaymentPayload  types.PaymentPayload
-	Requirements    types.PaymentRequirements
+	PaymentPayload types.PaymentPayload
+	Requirements   types.PaymentRequirements
+	// Delivered reports whether the server delivered the paid resource (HTTP 2xx
+	// or MCP !isError). Nil when the transport does not report it.
+	Delivered       *bool
 	SettleResponse  *SettleResponse
 	PaymentRequired *types.PaymentRequired
 }

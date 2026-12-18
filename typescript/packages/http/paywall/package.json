@@ -3,7 +3,20 @@
   "version": "2.34.0",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
-  "types": "./dist/index.d.ts",
+  "types": "./dist/cjs/index.d.cts",
+  "typesVersions": {
+    "*": {
+      "evm": [
+        "./dist/cjs/evm/index.d.cts"
+      ],
+      "svm": [
+        "./dist/cjs/svm/index.d.cts"
+      ],
+      "avm": [
+        "./dist/cjs/avm/index.d.cts"
+      ]
+    }
+  },
   "type": "module",
   "scripts": {
     "start": "tsx --env-file=.env index.ts",
@@ -50,7 +63,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tsup": "^8.4.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3",
     "vite": "^6.4.6",
     "vite-tsconfig-paths": "^5.1.4",

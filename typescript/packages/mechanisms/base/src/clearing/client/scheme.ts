@@ -10,7 +10,6 @@ import type {
 import { findDefaultAsset } from "@x402/evm";
 import type { ClientEvmSigner } from "@x402/evm";
 import {
-  CLEARING_CANONICAL_OPERATOR_URLS,
   CLEARING_DEFAULT_IN_FLIGHT_LIMIT_MS,
   CLEARING_DEFAULT_OPERATOR_TIMEOUT_MS,
   CLEARING_EMPTY_ROOT,
@@ -24,6 +23,7 @@ import { ClearingOperatorClient, fetchClearingDeployment, isValidTimeoutMs } fro
 import { nextStateForRequest, statesEqual, verifySettlementExtra } from "../receipt";
 import {
   buildStateTypedData,
+  canonicalOperatorUrls,
   collectDeployments,
   deploymentId,
   recoverStateSigner,
@@ -47,7 +47,6 @@ import {
   computeClearingFee,
   decodePayRequestPayload,
   isZeroAddress,
-  normalizeOperatorUrl,
   normalizeSignerSignature,
   parseStrictAddress,
 } from "../types";
@@ -146,6 +145,7 @@ interface SignedRequestRecord {
   totalSpend: bigint;
   effectiveCap: bigint | undefined;
   usedCache: boolean;
+  delivered: boolean;
 }
 
 interface CachedEpochState {
@@ -383,13 +383,8 @@ function pendingFeeMatchesQuote(
 }
 
 /**
- * Client-side EVM implementation of the x402 `clearing` scheme.
- *
- * Signs steady-state dual-epoch payments locally from TLS-verified operator epoch state and
- * version-1 fee rules with zero per-request operator calls. Refreshes state over TLS against the
- * pinned operator on cold start, after idle periods, when cached spendable balance looks low, or
- * on resyncable refusals (`stale_state`, `fee_mismatch`), serializing in-flight payments per
- * deployment and guarding open unresolved authorizations up to a hard cap of 16.
+ * Client for the clearing scheme. Steady state signs from TLS-verified operator state with no operator call.
+ * Refreshes on cold start, idle, low spendable balance, or resyncable refusals, one in-flight payment per deployment.
  */
 export class ClearingEvmScheme implements SchemeNetworkClient {
   readonly scheme = CLEARING_SCHEME;
@@ -476,25 +471,35 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         throw new Error("clearing client: no deployments");
       }
     } else {
-      const canonicalEntries = Object.entries(CLEARING_CANONICAL_OPERATOR_URLS).filter(
-        (entry): entry is [Network, string] => typeof entry[1] === "string" && entry[1].length > 0,
-      );
-      if (options?.operatorUrl !== undefined && canonicalEntries.length > 1) {
-        throw new Error(
-          "clearing client: options.operatorUrl cannot be used with multiple deployments; set operatorUrl per deployment instead",
-        );
-      }
-      const overrideUrl =
-        options?.operatorUrl !== undefined ? normalizeOperatorUrl(options.operatorUrl) : undefined;
-      for (const [network, canonicalUrl] of canonicalEntries) {
-        this.lazyOperatorUrls.set(network, overrideUrl ?? normalizeOperatorUrl(canonicalUrl));
-      }
-      if (this.lazyOperatorUrls.size === 0) {
-        throw new Error("clearing client: no deployments");
-      }
+      this.lazyOperatorUrls = canonicalOperatorUrls(options?.operatorUrl, "clearing client");
     }
 
     this.schemeHooks = {
+      onPaymentCreationFailure: async ctx => {
+        if (!ctx.paymentPayload) {
+          return;
+        }
+        const { deployment } = parseRequirements(
+          ctx.selectedRequirements,
+          this.deployments,
+          this.payer,
+        );
+        const account = this.requireAccount(deployment.network);
+        const req = decodePayRequestPayload(ctx.paymentPayload.payload);
+        const digest = payRequestDigest(req);
+
+        await this.withAccountLock(account, async () => {
+          if (
+            account.pending !== null &&
+            account.pending.digest === digest &&
+            account.phase === "inFlight"
+          ) {
+            account.pending = null;
+            account.phase = "idle";
+            account.sinceMs = 0;
+          }
+        });
+      },
       onPaymentResponse: async ctx => {
         await this.ensureAccount(ctx.requirements.network);
         const { deployment, payment } = parseRequirements(
@@ -505,9 +510,16 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         const account = this.requireAccount(deployment.network);
         const req = decodePayRequestPayload(ctx.paymentPayload.payload);
         const digest = payRequestDigest(req);
+        const delivered = ctx.delivered;
 
         return this.withAccountLock(account, async () => {
           const isPending = account.pending !== null && account.pending.digest === digest;
+          const record = isPending
+            ? account.pending
+            : account.unresolved.find(r => r.digest === digest);
+          if (delivered === true && record) {
+            record.delivered = true;
+          }
           const settle = ctx.settleResponse;
 
           if (settle?.success) {
@@ -535,19 +547,15 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               }
               return;
             }
-            if (isPending && account.pending) {
-              this.paidCount += 1;
-              this.acceptState(
-                account,
-                account.pending,
-                this.selectCountersigned(account.pending, countersigned),
-              );
-            } else {
-              const found = account.unresolved.find(r => r.digest === digest);
-              if (found) {
+            // Re-read pending after verification. A replacement wins; a cleared pending falls back to the captured record.
+            const settled = (isPending && account.pending) || record;
+            if (settled) {
+              if (delivered === false) {
+                this.chargedNotServedCount += 1;
+              } else {
                 this.paidCount += 1;
-                this.acceptState(account, found, this.selectCountersigned(found, countersigned));
               }
+              this.acceptState(account, settled, this.selectCountersigned(settled, countersigned));
             }
             return;
           }
@@ -716,10 +724,8 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
   }
 
   /**
-   * Builds and signs a dual-epoch `clearing` payment payload.
-   * Signs locally with zero operator calls in steady state; calls the pinned operator over TLS on
-   * cold start, after idle periods, when local spendable balance looks low, or when unresolved
-   * authorizations need reconciliation.
+   * Builds and signs a clearing payment payload.
+   * Steady state is local. TLS refresh runs on cold start, idle, low balance, or unresolved payments.
    *
    * @param x402Version - Protocol version (must be `2`)
    * @param paymentRequirements - Server-advertised payment requirements
@@ -820,6 +826,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
               totalSpend,
               effectiveCap,
               usedCache: true,
+              delivered: false,
             };
             account.phase = "inFlight";
             account.sinceMs = Date.now();
@@ -908,6 +915,7 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
         totalSpend,
         effectiveCap,
         usedCache: false,
+        delivered: false,
       };
       account.pending = record;
       account.phase = "inFlight";
@@ -1070,23 +1078,17 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       message: { ...typedData.message },
     });
 
+    const invalidSignature = "clearing client: the signer's signature does not recover to it";
     let sig: `0x${string}`;
-    try {
-      sig = normalizeSignerSignature(
-        rawSig,
-        "clearing client: the signer's signature does not recover to it",
-      );
-    } catch {
-      throw new Error("clearing client: the signer's signature does not recover to it");
-    }
     let recovered: `0x${string}`;
     try {
+      sig = normalizeSignerSignature(rawSig, invalidSignature);
       recovered = await recoverStateSigner(deployment, state, sig);
     } catch {
-      throw new Error("clearing client: the signer's signature does not recover to it");
+      throw new Error(invalidSignature);
     }
     if (recovered.toLowerCase() !== this.payer.toLowerCase()) {
-      throw new Error("clearing client: the signer's signature does not recover to it");
+      throw new Error(invalidSignature);
     }
     return sig;
   }
@@ -1124,7 +1126,9 @@ export class ClearingEvmScheme implements SchemeNetworkClient {
       if (outcome === "open") {
         kept.push(record);
       } else if (outcome === "taken") {
-        chargedNotServedDelta += 1;
+        if (!record.delivered) {
+          chargedNotServedDelta += 1;
+        }
         for (const candidate of [currentCountersigned(record), nextCountersigned(record)]) {
           if (
             candidate.state.epoch === msg.epoch &&

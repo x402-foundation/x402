@@ -317,15 +317,14 @@ class BatchSettlementChannelManagerSync:
     ) -> None:
         """Submit a batch, splitting it when simulation fails.
 
-        With `probe`, a single claim rejected at simulation only resyncs its row. It is neither
-        reported nor retried, because the claim was a speculative uncapped attempt.
+        A `probe` rejection only resyncs its row. It is not reported or retried.
         """
         claim_started_at = now_ms()
         try:
             result = self._submit_claim(batch)
             results.append(result)
             self._pending_settle = True
-            self._update_claimed_sessions(batch)
+            apply_claimed_totals(self._scheme.get_storage(), batch, self._network)
         except Exception as err:
             if not is_claim_simulation_failure(err):
                 errors.append(err)
@@ -362,10 +361,7 @@ class BatchSettlementChannelManagerSync:
         results: list[ClaimResult],
         errors: list[BaseException],
     ) -> None:
-        """Submit the part of a resynced row that is still claimable, capped at the balance.
-
-        Runs once per failed claim and is not resynced or retried again if it fails.
-        """
+        """Claim the resynced row once, capped at the balance. A failure is not resynced or retried."""
         claims = get_claimable_vouchers_from_channels([channel], None)
         if not claims:
             return
@@ -375,7 +371,7 @@ class BatchSettlementChannelManagerSync:
             errors.append(err)
             return
         self._pending_settle = True
-        self._update_claimed_sessions(claims)
+        apply_claimed_totals(self._scheme.get_storage(), claims, self._network)
 
     def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
         lock = self._scheme.get_lock_storage()
@@ -449,9 +445,6 @@ class BatchSettlementChannelManagerSync:
         if not response.success:
             raise ClaimRejectedError(response)
         return ClaimResult(vouchers=len(claims), transaction=response.transaction)
-
-    def _update_claimed_sessions(self, claims: list[VoucherClaim]) -> None:
-        apply_claimed_totals(self._scheme.get_storage(), claims, self._network)
 
     def _build_auto_settlement_context(self, now_ms_val: int) -> AutoSettlementContext:
         return AutoSettlementContext(
