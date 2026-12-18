@@ -118,7 +118,8 @@ jobs:
             const openDocsPrs = [];
             for (const pr of openPulls) {
               const branch = (pr.head && pr.head.ref) || '';
-              if (!branch.startsWith('mintlify/docs-update-')) continue;
+              const sameRepo = pr.head && pr.head.repo && pr.head.repo.full_name === owner + '/' + repo;
+              if (!sameRepo || !branch.startsWith('mintlify/docs-update-')) continue;
               // One page keeps the file list in the prompt bounded.
               const filesResponse = await github.rest.pulls.listFiles({
                 owner,
@@ -141,7 +142,7 @@ jobs:
               '- If the code changes do not require documentation updates, report "No documentation updates needed" and exit without creating a PR',
               '- Focus on the specific files and commits mentioned, not the entire repository state',
               '- Read the AGENTS.md file in the docs directory for additional guidance',
-              '- Do not open a PR for a page or feature that already has an open pull request on a mintlify/docs-update-* branch. Match pages using the files listed for that pull request, not only its title',
+              '- Do not open a second PR for a change that an open pull request on a mintlify/docs-update-* branch already documents. Use the files and title listed for those pull requests to decide. A different change to the same page still gets its own PR',
               '- Title the pull request with the documented change. Do not title it "Pull request for mintlify/docs-update-..."'
             ].join('\n');
 

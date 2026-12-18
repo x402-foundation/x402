@@ -88,6 +88,8 @@ When triggered by GitHub Actions or other automated workflows:
 - Focus on the files and commits mentioned in the trigger
 - Update `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, and `sdk-features.md` if API signatures change
 - Update quickstart guides if SDK usage patterns change
+- Do not open a second PR for a change that an open `mintlify/docs-update-*` pull request already documents
+- Title the pull request with the documented change, never "Pull request for mintlify/docs-update-…"
 - Update core-concepts if protocol behavior changes
 
 ### DO NOT
@@ -103,13 +105,13 @@ When triggered by GitHub Actions or other automated workflows:
 |-------------|---------------------|
 | `typescript/packages/core/src/*.ts` API changes | `core-concepts/*`, `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx` |
 | `typescript/packages/extensions/src/*.ts` Extensions changes | `extensions/*.mdx` |
-| `typescript/packages/mechanisms/**/*.ts` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Move the network out of "Spec-only networks" if it is listed there. |
+| `typescript/packages/mechanisms/**/*.ts` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Add a newly implemented network to the identifier list and token table; if it is listed under "Spec-only networks", move it. |
 | `typescript/packages/*/src/*.ts` API changes | `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, `sdk-features.md` |
 | `python/x402/*.py` API changes | `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, `sdk-features.md` |
-| `python/x402/mechanisms/**/*.py` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Move the network out of "Spec-only networks" if it is listed there. |
+| `python/x402/mechanisms/**/*.py` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Add a newly implemented network to the identifier list and token table; if it is listed under "Spec-only networks", move it. |
 | `python/x402/extensions/*.py` Extensions changes | `extensions/*.mdx` |
 | `go/*.go` API changes | `getting-started/quickstart-for-buyers.mdx`, `getting-started/quickstart-for-sellers.mdx`, `sdk-features.md` |
-| `go/mechanisms/**/*.go` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Move the network out of "Spec-only networks" if it is listed there. |
+| `go/mechanisms/**/*.go` API changes | `schemes/*.mdx`, `core-concepts/network-and-token-support.mdx`, `sdk-features.md`. Add a newly implemented network to the identifier list and token table; if it is listed under "Spec-only networks", move it. |
 | `go/extensions/*.go` Extensions changes | `extensions/*.mdx` |
 | `specs/schemes/*.md` protocol changes | `schemes/*.mdx` (see "Spec-Only Schemes and Networks") |
 | `specs/*.md` protocol changes | `core-concepts/*` |
