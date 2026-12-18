@@ -2,7 +2,11 @@ import { SettleError } from "../types/facilitator";
 import type { SettleResponse, VerifyResponse } from "../types/facilitator";
 import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "../types/payments";
 import type { StreamRefillOfferExtra } from "./paymentStream";
-import { isValidStreamId, MAX_REFILL_ATTEMPTS_PER_CHUNK } from "./streamRegistry";
+import {
+  isValidStreamId,
+  matchesStreamPayer,
+  MAX_REFILL_ATTEMPTS_PER_CHUNK,
+} from "./streamRegistry";
 import type {
   ClaimedStreamEntry,
   StreamClaimResult,
@@ -99,9 +103,9 @@ export function readStreamRefillExtra(
 /**
  * Processes a refill payment for a paused stream. Never invokes the application handler.
  *
- * `authorization` refills are verified before the claim, which reveals the payer without moving
- * funds. `upfront` and `escrow` refills settle before delivery and expose the payer only after
- * funds move, so their claim skips the payer check.
+ * Claims `(id, chunk)` atomically before calling `/verify` or `/settle` so concurrent refills do
+ * not double-verify or double-settle, then enforces that the verified (`authorization`) or
+ * settled (`upfront`/`escrow`) payer matches the stream's bound payer.
  *
  * @param request - Refill payment and the services that process it
  * @returns The refill outcome
@@ -268,35 +272,44 @@ export async function cancelChunkPayment(
 }
 
 /**
- * Verifies, claims, and grants an `authorization` refill; the controller settles it later.
+ * Claims, verifies, and grants an `authorization` refill; the controller settles it later.
  *
  * @param refill - Refill being processed
  * @returns The refill outcome
  */
 async function refillAfterVerify(refill: RefillContext): Promise<StreamRefillOutcome> {
   const { request, entry, target, requirements } = refill;
-  const verify = await verifyRefill(refill);
   const claim = await request.registry.claimChunk(
     target.id,
     target.chunk,
-    verify.payer,
+    undefined,
     request.paymentPayload.accepted,
   );
   if (claim.kind !== "claimed") {
-    if (verify.isValid) {
-      await cancelChunkPayment(
-        request.resourceServer,
-        { paymentPayload: request.paymentPayload, requirements },
-        entry.declaredExtensions,
-        request.transportContext,
-        "after_verify_aborted",
-        false,
-      );
-    }
     return claimFailureOutcome(claim);
   }
   const claimedAt = Date.now();
   return failClaimOnError(refill, async () => {
+    const verify = await verifyRefill(refill);
+    if (
+      (verify.isValid || verify.payer !== undefined) &&
+      !matchesStreamPayer(entry.payer, verify.payer)
+    ) {
+      if (verify.isValid) {
+        await cancelChunkPayment(
+          request.resourceServer,
+          { paymentPayload: request.paymentPayload, requirements },
+          entry.declaredExtensions,
+          request.transportContext,
+          "after_verify_aborted",
+          false,
+        );
+      }
+      await request.registry.releaseClaim(target.id, target.chunk, undefined, {
+        preserveAttempts: true,
+      });
+      return { kind: "rejected", reason: "payer_mismatch" };
+    }
     if (!verify.isValid) {
       const reason = verify.invalidReason ?? "invalid_payment";
       return rejectClaimedRefill(refill, claim.entry, reason, claimedAt);
@@ -330,6 +343,12 @@ async function refillBeforeDelivery(refill: RefillContext): Promise<StreamRefill
   const claimedAt = Date.now();
   return failClaimOnError(refill, async () => {
     const gate = await verifyRefill(refill);
+    if (gate.payer !== undefined && !matchesStreamPayer(entry.payer, gate.payer)) {
+      await request.registry.releaseClaim(target.id, target.chunk, undefined, {
+        preserveAttempts: true,
+      });
+      return { kind: "rejected", reason: "payer_mismatch" };
+    }
     if (!gate.isValid) {
       const reason = gate.invalidReason ?? "invalid_payment";
       return rejectClaimedRefill(refill, claim.entry, reason, claimedAt);
@@ -343,6 +362,20 @@ async function refillBeforeDelivery(refill: RefillContext): Promise<StreamRefill
     );
     switch (settlement.kind) {
       case "settled":
+        if (!matchesStreamPayer(entry.payer, settlement.response.payer)) {
+          await cancelChunkPayment(
+            request.resourceServer,
+            { paymentPayload: request.paymentPayload, requirements },
+            entry.declaredExtensions,
+            request.transportContext,
+            "after_verify_aborted",
+            true,
+          );
+          await request.registry.releaseClaim(target.id, target.chunk, undefined, {
+            preserveAttempts: true,
+          });
+          return { kind: "rejected", reason: "payer_mismatch" };
+        }
         await request.registry.resolveRefill(target.id, target.chunk, {
           kind: "granted",
           paymentPayload: request.paymentPayload,

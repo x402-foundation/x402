@@ -313,13 +313,18 @@ export async function* runPaymentStream(
 ): AsyncGenerator<SSEEvent> {
   const { initialPayload, sendRefill } = params;
   const requirements = params.initialRequirements ?? initialPayload.accepted;
+  const pinned = pinStreamTerms(requirements);
+  const receiptsPerChunk = pinned.paymentFlow === "escrow" ? 2 : 1;
   const maxTotal = params.options?.maxTotal;
   const guard = new RefillOfferGuard(
-    pinStreamTerms(requirements),
+    pinned,
     params.options?.maxChunks,
     maxTotal === undefined ? undefined : client.resolveMaxTotal(maxTotal, requirements),
   );
-  const unreceipted = new Map<number, PaymentPayload>([[1, initialPayload]]);
+  const unreceipted = new Map<
+    number,
+    { readonly payload: PaymentPayload; remainingReceipts: number }
+  >([[1, { payload: initialPayload, remainingReceipts: receiptsPerChunk }]]);
   try {
     for await (const frame of parseSSEStream(params.byteStream)) {
       switch (frame.kind) {
@@ -331,23 +336,35 @@ export async function* runPaymentStream(
           const previous = unreceipted.get(chunk);
           if (previous) {
             unreceipted.delete(chunk);
-            await client.onPaymentOutcome(previous, { paymentRequired: frame.paymentRequired });
+            await client.onPaymentOutcome(previous.payload, {
+              paymentRequired: frame.paymentRequired,
+            });
           }
           const payload = await client.createPaymentPayload(frame.paymentRequired);
-          unreceipted.set(chunk, payload);
+          unreceipted.set(chunk, { payload, remainingReceipts: receiptsPerChunk });
           sendRefill(payload).catch(() => undefined);
           break;
         }
         case "payment_response": {
           const { chunk, settlementResponse } = frame.paymentResponse;
-          const payload = unreceipted.get(chunk);
-          if (payload) {
-            unreceipted.delete(chunk);
-            await client.onPaymentOutcome(payload, { settleResponse: settlementResponse });
+          const entry = unreceipted.get(chunk);
+          if (entry) {
+            entry.remainingReceipts -= 1;
+            if (entry.remainingReceipts <= 0 || !settlementResponse.success) {
+              unreceipted.delete(chunk);
+            }
+            await client.onPaymentOutcome(entry.payload, { settleResponse: settlementResponse });
           }
           break;
         }
         case "stream_end":
+          if (frame.summary.reason === "complete" && pinned.paymentFlow === "escrow") {
+            for (const [chunk, entry] of unreceipted) {
+              if (entry.remainingReceipts < receiptsPerChunk) {
+                unreceipted.delete(chunk);
+              }
+            }
+          }
           params.onSummary?.(frame.summary);
           return;
         case "unknown_control":
@@ -359,7 +376,7 @@ export async function* runPaymentStream(
       }
     }
   } finally {
-    const remaining = [...unreceipted.values()];
+    const remaining = [...unreceipted.values()].map(entry => entry.payload);
     unreceipted.clear();
     for (const payload of remaining) {
       try {
@@ -430,7 +447,7 @@ class RefillOfferGuard {
       if (!matchesStreamPinnedTerms(this.pinned, requirements)) {
         throw new PaymentStreamAbortError(
           "pinned_terms_changed",
-          "refill offer changed scheme, network, asset, payTo, amount, or paymentFlow",
+          "refill offer changed scheme, network, asset, payTo, amount, paymentFlow, or assetTransferMethod",
         );
       }
       return readStreamRefillExtra(requirements);

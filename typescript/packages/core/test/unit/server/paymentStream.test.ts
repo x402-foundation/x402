@@ -427,13 +427,34 @@ describe("stream helpers", () => {
     }
   });
 
-  it("pins terms with the wire payment flow", () => {
-    const requirements = buildPaymentRequirements({ extra: { paymentFlow: "upfront" } });
+  it("pins terms with the wire payment flow and assetTransferMethod", () => {
+    const requirements = buildPaymentRequirements({
+      extra: { paymentFlow: "upfront", assetTransferMethod: "eip3009" },
+    });
     const pinned = pinStreamTerms(requirements);
     expect(pinned.paymentFlow).toBe("upfront");
+    expect(pinned.assetTransferMethod).toBe("eip3009");
     expect(matchesStreamPinnedTerms(pinned, requirements)).toBe(true);
     expect(matchesStreamPinnedTerms(pinned, { ...requirements, extra: {} })).toBe(false);
+    expect(
+      matchesStreamPinnedTerms(pinned, {
+        ...requirements,
+        extra: { paymentFlow: "upfront", assetTransferMethod: "permit2" },
+      }),
+    ).toBe(false);
+    expect(
+      matchesStreamPinnedTerms(pinned, { ...requirements, extra: { paymentFlow: "upfront" } }),
+    ).toBe(false);
     expect(matchesStreamPinnedTerms(pinned, { ...requirements, amount: "1" })).toBe(false);
+
+    const defaultPinned = pinStreamTerms(buildPaymentRequirements());
+    expect(defaultPinned.assetTransferMethod).toBeUndefined();
+    expect(
+      matchesStreamPinnedTerms(
+        defaultPinned,
+        buildPaymentRequirements({ extra: { assetTransferMethod: "permit2" } }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -937,7 +958,7 @@ describe("PaymentStreamController refills", () => {
     expect(harness.facilitator.settleCalls).toHaveLength(1);
   });
 
-  it("cancels the losing verified refill on authorization", async () => {
+  it("returns 409 for a concurrent refill and verifies only once (authorization)", async () => {
     const harness = await createHarness("authorization");
     const { stream, sink } = await openStream(harness, { unitsPerChunk: 100 });
 
@@ -951,6 +972,7 @@ describe("PaymentStreamController refills", () => {
     await stream.end();
 
     expect(outcomes.map(o => o.kind).sort()).toEqual(["conflict", "granted"]);
+    expect(harness.facilitator.verifyCalls).toHaveLength(1);
     expect(settledAmounts(harness.facilitator)).toEqual(["1000", "10"]);
   });
 
@@ -1009,6 +1031,63 @@ describe("PaymentStreamController refills", () => {
     await sending;
     await stream.end();
     expect(offersFor(sink, 2)).toHaveLength(1);
+  });
+
+  it.each(["upfront", "escrow"] as const)(
+    "rejects a %s refill when the settled payer does not match the stream payer",
+    async flow => {
+      const harness = await createHarness(flow);
+      const canceled: string[] = [];
+      harness.resourceServer.onVerifiedPaymentCanceled(async ctx => {
+        canceled.push(ctx.reason);
+      });
+      const { stream, sink } = await openStream(harness, { unitsPerChunk: 100 });
+      const sending = sendUnits(stream, 101);
+      const offer = await waitForOffer(sink, 2);
+
+      harness.facilitator.setSettleResponse(
+        buildSettleResponse({ network: "eip155:84532", payer: "0xIntruder" }),
+      );
+      expect(
+        await handleStreamRefill({ ...harness, paymentPayload: refillPayload(offer) }),
+      ).toEqual({
+        kind: "rejected",
+        reason: "payer_mismatch",
+      });
+      expect(canceled).toEqual(["after_verify_aborted"]);
+
+      harness.facilitator.setSettleResponse(
+        buildSettleResponse({ network: "eip155:84532", payer: PAYER }),
+      );
+      expect(
+        await handleStreamRefill({ ...harness, paymentPayload: refillPayload(offer) }),
+      ).toEqual({
+        kind: "granted",
+      });
+      await sending;
+      await stream.end();
+      expect(offersFor(sink, 2)).toHaveLength(1);
+    },
+  );
+
+  it("rejects a refill with an absent payer when the stream is bound to a payer", async () => {
+    const harness = await createHarness("authorization");
+    const { stream, sink } = await openStream(harness, { unitsPerChunk: 100 });
+    const sending = sendUnits(stream, 101);
+    const offer = await waitForOffer(sink, 2);
+
+    harness.facilitator.setVerifyResponse(buildVerifyResponse({ payer: undefined }));
+    expect(await handleStreamRefill({ ...harness, paymentPayload: refillPayload(offer) })).toEqual({
+      kind: "rejected",
+      reason: "payer_mismatch",
+    });
+
+    harness.facilitator.setVerifyResponse(buildVerifyResponse({ payer: PAYER }));
+    expect(await handleStreamRefill({ ...harness, paymentPayload: refillPayload(offer) })).toEqual({
+      kind: "granted",
+    });
+    await sending;
+    await stream.end();
   });
 
   it("rejects a refill that changes pinned terms", async () => {

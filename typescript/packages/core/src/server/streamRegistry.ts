@@ -35,6 +35,7 @@ export type StreamPinnedTerms = {
   readonly payTo: string;
   readonly amount: string;
   readonly paymentFlow: PaymentFlowName;
+  readonly assetTransferMethod?: string;
 };
 
 /** Registry state of one stream. */
@@ -139,7 +140,12 @@ export interface StreamRegistry {
     accepted: PaymentRequirements,
   ): Promise<StreamClaimResult>;
   /** `claimed -> waiting_refill`; false once the chunk used {@link MAX_REFILL_ATTEMPTS_PER_CHUNK}. */
-  releaseClaim(id: string, chunk: number, nextOffer?: PaymentRequired): Promise<boolean>;
+  releaseClaim(
+    id: string,
+    chunk: number,
+    nextOffer?: PaymentRequired,
+    options?: { readonly preserveAttempts?: boolean },
+  ): Promise<boolean>;
   /** Closes a stream still waiting (unclaimed) for `chunk`; false if it was claimed or moved on. */
   expireRefill(id: string, chunk: number): Promise<boolean>;
   /** Closes the stream and returns its prior state. */
@@ -166,6 +172,7 @@ const REFILL_RESOLUTION_KINDS: ReadonlySet<string> = new Set([
  * @returns Pinned terms; `paymentFlow` follows the wire rule (absent means `authorization`)
  */
 export function pinStreamTerms(requirements: PaymentRequirements): StreamPinnedTerms {
+  const assetTransferMethod = wireAssetTransferMethod(requirements);
   return {
     scheme: requirements.scheme,
     network: requirements.network,
@@ -173,6 +180,7 @@ export function pinStreamTerms(requirements: PaymentRequirements): StreamPinnedT
     payTo: requirements.payTo,
     amount: requirements.amount,
     paymentFlow: wirePaymentFlow(requirements),
+    ...(assetTransferMethod !== undefined ? { assetTransferMethod } : {}),
   };
 }
 
@@ -181,7 +189,7 @@ export function pinStreamTerms(requirements: PaymentRequirements): StreamPinnedT
  *
  * @param pinned - Terms pinned at open
  * @param requirements - Offered or accepted requirements
- * @returns True when scheme, network, asset, payTo, amount, and paymentFlow all match
+ * @returns True when scheme, network, asset, payTo, amount, paymentFlow, and assetTransferMethod all match
  */
 export function matchesStreamPinnedTerms(
   pinned: StreamPinnedTerms,
@@ -193,7 +201,8 @@ export function matchesStreamPinnedTerms(
     requirements.asset === pinned.asset &&
     requirements.payTo === pinned.payTo &&
     requirements.amount === pinned.amount &&
-    wirePaymentFlow(requirements) === pinned.paymentFlow
+    wirePaymentFlow(requirements) === pinned.paymentFlow &&
+    wireAssetTransferMethod(requirements) === pinned.assetTransferMethod
   );
 }
 
@@ -343,7 +352,7 @@ export class InMemoryStreamRegistry implements StreamRegistry {
     if (!entry || entry.state.kind === "closed") {
       return { kind: "gone" };
     }
-    if (!samePayer(entry.payer, payer)) {
+    if (payer !== undefined && !matchesStreamPayer(entry.payer, payer)) {
       return { kind: "payer_mismatch" };
     }
     const { state } = entry;
@@ -367,16 +376,23 @@ export class InMemoryStreamRegistry implements StreamRegistry {
    * @param id - Stream ID
    * @param chunk - Claimed chunk
    * @param nextOffer - Re-offer replacing the current offer
+   * @param options - Release options
+   * @param options.preserveAttempts - When true, restores the attempt count (e.g. third-party payer mismatch)
    * @returns False when not claimed for `chunk` or attempts are exhausted
    */
-  async releaseClaim(id: string, chunk: number, nextOffer?: PaymentRequired): Promise<boolean> {
+  async releaseClaim(
+    id: string,
+    chunk: number,
+    nextOffer?: PaymentRequired,
+    options?: { readonly preserveAttempts?: boolean },
+  ): Promise<boolean> {
     const entry = this.entries.get(id);
     const state = entry?.state;
     if (
       !entry ||
       state?.kind !== "claimed" ||
       state.chunk !== chunk ||
-      state.attempts >= MAX_REFILL_ATTEMPTS_PER_CHUNK
+      (!options?.preserveAttempts && state.attempts >= MAX_REFILL_ATTEMPTS_PER_CHUNK)
     ) {
       return false;
     }
@@ -385,7 +401,7 @@ export class InMemoryStreamRegistry implements StreamRegistry {
       state: {
         kind: "waiting_refill",
         expectedChunk: chunk,
-        attempts: state.attempts,
+        attempts: options?.preserveAttempts ? Math.max(0, state.attempts - 1) : state.attempts,
         offer: nextOffer ?? state.offer,
       },
     });
@@ -521,7 +537,7 @@ export class InMemoryStreamRegistry implements StreamRegistry {
     for (const entry of this.entries.values()) {
       const { kind } = entry.state;
       const isPaused = kind === "waiting_refill" || kind === "claimed";
-      if (isPaused && entry.payer !== undefined && samePayer(entry.payer, payer)) {
+      if (isPaused && entry.payer !== undefined && matchesStreamPayer(entry.payer, payer)) {
         paused += 1;
       }
     }
@@ -573,15 +589,31 @@ function wirePaymentFlow(requirements: PaymentRequirements): PaymentFlowName {
 }
 
 /**
- * Whether two payers match; an unknown payer on either side matches. Hex addresses compare
- * case-insensitively.
+ * Wire asset transfer method of requirements, when present.
+ *
+ * @param requirements - Payment requirements
+ * @returns Asset transfer method name, or undefined when absent
+ */
+function wireAssetTransferMethod(requirements: PaymentRequirements): string | undefined {
+  const method = requirements.extra?.assetTransferMethod;
+  return typeof method === "string" ? method : undefined;
+}
+
+/**
+ * Whether a refill payer matches the stream's bound payer. When the stream has a bound payer,
+ * an absent refill payer does not match. Hex addresses compare case-insensitively.
  *
  * @param expected - Stream payer
  * @param actual - Refill payer
- * @returns True when they match
+ * @returns True when they match or the stream has no bound payer
  */
-function samePayer(expected: string | undefined, actual: string | undefined): boolean {
-  return expected === undefined || actual === undefined || payerKey(expected) === payerKey(actual);
+export function matchesStreamPayer(
+  expected: string | undefined,
+  actual: string | undefined,
+): boolean {
+  return (
+    expected === undefined || (actual !== undefined && payerKey(expected) === payerKey(actual))
+  );
 }
 
 /**

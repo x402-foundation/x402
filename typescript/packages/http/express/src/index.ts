@@ -36,7 +36,9 @@ import { ExpressAdapter } from "./adapter";
 export interface PaymentMiddlewareOptions {
   /**
    * Registry shared by open metered streams and their refills. Defaults to an in-memory registry
-   * per middleware; pass a shared one when refills can reach a different process than the open.
+   * per middleware; pass a shared-store {@link StreamRegistry} implementation when refills can
+   * reach a different process than the open (`InMemoryStreamRegistry` keeps stream entries
+   * in-process even with a shared `StreamPubSubAdapter`).
    */
   streamRegistry?: StreamRegistry;
 }
