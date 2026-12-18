@@ -68,6 +68,7 @@ __all__ = [
     "create_payment_required_error",
     "extract_payment_required_from_error",
     "is_payment_required_error",
+    "PaymentRequiredMismatchError",
 ]
 
 
@@ -141,6 +142,7 @@ def __getattr__(name: str):
         "create_payment_required_error",
         "extract_payment_required_from_error",
         "is_payment_required_error",
+        "PaymentRequiredMismatchError",
     ):
         from . import utils as _utils
 
