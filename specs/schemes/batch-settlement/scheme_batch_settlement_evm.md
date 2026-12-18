@@ -146,6 +146,7 @@ The client constructs a payment payload whose type depends on channel state:
 - `deposit`: No channel exists or balance is exhausted — client signs a token authorization and voucher
 - `voucher`: Channel has sufficient balance — client signs a new cumulative voucher
 - `refund`: Client requests a cooperative refund — client signs a zero-charge voucher and optionally includes a refund amount
+- `topUp`: Client adds funds to an existing channel outside a paid request — client signs a token authorization and a zero-charge voucher
 
 In facilitator-managed mode the payloads are identical, except that `accepted` echoes the managed 402 (including `voucherManager` and, when present, `refundAuthorizer`) and `channelConfig.salt` uses the packed layout when `refundAuthorizer` is present.
 
@@ -262,6 +263,34 @@ The optional `amount` requests a partial refund; omit it for a full refund. The 
 }
 ```
 
+### Top-up Payload
+
+A top-up deposits into an existing channel without paying for a request, so a client can fund the channel ahead of time (for example in the background after a response) instead of on the request that runs it dry. It carries the same `deposit` object as a deposit payload. The voucher is zero-charge, as for refunds: `voucher.maxClaimableAmount` MUST equal the channel's current `chargedCumulativeAmount`. `paymentRequirements.amount` is ignored and nothing is charged. A malformed top-up returns `invalid_batch_settlement_evm_deposit_payload`.
+
+```json
+{
+  "x402Version": 2,
+  "accepted": { "..." : "..." },
+  "payload": {
+    "type": "topUp",
+    "channelConfig": { "..." : "..." },
+    "voucher": {
+      "channelId": "0xabc123...channelId",
+      "maxClaimableAmount": "3200",
+      "signature": "0x...EIP-712 zero-charge voucher signature"
+    },
+    "deposit": {
+      "amount": "100000",
+      "authorization": {
+        "erc3009Authorization": { "..." : "..." }
+      }
+    }
+  }
+}
+```
+
+A top-up is a separate type rather than a `deposit` with no increment so that verification can relax the cumulative floor by `type`, as it does for `refund`, without weakening rule 10 for `deposit`: a zero-price route still cannot be satisfied by a voucher equal to `totalClaimed`.
+
 ---
 
 ## Server: State & Forwarding
@@ -293,10 +322,10 @@ The server must serialize request processing per channel and must not update vou
 
 1. **Verify**:
    - For `voucher` and `deposit` payloads, check that `payload.voucher.maxClaimableAmount == chargedCumulativeAmount + paymentRequirements.amount`. If this fails, reject with `invalid_batch_settlement_evm_cumulative_amount_mismatch` and return a corrective 402.
-   - For refund payloads, check that `payload.voucher.maxClaimableAmount == chargedCumulativeAmount` and skip the resource handler after facilitator verification.
-   - Always call facilitator `/verify` for `deposit` and `refund` payloads, as well as `voucher` payloads with EIP-1271 vouchers.
+   - For refund and top-up payloads, check that `payload.voucher.maxClaimableAmount == chargedCumulativeAmount` and skip the resource handler after facilitator verification.
+   - Always call facilitator `/verify` for `deposit`, `topUp` and `refund` payloads, as well as `voucher` payloads with EIP-1271 vouchers.
    - A plain EOA-authorized `voucher` may be verified locally when the server's mirrored onchain state is fresh. 
-   - For `voucher` and `deposit` payloads, reject with `invalid_batch_settlement_evm_withdrawal_pending` if `withdrawRequestedAt` is non-zero, and mirror `withdrawRequestedAt` so outstanding vouchers are claimed before the withdrawal can finalize.
+   - For `voucher`, `deposit` and `topUp` payloads, reject with `invalid_batch_settlement_evm_withdrawal_pending` if `withdrawRequestedAt` is non-zero, and mirror `withdrawRequestedAt` so outstanding vouchers are claimed before the withdrawal can finalize.
 2. **Execute**: Run the resource handler
 3. **On success** — commit state:
    - `chargedCumulativeAmount += actualPrice` (where `actualPrice <= PaymentRequirements.amount`)
@@ -311,6 +340,7 @@ Successful paid responses distinguish onchain transfers from offchain charges:
 
 - Voucher-only response: `transaction` is `""`, top-level `amount` is `""`, `extra.chargedAmount` is the request charge, and `extra.channelState` carries the channel snapshot.
 - Deposit response: `transaction` is the deposit transaction hash, top-level `amount` is the deposited amount, `extra.chargedAmount` is the request charge, and `extra.channelState` carries the channel snapshot.
+- Top-up response: `transaction` is the deposit transaction hash, top-level `amount` is the deposited amount, `extra.channelState` carries the channel snapshot and `extra.chargedAmount` is omitted.
 - Refund response: `transaction` is the refund transaction hash, top-level `amount` is the refunded amount, `extra.channelState` carries the post-refund channel snapshot and `extra.chargedAmount` is omitted.
 
 ```jsonc
@@ -336,7 +366,7 @@ Successful paid responses distinguish onchain transfers from offchain charges:
 }
 ```
 
-**Charge count.** Facilitator-managed responses (all three types) also include `extra.chargeCount`. It is the number of paid offchain commits since the last confirmed onchain claim — an unattested delta, not a lifetime total. The facilitator increments it on each `type: "voucher"` commit and on the voucher persisted with a `type: "deposit"`; zero-charge refunds and cancel settles do not increment it. Each claim attests the delta onchain (see [Claim & Settlement Strategy](#claim--settlement-strategy)).
+**Charge count.** Facilitator-managed responses (all three types) also include `extra.chargeCount`. It is the number of paid offchain commits since the last confirmed onchain claim — an unattested delta, not a lifetime total. The facilitator increments it on each `type: "voucher"` commit and on the voucher persisted with a `type: "deposit"`; zero-charge refunds, top-ups and cancel settles do not increment it. Each claim attests the delta onchain (see [Claim & Settlement Strategy](#claim--settlement-strategy)).
 
 ### Cooperative refund flow
 
@@ -386,6 +416,16 @@ In facilitator-managed mode the facilitator always signs, so it needs proof that
 - **`extra.refundAuthorizer` present (server-owned EOA)**: the address unpacked from `channelConfig.salt` MUST equal `extra.refundAuthorizer`. The server attaches `refundAuthorizerSignature`, signed by that address over the EIP-712 `Refund` digest (`Refund(bytes32 channelId,uint256 nonce,uint128 amount)`). The facilitator recovers the signer and only then submits `refundWithSignature`.
 - **`extra.refundAuthorizer` omitted**: no signature is attached. The facilitator authenticates the `/settle` caller as the service that created the channel and rejects all others. This is available only when the facilitator advertises `delegatedRefund: true`.
 
+### Top-up flow
+
+When the server receives a `type: "topUp"` payload:
+
+1. **Verify (zero-charge)**: enforce `payload.voucher.maxClaimableAmount == chargedCumulativeAmount`, and reject with `invalid_batch_settlement_evm_withdrawal_pending` if `withdrawRequestedAt` is non-zero. If local state is stale, emit a corrective 402 so the client can recover and retry.
+2. **Bypass the protected resource.** Like refunds, top-ups are payment operations, not paid requests; the application route is not invoked.
+3. **Settle**: forward the payload to facilitator `/settle`, which submits the deposit onchain.
+4. **Update channel state**: `chargedCumulativeAmount` is unchanged. Store the voucher as the latest signed voucher and mirror `balance`, `totalClaimed`, `withdrawRequestedAt` and `refundNonce` from the response.
+5. Return the settle response in the standard `PAYMENT-RESPONSE` header.
+
 ---
 
 ## Facilitator Interface
@@ -394,7 +434,7 @@ Uses the standard x402 facilitator interface (`/verify`, `/settle`, `/supported`
 
 ### POST /verify
 
-Verifies a deposit, voucher, or refund payment payload. Returns the onchain channel snapshot:
+Verifies a deposit, voucher, top-up, or refund payment payload. Returns the onchain channel snapshot:
 
 ```jsonc
 {
@@ -418,7 +458,7 @@ Verifies a deposit, voucher, or refund payment payload. Returns the onchain chan
 - The facilitator MUST take a short-lived exclusive lock per `channelId`, bound to the verified voucher so a replayed or guessed `pendingId` cannot admit a different voucher. A second in-flight request returns `invalid_batch_settlement_evm_channel_busy` (retryable). The facilitator SHOULD run stateless checks (`channelConfig` against the `channelId` and requirements, EOA voucher signatures) before acquiring the lock.
 - The lock is not a payment commit: the watermark does not advance until `/settle`.
 - A client-supplied `pendingId` or `cancel` MUST be rejected.
-- Managed `deposit` and `refund` `/settle` MUST hold the channel lock from before the onchain submission until the result is persisted, so a voucher cannot commit against escrow the transaction is about to move. A reservation that lapsed before `/settle` is re-acquired; another live holder fails the settle with `invalid_batch_settlement_evm_pending_id_mismatch`.
+- Managed `deposit`, `topUp` and `refund` `/settle` MUST hold the channel lock from before the onchain submission until the result is persisted, so a voucher cannot commit against escrow the transaction is about to move. A reservation that lapsed before `/settle` is re-acquired; another live holder fails the settle with `invalid_batch_settlement_evm_pending_id_mismatch`.
 
 On `invalid_batch_settlement_evm_cumulative_amount_mismatch`, managed `/verify` returns `extra.channelState` and `extra.voucherState` (same objects as the corrective 402). The resource server copies those onto `accepts[].extra`.
 
@@ -431,6 +471,7 @@ On `invalid_batch_settlement_evm_cumulative_amount_mismatch`, managed `/verify` 
 | `"claim"`      | Server batches voucher claims    | Validate vouchers, update accounting (no transfer)                                   |
 | `"settle"`     | Server transfers earned funds    | Transfer unsettled amount to receiver                                                |
 | `"refund"`     | Cooperative refund               | Return specified amount to payer, increment refund nonce                             |
+| `"topUp"`      | Client funds the channel ahead   | Deposit via the canonical ERC-3009 or Permit2 collector; no charge, watermark unchanged |
 
 `type: "voucher"` is valid only in facilitator-managed mode (`extra.voucherManager === "facilitator"`); self-managed `/settle` rejects it with `invalid_batch_settlement_evm_payload_type`. Its response is the voucher-only payment response (see [Payment Response Contract](#payment-response-contract)).
 
@@ -441,7 +482,7 @@ In facilitator-managed mode, `deposit` and `voucher` settles commit a charge as 
 - A repeated settle after that commit is not idempotent: it MUST leave `chargedCumulativeAmount` unchanged and return `invalid_batch_settlement_evm_cumulative_amount_mismatch`. Callers MUST NOT auto-retry `POST /settle`.
 - Deposit `/settle` also persists the deposit's voucher, initializes the watermark, and increments `chargeCount`.
 
-Facilitator-managed `/settle` MAY add two server-authored fields on the existing `deposit` / `voucher` / `refund` payload:
+Facilitator-managed `/settle` MAY add two server-authored fields on the existing `deposit` / `voucher` / `topUp` / `refund` payload:
 
 | Field       | Type      | When                                                                                                                                             |
 | ----------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -614,20 +655,20 @@ A facilitator lists the voucher-management modes it supports in `voucherManager`
 
 A facilitator must enforce:
 
-1. **Channel config consistency** (deposit, voucher, and refund): the config's chain-bound EIP-712 hash must equal the claimed channel ID.
+1. **Channel config consistency** (deposit, voucher, top-up, and refund): the config's chain-bound EIP-712 hash must equal the claimed channel ID.
 2. **Token match**: the channel token must match the payment requirements asset.
 3. **Receiver match**: the channel receiver must equal the payment requirements `payTo`.
 4. **Receiver authorizer match**: the channel receiver authorizer must equal `extra.receiverAuthorizer`.
 5. **Withdraw delay match**: the channel withdraw delay must equal `extra.withdrawDelay`.
 6. **Signature validity**: recover the signer from the EIP-712 voucher digest. If the payer authorizer is set, the signer must match it (ECDSA only). If the payer authorizer is zero, validate via `SignatureChecker` against the payer. ECDSA signatures MUST be accepted only in the form the contract accepts (65 bytes, low `s`, and `v` of 27 or 28). That form applies to voucher, refund-authorizer, and claim-authorizer signatures. A voucher is validated via EIP-1271 with the original signature bytes only when the payer authorizer is zero and the payer has code. `refundWithSignature` and `claimWithSignature` also use `SignatureChecker.isValidSignatureNow`, so an authorizer with code is validated the same way.
 7. **Channel existence**: the channel must have a positive balance.
-8. **Balance check** (deposit only): the client must have sufficient token balance.
-9. **Deposit sufficiency**: `maxClaimableAmount` must be at most `balance` (or `balance + depositAmount` for deposit payloads).
-10. **Not below claimed**: for voucher and deposit payloads, `maxClaimableAmount` must be at least onchain `totalClaimed + requirements.amount`, so every paid request advances the cumulative ceiling by at least the price. This floor is strict: `maxClaimableAmount` must also be strictly greater than `totalClaimed`, so a zero-price route cannot be satisfied by a voucher equal to `totalClaimed`. `requirements.amount` is supplied by the resource server and MUST NOT be trusted: the facilitator MUST validate it as a non-negative base-10 integer string before use and, if it is malformed or negative, MUST return an invalid response (`invalid_batch_settlement_evm_voucher_payload` for vouchers, `invalid_batch_settlement_evm_deposit_payload` for deposits) rather than throwing or lowering the floor. For refund payloads (`payload.type == "refund"`), this rule is relaxed to `maxClaimableAmount >= totalClaimed`, since refund vouchers are zero-charge and may match the already-claimed total exactly.
+8. **Balance check** (deposit and top-up): the client must have sufficient token balance.
+9. **Deposit sufficiency**: `maxClaimableAmount` must be at most `balance` (or `balance + depositAmount` for deposit and top-up payloads).
+10. **Not below claimed**: for voucher and deposit payloads, `maxClaimableAmount` must be at least onchain `totalClaimed + requirements.amount`, so every paid request advances the cumulative ceiling by at least the price. This floor is strict: `maxClaimableAmount` must also be strictly greater than `totalClaimed`, so a zero-price route cannot be satisfied by a voucher equal to `totalClaimed`. `requirements.amount` is supplied by the resource server and MUST NOT be trusted: the facilitator MUST validate it as a non-negative base-10 integer string before use and, if it is malformed or negative, MUST return an invalid response (`invalid_batch_settlement_evm_voucher_payload` for vouchers, `invalid_batch_settlement_evm_deposit_payload` for deposits) rather than throwing or lowering the floor. For refund and top-up payloads (`payload.type` is `"refund"` or `"topUp"`), this rule is relaxed to `maxClaimableAmount >= totalClaimed`, since their vouchers are zero-charge and may match the already-claimed total exactly.
 11. **Signed refunds**: the refund nonce must equal the onchain `refundNonce` at the time of submission; the EIP-712 `Refund` digest (`Refund(bytes32 channelId,uint256 nonce,uint128 amount)`) must bind the same `amount` submitted in the transaction. The contract increments the nonce before computing the capped transfer amount, so the nonce advances even when no tokens move.
-12. **Managed watermark** (`extra.voucherManager === "facilitator"`): `maxClaimableAmount` must equal `chargedCumulativeAmount + paymentRequirements.amount`. For refund payloads, `maxClaimableAmount` must equal `chargedCumulativeAmount`. On mismatch, return `invalid_batch_settlement_evm_cumulative_amount_mismatch` with `extra.channelState` and `extra.voucherState`.
+12. **Managed watermark** (`extra.voucherManager === "facilitator"`): `maxClaimableAmount` must equal `chargedCumulativeAmount + paymentRequirements.amount`. For refund and top-up payloads, `maxClaimableAmount` must equal `chargedCumulativeAmount`. On mismatch, return `invalid_batch_settlement_evm_cumulative_amount_mismatch` with `extra.channelState` and `extra.voucherState`.
 13. **Refund authorizer bind** (facilitator-managed mode): whenever `extra.refundAuthorizer` is present, the address unpacked from `channelConfig.salt` must equal it. Managed `/verify` (including deposit) MUST reject a 402 that omits `extra.refundAuthorizer` when the facilitator does not honor caller-identity refunds (`delegatedRefund` is not `true`), because neither consent path would be available.
-14. **No pending withdrawal** (voucher and deposit): onchain `withdrawRequestedAt` must be 0, otherwise return `invalid_batch_settlement_evm_withdrawal_pending` with the channel snapshot in the `/verify` `extra` or the `/settle` `extra.channelState`. Neither a claim nor a deposit clears a pending withdrawal, so a payer could otherwise `finalizeWithdraw` escrow that later vouchers or deposits were charged against. Refund payloads are exempt, since a cooperative refund reduces or cancels the pending withdrawal. A cached fast path MUST NOT admit a payload while the mirrored `withdrawRequestedAt` is non-zero.
+14. **No pending withdrawal** (voucher, deposit, and top-up): onchain `withdrawRequestedAt` must be 0, otherwise return `invalid_batch_settlement_evm_withdrawal_pending` with the channel snapshot in the `/verify` `extra` or the `/settle` `extra.channelState`. Neither a claim nor a deposit clears a pending withdrawal, so a payer could otherwise `finalizeWithdraw` escrow that later vouchers or deposits were charged against. Refund payloads are exempt, since a cooperative refund reduces or cancels the pending withdrawal. A cached fast path MUST NOT admit a payload while the mirrored `withdrawRequestedAt` is non-zero.
 
 The facilitator must return the channel snapshot (`balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) in every `/verify` response `extra` field. A successful `/settle` response carries the same snapshot under `extra.channelState`. Two success paths omit fields: a deposit reconcile whose follow-up channel read fails omits `totalClaimed`, `withdrawRequestedAt`, and `refundNonce` (it still includes `channelId` and `balance` from `Deposited.newBalance`), and a refund whose balance would be negative omits `balance`. A refund omits balance when the pre-read showed a pending withdrawal or is older than half the channel's withdrawDelay, unless the receipt has a same-receipt Deposited or ChannelClosed event. A server keeps its stored value for an omitted field, including when the `channelState` object itself is absent. A present field that is not a canonical non-negative integer (`"0"` or a digit string with no leading zeros, or a non-negative safe integer) is `invalid_batch_settlement_evm_refund_payload`. In facilitator-managed mode those objects MUST also include `chargedCumulativeAmount`. If `withdrawRequestedAt` is non-zero, outstanding vouchers should be claimed promptly before the withdraw delay elapses.
 
@@ -872,5 +913,6 @@ The `x402BatchSettlement` contract uses `ReentrancyGuardTransient` (EIP-1153 tra
 
 | Version | Date       | Changes       | Authors                 |
 | ------- | ---------- | ------------- | ----------------------- |
+| v1.2    | 2026-12-06 | Top-up payload (draft, #4022) | @zealbala |
 | v1.1    | 2026-10-06 | Facilitator-managed vouchers mode | @phdargen @CarsonRoscoe |
 | v1.0    | 2025-04-28 | Initial draft | @phdargen @CarsonRoscoe @ilikesymmetry |
