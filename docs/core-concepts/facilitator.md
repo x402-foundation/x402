@@ -98,6 +98,22 @@ type FacilitatorEvmSignerWithGasReads interface {
 
 The Go check runs only when `GetAddresses()` returns exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 
+In Python, `FacilitatorWeb3Signer` provides the three reads, so the check runs without further setup. A custom signer opts in by adding the methods of `FacilitatorEvmSignerWithGasReads` to its `FacilitatorEvmSigner`:
+
+```python
+class FacilitatorEvmSignerWithGasReads(Protocol):
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run eth_estimateGas with no gas price and no fee cap."""
+
+    def get_native_balance(self, address: str) -> int:
+        """Return the relayer's native balance in wei."""
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Return (maxFeePerGas, maxPriorityFeePerGas) for the next settlement transaction."""
+```
+
+With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee. The Python check runs only when `get_addresses()` returns exactly one address, for the same reason as in Go.
+
 ### Settlement pending and auto-recovery
 
 When a settlement transaction is broadcast but its confirmation cannot be established — for example, due to an RPC error or a timeout while waiting for the receipt — the facilitator returns `settlement_pending` instead of a terminal failure. This is a **non-terminal** error: the transaction may still confirm on chain. The `SettlementResponse` carries the broadcast transaction hash in `transaction` and the network in `network`, so callers can reconcile on chain before deciding whether to retry.
