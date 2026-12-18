@@ -1011,6 +1011,114 @@ class TestRegisterExtension:
 # =============================================================================
 
 
+class TestExtensionEnrichmentLifecycle:
+    """Enrichment runs inside the creation flow, before the after hooks (#4814)."""
+
+    class _EnrichExt:
+        key = "test-ext"
+
+        def __init__(self, fail: bool = False):
+            self.fail = fail
+
+        def enrich_payment_payload(self, payload, payment_required):
+            if self.fail:
+                raise RuntimeError("enrichment failed")
+            extensions = {**(payload.extensions or {}), "test-ext": {"enriched": True}}
+            return payload.model_copy(update={"extensions": extensions})
+
+    @staticmethod
+    def _payment_required() -> PaymentRequired:
+        return PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+            extensions={"test-ext": {"declared": True}},
+        )
+
+    @pytest.mark.asyncio
+    async def test_after_hook_sees_enriched_payload(self):
+        seen = []
+        client = x402Client()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(self._EnrichExt())
+        client.on_after_payment_creation(lambda ctx: seen.append(ctx.payment_payload))
+
+        payload = await client.create_payment_payload(self._payment_required())
+
+        assert seen == [payload]
+        assert seen[0].extensions["test-ext"] == {"declared": True, "enriched": True}
+
+    @pytest.mark.asyncio
+    async def test_async_enrichment_is_awaited_before_after_hook(self):
+        class AsyncExt:
+            key = "test-ext"
+
+            async def enrich_payment_payload(self, payload, payment_required):
+                await asyncio.sleep(0)
+                extensions = {**(payload.extensions or {}), "test-ext": {"enriched": True}}
+                return payload.model_copy(update={"extensions": extensions})
+
+        seen = []
+        client = x402Client()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(AsyncExt())
+        client.on_after_payment_creation(lambda ctx: seen.append(ctx.payment_payload))
+
+        payload = await client.create_payment_payload(self._payment_required())
+
+        assert seen[0].extensions["test-ext"]["enriched"] is True
+        assert payload.extensions["test-ext"]["enriched"] is True
+
+    @pytest.mark.asyncio
+    async def test_enrichment_failure_runs_failure_hooks_with_created_payload(self):
+        after_calls = []
+        failures = []
+        client = x402Client()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(self._EnrichExt(fail=True))
+        client.on_after_payment_creation(lambda ctx: after_calls.append(ctx))
+        client.on_payment_creation_failure(lambda ctx: failures.append(ctx))
+
+        with pytest.raises(RuntimeError, match="enrichment failed"):
+            await client.create_payment_payload(self._payment_required())
+
+        assert after_calls == []
+        (failure,) = failures
+        assert str(failure.error) == "enrichment failed"
+        assert failure.payment_payload is not None
+        assert "enriched" not in (failure.payment_payload.extensions or {}).get("test-ext", {})
+
+    @pytest.mark.asyncio
+    async def test_failure_hook_can_recover_from_enrichment_failure(self):
+        recovered = _make_payment_payload()
+        client = x402Client()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(self._EnrichExt(fail=True))
+        client.on_payment_creation_failure(lambda ctx: RecoveredPayloadResult(payload=recovered))
+
+        assert await client.create_payment_payload(self._payment_required()) is recovered
+
+    def test_sync_client_enriches_before_after_hook_and_reports_failures(self):
+        seen = []
+        failures = []
+        client = x402ClientSync()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(self._EnrichExt())
+        client.on_after_payment_creation(lambda ctx: seen.append(ctx.payment_payload))
+
+        payload = client.create_payment_payload(self._payment_required())
+        assert seen == [payload]
+        assert payload.extensions["test-ext"]["enriched"] is True
+
+        failing = x402ClientSync()
+        failing.register("eip155:8453", MockSchemeClient("exact"))
+        failing.register_extension(self._EnrichExt(fail=True))
+        failing.on_payment_creation_failure(lambda ctx: failures.append(ctx))
+        with pytest.raises(RuntimeError, match="enrichment failed"):
+            failing.create_payment_payload(self._payment_required())
+        (failure,) = failures
+        assert failure.payment_payload is not None
+
+
 class TestGetRegisteredSchemes:
     """Tests for get_registered_schemes method."""
 

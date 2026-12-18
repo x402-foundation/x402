@@ -5,7 +5,6 @@ Contains shared logic for client implementations.
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import inspect
 import re
@@ -314,7 +313,7 @@ SyncOnPaymentResponseHook = Callable[[PaymentResponseContext], RecoveredResponse
 # "create" is not a user hook: it carries the scheme's create_payment_payload
 # call, so each runner decides how to execute it (inline for the sync client,
 # in a worker thread for the async client).
-HookPhase = Literal["before", "after", "failure", "create"]
+HookPhase = Literal["before", "after", "failure", "create", "enrich"]
 HookCommand = tuple[HookPhase, Any, Any]  # (phase, hook, context)
 
 
@@ -448,8 +447,9 @@ class x402ClientBase:
         """Register a client extension that can enrich payment payloads.
 
         Every registered extension's ``enrich_payment_payload`` hook is called
-        after the scheme creates the base payload. Server-declared fields are
-        preserved via merge after enrichment.
+        after the scheme creates the base payload and before the after-creation
+        hooks run. Server-declared fields are preserved via merge after
+        enrichment. An enrichment error reaches the failure hooks.
         """
         self._registered_extensions[extension.key] = extension
         return self
@@ -702,7 +702,12 @@ class x402ClientBase:
         self,
         payment_payload: PaymentPayload,
         payment_required: PaymentRequired,
-    ) -> PaymentPayload:
+    ) -> Generator[HookCommand, Any, PaymentPayload]:
+        """Enrich the payload through the registered client extensions.
+
+        Each ``enrich_payment_payload`` call is yielded as an ``"enrich"`` command,
+        so the async client can await coroutine results.
+        """
         if not self._registered_extensions:
             return payment_payload
 
@@ -711,38 +716,7 @@ class x402ClientBase:
             enrich = getattr(extension, "enrich_payment_payload", None)
             if enrich is None:
                 continue
-            enriched = enrich(enriched, payment_required)
-
-        # Re-merge so server-declared extension fields survive registered client
-        # extensions: the server's declared entry is preserved while the client
-        # overlays only the new fields it populated.
-        return enriched.model_copy(
-            update={
-                "extensions": _merge_extensions(
-                    payment_required.extensions,
-                    enriched.extensions,
-                )
-            }
-        )
-
-    async def _enrich_payment_payload_with_extensions_async(
-        self,
-        payment_payload: PaymentPayload,
-        payment_required: PaymentRequired,
-    ) -> PaymentPayload:
-        if not self._registered_extensions:
-            return payment_payload
-
-        enriched = payment_payload
-        for extension in self._registered_extensions.values():
-            enrich = getattr(extension, "enrich_payment_payload", None)
-            if enrich is None:
-                continue
-            result = enrich(enriched, payment_required)
-            if asyncio.iscoroutine(result) or asyncio.isfuture(result):
-                enriched = await result
-            else:
-                enriched = result
+            enriched = yield ("enrich", functools.partial(enrich, enriched), payment_required)
 
         # Re-merge so server-declared extension fields survive registered client
         # extensions: the server's declared entry is preserved while the client
@@ -885,7 +859,14 @@ class x402ClientBase:
             )
             created_payload = payload
 
-            # 7. Execute after hooks
+            # 7. Enrich via registered client extensions, so the after hooks see the
+            # final payload and an enrichment error reaches the failure hooks.
+            payload = yield from self._enrich_payment_payload_with_extensions(
+                payload, payment_required
+            )
+            created_payload = payload
+
+            # 8. Execute after hooks
             result_context = PaymentCreatedContext(
                 payment_required=payment_required,
                 selected_requirements=selected,
