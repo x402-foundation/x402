@@ -79,6 +79,7 @@ export const ErrVerificationStateUnavailable =
 export const ErrVoucherStoreUnavailable = "invalid_batch_settlement_evm_voucher_store_unavailable";
 export const ErrChargeExceedsSignedCumulative =
   "invalid_batch_settlement_evm_charge_exceeds_signed_cumulative";
+export const ErrChargeNotRevertible = "invalid_batch_settlement_evm_charge_not_revertible";
 export const ErrMissingChannel = "invalid_batch_settlement_evm_missing_channel";
 export const ErrRefundNoBalance = "invalid_batch_settlement_evm_refund_no_balance";
 export const ErrRefundedEventMismatch = "invalid_batch_settlement_evm_refunded_event_mismatch";

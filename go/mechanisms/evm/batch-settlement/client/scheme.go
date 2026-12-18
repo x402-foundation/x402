@@ -416,7 +416,9 @@ type ChannelSettleServer struct {
 //
 // On a successful settle, updates local channel state from previous state plus
 // capped chargedAmount and any client-signed deposit. Server channelState
-// fields are never copied. Failed settlements leave local state unchanged.
+// fields are never copied. A failed settle with a cumulative mismatch reason
+// runs ProcessCorrectiveSettleFailure; any other failed settle leaves local
+// state unchanged.
 //
 // On a corrective 402 (PAYMENT-REQUIRED carrying batch_settlement_cumulative_*
 // or signature recovery data), runs ProcessCorrectivePaymentRequired and reports
@@ -427,7 +429,18 @@ func (c *BatchSettlementEvmScheme) OnPaymentResponse(
 ) (x402.PaymentResponseResult, error) {
 	if prCtx.SettleResponse != nil {
 		if !prCtx.SettleResponse.Success {
-			return x402.PaymentResponseResult{}, nil
+			outcome, err := c.handleFailedSettleResponse(ctx, prCtx.Requirements, prCtx.SettleResponse)
+			if err != nil {
+				return x402.PaymentResponseResult{}, fmt.Errorf("handle failed settle response: %w", err)
+			}
+			switch outcome.(type) {
+			case settleFailureRetry:
+				return x402.PaymentResponseResult{Recovered: true}, nil
+			case settleFailureResynced, settleFailureUnhandled:
+				return x402.PaymentResponseResult{Recovered: false}, nil
+			default:
+				panic(fmt.Sprintf("unhandled settle failure outcome: %T", outcome))
+			}
 		}
 
 		config, err := c.BuildChannelConfig(prCtx.Requirements)
@@ -679,14 +692,7 @@ func (c *BatchSettlementEvmScheme) ProcessCorrectivePaymentRequired(
 	errorReason string,
 	accepts []types.PaymentRequirements,
 ) (bool, error) {
-	// The corrective recovery handshake arrives under two reasons:
-	//   - batchsettlement.ErrCumulativeAmountMismatch — resource-server-emitted
-	//     (sibling prefix `batch_settlement_*`)
-	//   - batchsettlement.ErrCumulativeBelowClaimed — facilitator-emitted
-	//     (canonical `invalid_batch_settlement_evm_*` form)
-	// Both signal "your client cumulative is stale; refresh and retry".
-	if errorReason != batchsettlement.ErrCumulativeAmountMismatch &&
-		errorReason != batchsettlement.ErrCumulativeBelowClaimed {
+	if !isCorrectiveMismatchReason(errorReason) {
 		return false, nil
 	}
 
@@ -702,13 +708,99 @@ func (c *BatchSettlementEvmScheme) ProcessCorrectivePaymentRequired(
 		return false, nil
 	}
 
-	chargedStr, signedStr, sig, ok := readChannelStateFromExtra(accept.Extra)
-	if !ok {
-		// No signature-based recovery data — fall back to onchain recovery
-		return c.recoverFromOnChainState(ctx, *accept)
-	}
+	return c.recoverFromCorrectiveExtras(ctx, *accept, accept.Extra)
+}
 
-	return c.recoverFromSignature(ctx, *accept, chargedStr, signedStr, sig)
+// settleFailureOutcome is the sealed sum type for handling a failed settle response.
+type settleFailureOutcome interface {
+	isSettleFailureOutcome()
+}
+
+// settleFailureRetry means a pre-handler cumulative mismatch was resynced and
+// the transport may retry once with a fresh payload.
+type settleFailureRetry struct{}
+
+// settleFailureResynced means local channel state was resynced from a
+// non-revertible upfront cancel; the transport MUST NOT retry.
+type settleFailureResynced struct{}
+
+// settleFailureUnhandled means the failure was not resyncable or resync did not apply.
+type settleFailureUnhandled struct{}
+
+func (settleFailureRetry) isSettleFailureOutcome()     {}
+func (settleFailureResynced) isSettleFailureOutcome()  {}
+func (settleFailureUnhandled) isSettleFailureOutcome() {}
+
+// handleFailedSettleResponse classifies and resyncs a failed settle response.
+func (c *BatchSettlementEvmScheme) handleFailedSettleResponse(
+	ctx context.Context,
+	requirements types.PaymentRequirements,
+	settleResponse *x402.SettleResponse,
+) (settleFailureOutcome, error) {
+	if settleResponse == nil || settleResponse.Success {
+		return settleFailureUnhandled{}, nil
+	}
+	if isCorrectiveMismatchReason(settleResponse.ErrorReason) {
+		recovered, err := c.recoverFromCorrectiveExtras(ctx, requirements, settleResponse.Extra)
+		if err != nil {
+			return nil, err
+		}
+		if recovered {
+			return settleFailureRetry{}, nil
+		}
+		return settleFailureUnhandled{}, nil
+	}
+	if settleResponse.ErrorReason == batchsettlement.ErrChargeNotRevertible {
+		resynced, err := c.recoverFromCorrectiveExtras(ctx, requirements, settleResponse.Extra)
+		if err != nil {
+			return nil, err
+		}
+		if resynced {
+			return settleFailureResynced{}, nil
+		}
+		return settleFailureUnhandled{}, nil
+	}
+	return settleFailureUnhandled{}, nil
+}
+
+// ProcessCorrectiveSettleFailure handles a failed settle whose reason is a
+// cumulative mismatch, as an upfront before-handler settle reports it. The
+// corrective channelState and voucherState ride on the settle response extra,
+// in the same shape as a corrective 402. Returns true when the session was
+// resynced and the request can be retried.
+func (c *BatchSettlementEvmScheme) ProcessCorrectiveSettleFailure(
+	ctx context.Context,
+	requirements types.PaymentRequirements,
+	settleResponse *x402.SettleResponse,
+) (bool, error) {
+	if settleResponse == nil || settleResponse.Success || !isCorrectiveMismatchReason(settleResponse.ErrorReason) {
+		return false, nil
+	}
+	return c.recoverFromCorrectiveExtras(ctx, requirements, settleResponse.Extra)
+}
+
+// isCorrectiveMismatchReason reports whether a rejection carries a resyncable
+// cumulative base. The resource server emits ErrCumulativeAmountMismatch and
+// the facilitator emits ErrCumulativeBelowClaimed; both mean the client
+// cumulative is stale.
+func isCorrectiveMismatchReason(reason string) bool {
+	return reason == batchsettlement.ErrCumulativeAmountMismatch ||
+		reason == batchsettlement.ErrCumulativeBelowClaimed
+}
+
+// recoverFromCorrectiveExtras resyncs the session for accept from corrective
+// channelState and voucherState in extra, verified against the client's own
+// voucher signature. Without them it falls back to onchain state.
+func (c *BatchSettlementEvmScheme) recoverFromCorrectiveExtras(
+	ctx context.Context,
+	accept types.PaymentRequirements,
+	extra map[string]interface{},
+) (bool, error) {
+	chargedStr, signedStr, sig, ok := readChannelStateFromExtra(extra)
+	if !ok {
+		return c.recoverFromOnChainState(ctx, accept)
+	}
+	return c.recoverFromSignature(ctx, accept, chargedStr, signedStr, sig)
 }
 
 // readChannelStateFromExtra extracts the corrective-402 recovery fields from

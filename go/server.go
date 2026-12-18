@@ -669,6 +669,38 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 	declaredExtensions map[string]interface{},
 	settledPhases []SettlePhase,
 ) *PaymentCancellationDispatcher {
+	return s.newPaymentCancellationDispatcher(ctx, payload, requirements, declaredExtensions, settledPhases, nil)
+}
+
+// CreatePaymentCancellationDispatcherForSettlement is
+// CreatePaymentCancellationDispatcherWithExtensions for a payment whose before-handler
+// settle is beforeHandlerSettlement (nil when none completed). It derives the settled
+// phases and exposes the settle response to cancel hooks as
+// VerifiedPaymentCanceledContext.BeforeHandlerSettlement.
+func (s *x402ResourceServer) CreatePaymentCancellationDispatcherForSettlement(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	declaredExtensions map[string]interface{},
+	beforeHandlerSettlement *CompletedSettlement,
+) *PaymentCancellationDispatcher {
+	var settledPhases []SettlePhase
+	var beforeHandlerResult *SettleResponse
+	if beforeHandlerSettlement != nil {
+		settledPhases = []SettlePhase{SettlePhaseBeforeHandler}
+		beforeHandlerResult = beforeHandlerSettlement.Result
+	}
+	return s.newPaymentCancellationDispatcher(ctx, payload, requirements, declaredExtensions, settledPhases, beforeHandlerResult)
+}
+
+func (s *x402ResourceServer) newPaymentCancellationDispatcher(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	declaredExtensions map[string]interface{},
+	settledPhases []SettlePhase,
+	beforeHandlerResult *SettleResponse,
+) *PaymentCancellationDispatcher {
 	payloadBytes, _ := json.Marshal(payload)
 	requirementsBytes, _ := json.Marshal(requirements)
 	settleCtx := SettleContext{
@@ -684,12 +716,13 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 	dispatcher := &PaymentCancellationDispatcher{}
 	dispatcher.fire = func(opts VerifiedPaymentCancelOptions) *SettleResponse {
 		cancelCtx := VerifiedPaymentCanceledContext{
-			SettleContext:  settleCtx,
-			Reason:         opts.Reason,
-			Err:            opts.Err,
-			ResponseStatus: opts.ResponseStatus,
-			SettledPhases:  resolvedSettledPhases,
-			VerifyResult:   opts.VerifyResult,
+			SettleContext:           settleCtx,
+			Reason:                  opts.Reason,
+			Err:                     opts.Err,
+			ResponseStatus:          opts.ResponseStatus,
+			SettledPhases:           resolvedSettledPhases,
+			VerifyResult:            opts.VerifyResult,
+			BeforeHandlerSettlement: beforeHandlerResult,
 		}
 		s.mu.RLock()
 		matchedScheme := s.matchedSchemeHooks(Network(requirements.Network), requirements.Scheme)
@@ -802,6 +835,9 @@ func failedCancelSettleResponse(requirements types.PaymentRequirements, err erro
 		}
 		if se.Network != "" {
 			resp.Network = se.Network
+		}
+		if len(se.Extra) > 0 {
+			resp.Extra = cloneStringAnyMap(se.Extra)
 		}
 	} else {
 		resp.ErrorReason = err.Error()
@@ -1226,6 +1262,9 @@ func (s *x402ResourceServer) VerifyPayment(ctx context.Context, payload types.Pa
 // on the supplied `declaredExtensions` map (keys must be present for the
 // extension's hook to fire). Hook execution order: manual → matched scheme →
 // declared extensions.
+//
+// Facilitator /verify runs only when the payment flow verifies before the
+// handler (authorization) or a beforeVerify hook returns RequireVerify.
 func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -1276,6 +1315,7 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	s.mu.RUnlock()
 
 	var skipVerifyResult *VerifyResponse
+	requireVerify := false
 	for _, lh := range beforeVerifyHooks {
 		result, err := lh.Hook(hookCtx)
 		if err != nil {
@@ -1293,6 +1333,9 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 			// Last skip wins, like SettleResponse for after-hooks
 			skipVerifyResult = result.SkipVerifyResult
 		}
+		if result.RequireVerify {
+			requireVerify = true
+		}
 	}
 
 	// Short-circuit: a BeforeVerify hook produced a local verify result. Still run
@@ -1309,7 +1352,7 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	if err != nil {
 		return nil, NewVerifyError(ErrCodeInvalidPayment, "", err.Error())
 	}
-	if !phases.VerifyBeforeHandler {
+	if !phases.VerifyBeforeHandler && !requireVerify {
 		return &VerifyResponse{IsValid: true}, nil
 	}
 
@@ -1594,7 +1637,11 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 		}
 		if result != nil {
 			if result.Abort {
-				return nil, NewSettleError(result.Reason, "", Network(effectiveRequirements.Network), "", result.Message)
+				se := NewSettleError(result.Reason, "", Network(effectiveRequirements.Network), "", result.Message)
+				if len(result.Extra) > 0 {
+					se.Extra = cloneStringAnyMap(result.Extra)
+				}
+				return nil, se
 			}
 			if result.Skip && result.SkipResult != nil {
 				// Execute afterSettle hooks even when skipping

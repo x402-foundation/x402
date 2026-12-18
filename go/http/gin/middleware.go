@@ -452,6 +452,10 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 		return
 	}
 
+	var settlePhase x402.SettlePhase
+	if skipHandler {
+		settlePhase = server.SkipHandlerSettlePhase(*result.PaymentRequirements)
+	}
 	settleResult := server.ProcessSettlement(
 		ctx,
 		*result.PaymentPayload,
@@ -464,7 +468,7 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 		},
 		result.DeclaredExtensions,
 		result.BeforeHandlerSettlement,
-		"",
+		settlePhase,
 	)
 
 	// Check settlement success

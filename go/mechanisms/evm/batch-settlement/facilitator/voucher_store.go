@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,7 +136,7 @@ func VerifyManaged(
 		payer := payloadPayer(raw)
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrUnexpectedPendingId, Payer: payer}, nil
 	}
-	if _, ok := raw["cancel"]; ok {
+	if hasAnyCancelField(raw) {
 		payer := payloadPayer(raw)
 		return &x402.VerifyResponse{IsValid: false, InvalidReason: ErrUnexpectedCancel, Payer: payer}, nil
 	}
@@ -290,6 +291,9 @@ func SettleManaged(
 	if isCancelSettlePayload(raw) {
 		return settleManagedCancel(ctx, deps, payload, requirements, fctx)
 	}
+	if hasAnyCancelField(raw) {
+		return failSettle(requirements, ErrInvalidPayload), nil
+	}
 	if batchsettlement.IsVoucherPayload(raw) {
 		vp, err := batchsettlement.VoucherPayloadFromMap(raw)
 		if err != nil {
@@ -384,49 +388,10 @@ func managedChannelExists(
 	return stored != nil, "", nil
 }
 
-func settleManagedCancel(
-	ctx context.Context,
-	deps VoucherStoreDeps,
-	payment types.PaymentPayload,
-	requirements types.PaymentRequirements,
-	fctx *x402.FacilitatorContext,
-) (*x402.SettleResponse, error) {
-	raw := payment.Payload
-	channelConfig, voucher, payer, err := parseManagedChannel(raw)
-	if err != nil {
-		return nil, x402.NewSettleError(ErrInvalidPayload, "", x402.Network(requirements.Network), "", err.Error())
-	}
-	isFirstOpenDeposit := false
-	if batchsettlement.IsDepositPayload(raw) {
-		exists, reason, getErr := managedChannelExists(ctx, deps.Storage, voucher.ChannelId)
-		if getErr != nil {
-			return nil, getErr
-		}
-		if reason != "" {
-			return failSettle(requirements, reason), nil
-		}
-		isFirstOpenDeposit = !exists
-	}
-	if authErr := checkManagedDelegatedCaller(ctx, deps, DelegatedSettleStepVoucher, channelConfig, voucher.ChannelId, "", payment, requirements, fctx, isFirstOpenDeposit, true); authErr != "" {
-		return failSettle(requirements, authErr), nil
-	}
-	pendingId, _ := raw["pendingId"].(string)
-	owner := boundAdmissionOwner(pendingId, voucher)
-	if impl := storage.RethrowLockImplementationError(releaseAdmission(ctx, deps, voucher.ChannelId, owner)); impl != nil {
-		return nil, impl
-	}
-	return &x402.SettleResponse{
-		Success:     true,
-		Transaction: "",
-		Network:     x402.Network(requirements.Network),
-		Payer:       strings.ToLower(payer),
-		Amount:      "",
-	}, nil
-}
-
 // settleChargeBounds re-checks the verify watermark at settle.
-// expectedCharged is signedCap minus acceptedAmount.
-func settleChargeBounds(acceptedAmount, actualAmount, signedCap string) (increment, cap, expectedCharged *big.Int, reason string) {
+// expectedCharged is signedCap minus acceptedAmount. A fixed price (upfront)
+// requires the actual charge to equal the accepted amount.
+func settleChargeBounds(acceptedAmount, actualAmount, signedCap string, fixedPrice bool) (increment, cap, expectedCharged *big.Int, reason string) {
 	accepted, ok := parseRequirementsAmount(acceptedAmount)
 	if !ok {
 		return nil, nil, nil, ErrInvalidPayload
@@ -437,6 +402,9 @@ func settleChargeBounds(acceptedAmount, actualAmount, signedCap string) (increme
 	}
 	cap, ok = storage.ParseUint256(signedCap)
 	if !ok {
+		return nil, nil, nil, ErrInvalidPayload
+	}
+	if fixedPrice && increment.Cmp(accepted) != 0 {
 		return nil, nil, nil, ErrInvalidPayload
 	}
 	if increment.Cmp(accepted) > 0 {
@@ -469,7 +437,7 @@ func settleManagedVoucher(
 	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
 		return failSettle(requirements, managedErr), nil
 	}
-	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
+	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount, batchsettlement.IsUpfrontPaymentFlow(requirements.Extra))
 	if boundReason != "" {
 		return failSettle(requirements, boundReason), nil
 	}
@@ -478,35 +446,72 @@ func settleManagedVoucher(
 	if impl := storage.RethrowLockImplementationError(heldErr); impl != nil {
 		return nil, impl
 	}
-	var mirror voucherMirror
-	var reason string
-	var rejectExtra map[string]interface{}
+	var mirrorOutcome voucherMirrorOutcome
 	if heldErr == nil && held {
 		if configErr := batchsettlement.ValidateChannelConfig(raw.ChannelConfig, raw.Voucher.ChannelId, requirements); configErr != "" {
 			return failSettle(requirements, configErr), nil
 		}
 		var err error
-		mirror, reason, rejectExtra, err = heldVoucherMirror(ctx, deps, raw, requirements, signedCap)
+		mirrorOutcome, err = heldVoucherMirror(ctx, deps, raw, requirements, signedCap)
 		if resp, settleErr := failSettleFromErr(requirements, err); settleErr != nil || resp != nil {
 			return resp, settleErr
 		}
 	} else {
-		_, fresh, err := acquireAdmission(ctx, deps, raw.Voucher, storage.PendingTtlMs(requirements.MaxTimeoutSeconds), ErrPendingIdMismatch)
+		if configErr := batchsettlement.ValidateChannelConfig(raw.ChannelConfig, raw.Voucher.ChannelId, requirements); configErr != "" {
+			return failSettle(requirements, configErr), nil
+		}
+		clearance, clearanceErr := eoaClearance(raw, requirements.Network)
+		if clearanceErr != "" {
+			return failSettle(requirements, clearanceErr), nil
+		}
+		busyReason := ErrPendingIdMismatch
+		if raw.PendingId == "" && batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
+			busyReason = ErrChannelBusy
+		}
+		_, fresh, err := acquireAdmission(ctx, deps, raw.Voucher, storage.PendingTtlMs(requirements.MaxTimeoutSeconds), busyReason)
 		if resp, settleErr := failSettleFromErr(requirements, err); settleErr != nil || resp != nil {
 			return resp, settleErr
 		}
 		defer func() {
 			_ = releaseAdmission(ctx, deps, channelId, fresh)
 		}()
-		mirror, reason, rejectExtra = verifiedVoucherMirror(ctx, deps, raw, requirements)
+		var mirrorErr error
+		mirrorOutcome, mirrorErr = verifiedVoucherMirror(ctx, deps, raw, requirements, clearance)
+		if resp, settleErr := failSettleFromErr(requirements, mirrorErr); settleErr != nil || resp != nil {
+			return resp, settleErr
+		}
 	}
-	if reason != "" {
-		resp := failSettle(requirements, reason)
-		if reason == ErrWithdrawalPending && rejectExtra != nil {
+
+	var resolveSnapshot func(current *FacilitatorChannel) *FacilitatorChannel
+	switch out := mirrorOutcome.(type) {
+	case mirrorKeepCached:
+	case mirrorUpdateEscrow:
+		resolveSnapshot = out.snapshot
+	case mirrorRejected:
+		resp := failSettle(requirements, out.reason)
+		switch out.reason {
+		case ErrWithdrawalPending:
+			if out.extra != nil {
+				resp.Payer = strings.ToLower(raw.ChannelConfig.Payer)
+				resp.Extra = map[string]interface{}{"channelState": out.extra}
+			}
+		case ErrMaxClaimableTooLow:
+			stored, getErr := deps.Storage.Get(ctx, channelId)
+			if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
+				return nil, impl
+			}
+			charged := "0"
+			if stored != nil {
+				charged = stored.ChargedCumulativeAmount
+			} else if claimed, ok := readExtraTotalClaimed(out.extra); ok {
+				charged = claimed
+			}
 			resp.Payer = strings.ToLower(raw.ChannelConfig.Payer)
-			resp.Extra = map[string]interface{}{"channelState": rejectExtra}
+			resp.Extra = mismatchVerifyExtra(channelId, out.extra, stored, charged)
 		}
 		return resp, nil
+	default:
+		panic(fmt.Sprintf("unhandled voucher mirror outcome: %T", out))
 	}
 
 	outcome, err := storage.CommitVoucherCharge(ctx, deps.Storage, channelId, storage.CommitVoucherChargeInput[*FacilitatorChannel]{
@@ -514,7 +519,7 @@ func settleManagedVoucher(
 		SignedCap:       signedCap,
 		ExpectedCharged: expectedCharged,
 		Voucher:         raw.Voucher,
-		ResolveSnapshot: mirror.snapshot,
+		ResolveSnapshot: resolveSnapshot,
 		GuardBalance:    true,
 		Map: func(channel *FacilitatorChannel) *FacilitatorChannel {
 			return incrementChargeCount(channel, requirements.Network)
@@ -533,7 +538,9 @@ func settleManagedVoucher(
 		return failSettle(requirements, ErrMaxClaimableExceedsBal), nil
 	}
 	if outcome.Status == storage.CommitWatermarkMismatch {
-		return failSettle(requirements, ErrCumulativeAmountMismatch), nil
+		resp := failSettleWithPayer(requirements, raw.ChannelConfig.Payer, ErrCumulativeAmountMismatch)
+		resp.Extra = mismatchVerifyExtra(channelId, nil, outcome.Current, outcome.Current.ChargedCumulativeAmount)
+		return resp, nil
 	}
 	if outcome.Status != storage.CommitCommitted {
 		return failSettle(requirements, ErrChannelBusy), nil
@@ -543,6 +550,7 @@ func settleManagedVoucher(
 	chargeCount := outcome.Current.ChargeCount
 	channelState := storage.ChannelStateExtra(outcome.Current.Base(), &outcome.Current.ChargedCumulativeAmount)
 	extra := storage.PaymentResponseExtra(channelState, &chargedAmt, &chargeCount)
+	setUpfrontCommitStamp(&extra, requirements, outcome.Current)
 	return &x402.SettleResponse{
 		Success:     true,
 		Transaction: "",
@@ -551,6 +559,19 @@ func settleManagedVoucher(
 		Amount:      "",
 		Extra:       extra.ToMap(),
 	}, nil
+}
+
+// setUpfrontCommitStamp adds the committed row's stamp to an upfront commit response, so
+// the server can bind a later cancel rollback to this exact commit.
+func setUpfrontCommitStamp(
+	extra *batchsettlement.BatchSettlementPaymentResponseExtra,
+	requirements types.PaymentRequirements,
+	committed *FacilitatorChannel,
+) {
+	if !batchsettlement.IsUpfrontPaymentFlow(requirements.Extra) {
+		return
+	}
+	extra.CommitStamp = strconv.FormatInt(committed.LastRequestTimestamp, 10)
 }
 
 func settleManagedDeposit(
@@ -597,14 +618,20 @@ func settleManagedDeposit(
 		}
 	}
 
+	// An upfront deposit settles without /verify, so run its managed requirement
+	// checks here, before the channel lock and before funds move onchain.
+	if managedErr := managedRequirementError(deps, raw.ChannelConfig.Salt, requirements); managedErr != "" {
+		return failSettle(requirements, managedErr), nil
+	}
+
 	held := boundAdmissionOwner(raw.PendingId, raw.Voucher)
 	defer func() {
 		_ = releaseAdmission(ctx, deps, channelId, held)
 	}()
 
 	// Reject an actual above the accepted maximum before broadcast. The commit
-	// below still re-checks the watermark on a reconciled retry.
-	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount)
+	// below still re-checks the watermark.
+	increment, signedCap, expectedCharged, boundReason := settleChargeBounds(payment.Accepted.Amount, requirements.Amount, raw.Voucher.MaxClaimableAmount, batchsettlement.IsUpfrontPaymentFlow(requirements.Extra))
 	if boundReason != "" {
 		return failSettle(requirements, boundReason), nil
 	}
@@ -613,6 +640,36 @@ func settleManagedDeposit(
 	held, holdErr = holdForOnchainSettle(ctx, deps, raw.Voucher, held, storage.PendingTtlMs(requirements.MaxTimeoutSeconds))
 	if resp, settleErr := failSettleFromErr(requirements, holdErr); settleErr != nil || resp != nil {
 		return resp, settleErr
+	}
+
+	// An upfront deposit reaches settle without a verified watermark, so a stale
+	// voucher must fail here rather than move funds onchain first.
+	stored, getErr := deps.Storage.Get(ctx, channelId)
+	if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
+		return nil, impl
+	}
+	if getErr != nil {
+		return failSettle(requirements, ErrVoucherStoreUnavailable), nil
+	}
+	if stored != nil && !sameUint(stored.ChargedCumulativeAmount, expectedCharged.String()) {
+		resp := failSettleWithPayer(requirements, raw.ChannelConfig.Payer, ErrCumulativeAmountMismatch)
+		resp.Extra = mismatchVerifyExtra(channelId, nil, stored, stored.ChargedCumulativeAmount)
+		return resp, nil
+	}
+	if stored == nil && expectedCharged.Sign() > 0 {
+		state, stateErr := ReadChannelState(ctx, deps.Signer, channelId)
+		if stateErr != nil {
+			return failSettle(requirements, ErrChannelStateReadFailed), nil
+		}
+		totalClaimed := "0"
+		if state != nil && state.TotalClaimed != nil {
+			totalClaimed = state.TotalClaimed.String()
+		}
+		if !sameUint(totalClaimed, expectedCharged.String()) {
+			resp := failSettleWithPayer(requirements, raw.ChannelConfig.Payer, ErrCumulativeAmountMismatch)
+			resp.Extra = mismatchVerifyExtra(channelId, BuildVerifyExtra(channelId, state), nil, totalClaimed)
+			return resp, nil
+		}
 	}
 
 	settled, syncedAt, err := SettleDeposit(ctx, deps.Signer, raw, requirements, payment.Extensions, fctx, dataSuffix, deps.EIP6492AllowedFactories, deps.PendingStore,
@@ -642,7 +699,15 @@ func settleManagedDeposit(
 		return failDepositPersist(settled, ErrVoucherStoreUnavailable), nil
 	}
 	if outcome == nil || outcome.Status != storage.CommitCommitted {
-		return failDepositPersist(settled, depositPersistReason(outcome)), nil
+		resp := failDepositPersist(settled, depositPersistReason(outcome))
+		if outcome != nil && outcome.Status == storage.CommitWatermarkMismatch && outcome.Current != nil {
+			merged := copyExtra(resp.Extra)
+			for k, v := range mismatchVerifyExtra(channelId, nil, outcome.Current, outcome.Current.ChargedCumulativeAmount) {
+				merged[k] = v
+			}
+			resp.Extra = merged
+		}
+		return resp, nil
 	}
 
 	channelState := storage.ChannelStateExtra(outcome.Current.Base(), &outcome.Current.ChargedCumulativeAmount)
@@ -655,12 +720,14 @@ func settleManagedDeposit(
 		chargeCount := outcome.Current.ChargeCount
 		cs := channelStateFromMap(merged)
 		extra := storage.PaymentResponseExtra(cs, &chargedAmt, &chargeCount)
+		setUpfrontCommitStamp(&extra, requirements, outcome.Current)
 		settled.Extra = extra.ToMap()
 		return settled, nil
 	}
 	chargedAmt := requirements.Amount
 	chargeCount := outcome.Current.ChargeCount
 	extra := storage.PaymentResponseExtra(channelState, &chargedAmt, &chargeCount)
+	setUpfrontCommitStamp(&extra, requirements, outcome.Current)
 	merged := copyExtra(settled.Extra)
 	for k, v := range extra.ToMap() {
 		merged[k] = v
@@ -883,7 +950,7 @@ func settleManagedRefund(
 		} else {
 			next.RefundNonce = current.RefundNonce + 1
 		}
-		next.LastRequestTimestamp = time.Now().UnixMilli()
+		next.LastRequestTimestamp = storage.NextRequestTimestamp(current.LastRequestTimestamp, time.Now().UnixMilli())
 		if ShouldDeleteNeverClaimedRefundRow(deps.KeepFinishedRows, next, next.ChargeCount, next.TotalClaimed) {
 			return nil
 		}
@@ -1018,11 +1085,47 @@ func verifyRefundAuthorizerSignature(signature, refundAuthorizer, channelId, amo
 	if err != nil {
 		return false
 	}
+	return recoversToEOA(hash, signature, refundAuthorizer)
+}
+
+// verifyCancelAuthorizerSignature checks that signature recovers to the channel's refund
+// authorizer over the CancelCharge digest (channelId, maxClaimableAmount, amount, commitStamp).
+func verifyCancelAuthorizerSignature(signature, refundAuthorizer, channelId, maxClaimableAmount, amount string, commitStamp int64, network string) bool {
+	chainID, err := evm.GetEvmChainId(network)
+	if err != nil {
+		return false
+	}
+	maxClaimable, ok := new(big.Int).SetString(maxClaimableAmount, 10)
+	if !ok {
+		return false
+	}
+	chargeAmount, ok := new(big.Int).SetString(amount, 10)
+	if !ok {
+		return false
+	}
+	hash, err := evm.HashTypedData(
+		batchsettlement.GetBatchSettlementEip712Domain(chainID),
+		batchsettlement.CancelChargeTypes,
+		"CancelCharge",
+		map[string]interface{}{
+			"channelId":          channelId,
+			"maxClaimableAmount": maxClaimable,
+			"amount":             chargeAmount,
+			"commitStamp":        big.NewInt(commitStamp),
+		},
+	)
+	if err != nil {
+		return false
+	}
+	return recoversToEOA(hash, signature, refundAuthorizer)
+}
+
+func recoversToEOA(hash []byte, signature, address string) bool {
 	sigBytes := common.FromHex(signature)
 	if !batchsettlement.IsContractRecoverableSignature(sigBytes) {
 		return false
 	}
-	ok, err = evm.VerifyEOASignature(hash, sigBytes, common.HexToAddress(refundAuthorizer))
+	ok, err := evm.VerifyEOASignature(hash, sigBytes, common.HexToAddress(address))
 	return err == nil && ok
 }
 
@@ -1152,14 +1255,22 @@ func optionalUintNumber(value interface{}) *int {
 	return nil
 }
 
-// voucherMirror is the chain read for one voucher settle; OnchainSyncedAt is the pre-RPC sample.
-// A nil channel or zero stamp leaves stored escrow untouched.
-type voucherMirror struct {
+// voucherMirrorOutcome is the result of preparing escrow state for one voucher settle:
+// mirrorKeepCached, mirrorUpdateEscrow, or mirrorRejected.
+type voucherMirrorOutcome interface {
+	voucherMirrorOutcome()
+}
+
+// mirrorKeepCached leaves stored escrow untouched (fresh cache hit or held RPC-failure fallback).
+type mirrorKeepCached struct{}
+
+// mirrorUpdateEscrow passes an onchain read snapshot (stamped at pre-RPC readAt) into CommitVoucherCharge.
+type mirrorUpdateEscrow struct {
 	channel *FacilitatorChannel
 }
 
 // snapshot is the charge CAS resolver. A row stamped at or after the read keeps its escrow.
-func (m voucherMirror) snapshot(current *FacilitatorChannel) *FacilitatorChannel {
+func (m mirrorUpdateEscrow) snapshot(current *FacilitatorChannel) *FacilitatorChannel {
 	if m.channel == nil || m.channel.OnchainSyncedAt == 0 {
 		return nil
 	}
@@ -1169,6 +1280,16 @@ func (m voucherMirror) snapshot(current *FacilitatorChannel) *FacilitatorChannel
 	return m.channel
 }
 
+// mirrorRejected rejects the voucher before CommitVoucherCharge.
+type mirrorRejected struct {
+	reason string
+	extra  map[string]interface{}
+}
+
+func (mirrorKeepCached) voucherMirrorOutcome()   {}
+func (mirrorUpdateEscrow) voucherMirrorOutcome() {}
+func (mirrorRejected) voucherMirrorOutcome()     {}
+
 // heldVoucherMirror reads chain state unless the stored row is fresh and covers signedCap.
 // A failed read leaves an existing sufficient row's escrow and fails otherwise.
 func heldVoucherMirror(
@@ -1177,15 +1298,15 @@ func heldVoucherMirror(
 	raw *batchsettlement.BatchSettlementVoucherPayload,
 	requirements types.PaymentRequirements,
 	signedCap *big.Int,
-) (voucherMirror, string, map[string]interface{}, error) {
+) (voucherMirrorOutcome, error) {
 	channelId := raw.Voucher.ChannelId
 	stored, getErr := deps.Storage.Get(ctx, channelId)
 	if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
-		return voucherMirror{}, "", nil, impl
+		return nil, impl
 	}
 	if getErr != nil {
-		return voucherMirror{}, "", nil, x402.NewSettleError(
-			ErrRpcReadFailed, "", x402.Network(requirements.Network), "", getErr.Error(),
+		return nil, x402.NewSettleError(
+			ErrVoucherStoreUnavailable, "", x402.Network(requirements.Network), "", getErr.Error(),
 		)
 	}
 	balanceCovers := false
@@ -1195,37 +1316,61 @@ func heldVoucherMirror(
 		}
 	}
 	if stored != nil && balanceCovers && batchsettlement.IsOnchainStateFresh(*cachedOnchain(stored), onchainStateTtlMs(deps), time.Now().UnixMilli()) {
-		return voucherMirror{}, "", nil, nil
+		return mirrorKeepCached{}, nil
 	}
 	readAt := time.Now().UnixMilli()
 	state, err := readChannelStateCovering(ctx, deps.Signer, channelId, signedCap)
 	if err != nil {
 		if stored != nil && stored.WithdrawRequestedAt == 0 && balanceCovers {
-			return voucherMirror{}, "", nil, nil
+			return mirrorKeepCached{}, nil
 		}
-		return voucherMirror{}, "", nil, x402.NewSettleError(
+		return nil, x402.NewSettleError(
 			ErrRpcReadFailed, "", x402.Network(requirements.Network), "", err.Error(),
 		)
 	}
 	if state.WithdrawRequestedAt != 0 {
 		extra := BuildVerifyExtra(channelId, state)
 		mirrorWithdrawalPending(ctx, deps, channelId, ErrWithdrawalPending, extra)
-		return voucherMirror{}, ErrWithdrawalPending, extra, nil
+		return mirrorRejected{reason: ErrWithdrawalPending, extra: extra}, nil
 	}
-	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, "", nil, nil
+	return mirrorUpdateEscrow{channel: mirrorChannel(raw, requirements, state, readAt)}, nil
 }
 
-// verifiedVoucherMirror runs the full voucher verify and mirrors the state it read.
+// verifiedVoucherMirror accepts a fresh cached EOA row without an RPC read,
+// and otherwise runs full voucher verify and mirrors the state it read.
 func verifiedVoucherMirror(
 	ctx context.Context,
 	deps VoucherStoreDeps,
 	raw *batchsettlement.BatchSettlementVoucherPayload,
 	requirements types.PaymentRequirements,
-) (voucherMirror, string, map[string]interface{}) {
+	clearance eoaSignatureClearance,
+) (voucherMirrorOutcome, error) {
+	stored, getErr := deps.Storage.Get(ctx, raw.Voucher.ChannelId)
+	if impl := storage.RethrowLockImplementationError(getErr); impl != nil {
+		return nil, impl
+	}
+	if getErr != nil {
+		return mirrorRejected{reason: ErrVoucherStoreUnavailable}, nil //nolint:nilerr // non-lock-implementation store read errors map to a rejected outcome
+	}
+	if cached := batchsettlement.EvaluateVoucherAgainstCachedState(raw, requirements, cachedOnchain(stored), time.Now().UnixMilli(), onchainStateTtlMs(deps)); cached != nil {
+		if cached.IsValid {
+			return mirrorKeepCached{}, nil
+		}
+		// Refresh onchain on a cached balance shortfall so out-of-band top-ups succeed,
+		// matching heldVoucherMirror.
+		if cached.InvalidReason != ErrMaxClaimableExceedsBal {
+			reason := cached.InvalidReason
+			if reason == "" {
+				reason = ErrVoucherSignatureInvalid
+			}
+			return mirrorRejected{reason: reason, extra: cached.Extra}, nil
+		}
+	}
+
 	readAt := time.Now().UnixMilli()
-	verified, err := VerifyVoucher(ctx, deps.Signer, raw, requirements, raw.ChannelConfig)
+	verified, err := verifyVoucherFields(ctx, deps.Signer, &raw.Voucher, raw.ChannelConfig, requirements, false, clearance)
 	if err != nil {
-		return voucherMirror{}, invalidReasonOr(err, ErrVoucherSignatureInvalid), nil
+		return mirrorRejected{reason: invalidReasonOr(err, ErrVoucherSignatureInvalid)}, nil
 	}
 	if !verified.IsValid {
 		mirrorWithdrawalPending(ctx, deps, raw.Voucher.ChannelId, verified.InvalidReason, verified.Extra)
@@ -1233,13 +1378,13 @@ func verifiedVoucherMirror(
 		if reason == "" {
 			reason = ErrVoucherSignatureInvalid
 		}
-		return voucherMirror{}, reason, verified.Extra
+		return mirrorRejected{reason: reason, extra: verified.Extra}, nil
 	}
 	state, ok := channelStateFromVerifyExtra(verified.Extra)
 	if !ok {
-		return voucherMirror{}, ErrRpcReadFailed, nil
+		return mirrorRejected{reason: ErrRpcReadFailed}, nil
 	}
-	return voucherMirror{channel: mirrorChannel(raw, requirements, state, readAt)}, "", nil
+	return mirrorUpdateEscrow{channel: mirrorChannel(raw, requirements, state, readAt)}, nil
 }
 
 func mirrorWithdrawalPending(ctx context.Context, deps VoucherStoreDeps, channelId, reason string, channelState map[string]interface{}) {
@@ -1488,6 +1633,12 @@ func failSettle(requirements types.PaymentRequirements, errorReason string) *x40
 	}
 }
 
+func failSettleWithPayer(requirements types.PaymentRequirements, payer, errorReason string) *x402.SettleResponse {
+	resp := failSettle(requirements, errorReason)
+	resp.Payer = strings.ToLower(payer)
+	return resp
+}
+
 // failSettleFromErr maps admission/mirror failures into a SettleResponse.
 // Implementation errors are returned for the caller to propagate.
 func failSettleFromErr(requirements types.PaymentRequirements, err error) (*x402.SettleResponse, error) {
@@ -1543,6 +1694,14 @@ func failDepositPersist(settled *x402.SettleResponse, errorReason string) *x402.
 func isCancelSettlePayload(raw map[string]interface{}) bool {
 	cancel, _ := raw["cancel"].(bool)
 	return cancel
+}
+
+func hasAnyCancelField(raw map[string]interface{}) bool {
+	_, hasCancel := raw["cancel"]
+	_, hasCancelAction := raw["cancelAction"]
+	_, hasCancelSignature := raw["cancelAuthorizerSignature"]
+	_, hasCommitStamp := raw["cancelCommitStamp"]
+	return hasCancel || hasCancelAction || hasCancelSignature || hasCommitStamp
 }
 
 func parseManagedChannel(raw map[string]interface{}) (batchsettlement.ChannelConfig, batchsettlement.BatchSettlementVoucherFields, string, error) {

@@ -36,6 +36,30 @@ export type CommitVoucherChargeResult<T extends Channel = Channel> =
   | { status: "committed"; previous: Channel; current: T }
   | { status: "conflict" };
 
+/** Guards and target watermark for {@link revertVoucherCharge}. */
+export type RevertVoucherChargeInput<T extends Channel = Channel> = {
+  /** Committed cumulative amount (`voucher.maxClaimableAmount`) that must still be the tail. */
+  expectedCommitted: bigint;
+  /** Pre-charge watermark (`expectedCommitted - decrement`) to restore. */
+  preChargeWatermark: bigint;
+  /** Voucher signature that must still match `stored.signature`. */
+  signature: string;
+  now?: number;
+  /** Applied after reverting charge fields (e.g. decrementing facilitator `chargeCount`). */
+  map?: (updated: T) => T;
+};
+
+/** CAS outcome of {@link revertVoucherCharge}; only `reverted` mutated storage. */
+export type RevertVoucherChargeResult<T extends Channel = Channel> =
+  | { status: "reverted"; previous: Channel; current: T }
+  | { status: "missing" }
+  | {
+      status: "not_revertible";
+      reason: "watermark_mismatch" | "signature_mismatch" | "already_claimed";
+      current: T;
+    }
+  | { status: "conflict" };
+
 /**
  * Returns whether this request uses a facilitator voucher store.
  *
@@ -271,6 +295,71 @@ export async function commitVoucherCharge<T extends Channel = Channel>(
   }
 
   if (updateResult.status !== "updated" || outcome?.status !== "committed") {
+    return { status: "conflict" };
+  }
+
+  return outcome;
+}
+
+/**
+ * Atomically rolls back the tail voucher charge under the storage CAS.
+ *
+ * Tail-only and at-most-once: the stored watermark must still equal the committed
+ * cumulative, the stored signature must still be this voucher's, and onchain claims must
+ * not have passed the pre-charge watermark. Any guard failure leaves the row unchanged.
+ *
+ * @param storage - Durable channel store.
+ * @param channelId - Channel to update.
+ * @param input - Committed tail, pre-charge watermark, voucher signature, and optional map.
+ * @returns CAS outcome.
+ */
+export async function revertVoucherCharge<T extends Channel = Channel>(
+  storage: ChannelStorage<T>,
+  channelId: string,
+  input: RevertVoucherChargeInput<T>,
+): Promise<RevertVoucherChargeResult<T>> {
+  const now = input.now ?? Date.now();
+  let outcome: RevertVoucherChargeResult<T> | undefined;
+
+  const updateResult = await storage.updateChannel(channelId, current => {
+    if (!current) {
+      outcome = { status: "missing" };
+      return current;
+    }
+    if (
+      input.preChargeWatermark < 0n ||
+      input.preChargeWatermark >= input.expectedCommitted ||
+      BigInt(current.chargedCumulativeAmount) !== input.expectedCommitted
+    ) {
+      outcome = { status: "not_revertible", reason: "watermark_mismatch", current };
+      return current;
+    }
+    if (current.signature !== input.signature) {
+      outcome = { status: "not_revertible", reason: "signature_mismatch", current };
+      return current;
+    }
+    if (BigInt(current.totalClaimed) > input.preChargeWatermark) {
+      outcome = { status: "not_revertible", reason: "already_claimed", current };
+      return current;
+    }
+
+    let updatedChannel = {
+      ...current,
+      chargedCumulativeAmount: input.preChargeWatermark.toString(),
+      lastRequestTimestamp: now,
+    } as T;
+    if (input.map) {
+      updatedChannel = input.map(updatedChannel);
+    }
+    outcome = { status: "reverted", previous: current, current: updatedChannel };
+    return updatedChannel;
+  });
+
+  if (outcome?.status === "missing" || outcome?.status === "not_revertible") {
+    return outcome;
+  }
+
+  if (updateResult.status !== "updated" || outcome?.status !== "reverted") {
     return { status: "conflict" };
   }
 

@@ -670,6 +670,54 @@ func TestProcessSettlement(t *testing.T) {
 	}
 }
 
+// A SkipHandler directive (e.g. cooperative refund) has no before-handler
+// settle to echo, so it must settle in every flow, including upfront.
+func TestProcessSettlement_SkipHandlerSettlesInEveryFlow(t *testing.T) {
+	cases := []struct {
+		flow      x402.PaymentFlowName
+		wantPhase x402.SettlePhase
+	}{
+		{flow: x402.PaymentFlowUpfront, wantPhase: x402.SettlePhaseBeforeHandler},
+		{flow: x402.PaymentFlowAuthorization, wantPhase: x402.SettlePhaseAfterHandler},
+		{flow: x402.PaymentFlowEscrow, wantPhase: x402.SettlePhaseAfterHandler},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.flow), func(t *testing.T) {
+			ctx := context.Background()
+			settleCalls := 0
+			server := Newx402HTTPResourceServer(
+				RoutesConfig{},
+				x402.WithFacilitatorClient(&mockFacilitatorClient{
+					settle: func(context.Context, []byte, []byte) (*x402.SettleResponse, error) {
+						settleCalls++
+						return &x402.SettleResponse{Success: true, Transaction: "0xrefund", Network: "eip155:1"}, nil
+					},
+				}),
+				x402.WithSchemeServer("eip155:1", &flowSchemeServer{mockSchemeServer: mockSchemeServer{scheme: "exact"}, flow: tc.flow}),
+			)
+			if err := server.Initialize(ctx); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			var phases []x402.SettlePhase
+			server.OnBeforeSettle(func(c x402.SettleContext) (*x402.BeforeHookResult, error) {
+				phases = append(phases, c.Phase)
+				return nil, nil
+			})
+
+			requirements := types.PaymentRequirements{Scheme: "exact", Network: "eip155:1", Asset: "USDC", Amount: "1000000", PayTo: "0xtest"}
+			payload := types.PaymentPayload{X402Version: 2, Accepted: requirements, Payload: map[string]interface{}{}}
+			result := server.ProcessSettlement(ctx, payload, requirements, nil, nil, nil, nil, server.SkipHandlerSettlePhase(requirements))
+
+			if !result.Success || result.Transaction != "0xrefund" || result.Headers["PAYMENT-RESPONSE"] == "" {
+				t.Fatalf("expected the refund settle receipt, got %+v", result)
+			}
+			if settleCalls != 1 || len(phases) != 1 || phases[0] != tc.wantPhase {
+				t.Fatalf("settle calls = %d, phases = %v, want one %q settle", settleCalls, phases, tc.wantPhase)
+			}
+		})
+	}
+}
+
 func TestProcessSettlement_Failure(t *testing.T) {
 	ctx := context.Background()
 	landedTxHash := "0x" + strings.Repeat("cd", 32)
@@ -857,6 +905,56 @@ func TestProcessSettlement_TerminalMechanismErrorDiscardsTransaction(t *testing.
 	}
 	if decoded.Transaction != "" {
 		t.Errorf("expected empty header transaction, got %q", decoded.Transaction)
+	}
+}
+
+func TestProcessSettlement_BeforeSettleAbortPreservesExtraInPaymentResponse(t *testing.T) {
+	ctx := context.Background()
+	mockClient := &mockFacilitatorClient{}
+	server := Newx402HTTPResourceServer(
+		RoutesConfig{},
+		x402.WithFacilitatorClient(mockClient),
+		x402.WithSchemeServer("eip155:1", &mockSchemeServer{scheme: "exact"}),
+	)
+	server.OnBeforeSettle(func(hookCtx x402.SettleContext) (*x402.BeforeHookResult, error) {
+		return &x402.BeforeHookResult{
+			Abort:   true,
+			Reason:  "charge_not_revertible",
+			Message: "state advanced",
+			Extra: map[string]interface{}{
+				"channelState": map[string]interface{}{"chargedCumulativeAmount": "3000"},
+			},
+		}, nil
+	})
+	_ = server.Initialize(ctx)
+
+	requirements := types.PaymentRequirements{
+		Scheme:  "exact",
+		Network: "eip155:1",
+		Asset:   "USDC",
+		Amount:  "1000000",
+		PayTo:   "0xtest",
+	}
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Accepted:    requirements,
+		Payload:     map[string]interface{}{},
+	}
+
+	result := server.ProcessSettlement(ctx, payload, requirements, nil, nil, nil, nil, x402.SettlePhaseBeforeHandler)
+	if result.Success {
+		t.Fatal("expected settlement failure")
+	}
+	if result.ErrorReason != "charge_not_revertible" {
+		t.Errorf("expected ErrorReason %q, got %q", "charge_not_revertible", result.ErrorReason)
+	}
+	decoded, err := decodePaymentResponseHeader(result.Headers["PAYMENT-RESPONSE"])
+	if err != nil {
+		t.Fatalf("failed to decode PAYMENT-RESPONSE header: %v", err)
+	}
+	channelState, _ := decoded.Extra["channelState"].(map[string]interface{})
+	if channelState["chargedCumulativeAmount"] != "3000" {
+		t.Fatalf("expected extra.channelState.chargedCumulativeAmount=3000 in PAYMENT-RESPONSE, got %#v", decoded.Extra)
 	}
 }
 
@@ -1899,6 +1997,18 @@ func (m *mockSchemeServer) GetAssetDecimals(asset string, network x402.Network) 
 
 func (m *mockSchemeServer) EnhancePaymentRequirements(ctx context.Context, base types.PaymentRequirements, supported types.SupportedKind, extensions []string) (types.PaymentRequirements, error) {
 	return base, nil
+}
+
+// flowSchemeServer is mockSchemeServer with a single configurable payment flow.
+type flowSchemeServer struct {
+	mockSchemeServer
+	flow x402.PaymentFlowName
+}
+
+func (m *flowSchemeServer) PaymentFlows() map[string]x402.PaymentFlowConfig {
+	return map[string]x402.PaymentFlowConfig{
+		x402.SDKDefaultAssetTransferMethod: {Supported: []x402.PaymentFlowName{m.flow}, Default: m.flow},
+	}
 }
 
 // mockEnricherSchemeServer extends mockSchemeServer with PaymentRequiredEnricher

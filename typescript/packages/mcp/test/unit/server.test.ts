@@ -333,6 +333,7 @@ describe("createPaymentWrapper", () => {
         expect.anything(),
         expect.anything(),
         ["before-handler"],
+        expect.objectContaining({ success: true }),
       );
       const dispatcher = mockResourceServer.createPaymentCancellationDispatcher.mock.results[0]
         .value as { cancel: ReturnType<typeof vi.fn> };
@@ -481,6 +482,7 @@ describe("createPaymentWrapper", () => {
         expect.anything(),
         expect.anything(),
         ["before-handler"],
+        expect.objectContaining({ success: true }),
       );
     });
 
@@ -531,6 +533,7 @@ describe("createPaymentWrapper", () => {
         expect.anything(),
         expect.anything(),
         ["before-handler"],
+        expect.objectContaining({ success: true }),
       );
       const dispatcher = mockResourceServer.createPaymentCancellationDispatcher.mock.results[0]
         .value as { cancel: ReturnType<typeof vi.fn> };
@@ -749,7 +752,7 @@ describe("createPaymentWrapper", () => {
       expect(cancel).toHaveBeenCalledTimes(1);
     });
 
-    it("should settle skipHandler under upfront without re-settling when handler is skipped", async () => {
+    it("should settle skipHandler under upfront with before-handler phase without executing the tool", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
       mockResourceServer.verifyPayment.mockResolvedValueOnce({
         isValid: true,
@@ -770,8 +773,16 @@ describe("createPaymentWrapper", () => {
       );
 
       expect(handler).not.toHaveBeenCalled();
-      expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
-      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+      expect(mockResourceServer.settlePayment).toHaveBeenCalledTimes(1);
+      expect(mockResourceServer.settlePayment).toHaveBeenCalledWith(
+        mockPaymentPayload,
+        mockPaymentRequirements,
+        expect.any(Object),
+        expect.any(Object),
+        undefined,
+        "before-handler",
+      );
+      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(mockSettleResponse);
     });
 
     it("should call onAfterSettlement after a successful upfront payment", async () => {
@@ -870,6 +881,7 @@ describe("createPaymentWrapper", () => {
         {},
         expectedContext,
         [],
+        undefined,
       );
       expect(mockResourceServer.settlePayment).toHaveBeenCalledWith(
         mockPaymentPayload,
@@ -1019,6 +1031,42 @@ describe("createPaymentWrapper", () => {
       expect(handler).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toBeDefined();
+    });
+
+    it("should cancel the before-handler charge when onBeforeExecution blocks under upfront", async () => {
+      mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
+      mockResourceServer.settlePayment.mockResolvedValue(mockSettleResponse);
+      const cancelReceipt = { ...mockSettleResponse, transaction: "0xrollback" };
+      const cancel = vi.fn().mockResolvedValue(cancelReceipt);
+      mockResourceServer.createPaymentCancellationDispatcher.mockReturnValue({ cancel });
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+          hooks: { onBeforeExecution: vi.fn().mockResolvedValue(false) },
+        },
+      );
+      const handler = vi.fn();
+
+      const result = await paid(handler)(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(handler).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(mockResourceServer.createPaymentCancellationDispatcher).toHaveBeenCalledWith(
+        mockPaymentPayload,
+        mockPaymentRequirements,
+        expect.anything(),
+        expect.anything(),
+        ["before-handler"],
+        mockSettleResponse,
+      );
+      expect(cancel).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "after_verify_aborted" }),
+      );
+      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(cancelReceipt);
     });
 
     it("should call onAfterExecution hook after tool execution", async () => {

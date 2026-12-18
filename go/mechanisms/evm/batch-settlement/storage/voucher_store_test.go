@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"math/big"
+	"reflect"
 	"testing"
 
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
@@ -10,6 +11,20 @@ import (
 )
 
 const voucherChannelId = "0xabc1230000000000000000000000000000000000000000000000000000000001"
+
+func TestNextRequestTimestamp_StrictlyIncreases(t *testing.T) {
+	cases := []struct{ prev, now, want int64 }{
+		{prev: 0, now: 100, want: 100},
+		{prev: 100, now: 200, want: 200},
+		{prev: 100, now: 100, want: 101},
+		{prev: 100, now: 50, want: 101},
+	}
+	for _, tc := range cases {
+		if got := NextRequestTimestamp(tc.prev, tc.now); got != tc.want {
+			t.Fatalf("NextRequestTimestamp(%d, %d) = %d, want %d", tc.prev, tc.now, got, tc.want)
+		}
+	}
+}
 
 func voucherBaseChannel(overrides *Channel) *Channel {
 	out := &Channel{
@@ -339,6 +354,9 @@ func TestCommitVoucherCharge_ExpectedCharged(t *testing.T) {
 		if got.ChargedCumulativeAmount != "2000" || got.Signature != "0xaaa" {
 			t.Fatalf("row changed: %+v", got)
 		}
+		if !reflect.DeepEqual(result.Current, got) {
+			t.Fatalf("mismatch Current = %+v, want the stored row %+v", result.Current, got)
+		}
 	})
 
 	t.Run("nil skips the check", func(t *testing.T) {
@@ -390,10 +408,198 @@ func TestCommitVoucherCharge_ExpectedCharged(t *testing.T) {
 		if miss.Status != CommitWatermarkMismatch {
 			t.Fatalf("status = %q", miss.Status)
 		}
+		if miss.Current == nil || miss.Current.ChargedCumulativeAmount != "1000" {
+			t.Fatalf("mismatch Current = %+v, want the snapshot it compared", miss.Current)
+		}
 		if got, _ := empty.Get(context.Background(), voucherChannelId); got != nil {
 			t.Fatalf("mismatch created a row: %+v", got)
 		}
 	})
+}
+
+func TestRevertVoucherCharge(t *testing.T) {
+	cases := []struct {
+		name        string
+		seed        *Channel
+		input       func(*RevertVoucherChargeInput[*Channel])
+		wantMissing bool
+		wantReason  RevertNotRevertibleReason
+	}{
+		{name: "reverts the tail charge", seed: voucherBaseChannel(nil)},
+		{name: "claimed exactly to the pre-charge watermark", seed: voucherBaseChannel(&Channel{TotalClaimed: "1500"})},
+		{name: "missing row", wantMissing: true},
+		{name: "negative pre-charge watermark", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.PreChargeWatermark = big.NewInt(-1)
+		}, wantReason: RevertReasonWatermarkMismatch},
+		{name: "zero decrement (pre-charge equals expected)", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.PreChargeWatermark = big.NewInt(2000)
+		}, wantReason: RevertReasonWatermarkMismatch},
+		{name: "pre-charge above expected", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.PreChargeWatermark = big.NewInt(2500)
+		}, wantReason: RevertReasonWatermarkMismatch},
+		{name: "missing expected committed", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.ExpectedCommitted = nil
+		}, wantReason: RevertReasonWatermarkMismatch},
+		{name: "watermark advanced by a later charge", seed: voucherBaseChannel(&Channel{ChargedCumulativeAmount: "2500"}), wantReason: RevertReasonWatermarkMismatch},
+		{name: "corrupt stored watermark", seed: voucherBaseChannel(&Channel{ChargedCumulativeAmount: "not-a-number"}), wantReason: RevertReasonWatermarkMismatch},
+		{name: "signature mismatch", seed: voucherBaseChannel(nil), input: func(in *RevertVoucherChargeInput[*Channel]) {
+			in.Signature = "0xbbb"
+		}, wantReason: RevertReasonSignatureMismatch},
+		{name: "claimed past the pre-charge watermark", seed: voucherBaseChannel(&Channel{TotalClaimed: "1501"}), wantReason: RevertReasonAlreadyClaimed},
+		{name: "corrupt stored totalClaimed", seed: voucherBaseChannel(&Channel{TotalClaimed: "not-a-number"}), wantReason: RevertReasonAlreadyClaimed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryChannelStorage[*Channel]()
+			if tc.seed != nil {
+				if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel { return tc.seed.Clone() }); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+			}
+			input := RevertVoucherChargeInput[*Channel]{
+				ExpectedCommitted:  big.NewInt(2000),
+				PreChargeWatermark: big.NewInt(1500),
+				Signature:          "0xaaa",
+				Now:                9_999,
+			}
+			if tc.input != nil {
+				tc.input(&input)
+			}
+
+			result, err := RevertVoucherCharge(context.Background(), store, voucherChannelId, input)
+			if err != nil {
+				t.Fatalf("RevertVoucherCharge: %v", err)
+			}
+			got, _ := store.Get(context.Background(), voucherChannelId)
+
+			if tc.wantMissing {
+				if _, ok := result.(RevertMissing[*Channel]); !ok {
+					t.Fatalf("result = %#v, want RevertMissing", result)
+				}
+				if got != nil {
+					t.Fatalf("row = %+v, want nil", got)
+				}
+				return
+			}
+			if tc.wantReason != "" {
+				notRevertible, ok := result.(RevertNotRevertible[*Channel])
+				if !ok || notRevertible.Reason != tc.wantReason {
+					t.Fatalf("result = %#v, want not revertible %q", result, tc.wantReason)
+				}
+				if !reflect.DeepEqual(notRevertible.Current, tc.seed) {
+					t.Fatalf("notRevertible.Current = %+v, want %+v", notRevertible.Current, tc.seed)
+				}
+				if !reflect.DeepEqual(got, tc.seed) {
+					t.Fatalf("row changed: %+v, want %+v", got, tc.seed)
+				}
+				return
+			}
+			reverted, ok := result.(RevertReverted[*Channel])
+			if !ok {
+				t.Fatalf("result = %#v, want reverted", result)
+			}
+			if !reflect.DeepEqual(reverted.Previous, tc.seed) {
+				t.Fatalf("Previous = %+v, want %+v", reverted.Previous, tc.seed)
+			}
+			want := tc.seed.Clone()
+			want.ChargedCumulativeAmount = "1500"
+			want.LastRequestTimestamp = 9_999
+			if !reflect.DeepEqual(reverted.Current, want) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("Current = %+v, stored = %+v, want %+v", reverted.Current, got, want)
+			}
+		})
+	}
+}
+
+func TestRevertVoucherCharge_AppliesMapAfterRevert(t *testing.T) {
+	store := NewInMemoryChannelStorage[*Channel]()
+	if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel { return voucherBaseChannel(nil) }); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	result, err := RevertVoucherCharge(context.Background(), store, voucherChannelId, RevertVoucherChargeInput[*Channel]{
+		ExpectedCommitted:  big.NewInt(2000),
+		PreChargeWatermark: big.NewInt(1500),
+		Signature:          "0xaaa",
+		Map: func(channel *Channel) *Channel {
+			cp := *channel
+			cp.SignedMaxClaimable = cp.ChargedCumulativeAmount
+			return &cp
+		},
+	})
+	if err != nil {
+		t.Fatalf("RevertVoucherCharge: %v", err)
+	}
+	reverted, ok := result.(RevertReverted[*Channel])
+	if !ok || reverted.Current.SignedMaxClaimable != "1500" {
+		t.Fatalf("result = %#v, want Map applied to the reverted row", result)
+	}
+	got, _ := store.Get(context.Background(), voucherChannelId)
+	if got.SignedMaxClaimable != "1500" || got.ChargedCumulativeAmount != "1500" {
+		t.Fatalf("stored = %+v", got)
+	}
+}
+
+func TestRevertVoucherCharge_ReplayedCancelIsNotRevertible(t *testing.T) {
+	store := NewInMemoryChannelStorage[*Channel]()
+	if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel { return voucherBaseChannel(nil) }); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	input := RevertVoucherChargeInput[*Channel]{
+		ExpectedCommitted:  big.NewInt(2000),
+		PreChargeWatermark: big.NewInt(1500),
+		Signature:          "0xaaa",
+	}
+	if result, err := RevertVoucherCharge(context.Background(), store, voucherChannelId, input); err != nil {
+		t.Fatalf("first revert: %v", err)
+	} else if _, ok := result.(RevertReverted[*Channel]); !ok {
+		t.Fatalf("first revert = %#v", result)
+	}
+
+	replay, err := RevertVoucherCharge(context.Background(), store, voucherChannelId, input)
+	if err != nil {
+		t.Fatalf("replayed revert: %v", err)
+	}
+	if notRevertible, ok := replay.(RevertNotRevertible[*Channel]); !ok || notRevertible.Reason != RevertReasonWatermarkMismatch {
+		t.Fatalf("replayed revert = %#v, want watermark mismatch", replay)
+	}
+	got, _ := store.Get(context.Background(), voucherChannelId)
+	if got.ChargedCumulativeAmount != "1500" {
+		t.Fatalf("replay moved the watermark to %q", got.ChargedCumulativeAmount)
+	}
+}
+
+// conflictingRevertStore runs the update against a seeded row but reports that
+// the compare-and-write lost the race.
+type conflictingRevertStore struct {
+	*InMemoryChannelStorage[*Channel]
+}
+
+func (s conflictingRevertStore) UpdateChannel(_ context.Context, _ string, update func(*Channel) *Channel) (*ChannelUpdateResult[*Channel], error) {
+	update(voucherBaseChannel(nil))
+	return &ChannelUpdateResult[*Channel]{Channel: voucherBaseChannel(nil), Status: ChannelConflict}, nil
+}
+
+func TestRevertVoucherCharge_ConflictWhenUpdateNotApplied(t *testing.T) {
+	input := RevertVoucherChargeInput[*Channel]{
+		ExpectedCommitted:  big.NewInt(2000),
+		PreChargeWatermark: big.NewInt(1500),
+		Signature:          "0xaaa",
+	}
+	stores := map[string]ChannelStorage[*Channel]{
+		"compare-and-write lost": conflictingRevertStore{NewInMemoryChannelStorage[*Channel]()},
+		"update never ran":       unchangedChargeStore{NewInMemoryChannelStorage[*Channel]()},
+	}
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			result, err := RevertVoucherCharge(context.Background(), store, voucherChannelId, input)
+			if err != nil {
+				t.Fatalf("RevertVoucherCharge: %v", err)
+			}
+			if _, ok := result.(RevertConflict[*Channel]); !ok {
+				t.Fatalf("result = %#v, want conflict", result)
+			}
+		})
+	}
 }
 
 func TestCommitVoucherCharge_CorruptWatermarkIsConflictWithoutWrite(t *testing.T) {

@@ -1,0 +1,18 @@
+kind: added
+body: >-
+  EVM batch-settlement supports the upfront payment flow. Vouchers and deposits
+  settle before the handler, and only refunds or vouchers that cannot be
+  verified locally run /verify. A handler failure rolls back the committed
+  charge, and a deposit's receipt echoes its transaction. The facilitator-managed
+  /settle charges the accepted fixed price, rejects a stale deposit before
+  broadcast, and returns corrective channelState and voucherState on a
+  cumulative mismatch. A managed cancel names its effect with cancelAction
+  (release or rollback), and a rollback needs the server's consent: a
+  CancelCharge signature from the refund authorizer, or the authenticated
+  settle caller when the 402 omits extra.refundAuthorizer. A rollback names the
+  commit it reverts with cancelCommitStamp (the before-handler response's
+  extra.commitStamp), so its consent cannot revert a later recommit of the same
+  voucher. CreatePaymentCancellationDispatcherForSettlement exposes the
+  before-handler receipt to cancel hooks, and an MCP OnBeforeExecution block
+  after an upfront settle rolls the charge back.
+time: 2026-12-16T12:00:00Z

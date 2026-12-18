@@ -129,8 +129,9 @@ export function resolvePaymentFlowPhases(flow: PaymentFlowName): PaymentFlowPhas
  * Resolve the settlement receipt to surface when a resource handler fails
  * after payment was already verified (and possibly settled before the handler).
  *
- * A cancel settle is included only when a before-handler settlement exists; a failed
- * cancel attaches deposit recovery facts in `extra`. Otherwise the before-handler
+ * A cancel settle is included only when a before-handler settlement exists; a successful
+ * cancel echoes the before-handler transaction and amount (see {@link withBeforeHandlerFunds}),
+ * and a failed cancel attaches deposit recovery facts in `extra`. Otherwise the before-handler
  * deposit receipt is echoed, or undefined when there is none.
  *
  * @param cancelSettlement - Result from {@link PaymentCancellationDispatcher.cancel}, if any
@@ -146,13 +147,39 @@ export function resolveFailurePathSettlement(
 ): SettleResponse | undefined {
   if (cancelSettlement && beforeHandlerSettlement) {
     return cancelSettlement.success
-      ? cancelSettlement
+      ? withBeforeHandlerFunds(cancelSettlement, beforeHandlerSettlement)
       : buildFailedCancelReceipt(cancelSettlement, beforeHandlerSettlement, paymentPayload);
   }
   if (beforeHandlerSettlement) {
     return beforeHandlerSettlement.result;
   }
   return undefined;
+}
+
+/**
+ * Returns the successful cancel receipt with the onchain transaction and amount of the
+ * before-handler settle (a deposit) filled in. Funds that moved onchain before the handler stay
+ * moved, so the receipt echoes them. A cancel receipt that already carries a transaction, and
+ * before-handler settles without one (offchain charges), leave it unchanged.
+ *
+ * @param cancelSettlement - Successful cancel settle from the facilitator or scheme
+ * @param beforeHandlerSettlement - Completed before-handler settle
+ * @param beforeHandlerSettlement.result - Settle response from the before-handler settle
+ * @returns The cancel receipt, with transaction and amount filled in when applicable
+ */
+function withBeforeHandlerFunds(
+  cancelSettlement: SettleResponse,
+  beforeHandlerSettlement: { result: SettleResponse },
+): SettleResponse {
+  const before = beforeHandlerSettlement.result;
+  if (!before.transaction || cancelSettlement.transaction) {
+    return cancelSettlement;
+  }
+  return {
+    ...cancelSettlement,
+    transaction: before.transaction,
+    amount: cancelSettlement.amount || before.amount,
+  };
 }
 
 /**

@@ -13,7 +13,11 @@ import {
   recoverChannel,
   updateChannelAfterRefund,
 } from "../../../src/batch-settlement/client/channel";
-import { processCorrectivePaymentRequired } from "../../../src/batch-settlement/client/recovery";
+import {
+  processCorrectivePaymentRequired,
+  processCorrectiveSettleFailure,
+} from "../../../src/batch-settlement/client/recovery";
+import { signVoucher } from "../../../src/batch-settlement/client/voucher";
 import { InMemoryClientChannelStorage } from "../../../src/batch-settlement/client/storage";
 import { _resetSponsoringWarnings } from "../../../src/shared/extensions/gasSponsoring";
 import {
@@ -1569,7 +1573,6 @@ describe("processCorrectivePaymentRequired", () => {
     const config = buildChannelConfig(makeDeps({ signer }), makeRequirements());
     const channelId = computeChannelId(config);
 
-    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
     const signed = await signVoucher(signer, channelId, "1500", NETWORK);
 
     const channelState = {
@@ -1603,7 +1606,6 @@ describe("processCorrectivePaymentRequired", () => {
     const otherSigner = buildSigner(VOUCHER_PRIVATE_KEY);
     const config = buildChannelConfig(makeDeps({ signer }), makeRequirements());
     const channelId = computeChannelId(config);
-    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
     const signed = await signVoucher(otherSigner, channelId, "1500", NETWORK);
 
     const channelState = {
@@ -1652,7 +1654,6 @@ describe("processCorrectivePaymentRequired", () => {
 
     const config = buildChannelConfig(makeDeps({ signer }), makeRequirements());
     const channelId = computeChannelId(config);
-    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
     const signed = await signVoucher(signer, channelId, "2000", NETWORK);
 
     const channelState = {
@@ -1688,6 +1689,174 @@ describe("processCorrectivePaymentRequired", () => {
     } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
 
     expect(result).toEqual({ recovered: true });
+  });
+});
+
+describe("processCorrectiveSettleFailure", () => {
+  function failedSettle(errorReason: string, extra: Record<string, unknown>): SettleResponse {
+    return { success: false, transaction: "", network: NETWORK, errorReason, extra };
+  }
+
+  it("resyncs from voucher proof on a failed upfront settle and asks the client to retry", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 500n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+    const signed = await signVoucher(signer, channelId, "1500", NETWORK);
+
+    const result = await createBatchSettlementClientHooks(deps).onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements,
+      settleResponse: failedSettle(Errors.ErrCumulativeAmountMismatch, {
+        channelState: { chargedCumulativeAmount: "1000" },
+        voucherState: {
+          signedMaxClaimable: signed.maxClaimableAmount,
+          signature: signed.signature,
+        },
+      }),
+    });
+
+    expect(result).toEqual({ recovered: true });
+    expect(await storage.get(channelId.toLowerCase())).toMatchObject({
+      chargedCumulativeAmount: "1000",
+      signedMaxClaimable: "1500",
+      balance: "10000",
+      totalClaimed: "500",
+    });
+  });
+
+  it("resyncs from onchain state when the failed settle carries no voucher proof", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 2500n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+
+    const ok = await processCorrectiveSettleFailure(
+      deps,
+      requirements,
+      failedSettle(Errors.ErrCumulativeAmountBelowClaimed, {}),
+    );
+
+    expect(ok).toBe(true);
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+    expect(await storage.get(channelId.toLowerCase())).toMatchObject({
+      chargedCumulativeAmount: "2500",
+      balance: "10000",
+    });
+  });
+
+  it("resyncs local state on charge_not_revertible without requesting a retry", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 500n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+
+    const result = await createBatchSettlementClientHooks(deps).onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements,
+      settleResponse: failedSettle(Errors.ErrChargeNotRevertible, {
+        channelState: { chargedCumulativeAmount: "3000" },
+        voucherState: {
+          signedMaxClaimable: signed.maxClaimableAmount,
+          signature: signed.signature,
+        },
+      }),
+    });
+
+    expect(result).toBeUndefined();
+    expect(await storage.get(channelId.toLowerCase())).toMatchObject({
+      chargedCumulativeAmount: "3000",
+      signedMaxClaimable: "3000",
+      signature: signed.signature,
+      balance: "10000",
+      totalClaimed: "500",
+    });
+  });
+
+  it("ignores a failed settle with a non-corrective reason", async () => {
+    const readContract = vi.fn();
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+
+    const result = await createBatchSettlementClientHooks(deps).onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements,
+      settleResponse: makeFailedSettle(signer.address, { chargedAmount: "1000" }),
+    });
+
+    expect(result).toBeUndefined();
+    expect(readContract).not.toHaveBeenCalled();
+    expect(await storage.get(channelId.toLowerCase())).toBeUndefined();
+  });
+
+  it("returns false for a successful settle", async () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+
+    const ok = await processCorrectiveSettleFailure(
+      makeDeps({ signer }),
+      makeRequirements(),
+      makeSettle(signer.address, { chargedAmount: "1000" }),
+    );
+
+    expect(ok).toBe(false);
+  });
+
+  it("reconciles a zero-charge voucher cancel receipt without advancing the cumulative", async () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+    const previous = { chargedCumulativeAmount: "1000", balance: "9000", totalClaimed: "0" };
+    await storage.set(channelId.toLowerCase(), previous);
+
+    await createBatchSettlementClientHooks(deps).onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements,
+      settleResponse: makeSettle(signer.address, {
+        channelState: { channelId, chargedCumulativeAmount: "1000" },
+        chargedAmount: "0",
+      }),
+    });
+
+    expect(await storage.get(channelId.toLowerCase())).toEqual(previous);
+  });
+
+  it("keeps the escrowed balance from a zero-charge deposit cancel receipt", async () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements();
+    const config = buildChannelConfig(deps, requirements);
+    const channelId = computeChannelId(config);
+
+    await createBatchSettlementClientHooks(deps).onPaymentResponse!({
+      paymentPayload: makePaymentPayload({
+        type: "deposit",
+        channelConfig: config,
+        voucher: { channelId, maxClaimableAmount: "1000", signature: "0xdead" },
+        deposit: { amount: "10000", authorization: {} },
+      }),
+      requirements,
+      settleResponse: makeSettle(signer.address, {
+        channelState: { channelId, chargedCumulativeAmount: "0" },
+        chargedAmount: "0",
+      }),
+    });
+
+    expect(await storage.get(channelId.toLowerCase())).toEqual({
+      chargedCumulativeAmount: "0",
+      balance: "10000",
+    });
   });
 });
 

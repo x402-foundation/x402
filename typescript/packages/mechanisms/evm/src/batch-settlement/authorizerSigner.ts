@@ -1,5 +1,5 @@
 import type { AuthorizerSigner, BatchSettlementVoucherClaim } from "./types";
-import { claimBatchTypes, refundTypes } from "./constants";
+import { cancelChargeTypes, claimBatchTypes, refundTypes } from "./constants";
 import { computeChannelId, getBatchSettlementEip712Domain } from "./utils";
 import { getEvmChainId } from "../utils";
 
@@ -61,6 +61,41 @@ export async function signRefund(
       channelId,
       nonce: BigInt(nonce),
       amount: BigInt(amount),
+    },
+  });
+}
+
+/**
+ * Signs a `CancelCharge` EIP-712 digest: the server's consent to roll back an `upfront`
+ * charge on a facilitator-managed channel. Offchain-only; never a valid `Refund`.
+ *
+ * @param signer - Authorizer signer holding the `refundAuthorizer` key.
+ * @param channelId - Channel whose tail charge is rolled back.
+ * @param maxClaimableAmount - Signed cumulative ceiling of the voucher that committed the charge.
+ * @param amount - Charge decrement (the fixed price the client accepted).
+ * @param commitStamp - `extra.commitStamp` of the before-handler commit being rolled back.
+ * @param network - CAIP-2 network identifier (e.g. `"eip155:84532"`).
+ * @returns EIP-712 signature over `CancelCharge(channelId, maxClaimableAmount, amount, commitStamp)`.
+ */
+export async function signCancelCharge(
+  signer: AuthorizerSigner,
+  channelId: `0x${string}`,
+  maxClaimableAmount: string,
+  amount: string,
+  commitStamp: string,
+  network: string,
+): Promise<`0x${string}`> {
+  const chainId = getEvmChainId(network);
+
+  return signer.signTypedData({
+    domain: getBatchSettlementEip712Domain(chainId),
+    types: cancelChargeTypes,
+    primaryType: "CancelCharge",
+    message: {
+      channelId,
+      maxClaimableAmount: BigInt(maxClaimableAmount),
+      amount: BigInt(amount),
+      commitStamp: BigInt(commitStamp),
     },
   });
 }

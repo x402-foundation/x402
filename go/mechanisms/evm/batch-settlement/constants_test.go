@@ -112,6 +112,7 @@ func TestErrorCodes(t *testing.T) {
 		ErrChannelBusy,
 		ErrMissingChannel,
 		ErrChargeExceedsSignedCumulative,
+		ErrChargeNotRevertible,
 		ErrRefundNoBalance,
 		ErrRefundAmountInvalid,
 		ErrRefundAmountExceedsBalance,

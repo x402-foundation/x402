@@ -69,6 +69,9 @@ export type BatchSettlementAssetTransferMethod = "eip3009" | "permit2";
 /** Voucher-management mode named on the wire (`extra.voucherManager`). */
 export type BatchSettlementVoucherManager = "server" | "facilitator";
 
+/** Payment flow named on the wire (`extra.paymentFlow`). `"upfront"` is fixed-price only. */
+export type BatchSettlementPaymentFlow = "authorization" | "upfront";
+
 export type BatchSettlementDepositAuthorization =
   | {
       erc3009Authorization: BatchSettlementErc3009Authorization;
@@ -139,6 +142,8 @@ export type BatchSettlementPaymentRequirementsExtra = {
   assetTransferMethod?: BatchSettlementAssetTransferMethod;
   /** Who manages vouchers for this 402. Omitted means `"server"`. */
   voucherManager?: BatchSettlementVoucherManager;
+  /** Payment flow for this 402. Omitted means `"authorization"`. */
+  paymentFlow?: BatchSettlementPaymentFlow;
   /** Address that consents to cooperative refunds. See spec "Refund authorizer". */
   refundAuthorizer?: `0x${string}`;
   channelState?: BatchSettlementChannelStateExtra;
@@ -154,6 +159,8 @@ export type BatchSettlementPaymentResponseExtra = {
   chargedAmount?: string;
   chargeCount?: number;
   voucherState?: BatchSettlementVoucherStateExtra;
+  /** Facilitator-managed `upfront` only: identifies the committed charge a cancel rollback targets. */
+  commitStamp?: string;
 };
 
 export type BatchSettlementClaimPayload = {
@@ -168,15 +175,29 @@ export type BatchSettlementSettlePayload = {
   token: `0x${string}`;
 };
 
-export type BatchSettlementEnrichedDepositPayload = BatchSettlementDepositPayload & {
-  pendingId?: string;
+/**
+ * Server-authored cancel action on a facilitator-managed cancel settle. An absent
+ * `cancelAction` is `"release"`. `"rollback"` undoes an `upfront` charge.
+ */
+export type BatchSettlementCancelAction = "release" | "rollback";
+
+/** Server-authored cancel fields of a `/settle` payload; never supplied by the client. */
+export type BatchSettlementCancelFields = {
   cancel?: boolean;
+  cancelAction?: BatchSettlementCancelAction;
+  cancelAuthorizerSignature?: `0x${string}`;
+  cancelCommitStamp?: string;
 };
 
-export type BatchSettlementEnrichedVoucherPayload = BatchSettlementVoucherPayload & {
-  pendingId?: string;
-  cancel?: boolean;
-};
+export type BatchSettlementEnrichedDepositPayload = BatchSettlementDepositPayload &
+  BatchSettlementCancelFields & {
+    pendingId?: string;
+  };
+
+export type BatchSettlementEnrichedVoucherPayload = BatchSettlementVoucherPayload &
+  BatchSettlementCancelFields & {
+    pendingId?: string;
+  };
 
 export type BatchSettlementEnrichedRefundPayload = BatchSettlementRefundPayload & {
   amount: string;

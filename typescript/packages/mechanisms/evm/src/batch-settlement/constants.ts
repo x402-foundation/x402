@@ -68,6 +68,22 @@ export const refundTypes = {
   ],
 } as const;
 
+/**
+ * EIP-712 types for the server's consent to roll back an `upfront` charge on a
+ * facilitator-managed channel. Offchain-only and a distinct primary type from `Refund`, so a
+ * cancel signature is never a valid refund. `commitStamp` is the `extra.commitStamp` of the
+ * commit being rolled back, so the signature cannot roll back a later commit of the same voucher.
+ * `CancelCharge(bytes32 channelId, uint256 maxClaimableAmount, uint128 amount, uint64 commitStamp)`
+ */
+export const cancelChargeTypes = {
+  CancelCharge: [
+    { name: "channelId", type: "bytes32" },
+    { name: "maxClaimableAmount", type: "uint256" },
+    { name: "amount", type: "uint128" },
+    { name: "commitStamp", type: "uint64" },
+  ],
+} as const;
+
 /** EIP-712 type definitions for a receiver-authorizer claim batch (nested ClaimEntry). */
 export const claimBatchTypes = {
   ClaimBatch: [{ name: "claims", type: "ClaimEntry[]" }],

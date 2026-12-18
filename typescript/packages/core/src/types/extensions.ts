@@ -43,6 +43,7 @@ export interface ResourceServerExtensionHooks {
     | void
     | { abort: true; reason: string; message?: string }
     | { skip: true; result: VerifyResponse }
+    | { requireVerify: true }
   >;
   onAfterVerify?: (
     declaration: unknown,

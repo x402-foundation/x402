@@ -7,10 +7,19 @@ import {
   isBatchSettlementRefundPayload,
   isBatchSettlementVoucherPayload,
 } from "../types";
-import type { BatchSettlementVoucherClaim } from "../types";
+import type {
+  BatchSettlementDepositPayload,
+  BatchSettlementVoucherClaim,
+  BatchSettlementVoucherPayload,
+} from "../types";
 import { computeChannelId } from "../utils";
 import * as Errors from "../errors";
-import { channelStateExtra, commitVoucherCharge, paymentResponseExtra } from "../voucherStore";
+import {
+  channelStateExtra,
+  commitVoucherCharge,
+  paymentResponseExtra,
+  revertVoucherCharge,
+} from "../voucherStore";
 import type { AuthorizerSigner } from "../types";
 import type { BatchSettlementEvmScheme } from "./scheme";
 import type { Channel } from "./storage";
@@ -22,7 +31,7 @@ import {
   readChannelStateExtra,
   readExtraNumber,
 } from "./utils";
-import { mirrorWithdrawRequestedAt } from "./verify";
+import { isNonNegativeIntegerString, mirrorWithdrawRequestedAt } from "./verify";
 
 type AdmissionHold = "self" | "other" | "none";
 
@@ -66,6 +75,7 @@ async function inspectAdmission(
  * the middleware responds without an onchain settle. The increment is pinned to the
  * watermark recorded at verify. Refund and deposit payloads
  * fall through to facilitator settlement; their durable rows update in `afterSettle`.
+ * A `cancel` settle rolls back an `upfront` voucher or deposit charge locally.
  *
  * @param scheme - Owning `BatchSettlementEvmScheme` instance for storage access.
  * @param ctx - Settle lifecycle context (payload and requirements).
@@ -75,12 +85,21 @@ export async function handleBeforeSettle(
   scheme: BatchSettlementEvmScheme,
   ctx: SettleContext,
 ): Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: SettleResponse }
+  | void
+  | { abort: true; reason: string; message?: string; extra?: Record<string, unknown> }
+  | { skip: true; result: SettleResponse }
 > {
   const { paymentPayload, requirements } = ctx;
 
   const raw = paymentPayload.payload;
   const storage = scheme.getStorage();
+
+  if (ctx.phase === "cancel") {
+    if (!isBatchSettlementVoucherPayload(raw) && !isBatchSettlementDepositPayload(raw)) {
+      return;
+    }
+    return revertBeforeHandlerCharge(scheme, ctx, raw);
+  }
 
   if (!isBatchSettlementVoucherPayload(raw)) {
     return;
@@ -191,6 +210,90 @@ export async function handleBeforeSettle(
       extra: skipExtra,
     },
   };
+}
+
+/**
+ * Rolls back the `upfront` charge this payload committed before the handler.
+ *
+ * The decrement is the fixed price the client accepted, read from `paymentPayload.accepted.amount`.
+ * This is the server's own local rollback (a cancel settle only exists after `settleOnCancel`
+ * planned it), so the payload is not an external caller's. A deposit's onchain escrow stays; the
+ * resource server fills the deposit transaction and amount into the receipt from the
+ * before-handler settle.
+ *
+ * @param scheme - Owning scheme for storage and request-context access.
+ * @param ctx - Cancel-phase settle context.
+ * @param raw - Voucher or deposit payload whose charge is rolled back.
+ * @returns `skip` with the cancel receipt, or `abort` when the charge is no longer the tail.
+ */
+async function revertBeforeHandlerCharge(
+  scheme: BatchSettlementEvmScheme,
+  ctx: SettleContext,
+  raw: BatchSettlementVoucherPayload | BatchSettlementDepositPayload,
+): Promise<
+  | { abort: true; reason: string; message: string; extra?: Record<string, unknown> }
+  | { skip: true; result: SettleResponse }
+> {
+  const { paymentPayload, requirements } = ctx;
+  scheme.takeRequestContext(paymentPayload);
+  const notRevertible = {
+    abort: true as const,
+    reason: Errors.ErrChargeNotRevertible,
+    message: "Committed voucher charge can no longer be reverted",
+  };
+  if (
+    !isNonNegativeIntegerString(raw.voucher.maxClaimableAmount) ||
+    !isNonNegativeIntegerString(paymentPayload.accepted.amount)
+  ) {
+    return notRevertible;
+  }
+
+  const expectedCommitted = BigInt(raw.voucher.maxClaimableAmount);
+  const decrement = BigInt(paymentPayload.accepted.amount);
+  const outcome = await revertVoucherCharge(scheme.getStorage(), raw.voucher.channelId, {
+    expectedCommitted,
+    preChargeWatermark: expectedCommitted - decrement,
+    signature: raw.voucher.signature,
+  });
+
+  switch (outcome.status) {
+    case "reverted":
+      return {
+        skip: true,
+        result: {
+          success: true,
+          payer: outcome.previous.channelConfig.payer.toLowerCase() as `0x${string}`,
+          transaction: "",
+          network: requirements.network,
+          amount: "",
+          extra: paymentResponseExtra({
+            channelState: channelStateExtra(
+              outcome.current,
+              outcome.current.chargedCumulativeAmount,
+            ),
+            chargedAmount: "0",
+          }),
+        },
+      };
+    case "not_revertible":
+      return {
+        ...notRevertible,
+        extra: {
+          channelState: channelStateExtra(outcome.current, outcome.current.chargedCumulativeAmount),
+          voucherState: {
+            signedMaxClaimable: outcome.current.signedMaxClaimable,
+            signature: outcome.current.signature,
+          },
+        },
+      };
+    case "missing":
+    case "conflict":
+      return notRevertible;
+    default: {
+      const _exhaustive: never = outcome;
+      return _exhaustive;
+    }
+  }
 }
 
 /**
@@ -360,7 +463,8 @@ export async function handleAfterSettle(
   ctx: SettleResultContext,
 ): Promise<void> {
   const { paymentPayload, requirements, result } = ctx;
-  if (!result.success) {
+  // A cancel settle already rolled the charge back in `beforeSettle`; re-applying a deposit would re-charge it.
+  if (!result.success || ctx.phase === "cancel") {
     return;
   }
 
@@ -455,12 +559,40 @@ export async function handleAfterSettle(
     const recovered = requestContext?.channelSnapshot;
     const verifyStartedAt = requestContext?.verifyStartedAt;
     let missingRow = false;
+    let watermarkMismatch = false;
     let abortReason: string | undefined;
     let abortMessage: string | undefined;
     try {
       const snapshot = parseRefundSettlementSnapshot(ex);
       const updateResult = await storage.updateChannel(channelId, current => {
-        const existing = current ?? (hold === "self" ? recovered : undefined);
+        let existing = current ?? (hold === "self" ? recovered : undefined);
+        // A first `upfront` deposit skipped `/verify`, so the settled onchain state is the baseline.
+        if (
+          !current &&
+          !recovered &&
+          ctx.phase === "before-handler" &&
+          snapshot?.balance !== undefined
+        ) {
+          const totalClaimed = snapshot.totalClaimed ?? "0";
+          if (BigInt(signedMaxClaimable) !== BigInt(totalClaimed) + BigInt(requirements.amount)) {
+            watermarkMismatch = true;
+            return current;
+          }
+          existing = {
+            channelId,
+            channelConfig: config,
+            network: requirements.network,
+            chargedCumulativeAmount: totalClaimed,
+            signedMaxClaimable,
+            signature: raw.voucher.signature,
+            balance: snapshot.balance,
+            totalClaimed,
+            withdrawRequestedAt: snapshot.withdrawRequestedAt ?? 0,
+            refundNonce: snapshot.refundNonce ?? 0,
+            onchainSyncedAt: now,
+            lastRequestTimestamp: now,
+          };
+        }
         if (!existing) {
           missingRow = missingRow || current === undefined;
           return current;
@@ -504,7 +636,11 @@ export async function handleAfterSettle(
         case "unchanged":
         case "conflict":
         case "deleted":
-          abortReason = missingRow ? Errors.ErrMissingChannel : Errors.ErrChannelBusy;
+          abortReason = watermarkMismatch
+            ? Errors.ErrCumulativeAmountMismatch
+            : missingRow
+              ? Errors.ErrMissingChannel
+              : Errors.ErrChannelBusy;
           break;
         default: {
           const exhaustive: never = updateResult.status;
@@ -576,6 +712,10 @@ export async function handleEnrichSettlementResponse(
 ): Promise<Record<string, unknown> | void> {
   const raw = ctx.paymentPayload.payload;
   if (isBatchSettlementVoucherPayload(raw)) {
+    return;
+  }
+
+  if (ctx.phase === "cancel") {
     return;
   }
 

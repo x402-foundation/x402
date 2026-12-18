@@ -7,7 +7,12 @@ import type {
   VerifyResultContext,
 } from "@x402/core/server";
 import type { Network, PaymentRequirements, SchemePaymentRequiredContext } from "@x402/core/types";
-import { isBatchSettlementPayload, isBatchSettlementRefundPayload } from "../types";
+import {
+  isBatchSettlementDepositPayload,
+  isBatchSettlementPayload,
+  isBatchSettlementRefundPayload,
+  isBatchSettlementVoucherPayload,
+} from "../types";
 import type {
   BatchSettlementChannelStateExtra,
   BatchSettlementPayload,
@@ -15,12 +20,15 @@ import type {
 } from "../types";
 import { BATCH_SETTLEMENT_SCHEME } from "../constants";
 import * as Errors from "../errors";
+import { signCancelCharge } from "../authorizerSigner";
+import { isCanonicalCommitStamp, isUpfrontPaymentFlow } from "../utils";
 import { requestContextTtlMs } from "../voucherStore";
 import type { Channel } from "./storage";
 import {
   abortIfBelowMinDeposit,
   abortIfChannelUnbound,
   abortIfUnexpectedServerAuthoredSettleFields,
+  planCancel,
   skipHandlerForRefund,
   verificationStateUnavailable,
   withdrawalPendingAbort,
@@ -41,16 +49,18 @@ type ManagedChannelState = Pick<
 >;
 
 /**
- * Pass-through verify: min-deposit + channel-id binding only.
+ * Pass-through verify: min-deposit + channel-id binding only. Under `upfront`, a refund
+ * still needs `/verify` for its channel snapshot and `skipHandler`.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Verify lifecycle context.
- * @returns Abort on binding/min-deposit failure; otherwise continue to facilitator `/verify`.
+ * @returns Abort on binding/min-deposit failure; `requireVerify` for an `upfront` refund;
+ *   otherwise continue as the payment flow dictates.
  */
 export async function handleManagedBeforeVerify(
   scheme: BatchSettlementEvmScheme,
   ctx: VerifyContext,
-): Promise<void | { abort: true; reason: string; message?: string }> {
+): Promise<void | { abort: true; reason: string; message?: string } | { requireVerify: true }> {
   const { paymentPayload, requirements } = ctx;
   const raw = paymentPayload.payload;
   if (!isBatchSettlementPayload(raw)) {
@@ -67,7 +77,14 @@ export async function handleManagedBeforeVerify(
     return minDepositAbort;
   }
 
-  return abortIfChannelUnbound(raw, requirements.network);
+  const bindAbort = abortIfChannelUnbound(raw, requirements.network);
+  if (bindAbort) {
+    return bindAbort;
+  }
+
+  if (isUpfrontPaymentFlow(requirements.extra) && isBatchSettlementRefundPayload(raw)) {
+    return { requireVerify: true };
+  }
 }
 
 /**
@@ -221,51 +238,118 @@ export async function handleManagedSettleFailure(
 }
 
 /**
- * Settles a cancel so the facilitator can drop the admission lock.
- * Enrichment stamps `cancel: true`; the facilitator must not charge, deposit,
- * or refund.
+ * Settles a cancel as `planCancel` selects, and records the plan so the cancel settle payload
+ * follows it. `release` lets the facilitator drop the admission lock; `rollback` (after an
+ * `upfront` before-handler settle, where there is no lock) has it roll back the committed
+ * charge. The facilitator must not charge, deposit, or refund.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Cancellation context from the resource server.
- * @returns Zero-amount requirements for batch-settlement payloads; void otherwise.
+ * @returns Zero-amount requirements when a cancel settle is needed; void otherwise.
  */
 export function handleManagedSettleOnCancel(
   scheme: BatchSettlementEvmScheme,
   ctx: VerifiedPaymentCanceledContext,
 ): PaymentRequirements | void {
-  if (
-    ctx.reason !== "handler_failed" &&
-    ctx.reason !== "handler_threw" &&
-    ctx.reason !== "after_verify_aborted" &&
-    ctx.reason !== "settlement_preflight_failed"
-  ) {
-    return;
-  }
-  if (!isBatchSettlementPayload(ctx.paymentPayload.payload)) {
-    return;
-  }
-
-  const requestContext = scheme.readRequestContext(ctx.paymentPayload);
-  if (!requestContext?.pendingId) {
-    const verifiedPendingId = readPendingId(ctx.verifyResult?.extra);
-    if (!verifiedPendingId) {
-      scheme.takeRequestContext(ctx.paymentPayload);
+  const plan = planCancel(ctx);
+  const ttlMs = requestContextTtlMs(ctx.requirements.maxTimeoutSeconds);
+  switch (plan.kind) {
+    case "none":
       return;
+    case "rollback": {
+      const cancelCommitStamp = ctx.beforeHandlerSettlement?.extra?.commitStamp;
+      if (!isCanonicalCommitStamp(cancelCommitStamp)) {
+        scheme.takeRequestContext(ctx.paymentPayload);
+        throw new Error("upfront cancel rollback requires the before-handler commitStamp");
+      }
+      scheme.mergeRequestContext(
+        ctx.paymentPayload,
+        { cancelPlan: plan, cancelCommitStamp },
+        ttlMs,
+      );
+      return { ...ctx.requirements, amount: "0" };
     }
-    scheme.mergeRequestContext(
-      ctx.paymentPayload,
-      { pendingId: verifiedPendingId },
-      requestContextTtlMs(ctx.requirements.maxTimeoutSeconds),
-    );
+    case "release": {
+      const pendingId =
+        scheme.readRequestContext(ctx.paymentPayload)?.pendingId ??
+        readPendingId(ctx.verifyResult?.extra);
+      if (!pendingId) {
+        scheme.takeRequestContext(ctx.paymentPayload);
+        return;
+      }
+      scheme.mergeRequestContext(ctx.paymentPayload, { pendingId, cancelPlan: plan }, ttlMs);
+      return { ...ctx.requirements, amount: "0" };
+    }
+    default: {
+      const _exhaustive: never = plan;
+      return _exhaustive;
+    }
   }
-
-  return { ...ctx.requirements, amount: "0" };
 }
 
 /**
- * Echoes verify `pendingId` onto `/settle` and completes a managed refund.
- * Cancel stamps `cancel: true` so the facilitator only releases the lock.
- * Never sets `claimAuthorizerSignature`.
+ * Builds the cancel settle payload fields from the plan `settleOnCancel` recorded. `release`
+ * carries the `pendingId`; `rollback` carries the server's `CancelCharge` consent when it owns a
+ * refund authorizer key (otherwise the facilitator authenticates the caller). A missing plan is
+ * an error.
+ *
+ * @param scheme - Owning scheme.
+ * @param ctx - Cancel-phase settle context.
+ * @returns Server-authored cancel fields.
+ */
+async function managedCancelFields(
+  scheme: BatchSettlementEvmScheme,
+  ctx: SettleContext,
+): Promise<Record<string, unknown>> {
+  const requestContext = scheme.readRequestContext(ctx.paymentPayload);
+  const plan = requestContext?.cancelPlan;
+  if (!plan) {
+    throw new Error("missing cancel plan for cancel settle");
+  }
+  switch (plan.kind) {
+    case "release": {
+      if (!requestContext?.pendingId) {
+        throw new Error("cancel release requires a pendingId");
+      }
+      return { cancel: true, cancelAction: "release", pendingId: requestContext.pendingId };
+    }
+    case "rollback": {
+      const cancelCommitStamp = requestContext?.cancelCommitStamp;
+      if (!isCanonicalCommitStamp(cancelCommitStamp)) {
+        throw new Error("cancel rollback requires a commitStamp");
+      }
+      const fields = { cancel: true, cancelAction: "rollback", cancelCommitStamp };
+      const signer = scheme.getRefundAuthorizerSigner();
+      const raw = ctx.paymentPayload.payload;
+      if (
+        !signer ||
+        !(isBatchSettlementVoucherPayload(raw) || isBatchSettlementDepositPayload(raw))
+      ) {
+        return fields;
+      }
+      // The decrement is the fixed price the facilitator matched against this server's own 402.
+      const cancelAuthorizerSignature = await signCancelCharge(
+        signer,
+        raw.voucher.channelId,
+        raw.voucher.maxClaimableAmount,
+        ctx.paymentPayload.accepted.amount,
+        cancelCommitStamp,
+        ctx.requirements.network,
+      );
+      return { ...fields, cancelAuthorizerSignature };
+    }
+    case "none":
+      throw new Error("missing cancel plan for cancel settle");
+    default: {
+      const _exhaustive: never = plan;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Echoes verify `pendingId` onto `/settle` and completes a managed refund. A cancel follows
+ * the recorded `CancelPlan`. Never sets `claimAuthorizerSignature`.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Settlement context.
@@ -285,7 +369,7 @@ export async function handleManagedEnrichSettlementPayload(
   const pendingFields = pendingId ? { pendingId } : {};
 
   if (ctx.phase === "cancel") {
-    return { ...pendingFields, cancel: true };
+    return managedCancelFields(scheme, ctx);
   }
 
   if (isBatchSettlementRefundPayload(raw)) {
@@ -330,7 +414,9 @@ export async function handleManagedAfterSettle(
 
 /**
  * Not read on the hot path.
- * Cancel settles leave the replica watermark unchanged, so this is a no-op.
+ * A cancel settle moves the replica only when it rolled back an `upfront` charge: the
+ * watermark then drops to the facilitator's reverted `chargedCumulativeAmount`. Other
+ * cancel settles leave the replica unchanged.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Post-settle context.
@@ -340,7 +426,7 @@ async function upsertReplicaAfterSettle(
   ctx: SettleResultContext,
 ): Promise<void> {
   const { paymentPayload, result } = ctx;
-  if (!result.success || ctx.phase === "cancel") {
+  if (!result.success) {
     return;
   }
 
@@ -352,6 +438,30 @@ async function upsertReplicaAfterSettle(
   const storage = scheme.getStorage();
   const channelId = raw.voucher.channelId;
   const isRefund = isBatchSettlementRefundPayload(raw);
+
+  if (ctx.phase === "cancel") {
+    const reverted = parseManagedChannelState(readChannelStateExtra(result.extra));
+    if (!isUpfrontPaymentFlow(ctx.requirements.extra) || isRefund || !reverted) {
+      return;
+    }
+    const state = toChannelView(raw, reverted, ctx.requirements.network);
+    await storage.updateChannel(channelId, current => {
+      // The replica yields to any writer that moved past this charge since it was committed;
+      // the facilitator's response is authoritative on the next request.
+      if (
+        current &&
+        (current.signature !== state.signature ||
+          current.chargedCumulativeAmount !== state.signedMaxClaimable)
+      ) {
+        return current;
+      }
+      return {
+        ...state,
+        network: state.network || current?.network,
+      };
+    });
+    return;
+  }
   const replicaState = managedReplicaState(scheme, ctx, isRefund);
   if (!replicaState) {
     return;

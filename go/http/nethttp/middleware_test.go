@@ -1467,6 +1467,97 @@ func TestPaymentMiddlewareFromHTTPServer_SettlesVerifiedPayment(t *testing.T) {
 	}
 }
 
+// upfrontSchemeServer is mockSchemeServer restricted to the upfront payment flow.
+type upfrontSchemeServer struct {
+	mockSchemeServer
+}
+
+func (m *upfrontSchemeServer) PaymentFlows() map[string]x402.PaymentFlowConfig {
+	upfront := x402.PaymentFlowConfig{
+		Supported: []x402.PaymentFlowName{x402.PaymentFlowUpfront},
+		Default:   x402.PaymentFlowUpfront,
+	}
+	return map[string]x402.PaymentFlowConfig{x402.SDKDefaultAssetTransferMethod: upfront}
+}
+
+func TestPaymentMiddleware_SkipHandlerUnderUpfrontSettlesBeforeHandler(t *testing.T) {
+	verifyCalls := 0
+	settleCalls := 0
+	mockClient := &mockFacilitatorClient{
+		verifyFunc: func(context.Context, []byte, []byte) (*x402.VerifyResponse, error) {
+			verifyCalls++
+			return &x402.VerifyResponse{IsValid: true, Payer: "0xpayer"}, nil
+		},
+		settleFunc: func(context.Context, []byte, []byte) (*x402.SettleResponse, error) {
+			settleCalls++
+			return &x402.SettleResponse{Success: true, Transaction: "0xrefund", Network: "eip155:1", Payer: "0xpayer"}, nil
+		},
+		supportedFunc: defaultSupportedFunc(),
+	}
+	resourceServer := x402.Newx402ResourceServer(x402.WithFacilitatorClient(mockClient))
+	resourceServer.Register("eip155:1", &upfrontSchemeServer{mockSchemeServer{scheme: "exact"}})
+	resourceServer.OnBeforeVerify(func(x402.VerifyContext) (*x402.BeforeHookResult, error) {
+		return &x402.BeforeHookResult{RequireVerify: true}, nil
+	})
+	resourceServer.OnAfterVerify(func(x402.VerifyResultContext) (*x402.AfterVerifyResult, error) {
+		return &x402.AfterVerifyResult{
+			SkipHandler: true,
+			Response:    &x402.SkipHandlerDirective{Body: map[string]any{"refunded": true}},
+		}, nil
+	})
+	var settlePhases []x402.SettlePhase
+	resourceServer.OnBeforeSettle(func(c x402.SettleContext) (*x402.BeforeHookResult, error) {
+		settlePhases = append(settlePhases, c.Phase)
+		return nil, nil
+	})
+
+	routes := x402http.RoutesConfig{
+		"POST /api": x402http.RouteConfig{
+			Accepts: x402http.PaymentOptions{{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"}},
+		},
+	}
+	httpServer := x402http.Wrappedx402HTTPResourceServer(routes, resourceServer)
+	handlerCalled := false
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerCalled = true
+		w.WriteHeader(http.StatusOK)
+	})
+	wrapped := PaymentMiddlewareFromHTTPServer(httpServer, WithSyncFacilitatorOnStart(true), WithTimeout(5*time.Second))(handler)
+
+	payloadJSON, _ := json.Marshal(x402.PaymentPayload{
+		X402Version: 2,
+		Payload:     map[string]any{"sig": "test"},
+		Accepted: x402.PaymentRequirements{
+			Scheme: "exact", Network: "eip155:1", Asset: "USDC", Amount: "1000000", PayTo: "0xtest",
+			MaxTimeoutSeconds: 300, Extra: map[string]any{"paymentFlow": "upfront"},
+		},
+	})
+	req := httptest.NewRequest("POST", "/api", nil)
+	req.Header.Set("PAYMENT-SIGNATURE", base64.StdEncoding.EncodeToString(payloadJSON))
+	req.Host = "example.com"
+	w := httptest.NewRecorder()
+	wrapped.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if handlerCalled {
+		t.Fatal("resource handler must not run for a SkipHandler directive")
+	}
+	if !strings.Contains(w.Body.String(), `"refunded":true`) {
+		t.Fatalf("expected the skip body, got %s", w.Body.String())
+	}
+	if verifyCalls != 1 {
+		t.Fatalf("facilitator verify calls = %d, want 1", verifyCalls)
+	}
+	if settleCalls != 1 || len(settlePhases) != 1 || settlePhases[0] != x402.SettlePhaseBeforeHandler {
+		t.Fatalf("settle calls = %d, phases = %v, want one before-handler settle", settleCalls, settlePhases)
+	}
+	if w.Header().Get("PAYMENT-RESPONSE") == "" {
+		t.Fatal("expected PAYMENT-RESPONSE for the refund settle")
+	}
+}
+
 // ============================================================================
 // Bazaar Extension Validation Tests
 // ============================================================================

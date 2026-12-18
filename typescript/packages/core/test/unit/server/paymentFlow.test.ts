@@ -227,6 +227,56 @@ describe("payment flows", () => {
       ).toEqual(cancelSettlement);
     });
 
+    it("fills transaction and amount of a successful cancel from the before-handler deposit", () => {
+      const cancelSettlement = buildSettleResponse({
+        success: true,
+        amount: "",
+        transaction: "",
+        network,
+        extra: { chargedAmount: "0" },
+      });
+      const beforeHandlerSettlement = {
+        result: buildSettleResponse({
+          success: true,
+          amount: "100000",
+          transaction: "0xdeposit",
+          network,
+        }),
+      };
+
+      expect(
+        resolveFailurePathSettlement(
+          cancelSettlement,
+          beforeHandlerSettlement,
+          buildPaymentPayload(),
+        ),
+      ).toEqual({
+        ...cancelSettlement,
+        transaction: "0xdeposit",
+        amount: "100000",
+      });
+    });
+
+    it("leaves a successful cancel unchanged when the before-handler settle has no transaction", () => {
+      const cancelSettlement = buildSettleResponse({
+        success: true,
+        amount: "",
+        transaction: "",
+        network,
+      });
+      const beforeHandlerSettlement = {
+        result: buildSettleResponse({ success: true, amount: "", transaction: "", network }),
+      };
+
+      expect(
+        resolveFailurePathSettlement(
+          cancelSettlement,
+          beforeHandlerSettlement,
+          buildPaymentPayload(),
+        ),
+      ).toEqual(cancelSettlement);
+    });
+
     it("builds failed cancel receipt with deposit recovery extra", () => {
       const cancelSettlement = buildSettleResponse({
         success: false,

@@ -38,6 +38,9 @@ const (
 	defaultPort = "4021"
 	maxPrice    = "$0.01"
 
+	// upfrontPrice is the fixed per-request price on the EVM-only upfront route.
+	upfrontPrice = "$0.001"
+
 	evmNetwork = x402.Network("eip155:84532")
 	svmNetwork = x402.Network("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1")
 )
@@ -82,6 +85,7 @@ func main() {
 		svmManager            *batchsvmserver.BatchChannelManager
 		schemes               []nethttpmw.SchemeConfig
 		accepts               x402http.PaymentOptions
+		upfrontAccepts        x402http.PaymentOptions
 		svmReceiverAuthorizer svm.ReceiverAuthorizerSigner
 		svmOperator           svm.ReceiverAuthorizerSigner
 	)
@@ -174,6 +178,15 @@ func main() {
 			Network: evmNetwork,
 			PayTo:   evmAddress,
 		})
+		upfrontAccepts = x402http.PaymentOptions{{
+			Scheme:  evmbatch.SchemeBatched,
+			Price:   upfrontPrice,
+			Network: evmNetwork,
+			PayTo:   evmAddress,
+			Extra: map[string]interface{}{
+				"paymentFlow": string(x402.PaymentFlowUpfront),
+			},
+		}}
 	}
 
 	if svmAddress != "" {
@@ -253,6 +266,16 @@ func main() {
 			MimeType:    "application/json",
 		},
 	}
+	// EVM only: upfront commits the charge before the handler runs and is
+	// fixed-price, so the handler cannot bill less than upfrontPrice. The charge
+	// is rolled back if the handler fails.
+	if len(upfrontAccepts) > 0 {
+		routes["GET /weather-upfront"] = x402http.RouteConfig{
+			Accepts:     upfrontAccepts,
+			Description: "Weather data (fixed price, charged upfront)",
+			MimeType:    "application/json",
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /weather", func(w http.ResponseWriter, r *http.Request) {
@@ -267,6 +290,16 @@ func main() {
 			}
 		}
 
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"report": map[string]any{
+				"weather":     "sunny",
+				"temperature": 70,
+			},
+		})
+	})
+
+	mux.HandleFunc("GET /weather-upfront", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"report": map[string]any{
@@ -314,6 +347,9 @@ func main() {
 
 	fmt.Printf("Batch-settlement server listening at http://localhost:%s\n", port)
 	fmt.Printf("  GET /weather (%s)\n", strings.Join(enabled, ", "))
+	if len(upfrontAccepts) > 0 {
+		fmt.Printf("  GET /weather-upfront (EVM, fixed %s, upfront flow)\n", upfrontPrice)
+	}
 	if evmAddress != "" && evmAddressPattern.MatchString(evmAddress) {
 		switch {
 		case voucherStoreMode == batchedserver.VoucherStoreModeFacilitator:
