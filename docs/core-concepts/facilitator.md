@@ -69,9 +69,15 @@ When the facilitator's own native balance (e.g. ETH on EVM networks) is too low 
 
 Clients **should not re-sign the payment** when they receive this error. Retrying later (once the facilitator has been topped up) or switching to a different facilitator may succeed.
 
-#### Improved gas shortfall detection (Go)
+#### Detecting a shortfall behind an ambiguous failure
 
-The Go SDK's exact EVM facilitator can detect a relayer gas shortfall even when the node does not return an explicit "insufficient funds for gas" message — for example, when the broadcast fails for an ambiguous reason. To enable this, your `FacilitatorEvmSigner` implementation can additionally satisfy the `FacilitatorEvmSignerWithGasReads` interface:
+A node does not always say that the relayer ran out of gas. The broadcast can fail with a generic error, or with a revert that looks like an invalid signature. After such a failure on the EIP-3009 settle path of the `exact` scheme, the facilitator can check for itself: it compares the relayer's native balance with a gas estimate for the transfer that sets no fee cap, priced at the current `maxFeePerGas`. If the balance is too low, it reports `invalid_exact_evm_facilitator_insufficient_balance` and keeps the node's original error in `errorMessage`.
+
+The check needs three optional reads on the facilitator signer. Without them, only the node's explicit `insufficient funds for gas` message is reported as a facilitator shortfall.
+
+In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`. The balance is read for the first address that `getAddresses()` returns.
+
+In Go, implement `FacilitatorEvmSignerWithGasReads` in addition to `FacilitatorEvmSigner`:
 
 ```go
 type FacilitatorEvmSignerWithGasReads interface {
@@ -90,7 +96,7 @@ type FacilitatorEvmSignerWithGasReads interface {
 }
 ```
 
-When the signer satisfies this interface and `GetAddresses()` returns exactly one address, the facilitator checks the relayer's native balance against the estimated gas cost after any ambiguous broadcast failure. If the balance is insufficient, it reports `invalid_exact_evm_facilitator_insufficient_balance` instead of a generic error. With multiple addresses, the check is skipped because the address that sent the failed broadcast is unknown.
+The Go check runs only when `GetAddresses()` returns exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 
 ### Settlement pending and auto-recovery
 
