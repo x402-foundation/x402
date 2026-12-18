@@ -3,7 +3,9 @@ import {
   Transaction,
   FeeBumpTransaction,
   Address,
+  MuxedAccount,
   Operation,
+  StrKey,
   xdr,
   rpc,
   TransactionBuilder,
@@ -652,10 +654,15 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
   ): VerifyResponse | undefined {
     // Soroban token transfer events follow the [CAP-46](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0046-06.md) format:
     // Topic: ["transfer", from, to], Data: amount
+    // Since [CAP-67](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0067.md), a transfer
+    // to a muxed address puts the base account in the `to` topic and emits
+    // Data: { amount, to_muxed_id }.
     const transferEvents: Array<{
       from: string;
       to: string;
       amount: bigint;
+      toMuxedId?: string;
+      toMemo: boolean;
     }> = [];
 
     for (const diagnosticEvent of events) {
@@ -699,9 +706,15 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
         const from = scValToNative(topics[1]) as string;
         const to = scValToNative(topics[2]) as string;
-        const amount = scValToNative(body.data) as bigint;
+        const data = parseTransferEventData(body.data);
+        if (!data) {
+          return invalidVerifyResponse(
+            "invalid_exact_stellar_payload_event_malformed",
+            fromAddress,
+          );
+        }
 
-        transferEvents.push({ from, to, amount });
+        transferEvents.push({ from, to, ...data });
       } catch (error: unknown) {
         if (error instanceof Error) {
           console.error("Error parsing diagnostic event:", error.message);
@@ -725,7 +738,12 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     if (transferEvent.from !== fromAddress) {
       return invalidVerifyResponse("invalid_exact_stellar_payload_event_wrong_from", fromAddress);
     }
-    if (transferEvent.to !== toAddress) {
+    const expectedTo = splitMuxedAddress(toAddress);
+    if (
+      transferEvent.to !== expectedTo.base ||
+      transferEvent.toMuxedId !== expectedTo.muxedId ||
+      transferEvent.toMemo
+    ) {
       return invalidVerifyResponse("invalid_exact_stellar_payload_event_wrong_to", fromAddress);
     }
     if (transferEvent.amount !== expectedAmount) {
@@ -817,4 +835,81 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
     return undefined;
   }
+}
+
+/**
+ * Reads the data of a SEP-41 transfer event: a bare i128 amount, or the CAP-67
+ * map `{ amount, to_muxed_id }`. The map shape is checked entry by entry, so a
+ * missing or mistyped field is reported as malformed instead of being cast.
+ *
+ * CAP-67 allows three types for `to_muxed_id`: u64 for a muxed destination,
+ * and string or bytes for a classic transaction memo. Only a u64 is a muxed id;
+ * a memo is flagged so it can never satisfy an M... payTo.
+ *
+ * @param data - The event data
+ * @returns The amount, the muxed id when it is a u64, and whether a memo was
+ * present; or undefined when the data is not a valid transfer payload
+ */
+function parseTransferEventData(
+  data: xdr.ScVal,
+): { amount: bigint; toMuxedId?: string; toMemo: boolean } | undefined {
+  if (data.type === "scvI128") {
+    return { amount: scValToNative(data) as bigint, toMemo: false };
+  }
+  if (data.type !== "scvMap") {
+    return undefined;
+  }
+
+  let amount: bigint | undefined;
+  let toMuxedId: string | undefined;
+  let toMemo = false;
+  for (const entry of data.map ?? []) {
+    const key = entry.key;
+    if (key.type !== "scvSymbol") {
+      return undefined;
+    }
+    const value = entry.val;
+    switch (key.sym.toString()) {
+      case "amount":
+        if (amount !== undefined || value.type !== "scvI128") {
+          return undefined;
+        }
+        amount = scValToNative(value) as bigint;
+        break;
+      case "to_muxed_id":
+        if (toMuxedId !== undefined || toMemo) {
+          return undefined;
+        }
+        if (value.type === "scvU64") {
+          toMuxedId = value.u64.toString();
+        } else if (value.type === "scvString" || value.type === "scvBytes") {
+          toMemo = true;
+        } else {
+          return undefined;
+        }
+        break;
+      default:
+        return undefined;
+    }
+  }
+
+  if (amount === undefined) {
+    return undefined;
+  }
+  return { amount, toMuxedId, toMemo };
+}
+
+/**
+ * Splits an M... address into its base G... account and muxed id.
+ * Any other address is returned as is.
+ *
+ * @param address - The recipient address
+ * @returns The base address, and the muxed id for an M... address
+ */
+function splitMuxedAddress(address: string): { base: string; muxedId?: string } {
+  if (!StrKey.isValidMed25519PublicKey(address)) {
+    return { base: address };
+  }
+  const muxed = MuxedAccount.fromAddress(address, "0");
+  return { base: muxed.baseAccount().accountId(), muxedId: muxed.id() };
 }
