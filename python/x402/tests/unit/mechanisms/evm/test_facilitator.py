@@ -515,6 +515,31 @@ class TestVerify:
         assert result.is_valid is False
         assert result.invalid_reason == "invalid_exact_evm_required_amount"
 
+    def test_simulation_timeout_skips_diagnostic_reads(self):
+        class TimeoutSigner(MockFacilitatorSigner):
+            diagnostics = 0
+
+            def read_contract(self, address, abi, function_name, *args):
+                if function_name == "transferWithAuthorization":
+                    raise TimeoutError("RPC timed out")
+                if function_name == "tryAggregate":
+                    self.diagnostics += 1
+                return super().read_contract(address, abi, function_name, *args)
+
+        signer = TimeoutSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            multicall_results=make_diagnostic_results(balance=1),
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66), make_requirements()
+        )
+
+        assert not result.is_valid
+        assert result.invalid_message == "RPC timed out"
+        assert signer.diagnostics == 0
+        assert result.invalid_reason == ERR_TRANSACTION_SIMULATION_FAILED
+
     def test_reports_name_mismatch_from_simulation_diagnostic(self):
         signer = MockFacilitatorSigner(
             typed_data_valid=False,

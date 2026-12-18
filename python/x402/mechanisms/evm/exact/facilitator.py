@@ -397,11 +397,12 @@ class ExactEvmScheme:
             # insufficient balance / used nonce) over the opaque generic code. Fall back
             # to a diagnostic probe only when the revert could not be classified.
             reason = ERR_TRANSACTION_SIMULATION_FAILED
-            if is_contract_revert(sim_error):
+            reverted = is_contract_revert(sim_error)
+            if reverted:
                 mapped = parse_eip3009_transfer_error(sim_error)
                 if mapped != ERR_TRANSACTION_FAILED:
                     reason = mapped
-            if reason == ERR_TRANSACTION_SIMULATION_FAILED:
+            if reason == ERR_TRANSACTION_SIMULATION_FAILED and (reverted or sim_error is None):
                 reason = diagnose_eip3009_simulation_failure(
                     self._signer,
                     token_address,
