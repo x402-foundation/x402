@@ -33,6 +33,7 @@ export type CatalogNetworkId = string;
 type PaymentScheme = 'exact' | 'upto' | 'batch-settlement' | 'auth-capture';
 type AssetTransferMethod =
   | 'eip3009'
+  | 'tip3009'
   | 'permit2'
   | 'sequence'
   | 'ticketSequence'
