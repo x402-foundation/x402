@@ -92,11 +92,14 @@ export const GET = withX402(
 );
 ```
 
-**Dynamic routes** (`/api/users/[id]`, catch-all `[...slug]`, etc.) — key the config by the route's path pattern so bazaar discovery gets the correct `routeTemplate` and path params:
+**Dynamic routes** (`/api/users/[id]`, catch-all `[...slug]`, etc.) — key the config by the route's path pattern so bazaar discovery gets the correct `routeTemplate` and path params. The handler receives the route context as usual:
 
 ```typescript
 export const GET = withX402(
-  handler,
+  async (request: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
+    const { id } = await params;
+    return NextResponse.json({ id });
+  },
   {
     "/api/users/[id]": {
       accepts: [
