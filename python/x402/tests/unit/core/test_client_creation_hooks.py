@@ -469,6 +469,20 @@ class TestContextCompatibility:
         assert first.call is not second.call
         assert first == second
 
+    def test_call_is_not_part_of_repr(self):
+        payment_required = _payment_required(2)
+        selected = payment_required.accepts[0]
+        contexts = [
+            PaymentCreationContext(payment_required, selected),
+            PaymentCreatedContext(payment_required, selected, _recovered_payload(2)),
+            PaymentCreationFailureContext(payment_required, selected, RuntimeError("failed")),
+        ]
+
+        for ctx in contexts:
+            assert "call=" not in repr(ctx)
+            assert "PaymentCreationCall" not in repr(ctx)
+        assert repr(contexts[0]) == repr(PaymentCreationContext(payment_required, selected))
+
     def test_call_works_as_a_weak_key(self):
         call = PaymentCreationCall()
         reservations: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()

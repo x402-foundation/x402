@@ -402,13 +402,13 @@ class PaymentCreationContext:
         selected_requirements: The selected payment requirements.
         call: Identity of the ``create_payment_payload`` call, shared by its
             before, after and failure hooks. Keyword-only, and not part of
-            equality.
+            equality or ``repr``.
     """
 
     payment_required: PaymentRequired | PaymentRequiredV1
     selected_requirements: PaymentRequirements | PaymentRequirementsV1
     call: PaymentCreationCall = field(
-        default_factory=PaymentCreationCall, kw_only=True, compare=False
+        default_factory=PaymentCreationCall, kw_only=True, compare=False, repr=False
     )
 
 
