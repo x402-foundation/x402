@@ -47,13 +47,13 @@ Use cases:
           }
         ]
       },
-      "schema": { "$ref": "#schema" }
+      "schema": { … }
     }
   }
 }
 ```
 
-(The full JSON Schema is in [Schema](#schema); servers include it inline.)
+(`schema` is shortened here. Servers include the full JSON Schema from [Schema](#schema) inline, as an object; a `$ref` to this document is not a valid value.)
 
 ---
 
@@ -87,7 +87,7 @@ A server MUST NOT require facts outside this list under this extension. New fact
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `proof` | `string` | Required | The proof type: the key of its extension (e.g. `concordium-buyer-proof`). |
-| `version` | `integer` | Optional | The proof type's version, when it has several. |
+| `version` | `integer` | Optional | The proof type's version. Present: only proofs of that version count for this entry. Absent: proofs of any version of the type count, each still checked against this entry's `binding`. |
 | `binding` | `string` | Required | What the proof is tied to (see [Bindings](#bindings)). |
 | `verifier` | `string` | Required | Who checks the proof before settlement: `seller` or `facilitator`. |
 | `networks` | `array[string]` | Optional | CAIP-2 networks of `accepts` entries this way applies to. Absent: all of them. |
@@ -153,7 +153,7 @@ When `verifier` is `seller`, the server checks the proof before it calls `/verif
 
 A verifier MUST refuse the payment unless:
 
-1. the proof's type (and version, when given) is listed in `accepted` for the network of the chosen `accepts` entry;
+1. an `accepted` entry for the network of the chosen `accepts` entry lists the proof's type, with the proof's version or without a `version`;
 2. the proof verifies under its type's spec, for that entry's binding;
 3. it establishes every fact in `facts`, each on the day of the payment;
 4. its issuer is in `issuers`, and its level is at least `minimumLevel`, when the entry gives them.
@@ -172,7 +172,7 @@ The reason travels to the client as follows:
 
 - **402**: `PaymentRequired.error` MUST be the reason code exactly (`buyer_proof_required` or `buyer_proof_invalid`).
 - **503**: the body MUST be `{ "x402Version": 2, "error": "buyer_proof_verifier_unavailable" }`.
-- When the facilitator verifies, the server copies the facilitator's `invalidReason` / `errorReason` into that `error` field unchanged.
+- When the facilitator verifies and its `invalidReason` / `errorReason` is one of the three codes above, the server copies it into that `error` field unchanged. Any other facilitator reason is not a buyer-proof reason and follows the core x402 rules.
 
 A client MUST read the reason from `error`, not from the status code alone.
 

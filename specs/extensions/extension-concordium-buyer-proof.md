@@ -43,7 +43,7 @@ For a payer that pays on Concordium. The proof is tied to the paying account.
 | Field | Description |
 |---|---|
 | `type` | MUST be `concordium-x402-buyer-proof`, in both versions. It names the proof format and is the prefix of its challenge; the extension key stays `concordium-buyer-proof`. |
-| `version` | `1` here. It MUST equal the `version` of the `accepted` entry the proof answers. |
+| `version` | `1` here. When the `accepted` entry the proof answers gives a `version`, it MUST equal it. |
 | `network` | `mainnet` or `testnet` |
 | `account` | the paying Concordium account |
 | `presentation` | the wallet's presentation, with exactly one account credential |
