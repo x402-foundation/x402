@@ -326,10 +326,15 @@ func finishAfterPaymentCreation[T PaymentPayloadView](
 	if hookErr == nil {
 		return payload, nil
 	}
-	recovered, recoveredOK, recoverErr := recoverCreationFailure[T](c, ctx, scheme, PaymentCreationFailureContext{
+	failureCtx := PaymentCreationFailureContext{
 		PaymentCreationContext: creationCtx,
 		Error:                  hookErr,
-	})
+	}
+	// V2 failure hooks need the payload that already exists. V1 has no field for it.
+	if created, ok := any(payload).(types.PaymentPayload); ok {
+		failureCtx.PaymentPayload = &created
+	}
+	recovered, recoveredOK, recoverErr := recoverCreationFailure[T](c, ctx, scheme, failureCtx)
 	if recoverErr != nil {
 		return zero, recoverErr
 	}

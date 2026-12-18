@@ -1441,4 +1441,56 @@ func TestAfterPaymentCreationHookErrorIsObservable(t *testing.T) {
 		require.ErrorIs(t, err, errAfterHook)
 		require.Equal(t, 1, scheme.calls)
 	})
+
+	t.Run("v2 failure hook sees the created payload", func(t *testing.T) {
+		scheme := &mockFailableV2{}
+		client := Newx402Client()
+		client.Register(Network("test"), scheme)
+		client.OnAfterPaymentCreation(func(PaymentCreatedContext) error {
+			return errAfterHook
+		})
+		client.OnPaymentCreationFailure(func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
+			require.NotNil(t, ctx.PaymentPayload)
+			require.Equal(t, requirements, ctx.PaymentPayload.Accepted)
+			return nil, nil
+		})
+		_, err := client.CreatePaymentPayload(context.Background(), requirements, nil, nil)
+		require.ErrorIs(t, err, errAfterHook)
+	})
+
+	t.Run("a later after hook does not run once the first returns an error", func(t *testing.T) {
+		scheme := &mockFailableV2{}
+		client := Newx402Client()
+		client.Register(Network("test"), scheme)
+		second := 0
+		client.OnAfterPaymentCreation(func(PaymentCreatedContext) error {
+			return errAfterHook
+		})
+		client.OnAfterPaymentCreation(func(PaymentCreatedContext) error {
+			second++
+			return nil
+		})
+		_, err := client.CreatePaymentPayload(context.Background(), requirements, nil, nil)
+		require.ErrorIs(t, err, errAfterHook)
+		require.Zero(t, second)
+	})
+
+	t.Run("v1 hook error can recover without recreating", func(t *testing.T) {
+		scheme := &countingV1{}
+		client := Newx402Client()
+		client.RegisterV1(Network("test"), scheme)
+		client.OnAfterPaymentCreation(func(PaymentCreatedContext) error {
+			return errAfterHook
+		})
+		recovered := types.PaymentPayloadV1{X402Version: 1, Payload: map[string]interface{}{"from": "recovered"}}
+		client.OnPaymentCreationFailure(func(ctx PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error) {
+			require.ErrorIs(t, ctx.Error, errAfterHook)
+			require.Nil(t, ctx.PaymentPayload)
+			return &PaymentCreationFailureHookResult{Recovered: true, Payload: recovered}, nil
+		})
+		payload, err := client.CreatePaymentPayloadV1(context.Background(), types.PaymentRequirementsV1{Scheme: "mock", Network: "test"})
+		require.NoError(t, err)
+		require.Equal(t, "recovered", payload.Payload["from"])
+		require.Equal(t, 1, scheme.calls)
+	})
 }
