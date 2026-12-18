@@ -42,10 +42,12 @@ For a payer that pays on Concordium. The proof is tied to the paying account.
 
 | Field | Description |
 |---|---|
+| `type` | MUST be `concordium-x402-buyer-proof`, in both versions. It names the proof format and is the prefix of its challenge; the extension key stays `concordium-buyer-proof`. |
+| `version` | `1` here. It MUST equal the `version` of the `accepted` entry the proof answers. |
 | `network` | `mainnet` or `testnet` |
 | `account` | the paying Concordium account |
 | `presentation` | the wallet's presentation, with exactly one account credential |
-| `created` | optional: when the proof was made |
+| `created` | optional, informational: when the proof was made. Verifiers MUST NOT use it. |
 
 ### Challenge
 
@@ -97,6 +99,18 @@ For a payer on another network. The proof is tied to one seller (its origin) and
 }
 ```
 
+| Field | Description |
+|---|---|
+| `type` | `concordium-x402-buyer-proof`, as in version 1 |
+| `version` | `2` |
+| `network` | `mainnet` or `testnet` (the Concordium network of the credential) |
+| `origin` | the seller's origin, lower case |
+| `payer.network` | CAIP-2 network of the payment |
+| `payer.address` | the paying address |
+| `payer.key` | optional: the paying address's public key, for `payer-key` |
+| `presentation` | the wallet's presentation, with exactly one account credential |
+| `created` | optional, informational, as in version 1 |
+
 `payer.key` is optional. Without it the proof can only earn `origin+payer`.
 
 ### Challenge
@@ -131,15 +145,17 @@ For other namespaces `payer-key` MUST NOT be accepted until this table defines t
 
 ## Facts
 
-The verified statements map to `buyer-requirements` facts as follows. Every check uses the day of the payment: the UTC date, written `YYYYMMDD` as Concordium date attributes are. "EU member state" is the list of 27 codes in `buyer-requirements`.
+The verified statements map to `buyer-requirements` facts as follows. Every check uses the day of the payment (D): the UTC date, written `YYYYMMDD` as Concordium date attributes are. "EU member state" and "embargo list" are the lists in `buyer-requirements`. The parameters are fixed so that a statement reveals nothing beyond its fact; a verifier MUST refuse a statement with other parameters.
 
 | Fact | Statement |
 |---|---|
-| `adult` | `AttributeInRange` on `dob` whose upper bound is at least 18 years before the day of the payment |
-| `eu-residence` | `AttributeInSet` on `countryOfResidence`, every member an EU member state |
-| `eu-nationality` | `AttributeInSet` on `nationality`, every member an EU member state |
-| `id-document-valid` | `AttributeInRange` on `idDocExpiresAt` whose lower bound is on or after the day of the payment |
-| `outside-embargo` | `AttributeNotInSet` on both `nationality` and `countryOfResidence`, each set containing at least `CU`, `IR`, `KP` |
+| `adult` | `AttributeInRange` on `dob` with lower bound `18000101` and an upper bound on or before D minus 18 years, and no more than 31 days before it |
+| `eu-residence` | `AttributeInSet` on `countryOfResidence` whose set is exactly the 27 EU member states |
+| `eu-nationality` | `AttributeInSet` on `nationality` whose set is exactly the 27 EU member states |
+| `id-document-valid` | `AttributeInRange` on `idDocExpiresAt` with upper bound `99991231` and a lower bound on or after D, and no more than 31 days after it |
+| `outside-embargo` | `AttributeNotInSet` on both `nationality` and `countryOfResidence`, each set exactly the embargo list |
+
+The 31-day windows let a wallet reuse one proof for up to a month while the bound reveals no more than the fact.
 
 ---
 

@@ -74,9 +74,10 @@ A small vocabulary. Every fact is a statement about the person, never a disclose
 | `eu-residence` | country of residence is an EU member state |
 | `eu-nationality` | nationality is an EU member state |
 | `id-document-valid` | the identity document the issuer checked had not expired on the day of the payment |
-| `outside-embargo` | neither a national nor a resident of a country under a comprehensive embargo (the list is part of the proof type spec) |
+| `outside-embargo` | neither a national nor a resident of a country on the embargo list below |
 
 - **The day of the payment** is the UTC calendar date (`YYYYMMDD`) on which the verifier checks the proof.
+- **Embargo list** means exactly these ISO 3166-1 alpha-2 codes: `CU`, `IR`, `KP`. The list is fixed by this spec and changes only with it. It is not a sanctions screen: OFAC, EU and UN lists differ, and a server bound by a specific regime screens for that regime itself.
 - **EU member state** means one of these 27 ISO 3166-1 alpha-2 codes: `AT`, `BE`, `BG`, `CY`, `CZ`, `DE`, `DK`, `EE`, `ES`, `FI`, `FR`, `GR`, `HR`, `HU`, `IE`, `IT`, `LT`, `LU`, `LV`, `MT`, `NL`, `PL`, `PT`, `RO`, `SE`, `SI`, `SK`. EEA and EFTA states (e.g. `NO`, `IS`, `LI`, `CH`) are not included.
 
 A server MUST NOT require facts outside this list under this extension. New facts are added to this spec.
@@ -103,9 +104,11 @@ A server MUST NOT require facts outside this list under this extension. New fact
 | Binding | Tied to | Who can reuse a copied proof |
 |---|---|---|
 | `payer-account` | the account that signs the payment (the proof's credential belongs to that account) | nobody: only that account can sign a payment it covers |
-| `origin+payer` | this server's origin and the paying address on the payer's network | nobody at another server; at this server only from that address |
+| `origin+payer` | this server's origin and the paying address on the payer's network | nobody at another server; at this server only from that address. It shows that a person with these facts vouched for the address, not that they control it |
 | `payer-key` | as `origin+payer`, plus a registry binding of the paying address's key to the identity holder's account | as `origin+payer`; in addition the identity holder controls the paying address |
 | `request` | one challenge for one payment | nobody: the challenge is single-use and expires |
+
+With `origin+payer`, "the person behind the payer" is the person who vouched for the paying address. A server that needs the facts to hold for the person who controls the paying account or address MUST NOT list `origin+payer`; it lists `payer-account`, `payer-key` or `request` instead.
 
 ### Request binding
 
@@ -125,7 +128,7 @@ The proof answers a challenge from the party that verifies it. The entry MUST sa
 - With several entries, the client picks one first and then sends that entry (`PaymentRequirements`) to `challenge.url` with `POST`. The server answers `{ "value": "<hex>", "expiresAt": "<RFC 3339>" }`.
 - The challenge MUST commit to that entry's `network`, `payTo`, `amount`, `asset` and the resource, plus a single-use nonce. It MUST NOT name the payer. It SHOULD expire within 60 seconds.
 - The verifier MUST accept each challenge once.
-- `challenge.url` MUST use `https`. When `verifier` is `seller` it MUST have the same origin as the resource; when `verifier` is `facilitator` it MUST have the same origin as the facilitator the client pays through. A client MUST refuse any other `challenge.url`, and MUST NOT follow a redirect to another origin (see [Security considerations](#security-considerations)).
+- `challenge.url` MUST use `https` and MUST have the same origin as the resource, whoever verifies. In x402 v2 the client does not talk to the facilitator and `PaymentRequirements` names none, so the client can only check the resource's origin. When `verifier` is `facilitator`, the resource server gets the challenge from its facilitator and returns it from `challenge.url` (or inline). A client MUST refuse any other `challenge.url`, and MUST NOT follow a redirect to another origin (see [Security considerations](#security-considerations)).
 
 ---
 
@@ -165,11 +168,20 @@ A verifier MUST refuse the payment unless:
 
 A server answers `buyer_proof_required` and `buyer_proof_invalid` with `402 Payment Required`, including `buyer-requirements` again. It answers `buyer_proof_verifier_unavailable` with `503 Service Unavailable`, SHOULD add `Retry-After`, and MUST NOT settle. A client that gets `buyer_proof_verifier_unavailable` SHOULD keep its proof and retry later rather than make a new one.
 
+The reason travels to the client as follows:
+
+- **402**: `PaymentRequired.error` MUST be the reason code exactly (`buyer_proof_required` or `buyer_proof_invalid`).
+- **503**: the body MUST be `{ "x402Version": 2, "error": "buyer_proof_verifier_unavailable" }`.
+- When the facilitator verifies, the server copies the facilitator's `invalidReason` / `errorReason` into that `error` field unchanged.
+
+A client MUST read the reason from `error`, not from the status code alone.
+
 ---
 
 ## Privacy
 
 - A proof MUST establish the facts without disclosing the underlying values (date of birth, country, document number).
+- Each proof type spec MUST fix the parameters of the statements that establish each fact (sets, range bounds) so that they reveal nothing beyond the fact, and a verifier MUST refuse a proof whose statements differ from them. A free choice would let a proof disclose the value it hides, e.g. a residence set of one country, or a date-of-birth range a few days wide.
 - Each proof type spec MUST have a section "What it discloses", saying whether any stable value in the proof (a credential id, an account, a key) lets sellers link the same buyer.
 - No binding makes payments unlinkable on its own: the paying address is in every payment on transparent networks. Unlinkability, where a proof type offers it, holds only through the identity proof.
 
