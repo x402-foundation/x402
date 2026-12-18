@@ -149,13 +149,23 @@ The verified statements map to `buyer-requirements` facts as follows. Every chec
 
 | Fact | Statement |
 |---|---|
-| `adult` | `AttributeInRange` on `dob` with lower bound `18000101` and an upper bound on or before D minus 18 years, and no more than 31 days before it |
+| `adult` | `AttributeInRange` on `dob` with lower bound `18000101` and an upper bound U with A(D minus 31 days) ≤ U ≤ A(D) |
 | `eu-residence` | `AttributeInSet` on `countryOfResidence` whose set is exactly the 27 EU member states |
 | `eu-nationality` | `AttributeInSet` on `nationality` whose set is exactly the 27 EU member states |
 | `id-document-valid` | `AttributeInRange` on `idDocExpiresAt` with upper bound `99991231` and a lower bound on or after D, and no more than 31 days after it |
 | `outside-embargo` | `AttributeNotInSet` on both `nationality` and `countryOfResidence`, each set exactly the embargo list |
 
 The 31-day windows let a wallet reuse one proof for up to a month while the bound reveals no more than the fact.
+
+A Concordium range statement proves `lower ≤ value < upper`: the upper bound is exclusive. A(x) is the exclusive upper bound that means "18 or older on day x": take the day after x, subtract 18 from its year, and keep its month and day, written `YYYYMMDD`. It is the value the Concordium SDK's `addMinimumAge(18)` produces on day x. A(x) can read `0229` in a year that has no 29 February; that is fine, because all bounds compare as `YYYYMMDD` strings. Add the day before subtracting the years: subtracting 18 years from 29 February with a date library gives 1 March, and adding a day after that admits someone a day early. With this rule a person born on 29 February counts as 18 on 28 February of a year without a 29 February.
+
+| D | A(D) | A(D minus 31 days) |
+|---|---|---|
+| `20261218` | `20081219` | `20081118` |
+| `20280228` | `20100229` | `20100129` |
+| `20280229` | `20100301` | `20100130` |
+
+For `id-document-valid` the lower bound L satisfies D ≤ L ≤ D plus 31 days; for D = `20280131` that is `20280131` to `20280302`.
 
 ---
 
