@@ -47,6 +47,7 @@ import {
   type BatchSvmFacilitatorConfig,
   type ChannelBinding,
 } from "./bindingSource";
+import { COMPLETED_BROADCAST_SUFFIX } from "./constants";
 import {
   distributionsForStore,
   PayoutAttributionAmbiguousError,
@@ -334,6 +335,10 @@ export async function settleSeal(
   };
   // A close broadcast by an earlier attempt may have landed: the channel no
   // longer shows what it paid, so its amounts are read from the transaction.
+  // One already completed, but stopped before its result was stored, is
+  // checked first: completion drops the pending record.
+  const completed = await deps.pendingStore.get(`${key}${COMPLETED_BROADCAST_SUFFIX}`);
+  if (completed) return finishClose(deps, run, completed);
   const recorded = await deps.pendingStore.get(key);
   if (recorded) {
     const recovered = await deps.reconcileBroadcast(key, recorded, network, payer);
@@ -495,7 +500,17 @@ async function finishClose(
     intent === "refund" ? { ...sealed, amount: attribution.refundedToPayer.toString() } : sealed;
   // Persist the confirmed response first so a callback failure can retry the
   // same payout without reading a channel the seal may have deallocated.
-  await deps.pendingStore.set(`${key}:result`, JSON.stringify(response));
+  try {
+    await deps.pendingStore.set(`${key}:result`, JSON.stringify(response));
+  } catch (error) {
+    // The payout landed: a retry finds the completed close and attributes it again.
+    return settlementPending(
+      network,
+      payer,
+      signature,
+      `${intent} confirmed but its result could not be recorded: ${String(error)}`,
+    );
+  }
   return completeSealDistribution(deps, key, response, requirements, intent);
 }
 

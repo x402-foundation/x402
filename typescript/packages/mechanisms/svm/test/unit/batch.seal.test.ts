@@ -870,6 +870,131 @@ describe("batch-settlement seal", () => {
         expect(await pending.get(`${key}:result`)).toBeUndefined();
       },
     );
+
+    it.each(["seal", "refund"] as const)(
+      "keeps a confirmed %s pending with its signature when its result cannot be stored, and finishes it from the transaction on retry",
+      async intent => {
+        const { key, live, payment } = await closeCase(intent);
+        const evidence = await closeEvidence();
+        const pendingSettlementStore = new InMemoryBatchPendingSettlementStore();
+        const set = pendingSettlementStore.set.bind(pendingSettlementStore);
+        let failed = false;
+        vi.spyOn(pendingSettlementStore, "set").mockImplementation(async (name, value) => {
+          if (name === `${key}:result` && !failed) {
+            failed = true;
+            throw new Error("store unavailable");
+          }
+          return set(name, value);
+        });
+        const record = vi.fn().mockResolvedValue(undefined);
+        const { api, scheme } = await facilitator({
+          confirmed: () => evidence,
+          live,
+          onDistributionConfirmed: record,
+          pendingSettlementStore,
+        });
+        const wantAmount = intent === "seal" ? "2000" : "7000";
+
+        // The payout landed: answer pending with its signature, not a bare failure.
+        await expect(scheme.settle(payment, requirements())).resolves.toMatchObject({
+          errorMessage: expect.stringContaining("store unavailable"),
+          errorReason: "settlement_pending",
+          success: false,
+          transaction: SIGNATURE,
+        });
+        expect(record).not.toHaveBeenCalled();
+
+        api.fetchChannel.mockRejectedValue(new Error("the closed channel is not read"));
+        const recovered = await scheme.settle(payment, requirements());
+        expect(recovered).toMatchObject({
+          amount: wantAmount,
+          extra: { paidToReceiver: "2000" },
+          success: true,
+          transaction: SIGNATURE,
+        });
+        expect(record).toHaveBeenCalledOnce();
+        expect(record).toHaveBeenCalledWith({ ...recovered, amount: "2000" }, requirements());
+        expect(api.submitRedemption).toHaveBeenCalledOnce();
+        await expect(scheme.settle(payment, requirements())).resolves.toEqual(recovered);
+        expect(record).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(["seal", "refund"] as const)(
+      "finishes a %s completed before its result was stored from the confirmed transaction",
+      async intent => {
+        const { key, live, payment } = await closeCase(intent);
+        const evidence = await closeEvidence();
+        const pendingSettlementStore = new InMemoryBatchPendingSettlementStore();
+        // The process stopped after completing the close and before storing its result.
+        await pendingSettlementStore.set(`${key}:completed`, SIGNATURE);
+        const record = vi.fn().mockResolvedValue(undefined);
+        const { api, scheme } = await facilitator({
+          confirmed: () => evidence,
+          live,
+          onDistributionConfirmed: record,
+          pendingSettlementStore,
+        });
+        api.fetchChannel.mockRejectedValue(new Error("the closed channel is not read"));
+
+        await expect(scheme.settle(payment, requirements())).resolves.toMatchObject({
+          amount: intent === "seal" ? "2000" : "7000",
+          extra: { paidToReceiver: "2000" },
+          success: true,
+          transaction: SIGNATURE,
+        });
+        expect(record).toHaveBeenCalledOnce();
+        expect(api.submitRedemption).not.toHaveBeenCalled();
+        expect(await stored(pendingSettlementStore, key)).toMatchObject({
+          extra: { paidToReceiver: "2000" },
+        });
+      },
+    );
+
+    it.each(["seal", "refund"] as const)(
+      "keeps a recorded %s recoverable after a retry names a receiver its transaction did not pay",
+      async intent => {
+        const { key, live, payment } = await closeCase(intent);
+        const evidence = await closeEvidence();
+        const pendingSettlementStore = new InMemoryBatchPendingSettlementStore();
+        // The process stopped after broadcasting the close and before completing it.
+        await pendingSettlementStore.set(key, SIGNATURE);
+        const record = vi.fn().mockResolvedValue(undefined);
+        const { api, scheme } = await facilitator({
+          confirmed: () => evidence,
+          live,
+          onDistributionConfirmed: record,
+          pendingSettlementStore,
+        });
+        api.fetchChannel.mockRejectedValue(new Error("the closed channel is not read"));
+
+        const elsewhere = { ...requirements(), payTo: authorizer.address };
+        const misdirected = {
+          accepted: elsewhere,
+          payload: {
+            ...(await sealPayload(3_000n)),
+            channelConfig: { ...channelConfig, receiver: authorizer.address },
+            type: intent,
+          },
+          x402Version: 2,
+        } as never;
+        await expect(scheme.settle(misdirected, elsewhere)).resolves.toMatchObject({
+          errorReason: BatchError.PAYOUT_ATTRIBUTION_AMBIGUOUS,
+          success: false,
+          transaction: SIGNATURE,
+        });
+        expect(record).not.toHaveBeenCalled();
+
+        await expect(scheme.settle(payment, requirements())).resolves.toMatchObject({
+          extra: { paidToReceiver: "2000" },
+          success: true,
+          transaction: SIGNATURE,
+        });
+        expect(record).toHaveBeenCalledOnce();
+        expect(record).toHaveBeenCalledWith(expect.anything(), requirements());
+        expect(api.submitRedemption).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("rejects a claim against a closing channel with the dedicated code", async () => {
