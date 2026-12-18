@@ -1,0 +1,10 @@
+kind: fixed
+body: >-
+  Fixed payment creation hooks to share one `PaymentCreationCall` per call
+  through the new `Call` field of `PaymentCreationContext`, so hooks could
+  correlate state across the before, after and failure hooks, also for
+  concurrent calls with the same requirements. Failure hooks and the scheme's
+  `OnPaymentCreationFailure` were now notified for cleanup when a before hook
+  aborted or returned an error; their results and errors could not override
+  that rejection.
+time: 2026-12-18T15:00:00Z

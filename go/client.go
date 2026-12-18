@@ -215,6 +215,53 @@ func paymentRequiredFromContext(ctx context.Context) (types.PaymentRequired, boo
 	return required, ok
 }
 
+// runBeforePaymentCreationHooks runs the before hooks in order. When one aborts
+// or returns an error, the failure hooks are notified for cleanup and that
+// rejection is returned.
+func (c *x402Client) runBeforePaymentCreationHooks(
+	ctx context.Context,
+	scheme any,
+	creationCtx PaymentCreationContext,
+) error {
+	for _, hook := range c.beforePaymentCreationHooks {
+		result, err := hook(creationCtx)
+		if err == nil && result != nil && result.Abort {
+			err = &PaymentError{
+				Code:    ErrCodeUnsupportedScheme,
+				Message: result.Reason,
+			}
+		}
+		if err != nil {
+			c.notifyCreationFailure(ctx, scheme, PaymentCreationFailureContext{
+				PaymentCreationContext: creationCtx,
+				Error:                  err,
+			})
+			return err
+		}
+	}
+	return nil
+}
+
+// notifyCreationFailure tells every user hook, then the scheme handler, that a
+// before hook rejected the payment. The rejection stands: a recovered payload
+// is not used, and a failing hook neither replaces the rejection nor keeps the
+// remaining hooks from cleaning up.
+func (c *x402Client) notifyCreationFailure(
+	ctx context.Context,
+	scheme any,
+	failureCtx PaymentCreationFailureContext,
+) {
+	if required, ok := paymentRequiredFromContext(ctx); ok {
+		failureCtx.PaymentRequired = &required
+	}
+	for _, hook := range c.onPaymentCreationFailureHooks {
+		_, _ = hook(failureCtx)
+	}
+	if handler, ok := scheme.(PaymentCreationFailureHandler); ok {
+		_, _ = handler.OnPaymentCreationFailure(ctx, failureCtx)
+	}
+}
+
 // recoverCreationFailure runs user hooks, then the scheme handler. The first
 // recovered payload of type T wins; a recovered payload of another type is skipped.
 func recoverCreationFailure[T any](
@@ -695,18 +742,10 @@ func (c *x402Client) CreatePaymentPayloadV1(
 		Ctx:                  ctx,
 		Version:              1,
 		SelectedRequirements: requirements,
+		Call:                 &PaymentCreationCall{},
 	}
-	for _, hook := range c.beforePaymentCreationHooks {
-		result, err := hook(creationCtxV1)
-		if err != nil {
-			return types.PaymentPayloadV1{}, err
-		}
-		if result != nil && result.Abort {
-			return types.PaymentPayloadV1{}, &PaymentError{
-				Code:    ErrCodeUnsupportedScheme,
-				Message: result.Reason,
-			}
-		}
+	if err := c.runBeforePaymentCreationHooks(ctx, client, creationCtxV1); err != nil {
+		return types.PaymentPayloadV1{}, err
 	}
 
 	payloadCtx, err := c.resolvePaymentPayloadContext(client, network, requirements.Asset, nil)
@@ -763,18 +802,10 @@ func (c *x402Client) CreatePaymentPayload(
 		Ctx:                  ctx,
 		Version:              2,
 		SelectedRequirements: requirements,
+		Call:                 &PaymentCreationCall{},
 	}
-	for _, hook := range c.beforePaymentCreationHooks {
-		result, err := hook(creationCtxV2)
-		if err != nil {
-			return types.PaymentPayload{}, err
-		}
-		if result != nil && result.Abort {
-			return types.PaymentPayload{}, &PaymentError{
-				Code:    ErrCodeUnsupportedScheme,
-				Message: result.Reason,
-			}
-		}
+	if err := c.runBeforePaymentCreationHooks(ctx, client, creationCtxV2); err != nil {
+		return types.PaymentPayload{}, err
 	}
 
 	payloadCtx, err := c.resolvePaymentPayloadContext(client, network, requirements.Asset, extensions)
