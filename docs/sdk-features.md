@@ -96,6 +96,8 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | onPaymentCreationFailure | ✅ | ✅ | ✅ |
 | onPaymentResponse | ✅ | ✅ | ✅ |
 | onPaymentRequired (HTTP) | ✅ | ✅ | ✅ |
+| Failure hooks run when a before hook aborts or throws | ✅ | ❌ | ❌ |
+| Shared context object per payment creation call | ✅ | ❌ | ❌ |
 
 ## Server Hooks
 
