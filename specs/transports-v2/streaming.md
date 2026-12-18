@@ -89,7 +89,7 @@ Alongside application data, the server emits three protocol control messages ove
 Clients MUST ignore unknown protocol control messages for forward compatibility.
 
 **Refill timing**: without prefetch, on flows that settle after delivery the server closes and settles chunk `k` when unit `k * unitsPerChunk + 1` is ready, emits `payment-response`, then emits `payment-required` for chunk `k + 1` and pauses delivery until the refill succeeds. To hide refill latency on non-buffered streams, a server MAY configure `refillAt` (`ceil(unitsPerChunk / 2) <= refillAt <= unitsPerChunk`) and advertise it in the open offer's `extra.stream`:
-- On `upfront`, the server emits `payment-required` for chunk `k + 1` once `refillAt` units of chunk `k` have been delivered, at the client's risk of prepaying up to one unused chunk.
+- On `upfront`, the server emits `payment-required` for chunk `k + 1` once `refillAt` units of chunk `k` have been delivered, at the client's risk of prepaying up to one unused chunk. When the stream ends while a prefetched `upfront` offer is still open, the server SHOULD briefly drain any in-flight refill before closing so it settles and emits `payment-response` rather than failing with `gone`. Clients MUST NOT sign or send a refill for a `payment-required` frame if `stream-end` has already been buffered.
 - On non-buffered settle-after flows (`authorization`, `escrow`), the server MAY settle chunk `k` early (for the full chunk `amount`) in the background once `refillAt` units have been delivered while continuing to deliver the remaining units of chunk `k`, emit `payment-response`, and immediately emit `payment-required` for chunk `k + 1`. If the stream ends before chunk `k + 1` begins, any verified or locked refill for chunk `k + 1` MUST be canceled at zero charge, bounding final-chunk overpayment to at most `unitsPerChunk - refillAt` (`<= 50%` of one chunk). Prefetch does not apply when chunk buffering is enabled.
 
 ## Lifecycle, Pinned Terms, and Refills
@@ -98,18 +98,18 @@ Clients MUST ignore unknown protocol control messages for forward compatibility.
 
 1. The client receives a `PaymentRequired` whose `accepts[]` entries carry `extra.stream` (`chunk: 1`).
 2. The client submits chunk 1's `PaymentPayload` together with the transport's streaming opt-in signal.
-3. The server processes chunk 1 under the resolved payment flow and opens the stream. If chunk 1 settled before delivery (`upfront` or `escrow`), the server emits chunk 1's receipt as the first `payment-response` control message (in addition to any transport-level open receipt).
+3. The server processes chunk 1 under the resolved payment flow and opens the stream. If chunk 1 settled before delivery (`upfront` or `escrow`), the server emits chunk 1's receipt as the first `payment-response` control message (in addition to any transport-level open receipt). On `escrow`, each chunk emits two `payment-response` receipts: the before-delivery lock (`unitsCharged: 0`) and the final post-delivery settlement at chunk close (unless the lock fails or an unused locked chunk is canceled at zero charge on `stream-end`).
 
 ### Pinned Terms
 
-Every refill offer MUST preserve the `scheme`, `network`, `asset`, `payTo`, `amount`, and resolved `paymentFlow` accepted at open. The client MUST abort the stream if any pinned field changes, and SHOULD enforce local spend caps (such as maximum chunks or total spend).
+Every refill offer MUST preserve the `scheme`, `network`, `asset`, `payTo`, `amount`, resolved `paymentFlow`, and `extra.assetTransferMethod` (when present) accepted at open. The client MUST abort the stream if any pinned field changes, and SHOULD enforce local spend caps (such as maximum chunks or total spend).
 
 ### Refill Validation and Outcomes
 
 Refills are routed by `accepted.extra.stream.id` and MUST NOT invoke the application handler again. Before calling `/verify` or `/settle` on a refill, the server MUST check in order:
 
 1. `extra.stream.id` matches an open stream (otherwise **gone**).
-2. The payment's `payer` equals the stream's `payer` (otherwise **rejected**).
+2. The payment's `payer` equals the stream's `payer` (otherwise **rejected**); when a scheme only surfaces `payer` via `/verify` or `/settle`, the server enforces this check after claiming `(id, chunk)` and rejects (canceling any before-delivery settlement and releasing the claim without consuming an attempt) if `payer` is absent or mismatches.
 3. The stream has an outstanding refill offer (whether delivery is paused or still in progress during `refillAt` prefetch) and `extra.stream.chunk` equals that offered chunk (otherwise **conflict**).
 4. The accepted requirements match the stream's pinned terms (otherwise **rejected**).
 5. Atomically claim `(id, chunk)` via compare-and-set on the offered chunk (if already claimed, **conflict** without settling). Multi-instance servers MUST back this claim state with a shared atomic store, since a refill may hit a different replica than the one holding the open stream.
