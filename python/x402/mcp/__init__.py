@@ -141,11 +141,8 @@ def __getattr__(name: str):
         "is_object",
         "create_payment_required_error",
         "extract_payment_required_from_error",
-<<<<<<< HEAD
         "is_payment_required_error",
-=======
         "PaymentRequiredMismatchError",
->>>>>>> f6874d13 (fix(python/mcp): share payment mismatch refusal across clients)
     ):
         from . import utils as _utils
 
