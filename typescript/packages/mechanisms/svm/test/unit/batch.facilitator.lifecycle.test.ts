@@ -172,7 +172,7 @@ type FacilitatorInternals = {
     key: string,
     network: typeof NETWORK,
     payerAddress: string,
-    broadcast: (onBroadcast: (signature: string) => Promise<void>) => Promise<string>,
+    broadcast: (onBroadcast: (signature: string, wire: string) => Promise<void>) => Promise<string>,
   ): Promise<unknown>;
   validateDeposit: ReturnType<typeof vi.fn>;
   validateVoucherOnly: ReturnType<typeof vi.fn>;
@@ -212,10 +212,7 @@ type FacilitatorInternals = {
     deposit: bigint,
   ): Promise<void>;
   readChannel: ReturnType<typeof vi.fn>;
-  settlementCache: {
-    delete: ReturnType<typeof vi.fn>;
-    isDuplicate: ReturnType<typeof vi.fn>;
-  };
+  recovery: { duplicates: { reserve: () => Promise<boolean> } };
 };
 
 function internals(scheme: BatchSvmScheme): FacilitatorInternals {
@@ -1380,7 +1377,7 @@ describe("batch facilitator lifecycle", () => {
     ).resolves.toMatchObject({ success: false, errorReason: BatchError.PAYLOAD_TYPE });
   });
 
-  it("settles top-ups, idempotent opens, vouchers, and refunds", async () => {
+  it("settles top-ups, rejects duplicate opens and handles vouchers and refunds", async () => {
     const facilitatorSigner = signer();
     const store = new InMemoryPaymentChannelStorage();
     const scheme = new BatchSvmScheme(facilitatorSigner as never, {
@@ -1394,7 +1391,7 @@ describe("batch facilitator lifecycle", () => {
     });
     const deposit = {
       channelConfig,
-      deposit: { amount: "1000", transaction: "setup" },
+      deposit: { amount: "1000", transaction: actualDeposit.deposit.transaction },
       type: "deposit" as const,
       voucher,
     };
@@ -1423,7 +1420,10 @@ describe("batch facilitator lifecycle", () => {
         requirements(),
       ),
     ).resolves.toMatchObject({ success: true, amount: "1000", transaction: SIGNATURE });
-    expect(facilitatorSigner.simulateTransaction).toHaveBeenCalledWith("setup", NETWORK);
+    expect(facilitatorSigner.simulateTransaction).toHaveBeenCalledWith(
+      actualDeposit.deposit.transaction,
+      NETWORK,
+    );
 
     api.validateDeposit = vi.fn().mockResolvedValue({
       channelId,
@@ -1441,7 +1441,11 @@ describe("batch facilitator lifecycle", () => {
         deposit,
         requirements(),
       ),
-    ).resolves.toMatchObject({ success: true, transaction: "" });
+    ).resolves.toMatchObject({
+      success: false,
+      transaction: "",
+      errorReason: "duplicate_settlement",
+    });
 
     await expect(
       api.settleVoucher(
@@ -1470,7 +1474,7 @@ describe("batch facilitator lifecycle", () => {
       receiverAuthorizer: receiverAuthorizer.address,
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     });
-    // A cooperative refund of a channel already closing reports its state without a broadcast.
+    // A bound refund must authenticate before reading the current channel.
     api.readChannel = vi
       .fn()
       .mockResolvedValue(channel({ closureStartedAt: 20n, status: ChannelStatus.Closing }));
@@ -1480,11 +1484,8 @@ describe("batch facilitator lifecycle", () => {
         refund,
         requirements(),
       ),
-    ).resolves.toMatchObject({
-      success: true,
-      transaction: "",
-      extra: { channelState: { withdrawRequestedAt: 20 } },
-    });
+    ).rejects.toThrow(BatchError.CLOSE_AUTHORIZATION);
+    expect(api.readChannel).not.toHaveBeenCalled();
 
     // An unbound channel falls back to the payer-signed request_close.
     await store.delete(NETWORK, channelId);
@@ -1522,7 +1523,7 @@ describe("batch facilitator lifecycle", () => {
     ).rejects.toThrow(BatchError.RECEIVER_BINDING_UNAVAILABLE);
   });
 
-  it("serializes opens by channel and releases the lock before broadcast failures", async () => {
+  it("serializes opens by channel and does not reserve if simulation or storage fails", async () => {
     const facilitatorSigner = signer();
     const scheme = new BatchSvmScheme(facilitatorSigner as never, {
       channelStorage: new InMemoryPaymentChannelStorage(),
@@ -1536,7 +1537,7 @@ describe("batch facilitator lifecycle", () => {
     };
     const deposit = {
       channelConfig,
-      deposit: { amount: "1000", transaction: "open-a" },
+      deposit: { amount: "1000", transaction: actualDeposit.deposit.transaction },
       type: "deposit" as const,
       voucher: await signBatchVoucher(payer, {
         channelId,
@@ -1553,19 +1554,20 @@ describe("batch facilitator lifecycle", () => {
       terms,
     });
     api.readChannel = vi.fn().mockResolvedValue(undefined);
-    const isDuplicate = vi.fn().mockReturnValue(true);
-    api.settlementCache = { delete: vi.fn(), isDuplicate };
-
+    const reserve = vi.spyOn(api.recovery.duplicates, "reserve");
     for (const transaction of ["open-a", "open-b"]) {
-      await expect(
-        api.settleDeposit(
-          { accepted: requirements(), payload: deposit, x402Version: 2 },
-          { ...deposit, deposit: { amount: "1000", transaction } },
-          requirements(),
-        ),
-      ).resolves.toMatchObject({ errorReason: "duplicate_settlement", success: false });
+      const key = `batch:deposit:${NETWORK}:${channelId}`;
+      const result = await api.broadcastDurably(key, NETWORK, payer.address, async prepare => {
+        await prepare(transaction, "wire");
+        return transaction;
+      });
+      expect(result).toMatchObject(
+        transaction === "open-a"
+          ? { ok: true, signature: transaction }
+          : { ok: false, response: { errorReason: "duplicate_settlement" } },
+      );
     }
-    expect(isDuplicate.mock.calls.map(([key]) => key)).toEqual([
+    expect(reserve.mock.calls.map(([key]) => key)).toEqual([
       `batch:deposit:${NETWORK}:${channelId}`,
       `batch:deposit:${NETWORK}:${channelId}`,
     ]);
@@ -1586,11 +1588,7 @@ describe("batch facilitator lifecycle", () => {
       terms,
     });
     simulationApi.readChannel = vi.fn().mockResolvedValue(undefined);
-    const simulationDelete = vi.fn();
-    simulationApi.settlementCache = {
-      delete: simulationDelete,
-      isDuplicate: vi.fn().mockReturnValue(false),
-    };
+    const simulationReserve = vi.spyOn(simulationApi.recovery.duplicates, "reserve");
     await expect(
       simulationApi.settleDeposit(
         { accepted: requirements(), payload: deposit, x402Version: 2 },
@@ -1598,7 +1596,7 @@ describe("batch facilitator lifecycle", () => {
         requirements(),
       ),
     ).rejects.toThrow(BatchError.SETTLEMENT_SIMULATION);
-    expect(simulationDelete).toHaveBeenCalledWith(`batch:topup:${NETWORK}:open-a`);
+    expect(simulationReserve).not.toHaveBeenCalled();
 
     const classifiedSimulation = new BatchSvmScheme(
       signer({
@@ -1613,10 +1611,6 @@ describe("batch facilitator lifecycle", () => {
     const classifiedApi = internals(classifiedSimulation);
     classifiedApi.validateDeposit = simulationApi.validateDeposit;
     classifiedApi.readChannel = vi.fn().mockResolvedValue(undefined);
-    classifiedApi.settlementCache = {
-      delete: vi.fn(),
-      isDuplicate: vi.fn().mockReturnValue(false),
-    };
     await expect(
       classifiedApi.settleDeposit(
         { accepted: requirements(), payload: deposit, x402Version: 2 },
@@ -1633,11 +1627,7 @@ describe("batch facilitator lifecycle", () => {
     const indexingApi = internals(indexing);
     indexingApi.validateDeposit = simulationApi.validateDeposit;
     indexingApi.readChannel = vi.fn().mockResolvedValue(undefined);
-    const indexingDelete = vi.fn();
-    indexingApi.settlementCache = {
-      delete: indexingDelete,
-      isDuplicate: vi.fn().mockReturnValue(false),
-    };
+    const indexingReserve = vi.spyOn(indexingApi.recovery.duplicates, "reserve");
     await expect(
       indexingApi.settleDeposit(
         { accepted: requirements(), payload: deposit, x402Version: 2 },
@@ -1645,7 +1635,7 @@ describe("batch facilitator lifecycle", () => {
         requirements(),
       ),
     ).rejects.toThrow("storage unavailable");
-    expect(indexingDelete).toHaveBeenCalledWith(`batch:topup:${NETWORK}:open-a`);
+    expect(indexingReserve).not.toHaveBeenCalled();
   });
 
   it("prepares and confirms a voucher claim batch", async () => {
@@ -1883,9 +1873,9 @@ describe("batch facilitator lifecycle", () => {
       }),
     );
 
-    // Replaying a sweep that is already fully paid is not new activity.
+    // A sweep that is already fully paid is not new activity.
     recordActivity.mockClear();
-    privateApi.readChannel = vi
+    privateApi.fetchChannel = vi
       .fn()
       .mockResolvedValue(channel({ settlement: { payoutWatermark: 1_000n, settled: 1_000n } }));
     await expect(
@@ -1894,7 +1884,12 @@ describe("batch facilitator lifecycle", () => {
         payload,
         requirements(),
       ),
-    ).resolves.toMatchObject({ amount: "800", success: true, transaction: SIGNATURE });
+    ).resolves.toMatchObject({
+      success: false,
+      transaction: "",
+      errorReason: BatchError.CUMULATIVE_AMOUNT_MISMATCH,
+      extra: { channelStates: [{ payoutWatermark: "1000" }] },
+    });
     expect(recordActivity).not.toHaveBeenCalled();
   });
 
@@ -2118,11 +2113,7 @@ describe("batch facilitator lifecycle", () => {
 
     const pendingStore = {
       delete: vi.fn().mockResolvedValue(undefined),
-      get: vi
-        .fn()
-        .mockImplementation(async (key: string) =>
-          key.endsWith(":completed") ? undefined : SIGNATURE,
-        ),
+      get: vi.fn().mockResolvedValue(SIGNATURE),
       set: vi.fn().mockResolvedValue(undefined),
     };
     const recovering = new BatchSvmScheme(facilitatorSigner as never, {
@@ -2130,7 +2121,7 @@ describe("batch facilitator lifecycle", () => {
       pendingSettlementStore: pendingStore,
     });
     await expect(
-      internals(recovering).broadcastDurably("key", NETWORK, payer.address, vi.fn()),
+      internals(recovering).reconcileBroadcast("key", SIGNATURE, NETWORK, payer.address),
     ).resolves.toMatchObject({ ok: true, signature: SIGNATURE });
     expect(facilitatorSigner.confirmTransaction).toHaveBeenCalledWith(SIGNATURE, NETWORK, {
       searchTransactionHistory: true,
@@ -2159,11 +2150,7 @@ describe("batch facilitator lifecycle", () => {
 
     const terminalStore = {
       delete: vi.fn().mockResolvedValue(undefined),
-      get: vi
-        .fn()
-        .mockImplementation(async (key: string) =>
-          key.endsWith(":completed") ? undefined : SIGNATURE,
-        ),
+      get: vi.fn().mockResolvedValue(SIGNATURE),
       set: vi.fn().mockResolvedValue(undefined),
     };
     const terminal = new BatchSvmScheme(
@@ -2176,7 +2163,7 @@ describe("batch facilitator lifecycle", () => {
       },
     );
     await expect(
-      internals(terminal).broadcastDurably("terminal", NETWORK, payer.address, vi.fn()),
+      internals(terminal).reconcileBroadcast("terminal", SIGNATURE, NETWORK, payer.address),
     ).resolves.toMatchObject({
       ok: false,
       response: { errorReason: "transaction_failed", transaction: SIGNATURE },
@@ -2185,11 +2172,7 @@ describe("batch facilitator lifecycle", () => {
 
     const retryStore = {
       delete: vi.fn().mockRejectedValue(new Error("delete failed")),
-      get: vi
-        .fn()
-        .mockImplementation(async (key: string) =>
-          key.endsWith(":completed") ? undefined : SIGNATURE,
-        ),
+      get: vi.fn().mockResolvedValue(SIGNATURE),
       set: vi.fn().mockResolvedValue(undefined),
     };
     const retry = new BatchSvmScheme(
@@ -2200,7 +2183,7 @@ describe("batch facilitator lifecycle", () => {
       },
     );
     await expect(
-      internals(retry).broadcastDurably("retry", NETWORK, payer.address, vi.fn()),
+      internals(retry).reconcileBroadcast("retry", SIGNATURE, NETWORK, payer.address),
     ).resolves.toMatchObject({ ok: false, response: { errorReason: "settlement_pending" } });
   });
 
