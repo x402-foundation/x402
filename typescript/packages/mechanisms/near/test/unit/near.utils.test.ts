@@ -89,6 +89,10 @@ describe("near utils", () => {
         `{"receiver_id":"merchant.testnet","amount":"1","\\u0061mount":"1000000"}`,
       ),
       "duplicate receiver_id": utf8(`{"receiver_id":"evil.testnet",${tail}}`),
+      "lone surrogate in receiver_id": utf8(`{"receiver_id":"\\ud800","amount":"1000000"}`),
+      "lone low surrogate inside receiver_id": utf8(
+        `{"receiver_id":"merchant\\udc00.testnet","amount":"1000000"}`,
+      ),
       "duplicate memo": utf8(`{${tail},"memo":"a","memo":"b"}`),
       "memo that is not a string": utf8(`{${tail},"memo":123}`),
       "leading byte order mark": new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(`{${tail}}`)]),

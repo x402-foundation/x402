@@ -180,9 +180,9 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  *
  * The token contract deserializes these bytes with serde_json (near-sdk), which rejects input
  * that `JSON.parse` accepts: a leading byte order mark, invalid UTF-8, a lone surrogate in a
- * member name or in `memo`, an `ft_transfer` parameter given more than once, and a `memo` that
- * is neither a string nor `null`. Rejecting the same input here keeps verify from accepting a
- * transfer that can only fail on chain.
+ * member name, in `receiver_id` or in `memo`, an `ft_transfer` parameter given more than once,
+ * and a `memo` that is neither a string nor `null`. Rejecting the same input here keeps verify
+ * from accepting a transfer that can only fail on chain.
  *
  * @param args - Raw function-call argument bytes
  * @returns Parsed transfer args
@@ -199,7 +199,11 @@ export function parseFtTransferArgs(args: Uint8Array): NearFtTransferArgs {
   if (new Set(fields).size !== fields.length) {
     throw new Error("invalid_ft_transfer_args_duplicate_field");
   }
-  if (typeof decoded.receiver_id !== "string" || decoded.receiver_id.length === 0) {
+  if (
+    typeof decoded.receiver_id !== "string" ||
+    decoded.receiver_id.length === 0 ||
+    LONE_SURROGATE.test(decoded.receiver_id)
+  ) {
     throw new Error("invalid_ft_transfer_args_receiver_id");
   }
   if (typeof decoded.amount !== "string" || !/^\d+$/.test(decoded.amount)) {
