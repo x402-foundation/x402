@@ -81,7 +81,7 @@ Nano accounts use **Ed25519-Blake2b-512** (Twisted Edwards curve Edwards25519 pe
   4. Compute `S = (r + k * a) mod L` (32-byte little-endian). Output `R || S` as 128 uppercase hex characters.
 - **Verification (`payload.payer`, `M = bindingBytes`, `payload.signature`):**
   1. Validate `payload.payer` syntax and Blake2b-40 checksum, and extract its 32-byte compressed public key `A` (which MUST equal the confirmed send block's `block_account` in step 3).
-  2. Decode `payload.signature` into 32-byte `R` (first 32 bytes) and 32-byte unsigned little-endian integer `S` (final 32 bytes). Require canonical scalar range `0 <= S < L` (reject if `S >= L` to prevent signature malleability) and canonical 32-byte Edwards25519 point decoding of both `A` and `R` ([RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.7); reject non-canonical `y >= p` encodings or invalid curve points).
+  2. Decode `payload.signature` into 32-byte `R` (first 32 bytes) and 32-byte unsigned little-endian integer `S` (final 32 bytes). Require canonical scalar range `0 <= S < L` (reject if `S >= L` to prevent signature malleability) and canonical 32-byte Edwards25519 point decoding of both `A` and `R` ([RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.7); reject non-canonical `y >= p` encodings, `x == 0` with the sign bit set to `1`, and encodings with no valid curve solution).
   3. Reject small-order torsion points and enforce prime-order subgroup membership on `A`: let `O` be the Edwards25519 identity point; reject if `[8]A == O`, `[8]R == O`, or `[L]A != O`.
   4. Compute `k = BLAKE2b-512(R || A || M) mod L` (little-endian).
   5. Accept if and only if the strict cofactorless verification equation `[S]B == R + [k]A` holds (facilitators MUST NOT accept the unguarded cofactored equation `[8][S]B == [8]R + [8][k]A`). Otherwise reject with `invalid_exact_transaction_proof_signature`.
@@ -407,7 +407,7 @@ Signature binding bytes (`UTF8(JCS(binding))`, no trailing newline):
 | `payer` (`nano_` + Blake2b-40 checksum) | `nano_3kdbxitaj7f6mrir6miiwtw4muhcc58e6tn5st6rfaxsdnb7gr4roudwn951` |
 | `signature` (Ed25519-Blake2b-512 over binding bytes) | `2B0B05F7F345DF51F78BD132D2CE67E5A73EBF8319B531B8F9435585DE4CD873EE0197E8E595DEFB47085FD9F81F3171566BBBFD699FBF8284B5C7E802AE7D04` |
 
-Both this single-payee test vector and the [multi-payee splits example](#extrasplits-schema-and-payload-extension) (`91C69866...BE4904`) satisfy canonical point decoding, `0 <= S < L`, `[8]A != O`, `[8]R != O`, `[L]A == O`, and strict `[S]B == R + [k]A`. Changing any member — such as substituting the `/other-data` request hash — fails Ed25519-Blake2b-512 verification with `invalid_exact_transaction_proof_signature`.
+Both this single-payee test vector and the [multi-payee splits example](#extrasplits-schema-and-payload-extension) (`91C69866...BE4904`) satisfy canonical point decoding, `0 <= S < L`, `[8]A != O`, `[8]R != O`, `[L]A == O`, and strict `[S]B == R + [k]A`. Because the multi-payee splits example carries no HTTP request binding (per `scheme_exact_transaction_proof.md`), it signs `UTF8(JCS(binding))` over the eight-member binding object with `requestHash: ""` (which is why its signature differs from the single-payee `http:1` test vector above). Changing any member — such as substituting the `/other-data` request hash — fails Ed25519-Blake2b-512 verification with `invalid_exact_transaction_proof_signature`.
 
 ## Security Considerations
 
