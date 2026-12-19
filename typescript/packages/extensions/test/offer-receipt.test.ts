@@ -45,6 +45,8 @@ import {
   verifyReceiptSignatureEIP712,
   verifyOfferSignatureJWS,
   verifyReceiptSignatureJWS,
+  verifyOfferSignatureJWSWithHeaderJwk,
+  verifyReceiptSignatureJWSWithHeaderJwk,
   extractPublicKeyFromKid,
   OFFER_RECEIPT,
   type JWSSigner,
@@ -1785,6 +1787,221 @@ describe("Signature Verification", () => {
 
         expect(payload.resourceUrl).toBe("https://api.example.com/resource");
         expect(payload.transaction).toBe("0xabcdef");
+      });
+    });
+
+    describe("header jwk (§3.3, §4.5 step 4, §4.5.1)", () => {
+      const resourceUrl = "https://api.example.com/resource";
+      const serviceKid = "did:web:api.example.com#key-1";
+      const offerInput = {
+        acceptIndex: 0,
+        scheme: "exact",
+        network: "eip155:8453",
+        asset: "native",
+        payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+        amount: "10000",
+      };
+      let originalFetch: typeof global.fetch;
+
+      beforeEach(() => {
+        originalFetch = global.fetch;
+        global.fetch = vi.fn();
+      });
+
+      afterEach(() => {
+        global.fetch = originalFetch;
+      });
+
+      const serveDidWeb = (publicKeyJwk: jose.JWK) => {
+        global.fetch = vi.fn().mockResolvedValue({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              id: "did:web:api.example.com",
+              verificationMethod: [
+                {
+                  id: serviceKid,
+                  type: "JsonWebKey2020",
+                  controller: "did:web:api.example.com",
+                  publicKeyJwk,
+                },
+              ],
+            }),
+        });
+      };
+
+      const signerWithJwk = async (keyPair: { privateKey: jose.JWK; publicKey: jose.JWK }) => ({
+        ...(await createES256KSigner(keyPair.privateKey, serviceKid)),
+        jwk: keyPair.publicKey,
+      });
+
+      it("createJWS includes jwk only when the signer sets one", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const plain = await createES256KSigner(keyPair.privateKey, serviceKid);
+
+        expect(extractJWSHeader(await createJWS({ a: 1 }, plain))).toEqual({
+          alg: "ES256K",
+          kid: serviceKid,
+        });
+        expect(extractJWSHeader(await createJWS({ a: 1 }, await signerWithJwk(keyPair)))).toEqual({
+          alg: "ES256K",
+          kid: serviceKid,
+          jwk: keyPair.publicKey,
+        });
+      });
+
+      it("createJWS rejects a signer jwk with private key material", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const signer = {
+          ...(await createES256KSigner(keyPair.privateKey, serviceKid)),
+          jwk: keyPair.privateKey,
+        };
+
+        await expect(createJWS({ a: 1 }, signer)).rejects.toThrow(
+          "jwk must not contain private key material",
+        );
+      });
+
+      it("verifies with the header jwk without resolving kid", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(keyPair));
+
+        const result = await verifyOfferSignatureJWSWithHeaderJwk(offer);
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(result.payload.amount).toBe("10000");
+        expect(result.keyThumbprint).toBe(await jose.calculateJwkThumbprint(keyPair.publicKey));
+      });
+
+      it("verifies receipts with the header jwk without resolving kid", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const receipt = await createReceiptJWS(
+          {
+            resourceUrl,
+            payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+            network: "eip155:8453",
+          },
+          await signerWithJwk(keyPair),
+        );
+
+        const result = await verifyReceiptSignatureJWSWithHeaderJwk(receipt);
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(result.payload.payer).toBe("0x857b06519E91e3A54538791bDbb0E22373e36b66");
+        expect(result.keyThumbprint).toBe(await jose.calculateJwkThumbprint(keyPair.publicKey));
+      });
+
+      it("falls back to kid when there is no header jwk", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const offer = await createOfferJWS(
+          resourceUrl,
+          offerInput,
+          await createES256KSigner(keyPair.privateKey, serviceKid),
+        );
+        serveDidWeb(keyPair.publicKey);
+
+        const result = await verifyOfferSignatureJWSWithHeaderJwk(offer);
+
+        expect(global.fetch).toHaveBeenCalled();
+        expect(result.keyThumbprint).toBe(await jose.calculateJwkThumbprint(keyPair.publicKey));
+      });
+
+      it("does not authorize an embedded key through the kid it claims", async () => {
+        const service = await generateES256KKeyPair();
+        const attacker = await generateES256KKeyPair();
+        const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(attacker));
+        const authorizedKeys = new Set([await jose.calculateJwkThumbprint(service.publicKey)]);
+
+        // The signature is valid for the embedded key, but that key is not the authorized one.
+        const { keyThumbprint } = await verifyOfferSignatureJWSWithHeaderJwk(offer);
+        expect(authorizedKeys.has(keyThumbprint)).toBe(false);
+
+        // Resolving kid yields the authorized key, which does not match the header jwk.
+        serveDidWeb(service.publicKey);
+        await expect(verifyOfferSignatureJWS(offer)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
+      });
+
+      it("accepts a header jwk that matches the key resolved from kid", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(keyPair));
+        serveDidWeb(keyPair.publicKey);
+
+        const payload = await verifyOfferSignatureJWS(offer);
+
+        expect(payload.amount).toBe("10000");
+      });
+
+      it("rejects a header jwk that differs from a provided key", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const other = await generateES256KKeyPair();
+        const receipt = await createReceiptJWS(
+          {
+            resourceUrl,
+            payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+            network: "eip155:8453",
+          },
+          { ...(await signerWithJwk(keyPair)), jwk: other.publicKey },
+        );
+
+        await expect(verifyReceiptSignatureJWS(receipt, keyPair.publicKey)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
+      });
+
+      it("rejects a header jwk with private key material", async () => {
+        const { privateKey } = await jose.generateKeyPair("ES256K", { extractable: true });
+        const privateJwk = await jose.exportJWK(privateKey);
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({ alg: "ES256K", kid: serviceKid, jwk: privateJwk })
+          .sign(privateKey);
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+        const publicJwk = { ...privateJwk };
+        delete publicJwk.d;
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "jwk must not contain private key material",
+        );
+        await expect(verifyOfferSignatureJWS(offer, publicJwk)).rejects.toThrow(
+          "jwk must not contain private key material",
+        );
+      });
+
+      it("rejects a header jwk that cannot serve the header alg, without resolving kid", async () => {
+        const signing = await jose.generateKeyPair("ES256", { extractable: true });
+        const { publicKey: secp256k1Jwk } = await generateES256KKeyPair();
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({ alg: "ES256", kid: serviceKid, jwk: secp256k1Jwk })
+          .sign(signing.privateKey);
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "Invalid key curve for the algorithm",
+        );
+        expect(global.fetch).not.toHaveBeenCalled();
+      });
+
+      it("matches a header jwk by its RFC 7638 required members only", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const other = await generateES256KKeyPair();
+        serveDidWeb(keyPair.publicKey);
+
+        // Extra members do not change the thumbprint, so the key still matches.
+        const withExtras = await createOfferJWS(resourceUrl, offerInput, {
+          ...(await signerWithJwk(keyPair)),
+          jwk: { ...keyPair.publicKey, kid: serviceKid, use: "sig" },
+        });
+        expect((await verifyOfferSignatureJWS(withExtras)).amount).toBe("10000");
+
+        // One altered required member is a different key.
+        const altered = await createOfferJWS(resourceUrl, offerInput, {
+          ...(await signerWithJwk(keyPair)),
+          jwk: { ...keyPair.publicKey, x: other.publicKey.x },
+        });
+        await expect(verifyOfferSignatureJWS(altered)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
       });
     });
   });

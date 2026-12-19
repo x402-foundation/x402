@@ -32,7 +32,7 @@ import {
   type JWSSignedReceipt,
   type EIP712SignedReceipt,
 } from "./types";
-import { extractPublicKeyFromKid } from "./did";
+import { extractPublicKeyFromKid, importAsymmetricJWK } from "./did";
 
 // ============================================================================
 // JCS Canonicalization (RFC 8785)
@@ -205,7 +205,10 @@ export function getCanonicalBytes(obj: unknown): Uint8Array {
  * @returns The JWS compact serialization string
  */
 export async function createJWS<T extends object>(payload: T, signer: JWSSigner): Promise<string> {
-  const headerObj = { alg: signer.algorithm, kid: signer.kid };
+  if (signer.jwk) assertPublicJWK(signer.jwk);
+  const headerObj = signer.jwk
+    ? { alg: signer.algorithm, kid: signer.kid, jwk: signer.jwk }
+    : { alg: signer.algorithm, kid: signer.kid };
   const headerB64 = jose.base64url.encode(new TextEncoder().encode(JSON.stringify(headerObj)));
   const canonical = canonicalize(payload);
   const payloadB64 = jose.base64url.encode(new TextEncoder().encode(canonical));
@@ -220,7 +223,7 @@ export async function createJWS<T extends object>(payload: T, signer: JWSSigner)
  * @param jws - The JWS compact serialization string
  * @returns The decoded header object
  */
-export function extractJWSHeader(jws: string): { alg: string; kid?: string } {
+export function extractJWSHeader(jws: string): { alg: string; kid?: string; jwk?: jose.JWK } {
   const parts = jws.split(".");
   if (parts.length !== 3) throw new Error("Invalid JWS format");
   const headerJson = jose.base64url.decode(parts[0]);
@@ -807,9 +810,22 @@ export async function verifyReceiptSignatureEIP712(
 }
 
 /**
+ * Result of JWS verification that may use the header `jwk`
+ */
+export interface JWSVerificationResult<T> {
+  payload: T;
+  /**
+   * RFC 7638 thumbprint (SHA-256, base64url) of the key that verified the signature.
+   * Establish signer authorization (§4.5.1) for this key, never for the `kid` string.
+   */
+  keyThumbprint: string;
+}
+
+/**
  * Verify a JWS signed offer.
  * Does NOT verify signer authorization for the resourceUrl - see spec §4.5.1.
  * If no publicKey provided, extracts from kid (supports did:key, did:jwk, did:web).
+ * A header `jwk` must match the key used, by RFC 7638 thumbprint (§4.5 step 4).
  *
  * @param offer - The JWS signed offer
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
@@ -822,15 +838,15 @@ export async function verifyOfferSignatureJWS(
   if (offer.format !== "jws") {
     throw new Error(`Expected jws format, got ${offer.format}`);
   }
-  const key = await resolveVerificationKey(offer.signature, publicKey);
-  const { payload } = await jose.compactVerify(offer.signature, key);
-  return JSON.parse(new TextDecoder().decode(payload)) as OfferPayload;
+  const { payload } = await verifyJWS<OfferPayload>(offer.signature, publicKey, false);
+  return payload;
 }
 
 /**
  * Verify a JWS signed receipt.
  * Does NOT verify signer authorization for the resourceUrl - see spec §4.5.1.
  * If no publicKey provided, extracts from kid (supports did:key, did:jwk, did:web).
+ * A header `jwk` must match the key used, by RFC 7638 thumbprint (§5.5 step 4).
  *
  * @param receipt - The JWS signed receipt
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
@@ -843,37 +859,103 @@ export async function verifyReceiptSignatureJWS(
   if (receipt.format !== "jws") {
     throw new Error(`Expected jws format, got ${receipt.format}`);
   }
-  const key = await resolveVerificationKey(receipt.signature, publicKey);
-  const { payload } = await jose.compactVerify(receipt.signature, key);
-  return JSON.parse(new TextDecoder().decode(payload)) as ReceiptPayload;
+  const { payload } = await verifyJWS<ReceiptPayload>(receipt.signature, publicKey, false);
+  return payload;
 }
 
 /**
- * Resolve the verification key for JWS verification
+ * Verify a JWS signed offer with the header `jwk` when present, without resolving `kid`
+ * (§4.5 step 4). Without a header `jwk`, the key is extracted from kid.
+ * Does NOT verify signer authorization: `kid` may not have been resolved, so establish
+ * authorization for the returned keyThumbprint, never for the `kid` string - see spec §4.5.1.
+ *
+ * @param offer - The JWS signed offer
+ * @returns The verified payload and the thumbprint of the key that verified it
+ */
+export async function verifyOfferSignatureJWSWithHeaderJwk(
+  offer: JWSSignedOffer,
+): Promise<JWSVerificationResult<OfferPayload>> {
+  if (offer.format !== "jws") {
+    throw new Error(`Expected jws format, got ${offer.format}`);
+  }
+  return verifyJWS<OfferPayload>(offer.signature, undefined, true);
+}
+
+/**
+ * Verify a JWS signed receipt with the header `jwk` when present, without resolving `kid`
+ * (§5.5 step 4). Without a header `jwk`, the key is extracted from kid.
+ * Does NOT verify signer authorization: `kid` may not have been resolved, so establish
+ * authorization for the returned keyThumbprint, never for the `kid` string - see spec §4.5.1.
+ *
+ * @param receipt - The JWS signed receipt
+ * @returns The verified payload and the thumbprint of the key that verified it
+ */
+export async function verifyReceiptSignatureJWSWithHeaderJwk(
+  receipt: JWSSignedReceipt,
+): Promise<JWSVerificationResult<ReceiptPayload>> {
+  if (receipt.format !== "jws") {
+    throw new Error(`Expected jws format, got ${receipt.format}`);
+  }
+  return verifyJWS<ReceiptPayload>(receipt.signature, undefined, true);
+}
+
+/**
+ * Verify a JWS and report the thumbprint of the key that verified it
+ *
+ * Key selection: a provided key, else the header `jwk` when useHeaderJwk is set, else the key
+ * extracted from kid. A header `jwk` is rejected if it carries private key material, and must
+ * match a provided or kid-extracted key by RFC 7638 thumbprint.
  *
  * @param jws - The JWS compact serialization string
  * @param providedKey - Optional explicit public key
- * @returns The resolved public key
+ * @param useHeaderJwk - Use the header `jwk` instead of resolving kid
+ * @returns The verified payload and key thumbprint
  */
-async function resolveVerificationKey(
+async function verifyJWS<T>(
   jws: string,
-  providedKey?: jose.KeyLike | jose.JWK,
-): Promise<jose.KeyLike> {
-  if (providedKey) {
-    if ("kty" in providedKey) {
-      const key = await jose.importJWK(providedKey);
-      if (key instanceof Uint8Array) {
-        throw new Error("Symmetric keys are not supported for JWS verification");
-      }
-      return key;
-    }
-    return providedKey;
-  }
-
+  providedKey: jose.KeyLike | jose.JWK | undefined,
+  useHeaderJwk: boolean,
+): Promise<JWSVerificationResult<T>> {
   const header = extractJWSHeader(jws);
-  if (!header.kid) {
-    throw new Error("No public key provided and JWS header missing kid");
+  if (header.jwk !== undefined) assertPublicJWK(header.jwk);
+
+  const headerThumbprint = header.jwk ? await jose.calculateJwkThumbprint(header.jwk) : undefined;
+
+  let key: jose.KeyLike;
+  let keyThumbprint = "";
+  if (!providedKey && useHeaderJwk && header.jwk && headerThumbprint) {
+    key = await importAsymmetricJWK(header.jwk, header.alg);
+    keyThumbprint = headerThumbprint;
+  } else {
+    if (providedKey) {
+      key = "kty" in providedKey ? await importAsymmetricJWK(providedKey) : providedKey;
+    } else if (header.kid) {
+      key = await extractPublicKeyFromKid(header.kid);
+    } else {
+      throw new Error("No public key provided and JWS header missing kid");
+    }
+    if (headerThumbprint || useHeaderJwk) {
+      keyThumbprint = await jose.calculateJwkThumbprint(await jose.exportJWK(key));
+    }
+    if (headerThumbprint && headerThumbprint !== keyThumbprint) {
+      throw new Error("JWS header jwk does not match the verification key");
+    }
   }
 
-  return extractPublicKeyFromKid(header.kid);
+  const { payload } = await jose.compactVerify(jws, key);
+  return { payload: JSON.parse(new TextDecoder().decode(payload)) as T, keyThumbprint };
+}
+
+/**
+ * Reject a JWK that carries private key material
+ *
+ * @param jwk - The JWK to check
+ */
+function assertPublicJWK(jwk: jose.JWK): void {
+  if (typeof jwk !== "object" || jwk === null || Array.isArray(jwk)) {
+    throw new Error("jwk must be a JSON object");
+  }
+  if ("d" in jwk) {
+    throw new Error("jwk must not contain private key material");
+  }
 }

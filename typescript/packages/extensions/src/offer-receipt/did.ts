@@ -190,10 +190,11 @@ function readMulticodec(bytes: Uint8Array): { codec: number; keyBytes: Uint8Arra
  * Import an asymmetric JWK as a KeyLike
  *
  * @param jwk - The JWK to import
+ * @param alg - Optional JWS algorithm for the key
  * @returns The imported key
  */
-async function importAsymmetricJWK(jwk: jose.JWK): Promise<jose.KeyLike> {
-  const key = await jose.importJWK(jwk);
+export async function importAsymmetricJWK(jwk: jose.JWK, alg?: string): Promise<jose.KeyLike> {
+  const key = await jose.importJWK(jwk, alg);
   if (key instanceof Uint8Array) {
     throw new Error("Symmetric keys are not supported");
   }
