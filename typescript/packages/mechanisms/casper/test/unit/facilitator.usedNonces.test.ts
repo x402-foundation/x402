@@ -27,7 +27,12 @@ const { RpcClient, rpcClient, contractHash, tokenPackage, tokenContract } = vi.h
       },
     },
     tokenContract: {
-      storedValue: { contract: { entryPoints: [{ name: "transfer_with_authorization" }] } },
+      storedValue: {
+        contract: {
+          entryPoints: [{ name: "transfer_with_authorization" }],
+          namedKeys: [{ name: "balances" }, { name: "used_nonces" }],
+        },
+      },
     },
   };
 });
@@ -74,9 +79,9 @@ function cep3009UsedNonceKey(from: string, nonce: string): string {
 }
 
 /**
- * Answers dictionary reads the way a Casper node does for a CEP-3009 token: an unknown
- * named key is `dictionary URef not found`, an unknown item key in a known dictionary is
- * `value was not found in the global state`.
+ * Answers dictionary reads the way a Casper node does for a CEP-3009 token (responses
+ * captured from casper-test): an unknown named key is -32018 `dictionary URef not found`,
+ * an unknown item key in a known dictionary is -32003 `value was not found in the global state`.
  *
  * @param dictionaries - The token contract's dictionaries by named key.
  * @returns A getDictionaryItemByIdentifier implementation.
@@ -86,7 +91,12 @@ function casperNode(dictionaries: Record<string, Record<string, unknown>>) {
     const { dictionaryName, dictionaryItemKey } = identifier.contractNamedKey;
     const dictionary = dictionaries[dictionaryName];
     if (!dictionary) {
-      throw { sourceErr: { code: -32003, data: "dictionary URef not found" } };
+      throw {
+        sourceErr: {
+          code: -32018,
+          data: "request for dictionary item has failed: dictionary URef not found",
+        },
+      };
     }
     if (!(dictionaryItemKey in dictionary)) {
       throw { sourceErr: { code: -32003, data: "value was not found in the global state" } };

@@ -39,6 +39,7 @@ const {
     storedValue: {
       contract: {
         entryPoints: [{ name: "transfer_with_authorization" }],
+        namedKeys: [{ name: "balances" }, { name: "used_nonces" }],
       },
     },
   };
@@ -399,9 +400,9 @@ describe("ExactCasperScheme facilitator preflight", () => {
   });
 
   it("maps a missing balance to insufficient balance", async () => {
-    rpcClient.getDictionaryItemByIdentifier
-      .mockReset()
-      .mockRejectedValueOnce({ sourceErr: { data: "value was not found in the global state" } });
+    rpcClient.getDictionaryItemByIdentifier.mockReset().mockRejectedValueOnce({
+      sourceErr: { code: -32003, data: "value was not found in the global state" },
+    });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -435,7 +436,9 @@ describe("ExactCasperScheme facilitator preflight", () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("1000000"))
-      .mockRejectedValueOnce({ sourceErr: { data: "value was not found in the global state" } });
+      .mockRejectedValueOnce({
+        sourceErr: { code: -32003, data: "value was not found in the global state" },
+      });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -451,7 +454,12 @@ describe("ExactCasperScheme facilitator preflight", () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("1000000"))
-      .mockRejectedValueOnce({ sourceErr: { data: "dictionary URef not found" } });
+      .mockRejectedValueOnce({
+        sourceErr: {
+          code: -32018,
+          data: "request for dictionary item has failed: dictionary URef not found",
+        },
+      });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -522,4 +530,35 @@ describe("ExactCasperScheme facilitator preflight", () => {
       payer: payload.authorization.from,
     });
   });
+
+  it.each(["balances", "used_nonces"])(
+    "rejects token contracts without the %s dictionary",
+    async dictionary => {
+      rpcClient.queryLatestGlobalState
+        .mockReset()
+        .mockResolvedValueOnce(tokenPackage)
+        .mockResolvedValueOnce({
+          storedValue: {
+            contract: {
+              entryPoints: [{ name: "transfer_with_authorization" }],
+              namedKeys: [{ name: "balances" }, { name: "used_nonces" }].filter(
+                ({ name }) => name !== dictionary,
+              ),
+            },
+          },
+        });
+      const payload = await createValidPayload();
+      const scheme = new ExactCasperScheme(createMockSigner());
+
+      await expect(
+        scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+      ).resolves.toMatchObject({
+        isValid: false,
+        invalidReason: ErrUnsupportedAsset,
+        invalidMessage: `missing ${dictionary} dictionary`,
+        payer: payload.authorization.from,
+      });
+      expect(rpcClient.getDictionaryItemByIdentifier).not.toHaveBeenCalled();
+    },
+  );
 });

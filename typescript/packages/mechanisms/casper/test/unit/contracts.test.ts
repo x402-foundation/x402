@@ -239,7 +239,7 @@ describe("Casper contract helpers", () => {
   it("returns zero for missing U256 dictionary items", async () => {
     const rpcClient = createRpcClient({
       getDictionaryItemByIdentifier: vi.fn(async () => {
-        throw { sourceErr: { data: "value was not found in the global state" } };
+        throw { sourceErr: { code: -32003, data: "value was not found in the global state" } };
       }),
     });
 
@@ -287,14 +287,22 @@ describe("Casper contract helpers", () => {
   });
 
   it("detects only missing dictionary item errors", () => {
+    const missing = (code: number, data: string) =>
+      isMissingDictionaryItem({ sourceErr: { code, data } });
+
+    expect(missing(-32003, "value was not found in the global state")).toBe(true);
+    expect(missing(-32003, 'ValueNotFound("Failed to find key")')).toBe(true);
+    expect(
+      missing(-32018, "request for dictionary item has failed: dictionary URef not found"),
+    ).toBe(false);
+    expect(missing(-32018, "value was not found in the global state")).toBe(false);
+    expect(missing(-32003, "permission denied")).toBe(false);
     expect(
       isMissingDictionaryItem({ sourceErr: { data: "value was not found in the global state" } }),
-    ).toBe(true);
-    expect(isMissingDictionaryItem({ sourceErr: { data: "dictionary URef not found" } })).toBe(
+    ).toBe(false);
+    expect(isMissingDictionaryItem(new Error("value was not found in the global state"))).toBe(
       false,
     );
-    expect(isMissingDictionaryItem({ sourceErr: { data: "permission denied" } })).toBe(false);
-    expect(isMissingDictionaryItem(new Error("dictionary URef not found"))).toBe(false);
   });
 
   it("encodes dictionary keys for account addresses and used nonces", () => {

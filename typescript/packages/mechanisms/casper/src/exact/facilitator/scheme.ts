@@ -536,6 +536,14 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
           `missing ${TRANSFER_WITH_AUTHORIZATION_ENTRY_POINT}`,
         );
       }
+      // CEP-18 balances and CEP-3009 used nonces live in these named dictionaries.
+      const namedKeys = new Set((tokenContract.namedKeys ?? []).map(namedKey => namedKey.name));
+      const missingDictionary = [BALANCES_DICTIONARY, USED_NONCES_DICTIONARY].find(
+        name => !namedKeys.has(name),
+      );
+      if (missingDictionary) {
+        return invalid(ErrUnsupportedAsset, payer, `missing ${missingDictionary} dictionary`);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const reason =

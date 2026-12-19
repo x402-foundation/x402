@@ -144,22 +144,26 @@ async function readDictionaryItem(
   );
 }
 
-function hasSourceErr(error: unknown): error is { sourceErr: { data?: unknown } } {
+function hasSourceErr(error: unknown): error is { sourceErr: { code?: unknown; data?: unknown } } {
   return typeof error === "object" && error !== null && "sourceErr" in error;
 }
 
+/** JSON-RPC error code a Casper node returns when a global state query finds no value. */
+const QUERY_FAILED_CODE = -32003;
+
 /**
  * Whether a dictionary read failed only because the item key has no entry. A dictionary
- * name the contract does not have ("dictionary URef not found") is not a miss.
+ * name the contract does not have ("dictionary URef not found", code -32018) is not a miss.
  *
  * @param error - The error thrown by the dictionary read.
  * @returns True when the item is absent from an existing dictionary.
  */
 export function isMissingDictionaryItem(error: unknown): boolean {
-  if (!hasSourceErr(error)) {
+  if (!hasSourceErr(error) || error.sourceErr?.code !== QUERY_FAILED_CODE) {
     return false;
   }
-  const data = String(error.sourceErr?.data);
+  const data = String(error.sourceErr.data);
+  // Casper 2.x nodes report the message; 1.x nodes report the debug form of the error.
   return data === "value was not found in the global state" || data.startsWith("ValueNotFound(");
 }
 
