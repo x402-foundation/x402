@@ -164,7 +164,9 @@ Every paid response of a protected resource implementing this extension carries:
 - `responseHash` covers the canonical form of the response body with **every key listed in
   `excludedKeys` removed**, recursively sorted keys, no whitespace. The exclusion set is
   fixed per route by the declaration. Transport-volatile fields (timing, block cache
-  markers) and the bundle/recovery envelopes MUST be in the exclusion set.
+  markers) and the bundle/recovery envelopes MUST be in the exclusion set. So MUST any signature
+  over the response: it is added after the answer is computed and changes when the same answer is
+  signed again.
 - The recipe sentence in `recompute` MUST describe exactly this procedure so a receiver can
   recompute both hashes without reading source code.
 
@@ -258,6 +260,12 @@ The following are normative consequences:
      fingerprint, and the verified scope, regardless of `stageTimeoutSeconds` — and regardless of
      `ttlSeconds`, since the replay window is measured from settlement confirmation and does not run
      while the outcome is unknown;
+   - the record MUST also name the payment network and asset the authorization was made for, written
+     with the attempt and before dispatch: the settlement answer may never arrive, so it cannot be
+     the source of this field. Reconciliation MUST query that network. It MUST NOT derive the network
+     from the request body, whose subject is often another chain (pay on Base to ask about Ethereum).
+     A server that accepts exactly one network for a scheme MAY use that configured network. A
+     matching authorization or transfer on any other network is not evidence, for or against;
    - the record MUST NOT be evicted, discarded, or tombstoned on any timer;
    - the operation key MUST NOT be reused for new work: a retry MUST NOT re-run the handler, MUST NOT
      be charged again, and MUST NOT receive a fresh `402`. It receives one of two typed answers, and
@@ -398,6 +406,9 @@ looking but incorrect implementation silently violates:
    promote, even when accompanied by a valid settlement.
 4. **Key + changed content conflicts.** A key recorded for request R1, presented with request
    R2, MUST yield a typed conflict — not R1's verdict, not a charge.
+   The stored answer has the same two sides when responses are signed: the same answer signed again
+   MUST still match its record, and an answer with one verdict field changed MUST NOT, even when its
+   own signature is valid.
 5. **Key + changed scope conflicts.** A key recorded for verified payer P1, presented with
    verified payer P2, MUST yield a typed conflict.
 6. **Payer must match on promotion.** A settlement whose payer differs from the staged scope
@@ -458,6 +469,10 @@ looking but incorrect implementation silently violates:
     between then reads as never-attempted. A retry while the record is stuck MUST receive
     `503 payment_unresolved` (no `Retry-After`, key blocked, operator alarmed) — never a payment
     challenge and never an unqualified server-health `503`.
+    Run the lookup with the payment network and the request's subject on different chains. Pay on A,
+    ask about B, lose the settlement answer: the retry MUST recover the payment from A. The mirror
+    row: A reports the authorization expired unused while B reports a matching one as used; the
+    record MUST reconcile to `void`, never to `delivered`.
 
 **6. Protocol Integration**
 
@@ -553,3 +568,4 @@ that CAN be signed well-defined.
 | 0.8     | 2026-11-14 | Resolves the conflict NSPG13 found between §5.1(4) and control 10: the staging timeout now applies only to records with **no dispatched settlement attempt**. §5.1(7) makes the attempt a durable, write-ahead boundary (`settling` recorded before the facilitator call), retains the response, operation identity, fingerprint and scope for as long as the outcome is unknown, blocks key reuse and replacement work, and requires reconciliation to `delivered`, `void`, or an alarmed `stuck` — never a timer eviction. Control 10 now restarts past `stageTimeoutSeconds`; new control 11 pins the boundary and rejects a marker written after the call. Incorporates Hitek-cel's implementation data point that voiding a stale claim before `settling` is safe because nothing can have moved. | a32116150-ctrl (verify402) |
 | 0.9     | 2026-11-16 | Splits the two “don’t pay again yet” answers, after production evidence. While a settlement can still resolve, the retry gets `409 operation_in_flight` (per-operation conflict, `Retry-After` in seconds, caller retries the SAME payment — the IETF `Idempotency-Key` draft’s outstanding-request convention; corroborated by Hitek-cel’s Detent (then Latch), commits 23dc6df and a790564 — 0.6.0 on npm conforms to this split — and implemented identically in the reference implementation). Once the record resolves to `stuck`, the retry gets `503 payment_unresolved` with no `Retry-After`, naming the reason so it is not read as server-health 5xx (no failovers, breakers, or error budgets) — cv-scvd’s production design (“409 means I now know these conflict; 503 means I don’t know yet, retry”, source verified at commit d94addf72b7ed6ade375bca6f0fa34fae86ce745), and the outcome split Hitek-cel suggested. Control 11 now pins the `503` for stuck; no normative change to the write-ahead boundary itself. | a32116150-ctrl (verify402) |
 | 0.10    | 2026-11-18 | Closes the synchronous-settlement crash window NSPG13 found at `9238804`. §5.1 no longer permits a "write only after settlement" path with no intermediate state: settlement and its durable record are not atomic, so a synchronous implementation MUST either record the attempt boundary before the settle call (§5.1(7)) or declare the recoverable mechanism that closes the same window. Control 10 gains that kill point for both architectures, and its terminal-state clause is split from its safety invariants: `delivered`, `void`, or an alarmed, key-blocked `stuck` are all admissible endings, `void` only where non-settlement is proven, and converting an unknown paid outcome to `void` to finish green now fails the control. | a32116150-ctrl (verify402) |
+| 0.11    | 2026-12-19 | Binds reconciliation to the payment network. §5.1(7) records the network and asset with the attempt, before dispatch, and forbids deriving them from the request body; control 11 gains the cross-chain row and its mirror. §4 requires response signatures in the exclusion set, and control 4 gains the re-signed and changed-verdict pair. Both come from bugs found and fixed in the reference implementation (verify402 `26d5617`, `4c527c6`); the rules were proposed by VoiceScapee and refined by Selliksss on x402-foundation/x402#4293. | a32116150-ctrl (verify402) |
