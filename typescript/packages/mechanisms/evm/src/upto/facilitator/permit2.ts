@@ -435,7 +435,15 @@ export async function settleUptoPermit2(
 
   let permittedAmount: bigint;
   try {
-    permittedAmount = BigInt(permit2Payload.permit2Authorization.permitted.amount);
+    // settleUptoPermit2 is exported, so do not rely on validateUptoPermit2Payload having run first.
+    const permitted = permit2Payload.permit2Authorization.permitted.amount;
+    if (typeof permitted !== "string" || permitted.trim() === "") {
+      throw new Error("empty permitted amount");
+    }
+    permittedAmount = BigInt(permitted);
+    if (permittedAmount < 0n) {
+      throw new Error("negative permitted amount");
+    }
   } catch {
     return {
       success: false,

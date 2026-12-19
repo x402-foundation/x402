@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { encodeAbiParameters } from "viem";
 import { UptoEvmScheme } from "../../../src/upto/facilitator/scheme";
+import { settleUptoPermit2 } from "../../../src/upto/facilitator/permit2";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
 import { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { x402UptoPermit2ProxyAddress, PERMIT2_ADDRESS } from "../../../src/constants";
@@ -167,6 +168,31 @@ describe("upto settle-time simulation amount", () => {
 
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe("invalid_upto_evm_payload");
+      expect(signer.writeContract).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["", " ", "-1"])(
+    "rejects the permitted amount %j when settleUptoPermit2 is called directly",
+    async amount => {
+      const malformed: UptoPermit2Payload = {
+        ...permit2,
+        permit2Authorization: {
+          ...permit2.permit2Authorization,
+          permitted: { ...permit2.permit2Authorization.permitted, amount },
+        },
+      };
+
+      const result = await settleUptoPermit2(
+        signer,
+        { ...payload, payload: malformed } as PaymentPayload,
+        requirements(0n),
+        malformed,
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_upto_evm_payload");
+      expect(result.errorMessage).toBe("invalid permitted amount");
       expect(signer.writeContract).not.toHaveBeenCalled();
     },
   );
