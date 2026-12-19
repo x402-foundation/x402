@@ -190,7 +190,7 @@ describe("ExactCasperScheme facilitator preflight", () => {
     expect(rpcClient.getDictionaryItemByIdentifier.mock.calls[1]?.[1]).toMatchObject({
       contractNamedKey: {
         key: `hash-${contractHash}`,
-        dictionaryName: "authorization_state",
+        dictionaryName: "used_nonces",
       },
     });
   });
@@ -401,7 +401,7 @@ describe("ExactCasperScheme facilitator preflight", () => {
   it("maps a missing balance to insufficient balance", async () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
-      .mockRejectedValueOnce({ sourceErr: { data: "dictionary URef not found" } });
+      .mockRejectedValueOnce({ sourceErr: { data: "value was not found in the global state" } });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -431,7 +431,23 @@ describe("ExactCasperScheme facilitator preflight", () => {
     });
   });
 
-  it("allows missing authorization_state dictionary items", async () => {
+  it("allows nonces with no used_nonces entry", async () => {
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockResolvedValueOnce(dictionaryU256("1000000"))
+      .mockRejectedValueOnce({ sourceErr: { data: "value was not found in the global state" } });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: true,
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("does not treat a missing used_nonces dictionary as an unused nonce", async () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("1000000"))
@@ -442,7 +458,8 @@ describe("ExactCasperScheme facilitator preflight", () => {
     await expect(
       scheme.verify(buildPaymentPayload(payload), buildRequirements()),
     ).resolves.toMatchObject({
-      isValid: true,
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
       payer: payload.authorization.from,
     });
   });

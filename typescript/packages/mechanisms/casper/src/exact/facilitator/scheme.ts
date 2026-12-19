@@ -67,7 +67,7 @@ export const ErrPreflightFailed = "invalid_exact_casper_facilitator_preflight_fa
 
 const TRANSFER_WITH_AUTHORIZATION_ENTRY_POINT = "transfer_with_authorization";
 const BALANCES_DICTIONARY = "balances";
-const AUTHORIZATION_STATE_DICTIONARY = "authorization_state";
+const USED_NONCES_DICTIONARY = "used_nonces";
 
 /**
  * Facilitator configuration for exact Casper.
@@ -562,7 +562,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
       const usedNonce = await readDictionaryBool(
         rpcClient,
         tokenContractHash,
-        AUTHORIZATION_STATE_DICTIONARY,
+        USED_NONCES_DICTIONARY,
         dictionaryKeyForUsedNonces(payer, payload.authorization.nonce),
       );
       if (usedNonce) {
