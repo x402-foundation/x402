@@ -239,7 +239,7 @@ describe("Casper contract helpers", () => {
   it("returns zero for missing U256 dictionary items", async () => {
     const rpcClient = createRpcClient({
       getDictionaryItemByIdentifier: vi.fn(async () => {
-        throw { sourceErr: { data: "Dictionary URef not found" } };
+        throw { sourceErr: { data: "value was not found in the global state" } };
       }),
     });
 
@@ -275,20 +275,23 @@ describe("Casper contract helpers", () => {
       getDictionaryItemByIdentifier: vi.fn(async () => dictionaryBool(true)),
     });
     await expect(
-      readDictionaryBool(validRpcClient, "hash-contract", "authorization_state", "nonce-key"),
+      readDictionaryBool(validRpcClient, "hash-contract", "used_nonces", "nonce-key"),
     ).resolves.toBe(true);
 
     const invalidRpcClient = createRpcClient({
       getDictionaryItemByIdentifier: vi.fn(async () => ({ storedValue: { clValue: {} } })),
     });
     await expect(
-      readDictionaryBool(invalidRpcClient, "hash-contract", "authorization_state", "nonce-key"),
+      readDictionaryBool(invalidRpcClient, "hash-contract", "used_nonces", "nonce-key"),
     ).rejects.toThrow("invalid used_nonces dictionary value");
   });
 
   it("detects only missing dictionary item errors", () => {
+    expect(
+      isMissingDictionaryItem({ sourceErr: { data: "value was not found in the global state" } }),
+    ).toBe(true);
     expect(isMissingDictionaryItem({ sourceErr: { data: "dictionary URef not found" } })).toBe(
-      true,
+      false,
     );
     expect(isMissingDictionaryItem({ sourceErr: { data: "permission denied" } })).toBe(false);
     expect(isMissingDictionaryItem(new Error("dictionary URef not found"))).toBe(false);
@@ -302,7 +305,7 @@ describe("Casper contract helpers", () => {
       "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     );
     expect(dictionaryKeyForUsedNonces(zeroAccountHash, repeatedNonce)).toBe(
-      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAERERERERERERERERERERERERERERERERERERERERERE=",
+      "4f04d7bd26cd030b74cd47de9628b652bec7674496f800d741c1c226caaff72f",
     );
   });
 });
