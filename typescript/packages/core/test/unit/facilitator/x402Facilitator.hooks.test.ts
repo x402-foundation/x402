@@ -411,6 +411,26 @@ describe("x402Facilitator - Lifecycle Hooks", () => {
       expect(hookCalled).toBe(true);
     });
 
+    it("runs afterSettle, not onSettleFailure, for an unregistered network", async () => {
+      const facilitator = new x402Facilitator();
+      facilitator.register("eip155:1", new MockSchemeFacilitator());
+
+      const onSettleFailure = vi.fn();
+      const onAfterSettle = vi.fn();
+      facilitator.onAfterSettle(onAfterSettle);
+      facilitator.onSettleFailure(onSettleFailure);
+
+      const result = await facilitator.settle(buildPaymentPayload(), buildPaymentRequirements());
+
+      expect(result).toMatchObject({
+        success: false,
+        errorReason: "unsupported_scheme",
+        transaction: "",
+      });
+      expect(onAfterSettle).toHaveBeenCalledWith(expect.objectContaining({ result }));
+      expect(onSettleFailure).not.toHaveBeenCalled();
+    });
+
     it("should recover from failure when hook returns recovered", async () => {
       const facilitator = new x402Facilitator();
 

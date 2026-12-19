@@ -25,7 +25,6 @@ from .schemas import (
     PaymentRequirementsV1,
     RecoveredSettleResult,
     RecoveredVerifyResult,
-    SchemeNotFoundError,
     SettleContext,
     SettleError,
     SettleFailureContext,
@@ -318,24 +317,44 @@ class x402FacilitatorBase:
         """Build a FacilitatorContext from the registered extensions."""
         return FacilitatorContext(self._extensions)
 
-    @staticmethod
-    def _unsupported_verify(payload: PaymentPayload | PaymentPayloadV1) -> VerifyResponse:
-        error = SchemeNotFoundError(payload.get_scheme(), payload.get_network())
-        return VerifyResponse(
-            is_valid=False,
-            invalid_reason="unsupported_scheme",
-            invalid_message=str(error),
+    def _unregistered_kind_refusal(
+        self,
+        x402_version: int,
+        requirements: PaymentRequirements | PaymentRequirementsV1,
+    ) -> tuple[str, str]:
+        """Reason and message for a payment kind that no registered facilitator matches."""
+        registered = {1: self._schemes_v1, 2: self._schemes}.get(x402_version)
+        if not registered:
+            return (
+                "invalid_x402_version",
+                f"No facilitator registered for x402 version: {x402_version}",
+            )
+        return (
+            "unsupported_scheme",
+            f"No facilitator registered for x402 version: {x402_version}, "
+            f"scheme: {requirements.scheme} and network: {requirements.network}",
         )
 
-    @staticmethod
-    def _unsupported_settle(payload: PaymentPayload | PaymentPayloadV1) -> SettleResponse:
-        error = SchemeNotFoundError(payload.get_scheme(), payload.get_network())
+    def _unsupported_verify(
+        self,
+        payload: PaymentPayload | PaymentPayloadV1,
+        requirements: PaymentRequirements | PaymentRequirementsV1,
+    ) -> VerifyResponse:
+        reason, message = self._unregistered_kind_refusal(payload.x402_version, requirements)
+        return VerifyResponse(is_valid=False, invalid_reason=reason, invalid_message=message)
+
+    def _unsupported_settle(
+        self,
+        payload: PaymentPayload | PaymentPayloadV1,
+        requirements: PaymentRequirements | PaymentRequirementsV1,
+    ) -> SettleResponse:
+        reason, message = self._unregistered_kind_refusal(payload.x402_version, requirements)
         return SettleResponse(
             success=False,
-            error_reason="unsupported_scheme",
-            error_message=str(error),
+            error_reason=reason,
+            error_message=message,
             transaction="",
-            network=error.network,
+            network=requirements.network,
         )
 
     def _verify_v2(
@@ -343,9 +362,9 @@ class x402FacilitatorBase:
         payload: PaymentPayload,
         requirements: PaymentRequirements,
     ) -> VerifyResponse:
-        facilitator = self._find_facilitator(payload.get_scheme(), payload.get_network())
+        facilitator = self._find_facilitator(requirements.scheme, requirements.network)
         if facilitator is None:
-            return self._unsupported_verify(payload)
+            return self._unsupported_verify(payload, requirements)
         return facilitator.verify(payload, requirements, self._build_facilitator_context())
 
     def _verify_v1(
@@ -353,9 +372,9 @@ class x402FacilitatorBase:
         payload: PaymentPayloadV1,
         requirements: PaymentRequirementsV1,
     ) -> VerifyResponse:
-        facilitator = self._find_facilitator_v1(payload.get_scheme(), payload.get_network())
+        facilitator = self._find_facilitator_v1(requirements.scheme, requirements.network)
         if facilitator is None:
-            return self._unsupported_verify(payload)
+            return self._unsupported_verify(payload, requirements)
         return facilitator.verify(payload, requirements, self._build_facilitator_context())
 
     def _settle_v2(
@@ -363,9 +382,9 @@ class x402FacilitatorBase:
         payload: PaymentPayload,
         requirements: PaymentRequirements,
     ) -> SettleResponse:
-        facilitator = self._find_facilitator(payload.get_scheme(), payload.get_network())
+        facilitator = self._find_facilitator(requirements.scheme, requirements.network)
         if facilitator is None:
-            return self._unsupported_settle(payload)
+            return self._unsupported_settle(payload, requirements)
         return facilitator.settle(payload, requirements, self._build_facilitator_context())
 
     def _settle_v1(
@@ -373,9 +392,9 @@ class x402FacilitatorBase:
         payload: PaymentPayloadV1,
         requirements: PaymentRequirementsV1,
     ) -> SettleResponse:
-        facilitator = self._find_facilitator_v1(payload.get_scheme(), payload.get_network())
+        facilitator = self._find_facilitator_v1(requirements.scheme, requirements.network)
         if facilitator is None:
-            return self._unsupported_settle(payload)
+            return self._unsupported_settle(payload, requirements)
         return facilitator.settle(payload, requirements, self._build_facilitator_context())
 
     # ========================================================================
@@ -429,11 +448,13 @@ class x402FacilitatorBase:
                     payload,  # type: ignore[arg-type]
                     requirements,  # type: ignore[arg-type]
                 )
-            else:
+            elif payload.x402_version == 2:
                 verify_result = self._verify_v2(
                     payload,  # type: ignore[arg-type]
                     requirements,  # type: ignore[arg-type]
                 )
+            else:
+                verify_result = self._unsupported_verify(payload, requirements)
 
             # Execute after hooks for the returned result, including is_valid=False
             result_context = VerifyResultContext(
@@ -508,11 +529,13 @@ class x402FacilitatorBase:
                     payload,  # type: ignore[arg-type]
                     requirements,  # type: ignore[arg-type]
                 )
-            else:
+            elif payload.x402_version == 2:
                 settle_result = self._settle_v2(
                     payload,  # type: ignore[arg-type]
                     requirements,  # type: ignore[arg-type]
                 )
+            else:
+                settle_result = self._unsupported_settle(payload, requirements)
 
             # Check if settlement failed
             if not settle_result.success:

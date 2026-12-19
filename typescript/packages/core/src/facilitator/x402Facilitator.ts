@@ -274,8 +274,9 @@ export class x402Facilitator {
    *
    * @param paymentPayload - The payment payload to verify
    * @param paymentRequirements - The payment requirements to verify against
-   * @returns Promise resolving to the verification response. An unregistered x402 version,
-   * scheme or network resolves with `isValid: false` and `unsupported_scheme`.
+   * @returns Promise resolving to the verification response. An x402 version with no registered
+   * facilitator resolves with `isValid: false` and `invalid_x402_version`; an unregistered scheme
+   * and network resolves with `isValid: false` and `unsupported_scheme`.
    */
   async verify(
     paymentPayload: PaymentPayload,
@@ -304,20 +305,24 @@ export class x402Facilitator {
         paymentPayload.x402Version,
         paymentRequirements,
       );
-      const verifyResult: VerifyResponse = schemeNetworkFacilitator
-        ? await schemeNetworkFacilitator.verify(
-            paymentPayload,
-            paymentRequirements,
-            this.buildFacilitatorContext(),
-          )
-        : {
-            isValid: false,
-            invalidReason: "unsupported_scheme",
-            invalidMessage: this.unsupportedKindMessage(
-              paymentPayload.x402Version,
-              paymentRequirements,
-            ),
-          };
+      let verifyResult: VerifyResponse;
+      if (schemeNetworkFacilitator) {
+        verifyResult = await schemeNetworkFacilitator.verify(
+          paymentPayload,
+          paymentRequirements,
+          this.buildFacilitatorContext(),
+        );
+      } else {
+        const refusal = this.unregisteredKindRefusal(
+          paymentPayload.x402Version,
+          paymentRequirements,
+        );
+        verifyResult = {
+          isValid: false,
+          invalidReason: refusal.reason,
+          invalidMessage: refusal.message,
+        };
+      }
 
       const resultContext: FacilitatorVerifyResultContext = {
         ...context,
@@ -360,7 +365,8 @@ export class x402Facilitator {
    * @param paymentPayload - The payment payload to settle
    * @param paymentRequirements - The payment requirements for settlement
    * @returns Promise resolving to the settlement response. A before-hook abort resolves with
-   * `success: false`, and an unregistered x402 version, scheme or network resolves with
+   * `success: false`. An x402 version with no registered facilitator resolves with
+   * `success: false` and `invalid_x402_version`; an unregistered scheme and network resolves with
    * `success: false` and `unsupported_scheme`.
    */
   async settle(
@@ -390,22 +396,26 @@ export class x402Facilitator {
         paymentPayload.x402Version,
         paymentRequirements,
       );
-      const settleResult: SettleResponse = schemeNetworkFacilitator
-        ? await schemeNetworkFacilitator.settle(
-            paymentPayload,
-            paymentRequirements,
-            this.buildFacilitatorContext(),
-          )
-        : {
-            success: false,
-            errorReason: "unsupported_scheme",
-            errorMessage: this.unsupportedKindMessage(
-              paymentPayload.x402Version,
-              paymentRequirements,
-            ),
-            transaction: "",
-            network: paymentRequirements.network,
-          };
+      let settleResult: SettleResponse;
+      if (schemeNetworkFacilitator) {
+        settleResult = await schemeNetworkFacilitator.settle(
+          paymentPayload,
+          paymentRequirements,
+          this.buildFacilitatorContext(),
+        );
+      } else {
+        const refusal = this.unregisteredKindRefusal(
+          paymentPayload.x402Version,
+          paymentRequirements,
+        );
+        settleResult = {
+          success: false,
+          errorReason: refusal.reason,
+          errorMessage: refusal.message,
+          transaction: "",
+          network: paymentRequirements.network,
+        };
+      }
 
       const resultContext: FacilitatorSettleResultContext = {
         ...context,
@@ -475,17 +485,27 @@ export class x402Facilitator {
   }
 
   /**
-   * Builds the message returned when no facilitator matches the payment kind.
+   * Builds the reason and message returned when no facilitator matches the payment kind.
    *
    * @param x402Version - Payment payload version
    * @param requirements - Scheme and network that did not match
-   * @returns Human-readable message naming the unmatched kind
+   * @returns `invalid_x402_version` if nothing is registered for the version, otherwise
+   * `unsupported_scheme`, with a message naming the unmatched kind
    */
-  private unsupportedKindMessage(
+  private unregisteredKindRefusal(
     x402Version: PaymentPayload["x402Version"],
     requirements: PaymentRequirements,
-  ): string {
-    return `No facilitator registered for x402 version: ${x402Version}, scheme: ${requirements.scheme} and network: ${requirements.network}`;
+  ): { reason: string; message: string } {
+    if (!this.registeredFacilitatorSchemes.get(x402Version)?.length) {
+      return {
+        reason: "invalid_x402_version",
+        message: `No facilitator registered for x402 version: ${x402Version}`,
+      };
+    }
+    return {
+      reason: "unsupported_scheme",
+      message: `No facilitator registered for x402 version: ${x402Version}, scheme: ${requirements.scheme} and network: ${requirements.network}`,
+    };
   }
 
   /**
@@ -546,7 +566,7 @@ export class x402Facilitator {
     // `networks` is scoped to its OWN namespace's networks (not the full,
     // possibly mixed-namespace set): every network is still found in its
     // own namespace's entry, so exact matching (checked first in
-    // resolveSchemeNetworkFacilitator, before pattern matching) stays
+    // findSchemeNetworkFacilitator, before pattern matching) stays
     // correct, and getSupported() no longer walks the same network once
     // per namespace entry and advertises duplicate kinds for it.
     const networksByNamespace = new Map<string, Network[]>();

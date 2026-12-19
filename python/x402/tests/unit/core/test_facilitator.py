@@ -512,39 +512,136 @@ class TestUnregisteredKind:
         assert result == VerifyResponse(
             is_valid=False,
             invalid_reason="unsupported_scheme",
-            invalid_message="No scheme 'exact' registered for network 'eip155:1'",
+            invalid_message=(
+                "No facilitator registered for x402 version: 2, scheme: exact and network: eip155:1"
+            ),
         )
         assert after_results == [result]
         assert scheme.verify_calls == []
 
     @pytest.mark.asyncio
-    async def test_verify_returns_unsupported_scheme_for_unregistered_version(self):
+    async def test_verify_returns_invalid_x402_version_when_only_v1_registered(self):
         facilitator = x402Facilitator()
-        facilitator.register_v1(["eip155:8453"], MockSchemeNetworkFacilitatorV1("exact"))
+        scheme = MockSchemeNetworkFacilitatorV1("exact")
+        facilitator.register_v1(["eip155:8453"], scheme)
         requirements = _requirements("eip155:8453")
 
         result = await facilitator.verify(_payload(requirements), requirements)
 
-        assert result.is_valid is False
-        assert result.invalid_reason == "unsupported_scheme"
+        assert result == VerifyResponse(
+            is_valid=False,
+            invalid_reason="invalid_x402_version",
+            invalid_message="No facilitator registered for x402 version: 2",
+        )
+        assert scheme.verify_calls == []
 
     @pytest.mark.asyncio
-    async def test_settle_returns_unsupported_scheme_for_unregistered_scheme(self):
+    async def test_returns_invalid_x402_version_for_version_3(self):
+        facilitator = x402Facilitator()
+        scheme = MockSchemeNetworkFacilitator("exact")
+        facilitator.register(["eip155:8453"], scheme)
+        requirements = _requirements("eip155:8453")
+        payload = PaymentPayload(x402_version=3, payload={}, accepted=requirements)
+
+        verify_result = await facilitator.verify(payload, requirements)
+        settle_result = await facilitator.settle(payload, requirements)
+
+        assert verify_result == VerifyResponse(
+            is_valid=False,
+            invalid_reason="invalid_x402_version",
+            invalid_message="No facilitator registered for x402 version: 3",
+        )
+        assert settle_result == SettleResponse(
+            success=False,
+            error_reason="invalid_x402_version",
+            error_message="No facilitator registered for x402 version: 3",
+            transaction="",
+            network="eip155:8453",
+        )
+        assert scheme.verify_calls == []
+        assert scheme.settle_calls == []
+
+    @pytest.mark.asyncio
+    async def test_routes_by_requirements_scheme_not_payload_accepted_scheme(self):
         facilitator = x402Facilitator()
         scheme = MockSchemeNetworkFacilitator("exact")
         facilitator.register(["eip155:8453"], scheme)
         requirements = _requirements("eip155:8453", scheme="upto")
+        payload = _payload(_requirements("eip155:8453"))
+
+        verify_result = await facilitator.verify(payload, requirements)
+        settle_result = await facilitator.settle(payload, requirements)
+
+        message = (
+            "No facilitator registered for x402 version: 2, scheme: upto and network: eip155:8453"
+        )
+        assert verify_result == VerifyResponse(
+            is_valid=False, invalid_reason="unsupported_scheme", invalid_message=message
+        )
+        assert settle_result == SettleResponse(
+            success=False,
+            error_reason="unsupported_scheme",
+            error_message=message,
+            transaction="",
+            network="eip155:8453",
+        )
+        assert scheme.verify_calls == []
+        assert scheme.settle_calls == []
+
+    @pytest.mark.asyncio
+    async def test_routes_by_requirements_network_not_payload_accepted_network(self):
+        facilitator = x402Facilitator()
+        scheme = MockSchemeNetworkFacilitator("exact")
+        facilitator.register(["eip155:8453"], scheme)
+        requirements = _requirements("eip155:8453")
+        payload = _payload(_requirements("eip155:1"))
+
+        await facilitator.verify(payload, requirements)
+
+        assert scheme.verify_calls == [(payload, requirements)]
+
+    @pytest.mark.asyncio
+    async def test_settle_returns_unsupported_scheme_for_scheme_and_network_not_registered_together(
+        self,
+    ):
+        facilitator = x402Facilitator()
+        exact = MockSchemeNetworkFacilitator("exact")
+        upto = MockSchemeNetworkFacilitator("upto")
+        facilitator.register(["eip155:8453"], exact)
+        facilitator.register(["eip155:84532"], upto)
+        requirements = _requirements("eip155:84532")
 
         result = await facilitator.settle(_payload(requirements), requirements)
 
         assert result == SettleResponse(
             success=False,
             error_reason="unsupported_scheme",
-            error_message="No scheme 'upto' registered for network 'eip155:8453'",
+            error_message=(
+                "No facilitator registered for x402 version: 2, "
+                "scheme: exact and network: eip155:84532"
+            ),
             transaction="",
-            network="eip155:8453",
+            network="eip155:84532",
         )
-        assert scheme.settle_calls == []
+        assert exact.settle_calls == []
+        assert upto.settle_calls == []
+
+    @pytest.mark.asyncio
+    async def test_settle_runs_failure_hooks_not_after_hooks_for_unregistered_network(self):
+        facilitator = x402Facilitator()
+        facilitator.register(["eip155:8453"], MockSchemeNetworkFacilitator("exact"))
+        failure_errors = []
+        after_results = []
+        facilitator.on_settle_failure(lambda ctx: failure_errors.append(str(ctx.error)))
+        facilitator.on_after_settle(lambda ctx: after_results.append(ctx.result))
+        requirements = _requirements("eip155:1")
+
+        result = await facilitator.settle(_payload(requirements), requirements)
+
+        assert result.success is False
+        assert result.error_reason == "unsupported_scheme"
+        assert failure_errors == ["unsupported_scheme"]
+        assert after_results == []
 
 
 # =============================================================================
