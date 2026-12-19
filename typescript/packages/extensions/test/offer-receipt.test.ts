@@ -1967,6 +1967,42 @@ describe("Signature Verification", () => {
           "jwk must not contain private key material",
         );
       });
+
+      it("rejects a header jwk that cannot serve the header alg, without resolving kid", async () => {
+        const signing = await jose.generateKeyPair("ES256", { extractable: true });
+        const { publicKey: secp256k1Jwk } = await generateES256KKeyPair();
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({ alg: "ES256", kid: serviceKid, jwk: secp256k1Jwk })
+          .sign(signing.privateKey);
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "Invalid key curve for the algorithm",
+        );
+        expect(global.fetch).not.toHaveBeenCalled();
+      });
+
+      it("matches a header jwk by its RFC 7638 required members only", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const other = await generateES256KKeyPair();
+        serveDidWeb(keyPair.publicKey);
+
+        // Extra members do not change the thumbprint, so the key still matches.
+        const withExtras = await createOfferJWS(resourceUrl, offerInput, {
+          ...(await signerWithJwk(keyPair)),
+          jwk: { ...keyPair.publicKey, kid: serviceKid, use: "sig" },
+        });
+        expect((await verifyOfferSignatureJWS(withExtras)).amount).toBe("10000");
+
+        // One altered required member is a different key.
+        const altered = await createOfferJWS(resourceUrl, offerInput, {
+          ...(await signerWithJwk(keyPair)),
+          jwk: { ...keyPair.publicKey, x: other.publicKey.x },
+        });
+        await expect(verifyOfferSignatureJWS(altered)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
+      });
     });
   });
 });
