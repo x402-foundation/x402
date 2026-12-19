@@ -69,6 +69,35 @@ When the facilitator's own native balance (e.g. ETH on EVM networks) is too low 
 
 Clients **should not re-sign the payment** when they receive this error. Retrying later (once the facilitator has been topped up) or switching to a different facilitator may succeed.
 
+#### Detecting a shortfall behind an ambiguous failure
+
+A node does not always say that the relayer ran out of gas. The broadcast can fail with a generic error, or with a revert that looks like an invalid signature. After such a failure on the EIP-3009 settle path of the `exact` scheme, the facilitator can check for itself: it compares the relayer's native balance with a gas estimate for the transfer that sets no fee cap, priced at the current `maxFeePerGas`. If the balance is too low, it reports `invalid_exact_evm_facilitator_insufficient_balance` and keeps the node's original error in `errorMessage`.
+
+The check needs three optional reads on the facilitator signer. Without them, only the node's explicit `insufficient funds for gas` message is reported as a facilitator shortfall.
+
+In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`. The balance is read for the first address that `getAddresses()` returns.
+
+In Go, implement `FacilitatorEvmSignerWithGasReads` in addition to `FacilitatorEvmSigner`:
+
+```go
+type FacilitatorEvmSignerWithGasReads interface {
+    FacilitatorEvmSigner
+
+    // EstimateCallGas runs eth_estimateGas with no fee cap, so the node
+    // does not cap the gas it tries against the relayer balance.
+    EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error)
+
+    // GetNativeBalance returns the relayer's native balance in wei.
+    GetNativeBalance(ctx context.Context, address string) (*big.Int, error)
+
+    // EstimateFeesPerGas returns the maxFeePerGas the signer attaches to
+    // the next settlement transaction.
+    EstimateFeesPerGas(ctx context.Context) (maxFeePerGas, maxPriorityFeePerGas *big.Int, err error)
+}
+```
+
+The Go check runs only when `GetAddresses()` returns exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
+
 ### Settlement pending and auto-recovery
 
 When a settlement transaction is broadcast but its confirmation cannot be established — for example, due to an RPC error or a timeout while waiting for the receipt — the facilitator returns `settlement_pending` instead of a terminal failure. This is a **non-terminal** error: the transaction may still confirm on chain. The `SettlementResponse` carries the broadcast transaction hash in `transaction` and the network in `network`, so callers can reconcile on chain before deciding whether to retry.

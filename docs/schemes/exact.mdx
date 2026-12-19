@@ -475,6 +475,49 @@ The Casper implementation uses CEP-3009 (`transfer_with_authorization`) — Casp
 
 The `asset` field is the 32-byte hex `contract_package_hash` of the CEP-18 token. The `extra.name` and `extra.version` fields are required — they are used to construct the CEP-3009 EIP-712 domain separator.
 
+### Stellar Setup
+
+The Stellar implementation uses Soroban auth entries signed by the client. By default, `createEd25519Signer` creates a classic (G) account signer backed by a keypair.
+
+**Contract (C) account signers**
+
+Contract accounts cannot be resolved through `Keypair.fromPublicKey`, so the SDK's default `authorizeEntry` rejects them. To pay from a Stellar contract account, supply a custom `authorizeEntry` when constructing your `ClientStellarSigner`:
+
+```typescript
+import { x402Client } from "@x402/core/client";
+import { ExactStellarScheme } from "@x402/stellar/exact/client";
+import type { ClientStellarSigner } from "@x402/stellar";
+
+// Build a signer for a contract (C) account
+const contractSigner: ClientStellarSigner = {
+  address: process.env.STELLAR_CONTRACT_ADDRESS!, // C... address
+  signAuthEntry: async (entryXdr, opts) => {
+    // Your contract's signing logic here
+    return myContractSignAuthEntry(entryXdr, opts);
+  },
+  // Provide a custom authorizeEntry that can handle contract addresses
+  authorizeEntry: async (entry, signer, validUntilLedgerSeq, networkPassphrase) => {
+    return myContractAuthorizeEntry(entry, signer, validUntilLedgerSeq, networkPassphrase);
+  },
+};
+
+const client = new x402Client();
+client.register("stellar:*", new ExactStellarScheme(contractSigner));
+```
+
+Classic (G) keypair signers are unaffected — `createEd25519Signer` continues to work without any changes:
+
+```typescript
+import { x402Client } from "@x402/core/client";
+import { ExactStellarScheme, createEd25519Signer } from "@x402/stellar";
+
+const stellarSigner = createEd25519Signer(
+  process.env.STELLAR_PRIVATE_KEY!,
+  "stellar:testnet",
+);
+const client = new x402Client().register("stellar:*", new ExactStellarScheme(stellarSigner));
+```
+
 ### XRPL Setup
 
 The XRPL implementation uses payer-signed `Payment` transactions. The payer pays the XRPL transaction fee; facilitator-sponsored fees are not supported.
@@ -1015,7 +1058,7 @@ For testnet funds, get test ADA from the [Cardano testnets faucet](https://docs.
 
 ### Network Implementations
 
-The `exact` scheme has network specifications for EVM, SVM, AVM, Stellar, Aptos, Casper, Hedera, TON, Canton, Cardano, Keeta, Sui, Concordium, NEAR, XRPL, TRON, Bitcoin Lightning (`lnbtc`), and Atto.
+The `exact` scheme is implemented on EVM, SVM, AVM, Stellar, Aptos, Casper, Hedera, TON, Canton, Cardano, Keeta, Concordium, NEAR, and XRPL; see [SDK Features](/sdk-features#mechanisms) for the SDKs that implement each one. Networks that have an `exact` specification and no reference implementation are listed under [Spec-only networks](/core-concepts/network-and-token-support#spec-only-networks).
 
 ### SVM Multi-Payee Splits
 
@@ -1309,13 +1352,9 @@ Permit2 may require a one-time approval. The gas sponsoring extensions can let t
 * [`exact` Concordium spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_concordium.md)
 * [`exact` Cardano spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_cardano.md)
 * [`exact` Casper spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_casper.md)
-* [`exact` Sui spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_sui.md)
 * [`exact` NEAR spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_near.md)
 * [`exact` XRPL spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_xrpl.md)
 * [`exact` Canton spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_canton.md)
-* [`exact` TRON spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_tron.md)
-* [`exact` Bitcoin Lightning spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_lnbtc.md)
-* [`exact` Atto spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_atto.md)
 
 ### See Also
 
