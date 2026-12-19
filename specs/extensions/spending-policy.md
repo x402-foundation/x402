@@ -2,7 +2,7 @@
 
 ## Summary
 
-The `spending-policy` extension bounds what an agent may spend. Each paying account carries a policy — a per-transaction cap, a cap over a trailing window, payee allow and deny lists, an expiry and an optional co-signer — and accounts form a tree. A spend is checked against the paying account's policy *and every ancestor's*, and recorded in every ancestor's window, so a principal is bounded in aggregate across many agents rather than one agent at a time.
+The `spending-policy` extension bounds what an agent may spend. Each paying account carries a policy — a per-transaction cap, a cap over a trailing window, payee allow and deny lists, an expiry and an optional co-signer — and accounts form a tree. A spend is checked against the paying account's policy *and every ancestor's*, and recorded in its own window and every ancestor's, so a principal is bounded in aggregate across many agents rather than one agent at a time.
 
 The policy object is chain-agnostic and independent of how payments settle; §§2–6 specify it and the evaluation an implementation MUST perform. §7 binds it to the x402 `exact` scheme, where every payment is a spend, and to schemes in which committing a deposit is the spend. The policy can be enforced by the wallet that signs, the facilitator that verifies, or the ledger that settles; this extension specifies the facilitator binding, and the conformance vectors (§10) are the test that the three agree.
 
@@ -123,7 +123,7 @@ For a payment whose requirements carry this extension, a facilitator that implem
 1. Resolve the paying account from the payer address through `info.registry` (`payer_mismatch` if it disagrees with `info.account`).
 2. Extract the spend from the payment as §7.2 specifies, reporting that section's codes in its precedence order.
 3. Evaluate the spend against the account's policy and every ancestor's (§4.2), reporting the first failing code walking from the account to the root.
-4. Record the spend in every ancestor's window if and only if it accepted the payment, and release the record if the payment does not settle (§7.3).
+4. Record the spend in the account's window and every ancestor's (§4.2) if and only if it accepted the payment, and release the record only as §7.3 allows.
 5. Return the reason code in `invalidReason`.
 
 A server that declared the extension MUST reject payments that omit it. A payment to a server that does not declare the extension is never evaluated against the policy, so this binding bounds an account only across the servers that declare it (§9).
