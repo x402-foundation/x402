@@ -798,6 +798,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyDeposit", () => {
     const result = await scheme.verify(payload, makeRequirements());
     expect(result.isValid).toBe(false);
     expect(result.invalidReason).toBe(Errors.ErrRpcReadFailed);
+    expect(result.invalidMessage).toContain("Status: 503");
   });
 
   it("returns ErrErc3009AuthorizationRequired when authorization is absent", async () => {
@@ -1130,6 +1131,7 @@ describe("BatchSettlementEvmScheme (Facilitator) — verifyDeposit", () => {
     );
     expect(result.isValid).toBe(false);
     expect(result.invalidReason).toBe(Errors.ErrRpcReadFailed);
+    expect(result.invalidMessage).toContain("Status: 503");
   });
 
   it("maps an allowance RPC failure to permit2_allowance_required", async () => {
@@ -3054,6 +3056,38 @@ describe("BatchSettlementEvmScheme (Facilitator) — ERC-6492 deposit", () => {
     expect(result.isValid).toBe(true);
     expect(result.extra?.channelId).toBe(channelId);
   });
+
+  it.each([
+    ["an allowlisted", [FACTORY]],
+    ["a non-allowlisted", []],
+  ])(
+    "reports a failed payer getCode as RpcReadFailed for %s factory, not as an undeployed wallet",
+    async (_label, factories) => {
+      mockedMulticall.mockResolvedValueOnce([
+        { status: "success", result: [0n, 0n] },
+        { status: "success", result: 1_000_000n },
+        { status: "success", result: [0n, 0n] },
+        { status: "success", result: 0n },
+      ]);
+      const signer = buildSigner({
+        getCode: vi
+          .fn()
+          .mockImplementation(({ address }: { address: `0x${string}` }) =>
+            address.toLowerCase() === PAYER.toLowerCase()
+              ? Promise.reject(new Error("HTTP request failed. Status: 429"))
+              : Promise.resolve("0x6080604052"),
+          ),
+      });
+      const scheme = new BatchSettlementEvmScheme(signer, authorizer, {
+        eip6492AllowedFactories: factories,
+      });
+      const { payload } = await buildCounterfactualDeposit();
+      const result = await scheme.verify(payload, makeRequirements());
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(Errors.ErrRpcReadFailed);
+      expect(result.invalidMessage).toContain("Status: 429");
+    },
+  );
 
   it("deploys an undeployed ERC-6492 wallet before settling the deposit", async () => {
     mockedMulticall

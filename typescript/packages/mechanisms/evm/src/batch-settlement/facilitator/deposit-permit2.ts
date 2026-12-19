@@ -15,7 +15,10 @@ import {
   type Erc20ApprovalGasSponsoringSigner,
 } from "../../exact/extensions";
 import { appendDataSuffix } from "../../shared/extensions";
-import { checkTypedDataSignature } from "../../shared/verifySignature";
+import {
+  checkTypedDataSignature,
+  payerCodeLookupFailureMessage,
+} from "../../shared/verifySignature";
 import { validateErc20ApprovalForPayment } from "../../shared/erc20approval";
 import { validateEip2612PermitForPayment, splitEip2612Signature } from "../../shared/permit2";
 import { PERMIT2_ADDRESS, erc20AllowanceAbi } from "../../constants";
@@ -332,7 +335,12 @@ async function verifyPermit2TypedData(
   });
   // A failed payer eth_getCode or isValidSignature read is an RPC failure, not a bad signature.
   if (check.status === "unverifiable") {
-    return { isValid: false, invalidReason: Errors.ErrRpcReadFailed, payer };
+    return {
+      isValid: false,
+      invalidReason: Errors.ErrRpcReadFailed,
+      invalidMessage: payerCodeLookupFailureMessage(check.error, "payer signature lookup failed"),
+      payer,
+    };
   }
   if (check.status !== "valid") {
     return { isValid: false, invalidReason: Errors.ErrPermit2InvalidSignature, payer };

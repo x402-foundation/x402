@@ -515,6 +515,9 @@ describe("ExactEvmSchemeV1", () => {
 
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe(Errors.ErrFailedToVerifySignature);
+      // The RPC error stays in the message (a 503 is not a timeout), with the signer URL stripped.
+      expect(result.errorMessage).toContain("503");
+      expect(result.errorMessage).not.toContain("https://rpc.example");
     });
 
     it("should fail settlement when the receipt status is not success", async () => {

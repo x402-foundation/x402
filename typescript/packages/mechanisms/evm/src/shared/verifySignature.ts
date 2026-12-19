@@ -41,13 +41,19 @@ const URL_IN_TEXT = /https?:\/\/\S+/gi;
  * Client-visible reason for a failed payer code lookup. `invalidMessage` is returned to the
  * caller, and a transport error can embed the signer URL (including a query token). Strip URLs.
  *
+ * Also used for a failed payer `isValidSignature` read, with its own fallback.
+ *
  * @param error - The thrown lookup failure, or any non-Error value caught at the call site.
- * @returns A URL-stripped message, truncated to 200 characters, or a fixed fallback when empty.
+ * @param fallback - The message to return when the error carries no text.
+ * @returns A URL-stripped message, truncated to 200 characters, or the fallback when empty.
  */
-export function payerCodeLookupFailureMessage(error: unknown): string {
+export function payerCodeLookupFailureMessage(
+  error: unknown,
+  fallback = "payer eth_getCode failed",
+): string {
   const raw = error instanceof Error ? error.message : String(error);
   const stripped = raw.replace(URL_IN_TEXT, "[redacted-url]").replace(/\s+/g, " ").trim();
-  return stripped.length > 0 ? stripped.slice(0, 200) : "payer eth_getCode failed";
+  return stripped.length > 0 ? stripped.slice(0, 200) : fallback;
 }
 
 // EIP-2 low-s bound: s <= n/2.
@@ -203,26 +209,70 @@ const NO_USABLE_ANSWER_ERRORS = new Set([
 ]);
 
 /**
+ * viem errors that mean the read never got a contract answer: the transport failed, timed out or
+ * was rate limited, or the node was unavailable.
+ */
+const FAILED_READ_ERRORS = new Set([
+  "HttpRequestError",
+  "TimeoutError",
+  "WebSocketRequestError",
+  "SocketClosedError",
+  "LimitExceededRpcError",
+  "ResourceUnavailableRpcError",
+]);
+
+/** viem errors that mean the contract answered `isValidSignature` and did not accept. */
+const REJECTION_ERRORS = new Set([
+  "ContractFunctionRevertedError",
+  "ExecutionRevertedError",
+  ...NO_USABLE_ANSWER_ERRORS,
+]);
+
+/**
+ * The error and its `cause` chain, where viem puts the underlying error (at most 8 levels).
+ *
+ * @param error - The thrown value.
+ * @returns The error followed by its causes, outermost first.
+ */
+function causeChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current: unknown = error;
+  for (let depth = 0; current && depth < 8; depth++) {
+    chain.push(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+  return chain;
+}
+
+/**
  * Whether a thrown `isValidSignature` call is the contract rejecting the signature rather than a
- * failed read: a revert ({@link isContractRevert}, at any level of the `cause` chain where viem
- * puts the underlying error), JSON-RPC code 3 ("execution reverted"), or a call that returned no
- * usable data. Anything else (an HTTP error, a timeout, a rate limit, a signer that threw before
- * reaching the node) is a failed read.
+ * failed read.
+ *
+ * Known viem error names decide first, anywhere in the `cause` chain: a transport or
+ * availability error ({@link FAILED_READ_ERRORS}) is a failed read, so text it happens to carry
+ * ("returned no data", "revert") cannot make it a rejection; a revert, JSON-RPC code 3 ("execution
+ * reverted") or a call that returned no usable data ({@link REJECTION_ERRORS}) is a rejection.
+ * Only when no known name or code is present (a signer that throws plain errors) does the message
+ * text decide: {@link isContractRevert} or "returned no data". Anything else is a failed read.
  *
  * @param error - The value thrown by `readContract`.
  * @returns `true` when the contract answered and did not accept, `false` for a failed read.
  */
 function isContractRejection(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; current && depth < 8; depth++) {
-    if (isContractRevert(current)) return true;
-    const e = current as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
-    if (typeof e.name === "string" && NO_USABLE_ANSWER_ERRORS.has(e.name)) return true;
-    if (e.code === 3) return true;
-    if (typeof e.message === "string" && /returned no data/i.test(e.message)) return true;
-    current = e.cause;
+  const chain = causeChain(error);
+  const nameOf = (e: unknown): string => {
+    const name = (e as { name?: unknown }).name;
+    return typeof name === "string" ? name : "";
+  };
+  if (chain.some(e => FAILED_READ_ERRORS.has(nameOf(e)))) return false;
+  if (chain.some(e => REJECTION_ERRORS.has(nameOf(e)) || (e as { code?: unknown }).code === 3)) {
+    return true;
   }
-  return false;
+  return chain.some(e => {
+    if (isContractRevert(e)) return true;
+    const message = (e as { message?: unknown }).message;
+    return typeof message === "string" && /returned no data/i.test(message);
+  });
 }
 
 /**

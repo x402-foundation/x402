@@ -238,7 +238,10 @@ export async function verifyEIP3009(
         response: {
           isValid: false,
           invalidReason: Errors.ErrFailedToVerifySignature,
-          invalidMessage: "payer isValidSignature call failed",
+          invalidMessage: payerCodeLookupFailureMessage(
+            check.error,
+            "payer isValidSignature call failed",
+          ),
           payer,
         },
         classification,

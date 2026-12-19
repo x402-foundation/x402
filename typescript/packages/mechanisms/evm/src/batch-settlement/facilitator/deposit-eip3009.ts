@@ -6,7 +6,11 @@ import { ERC3009_DEPOSIT_COLLECTOR_ADDRESS, receiveAuthorizationTypes } from "..
 import { buildErc3009CollectorData, buildErc3009DepositNonce } from "../encoding";
 import * as Errors from "../errors";
 import { erc3009AuthorizationTimeInvalidReason } from "./utils";
-import { checkTypedDataSignature, SignatureCheckResult } from "../../shared/verifySignature";
+import {
+  checkTypedDataSignature,
+  payerCodeLookupFailureMessage,
+  SignatureCheckResult,
+} from "../../shared/verifySignature";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
@@ -78,8 +82,13 @@ export async function verifyEip3009DepositAuthorization(
   const payer = payload.channelConfig.payer;
   const auth = deposit.authorization.erc3009Authorization;
 
-  const reject = (invalidReason: string): Erc3009DepositVerifyResult => ({
-    response: { isValid: false, invalidReason, payer },
+  const reject = (invalidReason: string, invalidMessage?: string): Erc3009DepositVerifyResult => ({
+    response: {
+      isValid: false,
+      invalidReason,
+      ...(invalidMessage ? { invalidMessage } : {}),
+      payer,
+    },
     counterfactual: null,
   });
 
@@ -118,8 +127,10 @@ export async function verifyEip3009DepositAuthorization(
     let code: `0x${string}` | undefined;
     try {
       code = await signer.getCode({ address: payer });
-    } catch {
-      code = undefined;
+    } catch (error) {
+      // A failed read is not an undeployed wallet: report it as retryable rather than rejecting
+      // the factory or sending a deployed wallet down the deploy+deposit simulation.
+      return reject(Errors.ErrRpcReadFailed, payerCodeLookupFailureMessage(error));
     }
     if (!code || code === "0x") {
       const normalizedFactory = factory.toLowerCase();
@@ -153,7 +164,10 @@ export async function verifyEip3009DepositAuthorization(
 
   // A failed payer eth_getCode or isValidSignature read is an RPC failure, not a bad signature.
   if (receiveAuth.status === "unverifiable") {
-    return reject(Errors.ErrRpcReadFailed);
+    return reject(
+      Errors.ErrRpcReadFailed,
+      payerCodeLookupFailureMessage(receiveAuth.error, "payer signature lookup failed"),
+    );
   }
   if (receiveAuth.status !== "valid") {
     return reject(Errors.ErrInvalidReceiveAuthorizationSignature);

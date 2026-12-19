@@ -1426,6 +1426,9 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(Errors.ErrFailedToVerifySignature);
+      // The RPC error stays in the message (a 503 is not a timeout), with the signer URL stripped.
+      expect(result.invalidMessage).toContain("503");
+      expect(result.invalidMessage).not.toContain("https://rpc.example");
     });
   });
 

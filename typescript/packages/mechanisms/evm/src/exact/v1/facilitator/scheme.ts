@@ -446,7 +446,10 @@ export class ExactEvmSchemeV1 implements SchemeNetworkFacilitator {
         return {
           isValid: false,
           invalidReason: Errors.ErrFailedToVerifySignature,
-          invalidMessage: "payer isValidSignature call failed",
+          invalidMessage: payerCodeLookupFailureMessage(
+            check.error,
+            "payer isValidSignature call failed",
+          ),
           payer,
         };
       }

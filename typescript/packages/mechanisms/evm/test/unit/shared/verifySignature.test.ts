@@ -352,6 +352,33 @@ describe("check* helpers: a failed read is not an invalid signature", () => {
     }
   });
 
+  it("checkERC1271 keeps a transport failure retryable when its text reads like a rejection", async () => {
+    const cases: unknown[] = [
+      new HttpRequestError({
+        url: "https://rpc.example/v1",
+        status: 502,
+        details: "upstream returned no data",
+      }),
+      Object.assign(
+        new Error('The contract function "isValidSignature" returned no data ("0x").'),
+        {
+          name: "ContractFunctionExecutionError",
+          cause: new HttpRequestError({
+            url: "https://rpc.example/v1",
+            status: 504,
+            details: "proxy reverted to a cached response",
+          }),
+        },
+      ),
+    ];
+    for (const error of cases) {
+      const signer = signerWith({ readContract: vi.fn().mockRejectedValue(error) });
+      expect(await checkERC1271(signer, CONTRACT, DIGEST, SIG)).toMatchObject({
+        status: "unverifiable",
+      });
+    }
+  });
+
   it("checkERC1271 returns valid on the magic value and invalid on anything else", async () => {
     expect(await checkERC1271(signerWith({}), CONTRACT, DIGEST, SIG)).toEqual({ status: "valid" });
     const failing = signerWith({ readContract: vi.fn(async () => ERC1271_FAIL) });
