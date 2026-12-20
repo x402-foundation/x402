@@ -123,6 +123,25 @@ describe("HEAD route matching", () => {
     expect(getRouteConfig("/api/premium", "HEAD")?.config).toBe(headConfig);
   });
 
+  it("prefers an explicit HEAD wildcard over the GET exact-literal fallback", () => {
+    const getConfig = { accepts: [], description: "GET route" };
+    const headConfig = { accepts: [], description: "HEAD wildcard route" };
+    const httpServer = new x402HTTPResourceServer({} as x402ResourceServer, {
+      "GET /api/premium": getConfig,
+      "HEAD /api/*": headConfig,
+    });
+    const getRouteConfig = (
+      httpServer as unknown as {
+        getRouteConfig: (
+          path: string,
+          method: string,
+        ) => { config: typeof getConfig; pattern: string } | undefined;
+      }
+    ).getRouteConfig.bind(httpServer);
+
+    expect(getRouteConfig("/api/premium", "HEAD")?.config).toBe(headConfig);
+  });
+
   it("does not treat HEAD as equivalent to non-GET methods", () => {
     const httpServer = new x402HTTPResourceServer({} as x402ResourceServer, {
       "POST /api/premium": { accepts: [] },
