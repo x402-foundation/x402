@@ -3,7 +3,7 @@
 Demonstrates how to implement x402 payment handling manually without using pre-built middleware packages like `@x402/express` or `@x402/hono`.
 
 ```typescript
-import { encodePaymentRequiredHeader } from "@x402/core/http";
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 
@@ -27,7 +27,7 @@ if (!verifyResult.isValid) return res.status(402).json({ error: verifyResult.inv
 
 // Execute handler, then settle
 const settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
-res.set("PAYMENT-RESPONSE", encode(settleResult));
+res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
 ```
 
 ## Prerequisites
@@ -270,8 +270,7 @@ if (!verifyResult.isValid) {
 
 ```typescript
 const settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
-const settlementHeader = Buffer.from(JSON.stringify(settleResult)).toString("base64");
-res.set("PAYMENT-RESPONSE", settlementHeader);
+res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
 ```
 
 ## Middleware vs Custom Comparison

@@ -1,6 +1,6 @@
 import { config } from "dotenv";
 import express, { Request, Response, NextFunction } from "express";
-import { encodePaymentRequiredHeader } from "@x402/core/http";
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { x402ResourceServer, HTTPFacilitatorClient, ResourceConfig } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import type { PaymentRequirements } from "@x402/core/types";
@@ -166,8 +166,7 @@ async function customPaymentMiddleware(
         console.log(`✅ Payment settled: ${settleResult.transaction}`);
 
         // Step 5: Add settlement headers (v2 protocol uses PAYMENT-RESPONSE)
-        const settlementHeader = Buffer.from(JSON.stringify(settleResult)).toString("base64");
-        res.set("PAYMENT-RESPONSE", settlementHeader);
+        res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
       } catch (error) {
         console.error(`❌ Settlement failed: ${error}`);
         // Continue with response even if settlement fails
