@@ -271,6 +271,9 @@ export interface CompiledRoute {
   regex: RegExp;
   config: RouteConfig;
   pattern: string;
+  literalPath: string;
+  wildcardCount: number;
+  literalLength: number;
 }
 
 /**
@@ -476,8 +479,20 @@ export class x402HTTPResourceServer {
         regex: parsed.regex,
         config,
         pattern: parsed.path,
+        literalPath: this.normalizePath(parsed.path),
+        wildcardCount: parsed.wildcardCount,
+        literalLength: parsed.literalLength,
       });
     }
+
+    // Match the most specific route rather than the first registered one. Route
+    // tables are config objects, so registration order is not a reliable signal
+    // of intent — and a wildcard-ish route (e.g. a literal colon swallowed by
+    // :param parsing) must never shadow a more specific sibling. Sorting is
+    // stable, so routes of equal specificity keep registration order.
+    this.compiledRoutes.sort(
+      (a, b) => a.wildcardCount - b.wildcardCount || b.literalLength - a.literalLength,
+    );
 
     const paymentFlowErrors = this.validateRouteConfiguration({
       includeMissingScheme: false,
@@ -1300,13 +1315,21 @@ export class x402HTTPResourceServer {
     const findMatch = (
       candidate: string,
     ): { config: RouteConfig; pattern: string; verb: string } | undefined => {
-      let matchingRoute = this.compiledRoutes.find(
-        route => route.regex.test(candidate) && matchesVerb(route.verb),
-      );
-      if (!matchingRoute && upperMethod === "HEAD") {
-        matchingRoute = this.compiledRoutes.find(
-          route => route.regex.test(candidate) && route.verb === "GET",
-        );
+      const scan = (test: (route: CompiledRoute) => boolean): CompiledRoute | undefined => {
+        let hit = this.compiledRoutes.find(route => test(route) && matchesVerb(route.verb));
+        if (!hit && upperMethod === "HEAD") {
+          hit = this.compiledRoutes.find(route => test(route) && route.verb === "GET");
+        }
+        return hit;
+      };
+      // Exact literal match first: when the request path is precisely the
+      // registered pattern text, that route is the only defensible answer —
+      // no wildcard compilation of another route may shadow it. This is what
+      // keeps a literal colon in a path (parsed as :param elsewhere) from
+      // misquoting sibling resources.
+      let matchingRoute = scan(route => route.literalPath === candidate);
+      if (!matchingRoute) {
+        matchingRoute = scan(route => route.regex.test(candidate));
       }
       if (!matchingRoute) return undefined;
       return {
@@ -1498,7 +1521,13 @@ export class x402HTTPResourceServer {
    * @param pattern - Route pattern like "GET /api/*", "/api/[id]", or "/api/:id"
    * @returns Parsed pattern with verb and regex
    */
-  private parseRoutePattern(pattern: string): { verb: string; regex: RegExp; path: string } {
+  private parseRoutePattern(pattern: string): {
+    verb: string;
+    regex: RegExp;
+    path: string;
+    wildcardCount: number;
+    literalLength: number;
+  } {
     const [verb, path] = pattern.includes(" ") ? pattern.split(/\s+/) : ["*", pattern];
 
     // A trailing "/*" must also match the bare prefix. normalizePath strips the
@@ -1507,6 +1536,40 @@ export class x402HTTPResourceServer {
     // it to the protected handler.
     const trailingWildcard = path.endsWith("/*");
     const pathForRegex = trailingWildcard ? path.slice(0, -2) : path;
+
+    // Specificity accounting, mirroring the substitutions below: `*`, `[param]`
+    // and `:param` fragments are wildcards; everything else is literal text.
+    // Used to prefer more specific routes when several patterns match a path.
+    let wildcardCount = 0;
+    let literalLength = 0;
+    for (let i = 0; i < pathForRegex.length; i++) {
+      const ch = pathForRegex[i];
+      if (ch === "*") {
+        wildcardCount++;
+      } else if (ch === "[") {
+        const close = pathForRegex.indexOf("]", i + 1);
+        if (close > i + 1) {
+          wildcardCount++;
+          i = close;
+        } else {
+          literalLength++;
+        }
+      } else if (/:/.test(ch) && /[a-zA-Z_]/.test(pathForRegex[i + 1] ?? "")) {
+        const rest = pathForRegex.slice(i + 1).match(/^[a-zA-Z_][a-zA-Z0-9_]*/);
+        if (rest) {
+          wildcardCount++;
+          i += rest[0].length;
+        } else {
+          literalLength++;
+        }
+      } else {
+        literalLength++;
+      }
+    }
+    // The stripped trailing "/*" is itself a wildcard the scanner never sees.
+    if (trailingWildcard) {
+      wildcardCount++;
+    }
 
     let regexBody = pathForRegex
       .replace(/\\/g, "\\\\") // Escape backslashes first
@@ -1526,7 +1589,7 @@ export class x402HTTPResourceServer {
       "is",
     );
 
-    return { verb: verb.toUpperCase(), regex, path };
+    return { verb: verb.toUpperCase(), regex, path, wildcardCount, literalLength };
   }
 
   /**
