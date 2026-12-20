@@ -45,7 +45,7 @@ try:
     from x402.mechanisms.evm.constants import ERR_SETTLEMENT_PENDING, TX_STATUS_SUCCESS
     from x402.schemas import PaymentPayload, PaymentRequirements, VerifyResponse
 
-    from ..receipt_logs import deposited_log
+    from ..receipt_logs import deposited_log, refunded_log
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
 
@@ -440,6 +440,76 @@ class TestRefundAuthorizerNotConfigured:
 
         assert out.success is False
         assert out.error_reason == ERR_AUTHORIZER_NOT_CONFIGURED
+
+
+class _TimeoutOnceSigner:
+    """Fails the first receipt wait, then confirms a refunded receipt."""
+
+    def __init__(self) -> None:
+        self.write_calls = 0
+        self.read_calls = 0
+        self._waits = 0
+
+    def read_contract(self, *args, **kwargs):
+        self.read_calls += 1
+        return (1000, 0)
+
+    def write_contract(self, *args, **kwargs):
+        self.write_calls += 1
+        return _SUCCESSFUL_TX_HASH
+
+    def wait_for_transaction_receipt(self, tx):
+        self._waits += 1
+        if self._waits == 1:
+            raise TimeoutError("rpc: timeout")
+        return _FakeReceipt([refunded_log(compute_channel_id(_channel_config(), NETWORK), 300)])
+
+
+class TestRefundPendingStoreSettlePath:
+    def test_settle_retry_reconciles_without_a_second_broadcast(self, monkeypatch):
+        """The facilitator's refund branch must use the same pending store as deposits."""
+        from x402.mechanisms.evm.batch_settlement.facilitator.refund import (
+            refund_settlement_cache_key,
+        )
+        from x402.pending_settlement_store import InMemoryPendingSettlementStore
+
+        channel_id = compute_channel_id(_channel_config(), NETWORK)
+        states = [
+            ChannelState(balance=1000, total_claimed=0, withdraw_requested_at=0, refund_nonce=2),
+            ChannelState(balance=700, total_claimed=0, withdraw_requested_at=0, refund_nonce=3),
+        ]
+        monkeypatch.setattr(refund_mod, "read_channel_state", lambda *a, **k: states.pop(0))
+        signer = _TimeoutOnceSigner()
+        store = InMemoryPendingSettlementStore()
+        fac = BatchSettlementEvmFacilitator(signer, pending_store=store)  # type: ignore[arg-type]
+
+        refund = EnrichedRefundPayload()
+        refund.channel_config = _channel_config()
+        refund.voucher = VoucherFields(
+            channel_id=channel_id, max_claimable_amount="0", signature="0x" + "22" * 65
+        )
+        refund.amount = "300"
+        refund.refund_nonce = "2"
+        refund.refund_authorizer_signature = "0x" + "11" * 65
+        payload = _payload(refund.to_dict())
+        refund_key = refund_settlement_cache_key(channel_id, "2")
+
+        first = fac.settle(payload, _requirements())
+
+        assert first.error_reason == ERR_SETTLEMENT_PENDING
+        assert first.transaction == _SUCCESSFUL_TX_HASH
+        assert store.get(refund_key) == _SUCCESSFUL_TX_HASH
+        assert signer.write_calls == 1
+
+        retry = fac.settle(payload, _requirements())
+
+        assert retry.success is True
+        assert retry.transaction == _SUCCESSFUL_TX_HASH
+        assert retry.amount == "300"
+        assert retry.extra["channelState"]["refundNonce"] == "3"
+        assert signer.write_calls == 1
+        assert signer.read_calls == 1
+        assert store.get(refund_key) is None
 
 
 class _ReceiptWaitFailsSigner:
