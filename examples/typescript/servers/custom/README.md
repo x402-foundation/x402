@@ -3,6 +3,7 @@
 Demonstrates how to implement x402 payment handling manually without using pre-built middleware packages like `@x402/express` or `@x402/hono`.
 
 ```typescript
+import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 
@@ -12,8 +13,11 @@ const resourceServer = new x402ResourceServer(
 
 // In your request handler:
 if (!paymentHeader) {
-  const paymentRequired = resourceServer.createPaymentRequiredResponse([requirements], resource);
-  res.status(402).set("PAYMENT-REQUIRED", encode(paymentRequired)).json({});
+  const paymentRequired = await resourceServer.createPaymentRequiredResponse(
+    [requirements],
+    resource,
+  );
+  res.status(402).set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired)).json({});
   return;
 }
 
@@ -231,15 +235,14 @@ const paymentHeader = (req.headers["payment-signature"] || req.headers["x-paymen
   | undefined;
 
 if (!paymentHeader) {
-  const paymentRequired = resourceServer.createPaymentRequiredResponse([requirements], {
+  const paymentRequired = await resourceServer.createPaymentRequiredResponse([requirements], {
     url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
     description: routeConfig.description,
     mimeType: routeConfig.mimeType,
   });
-  const requirementsHeader = Buffer.from(JSON.stringify(paymentRequired)).toString("base64");
 
   res.status(402);
-  res.set("PAYMENT-REQUIRED", requirementsHeader);
+  res.set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired));
   res.json({
     error: "Payment Required",
     message: "This endpoint requires payment",
