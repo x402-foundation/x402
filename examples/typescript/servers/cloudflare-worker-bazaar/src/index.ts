@@ -1,10 +1,13 @@
 import { ExactEvmScheme } from "@x402/evm/exact/server";
-import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
+import {
+  HTTPFacilitatorClient,
+  x402HTTPResourceServer,
+  x402ResourceServer,
+} from "@x402/core/server";
 import {
   PAYMENT_REQUIRED_CACHE_CONTROL,
   decodePaymentSignatureHeader,
   encodePaymentRequiredHeader,
-  encodePaymentResponseHeader,
 } from "@x402/core/http";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import type { PaymentPayload, PaymentRequired, ResourceInfo } from "@x402/core/types";
@@ -144,12 +147,17 @@ export default {
       const verified = await server.verifyPayment(forwarded, accepted);
       if (!verified.isValid) return advertise(verified.invalidReason);
 
-      const settled = await server.settlePayment(forwarded, accepted);
+      // processSettlement turns both a returned failure and a thrown SettleError
+      // (for example settlement_pending) into a 402 whose headers carry
+      // PAYMENT-RESPONSE, so the buyer keeps the transaction hash.
+      const httpServer = new x402HTTPResourceServer(server, {});
+      const settled = await httpServer.processSettlement(forwarded, accepted, offered.extensions);
       if (!settled.success) {
-        return Response.json(
-          { error: settled.errorReason ?? "Settlement failed" },
-          { status: 402 },
-        );
+        const { response } = settled;
+        return Response.json(response.body ?? {}, {
+          status: response.status,
+          headers: response.headers,
+        });
       }
 
       const city = url.searchParams.get("city") ?? "san-francisco";
@@ -157,7 +165,7 @@ export default {
         { city, weather: "foggy", temperature: 60 },
         {
           headers: {
-            "PAYMENT-RESPONSE": encodePaymentResponseHeader(settled),
+            ...settled.headers,
             "Cache-Control": "private",
           },
         },
