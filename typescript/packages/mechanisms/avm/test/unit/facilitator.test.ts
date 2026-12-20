@@ -18,6 +18,12 @@ import {
 } from "../../src";
 import type { ExactAvmPayloadV2 } from "../../src/types";
 import type { FacilitatorAvmSigner } from "../../src/signer";
+import {
+  FALCON_FEE_PAYER_ADDRESS,
+  FALCON_GROUP_FEE_PAYER_TXN,
+  FALCON_GROUP_SIGNED_PAYMENT,
+  FALCON_PAYER_ADDRESS,
+} from "../fixtures/falcon";
 
 const CLIENT_KEY =
   "mZHHvLfOqJrIxIMTYPFdGWxfZy1MtaT3J6aJny+4yW1jkF6o6oKpKU7m5JfNdghc26oLTvRnEEBkDjY14WU3Cw==";
@@ -260,6 +266,34 @@ describe("ExactAvm facilitator scheme", () => {
     expect(
       (await scheme.verify(makePayload([unsignedAxfer], 0), baseRequirements)).invalidReason,
     ).toBe(Errors.ErrPaymentNotSigned);
+  });
+
+  it("verifies and settles a payment signed by a post-quantum (Falcon-1024) account", async () => {
+    expect(toClientAvmSigner(FACIL_KEY).address).toBe(FALCON_FEE_PAYER_ADDRESS);
+    const simulateTransactions = vi.fn(async () => ({
+      txnGroups: [{ failureMessage: undefined }],
+    }));
+    const sendTransactions = vi.fn(async () => "tx-id");
+    const signer = mockFacilitatorSigner(FALCON_FEE_PAYER_ADDRESS, {
+      simulateTransactions,
+      sendTransactions,
+    });
+    const scheme = new ExactAvmFacilitator(signer);
+    const payload = makePayload([FALCON_GROUP_FEE_PAYER_TXN, FALCON_GROUP_SIGNED_PAYMENT], 1);
+
+    const verified = await scheme.verify(payload, baseRequirements);
+    expect(verified).toEqual({ isValid: true, payer: FALCON_PAYER_ADDRESS });
+
+    // The payer's original bytes, pqsig included, are handed to the signer's simulate and send unchanged.
+    const original = new Uint8Array(Buffer.from(FALCON_GROUP_SIGNED_PAYMENT, "base64"));
+    const simulated = simulateTransactions.mock.calls[0]![0] as Uint8Array[];
+    expect(simulated[1]).toEqual(original);
+
+    const settled = await scheme.settle(payload, baseRequirements);
+    expect(settled.success).toBe(true);
+    expect(settled.payer).toBe(FALCON_PAYER_ADDRESS);
+    const submitted = sendTransactions.mock.calls[0]![0] as Uint8Array[];
+    expect(submitted[1]).toEqual(original);
   });
 
   it("rejects invalid transactions, group id mismatch, and simulation failures", async () => {

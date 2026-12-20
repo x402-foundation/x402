@@ -40,6 +40,8 @@ import {
   encodeSignedTransaction,
 } from "@algorandfoundation/algokit-utils/transact";
 import { AlgorandClient } from "@algorandfoundation/algokit-utils/algorand-client";
+import { FALCON_GROUP_SIGNED_PAYMENT, FALCON_PAYER_ADDRESS } from "../fixtures/falcon";
+import { hasPostQuantumSignature } from "../../src/utils";
 
 const CLIENT_KEY =
   "mZHHvLfOqJrIxIMTYPFdGWxfZy1MtaT3J6aJny+4yW1jkF6o6oKpKU7m5JfNdghc26oLTvRnEEBkDjY14WU3Cw==";
@@ -394,6 +396,33 @@ describe("@x402/avm", () => {
         }),
       });
       expect(hasSignature(emptySig)).toBe(false);
+    });
+
+    it("counts a post-quantum (Falcon-1024) pqsig signature", async () => {
+      const falconSigned = new Uint8Array(Buffer.from(FALCON_GROUP_SIGNED_PAYMENT, "base64"));
+      // algokit-utils' decoder keeps the transaction but drops the pqsig field
+      const decoded = decodeSignedTransaction(FALCON_GROUP_SIGNED_PAYMENT);
+      expect(decoded.txn.sender.toString()).toBe(FALCON_PAYER_ADDRESS);
+      expect(decoded.sig).toBeUndefined();
+      expect(decoded.lsig).toBeUndefined();
+      expect(decoded.msig).toBeUndefined();
+
+      expect(hasPostQuantumSignature(falconSigned)).toBe(true);
+      expect(hasSignature(falconSigned)).toBe(true);
+
+      const client = toClientAvmSigner(CLIENT_KEY);
+      const txn = new Transaction({
+        type: "pay",
+        sender: decodeAddress(client.address),
+        fee: 1000n,
+        firstValid: 1n,
+        lastValid: 2n,
+        payment: { amount: 0n, receiver: decodeAddress(client.address) },
+      });
+      const [ed25519Signed] = await client.signTransactions([encodeTransactionRaw(txn)], [0]);
+      expect(hasPostQuantumSignature(ed25519Signed!)).toBe(false);
+      expect(hasPostQuantumSignature(encodeSignedTransaction({ txn }))).toBe(false);
+      expect(hasPostQuantumSignature(new Uint8Array([0xc1]))).toBe(false);
     });
   });
 });

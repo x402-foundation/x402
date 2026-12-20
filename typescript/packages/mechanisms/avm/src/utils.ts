@@ -9,7 +9,7 @@ import {
   decodeTransaction as decodeUnsignedTxn,
   decodeSignedTransaction as decodeSignedTxn,
 } from "@algorandfoundation/algokit-utils/transact";
-import { isValidAddress } from "@algorandfoundation/algokit-utils/common";
+import { decodeMsgpack, isValidAddress } from "@algorandfoundation/algokit-utils/common";
 import type { Network } from "@x402/core/types";
 import { ALGORAND_MAINNET_CAIP2, ALGORAND_TESTNET_CAIP2 } from "./constants";
 
@@ -229,16 +229,46 @@ export function getTransactionId(signedTxnBytes: Uint8Array): string {
   return signedTxn.txn.txId();
 }
 
+const utf8Decoder = new TextDecoder();
+
+/**
+ * Checks if a signed transaction carries a post-quantum signature (`pqsig`, a native Falcon-1024 account).
+ *
+ * The algokit-utils SignedTransaction model has no `pqsig` field yet, so its decoder drops it. This reads the
+ * top-level keys of the raw msgpack map instead. Like `lsig` and `msig`, the signature itself is not checked here:
+ * algod checks it when the facilitator simulates and submits the payer's original bytes. A signer that simulates
+ * through the algokit-utils models (as `toFacilitatorAvmSigner` does today) loses `pqsig` and fails simulation.
+ *
+ * @param signedTxnBytes - Signed transaction bytes
+ * @returns True if the transaction has a `pqsig` field
+ */
+export function hasPostQuantumSignature(signedTxnBytes: Uint8Array): boolean {
+  let decoded: Map<number | bigint | Uint8Array, unknown>;
+  try {
+    decoded = decodeMsgpack(signedTxnBytes);
+  } catch {
+    return false;
+  }
+  if (!(decoded instanceof Map)) return false;
+  for (const key of decoded.keys()) {
+    if (key instanceof Uint8Array && utf8Decoder.decode(key) === "pqsig") return true;
+  }
+  return false;
+}
+
 /**
  * Checks if a signed transaction has a valid signature
  *
  * @param signedTxnBytes - Signed transaction bytes
- * @returns True if the transaction has a signature
+ * @returns True if the transaction has a signature (ed25519, logic sig, multisig or post-quantum)
  */
 export function hasSignature(signedTxnBytes: Uint8Array): boolean {
   const signedTxn = decodeSignedTxn(signedTxnBytes);
   return (
-    signedTxn.sig !== undefined || signedTxn.lsig !== undefined || signedTxn.msig !== undefined
+    signedTxn.sig !== undefined ||
+    signedTxn.lsig !== undefined ||
+    signedTxn.msig !== undefined ||
+    hasPostQuantumSignature(signedTxnBytes)
   );
 }
 
