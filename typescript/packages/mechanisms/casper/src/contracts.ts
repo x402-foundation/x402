@@ -37,8 +37,13 @@ type CasperEntryPoint = {
   name?: string;
 };
 
+type CasperNamedKey = {
+  name?: string;
+};
+
 type CasperContract = {
   entryPoints?: CasperEntryPoint[];
+  namedKeys?: CasperNamedKey[];
 };
 
 export class UnsupportedCasperAssetError extends Error {
