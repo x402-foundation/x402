@@ -438,17 +438,70 @@ describe("createFacilitatorNearSigner", () => {
       const signer = createFacilitatorNearSigner({
         relayers: [{ accountId: relayerId, secretKey: relayerKey.toString() as KeyPairString }],
       });
-      // The final block (1000) has reached the delegate's max_block_height.
-      const expired = await buildSignedDelegateB64({ maxBlockHeight: 1000n });
+      const slow = await buildSignedDelegateB64();
+      // Live at the final block (1000) when submitted, expired once the slow settlement lands.
+      const queued = await buildSignedDelegateB64({ maxBlockHeight: 1001n });
 
-      await expect(
+      let height = 1000;
+      mockProvider.block.mockImplementation(async () => ({
+        header: { height, hash: TEST_BLOCK_HASH },
+      }));
+      let land!: () => void;
+      mockProvider.sendTransactionUntil.mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => {
+          land = resolve;
+        });
+        height = 1001;
+        return { transaction_outcome: { id: "TX1" }, ...finalOutcome };
+      });
+
+      const pending = [slow, queued].map(delegate =>
         signer.submitSignedDelegateAction({
           network: FIXTURE.network,
           relayerId,
-          signedDelegateAction: expired.b64,
+          signedDelegateAction: delegate.b64,
         }),
-      ).rejects.toThrow("delegate_action_expired");
-      expect(mockProvider.sendTransactionUntil).not.toHaveBeenCalled();
+      );
+      await vi.waitFor(() => expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(1));
+      land();
+      const [first, second] = await Promise.allSettled(pending);
+
+      expect(first.status).toBe("fulfilled");
+      expect(second).toMatchObject({
+        status: "rejected",
+        reason: expect.objectContaining({ message: "delegate_action_expired" }),
+      });
+      expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs submissions on different relayers concurrently", async () => {
+      const otherRelayerId = "relayer2.testnet";
+      const signer = createFacilitatorNearSigner({
+        relayers: [
+          { accountId: relayerId, secretKey: relayerKey.toString() as KeyPairString },
+          {
+            accountId: otherRelayerId,
+            secretKey: KeyPair.fromRandom("ed25519").toString() as KeyPairString,
+          },
+        ],
+      });
+      const releases: Array<() => void> = [];
+      mockProvider.sendTransactionUntil.mockImplementation(async () => {
+        await new Promise<void>(resolve => releases.push(resolve));
+        return { transaction_outcome: { id: "TX" }, ...finalOutcome };
+      });
+
+      const pending = [relayerId, otherRelayerId].map(async id =>
+        signer.submitSignedDelegateAction({
+          network: FIXTURE.network,
+          relayerId: id,
+          signedDelegateAction: (await buildSignedDelegateB64()).b64,
+        }),
+      );
+      await vi.waitFor(() => expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(2));
+      releases.forEach(release => release());
+
+      await expect(Promise.all(pending)).resolves.toHaveLength(2);
     });
 
     it("still sends a delegate action that expires after the final block", async () => {
