@@ -240,6 +240,33 @@ func TestStartupInitializerKeepsFatalRetryError(t *testing.T) {
 	}
 }
 
+func TestStartupInitializerKeepsFatalStartupError(t *testing.T) {
+	exited := false
+	orig := processExit
+	processExit = func(int) { exited = true }
+	t.Cleanup(func() { processExit = orig })
+
+	var calls atomic.Int32
+	server := newStartupTestServer(func(context.Context) (x402.SupportedResponse, error) {
+		calls.Add(1)
+		return supportedKinds("eip155:8453"), nil
+	})
+
+	startup := InitializeOnStart(server, 5*time.Second)
+	var routeErr *RouteConfigurationError
+	err := startup.Ensure(context.Background())
+
+	if !exited {
+		t.Fatal("expected process exit on fatal startup error")
+	}
+	if !errors.As(err, &routeErr) {
+		t.Fatalf("expected RouteConfigurationError, got %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected no retry after a fatal startup error, got %d /supported calls", got)
+	}
+}
+
 func TestStartupInitializerSkipsRetryWhenContextAlreadyEnded(t *testing.T) {
 	var calls atomic.Int32
 	server := newStartupTestServer(func(ctx context.Context) (x402.SupportedResponse, error) {

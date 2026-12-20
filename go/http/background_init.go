@@ -74,6 +74,9 @@ func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitia
 	if err != nil {
 		HandleBackgroundInitError(err)
 	}
+	if IsFatalStartupInitError(err) {
+		startup.fatal = err
+	}
 	startup.done.Store(err == nil || server.hasRouteFacilitatorSupport())
 	return startup
 }
@@ -92,9 +95,9 @@ func (i *StartupInitializer) Ensure(ctx context.Context) error {
 	}
 
 	i.mu.Lock()
-	if i.fatal != nil {
+	if fatal := i.fatal; fatal != nil {
 		i.mu.Unlock()
-		return i.fatal
+		return fatal
 	}
 	attempt := i.inflight
 	if attempt == nil {
