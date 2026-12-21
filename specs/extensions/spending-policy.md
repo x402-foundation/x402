@@ -152,7 +152,7 @@ Codes marked * are defined by the core specification and reused here rather than
 | `child_expiry_later` | A child's `expiry` is later than its parent's. | §4.1 |
 | `escalated_for_that_account` | An escalation is presented for an account other than the payer. | §4.2 |
 | `payee_in_tree` | The payee is an account in the paying account's own tree. | §4.3 |
-| `escalation_invalid` | A co-signature is absent, unbound, expired or replayed. | §5 |
+| `escalation_invalid` | A co-signature accompanies the spend but is not from the escalation key, does not bind it, is expired or is replayed. | §5 |
 | `invalid_x402_version` * | `x402Version` is not 2. | §7.2 |
 | `invalid_payload` * | The payment's shape, fields or grammar are invalid. | §7.2 |
 | `unsupported_scheme` * | The scheme is not `exact`. | §7.2 |
@@ -204,7 +204,7 @@ Requirement words (MUST, SHOULD, MAY) are as in RFC 2119.
 | `denyList` | array of address | Payees that may never be paid. Checked before `allowList`. |
 | `expiry` | uint64 unix seconds ≥ 1, or `null` | The policy permits nothing at or after this time. `null` means never. `0` is invalid on the wire: a binary encoding MAY use 0 for `null` internally, so a wire-form `0` MUST be rejected by the decoder rather than passed through. |
 | `escalation` | address or key, or `null` | A co-signer whose signature over a spend lifts `perTxMax` (§5). The all-zero address is invalid for the same reason as `expiry` 0. |
-| `asset` | CAIP-19 asset id, or `null` | The asset the policy's amounts are denominated in. When set, a spend in any other asset is refused (`asset_not_covered`). `null` leaves the policy nominal, and its caps bound units rather than value (§8.1, §9). |
+| `asset` | CAIP-19 asset id, or `null` | The asset the policy's amounts are denominated in. When set, a spend in any other asset is refused (`asset_not_covered`), and an evaluator that cannot tell which asset a spend is in MUST refuse the policy rather than ignore `asset`. `null` leaves the policy nominal, and its caps bound units rather than value (§8.1, §9). |
 
 Amounts are decimal strings matching `^(0|[1-9][0-9]*)$` (no sign, no leading zeros, ASCII digits only), so that JSON implementations without 64-bit integers are safe. The wire form sets no upper limit; an evaluator MAY bound amounts and MUST reject, never truncate, what it cannot represent. A policy that fails any rule in this section is **invalid**, reported as `policy_invalid` at the point it is loaded; it is never evaluated. An evaluator MAY also bound tree depth and list length.
 
@@ -212,7 +212,7 @@ An evaluator that applies any of these bounds MUST advertise them, as `limits` i
 
 **2.1 Addresses.** An address is a string. Two addresses are equal when their canonical forms are equal. For EVM addresses the canonical form is `0x` followed by 40 lowercase hex digits; other chains define their own. Implementations MUST canonicalize every address on input — policy lists when a policy is loaded, and the payee when a spend is evaluated — and compare canonical forms. (Vectors `check-030` and `check-031` give a payee and a list entry in mixed case for this reason.)
 
-**2.2 Canonical encoding and policy id.** The canonical encoding is the JSON object with exactly the eight fields above (a `null` field is present, not omitted), keys sorted bytewise, no whitespace, `perTxMax`/`perWindowMax` as strings, `windowSecs`/`expiry` as integers, `asset` as its CAIP-19 string or `null`, addresses in canonical form, `allowList` and `denyList` sorted bytewise on their canonical strings and duplicate-free, and a key-form `escalation` as `{"key": <lowercase hex>, "scheme": <name>}`. The **policy id** is the lowercase hex SHA-256 of that encoding's UTF-8 bytes (vectors of kind `id`). Two policies with the same id are the same policy. An implementation that hashes a binary struct instead is exempt from this id but MUST provide a deterministic id with the same equality property, and MUST expose the id of this section alongside it.
+**2.2 Canonical encoding and policy id.** The canonical encoding is the JSON object with exactly the eight fields above (a `null` field is present, not omitted), keys sorted bytewise, no whitespace, `perTxMax`/`perWindowMax` as strings, `windowSecs`/`expiry` as integers, `asset` as its CAIP-19 string or `null`, addresses in canonical form, `allowList` and `denyList` sorted bytewise on their canonical strings and duplicate-free, and a key-form `escalation` as `{"key": <lowercase hex>, "scheme": <name>}`. The **policy id** is the lowercase hex SHA-256 of that encoding's UTF-8 bytes (vectors of kind `id`). Two policies with the same id are the same policy. An implementation that hashes a binary struct instead is exempt from this id but MUST provide a deterministic id with the same equality property.
 
 ## 3. Evaluating a single policy
 
@@ -260,7 +260,7 @@ Notes. `escalated` MUST be false when `escalation` is `null`; an evaluator hande
 
 ## 5. Escalation
 
-If `escalation` is set, a spend accompanied by a signature from that key over *that exact spend* is evaluated with `escalated = true` for the paying account only. The signature MUST bind, at minimum: the account, the payee, the amount, the asset (where the settlement construct distinguishes assets), a replay guard and a deadline after which it is void. A co-signature that is absent, does not bind this spend, is past its deadline, or whose replay guard has been consumed MUST be reported as `escalation_invalid`, and the spend evaluated with `escalated = false`. Implementations SHOULD let the signer, the co-signer and any ancestor invalidate an outstanding co-signature before its deadline. An implementation MAY bind the co-signature with a dedicated message carrying the account, asset, payee, amount, nonce and deadline, or by having the co-signer sign a spend envelope that already carries a nonce and a deadline. Escalation lifts check 5 (`per_tx_exceeded`) only; checks 2, 3, 4 and 6 still apply, and ancestors are never escalated from below.
+If `escalation` is set, a spend accompanied by a signature from that key over *that exact spend* is evaluated with `escalated = true` for the paying account only. The signature MUST bind, at minimum: the account, the payee, the amount, the asset (where the settlement construct distinguishes assets), a replay guard and a deadline after which it is void. A spend without a co-signature is evaluated with `escalated = false`. A co-signature that is present but is not from the `escalation` key (or the policy has none), does not bind this spend, is past its deadline, or whose replay guard has been consumed MUST cause the spend to be refused with `escalation_invalid`. Implementations SHOULD let the signer, the co-signer and any ancestor invalidate an outstanding co-signature before its deadline. An implementation MAY bind the co-signature with a dedicated message carrying the account, asset, payee, amount, nonce and deadline, or by having the co-signer sign a spend envelope that already carries a nonce and a deadline. Escalation lifts check 5 (`per_tx_exceeded`) only; checks 2, 3, 4 and 6 still apply, and ancestors are never escalated from below.
 
 ## 6. Window accounting
 
@@ -337,13 +337,13 @@ A copy SHOULD carry the time of the state it reflects. An evaluator MAY refuse w
 
 ## 8. Open issues in this draft
 
-**8.1 Assets.** Setting `asset` binds a policy to one asset, which makes its caps a bound on value. A policy that leaves `asset` as `null` compares `amount` without regard to the asset it is in, so its caps bound units and are meaningful only for an account that spends one asset, or several with the same decimals and comparable value. What draft 0.1 does not provide is a single policy carrying different caps for different assets; that requires budgets keyed by network and asset, with the asset's decimals pinned, and is the subject of draft 0.2.
+**8.1 Assets.** Setting `asset` binds a policy to one asset, which makes its caps a bound on value. A policy that leaves `asset` as `null` compares `amount` without regard to the asset it is in, so its caps bound units and are meaningful only for an account that spends one asset, or several with the same decimals and comparable value. What draft 0.1 does not provide is a single policy carrying different caps for different assets; that requires budgets keyed by network and asset, with the asset's decimals pinned, and is the subject of draft 0.2. In the reference implementations `asset` is enforced only by the §7.2 binding: the Python ledger names assets locally rather than by CAIP-19, so it refuses a policy that sets `asset` (§2), and the EVM reference's policy struct has no asset field.
 
 **8.2 Non-monetary units.** The same object can bound tokens, compute-seconds or API calls if `amount` is read in that unit. The reference implementations do not do this yet.
 
 **8.3 Streams.** A rate-based channel update (`rate × elapsed`) is a spend that grows with time; how the window should account for it is not specified here.
 
-**8.4 The record lifecycle is unvectored.** §7.3 is normative, but every vector kind in §10 tests policy evaluation; none covers when a provisional record is made, held or released. The release rule in §7.3 was wrong in this draft and neither reference implementation detected it, because nothing tests it. A `record` kind — a sequence of accept, decline, settle and expiry events against an expected window — would close that, and is not in this draft.
+**8.4 The record lifecycle is unvectored.** §7.3 is normative, but every vector kind in §10 tests policy evaluation; none covers when a provisional record is made, held or released. The release rule in §7.3 was wrong in this draft and neither reference implementation detected it. Neither runs a plain-`exact` facilitator: the Python reference implements §7.2 as an evaluation library run against the vectors, so neither implements the record lifecycle or the advertisement of `limits`, and nothing tests them. A `record` kind — a sequence of accept, decline, settle and expiry events against an expected window — would close that, and is not in this draft.
 
 ## 9. Security considerations
 
