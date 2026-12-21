@@ -21,6 +21,26 @@ All three profiles use:
 Hex strings MUST be lowercase and MUST NOT have an `0x` prefix inside
 `job.work`. Solution fields MUST use a lowercase `0x` prefix.
 
+## Reference vectors
+
+[Deterministic vectors](quai-vectors.json) give the work template, solution,
+candidate bytes, fingerprint, payment target and score for each profile. The
+candidate is unprefixed hex. Each score meets its payment target. Changing the
+nonce to `0x00000000` makes both AuxPoW examples fail their payment targets.
+
+The SHA-256d and Scrypt fixtures use go-quai v0.50.0's
+`EmptyZoneWorkObject()` with primary coinbase
+`0x0000000000000000000000000000000000000001`. Its seal hash is
+`0x8ba1a1d643cf27a4a96cc95820490a89b75c3d7e60277aa87a80d683448f7197`.
+Use `NewAuxPowCoinbaseTx` with that seal and the default SHA-BCH or Scrypt
+template, respectively. The two four-byte extra nonces occupy bytes 92
+through 99 of the coinbase (zero-based). The KAWPOW vector gives the raw mix
+and score for `VerifyKawpowShare` at height 1,219,736.
+
+The [local HTTP example](../../../typescript/packages/mechanisms/work/README.md#run-the-http-example)
+solves the two AuxPoW fixtures and verifies the settlement receipts. These
+fixed jobs are for interoperability testing only.
+
 ## SHA-256d and Scrypt jobs
 
 `quai/sha256d-v1` and `quai/scrypt-v1` share this work template:
@@ -58,6 +78,11 @@ The fields are:
 | `version`, `bits`, `time` | Exactly 4 bytes                                |
 
 No other fields are allowed.
+
+The 512 KiB coinbase bound is a parser limit. HTTP deployments must also
+apply the [encoded header limits](scheme_work.md#http-size-limits). For
+example, a 6 KiB coinbase alone expands to 12 KiB of hex and 16 KiB of
+base64 before adding the envelope, Merkle branches or solution.
 
 The solution is:
 
@@ -110,9 +135,9 @@ unsigned big-endian integer. That integer is the profile score.
 
 ```json
 {
-  "headerHash": "1111111111111111111111111111111111111111111111111111111111111111",
-  "seedHash": "2222222222222222222222222222222222222222222222222222222222222222",
-  "height": 123456,
+  "headerHash": "c09b76e782c9c43795599f0e3f204ea87efab090800055547621301b0f5fa899",
+  "seedHash": "a92afa474bb50595e467a1722ed7a74fc00b3307de5022d5b76cf979490f2222",
+  "height": 1219736,
   "bits": "1d00ffff"
 }
 ```
@@ -139,8 +164,8 @@ The solution is:
 
 ```json
 {
-  "nonce": "0x0000000000000001",
-  "mixHash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+  "nonce": "0x000100000753f8e6",
+  "mixHash": "0xe1837a2b25364d04a5b05458a066d236a747e047bdebbf12512130a9c271afc5"
 }
 ```
 
