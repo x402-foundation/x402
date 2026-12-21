@@ -217,6 +217,31 @@ describe("hookPolicy", () => {
   });
 
   describe("assertAcceptsAdditiveExtraAfterSchemeEnrich", () => {
+    it("preserves duplicate exact offers in their original order", () => {
+      const exact = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+      });
+      const baseline = snapshotPaymentRequirementsList([exact, exact]);
+      const retained = snapshotPaymentRequirementsList(baseline);
+      retained[1].extra.memo = "second";
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, retained, "exact", "eip155:8453"),
+      ).not.toThrow();
+    });
+
+    it("retains duplicate offers after omitting an unavailable profile", () => {
+      const work = buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network });
+      const baseline = snapshotPaymentRequirementsList([
+        { ...work, extra: { profile: "unavailable" } },
+        work,
+        work,
+      ]);
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, baseline.slice(1), "work", "quai:9"),
+      ).not.toThrow();
+    });
+
     it("allows a scheme to omit only its own unavailable offer", () => {
       const baseline = snapshotPaymentRequirementsList([
         buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network }),

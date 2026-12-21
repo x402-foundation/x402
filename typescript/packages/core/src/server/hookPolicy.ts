@@ -127,66 +127,15 @@ export function assertAcceptsAdditiveExtraAfterSchemeEnrich(
   for (let i = 0; i < baseline.length; i++) {
     const b = baseline[i];
     const c = current[j];
-    const isMatchingAccept = b.scheme === scheme && b.network === network;
-
-    // A matching accept counts as omitted when no live entry is left for it, or
-    // when the next live entry retains a later baseline entry instead.
-    if (
-      isMatchingAccept &&
-      (c === undefined ||
-        baseline.slice(i + 1).some(later => isRetainedRequirement(later, c, scheme, network)))
-    ) {
-      continue;
-    }
-    if (c === undefined) {
+    const own = b.scheme === scheme && b.network === network;
+    const violation = c ? enrichmentViolation(b, c, own) : "only matching accepts may be omitted";
+    // Match the first compatible entry, even when several offers are identical.
+    // Only owned entries may be skipped, and only if the hook shortened the list.
+    if (violation) {
+      if (own && baseline.length - i > current.length - j) continue;
       throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: only matching accepts may be omitted (index ${i})`,
+        `[x402] scheme "${scheme}" violated accepts mutation policy: ${violation} (index ${i})`,
       );
-    }
-
-    if (b.scheme !== c.scheme || b.network !== c.network) {
-      throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: scheme/network are immutable (index ${i})`,
-      );
-    }
-    if (
-      b.maxTimeoutSeconds !== c.maxTimeoutSeconds ||
-      b.payTo !== c.payTo ||
-      b.amount !== c.amount ||
-      b.asset !== c.asset
-    ) {
-      throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: payment terms are immutable (index ${i})`,
-      );
-    }
-
-    for (const key of Object.keys(b.extra)) {
-      if (!Object.prototype.hasOwnProperty.call(c.extra, key)) {
-        throw new Error(
-          `[x402] scheme "${scheme}" violated accepts mutation policy: extra["${key}"] was removed (index ${i})`,
-        );
-      }
-      if (!deepEqual(c.extra[key], b.extra[key])) {
-        throw new Error(
-          `[x402] scheme "${scheme}" violated accepts mutation policy: extra["${key}"] may not be changed (index ${i})`,
-        );
-      }
-    }
-
-    if (!isMatchingAccept && Object.keys(c.extra).length !== Object.keys(b.extra).length) {
-      throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: only matching accepts may receive new extra fields (index ${i})`,
-      );
-    }
-
-    for (const key of RESERVED_PAYMENT_FLOW_EXTRA_KEYS) {
-      const inBaseline = Object.prototype.hasOwnProperty.call(b.extra, key);
-      const inCurrent = Object.prototype.hasOwnProperty.call(c.extra, key);
-      if (inBaseline !== inCurrent) {
-        throw new Error(
-          `[x402] scheme "${scheme}" violated accepts mutation policy: extra["${key}"] is protocol-reserved and immutable during enrichment (index ${i})`,
-        );
-      }
     }
     j++;
   }
@@ -199,46 +148,48 @@ export function assertAcceptsAdditiveExtraAfterSchemeEnrich(
 }
 
 /**
- * Tests whether a live accept is an allowed enrichment of a baseline accept.
+ * Checks a single retained offer against the scheme enrichment policy.
  *
- * @param baseline - Accept before the scheme enrich step
- * @param current - Candidate accept after the scheme enrich step
- * @param scheme - Scheme whose hook was invoked
- * @param network - Network whose hook was invoked
- * @returns Whether `current` keeps the terms and `extra` of `baseline`
+ * @param b - Original offer
+ * @param c - Candidate offer
+ * @param own - Whether this scheme and network may enrich the offer
+ * @returns The policy violation, or undefined for a valid match
  */
-function isRetainedRequirement(
-  baseline: PaymentRequirements,
-  current: PaymentRequirements,
-  scheme: string,
-  network: string,
-): boolean {
-  if (
-    baseline.scheme !== current.scheme ||
-    baseline.network !== current.network ||
-    baseline.maxTimeoutSeconds !== current.maxTimeoutSeconds ||
-    baseline.payTo !== current.payTo ||
-    baseline.amount !== current.amount ||
-    baseline.asset !== current.asset
-  ) {
-    return false;
+function enrichmentViolation(
+  b: PaymentRequirements,
+  c: PaymentRequirements,
+  own: boolean,
+): string | undefined {
+  if (b.scheme !== c.scheme || b.network !== c.network) {
+    return "scheme/network are immutable";
   }
-  for (const [key, value] of Object.entries(baseline.extra)) {
-    if (!Object.prototype.hasOwnProperty.call(current.extra, key)) return false;
-    if (!deepEqual(current.extra[key], value)) return false;
+  if (
+    b.maxTimeoutSeconds !== c.maxTimeoutSeconds ||
+    b.payTo !== c.payTo ||
+    b.amount !== c.amount ||
+    b.asset !== c.asset
+  ) {
+    return "payment terms are immutable";
+  }
+  for (const key of Object.keys(b.extra)) {
+    if (!Object.prototype.hasOwnProperty.call(c.extra, key)) {
+      return `extra["${key}"] was removed`;
+    }
+    if (!deepEqual(c.extra[key], b.extra[key])) {
+      return `extra["${key}"] may not be changed`;
+    }
+  }
+  if (!own && Object.keys(c.extra).length !== Object.keys(b.extra).length) {
+    return "only matching accepts may receive new extra fields";
   }
   for (const key of RESERVED_PAYMENT_FLOW_EXTRA_KEYS) {
     if (
-      Object.prototype.hasOwnProperty.call(baseline.extra, key) !==
-      Object.prototype.hasOwnProperty.call(current.extra, key)
+      Object.prototype.hasOwnProperty.call(b.extra, key) !==
+      Object.prototype.hasOwnProperty.call(c.extra, key)
     ) {
-      return false;
+      return `extra["${key}"] is protocol-reserved and immutable during enrichment`;
     }
   }
-  const isMatchingAccept = baseline.scheme === scheme && baseline.network === network;
-  return (
-    isMatchingAccept || Object.keys(current.extra).length === Object.keys(baseline.extra).length
-  );
 }
 
 /**

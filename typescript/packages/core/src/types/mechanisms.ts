@@ -94,6 +94,9 @@ export interface SchemeNetworkClient {
   /** Optional reverse lookup for USD spend caps. Not the same as `getAssetDecimals`. */
   findDefaultAsset?: FindDefaultAsset;
 
+  /** Narrow registered network/scheme matches to offers this client can fulfill. */
+  supportsPaymentRequirements?(requirements: PaymentRequirements): boolean;
+
   createPaymentPayload(
     x402Version: number,
     paymentRequirements: PaymentRequirements,
@@ -203,6 +206,8 @@ export type SchemeEnrichSettlementResponseHook = (
 ) => Promise<Record<string, unknown> | void>;
 
 export interface SchemePaymentRequiredContext {
+  /** Network whose offers this invocation may enrich or omit. */
+  network?: Network;
   requirements: PaymentRequirements[];
   paymentPayload?: DeepReadonly<PaymentPayload>;
   resourceInfo: ResourceInfo;

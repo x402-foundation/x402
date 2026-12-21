@@ -1001,6 +1001,7 @@ export class x402ResourceServer {
       }
 
       const context: SchemePaymentRequiredContext = {
+        network: accept.network,
         requirements: workingAccepts,
         paymentPayload,
         resourceInfo,
