@@ -151,7 +151,7 @@ export function remainingJobMs(job: WorkJob, maxTimeoutSeconds: number, nowMs: n
 }
 
 /**
- * Rejects a `maxTimeoutSeconds` that is not a positive integer safe to scale to milliseconds.
+ * Rejects a `maxTimeoutSeconds` that is not a positive integer within the JS timer range.
  *
  * @param maxTimeoutSeconds - Requirement timeout
  */
@@ -159,7 +159,7 @@ export function validateMaxTimeout(maxTimeoutSeconds: number): void {
   if (
     !Number.isSafeInteger(maxTimeoutSeconds) ||
     maxTimeoutSeconds <= 0 ||
-    maxTimeoutSeconds > Math.floor(Number.MAX_SAFE_INTEGER / 1000)
+    maxTimeoutSeconds > Math.floor(0x7fffffff / 1000)
   ) {
     throw new Error("work maxTimeoutSeconds must be a positive bounded integer");
   }

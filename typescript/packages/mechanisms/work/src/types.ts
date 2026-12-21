@@ -93,6 +93,8 @@ export interface WorkSettlementStore {
 
 export type WorkServerOptions = {
   issuers: WorkJobIssuer[];
+  /** HTTP header value budget including 512 bytes of retry headroom. Defaults to 8192. */
+  maxHttpHeaderBytes?: number;
   now?: () => number;
 };
 

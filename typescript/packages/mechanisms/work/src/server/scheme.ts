@@ -1,3 +1,4 @@
+import { encodePaymentRequiredHeader } from "@x402/core/http";
 import type {
   AssetAmount,
   Network,
@@ -12,6 +13,7 @@ import { WORK_ASSET, WORK_NAME, WORK_SCHEME, WORK_VERSION } from "../constants";
 import type { WorkJobIssuer, WorkServerOptions } from "../types";
 import {
   isProfileId,
+  isRecord,
   parseWorkExtra,
   parseWorkJob,
   remainingJobMs,
@@ -31,14 +33,19 @@ export class WorkScheme implements SchemeNetworkServer {
   } as const satisfies Record<string, PaymentFlowConfig>;
   private readonly issuers = new Map<string, WorkJobIssuer>();
   private readonly now: () => number;
+  private readonly maxHttpHeaderBytes: number;
 
   /**
    * Creates a work server scheme.
    *
-   * @param options - Job issuers, one per profile, and an optional clock
+   * @param options - Profile issuers, optional clock and HTTP header budget
    */
   constructor(options: WorkServerOptions) {
     this.now = options.now ?? Date.now;
+    this.maxHttpHeaderBytes = options.maxHttpHeaderBytes ?? 8192;
+    if (!Number.isSafeInteger(this.maxHttpHeaderBytes) || this.maxHttpHeaderBytes <= 0) {
+      throw new Error("maxHttpHeaderBytes must be a positive integer");
+    }
     for (const issuer of options.issuers) {
       if (!isProfileId(issuer.profile) || issuer.asset !== WORK_ASSET)
         throw new Error(`invalid work profile: ${issuer.profile}`);
@@ -60,6 +67,7 @@ export class WorkScheme implements SchemeNetworkServer {
     if (typeof price !== "object" || price === null || !("amount" in price)) {
       throw new Error("work payments require an explicit AssetAmount price");
     }
+    if (price.asset !== WORK_ASSET) throw new Error("work price requires asset hash");
     const profile = price.extra?.profile;
     if (!isProfileId(profile)) throw new Error("work price requires extra.profile");
     const issuer = this.issuers.get(profile);
@@ -70,7 +78,7 @@ export class WorkScheme implements SchemeNetworkServer {
       extra: { profile },
     };
     targetForAmount(result.amount);
-    if (issuer.asset !== result.asset || !issuer.networks.includes(network)) {
+    if (!issuer.networks.includes(network)) {
       throw new Error(`${profile} does not support ${network} and ${result.asset}`);
     }
     return result;
@@ -140,9 +148,27 @@ export class WorkScheme implements SchemeNetworkServer {
       }
     }
 
+    const needsJob = (offer: PaymentRequirements) =>
+      offer.scheme === WORK_SCHEME &&
+      (context.network === undefined || offer.network === context.network) &&
+      offer.extra.job === undefined;
+    const transport = context.transportContext;
+    const http =
+      isRecord(transport) && isRecord(transport.request) && "adapter" in transport.request;
+    // Reserve all other offers. Base64 is ASCII, so its encoded length is its wire size.
+    const reserved = http ? context.requirements.filter(offer => !needsJob(offer)) : [];
     const enriched: PaymentRequirements[] = [];
+    const addJob = (offer: PaymentRequirements) => {
+      if (http) {
+        const required = { ...context.paymentRequiredResponse, accepts: [...reserved, offer] };
+        // Leave space for the paid retry's solution and envelope.
+        if (encodePaymentRequiredHeader(required).length + 512 > this.maxHttpHeaderBytes) return;
+        reserved.push(offer);
+      }
+      enriched.push(offer);
+    };
     for (const requirements of context.requirements) {
-      if (requirements.scheme !== WORK_SCHEME || requirements.extra.job !== undefined) {
+      if (!needsJob(requirements)) {
         enriched.push(requirements);
         continue;
       }
@@ -154,7 +180,7 @@ export class WorkScheme implements SchemeNetworkServer {
       ) {
         const issuer = this.issuers.get(acceptedExtra.profile);
         if (issuer && supports(issuer, accepted)) {
-          enriched.push({ ...accepted, extra: acceptedExtra });
+          addJob({ ...accepted, extra: acceptedExtra });
           resumed = true;
           continue;
         }
@@ -177,7 +203,7 @@ export class WorkScheme implements SchemeNetworkServer {
         remainingJobMs(job, requirements.maxTimeoutSeconds, this.now());
         const extra = { name: WORK_NAME, version: WORK_VERSION, profile, job };
         parseWorkExtra(extra);
-        enriched.push({ ...requirements, extra });
+        addJob({ ...requirements, extra });
       } catch {
         // Omit only the unavailable work offer; other schemes and profiles remain usable.
       }

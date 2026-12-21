@@ -3,6 +3,7 @@ import { x402Client } from "@x402/core/client";
 import { x402Facilitator } from "@x402/core/facilitator";
 import {
   decodePaymentRequiredHeader,
+  encodePaymentRequiredHeader,
   encodePaymentSignatureHeader,
   x402HTTPResourceServer,
   type HTTPAdapter,
@@ -125,7 +126,7 @@ describe("work server and client", () => {
     );
     await expect(
       server.parsePrice({ amount: "1", asset: "share", extra: { profile: PROFILE } }, NETWORK),
-    ).rejects.toThrow("does not support");
+    ).rejects.toThrow("work price requires asset hash");
     const base = requirements({ extra: price.extra ?? {} });
     const enhanced = await server.enhancePaymentRequirements(base, supported());
     const context = {
@@ -471,6 +472,151 @@ describe("work facilitator", () => {
 });
 
 describe("x402 core integration", () => {
+  const testnet = "quai:15000" as Network;
+  const resource = { url: "https://example.com/core" };
+  const offer = (network = NETWORK) =>
+    requirements({ network, extra: { name: "x402-work", version: "1", profile: PROFILE } });
+  const job = (id: string, size = 0) => ({
+    id,
+    expiresAt: NOW / 1000 + 30,
+    work: { coinbase1: "ab".repeat(size) },
+  });
+  const issuer = (networks: Network[], issue: WorkJobIssuer["issue"]): WorkJobIssuer => ({
+    profile: PROFILE,
+    asset: "hash",
+    networks,
+    issue,
+  });
+
+  it.each([true, false])("issues once per network with shared registration = %s", async shared => {
+    const issue = vi.fn<WorkJobIssuer["issue"]>(async ({ requirements }) =>
+      job(requirements.network),
+    );
+    const scheme = (...networks: Network[]) =>
+      new WorkServerScheme({ issuers: [issuer(networks, issue)], now: () => NOW });
+    const first = shared ? scheme(NETWORK, testnet) : scheme(NETWORK);
+    const server = new x402ResourceServer()
+      .register(NETWORK, first)
+      .register(testnet, shared ? first : scheme(testnet));
+    const result = await server.createPaymentRequiredResponse([offer(), offer(testnet)], resource);
+    expect(result.accepts.map(req => parseWorkExtra(req.extra).job.id)).toEqual([NETWORK, testnet]);
+    expect(issue).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps another network available when the first issuer fails", async () => {
+    const scheme = new WorkServerScheme({
+      issuers: [
+        issuer([NETWORK, testnet], async ({ requirements }) => {
+          if (requirements.network === NETWORK) throw new Error("offline");
+          return job("testnet");
+        }),
+      ],
+      now: () => NOW,
+    });
+    const server = new x402ResourceServer().register(NETWORK, scheme).register(testnet, scheme);
+    const result = await server.createPaymentRequiredResponse([offer(), offer(testnet)], resource);
+    expect(result.accepts.map(req => req.network)).toEqual([testnet]);
+  });
+
+  it("skips unsupported and stale profiles before selecting a solver and enforces spend caps", async () => {
+    const solve = vi.fn(async () => ({ nonce: "9" }));
+    const client = new x402Client()
+      .setSpendControls({
+        allowedAssets: [{ network: NETWORK, asset: "hash", maxAmountPerPayment: "65536" }],
+      })
+      .register(
+        NETWORK,
+        new WorkClientScheme({ solvers: [{ profile: PROFILE, solve }], now: () => NOW }),
+      );
+    const unsupported = requirements();
+    unsupported.extra.profile = "quai/scrypt-v1";
+    const stale = requirements();
+    stale.extra.job = { ...job("stale"), refreshAfter: NOW / 1000 };
+    const required = { x402Version: 2, resource, accepts: [unsupported, stale, requirements()] };
+    const paid = await client.createPaymentPayload(required);
+    expect(paid.accepted).toEqual(requirements());
+    await expect(
+      client.createPaymentPayload({ ...required, accepts: [unsupported] }),
+    ).rejects.toThrow();
+    await expect(
+      client.createPaymentPayload({ ...required, accepts: [requirements({ amount: "65537" })] }),
+    ).rejects.toThrow();
+    expect(solve).toHaveBeenCalledOnce();
+  });
+
+  it("leaves an existing token client selectable when the Work profile is unavailable", async () => {
+    const token = requirements({
+      scheme: "exact",
+      network: "eip155:8453",
+      asset: "USDC",
+      amount: "100",
+      extra: {},
+    });
+    const sign = vi.fn(async () => ({ x402Version: 2, payload: { signature: "token" } }));
+    const solve = vi.fn(async () => ({}));
+    const client = new x402Client()
+      .setSpendControls({
+        allowedAssets: [
+          { network: NETWORK, asset: "hash", maxAmountPerPayment: "65536" },
+          { network: token.network, asset: token.asset, maxAmountPerPayment: token.amount },
+        ],
+      })
+      .register(
+        NETWORK,
+        new WorkClientScheme({ solvers: [{ profile: "quai/scrypt-v1", solve }], now: () => NOW }),
+      )
+      .register(token.network, { scheme: "exact", createPaymentPayload: sign });
+    const paid = await client.createPaymentPayload({
+      x402Version: 2,
+      resource,
+      accepts: [requirements(), token],
+    });
+    expect(paid.accepted).toEqual(token);
+    expect(sign).toHaveBeenCalledOnce();
+    expect(solve).not.toHaveBeenCalled();
+  });
+
+  it("limits the aggregate encoded HTTP offer while preserving other payments and non-HTTP jobs", async () => {
+    const scheme = new WorkServerScheme({
+      issuers: [
+        issuer([NETWORK], async ({ requirements }) =>
+          job(requirements.amount, Number(requirements.amount)),
+        ),
+      ],
+      now: () => NOW,
+    });
+    const server = new x402ResourceServer().register(NETWORK, scheme);
+    const exact = requirements({ scheme: "exact", network: "eip155:8453", extra: {} });
+    const large = { ...offer(), amount: "6144" };
+    const small = { ...offer(), amount: "1500" };
+    const http = { request: { adapter: httpAdapter() } };
+    const result = await server.createPaymentRequiredResponse(
+      [large, small, small, exact],
+      resource,
+      undefined,
+      undefined,
+      http,
+    );
+    expect(result.accepts.map(req => req.amount)).toEqual(["1500", exact.amount]);
+    expect(result.accepts[1]).toEqual(exact);
+    expect(encodePaymentRequiredHeader(result).length).toBeLessThanOrEqual(8192 - 512);
+    expect(encodePaymentSignatureHeader(payload(result.accepts[0])).length).toBeLessThan(8192);
+    await expect(
+      server.createPaymentRequiredResponse([large], resource, undefined, undefined, http),
+    ).rejects.toThrow("no work profile");
+    const other = await server.createPaymentRequiredResponse([large], resource);
+    expect(parseWorkExtra(other.accepts[0].extra).job.id).toBe("6144");
+  });
+
+  it("rejects a timeout that would overflow a JavaScript timer before starting a solver", async () => {
+    const solve = vi.fn(async () => ({}));
+    const client = new WorkClientScheme({ solvers: [{ profile: PROFILE, solve }], now: () => NOW });
+    const req = requirements({ maxTimeoutSeconds: 2147484 });
+    req.extra.job = { ...job("long"), expiresAt: NOW / 1000 + req.maxTimeoutSeconds };
+    await expect(client.createPaymentPayload(2, req)).rejects.toThrow("bounded integer");
+    expect(solve).not.toHaveBeenCalled();
+  });
+
   it("preserves the issued job through an HTTP paid retry", async () => {
     const issuer: WorkJobIssuer = {
       profile: PROFILE,

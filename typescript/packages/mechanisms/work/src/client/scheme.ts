@@ -31,6 +31,25 @@ export class WorkScheme implements SchemeNetworkClient {
   }
 
   /**
+   * Selects only live offers with a registered solver, before applying spend controls.
+   *
+   * @param requirements - One of the server's offered payment options
+   * @returns Whether this client can attempt the job
+   */
+  supportsPaymentRequirements(requirements: PaymentRequirements): boolean {
+    if (requirements.asset !== WORK_ASSET) return false;
+    try {
+      const { profile, job } = parseWorkExtra(requirements.extra);
+      const now = this.now();
+      remainingJobMs(job, requirements.maxTimeoutSeconds, now);
+      targetForAmount(requirements.amount);
+      return this.solvers.has(profile) && (job.refreshAfter ?? job.expiresAt) * 1000 > now;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Solves the job before `refreshAfter` (or `expiresAt`) and returns `{ solution }`.
    *
    * @param x402Version - Protocol version; must be 2

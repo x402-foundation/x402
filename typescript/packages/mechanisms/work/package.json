@@ -19,6 +19,7 @@
   },
   "scripts": {
     "build": "tsup && node ../../../scripts/mirror-cjs-dts.mjs",
+    "example": "tsx examples/run.ts",
     "test": "vitest run --coverage",
     "test:watch": "vitest",
     "watch": "tsc --watch",
