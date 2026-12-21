@@ -2,6 +2,7 @@ export {
   x402ResourceServer,
   AfterSettleAbortError,
   isAfterSettleAborted,
+  resolvePercentAmount,
 } from "./x402ResourceServer";
 export type {
   ResourceConfig,

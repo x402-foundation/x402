@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	goethtypes "github.com/ethereum/go-ethereum/core/types"
+
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
@@ -25,17 +27,10 @@ import (
 func pendingDepositPayload(t *testing.T) (string, *batchsettlement.BatchSettlementDepositPayload, types.PaymentRequirements) {
 	t.Helper()
 	payload, reqs := signedErc3009Deposit(t, testNetwork, "100", "100")
-	return payload.Deposit.Authorization.Erc3009Authorization.Signature, payload, reqs
+	return depositSettlementCacheKey(payload, batchsettlement.AssetTransferMethodEip3009, testNetwork), payload, reqs
 }
 
-// depositConfirmedChannelStateReader reports an empty channel pre-broadcast and
-// a balance reflecting the deposit amount once broadcast (tracked via
-// writeSeen), so finishDepositSettle's post-receipt poll (see deposit.go)
-// observes the expected balance on its first read instead of spinning until
-// channelStatePollDeadline. Reconciliation (reconcilePendingDeposit) has no
-// pre-broadcast snapshot of its own and exits its poll on the first
-// successful read regardless of balance, so this also satisfies that path.
-func depositConfirmedChannelStateReader(t *testing.T, writeSeen *bool) func(functionName string, _ ...interface{}) (interface{}, error) {
+func depositChannelStateReader(t *testing.T) func(functionName string, _ ...interface{}) (interface{}, error) {
 	return func(functionName string, _ ...interface{}) (interface{}, error) {
 		if functionName == "deposit" {
 			return nil, nil
@@ -43,27 +38,21 @@ func depositConfirmedChannelStateReader(t *testing.T, writeSeen *bool) func(func
 		if functionName != evm.FunctionTryAggregate {
 			return nil, errors.New("unexpected rpc")
 		}
-		balance := big.NewInt(0)
-		if writeSeen == nil || *writeSeen {
-			balance = big.NewInt(100)
-		}
-		return multicallChannelStateResult(t, balance, big.NewInt(0), 0, big.NewInt(0)), nil
+		return multicallChannelStateResult(t, big.NewInt(0), big.NewInt(0), 0, big.NewInt(0)), nil
 	}
 }
 
 func TestSettleDeposit_PendingSettlementStore_CacheMissSuccessLeavesNoEntry(t *testing.T) {
 	sig, payload, reqs := pendingDepositPayload(t)
 	store := x402.NewInMemoryPendingSettlementStore()
-	writeSeen := false
 	signer := &fakeFacilitatorSigner{
 		addresses:    []string{"0xfacilitator"},
-		readContract: depositConfirmedChannelStateReader(t, &writeSeen),
+		readContract: depositChannelStateReader(t),
 		writeContract: func(string, ...interface{}) (string, error) {
-			writeSeen = true
 			return "0x" + strings.Repeat("ab", 32), nil
 		},
 		waitForReceipt: func(txHash string) (*evm.TransactionReceipt, error) {
-			return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: txHash}, nil
+			return depositedReceipt(t, txHash, payload, 100), nil
 		},
 	}
 	signer.getBalance = func(string, string) (*big.Int, error) { return big.NewInt(1000), nil }
@@ -87,7 +76,7 @@ func TestSettleDeposit_PendingSettlementStore_CacheMissReceiptFailurePopulatesSt
 	wantTxHash := "0x" + strings.Repeat("ab", 32)
 	signer := &fakeFacilitatorSigner{
 		addresses:     []string{"0xfacilitator"},
-		readContract:  depositConfirmedChannelStateReader(t, nil),
+		readContract:  depositChannelStateReader(t),
 		writeContract: func(string, ...interface{}) (string, error) { return wantTxHash, nil },
 		waitForReceipt: func(string) (*evm.TransactionReceipt, error) {
 			return nil, errors.New("rpc: timeout waiting for receipt")
@@ -122,9 +111,9 @@ func TestSettleDeposit_PendingSettlementStore_CacheHitReconcilesWithoutRebroadca
 	}
 	signer := &fakeFacilitatorSigner{
 		addresses:    []string{"0xfacilitator"},
-		readContract: depositConfirmedChannelStateReader(t, nil),
+		readContract: depositChannelStateReader(t),
 		waitForReceipt: func(txHash string) (*evm.TransactionReceipt, error) {
-			return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: txHash}, nil
+			return depositedReceipt(t, txHash, payload, 100), nil
 		},
 	}
 
@@ -144,6 +133,115 @@ func TestSettleDeposit_PendingSettlementStore_CacheHitReconcilesWithoutRebroadca
 	}
 }
 
+func TestSettleDeposit_ReconcileChannelState(t *testing.T) {
+	cases := []struct {
+		name         string
+		readFails    bool
+		logs         func(*batchsettlement.BatchSettlementDepositPayload) []*goethtypes.Log
+		wantReason   string
+		wantExtra    bool
+		wantSynced   bool
+		wantBalance  string
+		eventBalance bool
+	}{
+		{
+			name: "Deposited balance with the read's other fields",
+			logs: func(p *batchsettlement.BatchSettlementDepositPayload) []*goethtypes.Log {
+				return []*goethtypes.Log{depositedReceiptLog(t, p.Voucher.ChannelId, big.NewInt(100), big.NewInt(140))}
+			},
+			wantExtra: true, wantSynced: true, wantBalance: "140",
+		},
+		{
+			name:      "failed read still returns the event balance",
+			readFails: true,
+			logs: func(p *batchsettlement.BatchSettlementDepositPayload) []*goethtypes.Log {
+				return []*goethtypes.Log{depositedReceiptLog(t, p.Voucher.ChannelId, big.NewInt(100), big.NewInt(140))}
+			},
+			wantExtra: true, wantBalance: "140", eventBalance: true,
+		},
+		{
+			name:       "no Deposited event",
+			logs:       func(*batchsettlement.BatchSettlementDepositPayload) []*goethtypes.Log { return []*goethtypes.Log{} },
+			wantReason: ErrDepositTransactionFailed,
+		},
+		{
+			name:       "no logs",
+			logs:       func(*batchsettlement.BatchSettlementDepositPayload) []*goethtypes.Log { return nil },
+			wantReason: ErrReceiptLogsUnavailable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sig, payload, reqs := pendingDepositPayload(t)
+			store := x402.NewInMemoryPendingSettlementStore()
+			priorTxHash := "0x" + strings.Repeat("ab", 32)
+			if err := store.Set(context.Background(), sig, priorTxHash); err != nil {
+				t.Fatalf("store.Set: %v", err)
+			}
+			reads := 0
+			signer := &fakeFacilitatorSigner{
+				addresses: []string{"0xfacilitator"},
+				readContract: func(string, ...interface{}) (interface{}, error) {
+					reads++
+					if tc.readFails {
+						return nil, errors.New("rpc down")
+					}
+					return multicallChannelStateResult(t, big.NewInt(40), big.NewInt(25), 0, big.NewInt(3)), nil
+				},
+				waitForReceipt: func(txHash string) (*evm.TransactionReceipt, error) {
+					return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: txHash, Logs: tc.logs(payload)}, nil
+				},
+			}
+
+			resp, syncedAt, err := SettleDeposit(context.Background(), signer, payload, reqs, nil, nil, nil, nil, store, nil)
+			if tc.wantReason != "" {
+				requireSettleErrorReason(t, err, tc.wantReason)
+				if reads != 0 {
+					t.Fatalf("reads = %d, want none without a Deposited event", reads)
+				}
+				return
+			}
+			if err != nil || !resp.Success || resp.Transaction != priorTxHash {
+				t.Fatalf("resp=%+v err=%v", resp, err)
+			}
+			if reads != 1 {
+				t.Fatalf("reads = %d, want 1", reads)
+			}
+			if (syncedAt != 0) != tc.wantSynced {
+				t.Fatalf("syncedAt = %d, want stamped=%v", syncedAt, tc.wantSynced)
+			}
+			cs, ok := resp.Extra["channelState"].(map[string]interface{})
+			if ok != tc.wantExtra {
+				t.Fatalf("extra = %+v, want channelState=%v", resp.Extra, tc.wantExtra)
+			}
+			if !tc.wantExtra {
+				return
+			}
+			if cs["balance"] != tc.wantBalance {
+				t.Fatalf("channelState = %+v", cs)
+			}
+			if tc.eventBalance {
+				if _, ok := cs["totalClaimed"]; ok {
+					t.Fatalf("totalClaimed = %v, want omitted", cs["totalClaimed"])
+				}
+				if _, ok := cs["refundNonce"]; ok {
+					t.Fatalf("refundNonce = %v, want omitted", cs["refundNonce"])
+				}
+				if _, ok := cs["withdrawRequestedAt"]; ok {
+					t.Fatalf("withdrawRequestedAt = %v, want omitted", cs["withdrawRequestedAt"])
+				}
+				if _, hit, getErr := store.Get(context.Background(), sig); getErr != nil || hit {
+					t.Fatalf("pending hit=%v err=%v, confirmed settle must not stay pending", hit, getErr)
+				}
+				return
+			}
+			if cs["totalClaimed"] != "25" || cs["refundNonce"] != "3" {
+				t.Fatalf("channelState = %+v", cs)
+			}
+		})
+	}
+}
+
 func TestSettleDeposit_PendingSettlementStore_CacheHitStillPendingReturnsAgainWithoutRebroadcast(t *testing.T) {
 	sig, payload, reqs := pendingDepositPayload(t)
 	store := x402.NewInMemoryPendingSettlementStore()
@@ -153,7 +251,7 @@ func TestSettleDeposit_PendingSettlementStore_CacheHitStillPendingReturnsAgainWi
 	}
 	signer := &fakeFacilitatorSigner{
 		addresses:      []string{"0xfacilitator"},
-		readContract:   depositConfirmedChannelStateReader(t, nil),
+		readContract:   depositChannelStateReader(t),
 		waitForReceipt: func(string) (*evm.TransactionReceipt, error) { return nil, errors.New("rpc: still pending") },
 	}
 
@@ -177,16 +275,14 @@ func TestSettleDeposit_PendingSettlementStore_CacheHitStillPendingReturnsAgainWi
 
 func TestSettleDeposit_PendingSettlementStore_NilStoreDisablesFastPath(t *testing.T) {
 	_, payload, reqs := pendingDepositPayload(t)
-	writeSeen := false
 	signer := &fakeFacilitatorSigner{
 		addresses:    []string{"0xfacilitator"},
-		readContract: depositConfirmedChannelStateReader(t, &writeSeen),
+		readContract: depositChannelStateReader(t),
 		writeContract: func(string, ...interface{}) (string, error) {
-			writeSeen = true
 			return "0x" + strings.Repeat("ab", 32), nil
 		},
 		waitForReceipt: func(txHash string) (*evm.TransactionReceipt, error) {
-			return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: txHash}, nil
+			return depositedReceipt(t, txHash, payload, 100), nil
 		},
 	}
 	signer.getBalance = func(string, string) (*big.Int, error) { return big.NewInt(1000), nil }
@@ -253,7 +349,7 @@ func delegatedDepositSigner(t *testing.T, write func(string, ...interface{}) (st
 		getBalance: func(string, string) (*big.Int, error) {
 			return big.NewInt(1000), nil
 		},
-		readContract:   depositConfirmedChannelStateReader(t, nil),
+		readContract:   depositChannelStateReader(t),
 		writeContract:  write,
 		waitForReceipt: wait,
 	}
@@ -478,7 +574,7 @@ func TestSettleDeposit_ReconcileConfirmedKeepsBindingAndClearsPendingEntry(t *te
 			if waits == 1 {
 				return nil, errors.New("rpc: timeout")
 			}
-			return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: hash}, nil
+			return depositedReceipt(t, hash, payload, 100), nil
 		},
 	)
 	_, _, err := SettleDeposit(context.Background(), signer, payload, reqs, nil, nil, nil, nil, pending, delegatedBinding(auth))
@@ -497,20 +593,39 @@ func TestSettleDeposit_ReconcileConfirmedKeepsBindingAndClearsPendingEntry(t *te
 	}
 }
 
+func TestSettleDeposit_ReceiptWithoutLogsKeepsBinding(t *testing.T) {
+	_, payload, reqs := pendingDepositPayload(t)
+	auth := newSpyDelegatedAuth()
+	txHash := "0x" + strings.Repeat("ab", 32)
+	signer := delegatedDepositSigner(t,
+		func(string, ...interface{}) (string, error) { return txHash, nil },
+		func(hash string) (*evm.TransactionReceipt, error) {
+			return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: hash}, nil
+		},
+	)
+	_, _, err := SettleDeposit(context.Background(), signer, payload, reqs, nil, nil, nil, nil, nil, delegatedBinding(auth))
+	se := requireSettleErrorReason(t, err, ErrReceiptLogsUnavailable)
+	if se.Transaction != txHash {
+		t.Fatalf("transaction = %q, want %q", se.Transaction, txHash)
+	}
+	requireDelegatedBinding(t, auth, payload.Voucher.ChannelId, "svc")
+	if len(auth.revertedToken) != 0 {
+		t.Fatalf("a deposit that may have landed must not revert, got %v", auth.revertedToken)
+	}
+}
+
 func TestSettleDeposit_SuccessKeepsBinding(t *testing.T) {
 	_, payload, reqs := pendingDepositPayload(t)
 	auth := newSpyDelegatedAuth()
 	pending := &recordingPendingStore{PendingSettlementStore: x402.NewInMemoryPendingSettlementStore()}
-	writeSeen := false
 	signer := &fakeFacilitatorSigner{
 		addresses:    []string{"0xfacilitator"},
-		readContract: depositConfirmedChannelStateReader(t, &writeSeen),
+		readContract: depositChannelStateReader(t),
 		writeContract: func(string, ...interface{}) (string, error) {
-			writeSeen = true
 			return "0x" + strings.Repeat("ab", 32), nil
 		},
 		waitForReceipt: func(txHash string) (*evm.TransactionReceipt, error) {
-			return &evm.TransactionReceipt{Status: evm.TxStatusSuccess, TxHash: txHash}, nil
+			return depositedReceipt(t, txHash, payload, 100), nil
 		},
 	}
 	signer.getBalance = func(string, string) (*big.Int, error) { return big.NewInt(1000), nil }
@@ -543,5 +658,87 @@ func TestSettleDeposit_InvalidVerifyDoesNotBindOrBroadcast(t *testing.T) {
 	requireDelegatedBinding(t, auth, payload.Voucher.ChannelId, "")
 	if len(auth.boundTokens) != 0 {
 		t.Fatalf("invalid deposit must not bind, got %v", auth.boundTokens)
+	}
+}
+
+func TestSettleDeposit_PendingReconcileRejectsWrongDelegatedCaller(t *testing.T) {
+	sig, payload, reqs := pendingDepositPayload(t)
+	auth := newSpyDelegatedAuth()
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: payload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending := newRecordingPendingStore()
+	txHash := "0x" + strings.Repeat("ef", 32)
+	if err := pending.Set(context.Background(), sig, txHash); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls := 0
+	signer := delegatedDepositSigner(t,
+		func(string, ...interface{}) (string, error) { return txHash, nil },
+		func(string) (*evm.TransactionReceipt, error) {
+			waitCalls++
+			return nil, errors.New("should not reconcile for wrong caller")
+		},
+	)
+	wrongCaller := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
+	_, _, err := SettleDeposit(context.Background(), signer, payload, reqs, nil, nil, nil, nil, pending, wrongCaller)
+	requireSettleErrorReason(t, err, ErrDelegatedSettleUnauthenticated)
+	if waitCalls != 0 {
+		t.Fatalf("wrong caller reconciled pending tx: waitCalls=%d", waitCalls)
+	}
+	gotHash, hit, _ := pending.Get(context.Background(), sig)
+	if !hit || gotHash != txHash {
+		t.Fatalf("wrong caller must not delete pending entry, got hit=%v hash=%q", hit, gotHash)
+	}
+}
+
+func TestSettleDeposit_PendingReconcileCrossChannelSignatureDoesNotEvict(t *testing.T) {
+	ownerKey, ownerPayload, reqs := pendingDepositPayload(t)
+	auth := newSpyDelegatedAuth()
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: ownerPayload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// project-b owns a different channel and submits a payload carrying project-a's ERC-3009 signature
+	// paired with its own channelId.
+	otherPayload := *ownerPayload
+	otherCfg := ownerPayload.ChannelConfig
+	otherCfg.Salt = "0x" + strings.Repeat("77", 32)
+	otherChan := mustChannelId(t, otherCfg)
+	otherPayload.ChannelConfig = otherCfg
+	otherPayload.Voucher.ChannelId = otherChan
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: otherChan, Network: testNetwork, CallerIdentity: "project-b", OpenToken: "open-b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pending := newRecordingPendingStore()
+	txHash := "0x" + strings.Repeat("ef", 32)
+	if err := pending.Set(context.Background(), ownerKey, txHash); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls := 0
+	signer := delegatedDepositSigner(t,
+		func(string, ...interface{}) (string, error) { return txHash, nil },
+		func(string) (*evm.TransactionReceipt, error) {
+			waitCalls++
+			return nil, errors.New("should not reconcile project-a's pending tx")
+		},
+	)
+	otherBinding := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
+	_, _, err := SettleDeposit(context.Background(), signer, &otherPayload, reqs, nil, nil, nil, nil, pending, otherBinding)
+	if err == nil {
+		t.Fatal("expected project-b deposit with project-a's signature to fail")
+	}
+	if waitCalls != 0 {
+		t.Fatalf("project-b reconciled project-a's pending tx: waitCalls=%d", waitCalls)
+	}
+	gotHash, hit, _ := pending.Get(context.Background(), ownerKey)
+	if !hit || gotHash != txHash {
+		t.Fatalf("project-b must not evict project-a's pending entry, got hit=%v hash=%q", hit, gotHash)
 	}
 }

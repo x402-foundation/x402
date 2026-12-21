@@ -382,3 +382,38 @@ func TestExactSvmScheme_VerifyEnforcesTheSizeLimitOfTheMessageVersion(t *testing
 		assert.Zero(t, signer.simulateCalls)
 	}
 }
+
+func TestExactSvmScheme_VerifyAcceptsAZeroComputeUnitPriceFromTheClientBuilder(t *testing.T) {
+	for _, version := range []solana.MessageVersion{solana.MessageVersionV0, solana.MessageVersionV1} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			f := buildExactFixture(t)
+			owner := f.ownerKey.PublicKey()
+			sourceATA, _, err := solana.FindAssociatedTokenAddress(owner, f.mint)
+			require.NoError(t, err)
+			transferIx, err := token.NewTransferCheckedInstructionBuilder().
+				SetAmount(1000).
+				SetDecimals(6).
+				SetSourceAccount(sourceATA).
+				SetMintAccount(f.mint).
+				SetDestinationAccount(f.destATA).
+				SetOwnerAccount(owner).
+				ValidateAndBuild()
+			require.NoError(t, err)
+
+			tx, err := svm.BuildClientTransactionWithPriceInstruction(
+				version, f.facilitatorAddr, f.tx.Message.RecentBlockhash,
+				[]solana.Instruction{transferIx, memoInstruction("nonce")},
+				svm.DefaultComputeUnitLimit, 0,
+			)
+			require.NoError(t, err)
+			signTransaction(t, tx, f.ownerKey)
+			encoded, err := svm.EncodeTransaction(tx)
+			require.NoError(t, err)
+			f.payload.Payload = (&svm.ExactSvmPayload{Transaction: encoded}).ToMap()
+
+			resp, _, err := verifyFixture(t, f)
+			require.NoError(t, err)
+			assert.True(t, resp.IsValid)
+		})
+	}
+}

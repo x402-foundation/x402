@@ -13,7 +13,6 @@ import {
   convertToTokenAmount,
   deepEqual,
   findByNetworkAndScheme,
-  findSchemesByNetwork,
   networkMatchesPattern,
   parseMoney,
   toComparableArray,
@@ -23,6 +22,7 @@ import {
  * Client Hook Context Interfaces
  */
 
+/** Context shared by all creation hooks for one createPaymentPayload call. */
 export interface PaymentCreationContext {
   paymentRequired: PaymentRequired;
   selectedRequirements: PaymentRequirements;
@@ -34,6 +34,7 @@ export interface PaymentCreatedContext extends PaymentCreationContext {
 
 export interface PaymentCreationFailureContext extends PaymentCreationContext {
   error: Error;
+  paymentPayload?: PaymentPayload;
 }
 
 /**
@@ -62,6 +63,8 @@ export type OnPaymentCreationFailureHook = (
 export interface PaymentResponseContext {
   paymentPayload: PaymentPayload;
   requirements: PaymentRequirements;
+  /** Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP `!isError`). */
+  delivered?: boolean;
   settleResponse?: SettleResponse;
   paymentRequired?: PaymentRequired;
   error?: Error;
@@ -478,8 +481,8 @@ export class x402Client {
   }
 
   /**
-   * Register a hook to execute when payment payload creation fails.
-   * Can recover from failure by returning { recovered: true, payload: PaymentPayload }
+   * Register a hook for payment payload creation failure.
+   * Recovery is ignored when a before hook aborts or throws. Those runs only notify hooks.
    *
    * @param hook - The hook function to register
    * @returns The x402Client instance for chaining
@@ -548,20 +551,23 @@ export class x402Client {
       paymentRequired,
       selectedRequirements: requirements,
     };
+    let beforeHooksCompleted = false;
 
-    for (const hook of this.getLabeledHooks(
-      "beforePaymentCreation",
-      paymentRequired.x402Version,
-      requirements,
-      paymentRequired.extensions,
-    )) {
-      const result = await hook(context);
-      if (result && "abort" in result && result.abort) {
-        throw new Error(`Payment creation aborted: ${result.reason}`);
-      }
-    }
-
+    let createdPayload: PaymentPayload | undefined;
     try {
+      for (const hook of this.getLabeledHooks(
+        "beforePaymentCreation",
+        paymentRequired.x402Version,
+        requirements,
+        paymentRequired.extensions,
+      )) {
+        const result = await hook(context);
+        if (result && "abort" in result && result.abort) {
+          throw new Error(`Payment creation aborted: ${result.reason}`);
+        }
+      }
+      beforeHooksCompleted = true;
+
       const schemeNetworkClient = findByNetworkAndScheme(clientSchemesByNetwork, requirements.scheme, requirements.network);
       if (!schemeNetworkClient) {
         throw new Error(`No client registered for scheme: ${requirements.scheme} and network: ${requirements.network}`);
@@ -599,14 +605,15 @@ export class x402Client {
           accepted: requirements,
         };
       }
+      createdPayload = paymentPayload;
 
       // Enrich payload via registered client extensions (for non-scheme extensions)
       paymentPayload = await this.enrichPaymentPayloadWithExtensions(paymentPayload, paymentRequired);
+      createdPayload = paymentPayload;
 
-      const createdContext: PaymentCreatedContext = {
-        ...context,
+      const createdContext: PaymentCreatedContext = Object.assign(context, {
         paymentPayload,
-      };
+      });
 
       for (const hook of this.getLabeledHooks(
         "afterPaymentCreation",
@@ -619,10 +626,10 @@ export class x402Client {
 
       return paymentPayload;
     } catch (error) {
-      const failureContext: PaymentCreationFailureContext = {
-        ...context,
+      const failureContext: PaymentCreationFailureContext = Object.assign(context, {
         error: error as Error,
-      };
+        ...(createdPayload ? { paymentPayload: createdPayload } : {}),
+      });
 
       for (const hook of this.getLabeledHooks(
         "onPaymentCreationFailure",
@@ -630,9 +637,14 @@ export class x402Client {
         requirements,
         paymentRequired.extensions,
       )) {
-        const result = await hook(failureContext);
-        if (result && "recovered" in result && result.recovered) {
-          return result.payload;
+        try {
+          const result = await hook(failureContext);
+          if (beforeHooksCompleted && result && "recovered" in result && result.recovered) {
+            return result.payload;
+          }
+        } catch (hookError) {
+          // A rejected before hook remains rejected, and later hooks can still clean up.
+          if (beforeHooksCompleted) throw hookError;
         }
       }
 
@@ -783,12 +795,7 @@ export class x402Client {
 
     // Step 1: Filter by registered schemes
     const supportedPaymentRequirements = paymentRequirements.filter(requirement => {
-      let clientSchemes = findSchemesByNetwork(clientSchemesByNetwork, requirement.network);
-      if (!clientSchemes) {
-        return false;
-      }
-
-      return clientSchemes.has(requirement.scheme);
+      return !!findByNetworkAndScheme(clientSchemesByNetwork, requirement.scheme, requirement.network);
     })
 
     if (supportedPaymentRequirements.length === 0) {

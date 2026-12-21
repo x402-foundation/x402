@@ -27,6 +27,7 @@ from ..schemas import (
     convert_to_token_amount,
 )
 from ..schemas.errors import SettleError
+from ..schemas.helpers import resolve_percent_amount
 from ..schemas.hooks import (
     AbortProtectedRequestResult,
     CompletedSettlement,
@@ -578,6 +579,7 @@ class x402HTTPServerBase:
                         verify_result.invalid_reason,
                         extensions,
                         transport_context,
+                        payment_payload,
                     ),
                     None,
                 )
@@ -718,14 +720,9 @@ class x402HTTPServerBase:
         decimals: int | None = None,
     ) -> str:
         """Resolve a settlement override amount to atomic units."""
-        percent_match = re.match(r"^(\d+(?:\.\d{0,2})?)%$", raw_amount)
-        if percent_match:
-            parts = percent_match.group(1).split(".")
-            int_part = parts[0]
-            dec_part = (parts[1] if len(parts) > 1 else "").ljust(2, "0")[:2]
-            scaled_percent = int(int_part) * 100 + int(dec_part)
-            base = int(requirements.amount)
-            resolved = str(base * scaled_percent // 10000)
+        percent_amount = resolve_percent_amount(raw_amount, int(requirements.amount))
+        if percent_amount is not None:
+            resolved = str(percent_amount)
         else:
             dollar_match = re.match(r"^\$(\d+(?:\.\d+)?)$", raw_amount)
             if dollar_match:
@@ -953,6 +950,9 @@ class x402HTTPServerBase:
         unpaid_response: Any = None,
     ) -> HTTPResponseInstructions:
         """Create HTTP response instructions."""
+        # 412 tells the client to approve Permit2 before retrying.
+        status = 412 if payment_required.error == "permit2_allowance_required" else 402
+
         if is_web_browser:
             html_content = self._generate_paywall_html(
                 payment_required,
@@ -960,7 +960,7 @@ class x402HTTPServerBase:
                 custom_html,
             )
             return HTTPResponseInstructions(
-                status=402,
+                status=status,
                 headers={
                     "Content-Type": "text/html",
                     PAYMENT_REQUIRED_HEADER: encode_payment_required_header(payment_required),
@@ -981,7 +981,7 @@ class x402HTTPServerBase:
             body = {"error": payment_required.error}
 
         return HTTPResponseInstructions(
-            status=402,
+            status=status,
             headers={
                 "Content-Type": content_type,
                 PAYMENT_REQUIRED_HEADER: encode_payment_required_header(payment_required),

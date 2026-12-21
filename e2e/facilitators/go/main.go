@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,9 +47,9 @@ import (
 	exactevmv1 "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/v1/facilitator"
 	uptoevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/upto/facilitator"
 	svmmech "github.com/x402-foundation/x402/go/v2/mechanisms/svm"
+	batchsvmfac "github.com/x402-foundation/x402/go/v2/mechanisms/svm/batch-settlement/facilitator"
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/facilitator"
 	svmv1 "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/v1/facilitator"
-	batchsvmfac "github.com/x402-foundation/x402/go/v2/mechanisms/svm/batch-settlement/facilitator"
 	uptosvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/upto/facilitator"
 	caspersigners "github.com/x402-foundation/x402/go/v2/signers/casper"
 	x402types "github.com/x402-foundation/x402/go/v2/types"
@@ -422,6 +423,37 @@ func (s *realFacilitatorEvmSigner) GetCode(ctx context.Context, address string) 
 		return nil, fmt.Errorf("failed to get code: %w", err)
 	}
 	return code, nil
+}
+
+// The three reads below make this signer an evmmech.FacilitatorEvmSignerWithGasReads. They
+// matter only for broadcast failures the node does not label, such as transport or nonce errors:
+// this signer sends with a fixed gas limit and no estimate, so a short relayer already gets the
+// node's explicit "insufficient funds for gas", which settlement maps without these reads.
+var _ evmmech.FacilitatorEvmSignerWithGasReads = (*realFacilitatorEvmSigner)(nil)
+
+// EstimateCallGas sets no gas price and no fee cap: with one, the node limits the gas it tries
+// to what the sender's balance pays for, which hides the shortfall.
+func (s *realFacilitatorEvmSigner) EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error) {
+	toAddress := common.HexToAddress(to)
+	return s.client.EstimateGas(ctx, ethereum.CallMsg{
+		From: common.HexToAddress(from),
+		To:   &toAddress,
+		Data: data,
+	})
+}
+
+func (s *realFacilitatorEvmSigner) GetNativeBalance(ctx context.Context, address string) (*big.Int, error) {
+	return s.GetBalance(ctx, address, "")
+}
+
+// EstimateFeesPerGas returns the gas price for both values: this signer sends legacy
+// transactions priced with SuggestGasPrice.
+func (s *realFacilitatorEvmSigner) EstimateFeesPerGas(ctx context.Context) (*big.Int, *big.Int, error) {
+	gasPrice, err := s.client.SuggestGasPrice(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get gas price: %w", err)
+	}
+	return gasPrice, new(big.Int).Set(gasPrice), nil
 }
 
 func (s *realFacilitatorEvmSigner) decodeRawTransaction(serialized string) (*types.Transaction, error) {
@@ -824,6 +856,14 @@ func (s *realFacilitatorSvmSigner) GetConfirmedTransactionInnerInstructions(ctx 
 	return svmmech.ConfirmedTransactionInnerInstructions(ctx, rpcClient, signature)
 }
 
+func (s *realFacilitatorSvmSigner) GetConfirmedTransaction(ctx context.Context, signature solana.Signature, network string) (*svmmech.FacilitatorConfirmedTransaction, error) {
+	rpcClient, err := s.getRPC(ctx, network)
+	if err != nil {
+		return nil, err
+	}
+	return svmmech.ConfirmedTransactionEvidence(ctx, rpcClient, signature)
+}
+
 func (s *realFacilitatorSvmSigner) GetTokenAccountBalance(ctx context.Context, tokenAccount solana.PublicKey, network string) (uint64, bool, error) {
 	rpcClient, err := s.getRPC(ctx, network)
 	if err != nil {
@@ -971,6 +1011,20 @@ func getV1EvmNetwork(network string) string {
 	}
 }
 
+const defaultSvmComputeUnitPriceMicroLamports uint64 = 100_000
+
+func svmComputeUnitPriceMicroLamports() uint64 {
+	raw := strings.TrimSpace(os.Getenv("SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS"))
+	if raw == "" {
+		return defaultSvmComputeUnitPriceMicroLamports
+	}
+	price, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		log.Fatalf("Invalid SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS %q: %v", raw, err)
+	}
+	return price
+}
+
 func buildSvmBatchFacilitatorConfig(svmNetwork, archiveRpcURL string) *batchsvmfac.Config {
 	bindingStore := strings.TrimSpace(strings.ToLower(os.Getenv("FACILITATOR_SVM_BATCH_BINDING_STORE")))
 	useInMemoryStore := bindingStore == "" ||
@@ -979,7 +1033,8 @@ func buildSvmBatchFacilitatorConfig(svmNetwork, archiveRpcURL string) *batchsvmf
 		bindingStore == "true" ||
 		bindingStore == "1"
 
-	cfg := &batchsvmfac.Config{}
+	computeUnitPrice := svmComputeUnitPriceMicroLamports()
+	cfg := &batchsvmfac.Config{ComputeUnitPriceMicroLamports: &computeUnitPrice}
 	if archiveRpcURL != "" {
 		cfg.ReceiverBindingHistoryReader = batchsvmfac.NewReceiverBindingHistoryReader(map[string]string{
 			svmNetwork: archiveRpcURL,
@@ -1126,8 +1181,8 @@ func main() {
 		facilitator.Register(
 			[]x402.Network{x402.Network(evmNetwork)},
 			authcapturefacilitator.NewAuthCaptureEvmScheme(evmSigner, authcapturefacilitator.AuthCaptureEvmSchemeConfig{
-				CaptureAuthorizer: addresses[0],
-				AuthorizerSigner:  authCaptureAuthorizer,
+				CaptureAuthorizer:    addresses[0],
+				AuthorizerSigner:     authCaptureAuthorizer,
 				DelegatedAuthStorage: authCaptureDelegatedStorage,
 				ResolveCallerIdentity: func(ctx context.Context, _ authcapturefacilitator.DelegatedSettleContext) (string, error) {
 					return "x402-e2e", nil
@@ -1163,11 +1218,12 @@ func main() {
 
 		facilitator.Register(
 			[]x402.Network{x402.Network(svmNetwork)},
-			svm.NewExactSvmScheme(svmSigner, &svm.Config{EnableSmartWalletVerification: true}),
+			svm.NewExactSvmScheme(svmSigner, &svm.Config{EnableSmartWalletVerification: true, MaxSplits: 8, AtaCreationSponsored: true}),
 		)
+		uptoComputeUnitPrice := svmComputeUnitPriceMicroLamports()
 		facilitator.Register(
 			[]x402.Network{x402.Network(svmNetwork)},
-			uptosvm.NewUptoSvmScheme(svmSigner, nil),
+			uptosvm.NewUptoSvmScheme(svmSigner, &uptosvm.Config{ComputeUnitPriceMicroLamports: &uptoComputeUnitPrice}),
 		)
 		archiveRpcURL := strings.TrimSpace(os.Getenv("SVM_ARCHIVE_RPC_URL"))
 		facilitator.Register(

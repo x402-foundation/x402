@@ -59,6 +59,7 @@ from ...utils import (
     transaction_message_hash,
     transaction_size_exceeded,
 )
+from ..instruction_layout import _is_fee_payer_isolated
 
 
 class ExactSvmSchemeV1:
@@ -233,6 +234,15 @@ class ExactSvmSchemeV1:
         if transfer_program != token_program and transfer_program != token_2022_program:
             return VerifyResponse(
                 is_valid=False, invalid_reason=ERR_NO_TRANSFER_INSTRUCTION, payer=payer
+            )
+
+        # A compiled message has no per-instruction signer flag: any instruction that
+        # lists the fee payer gets it as a writable signer, so no instruction may.
+        if not _is_fee_payer_isolated(
+            static_accounts, list(instructions), Pubkey.from_string(fee_payer_str)
+        ):
+            return VerifyResponse(
+                is_valid=False, invalid_reason=ERR_FEE_PAYER_TRANSFERRING, payer=payer
             )
 
         # Verify optional instructions (if present)

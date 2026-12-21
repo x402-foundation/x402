@@ -25,6 +25,7 @@ from x402.mechanisms.svm import (
     USDC_DEVNET_ADDRESS,
 )
 from x402.mechanisms.svm.constants import (
+    ERR_FEE_PAYER_TRANSFERRING,
     ERR_MEMO_COUNT,
     ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED,
 )
@@ -78,12 +79,15 @@ def _build_exact_fixture(
     before: list | None = None,
     after: list | None = None,
     facilitator: Keypair | None = None,
+    limit_accounts: list | None = None,
+    transfer_accounts: list | None = None,
 ):
     """Build a syntactically valid exact-SVM payment payload/requirements pair:
     ComputeLimit + ComputePrice + TransferChecked, with `before`/`after` guard
     instructions inserted ahead of/appended past the protocol sequence --
     reproducing wallets (e.g. Phantom) that inject Lighthouse assertions both
-    before and after the payment instructions.
+    before and after the payment instructions. `limit_accounts` and
+    `transfer_accounts` are extra accounts for ComputeLimit and TransferChecked.
 
     Returns (payload, requirements, facilitator_address).
     """
@@ -98,7 +102,7 @@ def _build_exact_fixture(
     amount = 1000
     decimals = 6
     cu_limit_ix = Instruction(
-        _COMPUTE_BUDGET_PUBKEY, bytes([2]) + (200000).to_bytes(4, "little"), []
+        _COMPUTE_BUDGET_PUBKEY, bytes([2]) + (200000).to_bytes(4, "little"), limit_accounts or []
     )
     cu_price_ix = Instruction(_COMPUTE_BUDGET_PUBKEY, bytes([3]) + (1000).to_bytes(8, "little"), [])
     transfer_ix = Instruction(
@@ -109,6 +113,7 @@ def _build_exact_fixture(
             AccountMeta(mint, False, False),
             AccountMeta(dest_ata, False, True),
             AccountMeta(owner.pubkey(), True, False),
+            *(transfer_accounts or []),
         ],
     )
 
@@ -326,6 +331,142 @@ class TestVerifyPath1InstructionLayout:
 
         assert result.is_valid is False
         assert result.invalid_reason == ERR_UNKNOWN_INSTRUCTION
+
+
+def _memo_listing(account: Pubkey) -> Instruction:
+    return Instruction(_MEMO_PUBKEY, b"nonce", [AccountMeta(account, True, False)])
+
+
+def _lamports_assertion(account: Pubkey) -> Instruction:
+    return Instruction(
+        _LIGHTHOUSE_PUBKEY,
+        bytes([5, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4]),
+        [AccountMeta(account, False, False)],
+    )
+
+
+class TestProtocolInstructionFeePayerIsolation:
+    """A compiled message has no per-instruction signer flag, so no protocol
+    instruction may list the fee payer."""
+
+    @pytest.mark.parametrize(
+        ("fixture_kwargs", "reason"),
+        [
+            pytest.param(
+                lambda fp: {"transfer_accounts": [AccountMeta(fp, True, True)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="transfer-lists-fee-payer-as-extra-signer",
+            ),
+            pytest.param(
+                lambda fp: {"limit_accounts": [AccountMeta(fp, False, False)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="compute-limit-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp: {"after": [_memo_listing(fp)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="memo-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp: {"after": [_memo_instruction(b"one"), _memo_listing(fp)]},
+                ERR_FEE_PAYER_TRANSFERRING,
+                id="duplicate-memo-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp: {"transfer_accounts": [AccountMeta(Keypair().pubkey(), False, False)]},
+                None,
+                id="transfer-lists-another-account",
+            ),
+        ],
+    )
+    def test_v2_static_path(self, fixture_kwargs, reason):
+        facilitator_key = Keypair()
+        payload, requirements, facilitator_addr = _build_exact_fixture(
+            facilitator=facilitator_key, **fixture_kwargs(facilitator_key.pubkey())
+        )
+        facilitator = ExactSvmFacilitatorScheme(MockFacilitatorSigner([facilitator_addr]))
+
+        with patch.object(MockFacilitatorSigner, "simulate_transaction") as simulate:
+            result = facilitator.verify(payload, requirements)
+
+        assert result.is_valid is (reason is None)
+        assert result.invalid_reason == reason
+        assert simulate.called is (reason is None)
+
+    @pytest.mark.parametrize(
+        ("fixture_kwargs", "valid"),
+        [
+            pytest.param(
+                lambda fp, _owner: {
+                    "after": [
+                        Instruction(
+                            _LIGHTHOUSE_PUBKEY,
+                            bytes([0]),
+                            [
+                                AccountMeta(_LIGHTHOUSE_PUBKEY, False, False),
+                                AccountMeta(Pubkey.default(), False, False),
+                                AccountMeta(fp, True, True),
+                                AccountMeta(Keypair().pubkey(), False, True),
+                                AccountMeta(Keypair().pubkey(), False, False),
+                            ],
+                        )
+                    ]
+                },
+                False,
+                id="lighthouse-memory-write-with-fee-payer-as-rent-payer",
+            ),
+            pytest.param(
+                lambda fp, _owner: {"after": [_lamports_assertion(fp)]},
+                False,
+                id="lighthouse-assertion-naming-fee-payer",
+            ),
+            pytest.param(
+                lambda fp, _owner: {"after": [_memo_listing(fp)]},
+                False,
+                id="memo-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda fp, _owner: {"transfer_accounts": [AccountMeta(fp, True, True)]},
+                False,
+                id="transfer-lists-fee-payer",
+            ),
+            pytest.param(
+                lambda _fp, owner: {"after": [_lamports_assertion(owner)]},
+                True,
+                id="lighthouse-assertion-naming-another-account",
+            ),
+        ],
+    )
+    def test_x402_v1(self, fixture_kwargs, valid):
+        from x402.mechanisms.svm.exact.v1.facilitator import ExactSvmSchemeV1
+        from x402.schemas.v1 import PaymentPayloadV1, PaymentRequirementsV1
+
+        facilitator_key = Keypair()
+        payload, requirements, facilitator_addr = _build_exact_fixture(
+            facilitator=facilitator_key,
+            **fixture_kwargs(facilitator_key.pubkey(), Keypair().pubkey()),
+        )
+        v1_payload = PaymentPayloadV1(
+            scheme="exact", network="solana-devnet", payload=payload.payload
+        )
+        v1_requirements = PaymentRequirementsV1(
+            scheme="exact",
+            network="solana-devnet",
+            asset=requirements.asset,
+            max_amount_required=requirements.amount,
+            pay_to=requirements.pay_to,
+            max_timeout_seconds=3600,
+            resource="https://example.com",
+            extra={"feePayer": facilitator_addr},
+        )
+        facilitator = ExactSvmSchemeV1(MockFacilitatorSigner([facilitator_addr]))
+
+        with patch.object(MockFacilitatorSigner, "simulate_transaction") as simulate:
+            result = facilitator.verify(v1_payload, v1_requirements)
+
+        assert result.is_valid is valid
+        assert result.invalid_reason == (None if valid else ERR_FEE_PAYER_TRANSFERRING)
+        assert simulate.called is valid
 
 
 class TestInstructionSecurity:

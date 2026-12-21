@@ -26,6 +26,70 @@ from .types import ChannelConfig
 
 # Canonical bytes32 channel id: 0x followed by exactly 64 hex digits.
 _CHANNEL_ID_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
+_HEX_RE = re.compile(r"^0x[0-9a-fA-F]+$")
+
+# Low 96 bits of a left-padded channel salt (12-byte channel index).
+_UINT96_MASK = (1 << 96) - 1
+
+# Caller-supplied channel discriminator. Prefer a small index (0, 1, 2); a full
+# bytes32 hex value is still accepted for compatibility.
+ChannelSalt = int | str
+
+
+def normalize_channel_salt(salt: ChannelSalt) -> str:
+    """Left-pad a channel index or hex salt to a 0x-prefixed bytes32 string."""
+    if isinstance(salt, bool):
+        raise ValueError("salt must be a non-negative integer or 0x-prefixed hex value")
+    if isinstance(salt, int):
+        if salt < 0 or salt >= 1 << 256:
+            raise ValueError("salt must be a non-negative integer that fits in 32 bytes")
+        value = salt
+    elif isinstance(salt, str) and _HEX_RE.fullmatch(salt):
+        value = int(salt, 16)
+        if value >= 1 << 256:
+            raise ValueError("salt must fit in 32 bytes")
+    else:
+        raise ValueError("salt must be a 0x-prefixed hex value")
+    return "0x" + value.to_bytes(32, "big").hex()
+
+
+def pack_refund_authorizer_salt(entropy: str, refund_authorizer: str) -> str:
+    """Pack ``ChannelConfig.salt`` as ``bytes12(entropy) || bytes20(refundAuthorizer)``.
+
+    When the high 12 bytes of ``entropy`` are zero (left-padded 0, 1, 2, ...), the
+    entropy is its low 96 bits so incrementing the salt opens distinct channels.
+    Otherwise the first 12 bytes are kept (full bytes32 / random-salt compat).
+    Changing ``refund_authorizer`` changes the salt and therefore the channel id.
+    """
+    padded = bytes.fromhex(normalize_channel_salt(entropy)[2:])
+    high12 = padded[:12]
+    if int.from_bytes(high12, "big") == 0:
+        entropy12 = (int.from_bytes(padded, "big") & _UINT96_MASK).to_bytes(12, "big")
+    else:
+        entropy12 = high12
+    authorizer = bytes.fromhex(to_checksum_address(refund_authorizer)[2:])
+    return "0x" + (entropy12 + authorizer).hex()
+
+
+def unpack_refund_authorizer(salt: str) -> str:
+    """Return the checksummed refund-authorizer address packed into a channel salt."""
+    return to_checksum_address("0x" + coerce_bytes32(salt)[12:].hex())
+
+
+def is_onchain_state_fresh(
+    onchain_synced_at: int | None,
+    withdraw_requested_at: int,
+    ttl_ms: int,
+    now_ms: int,
+) -> bool:
+    """Whether cached onchain channel fields are still within the freshness window.
+
+    A pending withdrawal is never fresh: ``finalizeWithdraw`` can lower the balance
+    once ``withdrawDelay`` elapses, which may be before the TTL does.
+    """
+    if ttl_ms <= 0 or withdraw_requested_at != 0:
+        return False
+    return onchain_synced_at is not None and now_ms - onchain_synced_at <= ttl_ms
 
 
 def is_canonical_channel_id(value: object) -> bool:
@@ -152,6 +216,11 @@ def channel_config_to_signing_message(config: ChannelConfig) -> dict[str, Any]:
 
 
 __all__ = [
+    "ChannelSalt",
+    "is_onchain_state_fresh",
+    "normalize_channel_salt",
+    "pack_refund_authorizer_salt",
+    "unpack_refund_authorizer",
     "get_batch_settlement_eip712_domain",
     "compute_channel_id",
     "channel_config_to_signing_message",

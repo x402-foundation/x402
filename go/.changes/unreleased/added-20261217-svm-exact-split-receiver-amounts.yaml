@@ -1,0 +1,7 @@
+kind: added
+body: >-
+  SVM exact server resolves `extra.splits[].amount` from prices (`"$0.05"`, a
+  number, an asset amount) and percents (`"10%"`) to base units when enhancing
+  payment requirements, so the payload still carries base-unit amounts and
+  `payTo` keeps the remainder. Adds `x402.ResolvePercentAmount`.
+time: 2026-12-17T08:30:00Z
