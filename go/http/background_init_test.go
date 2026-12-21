@@ -267,6 +267,36 @@ func TestStartupInitializerKeepsFatalStartupError(t *testing.T) {
 	}
 }
 
+func TestStartupInitializerKeepsFatalStartupErrorWhenAnotherRouteIsSupported(t *testing.T) {
+	orig := processExit
+	processExit = func(int) {}
+	t.Cleanup(func() { processExit = orig })
+
+	routes := RoutesConfig{
+		"GET /api": {
+			Accepts: PaymentOptions{{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"}},
+		},
+		"GET /other": {
+			Accepts: PaymentOptions{{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:8453"}},
+		},
+	}
+	server := Newx402HTTPResourceServer(routes, x402.WithFacilitatorClient(&mockFacilitatorClient{
+		supported: func(context.Context) (x402.SupportedResponse, error) {
+			return supportedKinds("eip155:1"), nil
+		},
+	}))
+	server.Register("eip155:1", &mockSchemeServer{scheme: "exact"})
+	server.Register("eip155:8453", &mockSchemeServer{scheme: "exact"})
+
+	startup := InitializeOnStart(server, 5*time.Second)
+	var routeErr *RouteConfigurationError
+	err := startup.Ensure(context.Background())
+
+	if !errors.As(err, &routeErr) {
+		t.Fatalf("expected RouteConfigurationError, got %v", err)
+	}
+}
+
 func TestStartupInitializerSkipsRetryWhenContextAlreadyEnded(t *testing.T) {
 	var calls atomic.Int32
 	server := newStartupTestServer(func(ctx context.Context) (x402.SupportedResponse, error) {

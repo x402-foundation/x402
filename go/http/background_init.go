@@ -76,8 +76,9 @@ func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitia
 	}
 	if IsFatalStartupInitError(err) {
 		startup.fatal = err
+	} else {
+		startup.done.Store(err == nil || server.hasRouteFacilitatorSupport())
 	}
-	startup.done.Store(err == nil || server.hasRouteFacilitatorSupport())
 	return startup
 }
 
