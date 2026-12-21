@@ -6,6 +6,7 @@ Demonstrates how to implement x402 payment handling manually without using pre-b
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { SettleError } from "@x402/core/types";
 
 const resourceServer = new x402ResourceServer(
   new HTTPFacilitatorClient({ url: facilitatorUrl }),
@@ -23,10 +24,36 @@ if (!paymentHeader) {
 
 const paymentPayload = decode(paymentHeader);
 const verifyResult = await resourceServer.verifyPayment(paymentPayload, requirements);
-if (!verifyResult.isValid) return res.status(402).json({ error: verifyResult.invalidReason });
+if (!verifyResult.isValid) {
+  const paymentRequired = await resourceServer.createPaymentRequiredResponse(
+    [requirements],
+    resource,
+    verifyResult.invalidReason,
+  );
+  res
+    .status(402)
+    .set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired))
+    .json({ error: "Invalid Payment", reason: verifyResult.invalidReason });
+  return;
+}
 
-// Execute handler, then settle
-const settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
+// Execute handler, then settle. A thrown error or success: false returns 402
+// with the reason code and does not send the protected body.
+let settleResult;
+try {
+  settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
+} catch (error) {
+  console.error(error);
+  const reason =
+    error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed";
+  res.status(402).json({ error: reason });
+  return;
+}
+if (!settleResult.success) {
+  console.error(settleResult);
+  res.status(402).json({ error: settleResult.errorReason ?? "settlement_failed" });
+  return;
+}
 res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
 ```
 
@@ -207,8 +234,8 @@ The custom implementation demonstrates each step of the x402 payment flow:
    - **Payment Provided**: Verify with facilitator
 5. **Verification** — Check payment signature and validity
 6. **Handler Execution** — Run protected endpoint handler
-7. **Settlement** — Settle payment on-chain (for 2xx responses)
-8. **Response** — Add settlement details in `PAYMENT-RESPONSE` header
+7. **Settlement** — Settle payment on-chain (for 2xx responses). If settlement throws or returns `success: false`, respond 402 with the reason code and do not send the protected body. The full error stays in the server log.
+8. **Response** — On success, add settlement details in `PAYMENT-RESPONSE` header
 
 ## Key Implementation Details
 
@@ -258,7 +285,18 @@ const paymentPayload = JSON.parse(Buffer.from(paymentHeader, "base64").toString(
 const verifyResult = await resourceServer.verifyPayment(paymentPayload, requirements);
 
 if (!verifyResult.isValid) {
-  res.status(402).json({
+  const paymentRequired = await resourceServer.createPaymentRequiredResponse(
+    [requirements],
+    {
+      url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
+      description: routeConfig.description,
+      mimeType: routeConfig.mimeType,
+    },
+    verifyResult.invalidReason,
+  );
+  res.status(402);
+  res.set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired));
+  res.json({
     error: "Invalid Payment",
     reason: verifyResult.invalidReason,
   });
@@ -269,7 +307,21 @@ if (!verifyResult.isValid) {
 ### Settling Payment
 
 ```typescript
-const settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
+let settleResult;
+try {
+  settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
+} catch (error) {
+  console.error(error);
+  const reason =
+    error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed";
+  res.status(402).json({ error: reason });
+  return;
+}
+if (!settleResult.success) {
+  console.error(settleResult);
+  res.status(402).json({ error: settleResult.errorReason ?? "settlement_failed" });
+  return;
+}
 res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
 ```
 
