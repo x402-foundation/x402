@@ -364,11 +364,7 @@ class TestRefundPendingReconcile:
         assert signer.read_calls == 0
 
     def test_store_write_failure_on_timeout_is_terminal(self, pre_state):
-        """A broadcast whose pending record cannot be written must not report pending.
-
-        Returning ``settlement_pending`` would invite a retry with nothing to
-        reconcile against, which is how a double refund gets sent.
-        """
+        """A timed-out broadcast whose pending record cannot be written is terminal."""
 
         class _UnwritableStore(InMemoryPendingSettlementStore):
             def set(self, key, tx_hash):

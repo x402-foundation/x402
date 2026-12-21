@@ -381,13 +381,7 @@ class CompletedSettlement:
 
 class PaymentCreationCall:
     """Identifies one ``create_payment_payload`` call.
-
-    The before, after and failure hooks of one call receive the same instance
-    as ``context.call``, and every call gets its own, also when concurrent calls
-    use the same requirements. It carries no data. Use it as a dictionary key,
-    or as a ``weakref.WeakKeyDictionary`` key, to correlate what the hooks of
-    one call did, for example to release in a failure hook the reservation a
-    before hook made.
+    Hooks of that call share this instance as ``context.call``.
     """
 
     __slots__ = ("__weakref__",)
@@ -400,9 +394,8 @@ class PaymentCreationContext:
     Attributes:
         payment_required: The 402 response from the server.
         selected_requirements: The selected payment requirements.
-        call: Identity of the ``create_payment_payload`` call, shared by its
-            before, after and failure hooks. Keyword-only, and not part of
-            equality or ``repr``.
+        call: Identity of this ``create_payment_payload`` call, shared by its hooks.
+            Keyword-only; excluded from equality and ``repr``.
     """
 
     payment_required: PaymentRequired | PaymentRequiredV1
