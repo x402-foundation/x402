@@ -170,3 +170,87 @@ func TestVerifyEIP3009_UnrecognisedRevertStillProbes(t *testing.T) {
 		t.Fatalf("expected the probe to fall through to %q, got %q", ErrEip3009SimulationFailed, reason)
 	}
 }
+
+type jsonRPCCode3Error struct{}
+
+func (jsonRPCCode3Error) Error() string  { return "execution error" }
+func (jsonRPCCode3Error) ErrorCode() int { return 3 }
+
+type isValidSignatureOutcomeSigner struct {
+	contractPayerMockSigner
+	read func() (interface{}, error)
+}
+
+func (m *isValidSignatureOutcomeSigner) ReadContract(ctx context.Context, address string, abi []byte, functionName string, args ...interface{}) (interface{}, error) {
+	if functionName == "isValidSignature" {
+		return m.read()
+	}
+	return m.contractPayerMockSigner.ReadContract(ctx, address, abi, functionName, args...)
+}
+
+func verifyContractPayer1271(t *testing.T, read func() (interface{}, error)) (string, string, int) {
+	t.Helper()
+	payload, requirements := contractPayerPayload(t)
+	signer := &isValidSignatureOutcomeSigner{read: read}
+	scheme := NewExactEvmScheme(signer, &ExactEvmSchemeConfig{})
+	_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+	if err == nil {
+		t.Fatalf("expected verify to fail")
+	}
+	ve := &x402.VerifyError{}
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected *x402.VerifyError, got %T: %v", err, err)
+	}
+	return ve.InvalidReason, ve.InvalidMessage, signer.simulations
+}
+
+func TestVerifyEIP3009_IsValidSignatureRevertIsInvalidSignature(t *testing.T) {
+	reason, _, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return nil, errors.New("execution reverted")
+	})
+	if reason != ErrInvalidSignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrInvalidSignature)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after a terminal isValidSignature revert", sims)
+	}
+}
+
+func TestVerifyEIP3009_IsValidSignatureCode3IsInvalidSignature(t *testing.T) {
+	reason, _, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return nil, jsonRPCCode3Error{}
+	})
+	if reason != ErrInvalidSignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrInvalidSignature)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after JSON-RPC code 3", sims)
+	}
+}
+
+func TestVerifyEIP3009_IsValidSignatureEmptyReturnIsInvalidSignature(t *testing.T) {
+	reason, _, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return []byte{}, nil
+	})
+	if reason != ErrInvalidSignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrInvalidSignature)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after an empty isValidSignature return", sims)
+	}
+}
+
+func TestVerifyEIP3009_IsValidSignatureTimeoutIsRetryable(t *testing.T) {
+	reason, message, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return nil, errors.New("Post \"https://rpc.example/secret\": context deadline exceeded")
+	})
+	if reason != ErrFailedToVerifySignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrFailedToVerifySignature)
+	}
+	if strings.Contains(message, "https://") {
+		t.Fatalf("retryable message still contains a URL: %q", message)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after an isValidSignature timeout", sims)
+	}
+}

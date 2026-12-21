@@ -70,6 +70,7 @@ from ..utils import (
     is_contract_revert,
     normalize_address,
 )
+from ..verify import rpc_read_failure_message
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +314,15 @@ class ExactEvmScheme:
                 extra["name"],
                 extra["version"],
                 payer_code,
+                distinguish_reads=True,
             )
+            if classification.signature_rejected:
+                return (
+                    VerifyResponse(
+                        is_valid=False, invalid_reason=ERR_INVALID_SIGNATURE, payer=payer
+                    ),
+                    None,
+                )
             if not classification.valid and classification.is_undeployed:
                 if not has_deployment_info(classification.sig_data):
                     return (
@@ -337,7 +346,7 @@ class ExactEvmScheme:
                 VerifyResponse(
                     is_valid=False,
                     invalid_reason=ERR_FAILED_TO_VERIFY_SIGNATURE,
-                    invalid_message=str(e),
+                    invalid_message=rpc_read_failure_message(e),
                     payer=payer,
                 ),
                 None,

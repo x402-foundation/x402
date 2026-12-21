@@ -8,13 +8,18 @@ except ImportError as e:
     raise ImportError(
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
+import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from .constants import EIP1271_MAGIC_VALUE, IS_VALID_SIGNATURE_ABI
 from .erc6492 import has_deployment_info, parse_erc6492_signature
 from .signer import FacilitatorEvmSigner
 from .types import ERC6492SignatureData, TypedDataDomain, TypedDataField
+from .utils import is_contract_revert, truncate_error_message
+
+_URL_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
+EIP1271CheckStatus = Literal["valid", "invalid", "rejected"]
 
 
 def verify_eoa_signature(
@@ -87,6 +92,60 @@ def verify_eip1271_signature(
         True if contract returns magic value 0x1626ba7e.
     """
     try:
+        return check_eip1271_signature(signer, wallet, hash, signature) == "valid"
+    except Exception:
+        return False
+
+
+def rpc_read_failure_message(
+    error: BaseException, fallback: str = "payer signature lookup failed"
+) -> str:
+    """Strip URLs from a failed read and truncate the text."""
+    stripped = " ".join(_URL_IN_TEXT.sub("[redacted-url]", str(error)).split())
+    return truncate_error_message(stripped) if stripped else fallback
+
+
+def is_eip1271_rejection(error: BaseException) -> bool:
+    """Whether isValidSignature answered and did not accept."""
+    current: BaseException | None = error
+    for _ in range(8):
+        if current is None:
+            return False
+        if getattr(current, "code", None) == 3:
+            return True
+        if isinstance(current, Exception) and is_contract_revert(current):
+            return True
+        message = str(current).lower()
+        if "no data" in message or "could not decode" in message or "insufficient data" in message:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _eip1271_return_bytes(result: object) -> bytes | None:
+    if isinstance(result, bytes):
+        return result
+    if isinstance(result, str):
+        try:
+            return bytes.fromhex(result.removeprefix("0x"))
+        except ValueError:
+            return None
+    return None
+
+
+def check_eip1271_signature(
+    signer: FacilitatorEvmSigner,
+    wallet: str,
+    hash: bytes,
+    signature: bytes,
+) -> EIP1271CheckStatus:
+    """Check EIP-1271 and keep a failed read apart from a rejection.
+
+    Returns ``valid`` or ``invalid`` when the call completed, ``rejected`` when
+    the wallet reverted or returned empty or undecodable bytes. Raises the
+    original error when the read never reached the wallet.
+    """
+    try:
         result = signer.read_contract(
             wallet,
             IS_VALID_SIGNATURE_ABI,
@@ -94,17 +153,17 @@ def verify_eip1271_signature(
             hash,
             signature,
         )
+    except Exception as error:
+        if is_eip1271_rejection(error):
+            return "rejected"
+        raise
 
-        # Result should be bytes4 magic value
-        if isinstance(result, bytes):
-            return result[:4] == EIP1271_MAGIC_VALUE
-        elif isinstance(result, str):
-            result_bytes = bytes.fromhex(result.removeprefix("0x"))
-            return result_bytes[:4] == EIP1271_MAGIC_VALUE
-
-        return False
-    except Exception:
-        return False
+    result_bytes = _eip1271_return_bytes(result)
+    if result_bytes is None or len(result_bytes) < 4:
+        return "rejected"
+    if result_bytes[:4] == EIP1271_MAGIC_VALUE:
+        return "valid"
+    return "invalid"
 
 
 def verify_universal_signature(
@@ -177,6 +236,33 @@ def verify_universal_signature_with_code(
     # No ECDSA fallback: if isValidSignature rejects, the on-chain token also rejects.
     valid = verify_eip1271_signature(signer, signer_address, hash, sig_data.inner_signature)
     return (valid, sig_data)
+
+
+def check_universal_signature_with_code(
+    signer: FacilitatorEvmSigner,
+    signer_address: str,
+    hash: bytes,
+    signature: bytes,
+    code: bytes,
+    allow_undeployed: bool = True,
+) -> tuple[bool, ERC6492SignatureData, bool]:
+    """Like verify_universal_signature_with_code, but 1271 read failures raise.
+
+    The third value is True when isValidSignature reverted or returned empty or
+    undecodable bytes.
+    """
+    sig_data = parse_erc6492_signature(signature)
+    is_deployed = len(code) > 0
+    sig_data.code_deployed = is_deployed
+
+    if not is_deployed:
+        valid, sig_data = verify_universal_signature_with_code(
+            signer, signer_address, hash, signature, code, allow_undeployed
+        )
+        return (valid, sig_data, False)
+
+    status = check_eip1271_signature(signer, signer_address, hash, sig_data.inner_signature)
+    return (status == "valid", sig_data, status == "rejected")
 
 
 def _hash_typed_data(
@@ -294,3 +380,31 @@ def verify_typed_data_strict(
             return False
     # Has code (contract or ERC-7702 delegation): strict EIP-1271, no ECDSA fallback
     return verify_eip1271_signature(signer, address, digest, signature)
+
+
+def check_typed_data_strict(
+    signer: FacilitatorEvmSigner,
+    address: str,
+    domain: TypedDataDomain | dict,
+    types: dict[str, list[TypedDataField | dict]],
+    primary_type: str,
+    message: dict[str, Any],
+    signature: bytes,
+    *,
+    eoa_signature_check: Callable[[bytes], bool] | None = None,
+) -> EIP1271CheckStatus:
+    """Like verify_typed_data_strict, but 1271 and get_code read failures raise."""
+    try:
+        digest = _hash_typed_data(domain, types, primary_type, message)
+    except Exception:
+        return "invalid"
+
+    code = signer.get_code(address)
+    if not code:
+        if eoa_signature_check is not None and not eoa_signature_check(signature):
+            return "invalid"
+        try:
+            return "valid" if verify_eoa_signature(digest, signature, address) else "invalid"
+        except ValueError:
+            return "invalid"
+    return check_eip1271_signature(signer, address, digest, signature)

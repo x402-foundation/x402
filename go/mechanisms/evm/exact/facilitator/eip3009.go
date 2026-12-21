@@ -106,7 +106,7 @@ func (f *ExactEvmScheme) verifyEIP3009(
 
 	payerCode, err := f.signer.GetCode(ctx, evmPayload.Authorization.From)
 	if err != nil {
-		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, err.Error())
+		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, evm.RPCReadFailureMessage(err))
 	}
 	if evm.IsPlainNonCanonicalECDSASignature(signatureBytes, len(payerCode) > 0) {
 		return nil, nil, x402.NewVerifyError(ErrInvalidSignatureS, evmPayload.Authorization.From, "invalid signature s")
@@ -124,7 +124,10 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		payerCode,
 	)
 	if err != nil {
-		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, err.Error())
+		if evm.IsEIP1271SignatureRejection(err) {
+			return nil, nil, x402.NewVerifyError(ErrInvalidSignature, evmPayload.Authorization.From, "invalid signature")
+		}
+		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, evm.RPCReadFailureMessage(err))
 	}
 
 	if !classification.Valid && classification.IsUndeployed && !HasEIP6492Deployment(classification.SigData) {

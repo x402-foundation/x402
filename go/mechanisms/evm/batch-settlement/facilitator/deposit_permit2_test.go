@@ -2,10 +2,12 @@ package facilitator
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
 
+	x402 "github.com/x402-foundation/x402/go/v2"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 )
 
@@ -162,5 +164,61 @@ func TestVerifyPermit2_ValidAuthorizationReturnsEmpty(t *testing.T) {
 	}
 	if reason != "" {
 		t.Fatalf("reason = %q, want empty", reason)
+	}
+}
+
+func permit2DepositReason(t *testing.T, read func() (interface{}, error)) (string, string) {
+	t.Helper()
+	signer := &fakeFacilitatorSigner{
+		getCode: func(_ string) ([]byte, error) { return []byte{0x60}, nil },
+		readContract: func(fn string, _ ...interface{}) (interface{}, error) {
+			if fn == "isValidSignature" {
+				return read()
+			}
+			return nil, nil
+		},
+	}
+	reason, err := verifyPermit2DepositAuthorization(
+		context.Background(), signer,
+		goodPermit2Config(), testPermit2ChannelId,
+		big.NewInt(1000), goodPermit2Auth(), big.NewInt(8453),
+	)
+	if err != nil {
+		ve := &x402.VerifyError{}
+		if errors.As(err, &ve) {
+			return ve.InvalidReason, ve.InvalidMessage
+		}
+		t.Fatalf("err: %v", err)
+	}
+	return reason, ""
+}
+
+func TestVerifyPermit2_IsValidSignatureRevertIsInvalidSignature(t *testing.T) {
+	reason, _ := permit2DepositReason(t, func() (interface{}, error) {
+		return nil, errors.New("execution reverted")
+	})
+	if reason != ErrPermit2InvalidSignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrPermit2InvalidSignature)
+	}
+}
+
+func TestVerifyPermit2_IsValidSignatureEmptyReturnIsInvalidSignature(t *testing.T) {
+	reason, _ := permit2DepositReason(t, func() (interface{}, error) {
+		return []byte{}, nil
+	})
+	if reason != ErrPermit2InvalidSignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrPermit2InvalidSignature)
+	}
+}
+
+func TestVerifyPermit2_IsValidSignatureTimeoutIsRpcReadFailed(t *testing.T) {
+	reason, message := permit2DepositReason(t, func() (interface{}, error) {
+		return nil, errors.New("Post \"https://rpc.example/secret\": context deadline exceeded")
+	})
+	if reason != ErrRpcReadFailed {
+		t.Fatalf("reason = %q, want %q", reason, ErrRpcReadFailed)
+	}
+	if strings.Contains(message, "https://") {
+		t.Fatalf("retryable message still contains a URL: %q", message)
 	}
 }
