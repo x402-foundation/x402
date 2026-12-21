@@ -123,13 +123,15 @@ request that discovered it. A server declares it in `resource.method` (see
   such as `GET` or `POST` - the spelling `extensions.bazaar.info.input.method`
   enumerates. Method tokens are case-sensitive, so every comparison of it,
   including the equality rule below, is exact.
-- A client whose request carries no input of its own, such as a request made
-  only to learn the price, SHOULD send the payment on the method declared in
-  `resource.method`. A client whose request carries input - a body, or query
-  parameters - SHOULD re-send that request unchanged except for the
-  `PAYMENT-SIGNATURE` header, whatever is declared: moving its input to another
-  method would change what it asks, and a declaration never does that. A
-  server that does not accept its method refuses it as below, before any
+- A client whose request carries no input of its own - a `GET` or `HEAD` with
+  no query parameters, such as a request made only to learn the price - SHOULD
+  send the payment on the method declared in `resource.method`. Every other
+  request carries input, including a `POST`, `PUT` or `PATCH` with an empty
+  body, because its method is part of what it asks. A client whose request
+  carries input SHOULD re-send that request unchanged except for the
+  `PAYMENT-SIGNATURE` header, whatever is declared: moving it to another method
+  would change what it asks, and a declaration never does that. A server that
+  does not accept its method refuses it as below, before any
   settlement. Where the 402 has no `resource.method`, a client MAY use
   `extensions.bazaar.info.input.method` from the same 402 in the same way. A
   client with neither SHOULD re-send the request that received the 402,
