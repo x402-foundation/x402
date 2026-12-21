@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import fs from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, rm, unlink, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -842,6 +844,116 @@ describe("FileChannelStorage", () => {
     await expect(
       acquireExclusiveFile(lockPath, { maxAttempts: 2, retryIntervalMs: 1, staleMs: 60_000 }),
     ).rejects.toThrow(/contended/);
+  });
+
+  it("steals a stale recovery lock left after a crash during recovery", async () => {
+    const serverDir = join(root, "server");
+    await mkdir(serverDir, { recursive: true });
+    const lockPath = join(serverDir, "dead-recover.lock");
+    const deadOwner = JSON.stringify({
+      pid: 2147483647,
+      token: "dead-owner",
+      createdAt: Date.now(),
+    });
+    await writeFile(lockPath, deadOwner);
+    await writeFile(`${lockPath}.recover`, deadOwner);
+
+    const handle = await acquireExclusiveFile(lockPath, { maxAttempts: 10, retryIntervalMs: 1 });
+    await handle.close();
+    await unlink(lockPath).catch(() => {});
+  });
+
+  it("lets at most one contender recover a dead-owner lock", async () => {
+    const serverDir = join(root, "server");
+    await mkdir(serverDir, { recursive: true });
+    const lockPath = join(serverDir, "dead-race.lock");
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 2147483647, token: "dead-owner", createdAt: Date.now() }),
+    );
+
+    const originalUnlink = fs.promises.unlink.bind(fs.promises);
+    let firstUnlinkPaused = false;
+    const firstUnlinkSeen = deferred<void>();
+    const resumeFirstUnlink = deferred<void>();
+    fs.promises.unlink = (async path => {
+      if (String(path) === lockPath && !firstUnlinkPaused) {
+        firstUnlinkPaused = true;
+        firstUnlinkSeen.resolve();
+        await resumeFirstUnlink.promise;
+      }
+      return originalUnlink(path);
+    }) as typeof fs.promises.unlink;
+    syncBuiltinESMExports();
+
+    let holders = 0;
+    let maxHolders = 0;
+    const track = async () => {
+      const handle = await acquireExclusiveFile(lockPath, {
+        maxAttempts: 40,
+        retryIntervalMs: 5,
+      });
+      holders += 1;
+      maxHolders = Math.max(maxHolders, holders);
+      return handle;
+    };
+
+    try {
+      const first = track();
+      await firstUnlinkSeen.promise;
+      const second = track();
+      await new Promise(resolve => setTimeout(resolve, 40));
+      resumeFirstUnlink.resolve();
+      const settled = await Promise.allSettled([first, second]);
+      expect(maxHolders).toBe(1);
+      expect(settled.filter(result => result.status === "fulfilled")).toHaveLength(1);
+      for (const result of settled) {
+        if (result.status === "fulfilled") {
+          await result.value.close();
+        }
+      }
+    } finally {
+      fs.promises.unlink = originalUnlink;
+      syncBuiltinESMExports();
+      await unlink(lockPath).catch(() => {});
+    }
+  });
+
+  it("does not unlink a successor lock when a displaced holder releases", async () => {
+    const lockPath = join(root, "server", `${CHANNEL_ID}.json.lock`);
+    const originalReadFile = fs.promises.readFile.bind(fs.promises);
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    let paused = false;
+    fs.promises.readFile = (async (path, options) => {
+      if (!paused && String(path) === join(root, "server", `${CHANNEL_ID}.json`)) {
+        paused = true;
+        entered.resolve();
+        await resume.promise;
+      }
+      return originalReadFile(path, options);
+    }) as typeof fs.promises.readFile;
+    syncBuiltinESMExports();
+
+    const update = storage.updateChannel(CHANNEL_ID, current => current);
+    try {
+      await entered.promise;
+      const successor = JSON.stringify({
+        pid: process.pid,
+        token: "successor-live",
+        createdAt: Date.now(),
+      });
+      await writeFile(lockPath, successor);
+      resume.resolve();
+      await update;
+      expect(await readFile(lockPath, "utf8")).toBe(successor);
+    } finally {
+      fs.promises.readFile = originalReadFile;
+      syncBuiltinESMExports();
+      resume.resolve();
+      await update.catch(() => {});
+      await unlink(lockPath).catch(() => {});
+    }
   });
 });
 

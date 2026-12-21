@@ -13,6 +13,17 @@ export type { FileChannelStorageOptions };
 const FILE_LOCK_MAX_ATTEMPTS = 50;
 const FILE_LOCK_RETRY_INTERVAL_MS = 10;
 const FILE_LOCK_STALE_MS = 30_000;
+const FILE_LOCK_RECOVER_SUFFIX = ".recover";
+
+type FileHandle = Awaited<ReturnType<typeof open>>;
+
+type HeldFileLock = {
+  token: string;
+  ino: number;
+  dev: number;
+};
+
+const heldFileLocks = new WeakMap<FileHandle, HeldFileLock>();
 
 /**
  * Owner record written into every exclusive lock marker.
@@ -123,8 +134,7 @@ export class FileChannelStorage<T extends Channel = Channel>
       await writeJsonAtomic(path, next);
       return { channel: next, status: "updated" };
     } finally {
-      await lockHandle.close();
-      await unlink(lockPath).catch(() => {});
+      await releaseChannelLock(lockPath, lockHandle);
     }
   }
 
@@ -252,8 +262,7 @@ export class FileChannelStorage<T extends Channel = Channel>
     try {
       return await fn();
     } finally {
-      await lockHandle.close();
-      await unlink(lockPath).catch(() => {});
+      await releaseChannelLock(lockPath, lockHandle);
     }
   }
 }
@@ -262,10 +271,11 @@ export class FileChannelStorage<T extends Channel = Channel>
  * Creates an exclusive lock file with an owner marker.
  *
  * The marker holds JSON `{ pid, token, createdAt }`. A contended marker is
- * unlinked only when its owner
- * is provably gone (dead PID) or when a legacy/unreadable marker is older
- * than `staleMs`. A live owner is never stolen: slow writers keep the lock
- * and contenders fail with `contended` after `maxAttempts`.
+ * removed only under `{lockPath}.recover` and only when its owner is provably
+ * gone (dead PID) or when a legacy/unreadable marker is older than `staleMs`.
+ * A live owner is never stolen: slow writers keep the lock and contenders fail
+ * with `contended` after `maxAttempts`. Stale recovery markers are recovered
+ * the same way so a crash during recovery cannot pin the lock forever.
  *
  * @param lockPath - Absolute path for the lock file (created with `O_EXCL`).
  * @param options - Attempt, retry, and stale-mtime bounds.
@@ -286,28 +296,152 @@ export async function acquireExclusiveFile(
         lockPath,
         constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
       );
+      const token = randomUUID();
       try {
-        await handle.writeFile(
-          JSON.stringify({ pid: process.pid, token: randomUUID(), createdAt: Date.now() }),
-        );
+        await handle.writeFile(JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
         await handle.sync();
       } catch {
         // Best effort: the O_EXCL marker already serializes writers even if the
         // owner payload cannot be persisted; steal decisions fall back to mtime.
       }
+      const info = await handle.stat();
+      heldFileLocks.set(handle, { token, ino: info.ino, dev: info.dev });
       return handle;
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
         throw err;
       }
       if (await isStaleLock(lockPath, staleMs)) {
-        await unlink(lockPath).catch(() => {});
+        await recoverStaleLock(lockPath, { maxAttempts, retryIntervalMs, staleMs });
         continue;
       }
       await new Promise(resolve => setTimeout(resolve, retryIntervalMs));
     }
   }
   throw new Error(`acquire lock ${lockPath}: contended`);
+}
+
+/**
+ * Removes a stale lock marker while holding the matching recovery lock.
+ *
+ * Rechecks staleness after the recovery lock is held so a contender cannot
+ * unlink a marker another process created after the first stale verdict.
+ *
+ * @param lockPath - Absolute path for the lock file.
+ * @param options - Attempt, retry, and stale-mtime bounds for the recovery lock.
+ * @returns Resolves after the recovery attempt finishes.
+ */
+async function recoverStaleLock(
+  lockPath: string,
+  options: AcquireExclusiveFileOptions,
+): Promise<void> {
+  await withRecoveryLock(lockPath, options, async () => {
+    if (!(await isStaleLock(lockPath, options.staleMs ?? FILE_LOCK_STALE_MS))) {
+      return;
+    }
+    try {
+      await unlink(lockPath);
+    } catch (err: unknown) {
+      if (!isNodeEnoent(err)) throw err;
+    }
+  });
+}
+
+/**
+ * Runs `fn` while holding `{lockPath}.recover`.
+ *
+ * @param lockPath - Absolute path for the lock file being recovered or released.
+ * @param options - Attempt, retry, and stale-mtime bounds for the recovery lock.
+ * @param fn - Work to run under the recovery lock.
+ * @returns The work result.
+ */
+async function withRecoveryLock<R>(
+  lockPath: string,
+  options: AcquireExclusiveFileOptions,
+  fn: () => Promise<R>,
+): Promise<R> {
+  const recoverPath = `${lockPath}${FILE_LOCK_RECOVER_SUFFIX}`;
+  const recoverHandle = await acquireExclusiveFile(recoverPath, options);
+  try {
+    return await fn();
+  } finally {
+    await releaseOwnedLock(recoverPath, recoverHandle);
+  }
+}
+
+/**
+ * Releases a channel lock only when the marker still belongs to this holder.
+ *
+ * Serializes the ownership check with stale recovery so a displaced holder
+ * cannot unlink a successor's live marker.
+ *
+ * @param lockPath - Absolute path for the lock file.
+ * @param handle - Handle returned by {@link acquireExclusiveFile}.
+ * @returns Resolves after the handle is closed and an owned marker is removed.
+ */
+async function releaseChannelLock(lockPath: string, handle: FileHandle): Promise<void> {
+  try {
+    await withRecoveryLock(lockPath, {}, async () => {
+      await releaseOwnedLock(lockPath, handle);
+    });
+  } catch (err: unknown) {
+    heldFileLocks.delete(handle);
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Closes `handle` and unlinks `lockPath` only when the marker still matches.
+ *
+ * @param lockPath - Absolute path for the lock file.
+ * @param handle - Handle returned by {@link acquireExclusiveFile}.
+ * @returns Resolves after close and a possible owned unlink.
+ */
+async function releaseOwnedLock(lockPath: string, handle: FileHandle): Promise<void> {
+  const held = heldFileLocks.get(handle);
+  heldFileLocks.delete(handle);
+  await handle.close();
+  if (!held) {
+    return;
+  }
+  await unlinkLockIfOwned(lockPath, held);
+}
+
+/**
+ * Unlinks `lockPath` when its owner token or inode still matches `held`.
+ *
+ * @param lockPath - Absolute path for the lock file.
+ * @param held - Token and inode recorded when this holder created the marker.
+ * @returns Resolves after a matching marker is removed or a mismatch is left in place.
+ */
+async function unlinkLockIfOwned(lockPath: string, held: HeldFileLock): Promise<void> {
+  let raw = "";
+  try {
+    raw = await readFile(lockPath, "utf8");
+  } catch (err: unknown) {
+    if (isNodeEnoent(err)) return;
+    throw err;
+  }
+
+  try {
+    const owner = JSON.parse(raw) as Partial<FileLockOwner>;
+    if (typeof owner.token === "string") {
+      if (owner.token !== held.token) return;
+      await unlink(lockPath);
+      return;
+    }
+  } catch {
+    // Unreadable markers fall through to the inode check.
+  }
+
+  try {
+    const info = await stat(lockPath);
+    if (info.ino !== held.ino || info.dev !== held.dev) return;
+    await unlink(lockPath);
+  } catch (err: unknown) {
+    if (!isNodeEnoent(err)) throw err;
+  }
 }
 
 /**
