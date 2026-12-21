@@ -35,7 +35,18 @@ USDC_TESTNET_ADDRESS = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"  # Same as
 DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS = 1
 MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS = 5_000_000  # 5 lamports
 DEFAULT_COMPUTE_UNIT_LIMIT = 20000
+DEFAULT_MAX_COMPUTE_UNITS = 400_000
 MAX_MEMO_BYTES = 256
+
+# Multi-payee splits (scheme_exact_svm.md §5)
+MAX_SPLITS = 8
+MAX_SPLIT_MEMO_BYTES = 566
+ASSOCIATED_TOKEN_PROGRAM_ADDRESS = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+SYSTEM_PROGRAM_ADDRESS = "11111111111111111111111111111111"
+# Extra compute units per additional TransferChecked and per CreateIdempotent.
+# Sized for Token-2022, which costs more than SPL Token.
+SPLIT_TRANSFER_COMPUTE_UNITS = 15_000
+ATA_CREATION_COMPUTE_UNITS = 40_000
 
 # Loaded-account-data budget a client sets on a version-1 (SIMD-0385)
 # transaction. Version 1 has no implicit default: an unset limit requests 0
@@ -93,11 +104,29 @@ ERR_UNSUPPORTED_SCHEME = "unsupported_scheme"
 ERR_NETWORK_MISMATCH = "network_mismatch"
 ERR_INVALID_PAYLOAD = "invalid_exact_svm_payload"
 ERR_TRANSACTION_DECODE_FAILED = "invalid_exact_svm_payload_transaction_could_not_be_decoded"
+
+# V1-only: V1's positional instruction-layout check still uses these (see
+# mechanisms/svm/exact/v1/facilitator.py). V2 replaced positional checks with
+# identity-based classification; see ERR_UNKNOWN_INSTRUCTION and
+# ERR_PROTOCOL_INSTRUCTION_ORDER below.
 ERR_INVALID_INSTRUCTION_COUNT = "invalid_exact_svm_payload_transaction_instructions_length"
 ERR_UNKNOWN_FOURTH_INSTRUCTION = "invalid_exact_svm_payload_unknown_fourth_instruction"
 ERR_UNKNOWN_FIFTH_INSTRUCTION = "invalid_exact_svm_payload_unknown_fifth_instruction"
 ERR_UNKNOWN_SIXTH_INSTRUCTION = "invalid_exact_svm_payload_unknown_sixth_instruction"
 ERR_UNKNOWN_SEVENTH_INSTRUCTION = "invalid_exact_svm_payload_unknown_seventh_instruction"
+
+# V2: identity-based instruction classification (program ID + discriminator)
+# replaces V1's positional checks above. ERR_UNKNOWN_INSTRUCTION covers any
+# unrecognized program anywhere in the sequence; ERR_PROTOCOL_INSTRUCTION_ORDER
+# covers protocol instructions (compute limit/price, transfer, memo) found out
+# of relative order or duplicated. Guard (Lighthouse) instructions are exempt
+# from ordering and may appear anywhere.
+ERR_INVALID_LIGHTHOUSE_INSTRUCTION = "invalid_exact_svm_payload_invalid_lighthouse_instruction"
+ERR_PREFLIGHT_POSTFLIGHT_TRANSFER_NOT_ALLOWED = (
+    "invalid_exact_svm_preflight_postflight_transfer_not_allowed"
+)
+ERR_UNKNOWN_INSTRUCTION = "invalid_exact_svm_payload_unknown_instruction"
+ERR_PROTOCOL_INSTRUCTION_ORDER = "invalid_exact_svm_payload_transaction_instructions_order"
 ERR_INVALID_COMPUTE_LIMIT = (
     "invalid_exact_svm_payload_transaction_instructions_compute_limit_instruction"
 )
@@ -136,7 +165,33 @@ ERR_TRANSACTION_FAILED = "transaction_failed"
 ERR_DUPLICATE_SETTLEMENT = "duplicate_settlement"
 ERR_MEMO_MISMATCH = "invalid_exact_svm_payload_memo_mismatch"
 ERR_MEMO_COUNT = "invalid_exact_svm_payload_memo_count"
+# Split-path amount and trailing-instruction mismatches.
+ERR_AMOUNT_MISMATCH = "invalid_exact_svm_payload_amount_mismatch"
+ERR_UNKNOWN_OPTIONAL_INSTRUCTION = "invalid_exact_svm_payload_unknown_optional_instruction"
+ERR_FEE_PAYER_NOT_ISOLATED = "invalid_exact_svm_smart_wallet_fee_payer_not_isolated"
+ERR_ALT_RESOLUTION_NOT_AVAILABLE = "invalid_exact_svm_smart_wallet_alt_resolution_not_available"
+
+# Multi-payee split errors (scheme_exact_svm.md §5). The bare `split_*`
+# strings are the wire reason codes.
+ERR_SPLITS_INVALID = "invalid_exact_svm_splits_invalid"
+ERR_SPLIT_COUNT_EXCEEDED = "split_count_exceeded"
+ERR_SPLIT_ATA_CREATION_NOT_AUTHORIZED = "split_ata_creation_not_authorized"
+ERR_SPLIT_REMAINDER_NOT_POSITIVE = "split_remainder_not_positive"
+ERR_SPLIT_LEG_UNMATCHED = "split_leg_unmatched"
+ERR_SPLIT_UNEXPECTED_TRANSFER = "split_unexpected_transfer"
+ERR_SPLIT_AUTHORITY_MISMATCH = "invalid_exact_svm_payload_split_authority_mismatch"
+
 ERR_UNSUPPORTED_TRANSACTION_VERSION = "unsupported_transaction_version"
+
+# ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED is returned when a
+# preflight/postflight instruction-tuple allowlist matched, but the
+# facilitator's fee payer appeared in one of the matched instructions'
+# accounts or as a program ID. Unlike the fixed protocol/guard instruction
+# set, an allowlisted tuple is operator-configured arbitrary code and must
+# be isolation-checked.
+ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED = (
+    "invalid_exact_svm_preflight_postflight_fee_payer_not_isolated"
+)
 
 # Non-terminal settle error reason meaning a transaction was broadcast but
 # ConfirmTransaction could not observe its confirmation in time — mirrors

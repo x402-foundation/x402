@@ -10,6 +10,7 @@ from ..constants import (
     AUTHORIZATION_STATE_ABI,
     BALANCE_OF_ABI,
     ERR_EIP3009_NOT_SUPPORTED,
+    ERR_FACILITATOR_INSUFFICIENT_BALANCE,
     ERR_INSUFFICIENT_BALANCE,
     ERR_INVALID_SIGNATURE,
     ERR_NONCE_ALREADY_USED,
@@ -401,6 +402,13 @@ def parse_eip3009_transfer_error(error: Exception) -> str:
         or "authorizationusedorcanceled" in msg
     ):
         return ERR_NONCE_ALREADY_USED
+    # The node rejects the transaction at broadcast with "insufficient funds for gas * price +
+    # value" when the facilitator's native balance cannot pay for gas. Only this explicit
+    # native-gas message is mapped: "gas required exceeds allowance (N)" from eth_estimateGas
+    # can also mean the node's RPC gas cap, and "insufficient funds for transfer" is not about
+    # gas, so neither establishes the facilitator's balance.
+    if "insufficient funds for gas" in msg:
+        return ERR_FACILITATOR_INSUFFICIENT_BALANCE
     if "transfer amount exceeds balance" in msg or "erc20insufficientbalance" in msg:
         return ERR_INSUFFICIENT_BALANCE
     if (

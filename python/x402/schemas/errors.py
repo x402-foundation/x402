@@ -1,5 +1,7 @@
 """Error types for the x402 Python SDK."""
 
+from typing import Any
+
 
 class PaymentError(Exception):
     """Base class for x402 payment errors."""
@@ -32,6 +34,8 @@ class SettleError(PaymentError):
         error_message: Human-readable message for the error (if available).
         transaction: Transaction hash/identifier (if available).
         payer: The payer's address (if known).
+        network: Network identifier (if available).
+        extra: Optional scheme-specific extra data from a structured settle response.
     """
 
     def __init__(
@@ -40,12 +44,16 @@ class SettleError(PaymentError):
         message: str | None = None,
         transaction: str | None = None,
         payer: str | None = None,
+        network: str | None = None,
+        extra: dict[str, Any] | None = None,
     ):
         self.error_reason = reason
         self.error_message = message
         self.reason = reason
         self.transaction = transaction
         self.payer = payer
+        self.network = network
+        self.extra = extra
         super().__init__(f"{reason}: {message}" if message else reason)
 
 

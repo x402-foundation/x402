@@ -1,5 +1,6 @@
 import { generateKeyPairSigner, getTransactionDecoder, getBase64Codec } from "@solana/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import { x402ResourceServer } from "@x402/core/server";
+import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { BatchError } from "../../src/batch-settlement/errors";
@@ -39,6 +40,7 @@ import {
   type BatchVoucher,
 } from "../../src/batch-settlement/types";
 import {
+  ADVERTISED_TRANSACTION_VERSIONS,
   SOLANA_DEVNET_CAIP2,
   SOLANA_MAINNET_CAIP2,
   TOKEN_PROGRAM_ADDRESS,
@@ -323,6 +325,44 @@ describe("batch-settlement SVM", () => {
           [],
         ),
       ).toThrow(/"client" or "server"/);
+    });
+
+    it("matches a payment whose copied facilitator capacity differs from its own", async () => {
+      // Processes of one server copy `/supported` at their own times, so the
+      // process that receives a payment may hold a different capacity than
+      // the one that issued its 402.
+      const enhance = (extra: Record<string, unknown>) =>
+        new BatchServerScheme({ receiverAuthorizer }).enhancePaymentRequirements(
+          requirements(),
+          {
+            extra: { feePayer: feePayer.address, ...extra },
+            network: SOLANA_DEVNET_CAIP2,
+            scheme: "batch-settlement",
+            x402Version: 2,
+          },
+          [],
+        );
+      const absent = await enhance({});
+      const small = await enhance({ maxClaimChannels: 4, maxSettleChannels: 4 });
+      const larger = await enhance({ maxClaimChannels: 18, maxSettleChannels: 13 });
+      expect(larger.extra).toMatchObject({ maxClaimChannels: 18, maxSettleChannels: 13 });
+      const resourceServer = new x402ResourceServer({} as never);
+      resourceServer.register(SOLANA_DEVNET_CAIP2, new BatchServerScheme({ receiverAuthorizer }));
+      const paying = (accepted: PaymentRequirements) =>
+        ({ accepted, payload: {}, x402Version: 2 }) as PaymentPayload;
+      for (const [issued, held] of [
+        [absent, larger],
+        [larger, absent],
+        [small, larger],
+        [larger, small],
+      ]) {
+        expect(resourceServer.findMatchingRequirements([held], paying(issued))).toBe(held);
+      }
+      // Every other field is still compared.
+      const otherFeePayer = { ...larger, extra: { ...larger.extra, feePayer: payer.address } };
+      expect(
+        resourceServer.findMatchingRequirements([otherFeePayer], paying(small)),
+      ).toBeUndefined();
     });
 
     it("broadcasts the deposit and commits its voucher only in the post-handler settle", async () => {
@@ -1326,11 +1366,13 @@ describe("batch-settlement SVM", () => {
         maxClaimChannels: 18,
         maxIdleSecs: 604_800,
         maxSettleChannels: 13,
-        transactionVersions: [0, 1],
+        transactionVersions: [...ADVERTISED_TRANSACTION_VERSIONS],
       });
       // The advertised list is a copy, so mutating one response cannot change the next.
+      const advertised = [...ADVERTISED_TRANSACTION_VERSIONS];
       (extra.transactionVersions as number[])[0] = 1;
-      expect(facilitator.getExtra(SOLANA_DEVNET_CAIP2).transactionVersions).toEqual([0, 1]);
+      expect(facilitator.getExtra(SOLANA_DEVNET_CAIP2).transactionVersions).toEqual(advertised);
+      expect(ADVERTISED_TRANSACTION_VERSIONS).toEqual(advertised);
       expect(facilitator.getSigners(SOLANA_DEVNET_CAIP2)).toEqual([feePayer.address]);
     });
 

@@ -1,5 +1,68 @@
 # @x402/extensions Changelog
 
+## 2.35.0
+
+### Minor Changes
+
+- Updated dependencies [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7)
+- Updated dependencies [0bab090](https://github.com/x402-foundation/x402/commit/0bab090)
+- Updated dependencies [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57)
+- Updated dependencies [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24)
+- Updated dependencies [4732af1](https://github.com/x402-foundation/x402/commit/4732af1)
+- Updated dependencies [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f)
+  - @x402/core@2.35.0
+
+### Patch Changes
+
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [1c86317](https://github.com/x402-foundation/x402/commit/1c86317): `wrapFetchWithSIWx` now picks the SIWX chain that matches the signer type, as `createSIWxClientHook` does. Previously it looked up only the network of `accepts[0]`, so it never signed in on auth-only routes (`accepts: []`) and gave up when the first payment option was on a different chain family than the signer. ([#4482](https://github.com/x402-foundation/x402/pull/4482)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/core@2.32.0
+
+### Patch Changes
+
+- [bf3908f](https://github.com/x402-foundation/x402/commit/bf3908f): Apply the facilitator client's `timeoutMs` to `withBazaar` `listResources()` and `search()`. An unresponsive facilitator now rejects with `FacilitatorTimeoutError` instead of leaving discovery calls pending indefinitely. ([#4349](https://github.com/x402-foundation/x402/pull/4349)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+
+## 2.30.0
+
+### Minor Changes
+
+- Updated dependencies [0f41a8d](https://github.com/x402-foundation/x402/commit/0f41a8d)
+- Updated dependencies [c349511](https://github.com/x402-foundation/x402/commit/c349511)
+- Updated dependencies [7074943](https://github.com/x402-foundation/x402/commit/7074943)
+- Updated dependencies [3c0a740](https://github.com/x402-foundation/x402/commit/3c0a740)
+  - @x402/core@2.30.0
+
 ## 2.29.0
 
 ### Minor Changes

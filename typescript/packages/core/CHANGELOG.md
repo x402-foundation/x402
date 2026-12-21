@@ -1,5 +1,53 @@
 # @x402/core Changelog
 
+## 2.35.0
+
+### Minor Changes
+
+- [0bab090](https://github.com/x402-foundation/x402/commit/0bab090): Add optional `paymentPayload` to `PaymentCreationFailureContext` (populated when payload creation fails after `schemeNetworkClient.createPaymentPayload` returns, e.g. during extension enrichment or `afterPaymentCreation` hooks) and optional `delivered` to `PaymentResponseContext` (populated as `status >= 200 && status < 300` by `x402HTTPClient.processPaymentResult`). ([#4723](https://github.com/x402-foundation/x402/pull/4723)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent)!
+- [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7): Read payment headers in `x402HTTPClient.processResponse()` when a response has a JSON content type but no body. ([#4779](https://github.com/x402-foundation/x402/pull/4779)) - Thanks [@fonecc](https://github.com/fonecc)!
+- [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57): Report `ResponseBodyTooLargeError` immediately when a response exceeds the byte limit, even if cancelling the stream stalls or fails. ([#4738](https://github.com/x402-foundation/x402/pull/4738)) - Thanks [@fonecc](https://github.com/fonecc)!
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- [4732af1](https://github.com/x402-foundation/x402/commit/4732af1): Fixed payment creation hooks to share a context per call and notify failure hooks for cleanup when a before hook aborts or throws, without allowing recovery to override the rejection. ([#3898](https://github.com/x402-foundation/x402/pull/3898)) - Thanks [@0204zll](https://github.com/0204zll)!
+- [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f): Accept prices and percents (`"10%"`) for SVM exact split receiver amounts, resolved to base units on the server. ([#4732](https://github.com/x402-foundation/x402/pull/4732)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.34.0
+
+### Minor Changes
+
+- [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0): Reject batch-settlement `voucher` and `deposit` payloads while the channel has a pending timed withdrawal, with the new `invalid_batch_settlement_evm_withdrawal_pending` reason, and mirror `withdrawRequestedAt` so outstanding vouchers are claimed first. `refund` payloads stay allowed. A failed deposit settle carries the channel snapshot in `extra.channelState`, and a self-managed server now also releases its admission lock on any structured `/verify` rejection. ([#4571](https://github.com/x402-foundation/x402/pull/4571)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent), [@erkancamli](https://github.com/erkancamli)!
+
+## 2.33.0
+
+### Minor Changes
+
+- [e014e31](https://github.com/x402-foundation/x402/commit/e014e31): Resolve a scheme registered for a network pattern such as `eip155:*` on a network that also has a different scheme registered for it, in both the client and the resource server. ([#4372](https://github.com/x402-foundation/x402/pull/4372)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+
+## 2.32.0
+
+### Minor Changes
+
+- [4e12019](https://github.com/x402-foundation/x402/commit/4e12019): Fixed `x402Client.createPaymentPayload` throwing `TypeError` when a payment option has a missing or non-string `asset`. The client drops that option and pays a remaining valid option. If none remain, it throws an error that the payment requirement is missing `asset`. EVM `findDefaultAsset` returns undefined for a non-string asset. ([#4290](https://github.com/x402-foundation/x402/pull/4290)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.31.0
+
+### Minor Changes
+
+- [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d): Export `prepareHttpServer` and `PreparedHttpServer` from `@x402/core/server` and `@x402/core/http`. The helper owns the facilitator initialization the Express, Fastify, Hono, and Next middlewares previously duplicated: the eager `initialize()` promise shared with the first protected request, the retry after a retryable failure, and the fatal startup exit. Paywall registration is unchanged. The four adapters now share it, and their behavior is unchanged. ([#4183](https://github.com/x402-foundation/x402/pull/4183)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+- [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65): Facilitator before-verify and before-settle hooks can return an optional `message` with an abort. Verify copies it to `invalidMessage`. Settle resolves with `success: false` and copies it to `errorMessage`, including when the message is an empty string. An omitted message leaves that field undefined. `settle()` no longer rejects with `Settlement aborted:` when a before-settle hook aborts. ([#4099](https://github.com/x402-foundation/x402/pull/4099)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.30.0
+
+### Minor Changes
+
+- [c349511](https://github.com/x402-foundation/x402/commit/c349511): Pre-facilitator settlement failures (for example a `beforeSettle` abort or throw, or `enrichSettlementPayload` failing) now dispatch `settlement_preflight_failed` cancellation to `onVerifiedPaymentCanceled` hooks and the scheme's `settleOnCancel`, then rethrow the original error. No cancel is dispatched for an after-handler settle on a flow that already settled before the handler. `onVerifiedPaymentCanceled` contexts also gain an optional `verifyResult`, set for `after_verify_aborted`. **Behavior change:** `onSettleFailure` hooks now run only once the facilitator was reached, so they no longer fire (or recover) for failures that happen before the facilitator call, matching the Go SDK. `VerifiedPaymentCancellationReason` gains `settlement_preflight_failed`; exhaustive `switch` statements over it need a new case. ([#4061](https://github.com/x402-foundation/x402/pull/4061)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent)!
+
+### Patch Changes
+
+- [0f41a8d](https://github.com/x402-foundation/x402/commit/0f41a8d): Rename resource-server gate hook throw outcomes to phase-specific codes: a throwing `beforeVerify` hook now returns `before_verify_hook_error` with message `before verify hook failed`, and a throwing `beforeSettle` hook now fails closed with `before_settle_hook_error` and `before settle hook failed`. Behavior is unchanged aside from the reason and message strings. ([#4133](https://github.com/x402-foundation/x402/pull/4133)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- [7074943](https://github.com/x402-foundation/x402/commit/7074943): Isolate errors from advisory `x402Facilitator` hooks: a throwing `afterVerify`, `afterSettle`, `onVerifyFailure` or `onSettleFailure` hook is now logged and skipped instead of changing the verify/settle outcome. Previously a throwing `afterSettle` hook fired `onSettleFailure` hooks and rejected `settle()` after settlement had already executed onchain. Gate hooks (`beforeVerify`, `beforeSettle`) still fail closed: a throw stops verification or settlement before the scheme facilitator is called. ([#3151](https://github.com/x402-foundation/x402/pull/3151)) - Thanks [@hung-yueh](https://github.com/hung-yueh)!
+- [3c0a740](https://github.com/x402-foundation/x402/commit/3c0a740): `decodePaymentSignatureHeader`, `decodePaymentRequiredHeader`, and `decodePaymentResponseHeader` throw when a header decodes to non-object JSON. ([#4051](https://github.com/x402-foundation/x402/pull/4051)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.29.0
 
 ### Minor Changes

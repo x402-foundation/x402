@@ -8,11 +8,12 @@ import {
   FacilitatorClient,
   FacilitatorResponseError,
   getFacilitatorResponseError,
-  attachBackgroundInitHandler,
+  prepareHttpServer,
   SETTLEMENT_OVERRIDES_HEADER,
   SettlementOverrides,
   checkIfBazaarNeeded,
   withPrivateCacheControl,
+  HTTPResponseInstructions,
 } from "@x402/core/server";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
 import { Context, MiddlewareHandler } from "hono";
@@ -66,6 +67,19 @@ function facilitatorErrorResponse(c: Context, error: FacilitatorResponseError): 
 function internalErrorResponse(c: Context, error: unknown): Response {
   console.error(error);
   return c.json({ error: "Internal Server Error" }, 500);
+}
+
+/**
+ * Identifies string bodies that should be sent without JSON serialization.
+ *
+ * @param response - Payment error response instructions.
+ * @returns Whether the body is a string with a non-JSON media type.
+ */
+function isRawStringResponse(response: HTTPResponseInstructions): boolean {
+  const contentType = new Headers(response.headers).get("Content-Type") ?? "";
+  return (
+    typeof response.body === "string" && !/^[^/]+\/(?:[^;]+\+)?json(?:\s*;|$)/i.test(contentType)
+  );
 }
 
 /**
@@ -129,41 +143,11 @@ export function paymentMiddlewareFromHTTPServer(
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): MiddlewareHandler {
-  // Register custom paywall provider if provided
-  if (paywall) {
-    httpServer.registerPaywallProvider(paywall);
-  }
-
-  // Store initialization promise (not the result)
-  // httpServer.initialize() fetches facilitator support and validates routes
-  let initPromise: Promise<void> | null = syncFacilitatorOnStart ? httpServer.initialize() : null;
-  // Retryable failures (e.g. a facilitator timeout) must not become unhandled
-  // rejections; the original promise is still awaited on the first protected
-  // request. Fatal capability / route mismatches exit the process so a
-  // misconfigured server does not stay up until that request.
-  attachBackgroundInitHandler(initPromise);
-  let isInitialized = false;
-
-  /**
-   * Ensures facilitator initialization succeeds once, while allowing retries after failures.
-   */
-  async function initializeHttpServer(): Promise<void> {
-    if (!syncFacilitatorOnStart || isInitialized) {
-      return;
-    }
-
-    if (!initPromise) {
-      initPromise = httpServer.initialize();
-    }
-
-    try {
-      await initPromise;
-      isInitialized = true;
-    } catch (error) {
-      initPromise = null;
-      throw error;
-    }
-  }
+  const { init: initializeHttpServer } = prepareHttpServer(
+    httpServer,
+    paywall,
+    syncFacilitatorOnStart,
+  );
 
   let bazaarPromise: Promise<void> | null = null;
   if (checkIfBazaarNeeded(httpServer.routes)) {
@@ -202,7 +186,7 @@ export function paymentMiddlewareFromHTTPServer(
     }
 
     // Only initialize when processing a protected route
-    if (syncFacilitatorOnStart && !isInitialized) {
+    if (syncFacilitatorOnStart) {
       try {
         await initializeHttpServer();
       } catch (error) {
@@ -244,9 +228,11 @@ export function paymentMiddlewareFromHTTPServer(
           c.header(key, value);
         });
         if (response.isHtml) {
-          return c.html(response.body as string, response.status as 402);
+          return c.html(response.body as string, response.status as 402, response.headers);
+        } else if (isRawStringResponse(response)) {
+          return c.body(response.body as string, response.status as 402);
         } else {
-          return c.json(response.body || {}, response.status as 402);
+          return c.json(response.body || {}, response.status as 402, response.headers);
         }
 
       case "payment-verified":
@@ -334,15 +320,19 @@ export function paymentMiddlewareFromHTTPServer(
           if (!settleResult.success) {
             // Settlement failed - do not return the protected resource
             const { response } = settleResult;
-            const body = response.isHtml
-              ? String(response.body ?? "")
-              : JSON.stringify(response.body ?? {});
+            const body =
+              response.isHtml || isRawStringResponse(response)
+                ? String(response.body ?? "")
+                : JSON.stringify(response.body ?? {});
             res = new Response(body, {
               status: response.status,
               headers: response.headers,
             });
           } else {
-            res = new Response(responseBody, { status: res.status, headers: res.headers });
+            res = new Response(res.body === null ? null : responseBody, {
+              status: res.status,
+              headers: res.headers,
+            });
             res.headers.delete("transfer-encoding");
             // Settlement succeeded - add headers to response
             Object.entries(settleResult.headers).forEach(([key, value]) => {

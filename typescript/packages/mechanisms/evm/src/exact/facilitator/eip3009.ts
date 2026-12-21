@@ -11,7 +11,7 @@ import { authorizationTypes } from "../../constants";
 import { FacilitatorEvmSigner } from "../../signer";
 import { startAssetContractCheck } from "../../assetCache";
 import { getEvmChainId } from "../../utils";
-import { ExactEIP3009Payload } from "../../types";
+import { ExactEIP3009Payload, isUint256DecimalString } from "../../types";
 import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
@@ -25,6 +25,7 @@ import {
 import {
   diagnoseEip3009SimulationFailure,
   executeTransferWithAuthorization,
+  facilitatorCannotCoverTransferGas,
   parseEip3009TransferError,
   simulateEip3009TransferResult,
   verifyEip3009TransferEvent,
@@ -281,7 +282,16 @@ export async function verifyEIP3009(
     };
   }
 
-  // Verify amount exactly matches requirements
+  if (!isUint256DecimalString(requirements.amount)) {
+    return {
+      response: {
+        isValid: false,
+        invalidReason: Errors.ErrInvalidRequiredAmount,
+        payer,
+      },
+      classification,
+    };
+  }
   if (BigInt(eip3009Payload.authorization.value) !== BigInt(requirements.amount)) {
     return {
       response: {
@@ -497,6 +507,20 @@ export async function settleEIP3009(
     };
   }
 
+  // When the original signature was ERC-6492 wrapped (deployed wallet), use the
+  // extracted inner signature for the on-chain transferWithAuthorization call.
+  // FiatTokenV2_2's isValidSignature on the deployed contract expects the compact inner signature
+  const settlePayload =
+    classification.innerSignature && classification.innerSignature !== signature
+      ? { ...eip3009Payload, signature: classification.innerSignature }
+      : eip3009Payload;
+
+  const asset = getAddress(requirements.asset);
+  // Set while the transfer is being sent, so the catch below only re-checks that call's errors.
+  let sendingTransfer = false;
+  // Hoisted so the catch below can price the exact calldata that was broadcast.
+  let dataSuffix: Hex | undefined;
+
   try {
     const deployment = classification.eip6492Deployment;
     if (deployment) {
@@ -551,21 +575,14 @@ export async function settleEIP3009(
       }
     }
 
-    const dataSuffix = await resolveDataSuffix(context, {
+    dataSuffix = await resolveDataSuffix(context, {
       paymentPayload: payload,
       paymentRequirements: requirements,
     });
 
-    // When the original signature was ERC-6492 wrapped (deployed wallet), use the
-    // extracted inner signature for the on-chain transferWithAuthorization call.
-    // FiatTokenV2_2's isValidSignature on the deployed contract expects the compact inner signature
-    const settlePayload =
-      classification.innerSignature && classification.innerSignature !== signature
-        ? { ...eip3009Payload, signature: classification.innerSignature }
-        : eip3009Payload;
-
-    const asset = getAddress(requirements.asset);
+    sendingTransfer = true;
     const tx = await executeTransferWithAuthorization(signer, asset, settlePayload, dataSuffix);
+    sendingTransfer = false;
 
     // Receipt status only proves the tx did not revert.
     // When logs are present, require the expected ERC-20 Transfer event.
@@ -604,12 +621,27 @@ export async function settleEIP3009(
       },
     });
   } catch (error) {
-    // Preserve the raw revert text alongside the mapped code. The mapper collapses many
-    // distinct on-chain reverts into a single reason (e.g. ErrInvalidSignature), so without
-    // the original message the true cause is invisible to callers/operators.
+    let errorReason = parseEip3009TransferError(error);
+    // A short relayer balance is reported on its own, whatever the broadcast error was: this checks
+    // the balance and does not classify the error, so a transport or nonce failure reports it too.
+    // Simulation runs only when that check is false and the token still says the signature is
+    // invalid, which is how an ERC-1271 gas cap shows up.
+    const relayerShortOfGas =
+      sendingTransfer &&
+      (errorReason === Errors.ErrInvalidSignature || errorReason === Errors.ErrTransactionFailed) &&
+      (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix));
+    if (relayerShortOfGas) {
+      errorReason = Errors.ErrFacilitatorInsufficientBalance;
+    } else if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
+      const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
+      if (ok) {
+        errorReason = Errors.ErrTransactionFailed;
+      }
+    }
+    // Keep the raw revert in `errorMessage`. The mapped reason collapses many reverts.
     return {
       success: false,
-      errorReason: parseEip3009TransferError(error),
+      errorReason,
       errorMessage: error instanceof Error ? error.message : String(error),
       transaction: "",
       network: payload.accepted.network,

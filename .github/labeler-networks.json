@@ -3,6 +3,7 @@
   "networks": [
     "aptos",
     "avm",
+    "base",
     "canton",
     "cardano",
     "casper",

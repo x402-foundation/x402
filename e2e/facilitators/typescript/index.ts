@@ -38,7 +38,11 @@ import {
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
-import { type AuthorizerSigner, toFacilitatorEvmSigner } from "@x402/evm";
+import {
+  BATCH_SETTLEMENT_ADDRESS,
+  type AuthorizerSigner,
+  toFacilitatorEvmSigner,
+} from "@x402/evm";
 import { BatchSettlementEvmScheme } from "@x402/evm/batch-settlement/facilitator";
 import {
   AuthCaptureEvmScheme,
@@ -62,12 +66,20 @@ import {
   Client as HederaClient,
   PrivateKey as HederaPrivateKey,
   createHederaClient,
+  createHederaGetTokenCustomFees,
+  createHederaGetTransactionRecord,
   createHederaPreflightTransfer,
+  createHederaResolveEvmAddress,
   createHederaSignAndSubmitTransaction,
+  createHederaSimulateContractCall,
+  createHederaSubmitContractExecute,
   createHederaVerifyPayerSignature,
   toFacilitatorHederaSigner,
 } from "@x402/hedera";
-import { ExactHederaScheme } from "@x402/hedera/exact/facilitator";
+import {
+  ExactHederaScheme,
+  type HederaTransferExecutorConfig,
+} from "@x402/hedera/exact/facilitator";
 import { toFacilitatorSvmSigner } from "@x402/svm";
 import {
   BatchSvmScheme as BatchSettlementSvmScheme,
@@ -338,6 +350,17 @@ if (
 
 // Initialize the Hedera signer from account + private key (optional)
 let hederaSigner: ReturnType<typeof toFacilitatorHederaSigner> | undefined;
+// transferExecutor is on only when HEDERA_TE_EXECUTOR_ID is set; it admits that one executor.
+// HEDERA_TE_GAS_LIMIT is the gas for simulating and submitting `executeTransfer`; the scheme
+// constructor checks its range.
+const hederaTeExecutor = process.env.HEDERA_TE_EXECUTOR_ID?.trim();
+const hederaTeGasLimit = process.env.HEDERA_TE_GAS_LIMIT?.trim() || "400000";
+if (hederaTeExecutor && !/^\d+$/.test(hederaTeGasLimit)) {
+  throw new Error(`HEDERA_TE_GAS_LIMIT must be a whole number, got "${hederaTeGasLimit}"`);
+}
+const hederaTransferExecutor: HederaTransferExecutorConfig | undefined = hederaTeExecutor
+  ? { executors: { [HEDERA_NETWORK]: [hederaTeExecutor] }, gasLimit: Number(hederaTeGasLimit) }
+  : undefined;
 if (
   process.env.FACILITATOR_HEDERA_ACCOUNT_ID &&
   process.env.FACILITATOR_HEDERA_PRIVATE_KEY
@@ -346,6 +369,10 @@ if (
   const hederaKey = HederaPrivateKey.fromStringECDSA(
     process.env.FACILITATOR_HEDERA_PRIVATE_KEY,
   );
+
+  const hederaMirror = {
+    mirrorNodeUrl: process.env.HEDERA_MIRROR_NODE_URL || undefined,
+  };
 
   const buildHederaClient = (network: string): HederaClient => {
     const client = createHederaClient(network, HEDERA_RPC_URL);
@@ -361,8 +388,22 @@ if (
     ),
     verifyPayerSignature: createHederaVerifyPayerSignature(),
     preflightTransfer: createHederaPreflightTransfer(),
+    // transferExecutor capabilities, unused unless hederaTransferExecutor is set
+    resolveEvmAddress: createHederaResolveEvmAddress(hederaMirror),
+    getTokenCustomFees: createHederaGetTokenCustomFees(hederaMirror),
+    simulateContractCall: createHederaSimulateContractCall(hederaMirror),
+    submitContractExecute: createHederaSubmitContractExecute(
+      buildHederaClient,
+      hederaKey,
+    ),
+    getTransactionRecord: createHederaGetTransactionRecord(hederaMirror),
   });
   console.info(`Hedera Facilitator account: ${hederaAccountId}`);
+  if (hederaTransferExecutor) {
+    console.info(
+      `Hedera transferExecutor executor: ${process.env.HEDERA_TE_EXECUTOR_ID}`,
+    );
+  }
 }
 
 let keetaSigner: FacilitatorKeetaSigner | undefined;
@@ -538,11 +579,28 @@ const svmSigner = svmAccount
     )
   : undefined;
 
+const DEFAULT_SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS = 100_000;
+
+function svmComputeUnitPriceMicroLamports(): number {
+  const raw = process.env.SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS?.trim();
+  if (!raw) {
+    return DEFAULT_SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS;
+  }
+  const price = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(price)) {
+    throw new Error(
+      `Invalid SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS "${raw}": must be a non-negative integer`,
+    );
+  }
+  return price;
+}
+
 /** SVM batch-settlement facilitator channel storage and optional archive history. */
 function buildSvmBatchFacilitatorConfig(network: Network): BatchSvmFacilitatorConfig {
   const archiveRpcUrl = process.env.SVM_ARCHIVE_RPC_URL?.trim();
   const config: BatchSvmFacilitatorConfig = {
     channelStorage: new InMemoryBatchChannelStorage(),
+    computeUnitPriceMicroLamports: svmComputeUnitPriceMicroLamports(),
   };
   if (archiveRpcUrl) {
     config.receiverBindingHistoryReader = createReceiverBindingHistoryReader({
@@ -611,8 +669,6 @@ function extractPayloadAction(paymentPayload: PaymentPayload): string {
 }
 
 // Minimal ABI fragment for reading channel state from the BatchSettlement contract
-const BATCH_SETTLEMENT_ADDRESS =
-  "0x4020e07E964De72a79367828c9C6140fcaE00003" as const;
 const channelsAbi = [
   {
     type: "function",
@@ -687,16 +743,21 @@ async function waitForChannelDepositConfirmed(
 async function waitForBatchSettlementDepositConfirmed(
   extra: Record<string, unknown> | undefined,
 ): Promise<void> {
+  const channelState = extra?.channelState as
+    | Record<string, unknown>
+    | undefined;
   const channelId =
-    typeof extra?.channelId === "string"
-      ? (extra.channelId as `0x${string}`)
+    typeof channelState?.channelId === "string"
+      ? (channelState.channelId as `0x${string}`)
       : undefined;
   const balanceStr =
-    typeof extra?.balance === "string" ? extra.balance : undefined;
+    typeof channelState?.balance === "string"
+      ? channelState.balance
+      : undefined;
 
   if (!channelId || !balanceStr) {
     console.warn(
-      "⏳ deposit confirm: settle response missing channelId/balance, skipping on-chain wait",
+      "⏳ deposit confirm: settle response missing channelState.channelId/balance, skipping on-chain wait",
     );
     return;
   }
@@ -733,7 +794,9 @@ if (evmSigner && authorizerSigner) {
     .register(EVM_NETWORK as Network, new UptoEvmScheme(evmSigner))
     .register(
       EVM_NETWORK as Network,
-      new BatchSettlementEvmScheme(evmSigner, authorizerSigner),
+      new BatchSettlementEvmScheme(evmSigner, authorizerSigner, {
+        delegatedRefund: true,
+      }),
     )
     .register(
       EVM_NETWORK as Network,
@@ -772,9 +835,16 @@ if (svmSigner) {
       SVM_NETWORK as Network,
       new ExactSvmScheme(svmSigner, undefined, {
         enableSmartWalletVerification: true,
+        maxSplits: 8,
+        ataCreationSponsored: true,
       }),
     )
-    .register(SVM_NETWORK as Network, new UptoSvmScheme(svmSigner))
+    .register(
+      SVM_NETWORK as Network,
+      new UptoSvmScheme(svmSigner, {
+        computeUnitPriceMicroLamports: svmComputeUnitPriceMicroLamports(),
+      }),
+    )
     .register(
       SVM_NETWORK as Network,
       new BatchSettlementSvmScheme(svmSigner, buildSvmBatchFacilitatorConfig(SVM_NETWORK as Network)),
@@ -811,7 +881,9 @@ if (casperFacilitatorSigner) {
 if (hederaSigner) {
   facilitator.register(
     HEDERA_NETWORK as Network,
-    new ExactHederaScheme(hederaSigner),
+    new ExactHederaScheme(hederaSigner, {
+      transferExecutor: hederaTransferExecutor,
+    }),
   );
 }
 if (keetaSigner) {
@@ -1129,19 +1201,6 @@ app.post("/settle", async (req, res) => {
     res.json(response);
   } catch (error) {
     console.error("Settle error:", error);
-
-    // Check if this was an abort from hook
-    if (
-      error instanceof Error &&
-      error.message.includes("Settlement aborted:")
-    ) {
-      // Return a proper SettleResponse instead of 500 error
-      return res.json({
-        success: false,
-        errorReason: error.message.replace("Settlement aborted: ", ""),
-        network: req.body?.paymentPayload?.network || "unknown",
-      } as SettleResponse);
-    }
 
     res.status(500).json({
       error: error instanceof Error ? error.message : "Unknown error",

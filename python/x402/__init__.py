@@ -115,6 +115,7 @@ from .schemas import (
     NoMatchingRequirementsError,
     PaymentAbortedError,
     PaymentCreatedContext,
+    PaymentCreationCall,
     PaymentCreationContext,
     PaymentCreationFailureContext,
     PaymentError,
@@ -174,7 +175,7 @@ from .server import (
     x402ResourceServerSync,
 )
 
-__version__ = "2.26.0"
+__version__ = "2.32.0"
 
 __all__ = [
     # Version
@@ -265,6 +266,7 @@ __all__ = [
     "SettleFailureContext",
     "SettlePhase",
     "CompletedSettlement",
+    "PaymentCreationCall",
     "PaymentCreationContext",
     "PaymentCreatedContext",
     "PaymentCreationFailureContext",

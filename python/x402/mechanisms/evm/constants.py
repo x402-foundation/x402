@@ -328,6 +328,7 @@ ERR_SMART_WALLET_DEPLOYMENT_FAILED = "smart_wallet_deployment_failed"
 ERR_FACTORY_NOT_ALLOWED = "eip6492_factory_not_allowed"
 ERR_RECIPIENT_MISMATCH = "invalid_exact_evm_payload_recipient_mismatch"
 ERR_AUTHORIZATION_VALUE_MISMATCH = "invalid_exact_evm_payload_authorization_value_mismatch"
+ERR_INVALID_REQUIRED_AMOUNT = "invalid_exact_evm_required_amount"
 ERR_VALID_BEFORE_EXPIRED = "invalid_exact_evm_payload_authorization_valid_before"
 ERR_VALID_AFTER_FUTURE = "invalid_exact_evm_payload_authorization_valid_after"
 ERR_NONCE_ALREADY_USED = "invalid_exact_evm_nonce_already_used"
@@ -339,6 +340,8 @@ ERR_FAILED_TO_GET_NETWORK_CONFIG = "invalid_exact_evm_failed_to_get_network_conf
 ERR_FAILED_TO_GET_ASSET_INFO = "invalid_exact_evm_failed_to_get_asset_info"
 ERR_FAILED_TO_VERIFY_SIGNATURE = "invalid_exact_evm_failed_to_verify_signature"
 ERR_TRANSACTION_FAILED = "transaction_failed"
+# The facilitator's native balance cannot pay the gas for the settlement transaction.
+ERR_FACILITATOR_INSUFFICIENT_BALANCE = "invalid_exact_evm_facilitator_insufficient_balance"
 # Broadcast succeeded; receipt wait failed (RPC/timeout). Non-terminal — return with tx hash.
 ERR_SETTLEMENT_PENDING = "settlement_pending"
 ERR_TOKEN_NAME_MISMATCH = "invalid_exact_evm_token_name_mismatch"
@@ -361,6 +364,8 @@ ERR_PERMIT2_INVALID_DESTINATION = "permit2_invalid_destination"
 ERR_PERMIT2_INVALID_OWNER = "permit2_invalid_owner"
 
 # Upto-specific error codes
+ERR_UPTO_INVALID_PAYLOAD = "invalid_upto_evm_payload"
+ERR_UPTO_INVALID_REQUIRED_AMOUNT = "invalid_upto_evm_required_amount"
 ERR_UPTO_SETTLEMENT_EXCEEDS_AMOUNT = "invalid_upto_evm_payload_settlement_exceeds_amount"
 ERR_UPTO_FACILITATOR_MISMATCH = "upto_facilitator_mismatch"
 ERR_UPTO_INVALID_SCHEME = "invalid_upto_evm_scheme"
