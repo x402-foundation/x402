@@ -6,9 +6,10 @@ import {
   ParamDictionaryIdentifierContractNamedKey,
   RpcClient,
   StateGetDictionaryResult,
+  toBytesU32,
 } from "casper-js-sdk";
 
-import { hexToBytes } from "./utils";
+import { bytesToHex, hexToBytes } from "./utils";
 
 type CasperContractHash = {
   hash?: { toHex(): string };
@@ -188,11 +189,9 @@ export function dictionaryKeyForAddress(address: string): string {
 export function dictionaryKeyForUsedNonces(payer: string, nonce: string): string {
   const payerKey = Key.fromBytes(hexToBytes(payer)).result;
   const nonceBytes = hexToBytes(nonce);
-  const length = Buffer.alloc(4);
-  length.writeUInt32LE(nonceBytes.length);
-  return Buffer.from(
-    byteHash(Buffer.concat([Buffer.from(payerKey.bytes()), length, Buffer.from(nonceBytes)])),
-  ).toString("hex");
+  return bytesToHex(
+    byteHash(Buffer.concat([payerKey.bytes(), toBytesU32(nonceBytes.length), nonceBytes])),
+  );
 }
 
 export async function readDictionaryBool(

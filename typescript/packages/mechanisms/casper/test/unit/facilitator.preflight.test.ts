@@ -83,7 +83,7 @@ vi.mock("casper-js-sdk", async importOriginal => {
   };
 });
 
-import { KeyAlgorithm, PrivateKey, type Transaction } from "casper-js-sdk";
+import { byteHash, KeyAlgorithm, PrivateKey, toBytesU32, type Transaction } from "casper-js-sdk";
 import { ExactCasperScheme as ClientExactCasperScheme } from "../../src/exact/client/scheme";
 import {
   ErrAuthorizationUsed,
@@ -154,6 +154,13 @@ async function createValidPayload(
   const clientScheme = new ClientExactCasperScheme(clientSigner);
   const result = await clientScheme.createPaymentPayload(2, requirements);
   return result.payload as ExactCasperPayload;
+}
+
+function cep3009UsedNonceKey(from: string, nonce: string): string {
+  const nonceBytes = Buffer.from(nonce, "hex");
+  return Buffer.from(
+    byteHash(Buffer.concat([Buffer.from(from, "hex"), toBytesU32(nonceBytes.length), nonceBytes])),
+  ).toString("hex");
 }
 
 describe("ExactCasperScheme facilitator preflight", () => {
@@ -429,6 +436,38 @@ describe("ExactCasperScheme facilitator preflight", () => {
       isValid: false,
       invalidReason: ErrAuthorizationUsed,
       payer: payload.authorization.from,
+    });
+  });
+
+  it("rejects an authorization whose nonce the token contract has already consumed", async () => {
+    const payload = await createValidPayload();
+    const { from, nonce } = payload.authorization;
+    const usedKey = cep3009UsedNonceKey(from, nonce);
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockImplementation(
+        async (
+          _state: unknown,
+          identifier: { contractNamedKey: { dictionaryName: string; dictionaryItemKey: string } },
+        ) => {
+          const { dictionaryName, dictionaryItemKey } = identifier.contractNamedKey;
+          if (dictionaryName === "balances") {
+            return dictionaryU256("5000000");
+          }
+          if (dictionaryName === "used_nonces" && dictionaryItemKey === usedKey) {
+            return dictionaryBool(true);
+          }
+          throw { sourceErr: { code: -32003, data: "value was not found in the global state" } };
+        },
+      );
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrAuthorizationUsed,
+      payer: from,
     });
   });
 
