@@ -215,9 +215,8 @@ func paymentRequiredFromContext(ctx context.Context) (types.PaymentRequired, boo
 	return required, ok
 }
 
-// runBeforePaymentCreationHooks runs the before hooks in order. When one aborts
-// or returns an error, the failure hooks are notified for cleanup and that
-// rejection is returned.
+// runBeforePaymentCreationHooks runs the before hooks in order. An abort or
+// error notifies the failure hooks for cleanup and returns that rejection.
 func (c *x402Client) runBeforePaymentCreationHooks(
 	ctx context.Context,
 	creationCtx PaymentCreationContext,
@@ -241,12 +240,8 @@ func (c *x402Client) runBeforePaymentCreationHooks(
 	return nil
 }
 
-// notifyCreationFailure tells every user failure hook that a before hook
-// rejected the payment. The rejection stands: a recovered payload is not used,
-// and a failing hook neither replaces the rejection nor keeps the remaining
-// hooks from cleaning up. The scheme's PaymentCreationFailureHandler is not
-// called: no payload build was attempted, and schemes have no before hooks
-// whose state it would have to release.
+// notifyCreationFailure runs every user failure hook after a before-hook rejection.
+// Recovery is ignored, and the scheme failure handler is not called.
 func (c *x402Client) notifyCreationFailure(
 	ctx context.Context,
 	failureCtx PaymentCreationFailureContext,

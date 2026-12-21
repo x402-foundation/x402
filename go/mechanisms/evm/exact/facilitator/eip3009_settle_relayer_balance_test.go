@@ -19,8 +19,8 @@ const (
 	maxFeePerGas = 6_000_000
 )
 
-// gasReadsMockSigner adds the optional gas reads to the contract-payer signer. balanceGas is the
-// relayer balance expressed as the gas it pays for at maxFeePerGas.
+// gasReadsMockSigner adds gas reads to the contract-payer signer.
+// balanceGas is the relayer balance in gas units at maxFeePerGas.
 type gasReadsMockSigner struct {
 	contractPayerMockSigner
 	balanceGas   int64
@@ -36,7 +36,7 @@ type gasReadsMockSigner struct {
 	balanceOf    string
 	// addresses overrides the single relayer address of the embedded signer.
 	addresses []string
-	// What the broadcast was given, to compare with the calldata that is estimated.
+	// Broadcast inputs, compared with the calldata that is estimated.
 	writeABI    []byte
 	writeArgs   []interface{}
 	writeSuffix []byte
@@ -92,11 +92,9 @@ func settleFailureWithGasReads(t *testing.T, signer *gasReadsMockSigner) *x402.S
 	return se
 }
 
-// The balance decides, not the error text: any broadcast failure without a specific reason
-// reports the shortfall when the relayer cannot pay for the uncapped transfer estimate.
+// Ambiguous broadcast failures report a shortfall when the relayer cannot pay the uncapped estimate.
 func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testing.T) {
 	const (
-		// The message reported in #4589: the estimate ran out of gas at the node's cap.
 		gasAllowance = "execution reverted with reason: gas required exceeds allowance (19039)"
 		bareRevert   = "execution reverted for an unknown reason"
 		transport    = "Post \"https://rpc.example\": 503 Service Unavailable"
@@ -124,7 +122,7 @@ func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testin
 			wantBalanceReads: 1,
 		},
 		{
-			// The balance covers intrinsic gas but not the whole transfer.
+			// Balance covers intrinsic gas but not the whole transfer.
 			name:             "bare revert with a short balance",
 			broadcastErr:     errors.New(bareRevert),
 			balanceGas:       57_000,
@@ -139,7 +137,7 @@ func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testin
 			wantBalanceReads: 1,
 		},
 		{
-			// The shortfall is reported before the signature is simulated again.
+			// Shortfall is reported before the signature is simulated again.
 			name:             "invalid-signature revert with a short balance",
 			broadcastErr:     errInvalidSignatureRevert,
 			balanceGas:       84_700,
@@ -147,7 +145,7 @@ func TestSettleEIP3009_RelayerBalanceDecidesAmbiguousBroadcastFailures(t *testin
 			wantBalanceReads: 1,
 		},
 		{
-			// The cap was the node's RPC gas cap, not the relayer balance.
+			// Sufficient balance keeps the original ambiguous reason.
 			name:             "gas allowance error with a sufficient balance",
 			broadcastErr:     errors.New(gasAllowance),
 			balanceGas:       transferGas,
@@ -257,9 +255,7 @@ func TestSettleEIP3009_DoesNotReadRelayerBalanceForFailureWithSpecificReason(t *
 	}
 }
 
-// The estimate must be made for the call that was broadcast. A plain wallet (65-byte signature)
-// and a contract wallet use different transferWithAuthorization overloads, and both carry the
-// data suffix.
+// The gas estimate uses the same transferWithAuthorization calldata as the broadcast.
 func TestFacilitatorCannotCoverTransferGas_EstimatesTheBroadcastCalldata(t *testing.T) {
 	const token = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 	parsed := &ParsedEIP3009Authorization{
@@ -313,7 +309,7 @@ func TestFacilitatorCannotCoverTransferGas_EstimatesTheBroadcastCalldata(t *test
 	}
 }
 
-// With several addresses the sender of the failed broadcast is unknown, so no balance is read.
+// A signer with several addresses skips the relayer balance check.
 func TestSettleEIP3009_DoesNotReadRelayerBalanceForSignerWithSeveralAddresses(t *testing.T) {
 	signer := &gasReadsMockSigner{
 		contractPayerMockSigner: contractPayerMockSigner{writeErr: errors.New("execution reverted for an unknown reason")},

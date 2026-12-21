@@ -10,17 +10,10 @@ import (
 // Client Hook Context Types
 // ============================================================================
 
-// PaymentCreationCall identifies one payment creation call. Its before, after
-// and failure hooks all receive the same pointer, and every call gets its own,
-// also when concurrent calls use the same requirements.
-//
-// Use the pointer as a map key to correlate what the hooks of one call did,
-// for example to release in a failure hook the reservation a before hook
-// made. Delete the entry in both the after and the failure hook, so it does
-// not outlive the call.
+// PaymentCreationCall identifies one payment creation call. Its hooks share
+// this pointer; concurrent calls get distinct pointers, even with the same requirements.
 type PaymentCreationCall struct {
-	// Not zero-size on purpose: pointers to distinct zero-size variables may
-	// compare equal, which would make two calls indistinguishable.
+	// Zero-size pointers may compare equal, so this type keeps a non-zero size.
 	_ byte
 }
 
@@ -30,8 +23,7 @@ type PaymentCreationContext struct {
 	Ctx                  context.Context
 	Version              int // V1 or V2
 	SelectedRequirements PaymentRequirementsView
-	// Call is the same pointer in every before, after and failure hook of one
-	// payment creation call, and differs between calls.
+	// Call is shared by every hook of one payment creation call.
 	Call *PaymentCreationCall
 }
 
@@ -75,25 +67,16 @@ type PaymentCreationFailureHookResult struct {
 // Client Hook Function Types
 // ============================================================================
 
-// BeforePaymentCreationHook is called before payment payload creation
-// If it returns a result with Abort=true, payment creation will be aborted
-// and an error will be returned with the provided reason.
-// When a hook aborts or returns an error, the failure hooks run for cleanup.
+// BeforePaymentCreationHook runs before payment payload creation. Abort=true
+// or a returned error stops creation, then the failure hooks run for cleanup.
 type BeforePaymentCreationHook func(PaymentCreationContext) (*BeforePaymentCreationHookResult, error)
 
-// AfterPaymentCreationHook is called after successful payment payload creation.
-// A returned error is observable: failure hooks may recover a payload, otherwise
-// CreatePaymentPayload returns the error. The scheme is not asked to create again,
-// and an already-created payload is not undone.
+// AfterPaymentCreationHook runs after successful payment payload creation.
+// A returned error fails creation unless a failure hook recovers a payload.
 type AfterPaymentCreationHook func(PaymentCreatedContext) error
 
-// OnPaymentCreationFailureHook is called when payment payload creation fails
-// If it returns a result with Recovered=true, the provided PaymentPayload
-// will be returned instead of the error.
-//
-// It is also called when a before hook aborted or returned an error, so that
-// it can clean up. That rejection stands: every failure hook is notified, and
-// their results and errors are ignored.
+// OnPaymentCreationFailureHook runs when creation fails or a before hook rejects.
+// Recovered=true replaces the error, except a before-hook rejection still stands.
 type OnPaymentCreationFailureHook func(PaymentCreationFailureContext) (*PaymentCreationFailureHookResult, error)
 
 // OnPaymentResponseHook is called by the transport after each paid response

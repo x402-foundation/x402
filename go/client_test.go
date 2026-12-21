@@ -1498,8 +1498,7 @@ func TestAfterPaymentCreationHookErrorIsObservable(t *testing.T) {
 	})
 }
 
-// creationHookScheme is a V1 and V2 scheme whose payload creation and failure
-// handler are set per test.
+// creationHookScheme is a V1 and V2 scheme with per-test create and failure handlers.
 type creationHookScheme struct {
 	create    func() error
 	creates   atomic.Int32
@@ -1541,7 +1540,7 @@ func newCreationHookClient(scheme *creationHookScheme) *x402Client {
 		Register(Network("test"), creationHookSchemeV2{scheme})
 }
 
-// createWithVersion creates a payment for the same requirements on the V1 or V2 path.
+// createWithVersion creates a payment on the V1 or V2 path.
 func createWithVersion(c *x402Client, version int) (any, error) {
 	if version == 1 {
 		return c.CreatePaymentPayloadV1(context.Background(), types.PaymentRequirementsV1{Scheme: "mock", Network: "test"})
@@ -1622,8 +1621,7 @@ func TestPaymentCreationHooksShareOneCall(t *testing.T) {
 	})
 }
 
-// Two calls with the same requirements run at once and the first one fails.
-// Each failure or after hook must find the reservation of its own call.
+// Concurrent calls with the same requirements keep separate hook state.
 func TestPaymentCreationHooksKeepConcurrentCallsSeparate(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, version int) {
 		failure := errors.New("scheme failed")
@@ -1662,7 +1660,7 @@ func TestPaymentCreationHooksKeepConcurrentCallsSeparate(t *testing.T) {
 			holds[ctx.Call] = true
 			return nil, nil
 		})
-		// The hooks run on the goroutines started below, where require must not be used.
+		// These hooks run off the test goroutine, so they use assert.
 		client.OnAfterPaymentCreation(func(ctx PaymentCreatedContext) error {
 			assert.True(t, release(ctx.Call))
 			return nil
@@ -1699,10 +1697,8 @@ func TestPaymentCreationHooksKeepConcurrentCallsSeparate(t *testing.T) {
 	})
 }
 
-// A before hook that aborts or returns an error rejects the payment. The
-// failure hooks still run so they can release what earlier before hooks held,
-// but they can neither recover the payment nor replace the rejection. The
-// scheme's failure handler is not called: no payload build was attempted.
+// A before-hook abort or error still runs the failure hooks for cleanup.
+// Recovery is ignored, and the scheme failure handler is not called.
 func TestBeforePaymentCreationRejectionNotifiesFailureHooks(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, version int) {
 		for _, mode := range []string{"abort", "error"} {
