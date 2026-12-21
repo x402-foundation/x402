@@ -5,6 +5,8 @@ Mirrors go/mechanisms/evm/batch-settlement/facilitator/deposit_erc6492_test.go.
 
 from __future__ import annotations
 
+from json import JSONDecodeError
+
 import pytest
 
 try:
@@ -198,6 +200,20 @@ class TestVerifyCounterfactual:
         assert resp.invalid_reason == ERR_RPC_READ_FAILED
         assert resp.invalid_message is not None
         assert "https://" not in resp.invalid_message
+
+    def test_deployed_is_valid_signature_json_decode_error_is_rpc_read_failed(self):
+        payload = _counterfactual_payload()
+        payload.deposit.authorization.erc3009_authorization.signature = "0x" + "11" * 65
+        decode_error = JSONDecodeError(
+            "Could not decode 'not-json' because of Expecting value: line 1 column 1 (char 0).",
+            "not-json",
+            0,
+        )
+        assert str(decode_error).startswith("Could not decode")
+        signer = _MockSigner(code=b"\x01", is_valid_signature_error=decode_error)
+        _, resp = verify_eip3009_deposit_authorization(signer, payload, _requirements(), 8453)
+        assert resp is not None
+        assert resp.invalid_reason == ERR_RPC_READ_FAILED
 
     def test_wrapped_signature_get_code_timeout_is_rpc_read_failed(self):
         signer = _MockSigner(

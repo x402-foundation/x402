@@ -116,7 +116,11 @@ def is_eip1271_rejection(error: BaseException) -> bool:
         if isinstance(current, Exception) and is_contract_revert(current):
             return True
         message = str(current).lower()
-        if "no data" in message or "could not decode" in message or "insufficient data" in message:
+        if (
+            "no data" in message
+            or "could not decode contract function call" in message
+            or "insufficient data" in message
+        ):
             return True
         current = current.__cause__ or current.__context__
     return False
