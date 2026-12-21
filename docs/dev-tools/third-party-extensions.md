@@ -17,6 +17,7 @@ Packages that **read or write** the `extensions` property on x402 payloads (`Pay
 | [PEAC Protocol](https://x402.peacprotocol.org) | Verifiable receipts for x402 payments | TypeScript | [GitHub](https://github.com/peacprotocol/peac) · [npm](https://www.npmjs.com/package/@peac/adapter-x402) |
 | [x402aff](https://github.com/MiroShark/x402aff) | Affiliate builder-code revenue splits | Python, TypeScript | [GitHub](https://github.com/MiroShark/x402aff) · [PyPI](https://pypi.org/project/x402aff/) · [npm](https://www.npmjs.com/package/x402aff) |
 | [x402r](https://x402r.org) | Non-custodial refund and arbitration protocol | TypeScript | [GitHub](https://github.com/BackTrackCo/x402r-sdk) · [npm](https://www.npmjs.com/package/@x402r/sdk) |
+| [Frijolito](https://frijolito.app/x402) | Delivery receipts (draft v0.2.1) on Base mainnet, signed with Ed25519 and ML-DSA-65; free checker for any issuer's receipts | HTTP API | [Docs](https://docs.frijolito.app/receipts/seal-a-receipt) · [Checker](https://frijolito.app/check-receipt.html) · [x402scan](https://www.x402scan.com/server/0fbd823c-a628-491f-b8e0-455bfa169e98) |
 
 ## Third-party utilities
 
