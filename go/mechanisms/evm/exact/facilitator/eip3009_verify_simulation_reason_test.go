@@ -9,10 +9,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
+
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
+
+const eip1271TestABI = `[{
+	"inputs": [
+		{"type": "bytes32", "name": "hash"},
+		{"type": "bytes", "name": "signature"}
+	],
+	"name": "isValidSignature",
+	"outputs": [{"type": "bytes4", "name": "magicValue"}],
+	"stateMutability": "view",
+	"type": "function"
+}]`
 
 // contractPayerMockSigner models a deployed ERC-1271 payer whose off-chain signature check
 // succeeds, so verify reaches the transfer simulation. simulateErr is what the simulated
@@ -237,6 +250,26 @@ func TestVerifyEIP3009_IsValidSignatureEmptyReturnIsInvalidSignature(t *testing.
 	}
 	if sims != 0 {
 		t.Fatalf("simulation ran %d time(s) after an empty isValidSignature return", sims)
+	}
+}
+
+func TestVerifyEIP3009_IsValidSignatureEmptyUnpackErrorIsInvalidSignature(t *testing.T) {
+	contractABI, err := abi.JSON(strings.NewReader(eip1271TestABI))
+	if err != nil {
+		t.Fatalf("parse ABI: %v", err)
+	}
+	_, unpackErr := contractABI.Unpack("isValidSignature", []byte{})
+	if unpackErr == nil {
+		t.Fatal("expected go-ethereum to reject an empty isValidSignature return")
+	}
+	reason, _, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return nil, fmt.Errorf("failed to unpack result: %w", unpackErr)
+	})
+	if reason != ErrInvalidSignature {
+		t.Fatalf("reason = %q, want %q (unpack error %q)", reason, ErrInvalidSignature, unpackErr)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after an empty ABI unpack error", sims)
 	}
 }
 

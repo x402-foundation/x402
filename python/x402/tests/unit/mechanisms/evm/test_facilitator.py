@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from json import JSONDecodeError
 from unittest.mock import patch
 
 import pytest
@@ -602,6 +603,23 @@ class TestVerify:
         assert result.invalid_reason == ERR_INVALID_SIGNATURE
         assert signer.transfer_simulation_calls == 0
 
+    def test_deployed_erc1271_abi_decode_error_is_invalid_signature(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            is_valid_signature_error=Exception(
+                "Could not decode contract function call to isValidSignature(bytes32,bytes) "
+                "with return data: b'', output_types: ['bytes4']"
+            ),
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_INVALID_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
+
     def test_deployed_erc1271_timeout_is_retryable_and_skips_simulation(self):
         signer = MockFacilitatorSigner(
             typed_data_valid=True,
@@ -616,6 +634,26 @@ class TestVerify:
         assert result.invalid_reason == ERR_FAILED_TO_VERIFY_SIGNATURE
         assert result.invalid_message is not None
         assert "https://" not in result.invalid_message
+        assert signer.transfer_simulation_calls == 0
+
+    def test_deployed_erc1271_json_decode_error_is_retryable_and_skips_simulation(self):
+        decode_error = JSONDecodeError(
+            "Could not decode 'not-json' because of Expecting value: line 1 column 1 (char 0).",
+            "not-json",
+            0,
+        )
+        assert str(decode_error).startswith("Could not decode")
+        signer = MockFacilitatorSigner(
+            typed_data_valid=True,
+            code=b"\x01",
+            is_valid_signature_error=decode_error,
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_FAILED_TO_VERIFY_SIGNATURE
         assert signer.transfer_simulation_calls == 0
 
     def test_undeployed_erc6492_passes_when_deploy_and_transfer_simulate(self):

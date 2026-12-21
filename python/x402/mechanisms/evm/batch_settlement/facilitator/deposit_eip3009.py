@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from json import JSONDecodeError
+
 try:
     from eth_utils import to_checksum_address
 except ImportError as e:
@@ -138,6 +140,13 @@ def verify_eip3009_deposit_authorization(
             valid_before=int(auth.valid_before),
             nonce=erc3009_nonce,
             signature="0x" + sig_data.inner_signature.hex(),
+        )
+    except JSONDecodeError as error:
+        return None, VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_RPC_READ_FAILED,
+            invalid_message=rpc_read_failure_message(error),
+            payer=payer,
         )
     except ValueError:
         return None, VerifyResponse(

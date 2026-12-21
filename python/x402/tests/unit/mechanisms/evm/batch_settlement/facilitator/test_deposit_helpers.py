@@ -7,6 +7,8 @@ that can be exercised without an onchain signer.
 
 from __future__ import annotations
 
+from json import JSONDecodeError
+
 import pytest
 
 try:
@@ -233,3 +235,19 @@ class TestPermit2IsValidSignatureReads:
         assert resp.invalid_reason == ERR_RPC_READ_FAILED
         assert resp.invalid_message is not None
         assert "https://" not in resp.invalid_message
+
+    def test_json_decode_error_is_rpc_read_failed(self):
+        decode_error = JSONDecodeError(
+            "Could not decode 'not-json' because of Expecting value: line 1 column 1 (char 0).",
+            "not-json",
+            0,
+        )
+        assert str(decode_error).startswith("Could not decode")
+        resp = _verify_permit2_typed_data(
+            _Permit2Signer(error=decode_error),
+            _permit2_auth_payload(),
+            _permit2_requirements(),
+            8453,
+        )
+        assert resp is not None
+        assert resp.invalid_reason == ERR_RPC_READ_FAILED
