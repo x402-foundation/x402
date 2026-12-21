@@ -1,16 +1,31 @@
 # Scheme: `work`
 
-## Summary
+## Why work is a payment
 
-The `work` scheme pays for an x402 resource with one provider-issued
-proof-of-work solution. The `402` response carries a current native job, and
-the client returns a profile-defined solution. Payment succeeds when the
-solution meets the amount-derived payment target. If it also meets the native
-source target, the provider submits it for native credit.
+A client can buy access to an x402 resource with computation, without a funded
+wallet. The provider issues a current native mining job bound to its reward
+destination (`payTo`). The same solution that unlocks the resource can earn
+the provider native mining revenue.
 
-This document defines the generic envelope. Versioned profiles define the
-native job, proof function, solution, and source rules. Pool, node RPC,
-Stratum, and StratumX are adapters, not profile identities.
+An anti-spam puzzle makes requests costly. Here the provider also receives a
+verifiable mining candidate it can submit to a pool or node. A solution that
+meets the **payment target** settles one request once the facilitator verifies
+the issued job and consumes the proof. Only solutions that also meet the
+**native target** qualify for submission. No individual payment guarantees
+revenue.
+
+For example, suppose a request costs 65,536 expected trials and the native
+source requires 67,108,864 expected trials of the same proof. With uniform
+scores, about one in 1,024 payment-valid solutions also qualifies for native
+submission. The provider can earn from qualifying candidates across requests.
+Actual rewards depend on source acceptance and payout rules.
+
+A provider can advertise `work` beside a token payment in the same `402`.
+The client chooses one offer. Existing token payment formats and settlement
+rules stay unchanged.
+
+This document defines the generic envelope. [Quai profiles](scheme_work_quai.md)
+define concrete jobs, proof functions, solutions, and source rules.
 
 ## Payment requirements
 
@@ -84,6 +99,15 @@ The client MUST copy the selected requirement into `accepted` and return:
 ```json
 { "solution": {} }
 ```
+
+## HTTP size limits
+
+Both the `PAYMENT-REQUIRED` response and the `PAYMENT-SIGNATURE` retry carry
+the job in base64-encoded JSON. Providers MUST account for the encoded size of
+all offers, resource metadata, extensions and the selected profile's solution.
+They SHOULD omit offers that would exceed the smallest configured limit along
+the HTTP path. Clients SHOULD check the retry budget before solving when the limit is known. A
+profile's parsing limit alone cannot establish whether a job fits a transport.
 
 ## Miner-facing adapters
 

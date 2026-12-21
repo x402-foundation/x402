@@ -42,7 +42,7 @@ specs/
 
 ### Schemes
 
-Schemes define how funds are transferred from client to server. Each scheme has:
+Schemes define what a client provides as payment and how it is verified and settled. Each scheme has:
 
 1. **Scheme overview** (`scheme_<name>.md`) - Describes the scheme's purpose and behavior
 2. **Chain implementations** (`scheme_<name>_<chain>.md`) - Network-specific implementation details
