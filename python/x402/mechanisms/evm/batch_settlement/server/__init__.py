@@ -4,6 +4,16 @@ Re-exports the scheme, storage backends, and channel managers.
 """
 
 from ..errors import ERR_DEPOSIT_BELOW_MIN_DEPOSIT
+from ..storage import (
+    Channel,
+    ChannelLockStorage,
+    ChannelStorage,
+    ChannelUpdate,
+    ChannelUpdateResult,
+    FileChannelStorage,
+    FileChannelStorageOptions,
+    InMemoryChannelStorage,
+)
 from .channel_manager import (
     AutoSettlementConfig,
     AutoSettlementContext,
@@ -19,18 +29,10 @@ from .channel_manager import (
 )
 from .channel_manager_common import ChannelManagerConfigSync
 from .channel_manager_sync import BatchSettlementChannelManagerSync
-from .file_storage import FileChannelStorage
 from .scheme import (
     BatchSettlementEvmScheme,
     BatchSettlementEvmSchemeServerConfig,
     BatchSettlementRequestContext,
-)
-from .storage import (
-    Channel,
-    ChannelStorage,
-    ChannelUpdateResult,
-    InMemoryChannelStorage,
-    PendingRequest,
 )
 
 __all__ = [
@@ -38,11 +40,13 @@ __all__ = [
     "BatchSettlementEvmSchemeServerConfig",
     "BatchSettlementRequestContext",
     "Channel",
+    "ChannelLockStorage",
     "ChannelStorage",
+    "ChannelUpdate",
     "ChannelUpdateResult",
     "InMemoryChannelStorage",
-    "PendingRequest",
     "FileChannelStorage",
+    "FileChannelStorageOptions",
     "BatchSettlementChannelManager",
     "BatchSettlementChannelManagerSync",
     "BatchClaimError",

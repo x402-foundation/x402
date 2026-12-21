@@ -127,20 +127,22 @@ func (c *UptoSvmScheme) CreatePaymentPayload(
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildOpen+": %w", err)
 	}
 
+	computeUnitPrice := c.config.ClientComputeUnitPrice()
 	open, err := paymentchannels.BuildOpenTransaction(paymentchannels.BuildOpenArgs{
-		Payer:              c.signer.Address(),
-		Payee:              feePayer,
-		Mint:               mint,
-		AuthorizedSigner:   receiverAuthorizer,
-		FeePayer:           feePayer,
-		TokenProgram:       tokenProgram,
-		Deposit:            maxAmount,
-		Blockhash:          blockhash,
-		OpenSlot:           openSlot,
-		GracePeriod:        channelConfig.WithdrawDelay,
-		Recipients:         channelConfig.Splits,
-		Memo:               paymentchannels.ResolveUptoSvmMemo(requirements.Extra),
-		TransactionVersion: transactionVersion,
+		Payer:                         c.signer.Address(),
+		Payee:                         feePayer,
+		Mint:                          mint,
+		AuthorizedSigner:              receiverAuthorizer,
+		FeePayer:                      feePayer,
+		TokenProgram:                  tokenProgram,
+		Deposit:                       maxAmount,
+		Blockhash:                     blockhash,
+		OpenSlot:                      openSlot,
+		GracePeriod:                   channelConfig.WithdrawDelay,
+		Recipients:                    channelConfig.Splits,
+		Memo:                          paymentchannels.ResolveUptoSvmMemo(requirements.Extra),
+		ComputeUnitPriceMicroLamports: &computeUnitPrice,
+		TransactionVersion:            transactionVersion,
 	})
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToBuildOpen+": %w", err)

@@ -230,7 +230,7 @@ func (m *BatchSettlementChannelManager) Claim(ctx context.Context, opts *ClaimOp
 // Settle transfers claimed funds to the receiver via a `settle(receiver, token)` call.
 func (m *BatchSettlementChannelManager) Settle(ctx context.Context) (*SettleResult, error) {
 	payload := m.buildSettlePaymentPayloadMap()
-	resp, err := m.facilitatorSettle(ctx, payload)
+	resp, err := m.facilitatorSettle(ctx, payload, "")
 	if err != nil {
 		return nil, err
 	}
@@ -960,7 +960,7 @@ func (m *BatchSettlementChannelManager) submitClaim(ctx context.Context, claims 
 		}
 		claim.ClaimAuthorizerSignature = evm.BytesToHex(sig)
 	}
-	resp, err := m.facilitatorSettle(ctx, claim.ToMap())
+	resp, err := m.facilitatorSettle(ctx, claim.ToMap(), "")
 	if err != nil {
 		var settleErr *x402.SettleError
 		if errors.As(err, &settleErr) && settleErr.ErrorReason != "" {
@@ -1071,7 +1071,7 @@ func (m *BatchSettlementChannelManager) refundChannel(ctx context.Context, targe
 		}
 	}
 
-	resp, err := m.facilitatorSettle(ctx, refund.ToMap())
+	resp, err := m.facilitatorSettle(ctx, refund.ToMap(), target.ChannelConfig.ReceiverAuthorizer)
 	if err != nil {
 		return nil, fmt.Errorf("refund settle for %s: %w", normalizedId, err)
 	}
@@ -1159,16 +1159,17 @@ func (m *BatchSettlementChannelManager) buildSettlePaymentPayloadMap() map[strin
 
 // facilitatorSettle marshals the (payload, requirements) pair this manager uses
 // for its claim/settle/refund calls and forwards them to the facilitator.
-func (m *BatchSettlementChannelManager) facilitatorSettle(ctx context.Context, payloadMap map[string]interface{}) (*x402.SettleResponse, error) {
+func (m *BatchSettlementChannelManager) facilitatorSettle(ctx context.Context, payloadMap map[string]interface{}, receiverAuthorizer string) (*x402.SettleResponse, error) {
+	requirements := m.requirementsMap(receiverAuthorizer)
 	payloadBytes, err := json.Marshal(map[string]interface{}{
 		"x402Version": 2,
 		"payload":     payloadMap,
-		"accepted":    m.requirementsMap(),
+		"accepted":    requirements,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal payload: %w", err)
 	}
-	requirementsBytes, err := json.Marshal(m.requirementsMap())
+	requirementsBytes, err := json.Marshal(requirements)
 	if err != nil {
 		return nil, fmt.Errorf("marshal requirements: %w", err)
 	}
@@ -1177,7 +1178,11 @@ func (m *BatchSettlementChannelManager) facilitatorSettle(ctx context.Context, p
 
 // requirementsMap returns the minimal PaymentRequirements shape used for the
 // manager's own facilitator calls.
-func (m *BatchSettlementChannelManager) requirementsMap() map[string]interface{} {
+func (m *BatchSettlementChannelManager) requirementsMap(receiverAuthorizer string) map[string]interface{} {
+	extra := map[string]interface{}{}
+	if receiverAuthorizer != "" {
+		extra["receiverAuthorizer"] = receiverAuthorizer
+	}
 	return map[string]interface{}{
 		"scheme":            batchsettlement.SchemeBatched,
 		"network":           string(m.network),
@@ -1185,6 +1190,6 @@ func (m *BatchSettlementChannelManager) requirementsMap() map[string]interface{}
 		"amount":            "0",
 		"payTo":             m.receiver,
 		"maxTimeoutSeconds": 0,
-		"extra":             map[string]interface{}{},
+		"extra":             extra,
 	}
 }

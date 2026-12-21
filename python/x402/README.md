@@ -90,7 +90,7 @@ from x402 import x402ResourceServer, ResourceConfig
 from x402.http import HTTPFacilitatorClient
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 
-facilitator = HTTPFacilitatorClient(url="https://x402.org/facilitator")
+facilitator = HTTPFacilitatorClient({"url": "https://x402.org/facilitator"})
 server = x402ResourceServer(facilitator)
 server.register("eip155:*", ExactEvmServerScheme())
 server.initialize()
@@ -115,7 +115,7 @@ from x402 import x402ResourceServerSync, ResourceConfig
 from x402.http import HTTPFacilitatorClientSync
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 
-facilitator = HTTPFacilitatorClientSync(url="https://x402.org/facilitator")
+facilitator = HTTPFacilitatorClientSync({"url": "https://x402.org/facilitator"})
 server = x402ResourceServerSync(facilitator)
 server.register("eip155:*", ExactEvmServerScheme())
 server.initialize()
@@ -125,6 +125,8 @@ result = server.verify_payment(payload, requirements[0])
 
 ### Facilitator (Async)
 
+In both facilitator examples, `facilitator_signer` is an instance implementing `FacilitatorEvmSigner`, such as `FacilitatorWeb3Signer`.
+
 ```python
 from x402 import x402Facilitator
 from x402.mechanisms.evm.exact import ExactEvmFacilitatorScheme
@@ -132,7 +134,7 @@ from x402.mechanisms.evm.exact import ExactEvmFacilitatorScheme
 facilitator = x402Facilitator()
 facilitator.register(
     ["eip155:8453", "eip155:84532"],
-    ExactEvmFacilitatorScheme(wallet=wallet),
+    ExactEvmFacilitatorScheme(signer=facilitator_signer),
 )
 
 result = await facilitator.verify(payload, requirements)
@@ -149,7 +151,7 @@ from x402.mechanisms.evm.exact import ExactEvmFacilitatorScheme
 facilitator = x402FacilitatorSync()
 facilitator.register(
     ["eip155:8453", "eip155:84532"],
-    ExactEvmFacilitatorScheme(wallet=wallet),
+    ExactEvmFacilitatorScheme(signer=facilitator_signer),
 )
 
 result = facilitator.verify(payload, requirements)
@@ -266,6 +268,38 @@ client.on_before_payment_creation(before_payment)
 client.on_after_payment_creation(after_payment)
 client.on_payment_creation_failure(on_failure)
 ```
+
+When a before hook returns `AbortResult` or raises, the failure hooks also run so they can clean up. In that case the rejection stands: every failure hook is called, a `RecoveredPayloadResult` is not used, and an exception from a failure hook does not replace the rejection. Failures after the before hooks keep normal recovery.
+
+`ctx.call` identifies one `create_payment_payload` call. The before, after and failure hooks of that call receive the same object, and every call gets its own, also when concurrent calls use the same requirements. Use it as a dictionary key to correlate state across hooks:
+
+```python
+from weakref import WeakKeyDictionary
+
+reservations = WeakKeyDictionary()
+
+
+def reserve(ctx):
+    reservations[ctx.call] = budget.reserve(ctx.selected_requirements)
+
+
+def commit(ctx):
+    reservations.pop(ctx.call).commit()
+
+
+def release(ctx):
+    # Also runs when a later before hook aborts or raises.
+    reservation = reservations.pop(ctx.call, None)
+    if reservation is not None:
+        reservation.release()
+
+
+client.on_before_payment_creation(reserve)
+client.on_after_payment_creation(commit)
+client.on_payment_creation_failure(release)
+```
+
+The first failure hook that recovers ends the failure hooks, so register a hook that releases state before hooks that recover.
 
 ### Server Hooks
 

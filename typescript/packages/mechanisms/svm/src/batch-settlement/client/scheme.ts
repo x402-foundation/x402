@@ -14,15 +14,17 @@ import { buildTopUpPaymentChannelTransaction, parseU64 } from "../../payment-cha
 import { requireTokenProgramHint } from "../../payment-channels/requirements";
 import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment-channels/voucher";
 import { discoverChannelsByPayer, type ProgramAccountScan } from "../../payment-channels/discovery";
+import { getChannelDistributionHash } from "../../payment-channels/facilitator";
 import { ChannelStatus } from "../../payment-channels/generated/types/channelStatus";
 import type { ClientSvmConfig } from "../../signer";
+import { clientComputeUnitPrice } from "../../transactionV1";
 import {
   createRpcClient,
   resolveBlockhash,
   resolveOpenSlot,
   resolveTransactionVersion,
 } from "../../utils";
-import { MAX_WITHDRAW_DELAY, MIN_WITHDRAW_DELAY } from "../constants";
+import { FULL_SPLIT_BPS, MAX_WITHDRAW_DELAY, MIN_WITHDRAW_DELAY } from "../constants";
 import { BatchError } from "../errors";
 import { checkCorrectiveState } from "./corrective";
 import {
@@ -131,6 +133,11 @@ export interface BatchSvmClientConfig extends ClientSvmConfig {
    * accept instead when one is offered. Omit to never enter server mode.
    */
   serverSignedChannelsPolicy?: BatchServerSignedChannelsPolicy | undefined;
+  /**
+   * Microlamports per compute unit on `open` and `top_up` transactions this client builds.
+   * Unset keeps the default of 1. `0` omits the price. `request_close` carries no price.
+   */
+  computeUnitPriceMicroLamports?: number;
 }
 
 export class BatchSvmScheme implements SchemeNetworkClient {
@@ -276,6 +283,9 @@ export class BatchSvmScheme implements SchemeNetworkClient {
         amount: topUpAmount,
         blockhash,
         channelId: existing.tracker.channelId,
+        computeUnitPriceMicroLamports: clientComputeUnitPrice(
+          this.config.computeUnitPriceMicroLamports,
+        ),
         feePayer: terms.feePayer,
         memo: terms.memo,
         mint: requirements.asset,
@@ -344,6 +354,9 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     const built = await buildDepositPayload({
       transactionVersion,
       blockhash,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config.computeUnitPriceMicroLamports,
+      ),
       depositAmount: deposit,
       feePayer: terms.feePayer,
       firstCharge: charge,
@@ -585,6 +598,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
       return undefined;
     }
     const salt = this.salt();
+    // A facilitator can sponsor channels for many payees, so only a channel
+    // that pays this route's payTo is reusable.
+    const distributionHash = getChannelDistributionHash([
+      { bps: FULL_SPLIT_BPS, recipient: requirements.payTo },
+    ]);
     const usable = found.filter(
       candidate =>
         candidate.channel.status === ChannelStatus.Open &&
@@ -593,7 +611,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
         candidate.channel.mint === requirements.asset &&
         candidate.channel.authorizedSigner === (terms.operator ?? this.signer.address) &&
         candidate.channel.gracePeriod === terms.withdrawDelay &&
-        candidate.channel.salt === salt,
+        candidate.channel.salt === salt &&
+        candidate.channel.distributionHash.length === distributionHash.length &&
+        candidate.channel.distributionHash.every(
+          (value, index) => value === distributionHash[index],
+        ),
     );
     // Prefer the newest, so a channel opened after an earlier one was drained
     // wins.

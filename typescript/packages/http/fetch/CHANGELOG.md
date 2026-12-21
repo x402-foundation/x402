@@ -1,5 +1,17 @@
 # @x402/fetch Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [efa5609](https://github.com/x402-foundation/x402/commit/efa5609): Reject already-attempted requests before signing a payment, so no authorization is created or spend hook fired for a request that will be refused. ([#4093](https://github.com/x402-foundation/x402/pull/4093)) - Thanks [@nirajvora](https://github.com/nirajvora)!
+- [5ebf80f](https://github.com/x402-foundation/x402/commit/5ebf80f): Removed the response-only Access-Control-Expose-Headers header automatically added to payment retry requests, avoiding unnecessary CORS preflight failures in browsers. Servers remain responsible for exposing payment response headers. ([#3478](https://github.com/x402-foundation/x402/pull/3478)) - Thanks [@sunruize93-cmyk](https://github.com/sunruize93-cmyk)!
+
 ## 2.33.0
 
 ### Minor Changes

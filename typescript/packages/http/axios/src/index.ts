@@ -271,11 +271,13 @@ export function wrapAxiosWithPayment(
         try {
           paymentPayload = await client.createPaymentPayload(paymentRequired);
         } catch (paymentError) {
-          return Promise.reject(
-            new Error(
-              `Failed to create payment payload: ${paymentError instanceof Error ? paymentError.message : "Unknown error"}`,
-            ),
-          );
+          let detail = "Unknown error";
+          if (paymentError instanceof Error) {
+            detail = paymentError.message.trim()
+              ? paymentError.message
+              : paymentError.name.trim() || "Error";
+          }
+          return Promise.reject(new Error(`Failed to create payment payload: ${detail}`));
         }
 
         // Encode payment header

@@ -37,9 +37,8 @@ import { getEvmChainId } from "../../utils";
  */
 export interface AuthCaptureClientOptions {
   /**
-   * Longest window, in seconds from now, the client will accept for the server-announced
-   * `extra.captureDeadline`. Requirements beyond it are rejected before anything is signed.
-   * Must be a positive integer.
+   * Longest `extra.captureDeadline` window, in seconds from now, that the client will sign.
+   * A longer window is rejected before signing. Must be a positive integer.
    *
    * @default DEFAULT_MAX_CAPTURE_WINDOW_SECONDS (7 days)
    */

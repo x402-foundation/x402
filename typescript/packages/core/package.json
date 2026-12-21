@@ -1,9 +1,37 @@
 {
   "name": "@x402/core",
-  "version": "2.33.0",
+  "version": "2.34.0",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/cjs/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "client": [
+        "./dist/cjs/client/index.d.ts"
+      ],
+      "facilitator": [
+        "./dist/cjs/facilitator/index.d.ts"
+      ],
+      "http": [
+        "./dist/cjs/http/index.d.ts"
+      ],
+      "server": [
+        "./dist/cjs/server/index.d.ts"
+      ],
+      "types": [
+        "./dist/cjs/types/index.d.ts"
+      ],
+      "types/v1": [
+        "./dist/cjs/types/v1/index.d.ts"
+      ],
+      "utils": [
+        "./dist/cjs/utils/index.d.ts"
+      ],
+      "schemas": [
+        "./dist/cjs/schemas/index.d.ts"
+      ]
+    }
+  },
   "scripts": {
     "start": "tsx --env-file=.env index.ts",
     "build": "tsup && node ../../scripts/mirror-cjs-dts.mjs",
@@ -34,7 +62,7 @@
     "eslint-plugin-sonarjs": "^3.0.7",
     "prettier": "3.5.2",
     "tsup": "^8.4.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3",
     "vite": "^6.4.6",
     "vite-tsconfig-paths": "^5.1.4",

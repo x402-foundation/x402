@@ -139,12 +139,13 @@ export function wrapFetchWithPayment(
     try {
       paymentPayload = await client.createPaymentPayload(paymentRequired);
     } catch (error) {
-      throw Object.assign(
-        new Error(
-          `Failed to create payment payload: ${error instanceof Error ? error.message : "Unknown error"}`,
-        ),
-        { cause: error },
-      );
+      let detail = "Unknown error";
+      if (error instanceof Error) {
+        detail = error.message.trim() ? error.message : error.name.trim() || "Error";
+      }
+      throw Object.assign(new Error(`Failed to create payment payload: ${detail}`), {
+        cause: error,
+      });
     }
 
     // Encode payment header

@@ -17,20 +17,23 @@ import (
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/facilitator"
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 // fakeFacilitator records Settle/Verify calls and returns canned responses.
 type fakeFacilitator struct {
-	mu             sync.Mutex
-	settleCalls    int
-	settlePayloads []map[string]interface{}
-	settleResp     *x402.SettleResponse
-	settleErr      error
-	settleErrAt    map[int]error // fails the Nth (1-indexed) Settle call
-	settleFn       func(payload map[string]interface{}) *x402.SettleResponse
-	verifyCalls    int
-	verifyResp     *x402.VerifyResponse
-	verifyErr      error
+	mu                 sync.Mutex
+	settleCalls        int
+	settlePayloads     []map[string]interface{}
+	settleRequirements []map[string]interface{}
+	settleAccepted     []map[string]interface{}
+	settleResp         *x402.SettleResponse
+	settleErr          error
+	settleErrAt        map[int]error // fails the Nth (1-indexed) Settle call
+	settleFn           func(payload map[string]interface{}) *x402.SettleResponse
+	verifyCalls        int
+	verifyResp         *x402.VerifyResponse
+	verifyErr          error
 }
 
 func (f *fakeFacilitator) Verify(_ context.Context, _ []byte, _ []byte) (*x402.VerifyResponse, error) {
@@ -43,7 +46,7 @@ func (f *fakeFacilitator) Verify(_ context.Context, _ []byte, _ []byte) (*x402.V
 	return &x402.VerifyResponse{IsValid: true}, f.verifyErr
 }
 
-func (f *fakeFacilitator) Settle(_ context.Context, payloadBytes []byte, _ []byte) (*x402.SettleResponse, error) {
+func (f *fakeFacilitator) Settle(_ context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settleCalls++
@@ -54,6 +57,13 @@ func (f *fakeFacilitator) Settle(_ context.Context, payloadBytes []byte, _ []byt
 			f.settlePayloads = append(f.settlePayloads, p)
 			payload = p
 		}
+		if accepted, ok := env["accepted"].(map[string]interface{}); ok {
+			f.settleAccepted = append(f.settleAccepted, accepted)
+		}
+	}
+	var requirements map[string]interface{}
+	if json.Unmarshal(requirementsBytes, &requirements) == nil {
+		f.settleRequirements = append(f.settleRequirements, requirements)
 	}
 	if f.settleFn != nil {
 		return f.settleFn(payload), nil
@@ -639,6 +649,56 @@ func TestRefund_SuccessDeletesSession(t *testing.T) {
 	// Session should be deleted.
 	if got, _ := s.GetSession(testChA); got != nil {
 		t.Fatalf("expected session deleted, got %+v", got)
+	}
+}
+
+func TestRefund_RequirementsIncludeReceiverAuthorizerForDelegatedSigning(t *testing.T) {
+	cfg := testConfig()
+	cfg.ReceiverAuthorizer = "0x4444444444444444444444444444444444444444"
+	id, err := batchsettlement.ComputeChannelId(cfg, "eip155:8453")
+	if err != nil {
+		t.Fatalf("ComputeChannelId: %v", err)
+	}
+	s := NewBatchSettlementEvmScheme(cfg.Receiver, nil)
+	sess := sampleSession(id, "100")
+	sess.ChannelConfig = cfg
+	sess.Balance = "500"
+	sess.ChargedCumulativeAmount = "100"
+	seedSession(t, s, id, sess)
+
+	f := &fakeFacilitator{}
+	m := NewBatchSettlementChannelManager(ChannelManagerConfig{
+		Scheme:      s,
+		Facilitator: f,
+		Receiver:    cfg.Receiver,
+		Token:       cfg.Token,
+		Network:     "eip155:8453",
+	})
+	results, err := m.Refund(context.Background(), []string{id})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(results) != 1 || len(f.settleRequirements) != 1 || len(f.settleAccepted) != 1 {
+		t.Fatalf("results=%+v requirements=%d accepted=%d", results, len(f.settleRequirements), len(f.settleAccepted))
+	}
+	if _, signed := f.settlePayloads[0]["refundAuthorizerSignature"]; signed {
+		t.Fatal("delegated refund must not carry a local authorizer signature")
+	}
+	reqExtra, _ := f.settleRequirements[0]["extra"].(map[string]interface{})
+	acceptedExtra, _ := f.settleAccepted[0]["extra"].(map[string]interface{})
+	if reqExtra["receiverAuthorizer"] != cfg.ReceiverAuthorizer || acceptedExtra["receiverAuthorizer"] != cfg.ReceiverAuthorizer {
+		t.Fatalf("requirements extra=%v accepted extra=%v", reqExtra, acceptedExtra)
+	}
+	recorded := types.PaymentRequirements{
+		Scheme:  batchsettlement.SchemeBatched,
+		Network: "eip155:8453",
+		Asset:   cfg.Token,
+		Amount:  "0",
+		PayTo:   cfg.Receiver,
+		Extra:   reqExtra,
+	}
+	if got := batchsettlement.ValidateChannelConfig(cfg, id, recorded); got != "" {
+		t.Fatalf("ValidateChannelConfig: %s", got)
 	}
 }
 

@@ -1,10 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"strconv"
 	"testing"
 
+	bin "github.com/gagliardetto/binary"
 	solana "github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/require"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/svm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels/generated"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
 
@@ -31,6 +35,7 @@ func TestBatchClientLifecycle(t *testing.T) {
 	t.Run("falls back from malformed minDeposit and validates depositMultiplier", testMalformedMinDeposit)
 	t.Run("rejects a required deposit above the spend-derived ceiling", testDepositCeiling)
 	t.Run("treats empty and failed discovery scans as cache misses", testEmptyDiscovery)
+	t.Run("discovers only a channel that pays the route's payTo", testDiscoversOnlyRoutePayTo)
 	t.Run("adopts a discovered channel before allocating a voucher", testAdoptDiscovered)
 	t.Run("preserves the spend-derived deposit ceiling after channel discovery", testDiscoveryCeiling)
 	t.Run("restores confirmed state after a failed request", testRestoreAfterFailure)
@@ -264,6 +269,70 @@ func testEmptyDiscovery(t *testing.T) {
 	h.rpc.programAccountsErr = true
 	h.rpc.mu.Unlock()
 	found, err = scheme.discoverChannel(context.Background(), req, terms)
+	require.NoError(t, err)
+	require.Nil(t, found)
+}
+
+func testDiscoversOnlyRoutePayTo(t *testing.T) {
+	h := newHarness(t)
+	mint := solana.MustPublicKeyFromBase58(testMint)
+	account := func(recipient string, openSlot uint64) (solana.PublicKey, map[string]any) {
+		hash, err := paymentchannels.GetChannelDistributionHash([]paymentchannels.Split{{
+			Recipient: recipient,
+			BPS:       batchsettlement.FullSplitBPS,
+		}})
+		require.NoError(t, err)
+		payer := h.payer.Address()
+		pubkey, err := paymentchannels.FindChannelPDA(payer, h.feePayer, mint, payer, 0, openSlot)
+		require.NoError(t, err)
+		channel := generated.Channel{
+			Discriminator:    uint8(generated.AccountDiscriminator_Channel),
+			Version:          1,
+			Status:           uint8(generated.ChannelStatus_Open),
+			Deposit:          10_000,
+			GracePeriod:      900,
+			DistributionHash: hash,
+			Payer:            payer,
+			Payee:            h.feePayer,
+			AuthorizedSigner: payer,
+			Mint:             mint,
+			RentPayer:        h.feePayer,
+			OpenSlot:         openSlot,
+		}
+		buf := new(bytes.Buffer)
+		require.NoError(t, channel.MarshalWithEncoder(bin.NewBorshEncoder(buf)))
+		return pubkey, map[string]any{
+			"pubkey": pubkey.String(),
+			"account": map[string]any{
+				"data":       []any{base64.StdEncoding.EncodeToString(buf.Bytes()), "base64"},
+				"executable": false,
+				"lamports":   2_000_000,
+				"owner":      paymentchannels.ProgramID.String(),
+				"rentEpoch":  0,
+				"space":      buf.Len(),
+			},
+		}
+	}
+	req := h.requirements("", nil)
+	ownID, ownAccount := account(req.PayTo, 500)
+	// Newer, so it would win the openSlot ordering if payTo were not checked.
+	_, otherAccount := account(newKey(t).Address().String(), 600)
+	h.rpc.mu.Lock()
+	h.rpc.programAccounts = []any{ownAccount, otherAccount}
+	h.rpc.mu.Unlock()
+
+	scheme := h.scheme(t, &BatchSvmClientConfig{DiscoverChannels: nil})
+	scheme.config.DiscoverChannels = nil
+	terms, err := scheme.resolveTerms(context.Background(), req)
+	require.NoError(t, err)
+	found, err := scheme.discoverChannel(context.Background(), req, terms)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.Equal(t, ownID.String(), found.tracker.ChannelID)
+
+	elsewhere := h.requirements("", nil)
+	elsewhere.PayTo = newKey(t).Address().String()
+	found, err = scheme.discoverChannel(context.Background(), elsewhere, terms)
 	require.NoError(t, err)
 	require.Nil(t, found)
 }

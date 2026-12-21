@@ -1,5 +1,19 @@
 # @x402/svm Changelog
 
+## 2.34.0
+
+### Minor Changes
+
+- [19b059c](https://github.com/x402-foundation/x402/commit/19b059c): SVM batch-settlement facilitator `BatchSvmFacilitatorConfig.computeUnitPriceMicroLamports` sets the compute-unit price of the claim, settle, seal, refund, and rent-cleanup transactions the facilitator builds itself, as the upto facilitator does: the total priority fee on version 1 and `SetComputeUnitPrice` on version 0. `createRentCleanupManager` inherits it, and `BatchSvmRentCleanupManagerConfig` accepts it. `0` omits the price. Unset keeps `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` and does not throw when that default is above `maxPriorityFeeMicroLamports`. An explicit price must be a safe integer in `[0, ceiling]`. The ceiling is `maxPriorityFeeMicroLamports` when that is set and below 5,000,000, and 5,000,000 otherwise. A set `maxPriorityFeeMicroLamports` must be a safe integer >= 0. Unchanged on the wire. ([#4645](https://github.com/x402-foundation/x402/pull/4645)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- [66483ed](https://github.com/x402-foundation/x402/commit/66483ed): Enforce `delegatedReceiverAuth` caller-identity binding checks in `BatchSvmScheme` during `verify` (`deposit`, `voucher`, `authorization`, and `refund`) and `settle` (top-up `deposit`, open replay, and `claim`), adding `"verify"` and `"claim"` to `BatchDelegatedSettleStep` and exporting `BatchDelegatedSettleStep` from `@x402/svm/batch-settlement/facilitator`. Self-managed channels without an existing binding continue to work while conflicting bindings and unbound delegated channels fail closed with `invalid_batch_settlement_svm_delegated_unauthenticated`. Wire format is unchanged. ([#4636](https://github.com/x402-foundation/x402/pull/4636)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent)!
+- [eed25a0](https://github.com/x402-foundation/x402/commit/eed25a0): SVM clients take a compute-unit price. `ClientSvmConfig.computeUnitPriceMicroLamports` sets it on exact payments and upto channel opens, and `BatchSvmClientConfig` uses the same option for `open` and `top_up` (`request_close` carries no price). `registerExactSvmScheme` forwards that price, along with `rpcUrl` and `transactionVersions`, and `buildBatchTopUpPayload` accepts the same price. Unset keeps 1 microlamport per compute unit. `0` pays no priority fee. An exact version-0 payment still includes `SetComputeUnitPrice(0)`; an upto open and a batch open or top_up omit it. ([#4646](https://github.com/x402-foundation/x402/pull/4646)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [66483ed](https://github.com/x402-foundation/x402/commit/66483ed): Verify the channel's `channelStorage` caller-identity binding before reconciling a cached pending deposit or claim in `UptoSvmScheme`, and include `channelId` in the pending deposit store key. Unauthorized callers (including mismatched delegated identities, non-delegated downgrade requests, and unbound or forged `voucherSignature` claims on delegated channels) now fail closed with `invalid_upto_svm_delegated_settle_unauthenticated` without evicting the owner's pending entry, while bound owners can still reconcile an already-broadcast pending claim past `expiresAt`. ([#4636](https://github.com/x402-foundation/x402/pull/4636)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent)!
+
 ## 2.33.0
 
 ### Minor Changes
