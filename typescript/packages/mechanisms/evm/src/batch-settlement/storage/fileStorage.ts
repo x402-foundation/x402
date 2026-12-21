@@ -110,9 +110,7 @@ export class FileChannelStorage<T extends Channel = Channel>
   ): Promise<ChannelUpdateResult<T>> {
     const lockPath = this.filePath(channelId) + ".lock";
     await mkdir(dirname(lockPath), { recursive: true });
-    const lockHandle = await acquireExclusiveFile(lockPath);
-
-    try {
+    return runExclusive(lockPath, async () => {
       const path = this.filePath(channelId);
       const current = await readJsonFile<T>(path);
 
@@ -133,9 +131,7 @@ export class FileChannelStorage<T extends Channel = Channel>
 
       await writeJsonAtomic(path, next);
       return { channel: next, status: "updated" };
-    } finally {
-      await releaseChannelLock(lockPath, lockHandle);
-    }
+    });
   }
 
   /**
@@ -258,12 +254,7 @@ export class FileChannelStorage<T extends Channel = Channel>
   private async withHoldLock<R>(channelId: string, fn: () => Promise<R>): Promise<R> {
     const lockPath = this.holdPath(channelId) + ".lock";
     await mkdir(dirname(lockPath), { recursive: true });
-    const lockHandle = await acquireExclusiveFile(lockPath);
-    try {
-      return await fn();
-    } finally {
-      await releaseChannelLock(lockPath, lockHandle);
-    }
+    return runExclusive(lockPath, fn);
   }
 }
 
@@ -273,9 +264,11 @@ export class FileChannelStorage<T extends Channel = Channel>
  * The marker holds JSON `{ pid, token, createdAt }`. A contended marker is
  * removed only under `{lockPath}.recover` and only when its owner is provably
  * gone (dead PID) or when a legacy/unreadable marker is older than `staleMs`.
- * A live owner is never stolen: slow writers keep the lock and contenders fail
- * with `contended` after `maxAttempts`. Stale recovery markers are recovered
- * the same way so a crash during recovery cannot pin the lock forever.
+ * Recheck, unlink, and the replacement create all run under that recovery lock.
+ * A missing marker is left alone. A live owner is never stolen: slow writers
+ * keep the lock and contenders fail with `contended` after `maxAttempts`.
+ * Stale recovery markers are recovered the same way so a crash during recovery
+ * cannot pin the lock forever.
  *
  * @param lockPath - Absolute path for the lock file (created with `O_EXCL`).
  * @param options - Attempt, retry, and stale-mtime bounds.
@@ -292,27 +285,23 @@ export async function acquireExclusiveFile(
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const handle = await open(
-        lockPath,
-        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-      );
-      const token = randomUUID();
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
-        await handle.sync();
-      } catch {
-        // Best effort: the O_EXCL marker already serializes writers even if the
-        // owner payload cannot be persisted; steal decisions fall back to mtime.
-      }
-      const info = await handle.stat();
-      heldFileLocks.set(handle, { token, ino: info.ino, dev: info.dev });
-      return handle;
+      return await createExclusiveLock(lockPath);
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
         throw err;
       }
+      if (!(await lockExists(lockPath))) {
+        continue;
+      }
       if (await isStaleLock(lockPath, staleMs)) {
-        await recoverStaleLock(lockPath, { maxAttempts, retryIntervalMs, staleMs });
+        const recovered = await recoverStaleLock(lockPath, {
+          maxAttempts,
+          retryIntervalMs,
+          staleMs,
+        });
+        if (recovered) {
+          return recovered;
+        }
         continue;
       }
       await new Promise(resolve => setTimeout(resolve, retryIntervalMs));
@@ -322,71 +311,117 @@ export async function acquireExclusiveFile(
 }
 
 /**
- * Removes a stale lock marker while holding the matching recovery lock.
+ * Creates `lockPath` with `O_EXCL` and records this holder in {@link heldFileLocks}.
  *
- * Rechecks staleness after the recovery lock is held so a contender cannot
- * unlink a marker another process created after the first stale verdict.
+ * @param lockPath - Absolute path for the lock file.
+ * @returns Writable file handle for the lock file.
+ */
+async function createExclusiveLock(lockPath: string): Promise<FileHandle> {
+  const handle = await open(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
+  const token = randomUUID();
+  try {
+    await handle.writeFile(JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
+    await handle.sync();
+  } catch {
+    // Best effort: the O_EXCL marker already serializes writers even if the
+    // owner payload cannot be persisted; steal decisions fall back to mtime.
+  }
+  const info = await handle.stat();
+  heldFileLocks.set(handle, { token, ino: info.ino, dev: info.dev });
+  return handle;
+}
+
+/**
+ * Runs `fn` while holding `lockPath` and always releases this holder's marker.
+ *
+ * A release failure is thrown only when `fn` succeeded, so cleanup cannot mask
+ * the body error.
+ *
+ * @param lockPath - Absolute path for the lock file.
+ * @param fn - Work to run under the lock.
+ * @param options - Attempt, retry, and stale-mtime bounds.
+ * @returns The work result.
+ */
+async function runExclusive<R>(
+  lockPath: string,
+  fn: () => Promise<R>,
+  options: AcquireExclusiveFileOptions = {},
+): Promise<R> {
+  const handle = await acquireExclusiveFile(lockPath, options);
+  let outcome: { ok: true; value: R } | { ok: false; error: unknown };
+  try {
+    outcome = { ok: true, value: await fn() };
+  } catch (error: unknown) {
+    outcome = { ok: false, error };
+  }
+  try {
+    await releaseOwnedLock(lockPath, handle);
+  } catch (releaseError: unknown) {
+    if (outcome.ok) {
+      throw releaseError;
+    }
+  }
+  if (!outcome.ok) {
+    throw outcome.error;
+  }
+  return outcome.value;
+}
+
+/**
+ * Replaces a stale lock marker while holding `{lockPath}.recover`.
+ *
+ * Rechecks the marker after the recovery lock is held. A missing marker is not
+ * unlinked. A still-stale marker is removed, then this caller creates the
+ * replacement before releasing the recovery lock.
  *
  * @param lockPath - Absolute path for the lock file.
  * @param options - Attempt, retry, and stale-mtime bounds for the recovery lock.
- * @returns Resolves after the recovery attempt finishes.
+ * @returns The new lock handle, or `undefined` when another holder won the create.
  */
 async function recoverStaleLock(
   lockPath: string,
   options: AcquireExclusiveFileOptions,
-): Promise<void> {
-  await withRecoveryLock(lockPath, options, async () => {
-    if (!(await isStaleLock(lockPath, options.staleMs ?? FILE_LOCK_STALE_MS))) {
-      return;
-    }
-    try {
-      await unlink(lockPath);
-    } catch (err: unknown) {
-      if (!isNodeEnoent(err)) throw err;
-    }
-  });
+): Promise<FileHandle | undefined> {
+  return runExclusive(
+    `${lockPath}${FILE_LOCK_RECOVER_SUFFIX}`,
+    async () => {
+      const staleMs = options.staleMs ?? FILE_LOCK_STALE_MS;
+      const exists = await lockExists(lockPath);
+      if (exists && !(await isStaleLock(lockPath, staleMs))) {
+        return undefined;
+      }
+      if (exists) {
+        try {
+          await unlink(lockPath);
+        } catch (err: unknown) {
+          if (!isNodeEnoent(err)) throw err;
+        }
+      }
+      try {
+        return await createExclusiveLock(lockPath);
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+          return undefined;
+        }
+        throw err;
+      }
+    },
+    options,
+  );
 }
 
 /**
- * Runs `fn` while holding `{lockPath}.recover`.
- *
- * @param lockPath - Absolute path for the lock file being recovered or released.
- * @param options - Attempt, retry, and stale-mtime bounds for the recovery lock.
- * @param fn - Work to run under the recovery lock.
- * @returns The work result.
- */
-async function withRecoveryLock<R>(
-  lockPath: string,
-  options: AcquireExclusiveFileOptions,
-  fn: () => Promise<R>,
-): Promise<R> {
-  const recoverPath = `${lockPath}${FILE_LOCK_RECOVER_SUFFIX}`;
-  const recoverHandle = await acquireExclusiveFile(recoverPath, options);
-  try {
-    return await fn();
-  } finally {
-    await releaseOwnedLock(recoverPath, recoverHandle);
-  }
-}
-
-/**
- * Releases a channel lock only when the marker still belongs to this holder.
- *
- * Serializes the ownership check with stale recovery so a displaced holder
- * cannot unlink a successor's live marker.
+ * Returns whether `lockPath` currently exists.
  *
  * @param lockPath - Absolute path for the lock file.
- * @param handle - Handle returned by {@link acquireExclusiveFile}.
- * @returns Resolves after the handle is closed and an owned marker is removed.
+ * @returns Whether the marker is present.
  */
-async function releaseChannelLock(lockPath: string, handle: FileHandle): Promise<void> {
+async function lockExists(lockPath: string): Promise<boolean> {
   try {
-    await withRecoveryLock(lockPath, {}, async () => {
-      await releaseOwnedLock(lockPath, handle);
-    });
+    await stat(lockPath);
+    return true;
   } catch (err: unknown) {
-    heldFileLocks.delete(handle);
-    await handle.close().catch(() => {});
+    if (isNodeEnoent(err)) return false;
     throw err;
   }
 }
@@ -447,10 +482,10 @@ async function unlinkLockIfOwned(lockPath: string, held: HeldFileLock): Promise<
 /**
  * Returns whether `lockPath` may be unlinked and retried.
  *
- * A marker with a readable owner is stale only when its PID is provably gone.
- * Legacy or unreadable markers (empty file from an older SDK, partial write
- * after a crash) fall back to mtime age so crash debris cannot pin the channel
- * forever.
+ * A missing marker is not stale. A marker with a readable owner is stale only
+ * when its PID is provably gone. Legacy or unreadable markers (empty file from
+ * an older SDK, partial write after a crash) fall back to mtime age so crash
+ * debris cannot pin the channel forever.
  *
  * @param lockPath - Absolute path for the lock file.
  * @param staleMs - Age after which a legacy marker is treated as crash debris.
@@ -461,14 +496,14 @@ async function isStaleLock(lockPath: string, staleMs: number): Promise<boolean> 
   try {
     mtimeMs = (await stat(lockPath)).mtimeMs;
   } catch (err: unknown) {
-    if (isNodeEnoent(err)) return true;
+    if (isNodeEnoent(err)) return false;
     throw err;
   }
   let raw = "";
   try {
     raw = await readFile(lockPath, "utf8");
   } catch (err: unknown) {
-    if (isNodeEnoent(err)) return true;
+    if (isNodeEnoent(err)) return false;
     throw err;
   }
   if (!raw.trim()) {

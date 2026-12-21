@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import fs from "node:fs";
+import fs, { constants } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, rm, unlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -859,6 +859,7 @@ describe("FileChannelStorage", () => {
     await writeFile(`${lockPath}.recover`, deadOwner);
 
     const handle = await acquireExclusiveFile(lockPath, { maxAttempts: 10, retryIntervalMs: 1 });
+    await expect(readFile(`${lockPath}.recover`, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await handle.close();
     await unlink(lockPath).catch(() => {});
   });
@@ -912,6 +913,162 @@ describe("FileChannelStorage", () => {
           await result.value.close();
         }
       }
+    } finally {
+      fs.promises.unlink = originalUnlink;
+      syncBuiltinESMExports();
+      await unlink(lockPath).catch(() => {});
+    }
+  });
+
+  it("does not let a recoverer unlink a live marker created after an empty recheck", async () => {
+    const serverDir = join(root, "server");
+    await mkdir(serverDir, { recursive: true });
+    const lockPath = join(serverDir, "empty-recheck.lock");
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 2147483647, token: "dead-owner", createdAt: Date.now() }),
+    );
+
+    const originalUnlink = fs.promises.unlink.bind(fs.promises);
+    const originalOpen = fs.promises.open.bind(fs.promises);
+    let unlinkCount = 0;
+    let pausedCreate = false;
+    let pausedSecondUnlink = false;
+    const firstUnlinkSeen = deferred<void>();
+    const resumeFirstUnlink = deferred<void>();
+    const createPaused = deferred<void>();
+    const resumeCreate = deferred<void>();
+    const secondUnlinkSeen = deferred<void>();
+    const resumeSecondUnlink = deferred<void>();
+
+    fs.promises.unlink = (async path => {
+      if (String(path) === lockPath) {
+        unlinkCount += 1;
+        if (unlinkCount === 1) {
+          firstUnlinkSeen.resolve();
+          await resumeFirstUnlink.promise;
+        } else if (!pausedSecondUnlink) {
+          pausedSecondUnlink = true;
+          secondUnlinkSeen.resolve();
+          await resumeSecondUnlink.promise;
+        }
+      }
+      return originalUnlink(path);
+    }) as typeof fs.promises.unlink;
+    fs.promises.open = (async (path, flags, mode) => {
+      const missing = await readFile(lockPath, "utf8").then(
+        () => false,
+        () => true,
+      );
+      if (
+        !pausedCreate &&
+        missing &&
+        String(path) === lockPath &&
+        typeof flags === "number" &&
+        (flags & constants.O_EXCL) !== 0
+      ) {
+        pausedCreate = true;
+        createPaused.resolve();
+        await resumeCreate.promise;
+      }
+      return originalOpen(path, flags, mode);
+    }) as typeof fs.promises.open;
+    syncBuiltinESMExports();
+
+    let holders = 0;
+    let maxHolders = 0;
+    const track = async () => {
+      const handle = await acquireExclusiveFile(lockPath, {
+        maxAttempts: 80,
+        retryIntervalMs: 5,
+      });
+      holders += 1;
+      maxHolders = Math.max(maxHolders, holders);
+      return handle;
+    };
+
+    try {
+      const first = track();
+      await firstUnlinkSeen.promise;
+      const second = track();
+      await new Promise(resolve => setTimeout(resolve, 40));
+      resumeFirstUnlink.resolve();
+      await createPaused.promise;
+      const sawSecondUnlink = await Promise.race([
+        secondUnlinkSeen.promise.then(() => true),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 80)),
+      ]);
+      resumeCreate.resolve();
+      if (sawSecondUnlink) {
+        const started = Date.now();
+        while (Date.now() - started < 500) {
+          try {
+            const raw = await readFile(lockPath, "utf8");
+            if (raw.includes(`"pid":${process.pid}`)) break;
+          } catch {
+            // Wait until the paused creator writes a live marker.
+          }
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+      }
+      resumeSecondUnlink.resolve();
+      const settled = await Promise.allSettled([first, second]);
+      expect(maxHolders).toBe(1);
+      expect(settled.filter(result => result.status === "fulfilled")).toHaveLength(1);
+      for (const result of settled) {
+        if (result.status === "fulfilled") {
+          holders -= 1;
+          await result.value.close();
+        }
+      }
+    } finally {
+      resumeFirstUnlink.resolve();
+      resumeCreate.resolve();
+      resumeSecondUnlink.resolve();
+      fs.promises.unlink = originalUnlink;
+      fs.promises.open = originalOpen;
+      syncBuiltinESMExports();
+      await unlink(lockPath).catch(() => {});
+    }
+  });
+
+  it("releases the channel lock when a live recovery marker is present", async () => {
+    const serverDir = join(root, "server");
+    await mkdir(serverDir, { recursive: true });
+    const lockPath = join(serverDir, `${CHANNEL_ID}.json.lock`);
+    await writeFile(
+      `${lockPath}.recover`,
+      JSON.stringify({ pid: process.pid, token: "live-recover", createdAt: Date.now() }),
+    );
+
+    await expect(storage.updateChannel(CHANNEL_ID, current => current)).resolves.toEqual({
+      channel: undefined,
+      status: "unchanged",
+    });
+    await expect(readFile(lockPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(storage.updateChannel(CHANNEL_ID, current => current)).resolves.toEqual({
+      channel: undefined,
+      status: "unchanged",
+    });
+  });
+
+  it("preserves the updateChannel callback error when lock release fails", async () => {
+    const lockPath = join(root, "server", `${CHANNEL_ID}.json.lock`);
+    const originalUnlink = fs.promises.unlink.bind(fs.promises);
+    fs.promises.unlink = (async path => {
+      if (String(path) === lockPath) {
+        throw Object.assign(new Error("release unlink failed"), { code: "EACCES" });
+      }
+      return originalUnlink(path);
+    }) as typeof fs.promises.unlink;
+    syncBuiltinESMExports();
+
+    try {
+      await expect(
+        storage.updateChannel(CHANNEL_ID, () => {
+          throw new Error("body failed");
+        }),
+      ).rejects.toThrow("body failed");
     } finally {
       fs.promises.unlink = originalUnlink;
       syncBuiltinESMExports();
