@@ -1,4 +1,5 @@
 import {
+  byteHash,
   Contract,
   Key,
   ParamDictionaryIdentifier,
@@ -36,8 +37,13 @@ type CasperEntryPoint = {
   name?: string;
 };
 
+type CasperNamedKey = {
+  name?: string;
+};
+
 type CasperContract = {
   entryPoints?: CasperEntryPoint[];
+  namedKeys?: CasperNamedKey[];
 };
 
 export class UnsupportedCasperAssetError extends Error {
@@ -143,12 +149,27 @@ async function readDictionaryItem(
   );
 }
 
-function hasSourceErr(error: unknown): error is { sourceErr: { data?: unknown } } {
+function hasSourceErr(error: unknown): error is { sourceErr: { code?: unknown; data?: unknown } } {
   return typeof error === "object" && error !== null && "sourceErr" in error;
 }
 
+/** JSON-RPC error code a Casper node returns when a global state query finds no value. */
+const QUERY_FAILED_CODE = -32003;
+
+/**
+ * Whether a dictionary read failed only because the item key has no entry. A dictionary
+ * name the contract does not have ("dictionary URef not found", code -32018) is not a miss.
+ *
+ * @param error - The error thrown by the dictionary read.
+ * @returns True when the item is absent from an existing dictionary.
+ */
 export function isMissingDictionaryItem(error: unknown): boolean {
-  return hasSourceErr(error) && /dictionary URef not found/i.test(String(error.sourceErr?.data));
+  if (!hasSourceErr(error) || error.sourceErr?.code !== QUERY_FAILED_CODE) {
+    return false;
+  }
+  const data = String(error.sourceErr.data);
+  // Casper 2.x nodes report the message; 1.x nodes report the debug form of the error.
+  return data === "value was not found in the global state" || data.startsWith("ValueNotFound(");
 }
 
 export function dictionaryKeyForAddress(address: string): string {
@@ -156,11 +177,22 @@ export function dictionaryKeyForAddress(address: string): string {
   return Buffer.from(key.bytes()).toString("base64");
 }
 
+/**
+ * CEP-3009 `used_nonces` item key: hex(blake2b256(Key::to_bytes() || Bytes::to_bytes())),
+ * where `Bytes` is the nonce prefixed with its little-endian u32 length.
+ *
+ * @param payer - Serialized payer Key, hex.
+ * @param nonce - Authorization nonce, hex.
+ * @returns The dictionary item key.
+ */
 export function dictionaryKeyForUsedNonces(payer: string, nonce: string): string {
   const payerKey = Key.fromBytes(hexToBytes(payer)).result;
-  return Buffer.concat([Buffer.from(payerKey.bytes()), Buffer.from(hexToBytes(nonce))]).toString(
-    "base64",
-  );
+  const nonceBytes = hexToBytes(nonce);
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(nonceBytes.length);
+  return Buffer.from(
+    byteHash(Buffer.concat([Buffer.from(payerKey.bytes()), length, Buffer.from(nonceBytes)])),
+  ).toString("hex");
 }
 
 export async function readDictionaryBool(
