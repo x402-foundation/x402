@@ -152,17 +152,16 @@ The following outlines the flow of a payment using the `x402` protocol. Note tha
 
 ### Schemes
 
-A scheme is a logical way of moving money.
+A payment scheme defines what the client provides in exchange for a resource and how the payment is verified and settled. A server can offer several schemes for the same resource through the `accepts` array.
 
-Blockchains allow for a large number of flexible ways to move money. To help facilitate an expanding number of payment use cases, the `x402` protocol is extensible to different ways of settling payments via its `scheme` field.
+For example, **`exact`** transfers a specific amount (for example, pay $1 to read an article). **`upto`** authorizes up to a maximum per request; the seller settles the actual usage, up to that cap. **`batch-settlement`** (EVM) uses escrow and off-chain vouchers so sellers can redeem many small charges onchain in batches instead of settling every HTTP request separately.
 
-Each payment scheme may have different operational functionality depending on what actions are necessary to fulfill the payment.
-For example, **`exact`** transfers a specific amount (for example, pay $1 to read an article). **`upto`** authorizes up to a maximum per request; the seller settles the actual usage, up to that cap. **`batch-settlement`** (EVM) uses escrow and off-chain vouchers so sellers can redeem many small charges onchain in batches instead of settling every HTTP request separately. **`work`** settles a provider-issued proof-of-work solution through a profile-defined native work source.
+**[`work`](specs/schemes/work/scheme_work.md)** lets clients without a funded wallet buy access with computation. The provider can submit qualifying mining solutions for native rewards.
 
 See `specs/schemes` for full scheme specifications; `specs/schemes/exact/scheme_exact_evm.md` describes **exact** payments on EVM chains.
 
 ### Schemes vs Networks
 
-Because a scheme is a logical way of moving money, the way a scheme is implemented can be different for different blockchains. (ex: the way you need to implement `exact` on Ethereum is very different from the way you need to implement `exact` on Solana).
+The same scheme can have different implementations on different networks. For example, `exact` payments use different transaction formats on Ethereum and Solana.
 
 Clients and facilitators must explicitly support different `(scheme, network)` pairs in order to be able to create proper payloads and verify / settle payments.

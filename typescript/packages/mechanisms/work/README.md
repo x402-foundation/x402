@@ -1,16 +1,42 @@
 # `@x402/work`
 
-Profile-defined proof-of-work payments for x402 v2.
+Clients can pay for a resource by solving a mining job without a funded wallet.
+The provider issues work bound to its reward address and can submit qualifying
+solutions to a pool or node. A valid payment earns the client access. Only some
+payments qualify for a native reward, and no individual payment guarantees one.
 
-The package owns the generic x402 flow. A profile owns the native job,
-candidate format, proof function, and source submission. Pool, node RPC,
-Stratum, and StratumX connections stay behind the profile.
+Start with the [payment rules](../../../../specs/schemes/work/scheme_work.md)
+and [Quai profiles](../../../../specs/schemes/work/scheme_work_quai.md).
 
-`amount` is expected profile trials. The package derives the inclusive target
-as `floor(2^256 / amount) - 1`; the target is never a second wire field. The
-native job is the challenge. A returned solution pays when its score meets the
-amount-derived target. Profiles may additionally submit rarer solutions that
-meet a native source target.
+## Run the HTTP example
+
+From the repository root with Node.js 22 and pnpm installed, run
+
+```sh
+cd typescript
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm --filter @x402/core build
+pnpm --filter @x402/work example
+```
+
+The [example](examples/http.ts) starts a temporary loopback server. For each
+[SHA-256d and Scrypt fixture](examples/quai.ts) it requests a resource, solves
+the issued job, retries with the solution and checks the settlement fingerprint
+against the [reference vectors](../../../../specs/schemes/work/quai-vectors.json).
+You should see two receipts, each followed by `invalid_work_state` on replay.
+The expected HTTP statuses are 402, 200 and 402.
+
+The verifier compares the full issued template and reward address with retained
+fixture state and recomputes the native score. No wallet, pool connection or
+native submission is involved. The KAWPOW vector records go-quai outputs.
+The Node tests check its candidate encoding and fingerprint only.
+
+## How pricing works
+
+`amount` is the nominal expected number of profile trials. The inclusive
+payment target is `floor(2^256 / amount) - 1`. Each profile supplies the
+job, candidate format, proof function and reward binding. A provider may
+also offer an existing token payment on the same route.
 
 ## Register the server
 
@@ -30,6 +56,13 @@ The issuer returns a current, client-visible native job. `job.work` contains
 the complete profile-defined mining template, while source credentials and
 session state remain private.
 
+For HTTP, `maxHttpHeaderBytes` defaults to 8,192 bytes per encoded payment
+header. At issuance the server reserves 512 bytes for the retry envelope and
+solution, counts the other offers and skips jobs that exceed the budget.
+Allow additional headroom for later extension data and other headers. Check
+the final encoded request and response against your proxy limits. Other
+transports can carry larger jobs.
+
 ## Register the client
 
 ```ts
@@ -45,6 +78,9 @@ client.register(
 
 The solver receives the native job, derived target, and an `AbortSignal` that
 fires at `refreshAfter`, or at `expiresAt` when no earlier refresh is given.
+Use a positive `maxTimeoutSeconds` up to 2,147,483 to fit JavaScript timers.
+The client skips profiles without a registered solver before selecting an
+offer. Solvers must enforce their own limits on actual trials and energy use.
 
 `hash` is not a default asset, so client spend controls reject it until you
 allow it. The cap is in expected trials:
@@ -82,6 +118,3 @@ the fingerprint and returns it as the receipt. The provider may then submit a
 source-eligible solution through the issuer-owned native session. Native source
 acceptance is diagnostic and does not determine whether a payment-valid
 solution settles.
-
-See the [work scheme specification](../../../../../specs/schemes/work/scheme_work.md)
-for profile and wire requirements.

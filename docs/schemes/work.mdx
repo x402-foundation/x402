@@ -3,19 +3,33 @@ title: "Work"
 description: "Pay for an x402 resource with a provider-issued proof-of-work solution."
 ---
 
-The `work` scheme prices a request in expected proof evaluations. A profile
-defines its native job, proof, solution, and source submission. Settlement
-succeeds when the solution meets the amount-derived payment target.
+With `work`, clients buy access to a resource by solving a mining job. They
+can start without a funded wallet. A server can offer this option alongside
+a token payment on the same route.
+
+### What does the provider earn?
+
+The provider issues a native mining job tied to its reward address. Every
+settled payment buys access once. When a solution also reaches the mining
+source's target, the provider can submit it for a reward. This gives the
+provider a way to earn across many requests. Any one request may earn
+nothing.
+
+For example, if the mining target is 1,024 times harder than the payment
+target, about one in 1,024 valid payments qualifies for submission. A pool
+or node decides which submissions earn credit.
 
 ### Server Setup
 
-Register `WorkServerScheme` with a profile issuer, then price the route with an
-explicit hash amount and profile. Native source credentials remain private.
+Register `WorkServerScheme` with a job issuer, then set the route's profile
+and price in expected trials. Keep source credentials private.
+Budget for the encoded headers on both the challenge and the paid retry.
 
 ### Client Setup
 
-Register `WorkClientScheme` with a solver for each accepted profile. Solvers
-receive the job, derived target, and deadline `AbortSignal`.
+Register `WorkClientScheme` with a solver for each supported profile. Explicitly
+allow the `hash` asset and cap expected trials in spend controls. A solver
+should also bound actual computation and stop when its `AbortSignal` fires.
 
 ### Facilitator Setup
 
@@ -23,6 +37,12 @@ Register `WorkFacilitatorScheme` with verifier profiles and a durable shared
 replay store. Verification never submits. Settlement re-verifies and consumes
 the payment share. If that share also meets the native source target, the
 profile may submit it for native credit.
+
+### Run a local payment
+
+The [HTTP example](https://github.com/x402-foundation/x402/tree/main/typescript/packages/mechanisms/work#run-the-http-example)
+solves SHA-256d and Scrypt fixtures, checks the receipt and repeats the paid
+request to demonstrate replay rejection. It runs without a wallet or pool.
 
 ### Specs
 
