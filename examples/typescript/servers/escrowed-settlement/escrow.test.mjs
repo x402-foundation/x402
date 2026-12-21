@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ARBITER, createApp, TERMS } from "./escrow.mjs";
+
+const PAYER = "0x1234567890AbcdEF1234567890aBcdef12345678";
+
+async function boot(t, windowSeconds = 600) {
+  let clock = 1_800_000_000;
+  const { server, escrow } = createApp({ windowSeconds, now: () => clock });
+  await new Promise((r) => server.listen(0, r));
+  t.after(() => server.close());
+  return { base: `http://localhost:${server.address().port}`, escrow, advance: (s) => (clock += s) };
+}
+
+async function get402(base) {
+  const res = await fetch(`${base}/research-report`);
+  assert.equal(res.status, 402);
+  return res.json();
+}
+
+async function lock(base, required, overrides = {}) {
+  const info = required.extensions["escrowed-settlement"].info;
+  const res = await fetch(`${base}/agreements`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      payer: PAYER, nonce: info.nonce, resource: "/research-report",
+      amount: TERMS.amount, asset: TERMS.asset, payTo: TERMS.payTo,
+      arbiter: info.arbiter, window: info.windowSeconds, ...overrides,
+    }),
+  });
+  return { status: res.status, body: await res.json(), info };
+}
+
+async function retry(base, required, agreementId) {
+  const ext = required.extensions["escrowed-settlement"];
+  const payload = {
+    x402Version: 2, resource: required.resource, accepted: TERMS, payload: {},
+    extensions: { "escrowed-settlement": { info: { ...ext.info, agreement: { id: agreementId, payer: PAYER } }, schema: ext.schema } },
+  };
+  const res = await fetch(`${base}/research-report`, {
+    headers: { "payment-signature": Buffer.from(JSON.stringify(payload)).toString("base64") },
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+test("402 advertises escrowed-settlement with fresh nonce and schema", async (t) => {
+  const { base } = await boot(t);
+  const a = await get402(base);
+  const b = await get402(base);
+  const info = a.extensions["escrowed-settlement"].info;
+  assert.equal(info.required, true);
+  assert.equal(info.arbiter, ARBITER);
+  assert.match(info.nonce, /^[A-Za-z0-9_-]{8,64}$/);
+  assert.notEqual(info.nonce, b.extensions["escrowed-settlement"].info.nonce);
+  assert.ok(a.extensions["escrowed-settlement"].schema.required.includes("nonce"));
+});
+
+test("lock then retry serves with locked settlement outcome", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { status, body } = await lock(base, required);
+  assert.equal(status, 201);
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 200);
+  const outcome = out.body.settlement.extensions["escrowed-settlement"].info;
+  assert.equal(outcome.state, "locked");
+  assert.equal(outcome.agreementId, body.id);
+  assert.ok(outcome.releaseAfter > 1_800_000_000);
+});
+
+test("nonce cannot be reused for a second agreement", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  assert.equal((await lock(base, required)).status, 201);
+  const again = await lock(base, required);
+  assert.equal(again.status, 400);
+  assert.equal(again.body.error, "escrowed_settlement_nonce_reused");
+});
+
+test("arbiter equal to payTo or payer is rejected", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  assert.equal((await lock(base, required, { arbiter: TERMS.payTo })).body.error, "escrowed_settlement_arbiter_mismatch");
+  const required2 = await get402(base);
+  assert.equal((await lock(base, required2, { arbiter: PAYER })).body.error, "escrowed_settlement_arbiter_mismatch");
+});
+
+test("agreement bound to another nonce does not verify for this request", async (t) => {
+  const { base } = await boot(t);
+  const first = await get402(base);
+  const { body } = await lock(base, first);
+  const second = await get402(base); // different nonce
+  const out = await retry(base, second, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("amount mismatch does not verify", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { amount: "1" });
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_terms_mismatch");
+});
+
+test("release only after window; objection blocks release and refunds after expiry", async (t) => {
+  const { base, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+
+  let res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).error, "escrowed_settlement_window_not_over");
+
+  // Only the arbiter may object.
+  res = await fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ caller: PAYER }),
+  });
+  assert.equal((await res.json()).error, "escrowed_settlement_arbiter_mismatch");
+
+  res = await fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ caller: ARBITER }),
+  });
+  assert.equal((await res.json()).state, "objected");
+
+  advance(601); // window over, but objected: no release, refund only after expiry
+  res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).error, "escrowed_settlement_objected");
+
+  advance(86400);
+  res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).state, "refunded");
+});
+
+test("happy path releases to payTo after window", async (t) => {
+  const { base, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+  advance(601);
+  const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  const settled = await res.json();
+  assert.equal(settled.state, "released");
+  assert.equal(settled.payTo, TERMS.payTo);
+});

@@ -1,0 +1,187 @@
+// Reference implementation of the `escrowed-settlement` extension
+// (specs/extensions/escrowed-settlement.md) with an in-memory agreement
+// store standing in for an escrow provider. No real funds move; the point
+// is the wire shape and the binding checks a facilitator must run.
+import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+
+export const TERMS = {
+  scheme: "exact",
+  network: "eip155:8453",
+  amount: "25000000",
+  asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+  maxTimeoutSeconds: 3600,
+  extra: { name: "USDC", version: "2" },
+};
+export const ARBITER = "0x857b06519E91e3A54538791bDbb0E22373e36b66";
+export const RESOURCE = "/research-report";
+
+const lower = (a) => String(a ?? "").toLowerCase();
+// Simulated provider binding: the agreement commits
+// to payTo, the one-time nonce, and the resource. A live provider uses
+// keccak256 for this hash (spec appendix); sha256 keeps the demo zero-dep.
+export const termsHash = (payTo, nonce, resource) =>
+  "0x" + createHash("sha256").update(`x402|${lower(payTo)}|${nonce}|${resource.slice(0, 200)}`).digest("hex");
+
+export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Date.now() / 1000) } = {}) {
+  const agreements = new Map();
+  const consumedNonces = new Map(); // nonce -> agreementId
+  let nextId = 1;
+
+  // Client-side lock, simulating the provider agreement creation. In a real
+  // deployment this is a wallet-signed transaction (e.g. Timotheia /prepare).
+  function lock({ payer, nonce, resource, amount, asset, payTo, arbiter, window }) {
+    if (lower(arbiter) === lower(payer) || lower(arbiter) === lower(payTo))
+      return { error: "escrowed_settlement_arbiter_mismatch" };
+    if (consumedNonces.has(nonce)) return { error: "escrowed_settlement_nonce_reused" };
+    const id = String(nextId++);
+    const lockedAt = now();
+    agreements.set(id, {
+      id, payer, nonce, amount, asset, payTo, arbiter,
+      termsHash: termsHash(payTo, nonce, resource),
+      state: "locked", lockedAt,
+      releaseAfter: lockedAt + window,
+      expiresAt: lockedAt + window + 86400,
+    });
+    consumedNonces.set(nonce, id);
+    return { agreement: agreements.get(id) };
+  }
+
+  // Facilitator-side verify: reads the agreement store, never client claims.
+  function verify(info) {
+    const ref = info?.agreement;
+    if (!ref?.id) return { error: "escrowed_settlement_missing_agreement" };
+    const a = agreements.get(ref.id);
+    if (!a) return { error: "escrowed_settlement_agreement_not_found" };
+    if (a.amount !== TERMS.amount || lower(a.asset) !== lower(TERMS.asset) || lower(a.payTo) !== lower(TERMS.payTo))
+      return { error: "escrowed_settlement_terms_mismatch" };
+    if (a.termsHash !== termsHash(TERMS.payTo, info.nonce, RESOURCE) || a.nonce !== info.nonce)
+      return { error: "escrowed_settlement_binding_mismatch" };
+    if (lower(a.arbiter) !== lower(info.arbiter) || lower(a.arbiter) === lower(a.payer) || lower(a.arbiter) === lower(a.payTo))
+      return { error: "escrowed_settlement_arbiter_mismatch" };
+    if (a.releaseAfter - a.lockedAt > info.windowSeconds)
+      return { error: "escrowed_settlement_window_too_long" };
+    if (consumedNonces.get(info.nonce) !== a.id)
+      return { error: "escrowed_settlement_nonce_reused" };
+    if (a.state === "objected") return { error: "escrowed_settlement_objected" };
+    if (a.state !== "locked") return { error: "escrowed_settlement_expired" };
+    return { agreement: a };
+  }
+
+  function object(id, caller) {
+    const a = agreements.get(id);
+    if (!a) return { error: "escrowed_settlement_agreement_not_found" };
+    if (lower(caller) !== lower(a.arbiter)) return { error: "escrowed_settlement_arbiter_mismatch" };
+    if (now() >= a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
+    a.state = "objected";
+    return { agreement: a };
+  }
+
+  // Anyone may trigger release after the window; refund follows objection+expiry.
+  function settle(id) {
+    const a = agreements.get(id);
+    if (!a) return { error: "escrowed_settlement_agreement_not_found" };
+    if (a.state === "objected") {
+      if (now() < a.expiresAt) return { error: "escrowed_settlement_objected" };
+      a.state = "refunded";
+    } else if (a.state === "locked") {
+      if (now() < a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
+      a.state = "released";
+    }
+    return { agreement: a };
+  }
+
+  function paymentRequired() {
+    const nonce = "req_" + randomBytes(8).toString("hex");
+    return {
+      x402Version: 2,
+      resource: { url: RESOURCE, description: "Long-running research report", mimeType: "application/json" },
+      accepts: [TERMS],
+      extensions: {
+        "escrowed-settlement": {
+          info: {
+            version: 1, required: true, provider: "timotheia",
+            facilitator: "https://api.timotheia.com/api/x402",
+            arbiter: ARBITER, windowSeconds, nonce,
+          },
+          schema: {
+            $schema: "https://json-schema.org/draft/2020-12/schema",
+            type: "object",
+            properties: {
+              version: { type: "integer", const: 1 },
+              required: { type: "boolean" },
+              provider: { type: "string", minLength: 1, maxLength: 64 },
+              facilitator: { type: "string", format: "uri" },
+              arbiter: { type: "string", minLength: 1 },
+              windowSeconds: { type: "integer", minimum: 120, maximum: 604800 },
+              nonce: { type: "string", pattern: "^[A-Za-z0-9_-]{8,64}$" },
+              agreement: {
+                type: "object",
+                properties: {
+                  id: { type: "string", minLength: 1 },
+                  payer: { type: "string", minLength: 1 },
+                  transaction: { type: "string" },
+                },
+                required: ["id", "payer"],
+              },
+            },
+            required: ["version", "required", "provider", "arbiter", "windowSeconds", "nonce"],
+          },
+        },
+      },
+    };
+  }
+
+  return { agreements, lock, verify, object, settle, paymentRequired, now };
+}
+
+const send = (res, status, body) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+const readJson = (req) =>
+  new Promise((resolve) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => resolve(data ? JSON.parse(data) : {}));
+  });
+
+export function createApp(options) {
+  const escrow = createEscrow(options);
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (req.method === "GET" && url.pathname === RESOURCE) {
+      const header = req.headers["payment-signature"];
+      if (!header) return send(res, 402, escrow.paymentRequired());
+      const payload = JSON.parse(Buffer.from(header, "base64").toString());
+      const info = payload.extensions?.["escrowed-settlement"]?.info;
+      const { agreement, error } = escrow.verify(info);
+      if (error) return send(res, 402, { ...escrow.paymentRequired(), error });
+      return send(res, 200, {
+        report: "escrowed research report",
+        settlement: {
+          success: true, transaction: "", network: TERMS.network, payer: agreement.payer,
+          extensions: { "escrowed-settlement": { info: { state: agreement.state, agreementId: agreement.id, releaseAfter: agreement.releaseAfter } } },
+        },
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/agreements") {
+      const body = await readJson(req);
+      const { agreement, error } = escrow.lock(body);
+      return error ? send(res, 400, { error }) : send(res, 201, agreement);
+    }
+    const m = url.pathname.match(/^\/agreements\/(\w+)\/(object|settle)$/);
+    if (req.method === "POST" && m) {
+      const body = await readJson(req);
+      const out = m[2] === "object" ? escrow.object(m[1], body.caller) : escrow.settle(m[1]);
+      return out.error ? send(res, 409, { error: out.error }) : send(res, 200, out.agreement);
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/agreements/")) {
+      const a = escrow.agreements.get(url.pathname.split("/")[2]);
+      return a ? send(res, 200, a) : send(res, 404, { error: "escrowed_settlement_agreement_not_found" });
+    }
+    return send(res, 404, { error: "not_found" });
+  });
+  return { server, escrow };
+}
