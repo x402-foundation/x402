@@ -44,6 +44,11 @@ def test_mcp_tool_call_result_preserves_positional_constructor():
     assert result.structured_content is None
 
 
+def test_mcp_tool_call_result_rejects_positional_structured_content():
+    with pytest.raises(TypeError):
+        MCPToolCallResult([], False, None, False, None, {})
+
+
 def test_x402_mcp_client_free_tool():
     """Test calling a free tool (no payment required)."""
     mock_mcp = MockMCPClient()
