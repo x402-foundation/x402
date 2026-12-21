@@ -1,0 +1,9 @@
+kind: fixed
+body: >-
+  Exact EIP-3009 verify and batch-settlement EIP-3009 and Permit2 deposits now
+  treat a reverted, JSON-RPC code 3, or empty or undecodable `isValidSignature`
+  return as an invalid signature. A timeout or other transport failure on that
+  read, and a failed payer `eth_getCode` on a wrapped ERC-3009 deposit
+  signature, is reported as a retryable read failure with URL-stripped error
+  text.
+time: 2026-12-21T01:10:00Z

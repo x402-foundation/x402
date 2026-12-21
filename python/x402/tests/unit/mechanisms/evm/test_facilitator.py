@@ -20,6 +20,7 @@ from x402.mechanisms.evm.constants import (
     ERR_ASSET_NOT_DEPLOYED_CONTRACT,
     ERR_AUTHORIZATION_VALUE_MISMATCH,
     ERR_FACTORY_NOT_ALLOWED,
+    ERR_FAILED_TO_VERIFY_SIGNATURE,
     ERR_INSUFFICIENT_BALANCE,
     ERR_INVALID_PAYLOAD,
     ERR_INVALID_SIGNATURE,
@@ -251,6 +252,8 @@ class MockFacilitatorSigner:
         code: bytes = b"",
         code_by_address: dict[str, bytes] | None = None,
         transfer_simulation_should_revert: bool = False,
+        is_valid_signature_error: Exception | None = None,
+        is_valid_signature_result: bytes | None = None,
         write_should_revert: bool = False,
         multicall_results: list[tuple[bool, bytes]] | None = None,
         deploy_tx_hash: str = "0x" + "12" * 32,
@@ -265,6 +268,8 @@ class MockFacilitatorSigner:
         if code_by_address:
             self._code_by_address.update({k.lower(): v for k, v in code_by_address.items()})
         self.transfer_simulation_should_revert = transfer_simulation_should_revert
+        self.is_valid_signature_error = is_valid_signature_error
+        self.is_valid_signature_result = is_valid_signature_result
         self.write_should_revert = write_should_revert
         self.multicall_results = multicall_results or []
         self.deploy_tx_hash = deploy_tx_hash
@@ -287,6 +292,10 @@ class MockFacilitatorSigner:
             return None
 
         if function_name == "isValidSignature":
+            if self.is_valid_signature_error is not None:
+                raise self.is_valid_signature_error
+            if self.is_valid_signature_result is not None:
+                return self.is_valid_signature_result
             # EIP-1271 support: honour typed_data_valid for contract-path verification.
             return bytes.fromhex("1626ba7e") if self.typed_data_valid else b"\x00\x00\x00\x00"
 
@@ -564,6 +573,50 @@ class TestVerify:
         assert result.is_valid is True
         assert result.payer == PAYER
         assert signer.transfer_simulation_calls == 1
+
+    def test_deployed_erc1271_revert_is_invalid_signature(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            is_valid_signature_error=RuntimeError("execution reverted"),
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_INVALID_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
+
+    def test_deployed_erc1271_empty_return_is_invalid_signature(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            is_valid_signature_result=b"",
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_INVALID_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
+
+    def test_deployed_erc1271_timeout_is_retryable_and_skips_simulation(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=True,
+            code=b"\x01",
+            is_valid_signature_error=TimeoutError('Post "https://rpc.example/secret": timed out'),
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_FAILED_TO_VERIFY_SIGNATURE
+        assert result.invalid_message is not None
+        assert "https://" not in result.invalid_message
+        assert signer.transfer_simulation_calls == 0
 
     def test_undeployed_erc6492_passes_when_deploy_and_transfer_simulate(self):
         signer = MockFacilitatorSigner(

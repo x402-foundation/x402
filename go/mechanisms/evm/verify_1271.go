@@ -3,6 +3,8 @@ package evm
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 )
 
 // eip1271ABI is the minimal ABI for EIP-1271's isValidSignature function
@@ -81,4 +83,41 @@ func VerifyEIP1271Signature(
 
 	// Check if it matches the expected EIP-1271 magic value
 	return returnedMagic == eip1271MagicValue, nil
+}
+
+var urlInText = regexp.MustCompile(`https?://\S+`)
+
+// IsEIP1271SignatureRejection reports whether err means the wallet answered
+// isValidSignature and did not accept: a revert, JSON-RPC code 3, or an empty
+// or undecodable return. Any other read failure is a transport/RPC error.
+func IsEIP1271SignatureRejection(err error) bool {
+	for err != nil {
+		if coder, ok := err.(interface{ ErrorCode() int }); ok && coder.ErrorCode() == 3 {
+			return true
+		}
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "too short") ||
+			strings.Contains(msg, "invalid return type from isvalidsignature") ||
+			strings.Contains(msg, "failed to unpack result") ||
+			strings.Contains(msg, "returned no data") {
+			return true
+		}
+		if IsContractRevert(err) {
+			return true
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
+}
+
+// RPCReadFailureMessage strips URLs from a failed read and truncates the text.
+func RPCReadFailureMessage(err error) string {
+	if err == nil {
+		return "payer signature lookup failed"
+	}
+	stripped := strings.Join(strings.Fields(urlInText.ReplaceAllString(err.Error(), "[redacted-url]")), " ")
+	if stripped == "" {
+		return "payer signature lookup failed"
+	}
+	return TruncateErrorMessage(stripped)
 }
