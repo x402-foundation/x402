@@ -532,12 +532,8 @@ func parseEIP3009TransferError(err error) string {
 	}
 }
 
-// facilitatorCannotCoverTransferGas reports whether the relayer's native balance is below an
-// uncapped estimate of the transfer gas. It is false for a signer without the gas reads, and
-// when the estimate reverts or a read fails: neither proves a shortfall. It is also false unless
-// the signer reports exactly one address: WriteContract does not say which address sent, so
-// with several the balance of one says nothing about the broadcast that failed. The fee is
-// sampled after the failed broadcast.
+// facilitatorCannotCoverTransferGas reports a relayer native-balance shortfall against
+// an uncapped transfer-gas estimate. Failed reads and multi-address signers return false.
 func facilitatorCannotCoverTransferGas(
 	ctx context.Context,
 	signer evm.FacilitatorEvmSigner,
