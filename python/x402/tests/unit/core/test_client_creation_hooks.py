@@ -1,8 +1,5 @@
 """Payment creation hooks: one identity per call, and cleanup after a before-hook rejection.
-
-Mirrors typescript/packages/core/test/unit/client/x402Client.creationHooks.test.ts and
-go/client_creation_hooks_test.go. Every case runs on the async and the sync client and on
-the V1 and the V2 path.
+Every case runs on the async and the sync client and on the V1 and the V2 path.
 """
 
 import asyncio
@@ -446,7 +443,7 @@ class TestFailureAfterBeforeHooks:
 
 
 class TestContextCompatibility:
-    """The new ``call`` field must not change how the contexts are built or compared."""
+    """The ``call`` field does not change how the contexts are built or compared."""
 
     def test_positional_construction_is_unchanged(self):
         payment_required = _payment_required(2)
