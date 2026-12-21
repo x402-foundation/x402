@@ -39,6 +39,7 @@ const {
     storedValue: {
       contract: {
         entryPoints: [{ name: "transfer_with_authorization" }],
+        namedKeys: [{ name: "balances" }, { name: "used_nonces" }],
       },
     },
   };
@@ -190,7 +191,7 @@ describe("ExactCasperScheme facilitator preflight", () => {
     expect(rpcClient.getDictionaryItemByIdentifier.mock.calls[1]?.[1]).toMatchObject({
       contractNamedKey: {
         key: `hash-${contractHash}`,
-        dictionaryName: "authorization_state",
+        dictionaryName: "used_nonces",
       },
     });
   });
@@ -399,9 +400,9 @@ describe("ExactCasperScheme facilitator preflight", () => {
   });
 
   it("maps a missing balance to insufficient balance", async () => {
-    rpcClient.getDictionaryItemByIdentifier
-      .mockReset()
-      .mockRejectedValueOnce({ sourceErr: { data: "dictionary URef not found" } });
+    rpcClient.getDictionaryItemByIdentifier.mockReset().mockRejectedValueOnce({
+      sourceErr: { code: -32003, data: "value was not found in the global state" },
+    });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -431,11 +432,13 @@ describe("ExactCasperScheme facilitator preflight", () => {
     });
   });
 
-  it("allows missing authorization_state dictionary items", async () => {
+  it("allows nonces with no used_nonces entry", async () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("1000000"))
-      .mockRejectedValueOnce({ sourceErr: { data: "dictionary URef not found" } });
+      .mockRejectedValueOnce({
+        sourceErr: { code: -32003, data: "value was not found in the global state" },
+      });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -443,6 +446,28 @@ describe("ExactCasperScheme facilitator preflight", () => {
       scheme.verify(buildPaymentPayload(payload), buildRequirements()),
     ).resolves.toMatchObject({
       isValid: true,
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("does not treat a missing used_nonces dictionary as an unused nonce", async () => {
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockResolvedValueOnce(dictionaryU256("1000000"))
+      .mockRejectedValueOnce({
+        sourceErr: {
+          code: -32018,
+          data: "request for dictionary item has failed: dictionary URef not found",
+        },
+      });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
       payer: payload.authorization.from,
     });
   });
@@ -505,4 +530,35 @@ describe("ExactCasperScheme facilitator preflight", () => {
       payer: payload.authorization.from,
     });
   });
+
+  it.each(["balances", "used_nonces"])(
+    "rejects token contracts without the %s dictionary",
+    async dictionary => {
+      rpcClient.queryLatestGlobalState
+        .mockReset()
+        .mockResolvedValueOnce(tokenPackage)
+        .mockResolvedValueOnce({
+          storedValue: {
+            contract: {
+              entryPoints: [{ name: "transfer_with_authorization" }],
+              namedKeys: [{ name: "balances" }, { name: "used_nonces" }].filter(
+                ({ name }) => name !== dictionary,
+              ),
+            },
+          },
+        });
+      const payload = await createValidPayload();
+      const scheme = new ExactCasperScheme(createMockSigner());
+
+      await expect(
+        scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+      ).resolves.toMatchObject({
+        isValid: false,
+        invalidReason: ErrUnsupportedAsset,
+        invalidMessage: `missing ${dictionary} dictionary`,
+        payer: payload.authorization.from,
+      });
+      expect(rpcClient.getDictionaryItemByIdentifier).not.toHaveBeenCalled();
+    },
+  );
 });
