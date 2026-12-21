@@ -2,6 +2,23 @@
 
 <!-- towncrier release notes start -->
 
+## [2.32.0] - 2026-12-21
+
+### Fixed
+
+- Fixed HTTP client payment errors so an empty exception message still includes the exception type. ([#4684](https://github.com/x402-foundation/x402/pull/4684)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- Fixed exact EVM settlement to report `invalid_exact_evm_facilitator_insufficient_balance` when the node rejects the transaction with `insufficient funds for gas`, and to report `transaction_failed` instead of `invalid_exact_evm_payload_signature` when an invalid-signature broadcast revert still simulates successfully. ([#4757](https://github.com/x402-foundation/x402/pull/4757)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- Fixed payment creation hooks: failure hooks ran for cleanup when a before hook aborted or raised, and their results and exceptions did not override that rejection. ([#4815](https://github.com/x402-foundation/x402/pull/4815)) - Thanks [@mialbu](https://github.com/mialbu) and [@claude](https://github.com/claude)!
+- Restored the original positional constructor of `MCPToolCallResult`. **Breaking**: Pass `structured_content` by keyword rather than as the third positional argument. ([#4845](https://github.com/x402-foundation/x402/pull/4845)) - Thanks [@Ocheretovich](https://github.com/Ocheretovich)!
+- Send one Content-Type header on unpaid Flask 402 responses. ([#4707](https://github.com/x402-foundation/x402/pull/4707)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+### Added
+
+- Accepted prices and percents (`"10%"`) for SVM exact split receiver amounts, resolved to base units on the server. ([#4781](https://github.com/x402-foundation/x402/pull/4781)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- Added `payment_payload` to `PaymentCreationFailureContext` once scheme payload creation succeeded and an after-payment-creation hook failed, and an optional `delivered` field to `PaymentResponseContext` set by the HTTP (2xx) and MCP (not `is_error`) clients. ([#4757](https://github.com/x402-foundation/x402/pull/4757)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- Added a keyword-only `call` field to `PaymentCreationContext` that held the same `PaymentCreationCall` in the before, after and failure hooks of one call, so hooks could correlate state across concurrent calls with the same requirements. ([#4815](https://github.com/x402-foundation/x402/pull/4815)) - Thanks [@mialbu](https://github.com/mialbu) and [@claude](https://github.com/claude)!
+
+
 ## [2.31.0] - 2026-12-10
 
 ### Fixed
