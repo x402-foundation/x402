@@ -1,6 +1,0 @@
-kind: fixed
-body: >-
-  Fixed OnAfterPaymentCreation so a returned error now fails payment creation
-  unless a failure hook recovers a payload. On the V2 path that failure context
-  includes the payload that was already created.
-time: 2026-12-18T16:10:00Z
