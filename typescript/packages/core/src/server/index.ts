@@ -75,6 +75,7 @@ export { prepareHttpServer } from "../http/prepareHttpServer";
 export type { PreparedHttpServer } from "../http/prepareHttpServer";
 export { registerBazaar } from "../http/registerBazaar";
 export type { BazaarStartupModule } from "../http/registerBazaar";
+export { FetchRequestAdapter } from "../http/fetchRequestAdapter";
 
 export {
   x402HTTPResourceServer,
