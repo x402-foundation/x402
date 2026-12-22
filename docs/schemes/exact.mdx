@@ -131,7 +131,7 @@ Use `exact` when the final charge is known before the response is generated, suc
 
 ### Upfront payment flow
 
-By default, `exact` uses the `authorization` flow: the payment is verified before the resource handler runs and settled after. When your resource needs on-chain finality before execution — for example, a long-running handler on Solana where the signed transaction's blockhash may expire before the handler finishes — you can opt in to the `upfront` flow instead. `upfront` is available on every network implementation except Casper and Cardano, where only `authorization` is supported.
+By default, `exact` uses the `authorization` flow: the payment is verified before the resource handler runs and settled after. When your resource needs on-chain finality before execution — for example, a long-running handler on Solana where the signed transaction's blockhash may expire before the handler finishes — you can opt in to the `upfront` flow instead. Not every network implementation supports `upfront`; if yours does not, the server rejects the route and the error lists the supported flows.
 
 With `upfront`, settlement happens **before** the handler runs. The facilitator's `/settle` endpoint both validates and commits the payment; `/verify` is not called. The client signs the same payload as in `authorization`; only the server-side ordering changes.
 
