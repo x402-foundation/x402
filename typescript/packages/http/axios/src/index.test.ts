@@ -815,6 +815,7 @@ describe("wrapAxiosWithPayment()", () => {
       expect(thrown.response?.status).toBe(status);
       expect(thrown.request).toBe(request);
       expect(thrown.config).toMatchObject({ __is402Retry: true });
+      expect(thrown.config?.validateStatus?.(500)).toBe(false);
 
       expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledTimes(1);
       expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledWith(

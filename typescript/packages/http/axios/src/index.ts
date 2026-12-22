@@ -190,13 +190,18 @@ function createX402PaidFollowUpConfig(config: InternalAxiosRequestConfig): X402R
  * Axios settle maps the status class to an error code: 4xx is ERR_BAD_REQUEST
  * and 5xx is ERR_BAD_RESPONSE. Other classes are left without a code.
  *
+ * The error config restores the caller's status validation so a retry
+ * interceptor that resends error.config does not treat a later 5xx as success.
+ *
  * @param response - Paid follow-up response that failed caller validation
- * @param requestConfig - Request configuration used for the paid follow-up
+ * @param originalConfig - Original caller request configuration
+ * @param paidRequestConfig - Request configuration used for the paid follow-up
  * @returns Rejected promise with an Axios error carrying the response
  */
 function rejectPaidFollowUpResponse(
   response: AxiosResponse,
-  requestConfig: InternalAxiosRequestConfig,
+  originalConfig: InternalAxiosRequestConfig,
+  paidRequestConfig: InternalAxiosRequestConfig,
 ): Promise<never> {
   const statusClass = Math.floor(response.status / 100);
   const code =
@@ -205,10 +210,17 @@ function rejectPaidFollowUpResponse(
       : statusClass === 5
         ? AxiosError.ERR_BAD_RESPONSE
         : undefined;
+  const errorConfig: X402RetryConfig = {
+    ...createX402RetryConfig(originalConfig),
+    headers: paidRequestConfig.headers,
+  };
+  if ((paidRequestConfig as X402RetryConfig).__is402Retry) {
+    errorConfig.__is402Retry = true;
+  }
   const error = new AxiosError(
     `Request failed with status code ${response.status}`,
     code,
-    requestConfig,
+    errorConfig,
     response.request,
     response,
   );
@@ -380,13 +392,13 @@ export function wrapAxiosWithPayment(
           };
           await httpClient.processPaymentResult(freshPayload, getRetryHeader, retryResponse.status);
           if (!shouldResolveAxiosResponse(retryResponse.status, originalConfig)) {
-            return rejectPaidFollowUpResponse(retryResponse, retryConfig);
+            return rejectPaidFollowUpResponse(retryResponse, originalConfig, retryConfig);
           }
           return retryResponse;
         }
 
         if (!shouldResolveAxiosResponse(secondResponse.status, originalConfig)) {
-          return rejectPaidFollowUpResponse(secondResponse, paidConfig);
+          return rejectPaidFollowUpResponse(secondResponse, originalConfig, paidConfig);
         }
 
         return secondResponse;
