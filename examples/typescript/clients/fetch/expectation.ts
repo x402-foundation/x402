@@ -10,7 +10,7 @@ export interface Offer {
 
 /** What the caller agreed to pay for one resource. Fields left unset are not checked. */
 export interface Expectation {
-  /** The most the caller will pay, in the selected asset's atomic units. A lower price signs. */
+  /** The most the caller will pay, in the pinned asset's atomic units. A lower price signs. */
   maxAmountAtomic?: string;
   /** CAIP-2 network id, e.g. "eip155:8453". Required when payTo or asset is pinned. */
   network?: string;
@@ -33,6 +33,11 @@ export function expectationFromEnv(env: Record<string, string | undefined>): Exp
   };
   if (expected.maxAmountAtomic !== undefined && !/^\d+$/.test(expected.maxAmountAtomic)) {
     throw new Error("EXPECTED_AMOUNT_ATOMIC must be a whole number of atomic units");
+  }
+  if (expected.maxAmountAtomic !== undefined && !expected.asset) {
+    // Atomic units only make a price in one asset: 1000000 is $1 of USDC (6 decimals) but almost
+    // nothing of an 18-decimal stablecoin, so an amount pin needs the asset, and so the network.
+    throw new Error("EXPECTED_AMOUNT_ATOMIC needs EXPECTED_ASSET and EXPECTED_NETWORK");
   }
   if ((expected.payTo || expected.asset) && !expected.network) {
     // The same address text can name a different account, or a different token, on another

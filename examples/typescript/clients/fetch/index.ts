@@ -28,8 +28,9 @@ const url = `${baseURL}${endpointPath}`;
  *
  * Optional environment variables:
  * - EVM_RPC_URL: JSON-RPC endpoint for onchain reads (enables gas sponsoring extensions)
- * - EXPECTED_AMOUNT_ATOMIC: the most this client will pay for the resource, in the selected asset's
- *   atomic units ("10000" is $0.01 USDC). A higher price is refused; a lower one signs.
+ * - EXPECTED_AMOUNT_ATOMIC: the most this client will pay for the resource, in the asset's atomic
+ *   units ("10000" is $0.01 USDC). A higher price is refused; a lower one signs. Needs
+ *   EXPECTED_ASSET and EXPECTED_NETWORK.
  * - EXPECTED_NETWORK: CAIP-2 network id (e.g. eip155:8453); required with the two below
  * - EXPECTED_PAY_TO, EXPECTED_ASSET: refuse to sign for any other recipient or asset, compared by
  *   the network's rules (EVM ignores letter case; Solana compares the decoded bytes)

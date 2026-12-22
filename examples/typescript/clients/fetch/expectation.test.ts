@@ -80,6 +80,14 @@ test("a recipient or asset pin without a network pin is a configuration error", 
   });
 });
 
+test("an amount pin without an asset pin is a configuration error", () => {
+  assert.throws(() => expectationFromEnv({ EXPECTED_AMOUNT_ATOMIC: "10000" }), /EXPECTED_ASSET/);
+  assert.throws(
+    () => expectationFromEnv({ EXPECTED_AMOUNT_ATOMIC: "10000", EXPECTED_ASSET: USDC_BASE }),
+    /EXPECTED_NETWORK/,
+  );
+});
+
 test("nothing pinned: every offer passes to the client's own spend controls", () => {
   assert.equal(refusalReason({ ...offer, amount: "999999999", payTo: OTHER }, {}), undefined);
 });
