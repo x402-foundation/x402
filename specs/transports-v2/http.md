@@ -4,6 +4,23 @@
 
 The HTTP transport implements x402 payment flows over standard HTTP/HTTPS protocols. This is the original transport for x402 and leverages existing HTTP status codes and headers for payment required signaling and payment payload transmission.
 
+## Work profile selection
+
+An unpaid request MAY carry the [`work` profile hint](../schemes/work/scheme_work.md#optional-profile-selection)
+in `PAYMENT-WORK-PROFILES`. The value is a comma-separated list of profile
+identifiers in plain text. Recipients strip spaces and tabs around each
+identifier before matching.
+
+```http
+GET /report HTTP/1.1
+Host: api.example.com
+PAYMENT-WORK-PROFILES: quai/sha256d-v1, quai/scrypt-v1
+```
+
+If the server honors the hint and filtering leaves no payment option,
+it MUST return `406 Not Acceptable` without `PAYMENT-REQUIRED`. If any
+option remains, the usual 402 response applies.
+
 ## Payment Required Signaling
 
 The server indicates payment is required using the HTTP 402 "Payment Required" status code.
@@ -165,16 +182,20 @@ The base64 response header decodes to:
 
 | Header | Direction | Description |
 | ------ | --------- | ----------- |
+| `PAYMENT-WORK-PROFILES` | Client → Server | Optional list of work profiles on an unpaid request |
 | `PAYMENT-REQUIRED` | Server → Client | Base64-encoded `PaymentRequired` object |
 | `PAYMENT-SIGNATURE` | Client → Server | Base64-encoded `PaymentPayload` object |
 | `PAYMENT-RESPONSE` | Server → Client | Base64-encoded `SettlementResponse` object |
 
 ### Browser clients
 
-None of the three headers above is CORS-safelisted. A cross-origin `fetch()`
+None of the headers above is CORS-safelisted. A cross-origin `fetch()`
 therefore cannot read `PAYMENT-REQUIRED` or `PAYMENT-RESPONSE` unless the
 response names them in `Access-Control-Expose-Headers`, and cannot send
-`PAYMENT-SIGNATURE` unless the preflight allows it.
+`PAYMENT-SIGNATURE` unless the preflight allows it. Servers supporting
+work profile selection for browser clients SHOULD also include
+`PAYMENT-WORK-PROFILES` in `Access-Control-Allow-Headers` so the initial
+request can carry the hint.
 
 A resource server intended to be reachable from a browser SHOULD:
 
@@ -214,7 +235,7 @@ message names CORS, and an unpaid probe with `curl` passes either way, so
 neither is diagnosable from the client side alone.
 
 A preflight should be tested against the request the client's SDK actually
-sends, not against the three headers above. Clients have added request
+sends, not against the headers above. Clients have added request
 headers of their own - a release of the TypeScript clients put
 `Access-Control-Expose-Headers`, a response-only directive, on the paid
 retry - and a browser lists every non-safelisted name it finds in
@@ -232,7 +253,7 @@ payment from being made elsewhere.
 
 ## Response Body
 
-Response bodies are a server implementation concern. All x402 protocol information is communicated through headers (`PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE`, `PAYMENT-RESPONSE`). 
+Response bodies are a server implementation concern. All x402 protocol information is communicated through the [headers above](#header-summary).
 
 ## Error Handling
 
@@ -241,6 +262,7 @@ HTTP transport maps x402 errors to standard HTTP status codes:
 | x402 Error       | HTTP Status | Description                                     |
 | ---------------- | ----------- | ----------------------------------------------- |
 | Payment Required | 402         | Payment needed to access resource               |
+| No matching work profile | 406 | The work profile hint excluded every payment option |
 | Invalid Payment  | 400         | Malformed payment payload or requirements       |
 | Payment Failed   | 402         | Payment verification or settlement failed       |
 | Server Error     | 500         | Internal server error during payment processing |
