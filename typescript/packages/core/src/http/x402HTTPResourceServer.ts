@@ -355,18 +355,33 @@ function tokenizeSegments(path: string): RouteSegment[] {
  * counting fewer wildcards — a single bounded segment is always a more
  * specific answer than a wildcard of arbitrary depth at the same position. A
  * route that ends outranks any continuation, so "/a/b" beats "/a/b/*" even
- * though the trailing wildcard also matches the bare prefix. Within a
- * position of equal kind, the longer literal share is more constrained.
+ * though the trailing wildcard also matches the bare prefix — unless the
+ * shorter route itself ends in a catch-all, which counts as a catch-all
+ * past its end. Within a position of equal kind, the longer literal share
+ * is more constrained.
  *
  * @param a - First route segment list
  * @param b - Second route segment list
  * @returns Negative when a is more specific, positive when b is, zero on ties
  */
 function compareRouteSegments(a: RouteSegment[], b: RouteSegment[]): number {
+  // Past a route's end the rank depends on how it ends: a trailing catch-all
+  // conceptually continues as catch-all at every later position, because `*`
+  // spans arbitrary depth — otherwise `/files/*` would outrank `/files/*/raw`
+  // and shadow it for deep paths. Any other ending is a true end, which
+  // outranks any continuation, so `/a/b` still beats `/a/b/*` for the bare
+  // prefix.
+  const rankAt = (segments: RouteSegment[], i: number): number => {
+    if (i < segments.length) {
+      return SEGMENT_RANK[segments[i].kind];
+    }
+    const last = segments[segments.length - 1];
+    return last !== undefined && last.kind === "catchall" ? SEGMENT_RANK.catchall : 0;
+  };
   const positions = Math.max(a.length, b.length);
   for (let i = 0; i < positions; i++) {
-    const rankA = i < a.length ? SEGMENT_RANK[a[i].kind] : 0;
-    const rankB = i < b.length ? SEGMENT_RANK[b[i].kind] : 0;
+    const rankA = rankAt(a, i);
+    const rankB = rankAt(b, i);
     if (rankA !== rankB) {
       return rankA - rankB;
     }

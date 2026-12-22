@@ -284,6 +284,20 @@ describe("specificity and literal-collision precedence", () => {
     }
   });
 
+  it("a route that continues after a mid-path wildcard beats the shorter catch-all", () => {
+    const raw = { accepts: [] as never[], description: "raw file" };
+    const files = { accepts: [] as never[], description: "file listing" };
+
+    for (const routes of [
+      { "GET /files/*/raw": raw, "GET /files/*": files },
+      { "GET /files/*": files, "GET /files/*/raw": raw },
+    ]) {
+      const match = probe(routes);
+      expect(match("/files/a/b/raw", "GET")).toBe(raw);
+      expect(match("/files/a/b", "GET")).toBe(files);
+    }
+  });
+
   it("does not match paths nobody registered", () => {
     const match = probe({
       "POST /v1/m/openai~gpt-4.1:batch": { accepts: [] as never[], description: "batch" },
