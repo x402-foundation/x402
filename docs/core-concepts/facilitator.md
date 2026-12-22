@@ -110,7 +110,7 @@ class FacilitatorEvmSignerWithGasReads(Protocol):
         """Return (maxFeePerGas, maxPriorityFeePerGas) for the next settlement transaction."""
 ```
 
-With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee.
+With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee. `FacilitatorWeb3Signer` sends with a fixed gas limit (500,000 by default) that the balance must cover, so the Python check compares the balance with the larger of the estimate and that limit. A custom signer that sends with a fixed limit can expose it as an int `gas_limit` attribute.
 
 The check runs only when the signer reports exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 

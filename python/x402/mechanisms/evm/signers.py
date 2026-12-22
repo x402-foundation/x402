@@ -326,6 +326,11 @@ class FacilitatorWeb3Signer:
         self._nonce_stale = False
 
     @property
+    def gas_limit(self) -> int:
+        """The fixed gas limit this signer sends facilitator transactions with."""
+        return self._gas_limit
+
+    @property
     def address(self) -> str:
         """The signer's Ethereum address (checksummed)."""
         return self._account.address

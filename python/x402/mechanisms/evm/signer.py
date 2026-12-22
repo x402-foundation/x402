@@ -192,6 +192,10 @@ class FacilitatorEvmSignerWithGasReads(Protocol):
     The check runs only when ``get_addresses()`` returns exactly one address.
     With several, the address that sent the failed broadcast is unknown and
     the check is skipped.
+
+    A signer that sends with a fixed gas limit can expose it as an int
+    ``gas_limit`` attribute, as ``FacilitatorWeb3Signer`` does. The check then
+    compares the balance with the larger of the estimate and that limit.
     """
 
     def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:

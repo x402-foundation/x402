@@ -188,6 +188,34 @@ class TestRelayerBalanceDecidesAmbiguousBroadcastFailures:
         assert result.error_reason == ERR_TRANSACTION_FAILED
         assert result.error_message == str(GAS_ALLOWANCE)
 
+    # FacilitatorWeb3Signer sends with a fixed gas limit of 500,000, and the node wants the
+    # balance to cover that limit, not just the ~135k the transfer uses.
+    def test_fixed_gas_limit_above_the_estimate_reports_shortfall(self):
+        signer = _GasReadsSigner(BARE_REVERT, balance_gas=TRANSFER_GAS * 2)
+        signer.gas_limit = 500_000
+
+        result = _settle(signer)
+
+        assert result.error_reason == ERR_FACILITATOR_INSUFFICIENT_BALANCE
+        assert result.error_message == str(BARE_REVERT)
+
+    def test_balance_covering_the_fixed_gas_limit_keeps_the_existing_reason(self):
+        signer = _GasReadsSigner(BARE_REVERT, balance_gas=500_000)
+        signer.gas_limit = 500_000
+
+        result = _settle(signer)
+
+        assert result.error_reason == ERR_TRANSACTION_FAILED
+
+    # A limit below the estimate does not lower the bar.
+    def test_fixed_gas_limit_below_the_estimate_keeps_the_estimate(self):
+        signer = _GasReadsSigner(BARE_REVERT, balance_gas=TRANSFER_GAS - 1)
+        signer.gas_limit = 21_000
+
+        result = _settle(signer)
+
+        assert result.error_reason == ERR_FACILITATOR_INSUFFICIENT_BALANCE
+
     def test_invalid_signature_stays_when_estimate_and_simulation_reject_it(self):
         signer = _GasReadsSigner(
             INVALID_SIGNATURE_REVERT,
@@ -365,6 +393,17 @@ class TestFacilitatorWeb3SignerGasReads:
         signer = self._signer({"result": "0x0"})
 
         assert signer.estimate_fees_per_gas() == (7, 7)
+
+    def test_exposes_the_gas_limit_it_sends_with(self):
+        signer = self._signer({"result": "0x0"})
+        custom = FacilitatorWeb3Signer(
+            private_key=Account.create().key.hex(),
+            rpc_url="https://sepolia.base.org",
+            gas_limit=750_000,
+        )
+
+        assert signer.gas_limit == 500_000
+        assert custom.gas_limit == 750_000
 
     def test_native_balance(self):
         signer = self._signer({"result": "0x0"})

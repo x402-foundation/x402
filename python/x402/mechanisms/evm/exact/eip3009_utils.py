@@ -478,6 +478,11 @@ def facilitator_cannot_cover_transfer_gas(
     signer reports exactly one address: `write_contract` does not say which address sent, so
     with several the balance of one says nothing about the broadcast that failed. The fee is
     sampled after the failed broadcast.
+
+    A signer that sends with a fixed gas limit, such as `FacilitatorWeb3Signer` (500,000 by
+    default), exposes it as an int `gas_limit`. The node then needs the balance to cover that
+    limit at `maxFeePerGas`, not just the gas the transfer uses, so the larger of the estimate
+    and the limit is compared. Without `gas_limit`, the estimate is compared.
     """
     estimate_call_gas = getattr(signer, "estimate_call_gas", None)
     get_native_balance = getattr(signer, "get_native_balance", None)
@@ -501,6 +506,9 @@ def facilitator_cannot_cover_transfer_gas(
         calldata = hex_to_bytes(append_data_suffix(bytes_to_hex(calldata), data_suffix))
 
         gas = estimate_call_gas(relayer, token_address, calldata)
+        gas_limit = getattr(signer, "gas_limit", None)
+        if isinstance(gas_limit, int) and not isinstance(gas_limit, bool):
+            gas = max(gas, gas_limit)
         max_fee_per_gas, _ = estimate_fees_per_gas()
         balance = get_native_balance(relayer)
         return bool(balance < gas * max_fee_per_gas)
