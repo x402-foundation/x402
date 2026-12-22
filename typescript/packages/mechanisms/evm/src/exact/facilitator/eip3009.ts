@@ -15,6 +15,7 @@ import { ExactEIP3009Payload, isUint256DecimalString } from "../../types";
 import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
+import { emptyRevertData, isEip7851Code, isSignatureClassRevert } from "./eip7851";
 import {
   verifyHashSignatureWithCode,
   classifyErc6492Payer,
@@ -232,10 +233,15 @@ export async function verifyEIP3009(
       isValid = false;
     }
     if (!isValid) {
+      // For a payer with code this is the account's own ERC-1271 answer. When the payer carries
+      // the EIP-7851 marker (0xef0101 || delegate), the legacy key no longer authorizes it, and
+      // signing again with that key does not help, so say so instead of invalid signature.
       return {
         response: {
           isValid: false,
-          invalidReason: Errors.ErrInvalidSignature,
+          invalidReason: isEip7851Code(payerCode)
+            ? Errors.ErrPayerEcdsaDisabled
+            : Errors.ErrInvalidSignature,
           payer,
         },
         classification,
@@ -339,6 +345,25 @@ export async function verifyEIP3009(
         );
       } else {
         response = { isValid: false, invalidReason: Errors.ErrEip3009SimulationFailed, payer };
+      }
+      // A signature-class revert, or a revert with no data, from a payer whose code is the
+      // EIP-7851 marker is not a bad signature: the legacy key recovers off chain, but ecrecover
+      // returns nothing for the account on chain. Report it distinctly. The code is the one
+      // classification read. Any other revert (balance, used nonce, expiry, paused token) keeps
+      // its own reason.
+      //
+      // Reaching the simulation means the account's own ERC-1271 check accepted the presented
+      // signature (a payer with code whose check fails returns above). The delegate is then not
+      // refusing it: an ECDSA only token never asks the account and rejects through ecrecover.
+      // That is a scheme limitation, not a signature made with the disabled key.
+      if (
+        reverted &&
+        isEip7851Code(payerCode) &&
+        (response.invalidReason === Errors.ErrInvalidSignature ||
+          isSignatureClassRevert(simError) ||
+          emptyRevertData(simError))
+      ) {
+        response = { ...response, invalidReason: Errors.ErrPayerValidatedSchemeNoErc1271 };
       }
       // Carry the raw revert text so the concrete reason survives the mapping to a code.
       const rawMessage =

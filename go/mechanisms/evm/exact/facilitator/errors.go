@@ -29,6 +29,14 @@ const (
 	ErrEip3009TokenVersionMismatch = "invalid_exact_evm_token_version_mismatch"
 	ErrEip3009NotSupported         = "invalid_exact_evm_eip3009_not_supported"
 	ErrEip3009SimulationFailed     = "invalid_exact_evm_transaction_simulation_failed"
+	// The payer's code is the EIP-7851 marker 0xef0101 || delegate and the token rejected the
+	// signature. Signing again with the same legacy key does not help.
+	ErrPayerEcdsaDisabled = "invalid_exact_evm_payer_ecdsa_disabled"
+	// The payer's code is the EIP-7851 marker 0xef0101 || delegate and the account's ERC-1271
+	// check accepts the presented signature, but the token rejected it through ecrecover, which
+	// an ECDSA only token does without asking the account. Signing again does not help; the
+	// token or scheme has no ERC-1271 path.
+	ErrPayerValidatedSchemeNoERC1271 = "invalid_exact_evm_payer_validated_scheme_no_erc1271"
 
 	// EIP-3009 Settle errors
 	ErrVerificationFailed     = "invalid_exact_evm_verification_failed"
