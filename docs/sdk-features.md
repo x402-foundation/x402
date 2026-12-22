@@ -14,6 +14,7 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | Server | ✅ | ✅ | ✅ |
 | Client | ✅ | ✅ | ✅ |
 | Facilitator | ✅ | ✅ | ✅ |
+| LocalFacilitatorClient (in-process self-facilitation) | ✅ | ❌ | ❌ |
 
 ### HTTP Framework Integrations
 
