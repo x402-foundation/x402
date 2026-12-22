@@ -54,8 +54,14 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
     if (!ref?.id) return { error: "escrowed_settlement_missing_agreement" };
     const a = agreements.get(ref.id);
     if (!a) return { error: "escrowed_settlement_agreement_not_found" };
-    if (a.amount !== TERMS.amount || lower(a.asset) !== lower(TERMS.asset) || lower(a.payTo) !== lower(TERMS.payTo))
+    // Binding rule 1: at least `amount` locked. Over-locking is valid; the
+    // excess is refunded to the payer, never paid to payTo (spec Lifecycle).
+    let lockedAmount;
+    try { lockedAmount = BigInt(a.amount); } catch { lockedAmount = -1n; }
+    if (lockedAmount < BigInt(TERMS.amount) || lower(a.asset) !== lower(TERMS.asset) || lower(a.payTo) !== lower(TERMS.payTo))
       return { error: "escrowed_settlement_terms_mismatch" };
+    if (ref.payer && lower(ref.payer) !== lower(a.payer))
+      return { error: "escrowed_settlement_binding_mismatch" };
     if (a.termsHash !== termsHash(TERMS.payTo, info.nonce, RESOURCE) || a.nonce !== info.nonce)
       return { error: "escrowed_settlement_binding_mismatch" };
     if (lower(a.arbiter) !== lower(info.arbiter) || lower(a.arbiter) === lower(a.payer) || lower(a.arbiter) === lower(a.payTo))
@@ -65,7 +71,7 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
     if (consumedNonces.get(info.nonce) !== a.id)
       return { error: "escrowed_settlement_nonce_reused" };
     if (a.state === "objected") return { error: "escrowed_settlement_objected" };
-    if (a.state !== "locked") return { error: "escrowed_settlement_expired" };
+    if (a.state !== "locked" || now() >= a.expiresAt) return { error: "escrowed_settlement_expired" };
     return { agreement: a };
   }
 
@@ -87,7 +93,12 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
       a.state = "refunded";
     } else if (a.state === "locked") {
       if (now() < a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
+      if (now() >= a.expiresAt) return { error: "escrowed_settlement_expired" };
       a.state = "released";
+      // Exactly the accepted amount goes to payTo; any over-locked excess
+      // returns to the payer in the same settlement.
+      a.releasedAmount = TERMS.amount;
+      a.excessRefund = (BigInt(a.amount) - BigInt(TERMS.amount)).toString();
     }
     return { agreement: a };
   }

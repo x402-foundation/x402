@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { ARBITER, createApp, TERMS } from "./escrow.mjs";
 
@@ -142,4 +143,95 @@ test("happy path releases to payTo after window", async (t) => {
   const settled = await res.json();
   assert.equal(settled.state, "released");
   assert.equal(settled.payTo, TERMS.payTo);
+});
+
+async function retryInfo(base, required, info) {
+  const ext = required.extensions["escrowed-settlement"];
+  const payload = {
+    x402Version: 2, resource: required.resource, accepted: TERMS, payload: {},
+    extensions: { "escrowed-settlement": { info, schema: ext.schema } },
+  };
+  const res = await fetch(`${base}/research-report`, {
+    headers: { "payment-signature": Buffer.from(JSON.stringify(payload)).toString("base64") },
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+test("missing agreement does not verify", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const info = required.extensions["escrowed-settlement"].info;
+  const out = await retryInfo(base, required, { ...info });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_missing_agreement");
+});
+
+test("unknown agreement id does not verify", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const out = await retry(base, required, "9999");
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_agreement_not_found");
+});
+
+test("agreement window longer than advertised does not verify", async (t) => {
+  const { base } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { window: 601 });
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_window_too_long");
+});
+
+test("expired agreement does not verify or settle", async (t) => {
+  const { base, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+  advance(600 + 86400); // past releaseAfter and the post-window expiry buffer
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_expired");
+  const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).error, "escrowed_settlement_expired");
+});
+
+test("over-lock verifies; excess is refunded, never paid to payTo", async (t) => {
+  const { base, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { amount: "26000000" });
+  assert.equal((await retry(base, required, body.id)).status, 200);
+  advance(601);
+  const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  const settled = await res.json();
+  assert.equal(settled.state, "released");
+  assert.equal(settled.releasedAmount, TERMS.amount);
+  assert.equal(settled.excessRefund, "1000000");
+});
+
+test("agreement presented by a different payer does not verify", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required);
+  const out = await retryInfo(base, required, {
+    ...info, agreement: { id: body.id, payer: "0x9999999999999999999999999999999999999999" },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("conformance vectors cover every spec error reason", async () => {
+  const vectors = JSON.parse(await readFile(new URL("./conformance-vectors.json", import.meta.url), "utf8"));
+  const errors = vectors.vectors.map((v) => v.expect.error ?? v.expect.settleBeforeExpiryError).filter(Boolean);
+  assert.deepEqual([...new Set(errors)].sort(), [
+    "escrowed_settlement_agreement_not_found",
+    "escrowed_settlement_arbiter_mismatch",
+    "escrowed_settlement_binding_mismatch",
+    "escrowed_settlement_expired",
+    "escrowed_settlement_missing_agreement",
+    "escrowed_settlement_nonce_reused",
+    "escrowed_settlement_objected",
+    "escrowed_settlement_terms_mismatch",
+    "escrowed_settlement_window_not_over",
+    "escrowed_settlement_window_too_long",
+  ]);
 });

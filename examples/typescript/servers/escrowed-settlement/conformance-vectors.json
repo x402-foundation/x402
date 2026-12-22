@@ -1,0 +1,115 @@
+{
+  "description": "Conformance vectors for specs/extensions/escrowed-settlement.md. Each vector names a setup against the reference server in this directory and the outcome a conforming facilitator must produce. Error vectors cover every invalidReason/errorReason in the spec.",
+  "extension": "escrowed-settlement",
+  "terms": {
+    "amount": "25000000",
+    "arbiter": "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "network": "eip155:8453",
+    "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+    "scheme": "exact",
+    "windowSeconds": 600
+  },
+  "vectors": [
+    {
+      "expect": {
+        "excessRefund": "0",
+        "releasedAmount": "25000000",
+        "stateAfterServe": "locked",
+        "stateAfterSettle": "released",
+        "verify": "valid"
+      },
+      "id": "happy-lock-serve-release",
+      "setup": "Lock exactly amount with the advertised nonce, arbiter, and window; retry the request; advance past releaseAfter; settle."
+    },
+    {
+      "expect": {
+        "excessRefund": "1000000",
+        "releasedAmount": "25000000",
+        "stateAfterSettle": "released",
+        "verify": "valid"
+      },
+      "id": "overlock-excess-refunded",
+      "setup": "Lock amount + 1000000 with the advertised terms; retry; advance past releaseAfter; settle."
+    },
+    {
+      "expect": {
+        "settleBeforeExpiryError": "escrowed_settlement_objected",
+        "stateAfterExpiry": "refunded"
+      },
+      "id": "objection-refunds-after-expiry",
+      "setup": "Lock exactly amount; arbiter objects inside the window; settle before expiry, then again after expiry."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_missing_agreement"
+      },
+      "id": "missing-agreement",
+      "setup": "Retry with required=true and no agreement field in info."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_agreement_not_found"
+      },
+      "id": "agreement-not-found",
+      "setup": "Retry naming an agreement id the provider has never seen."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_terms_mismatch"
+      },
+      "id": "terms-mismatch-underlocked",
+      "setup": "Lock less than amount (or a different asset/payTo); retry."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_binding_mismatch"
+      },
+      "id": "binding-mismatch-other-nonce",
+      "setup": "Lock against one 402 nonce; present the agreement against a second 402 with a fresh nonce."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_arbiter_mismatch"
+      },
+      "id": "arbiter-mismatch-party",
+      "setup": "Lock with arbiter equal to payer or payTo, or present an agreement whose arbiter differs from info.arbiter."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_window_too_long"
+      },
+      "id": "window-too-long",
+      "setup": "Lock with an agreement window longer than info.windowSeconds; retry."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_nonce_reused"
+      },
+      "id": "nonce-reused",
+      "setup": "Lock a second agreement reusing a nonce already consumed by a first agreement."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_objected"
+      },
+      "id": "objected-do-not-serve",
+      "setup": "Lock, arbiter objects inside the window, then present the agreement for verify/serve."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_window_not_over"
+      },
+      "id": "window-not-over",
+      "setup": "Lock and attempt release/settle before releaseAfter with no objection."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_expired"
+      },
+      "id": "expired-before-release",
+      "setup": "Lock, let the agreement pass its expiry without release, then verify or settle."
+    }
+  ],
+  "version": 1
+}

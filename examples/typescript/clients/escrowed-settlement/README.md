@@ -19,3 +19,12 @@ node index.mjs
 Against a live provider, step 3 is the provider's prepare call plus a
 wallet signature (see the Timotheia binding in the spec appendix); the
 payload shape in step 4 is unchanged.
+
+## Live binding check (read-only)
+
+Reproduce the spec appendix's live-provider claim without a wallet or any
+transaction:
+
+```bash
+node check-supported.mjs   # GETs the facilitator /supported, prints kinds
+```

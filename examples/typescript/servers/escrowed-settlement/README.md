@@ -38,4 +38,7 @@ node --test escrow.test.mjs
 ```
 
 Covers the 402 shape, lock-then-serve, nonce replay, arbiter independence,
-nonce/amount binding mismatches, objection, refund, and release.
+nonce/amount binding mismatches, objection, refund, release, over-lock
+excess refund, and every error reason in the spec.
+`conformance-vectors.json` lists the same cases machine-readably for other
+implementations.

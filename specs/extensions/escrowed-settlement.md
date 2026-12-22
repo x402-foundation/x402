@@ -112,9 +112,19 @@ binds one agreement to one request.
 | `required`      | boolean | Yes      | `true`: the accepted payment MUST settle through escrow. `false`: the client MAY pay immediately instead. |
 | `provider`      | string  | Yes      | Escrow provider identifier (e.g. `"timotheia"`). Names the agreement system the client must lock into. |
 | `facilitator`   | string  | No       | Base URL of a facilitator that verifies locks and triggers release for this provider. |
-| `arbiter`       | string  | Yes      | Address of the only party that may object during the window. MUST NOT equal the payer or `payTo`. |
+| `arbiter`       | string  | Yes      | Address of the only party that may object during the window, encoded as an address on the accepted `network` (see below). MUST NOT equal the payer or `payTo`. |
 | `windowSeconds` | integer | Yes      | Dispute window length, 120 to 604800 (7 days). Release is possible only after it ends without objection. |
 | `nonce`         | string  | Yes      | One-time request binding value, 8–64 chars of `A-Z a-z 0-9 _ -`. A nonce MUST NOT be reused for a second agreement. |
+
+`arbiter`, `agreement.payer`, and `payTo` use the address encoding of the
+accepted `network`: for `eip155:*` networks a `0x`-prefixed 20-byte hex
+address (EIP-55 checksummed or lowercase; comparisons are
+case-insensitive), for Solana networks a base58 public key (comparisons
+are case-sensitive), and analogously for other networks. A facilitator
+MUST reject an `arbiter` that is not a well-formed address on that
+network, and MUST compare arbiter/payer/`payTo` in the network's canonical
+encoding so that re-encoding the same address cannot evade the
+independence check.
 
 The escrow terms are the accepted `PaymentRequirements` themselves:
 `network`, `asset`, `amount`, and `payTo` name exactly what must be locked,
@@ -180,7 +190,11 @@ Verification reads the agreement from the provider (or the chain), never
 from client-supplied fields. A lock is valid only if **all** of these hold:
 
 1. The agreement exists, is open, and holds at least `amount` of `asset` on
-   `network` for beneficiary `payTo`.
+   `network` for beneficiary `payTo`. Locking more than `amount`
+   (over-locking) is valid, but release pays `payTo` exactly `amount`;
+   the excess MUST be refunded to the payer in the same settlement (or at
+   expiry) and MUST NOT be paid to `payTo` or kept by the facilitator.
+   Clients SHOULD lock exactly `amount`.
 2. The payer is `agreement.payer`, and the payer is neither `payTo` nor the
    arbiter.
 3. The agreement is bound to this request: it commits to `info.nonce` and to
@@ -191,7 +205,14 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
 5. The dispute window in the agreement ends no later than
    `lock time + windowSeconds`, and the agreement expiry leaves enough time
    after the window for release to be triggered (providers SHOULD require at
-   least 24 hours).
+   least 24 hours). *Lock time* is the provider/chain timestamp at which
+   the lock became final (onchain: the lock transaction's block
+   timestamp), and `releaseAfter = lock time + windowSeconds`. Window and
+   expiry checks use provider/chain time, never a facilitator's local
+   clock; a facilitator MAY allow a small clock-skew tolerance
+   (RECOMMENDED at most 60 seconds) when *reading* provider state, but
+   MUST NOT release before the provider's `releaseAfter` or accept an
+   objection timestamped at or after it.
 6. The nonce has not already been consumed by a different agreement
    (replay protection), and the arbiter has not objected.
 
@@ -211,10 +232,15 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
   not "the seller has been paid". The resource server MAY serve immediately
   on a valid verify; that is the point of the lock.
 - **Settle**: settling a locked payment records the lock and broadcasts no
-  transfer. After the window ends without objection, release pays `payTo`;
+  transfer. After the window ends without objection, release pays `payTo`
+  exactly `amount` and refunds any over-locked excess to the payer;
   release MAY be triggered by anyone (seller, facilitator keeper, or the
-  payer), so a disappearing facilitator cannot strand funds. If the arbiter
-  objected, the payer is refunded after the agreement expiry.
+  payer), so a disappearing facilitator cannot strand funds. Whoever
+  triggers release or refund pays that transaction's network fee, unless
+  the facilitator sponsors it; the fee MUST NOT be deducted from the
+  locked `amount` (a facilitator that charges for triggering MUST say so
+  out of band, before the client locks). If the arbiter objected, the
+  payer is refunded the full locked amount after the agreement expiry.
 - **Objection**: only `info.arbiter`, only inside the window. The payer
   cannot unilaterally reclaim during the window, and the seller cannot
   accelerate release. This asymmetry is what makes the lock credible to the
@@ -302,8 +328,9 @@ Verify/settle failures SHOULD use these machine-readable `invalidReason` /
   independent arbiter; serves on valid verify; does not treat `locked` as
   paid revenue until `released`.
 - **Client**: checks arbiter, window, amount, and `payTo` before locking;
-  locks exactly the accepted terms; echoes server `info` unchanged and
-  appends `agreement`.
+  locks at least the accepted `amount` (exactly `amount` RECOMMENDED, so
+  no excess refund is needed); echoes server `info` unchanged and appends
+  `agreement`.
 - **Facilitator / provider**: verifies against provider/chain state, never
   client claims; enforces nonce single-use; triggers or enables release
   after the window and refund after objection plus expiry.
@@ -313,9 +340,12 @@ Verify/settle failures SHOULD use these machine-readable `invalidReason` /
 An implementation conforms if it: emits the `PaymentRequired` shape above
 with a fresh nonce; rejects locks violating any binding rule with the error
 reasons above; serves only after a valid verify when `required` is `true`;
-never settles a required escrow as an immediate transfer; releases only
-after the window without objection; refunds the payer after objection and
-expiry; and reports `state` transitions in the settlement outcome.
+never settles a required escrow as an immediate transfer; releases exactly
+`amount` (refunding any excess to the payer) only after the window without
+objection; refunds the payer after objection and expiry; and reports
+`state` transitions in the settlement outcome. Machine-readable vectors
+covering every error reason and the over-lock case ship with the reference
+example (`examples/typescript/servers/escrowed-settlement/conformance-vectors.json`).
 
 ## Appendix: reference binding (Timotheia)
 
@@ -342,6 +372,12 @@ this extension points at. Verified against its public facilitator on
   Objection leads to payer refund after expiry.
 - Open specification: https://api.timotheia.com/spec (§6).
 
+Reviewers can reproduce the live-binding check read-only (no wallet, no
+transaction) with
+`node examples/typescript/clients/escrowed-settlement/check-supported.mjs`,
+which GETs the facilitator's `/supported` and prints the
+`timotheia-agreement` kinds it finds.
+
 Under this extension, a server would advertise the same terms in
 `extensions["escrowed-settlement"].info` with `provider: "timotheia"` and
 the facilitator URL above, and the client would lock via `POST /prepare`
@@ -354,3 +390,4 @@ systems without changing the wire shape.
 | Version | Date       | Changes       | Authors    |
 | ------- | ---------- | ------------- | ---------- |
 | 1       | 2026-12-21 | Initial draft | @romafitos |
+| 1       | 2026-12-22 | Clarify over-lock excess refund, release-fee payer, arbiter address encoding per network, lock-time/window start and clock skew; add conformance vectors | @romafitos |
