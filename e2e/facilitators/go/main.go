@@ -758,11 +758,13 @@ func (s *realFacilitatorSvmSigner) ConfirmTransaction(ctx context.Context, signa
 		if err == nil && statuses != nil && statuses.Value != nil && len(statuses.Value) > 0 {
 			status := statuses.Value[0]
 			if status != nil {
-				if status.Err != nil {
-					return &svmmech.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed on-chain: %v", signature, status.Err)}
-				}
+				// status.Err is already set at processed, where the block can still be dropped,
+				// so a failure is only final once the transaction is confirmed.
 				if status.ConfirmationStatus == rpc.ConfirmationStatusConfirmed ||
 					status.ConfirmationStatus == rpc.ConfirmationStatusFinalized {
+					if status.Err != nil {
+						return &svmmech.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed on-chain: %v", signature, status.Err)}
+					}
 					return nil
 				}
 			}
