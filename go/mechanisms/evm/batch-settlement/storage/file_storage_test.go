@@ -462,6 +462,55 @@ func TestAcquireExclusiveFile_ConcurrentStaleRecoveryHasOneOwner(t *testing.T) {
 	}
 }
 
+func TestFileChannelStorage_UpdateChannelReleasesOwnLock(t *testing.T) {
+	s, dir := newServerFileStore(t)
+	lockPath := filepath.Join(dir, "server", testChA+".json.lock")
+	if _, err := s.UpdateChannel(context.Background(), testChA, func(c *Channel) *Channel { return c }); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected lock removed after release, stat err=%v", err)
+	}
+}
+
+func TestFileChannelStorage_DisplacedHolderDoesNotUnlinkSuccessorLock(t *testing.T) {
+	s, dir := newServerFileStore(t)
+	lockPath := filepath.Join(dir, "server", testChA+".json.lock")
+	successor, err := json.Marshal(FileLockOwner{Pid: os.Getpid(), Token: "successor-live", CreatedAt: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	_, err = s.UpdateChannel(context.Background(), testChA, func(c *Channel) *Channel {
+		if err := os.Remove(lockPath); err != nil {
+			t.Fatalf("remove lock: %v", err)
+		}
+		if err := os.WriteFile(lockPath, successor, 0o644); err != nil {
+			t.Fatalf("write successor: %v", err)
+		}
+		return c
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	got, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("successor lock was unlinked: %v", err)
+	}
+	if string(got) != string(successor) {
+		t.Fatalf("successor lock changed: %s", got)
+	}
+}
+
+func TestIsStaleLock_MissingMarkerIsNotStale(t *testing.T) {
+	stale, err := isStaleLock(filepath.Join(t.TempDir(), "missing.lock"), time.Millisecond)
+	if err != nil {
+		t.Fatalf("isStaleLock: %v", err)
+	}
+	if stale {
+		t.Fatal("missing marker must not be treated as stale")
+	}
+}
+
 func TestFileChannelStorage_AcquireIsNotReentrant(t *testing.T) {
 	s, dir := newServerFileStore(t)
 	ok, err := s.Acquire(context.Background(), testChA, "same-owner", 60_000)
