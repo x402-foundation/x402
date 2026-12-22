@@ -47,6 +47,13 @@ There are pre-configured examples available in the x402 repo for both [Node.js](
     npm install @x402/fastify @x402/core @x402/evm @x402/svm @x402/avm
     ```
   </Tab>
+  <Tab title="Cloudflare Workers / Fetch API">
+    For runtimes whose handlers receive a Fetch API `Request` (Cloudflare Workers, Bun, Deno, SvelteKit, Remix, and similar), use `@x402/core` directly with `FetchRequestAdapter`.
+
+    ```bash
+    npm install @x402/core @x402/evm @x402/svm
+    ```
+  </Tab>
   <Tab title="Go (Gin)">
     Add the x402 Go module to your project:
 
