@@ -2,7 +2,10 @@
 
 import gzip
 import json
+import ssl
+import threading
 import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -663,6 +666,70 @@ class TestX402HttpxClient:
         assert client.timeout.connect == 60.0
 
 
+class _PaidProxyHandler(BaseHTTPRequestHandler):
+    """Forward proxy that answers 402 until the request carries a payment."""
+
+    def do_GET(self):
+        paid = "PAYMENT-SIGNATURE" in self.headers
+        if paid:
+            body = b"paid"
+            self.send_response(200)
+        else:
+            body = b"{}"
+            self.send_response(402)
+            payment_required = PaymentRequired(
+                x402_version=2, accepts=[make_payment_requirements()]
+            )
+            self.send_header("PAYMENT-REQUIRED", encode_payment_required_header(payment_required))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def paid_proxy_url():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PaidProxyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestTransportOptions:
+    """Connection options given to the client apply to the payment transport."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("factory", [wrapHttpxWithPayment, x402HttpxClient])
+    async def test_proxy_requests_are_paid(self, factory, paid_proxy_url):
+        mock_client = MockX402Client()
+        async with factory(mock_client, proxy=paid_proxy_url) as client:
+            response = await client.get("http://paid.invalid/data")
+
+        assert response.status_code == 200
+        assert response.content == b"paid"
+        assert len(mock_client.create_calls) == 1
+
+    @pytest.mark.parametrize("factory", [wrapHttpxWithPayment, x402HttpxClient])
+    def test_verify_is_applied(self, factory, monkeypatch):
+        transport_kwargs = {}
+
+        class RecordingTransport(httpx.AsyncBaseTransport):
+            def __init__(self, **kwargs):
+                transport_kwargs.update(kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", RecordingTransport)
+        ssl_context = ssl.create_default_context()
+        factory(MockX402Client(), verify=ssl_context)
+
+        assert transport_kwargs["verify"] is ssl_context
+
+
 # =============================================================================
 # Error Class Tests
 # =============================================================================
@@ -1129,8 +1196,34 @@ class TestErrorHandlingTransport:
 
         transport = x402AsyncTransport(mock_client, mock_transport)
 
-        with pytest.raises(PaymentError, match="Failed to handle payment"):
+        with pytest.raises(PaymentError) as raised:
             await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: Exception: Client error"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_empty_timeout_message_names_exception_type(self, blank: str):
+        """A blank or whitespace timeout message names only the exception type."""
+        mock_client = MagicMock()
+        mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(blank))
+
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[make_payment_requirements()],
+        )
+        encoded = encode_payment_required_header(payment_required)
+
+        mock_402 = _create_mock_response(402, b"{}")
+        mock_402.headers = {"PAYMENT-REQUIRED": encoded}
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(return_value=mock_402)
+
+        transport = x402AsyncTransport(mock_client, mock_transport)
+
+        with pytest.raises(PaymentError) as raised:
+            await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: ReadTimeout"
 
     @pytest.mark.asyncio
     async def test_should_propagate_payment_error(self):

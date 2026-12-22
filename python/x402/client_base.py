@@ -23,6 +23,7 @@ from .schemas import (
     Network,
     NoMatchingRequirementsError,
     PaymentCreatedContext,
+    PaymentCreationCall,
     PaymentCreationContext,
     PaymentCreationFailureContext,
     PaymentPayload,
@@ -36,11 +37,10 @@ from .schemas import (
     RecoveredResponseResult,
     ResourceInfo,
     SchemeNotFoundError,
-    find_schemes_by_network,
     matches_network_pattern,
 )
 from .schemas.extensions import ClientExtension
-from .schemas.helpers import convert_to_token_amount, parse_money
+from .schemas.helpers import convert_to_token_amount, find_by_network_and_scheme, parse_money
 from .server_base import _ADDITIVE_LIST_INFO_FIELDS
 
 # ============================================================================
@@ -484,8 +484,7 @@ class x402ClientBase:
         # Filter to supported schemes
         supported = []
         for req in requirements:
-            schemes = find_schemes_by_network(self._schemes, req.network)
-            if schemes and req.scheme in schemes:
+            if find_by_network_and_scheme(self._schemes, req.scheme, req.network) is not None:
                 supported.append(req)
 
         if not supported:
@@ -527,8 +526,7 @@ class x402ClientBase:
         # Filter to supported schemes
         supported = []
         for req in requirements:
-            schemes = find_schemes_by_network(self._schemes_v1, req.network)
-            if schemes and req.scheme in schemes:
+            if find_by_network_and_scheme(self._schemes_v1, req.scheme, req.network) is not None:
                 supported.append(req)
 
         if not supported:
@@ -564,10 +562,9 @@ class x402ClientBase:
             return requirement.get_amount()
 
         def scheme_for(requirement: RequirementsView) -> Any:
-            schemes = find_schemes_by_network(client_schemes_by_network, requirement.network)
-            if schemes is None:
-                return None
-            return schemes.get(requirement.scheme)
+            return find_by_network_and_scheme(
+                client_schemes_by_network, requirement.scheme, requirement.network
+            )
 
         def default_asset_for(requirement: RequirementsView) -> dict[str, Any] | None:
             scheme = scheme_for(requirement)
@@ -763,6 +760,34 @@ class x402ClientBase:
     # Core Logic Generators (shared between async/sync)
     # ========================================================================
 
+    def _run_creation_failure_hooks(
+        self,
+        x402_version: int,
+        selected: PaymentRequirements | PaymentRequirementsV1,
+        declared_extensions: dict[str, Any],
+        failure_context: PaymentCreationFailureContext,
+        before_hooks_completed: bool,
+    ) -> Generator[HookCommand, Any, RecoveredPayloadResult | None]:
+        """Run the failure hooks and return the first recovery, if any.
+        A before-hook abort or raise notifies every hook and keeps the rejection.
+        """
+        for _label, hook in get_labeled_client_hooks(
+            "on_payment_creation_failure",
+            self,
+            x402_version,
+            selected,
+            declared_extensions,
+        ):
+            try:
+                result = yield ("failure", hook, failure_context)
+            except Exception:
+                if before_hooks_completed:
+                    raise
+                continue
+            if before_hooks_completed and isinstance(result, RecoveredPayloadResult):
+                return result
+        return None
+
     def _create_payment_payload_v2_core(
         self,
         payment_required: PaymentRequired,
@@ -778,33 +803,36 @@ class x402ClientBase:
         selected = self._select_requirements_v2(payment_required.accepts)
 
         # 2. Build context
+        call = PaymentCreationCall()
         context = PaymentCreationContext(
             payment_required=payment_required,
             selected_requirements=selected,
+            call=call,
         )
         declared_extensions = payment_required.extensions or {}
 
-        # 3. Execute before hooks
-        for _label, hook in get_labeled_client_hooks(
-            "before_payment_creation",
-            self,
-            2,
-            selected,
-            declared_extensions,
-        ):
-            result = yield ("before", hook, context)
-            if isinstance(result, AbortResult):
-                from .schemas import PaymentAbortedError
-
-                raise PaymentAbortedError(result.reason)
-
+        created_payload: PaymentPayload | None = None
+        before_hooks_completed = False
         try:
-            # 4. Find scheme client
-            schemes = find_schemes_by_network(self._schemes, selected.network)
-            if schemes is None or selected.scheme not in schemes:
-                raise SchemeNotFoundError(selected.scheme, selected.network)
+            # 3. Execute before hooks
+            for _label, hook in get_labeled_client_hooks(
+                "before_payment_creation",
+                self,
+                2,
+                selected,
+                declared_extensions,
+            ):
+                result = yield ("before", hook, context)
+                if isinstance(result, AbortResult):
+                    from .schemas import PaymentAbortedError
 
-            client = schemes[selected.scheme]
+                    raise PaymentAbortedError(result.reason)
+            before_hooks_completed = True
+
+            # 4. Find scheme client
+            client = find_by_network_and_scheme(self._schemes, selected.scheme, selected.network)
+            if client is None:
+                raise SchemeNotFoundError(selected.scheme, selected.network)
 
             # 5. Create inner payload (pass extensions + spend cap when the scheme
             # accepts them).
@@ -850,12 +878,14 @@ class x402ClientBase:
                 resource=resource or payment_required.resource,
                 extensions=final_extensions or None,
             )
+            created_payload = payload
 
             # 7. Execute after hooks
             result_context = PaymentCreatedContext(
                 payment_required=payment_required,
                 selected_requirements=selected,
                 payment_payload=payload,
+                call=call,
             )
             for _label, hook in get_labeled_client_hooks(
                 "after_payment_creation",
@@ -874,17 +904,14 @@ class x402ClientBase:
                 payment_required=payment_required,
                 selected_requirements=selected,
                 error=e,
+                payment_payload=created_payload,
+                call=call,
             )
-            for _label, hook in get_labeled_client_hooks(
-                "on_payment_creation_failure",
-                self,
-                2,
-                selected,
-                declared_extensions,
-            ):
-                result = yield ("failure", hook, failure_context)
-                if isinstance(result, RecoveredPayloadResult):
-                    return result.payload  # type: ignore[return-value]
+            recovered = yield from self._run_creation_failure_hooks(
+                2, selected, declared_extensions, failure_context, before_hooks_completed
+            )
+            if recovered is not None:
+                return recovered.payload  # type: ignore[return-value]
 
             raise
 
@@ -901,33 +928,35 @@ class x402ClientBase:
         selected = self._select_requirements_v1(payment_required.accepts)
 
         # 2. Build context
+        call = PaymentCreationCall()
         context = PaymentCreationContext(
             payment_required=payment_required,
             selected_requirements=selected,
+            call=call,
         )
         declared_extensions = getattr(payment_required, "extensions", None) or {}
 
-        # 3. Execute before hooks
-        for _label, hook in get_labeled_client_hooks(
-            "before_payment_creation",
-            self,
-            1,
-            selected,
-            declared_extensions,
-        ):
-            result = yield ("before", hook, context)
-            if isinstance(result, AbortResult):
-                from .schemas import PaymentAbortedError
-
-                raise PaymentAbortedError(result.reason)
-
+        before_hooks_completed = False
         try:
-            # 4. Find scheme client
-            schemes = find_schemes_by_network(self._schemes_v1, selected.network)
-            if schemes is None or selected.scheme not in schemes:
-                raise SchemeNotFoundError(selected.scheme, selected.network)
+            # 3. Execute before hooks
+            for _label, hook in get_labeled_client_hooks(
+                "before_payment_creation",
+                self,
+                1,
+                selected,
+                declared_extensions,
+            ):
+                result = yield ("before", hook, context)
+                if isinstance(result, AbortResult):
+                    from .schemas import PaymentAbortedError
 
-            client = schemes[selected.scheme]
+                    raise PaymentAbortedError(result.reason)
+            before_hooks_completed = True
+
+            # 4. Find scheme client
+            client = find_by_network_and_scheme(self._schemes_v1, selected.scheme, selected.network)
+            if client is None:
+                raise SchemeNotFoundError(selected.scheme, selected.network)
 
             # 5. Create inner payload
             inner_payload = yield ("create", client.create_payment_payload, selected)
@@ -945,6 +974,7 @@ class x402ClientBase:
                 payment_required=payment_required,
                 selected_requirements=selected,
                 payment_payload=payload,
+                call=call,
             )
             for _label, hook in get_labeled_client_hooks(
                 "after_payment_creation",
@@ -963,16 +993,12 @@ class x402ClientBase:
                 payment_required=payment_required,
                 selected_requirements=selected,
                 error=e,
+                call=call,
             )
-            for _label, hook in get_labeled_client_hooks(
-                "on_payment_creation_failure",
-                self,
-                1,
-                selected,
-                declared_extensions,
-            ):
-                result = yield ("failure", hook, failure_context)
-                if isinstance(result, RecoveredPayloadResult):
-                    return result.payload  # type: ignore[return-value]
+            recovered = yield from self._run_creation_failure_hooks(
+                1, selected, declared_extensions, failure_context, before_hooks_completed
+            )
+            if recovered is not None:
+                return recovered.payload  # type: ignore[return-value]
 
             raise

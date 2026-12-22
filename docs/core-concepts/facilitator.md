@@ -63,6 +63,57 @@ Multiple facilitators are live in production, supporting various networks includ
 11. `Facilitator server` returns a `Payment Execution Response` to the resource server.
 12. `Resource server` returns a response to the `Client` with a `PAYMENT-RESPONSE` header containing the `Settlement Response` as Base64-encoded JSON. On success, this is a `200 OK` with the requested resource. On failure, this is a `402 Payment Required` with error details.
 
+### Facilitator insufficient balance
+
+When the facilitator's own native balance (e.g. ETH on EVM networks) is too low to cover the gas cost of a settlement transaction, the facilitator can return `invalid_exact_evm_facilitator_insufficient_balance` in the `errorReason` field of the `SettleResponse`. This means the **payment itself passed verification**, but the facilitator cannot pay for the transaction. Not every facilitator detects this case; others report a generic settlement failure.
+
+Clients **should not re-sign the payment** when they receive this error. Retrying later (once the facilitator has been topped up) or switching to a different facilitator may succeed.
+
+#### Detecting a shortfall behind an ambiguous failure
+
+A node does not always say that the relayer ran out of gas. The broadcast can fail with a generic error, or with a revert that looks like an invalid signature. After such a failure on the EIP-3009 settle path of the `exact` scheme, the facilitator can check for itself: it compares the relayer's native balance with a gas estimate for the transfer that sets no fee cap, priced at the current `maxFeePerGas`. If the balance is too low, it reports `invalid_exact_evm_facilitator_insufficient_balance` and keeps the node's original error in `errorMessage`.
+
+The check needs three optional reads on the facilitator signer. Without them, only the node's explicit `insufficient funds for gas` message is reported as a facilitator shortfall.
+
+In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`.
+
+In Go, implement `FacilitatorEvmSignerWithGasReads` in addition to `FacilitatorEvmSigner`:
+
+```go
+type FacilitatorEvmSignerWithGasReads interface {
+    FacilitatorEvmSigner
+
+    // EstimateCallGas runs eth_estimateGas with no fee cap, so the node
+    // does not cap the gas it tries against the relayer balance.
+    EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error)
+
+    // GetNativeBalance returns the relayer's native balance in wei.
+    GetNativeBalance(ctx context.Context, address string) (*big.Int, error)
+
+    // EstimateFeesPerGas returns the maxFeePerGas the signer attaches to
+    // the next settlement transaction.
+    EstimateFeesPerGas(ctx context.Context) (maxFeePerGas, maxPriorityFeePerGas *big.Int, err error)
+}
+```
+
+In Python, `FacilitatorWeb3Signer` provides the three reads, so the check runs without further setup. A custom signer opts in by adding the methods of `FacilitatorEvmSignerWithGasReads` to its `FacilitatorEvmSigner`:
+
+```python
+class FacilitatorEvmSignerWithGasReads(Protocol):
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run eth_estimateGas with no gas price and no fee cap."""
+
+    def get_native_balance(self, address: str) -> int:
+        """Return the relayer's native balance in wei."""
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Return (maxFeePerGas, maxPriorityFeePerGas) for the next settlement transaction."""
+```
+
+With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee. `FacilitatorWeb3Signer` sends with a fixed gas limit (500,000 by default) that the balance must cover, so the Python check compares the balance with the larger of the estimate and that limit. A custom signer that sends with a fixed limit can expose it as an int `gas_limit` attribute.
+
+The check runs only when the signer reports exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
+
 ### Settlement pending and auto-recovery
 
 When a settlement transaction is broadcast but its confirmation cannot be established — for example, due to an RPC error or a timeout while waiting for the receipt — the facilitator returns `settlement_pending` instead of a terminal failure. This is a **non-terminal** error: the transaction may still confirm on chain. The `SettlementResponse` carries the broadcast transaction hash in `transaction` and the network in `network`, so callers can reconcile on chain before deciding whether to retry.

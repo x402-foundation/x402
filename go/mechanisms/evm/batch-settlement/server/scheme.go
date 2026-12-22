@@ -25,6 +25,7 @@ type BatchSettlementRequestContext struct {
 	PendingId              string
 	ChannelSnapshot        *ChannelSession
 	LocalVerify            bool
+	VerifyStartedAt        int64
 	ReservationCommitted   *bool
 	CorrectiveChannelState *batchsettlement.BatchSettlementChannelStateExtra
 	CorrectiveVoucherState *batchsettlement.BatchSettlementVoucherStateExtra
@@ -298,6 +299,9 @@ func (s *BatchSettlementEvmScheme) MergeRequestContext(
 	}
 	if partial.LocalVerify {
 		merged.LocalVerify = true
+	}
+	if partial.VerifyStartedAt != 0 {
+		merged.VerifyStartedAt = partial.VerifyStartedAt
 	}
 	if partial.ReservationCommitted != nil {
 		merged.ReservationCommitted = partial.ReservationCommitted

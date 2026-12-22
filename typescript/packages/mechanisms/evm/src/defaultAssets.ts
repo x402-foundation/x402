@@ -65,6 +65,15 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
       symbol: "USDC",
     },
   ], // Ethereum mainnet USDC
+  "eip155:11155111": [
+    {
+      asset: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      name: "USDC",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // Ethereum Sepolia USDC
   "eip155:43114": [
     {
       asset: "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E",
@@ -74,6 +83,15 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
       symbol: "USDC",
     },
   ], // Avalanche C-Chain USDC
+  "eip155:43113": [
+    {
+      asset: "0x5425890298aed601595a70AB815c96711a31Bc65",
+      name: "USD Coin",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // Avalanche Fuji USDC
   "eip155:4326": [
     {
       asset: "0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7",
@@ -130,6 +148,15 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
       symbol: "USDC",
     },
   ], // Polygon mainnet USDC
+  "eip155:80002": [
+    {
+      asset: "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
+      name: "USDC",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // Polygon Amoy USDC
   "eip155:42161": [
     {
       asset: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
@@ -332,6 +359,24 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
       symbol: "USDC",
     },
   ], // Arc Testnet USDC (EIP-3009 supported)
+  "eip155:1776": [
+    {
+      asset: "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+      name: "USDC",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // Injective EVM mainnet USDC (EIP-3009 supported)
+  "eip155:1439": [
+    {
+      asset: "0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d",
+      name: "USDC",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // Injective EVM testnet USDC (EIP-3009 supported)
   "eip155:4663": [
     {
       asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
@@ -387,6 +432,15 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
       symbol: "USDC",
     },
   ], // OP Mainnet USDC
+  "eip155:11155420": [
+    {
+      asset: "0x5fd84259d66Cd46123540766Be93DFE6D43130D7",
+      name: "USDC",
+      version: "2",
+      decimals: 6,
+      symbol: "USDC",
+    },
+  ], // OP Sepolia USDC
   "eip155:130": [
     {
       asset: "0x078D782b760474a361dDA0AF3839290b0EF57AD6",

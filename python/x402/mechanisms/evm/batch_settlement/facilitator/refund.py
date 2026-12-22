@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 try:
     from eth_utils import to_checksum_address
@@ -12,25 +13,33 @@ except ImportError as e:
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
 
+from .....pending_settlement_store import PendingSettlementStore
 from .....schemas import PaymentRequirements, SettleResponse
+from ...constants import ERR_SETTLEMENT_PENDING
 from ...settle_receipt import wait_for_receipt_and_build_response
 from ...signer import FacilitatorEvmSigner
 from ...types import TransactionReceipt
 from ...utils import truncate_error_message
 from ..abi import BATCH_SETTLEMENT_ABI
 from ..authorizer_signer import sign_claim_batch, sign_refund
-from ..constants import (
-    BATCH_SETTLEMENT_ADDRESS,
-    CHANNEL_STATE_POLL_INTERVAL_S,
-    CHANNEL_STATE_POLL_S,
-)
+from ..constants import BATCH_SETTLEMENT_ADDRESS
 from ..errors import (
     ERR_AUTHORIZER_ADDRESS_MISMATCH,
     ERR_AUTHORIZER_NOT_CONFIGURED,
+    ERR_REFUND_AUTHORIZER_SIGNATURE,
     ERR_REFUND_NO_BALANCE,
     ERR_REFUND_SIMULATION_FAILED,
     ERR_REFUND_TRANSACTION_FAILED,
     ERR_REFUNDED_EVENT_MISMATCH,
+    ERR_RPC_READ_FAILED,
+    ERR_TRANSACTION_REVERTED,
+)
+from ..receipt_events import (
+    ChannelClosedEvent,
+    ClaimedEvent,
+    DepositedEvent,
+    RefundedEvent,
+    find_channel_events,
 )
 from ..types import (
     AuthorizerSigner,
@@ -39,7 +48,22 @@ from ..types import (
 )
 from ..utils import compute_channel_id
 from .claim import build_voucher_claim_args
-from .utils import read_channel_state, to_contract_channel_config
+from .utils import (
+    read_channel_state,
+    receipt_logs_unavailable_response,
+    to_channel_state_extra,
+    to_contract_channel_config,
+    validate_channel_config,
+)
+
+
+def refund_settlement_cache_key(channel_id: str, refund_nonce: str) -> str:
+    """Pending-store key for a refund.
+
+    Every refund consumes the channel's ``refundNonce``, so channel and nonce identify one
+    refund whatever amount a retry recomputes.
+    """
+    return f"batch-settlement-refund:{channel_id.lower()}:{refund_nonce}"
 
 
 def _get_refundable_amount(
@@ -69,65 +93,97 @@ def _get_refundable_amount(
     return available if requested > available else requested
 
 
-def _build_refund_extra(
-    payload: EnrichedRefundPayload,
-    channel_id: str,
-    pre_state: ChannelState | None,
-) -> tuple[str, dict]:
-    pre_total = pre_state.total_claimed if pre_state else 0
-    pre_balance = pre_state.balance if pre_state else 0
-    pre_refund_nonce = pre_state.refund_nonce if pre_state else 0
-
-    last_claim_total = int(payload.claims[-1].total_claimed) if payload.claims else pre_total
-    post_claim_total = max(last_claim_total, pre_total)
-
-    available = pre_balance - post_claim_total
-    requested = int(payload.amount)
-    actual = available if requested > available else requested
-
-    return str(actual), {
-        "channelState": {
-            "channelId": channel_id,
-            "balance": str(pre_balance - actual),
-            "totalClaimed": str(post_claim_total),
-            "withdrawRequestedAt": 0,
-            "refundNonce": str(pre_refund_nonce + 1),
-        }
-    }
+def _refunded_amount(logs: list[Any], channel_id: str) -> int:
+    for event in find_channel_events(logs, channel_id):
+        if isinstance(event, RefundedEvent):
+            return event.amount
+    return 0
 
 
-def _build_refund_extra_from_post_state(
-    channel_id: str,
+def _event_refund_balance(logs: list[Any], channel_id: str) -> int | None:
+    """Post-refund balance from a same-receipt deposit.
+
+    ``Deposited.newBalance`` is absolute. One positive ``Refunded`` after the last deposit is
+    subtracted. A negative result returns ``None`` so the pre-read is used instead.
+    """
+    events = find_channel_events(logs, channel_id)
+    deposit_at = -1
+    balance: int | None = None
+    for index, event in enumerate(events):
+        if isinstance(event, DepositedEvent):
+            balance = event.new_balance
+            deposit_at = index
+    if balance is None:
+        return None
+    for event in events[deposit_at + 1 :]:
+        if isinstance(event, RefundedEvent) and event.amount > 0:
+            remaining = balance - event.amount
+            return remaining if remaining >= 0 else None
+    return balance
+
+
+def _pre_read_refund_balance(
+    pre_state: ChannelState, refunded: int, withdraw_delay: int
+) -> int | None:
+    """Pre-read balance minus the refund, or ``None`` when it cannot be trusted.
+
+    ``finalizeWithdraw`` lowers the balance without a ``Refunded`` event or a ``refundNonce``
+    change. It is only callable once a withdrawal is pending and ``withdrawDelay`` has elapsed,
+    so the figure is an upper bound only while no withdrawal was pending at the pre-read and
+    less than half of ``withdrawDelay`` has passed since then.
+    """
+    elapsed_ms = int(time.time() * 1000) - pre_state.read_at
+    withdraw_may_have_finalized = (
+        pre_state.withdraw_requested_at != 0 or elapsed_ms >= withdraw_delay * 500
+    )
+    balance = pre_state.balance - refunded
+    return None if withdraw_may_have_finalized or balance < 0 else balance
+
+
+def _derive_refund_channel_state(
     pre_state: ChannelState,
-    post_state: ChannelState,
-) -> tuple[str, dict]:
-    actual = pre_state.balance - post_state.balance if pre_state.balance > post_state.balance else 0
-    return str(actual), {
-        "channelState": {
+    logs: list[Any],
+    channel_id: str,
+    refunded: int,
+    refund_nonce: int,
+    withdraw_delay: int,
+) -> dict[str, Any]:
+    """Build the post-refund wire ``channelState`` from the pre-read and receipt events.
+
+    A same-receipt ``Deposited.newBalance`` wins. Next, a same-receipt ``ChannelClosed`` means
+    the channel is empty with no pending withdrawal. Otherwise balance is the pre-read minus
+    ``Refunded.amount``, and is omitted when that figure cannot be trusted.
+    """
+    events = find_channel_events(logs, channel_id)
+    event_balance = _event_refund_balance(logs, channel_id)
+    if event_balance is None and any(isinstance(e, ChannelClosedEvent) for e in events):
+        return {
             "channelId": channel_id,
-            "balance": str(post_state.balance),
-            "totalClaimed": str(post_state.total_claimed),
-            "withdrawRequestedAt": post_state.withdraw_requested_at,
-            "refundNonce": str(post_state.refund_nonce),
+            "totalClaimed": "0",
+            "withdrawRequestedAt": 0,
+            "refundNonce": str(refund_nonce + 1),
+            "balance": "0",
         }
+
+    claimed = [e for e in events if isinstance(e, ClaimedEvent)]
+    total_claimed = claimed[-1].new_total_claimed if claimed else pre_state.total_claimed
+    withdraw_requested_at = (
+        0 if refunded >= pre_state.withdraw_amount else pre_state.withdraw_requested_at
+    )
+    balance = (
+        event_balance
+        if event_balance is not None
+        else _pre_read_refund_balance(pre_state, refunded, withdraw_delay)
+    )
+    out: dict[str, Any] = {
+        "channelId": channel_id,
+        "totalClaimed": str(total_claimed),
+        "withdrawRequestedAt": withdraw_requested_at,
+        "refundNonce": str(refund_nonce + 1),
     }
-
-
-def _read_post_refund_state(
-    signer: FacilitatorEvmSigner, channel_id: str, submitted_nonce: str
-) -> ChannelState | None:
-    expected = int(submitted_nonce) + 1
-    deadline = time.time() + CHANNEL_STATE_POLL_S
-    while True:
-        try:
-            state = read_channel_state(signer, channel_id)
-        except Exception:
-            return None
-        if state.refund_nonce >= expected:
-            return state
-        if time.time() >= deadline:
-            return None
-        time.sleep(CHANNEL_STATE_POLL_INTERVAL_S)
+    if balance is not None:
+        out["balance"] = str(balance)
+    return out
 
 
 def _encode_calldata(function_name: str, args: list) -> bytes:
@@ -140,65 +196,159 @@ def _encode_calldata(function_name: str, args: list) -> bytes:
     return bytes.fromhex(encoded.removeprefix("0x"))
 
 
+def _failure(reason: str, network: str, message: str | None = None) -> SettleResponse:
+    return SettleResponse(
+        success=False,
+        error_reason=reason,
+        error_message=message,
+        transaction="",
+        network=network,
+    )
+
+
+def _missing_refunded_event(tx: str, network: str, payer: str) -> SettleResponse:
+    return SettleResponse(
+        success=False,
+        error_reason=ERR_REFUNDED_EVENT_MISMATCH,
+        error_message=(
+            "refund receipt missing Refunded event with positive amount "
+            "(possible no-op early return)"
+        ),
+        transaction=tx,
+        network=network,
+        payer=payer,
+    )
+
+
+def _reconcile_pending_refund(
+    signer: FacilitatorEvmSigner,
+    payload: EnrichedRefundPayload,
+    network: str,
+    channel_id: str,
+    tx: str,
+    pending_store: PendingSettlementStore,
+    refund_key: str,
+) -> SettleResponse:
+    """Resolve a refund an earlier attempt broadcast but could not confirm.
+
+    The entry stays while the refund is ``settlement_pending``, so a concurrent retry waits on
+    the same transaction rather than broadcasting a second refund. That attempt's pre-state is
+    gone, so the refund stays pending until a read shows the consumed refund nonce advanced.
+    """
+    assert payload.channel_config is not None
+    payer = payload.channel_config.payer
+    consumed_nonce = int(payload.refund_nonce)
+
+    def _build_reconciled(receipt: TransactionReceipt) -> SettleResponse:
+        if receipt.logs is None:
+            return receipt_logs_unavailable_response(tx, network, payer)
+        refunded = _refunded_amount(receipt.logs, channel_id)
+        if refunded <= 0:
+            return _missing_refunded_event(tx, network, payer)
+        state = read_channel_state(signer, channel_id)
+        if state.refund_nonce <= consumed_nonce:
+            raise RuntimeError("refund confirmed but the channel state is not visible yet")
+        return SettleResponse(
+            success=True,
+            transaction=tx,
+            network=network,
+            payer=payer,
+            amount=str(refunded),
+            extra={"channelState": to_channel_state_extra(channel_id, state)},
+        )
+
+    response = wait_for_receipt_and_build_response(
+        signer,
+        tx,
+        network,
+        payer,
+        failed_reason=ERR_REFUND_TRANSACTION_FAILED,
+        reverted_reason=ERR_TRANSACTION_REVERTED,
+        on_success=_build_reconciled,
+    )
+    if response.error_reason != ERR_SETTLEMENT_PENDING:
+        try:
+            pending_store.delete(refund_key)
+        except Exception:
+            pass  # best-effort; a stale entry merely lingers until TTL expiry
+    return response
+
+
 def execute_refund_with_signature(
     signer: FacilitatorEvmSigner,
     payload: EnrichedRefundPayload,
     requirements: PaymentRequirements,
     authorizer_signer: AuthorizerSigner | None,
     data_suffix: str | None = None,
+    delegated_refund: bool = False,
+    pending_store: PendingSettlementStore | None = None,
 ) -> SettleResponse:
-    """Submit a cooperative refund via `refundWithSignature`, optionally batched with claims."""
+    """Submit a cooperative refund via `refundWithSignature`, optionally batched with claims.
+
+    ``delegated_refund`` signs a refund that carries no ``refundAuthorizerSignature`` with
+    ``authorizer_signer``; it is only safe when ``/settle`` callers are authenticated out of band.
+    ``pending_store`` lets a retry reconcile against a refund an earlier attempt broadcast but
+    could not confirm, keyed by channel and refund nonce.
+    """
     network = str(requirements.network)
     assert payload.channel_config is not None
+    payer = payload.channel_config.payer
 
     try:
         channel_id = compute_channel_id(payload.channel_config, network)
-        pre_state = read_channel_state(signer, channel_id)
-        contract_addr = to_checksum_address(BATCH_SETTLEMENT_ADDRESS)
-        refundable = _get_refundable_amount(payload, pre_state, channel_id, network)
+        refund_key = refund_settlement_cache_key(channel_id, str(payload.refund_nonce))
 
-        if refundable == 0:
-            return SettleResponse(
-                success=False,
-                error_reason=ERR_REFUND_NO_BALANCE,
-                error_message="Nothing to refund",
-                transaction="",
-                network=network,
-            )
+        if pending_store is not None:
+            try:
+                cached_tx = pending_store.get(refund_key)
+            except Exception as e:
+                # Fail closed: a retry that cannot see a recorded broadcast must not send another.
+                return _failure(
+                    ERR_REFUND_TRANSACTION_FAILED,
+                    network,
+                    truncate_error_message(f"failed to read pending refund store: {e}"),
+                )
+            if cached_tx is not None:
+                return _reconcile_pending_refund(
+                    signer, payload, network, channel_id, cached_tx, pending_store, refund_key
+                )
 
         refund_sig_hex = payload.refund_authorizer_signature
-        if refund_sig_hex is None:
-            if authorizer_signer is None:
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_AUTHORIZER_NOT_CONFIGURED,
-                    transaction="",
-                    network=network,
-                )
+        if not refund_sig_hex:
+            if not delegated_refund or authorizer_signer is None:
+                return _failure(ERR_REFUND_AUTHORIZER_SIGNATURE, network)
+            if to_checksum_address(payload.channel_config.receiver_authorizer) != (
+                to_checksum_address(authorizer_signer.address)
+            ):
+                return _failure(ERR_AUTHORIZER_ADDRESS_MISMATCH, network)
+            config_err = validate_channel_config(payload.channel_config, channel_id, requirements)
+            if config_err:
+                return _failure(config_err, network)
 
-            if to_checksum_address(
-                payload.channel_config.receiver_authorizer
-            ) != to_checksum_address(authorizer_signer.address):
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_AUTHORIZER_ADDRESS_MISMATCH,
-                    transaction="",
-                    network=network,
-                )
-
-            refund_sig_hex = sign_refund(
-                authorizer_signer,
-                channel_id,
-                payload.amount,
-                payload.refund_nonce,
+        try:
+            pre_state = read_channel_state(signer, channel_id)
+        except Exception as e:
+            return _failure(
+                ERR_RPC_READ_FAILED,
                 network,
+                truncate_error_message(f"failed to read channel state: {e}"),
             )
 
+        contract_addr = to_checksum_address(BATCH_SETTLEMENT_ADDRESS)
+        refundable = _get_refundable_amount(payload, pre_state, channel_id, network)
+        if refundable == 0:
+            return _failure(ERR_REFUND_NO_BALANCE, network, "Nothing to refund")
+
+        if not refund_sig_hex:
+            if authorizer_signer is None:
+                return _failure(ERR_REFUND_AUTHORIZER_SIGNATURE, network)
+            refund_sig_hex = sign_refund(
+                authorizer_signer, channel_id, payload.amount, str(payload.refund_nonce), network
+            )
         refund_sig_bytes = bytes.fromhex(refund_sig_hex.removeprefix("0x"))
 
-        contract_channel = to_contract_channel_config(payload.channel_config)
         refund_args = [
-            contract_channel,
+            to_contract_channel_config(payload.channel_config),
             int(payload.amount),
             int(payload.refund_nonce),
             refund_sig_bytes,
@@ -208,164 +358,68 @@ def execute_refund_with_signature(
             claim_sig_hex = payload.claim_authorizer_signature
             if not claim_sig_hex:
                 if authorizer_signer is None:
-                    return SettleResponse(
-                        success=False,
-                        error_reason=ERR_AUTHORIZER_NOT_CONFIGURED,
-                        transaction="",
-                        network=network,
-                    )
+                    return _failure(ERR_AUTHORIZER_NOT_CONFIGURED, network)
                 claim_sig_hex = sign_claim_batch(authorizer_signer, payload.claims, network)
             claim_sig_bytes = bytes.fromhex(claim_sig_hex.removeprefix("0x"))
             claim_args = [build_voucher_claim_args(payload.claims), claim_sig_bytes]
 
             claim_calldata = _encode_calldata("claimWithSignature", claim_args)
             refund_calldata = _encode_calldata("refundWithSignature", refund_args)
-            multicall_args = [[claim_calldata, refund_calldata]]
-
-            try:
-                signer.read_contract(
-                    contract_addr, BATCH_SETTLEMENT_ABI, "multicall", *multicall_args
-                )
-            except Exception as e:
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_REFUND_SIMULATION_FAILED,
-                    error_message=truncate_error_message(str(e)),
-                    transaction="",
-                    network=network,
-                )
-
-            tx = signer.write_contract(
-                contract_addr,
-                BATCH_SETTLEMENT_ABI,
-                "multicall",
-                *multicall_args,
-                data_suffix=data_suffix,
-            )
+            function_name = "multicall"
+            call_args: list[Any] = [[claim_calldata, refund_calldata]]
         else:
-            try:
-                signer.read_contract(
-                    contract_addr,
-                    BATCH_SETTLEMENT_ABI,
-                    "refundWithSignature",
-                    *refund_args,
-                )
-            except Exception as e:
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_REFUND_SIMULATION_FAILED,
-                    error_message=truncate_error_message(str(e)),
-                    transaction="",
-                    network=network,
-                )
+            function_name = "refundWithSignature"
+            call_args = refund_args
 
-            tx = signer.write_contract(
-                contract_addr,
-                BATCH_SETTLEMENT_ABI,
-                "refundWithSignature",
-                *refund_args,
-                data_suffix=data_suffix,
-            )
+        try:
+            signer.read_contract(contract_addr, BATCH_SETTLEMENT_ABI, function_name, *call_args)
+        except Exception as e:
+            return _failure(ERR_REFUND_SIMULATION_FAILED, network, truncate_error_message(str(e)))
+
+        tx = signer.write_contract(
+            contract_addr,
+            BATCH_SETTLEMENT_ABI,
+            function_name,
+            *call_args,
+            data_suffix=data_suffix,
+        )
 
         def _build_refund_success(receipt: TransactionReceipt) -> SettleResponse:
-            refunded_amount = _parse_refunded_amount(signer, receipt, contract_addr, channel_id)
-            if not refunded_amount or refunded_amount == "0":
-                return SettleResponse(
-                    success=False,
-                    error_reason=ERR_REFUNDED_EVENT_MISMATCH,
-                    error_message=(
-                        "refund receipt missing Refunded event with positive amount "
-                        "(possible no-op early return)"
-                    ),
-                    transaction=tx,
-                    network=network,
-                    payer=payload.channel_config.payer,
-                )
-
-            post_state = (
-                _read_post_refund_state(signer, channel_id, payload.refund_nonce)
-                if pre_state and pre_state.withdraw_requested_at != 0
-                else None
+            if receipt.logs is None:
+                return receipt_logs_unavailable_response(tx, network, payer)
+            refunded = _refunded_amount(receipt.logs, channel_id)
+            if refunded <= 0:
+                return _missing_refunded_event(tx, network, payer)
+            channel_state = _derive_refund_channel_state(
+                pre_state,
+                receipt.logs,
+                channel_id,
+                refunded,
+                int(payload.refund_nonce),
+                int(payload.channel_config.withdraw_delay),
             )
-            if pre_state and post_state:
-                _amount, extra = _build_refund_extra_from_post_state(
-                    channel_id, pre_state, post_state
-                )
-            else:
-                _amount, extra = _build_refund_extra(payload, channel_id, pre_state)
-
             return SettleResponse(
                 success=True,
                 transaction=tx,
                 network=network,
-                payer=payload.channel_config.payer,
-                amount=refunded_amount,
-                extra=extra,
+                payer=payer,
+                amount=str(refunded),
+                extra={"channelState": channel_state},
             )
 
         return wait_for_receipt_and_build_response(
             signer,
             tx,
             network,
-            payload.channel_config.payer,
+            payer,
             failed_reason=ERR_REFUND_TRANSACTION_FAILED,
+            reverted_reason=ERR_TRANSACTION_REVERTED,
             on_success=_build_refund_success,
+            pending_store=pending_store,
+            pending_key=refund_key,
         )
     except Exception as e:
-        return SettleResponse(
-            success=False,
-            error_reason=ERR_REFUND_TRANSACTION_FAILED,
-            error_message=truncate_error_message(str(e)),
-            transaction="",
-            network=network,
-        )
+        return _failure(ERR_REFUND_TRANSACTION_FAILED, network, truncate_error_message(str(e)))
 
 
-def _as_hex(value) -> str:
-    if isinstance(value, bytes | bytearray):
-        return Web3.to_hex(value)
-    return str(value)
-
-
-def _parse_refunded_amount(signer, receipt, contract_addr: str, channel_id: str) -> str:
-    """Extract Refunded amount from receipt logs. Empty/"0" means fail closed.
-
-    Looks up web3 as `web3`, `w3`, or `_w3`. Indexed bytes32 channel ids are
-    compared as hex so web3.py's `bytes` decode matches `compute_channel_id`.
-    """
-    logs = getattr(receipt, "logs", None)
-    if not logs:
-        return ""
-    try:
-        web3 = (
-            getattr(signer, "web3", None)
-            or getattr(signer, "w3", None)
-            or getattr(signer, "_w3", None)
-        )
-        if web3 is None:
-            return ""
-        contract = web3.eth.contract(address=contract_addr, abi=BATCH_SETTLEMENT_ABI)
-        refunded_event = contract.events.Refunded()
-        for log in logs:
-            log_addr = getattr(log, "address", None) or (
-                log.get("address") if isinstance(log, dict) else None
-            )
-            if log_addr is None or to_checksum_address(log_addr) != contract_addr:
-                continue
-            try:
-                decoded = refunded_event.process_log(log)
-            except Exception:
-                continue
-            args = decoded.get("args", {})
-            log_channel = args.get("channelId")
-            amount = args.get("amount", 0)
-            if log_channel is None:
-                continue
-            if _as_hex(log_channel).lower() == channel_id.lower() and int(amount) > 0:
-                return str(int(amount))
-    except Exception:
-        return ""
-    return ""
-
-
-__all__ = ["execute_refund_with_signature"]
+__all__ = ["execute_refund_with_signature", "refund_settlement_cache_key"]
