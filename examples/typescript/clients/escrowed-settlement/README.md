@@ -5,9 +5,11 @@ Reference client for the `escrowed-settlement` extension
 
 On a `402`, the client reads the advertised escrow agreement, checks it
 against local policy (provider allowlist, amount cap, expiry) and against
-the agreement itself (beneficiary must match the challenge) **before**
-funding, then retries with the extension echo
-(`provider` + `agreementId` + `fundingTx`).
+the agreement itself (beneficiary, exact amount, asset, conditions, expiry
+must match the challenge; unreadable agreement state aborts) **before**
+funding, then retries with a valid v2 `PaymentPayload` (`accepted` = the
+escrow entry, `payload: {}`, full advertised `info` echoed unchanged with
+`fundingTx` appended).
 
 Funding is provider-specific and always signed by the client's own wallet;
 this demo is a dry run by default and never moves funds. Set `FUND=1` only

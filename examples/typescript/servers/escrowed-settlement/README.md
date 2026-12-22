@@ -3,12 +3,18 @@
 Reference server for the `escrowed-settlement` extension
 ([spec](../../../specs/extensions/escrowed-settlement.md)), Timotheia binding.
 
-The server advertises an external escrow agreement in its `402` challenge.
-The client funds the agreement (funds lock in the escrow contract, never
-with this server) and retries with the extension echo; the server verifies
-the agreement state itself — funded, amount, asset, beneficiary, expiry —
-binds the `agreementId` to the resource, and only then delivers. Release /
-refund / dispute follow the agreement's conditions outside the HTTP cycle.
+The server advertises an external escrow agreement in its `402` challenge
+(a valid v2 `PaymentRequired`: `resource`, `exact` + `escrowed-settlement`
+entries in `accepts`, per-order `nonce` in the extension `info`). The client
+funds the agreement (funds lock in the escrow contract, never with this
+server) and retries with a valid v2 `PaymentPayload` (`accepted` = the
+escrow entry, `payload: {}`, full `info` echo). The server claims the
+`agreementId` atomically, verifies the agreement state itself — funded,
+exact amount, asset, beneficiary, conditions, expiry, fail-closed on
+missing fields — marks it consumed after one delivery (any reuse is `409`),
+and only then delivers. Release / refund / dispute follow the agreement's
+conditions outside the HTTP cycle. Set `AGREEMENT_EXPIRES_AT` to advertise
+and enforce an expiry.
 
 Standalone, no dependencies beyond Node >= 18:
 
