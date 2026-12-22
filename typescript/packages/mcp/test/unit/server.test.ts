@@ -294,7 +294,10 @@ describe("createPaymentWrapper", () => {
     it("should echo before-handler settlement when tool returns error under upfront", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
       // verify is skipped for upfront; settle runs before handler
-      mockResourceServer.settlePayment.mockResolvedValue(mockSettleResponse);
+      mockResourceServer.settlePayment.mockResolvedValue({
+        ...mockSettleResponse,
+        extensionResponses: { bazaar: { status: "success" } },
+      });
 
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
@@ -773,6 +776,29 @@ describe("createPaymentWrapper", () => {
       expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
       expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
     });
+
+    it.each(["authorization", "upfront"])(
+      "keeps extension responses available to hooks but out of %s receipts",
+      async flow => {
+        mockResourceServer.getPaymentFlow.mockReturnValue(flow);
+        const receipt = { ...mockSettleResponse, extensions: { example: { id: "123" } } };
+        const extensionResponses = { bazaar: { status: "success" } };
+        mockResourceServer.settlePayment.mockResolvedValue({ ...receipt, extensionResponses });
+        const settlementHook = vi.fn();
+        const paid = createPaymentWrapper(
+          mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+          { accepts: [mockPaymentRequirements], hooks: { onAfterSettlement: settlementHook } },
+        );
+        const handler = paid(async () => ({ content: [{ type: "text", text: "success" }] }));
+
+        const result = await handler({}, { _meta: { "x402/payment": mockPaymentPayload } });
+
+        expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(receipt);
+        expect(settlementHook).toHaveBeenCalledWith(
+          expect.objectContaining({ settlement: { ...receipt, extensionResponses } }),
+        );
+      },
+    );
 
     it("should call onAfterSettlement after a successful upfront payment", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
