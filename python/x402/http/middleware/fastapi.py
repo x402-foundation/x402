@@ -282,7 +282,12 @@ def payment_middleware(
         adapter = FastAPIAdapter(request)
         # Starlette dispatches literal routes on the decoded path but
         # wildcard/param routes on the escaped one, so match both.
-        raw_path = request.scope["raw_path"].decode("ascii").split("?")[0]
+        # raw_path is optional in ASGI (Mangum sends None); without it the
+        # decoded path is the only one, and the one Starlette routes on.
+        scope_raw_path = request.scope.get("raw_path")
+        raw_path = (
+            scope_raw_path.decode("ascii").split("?")[0] if scope_raw_path else request.url.path
+        )
         context = HTTPRequestContext(
             adapter=adapter,
             path=raw_path,
