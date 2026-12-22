@@ -26,9 +26,10 @@ config();
  * 2. If no payment, return 402 with payment requirements
  * 3. If payment provided, verify with facilitator. A failed verify returns 402
  *    with the same PAYMENT-REQUIRED header so the client can read the offer again
- * 4. Execute handler
- * 5. Settle payment. On success, add settlement headers. On failure, return 402
- *    with the reason code and do not send the protected response
+ * 4. Execute handler. The handler must answer with res.send or res.json
+ * 5. Settle payment unless the handler returned 400 or above. On success, add
+ *    settlement headers. On failure, return 402 with the reason code and a
+ *    PAYMENT-RESPONSE header that contains only the fixed fields
  *
  * Use this approach when you need:
  * - Complete control over the payment flow
@@ -182,19 +183,47 @@ export function createCustomApp(
 
       console.log("✅ Payment verified successfully");
 
-      // Store original response method
-      const originalJson = res.json.bind(res);
+      // Store the original send. Express's res.json also ends in res.send, so
+      // intercepting res.send covers both. res.end, res.write and res.sendFile are
+      // not intercepted: the protected handler must answer with res.send or res.json.
+      const originalSend = res.send.bind(res);
       let settlementDone = false;
+      let committing = false;
 
-      const sendSettlementFailure = (reason: string): void => {
+      const commit = (send: () => void): void => {
+        committing = true;
+        send();
+      };
+
+      // Only fixed fields go to the client; error details stay in the server log.
+      const sendSettlementFailure = (
+        reason: string,
+        failure?: Pick<SettleResponse, "transaction" | "network" | "payer">,
+      ): void => {
         res.status(402);
-        originalJson({ error: reason });
+        res.set(
+          "PAYMENT-RESPONSE",
+          encodePaymentResponseHeader({
+            success: false,
+            errorReason: reason,
+            transaction: failure?.transaction ?? "",
+            network: failure?.network ?? requirements.network,
+            payer: failure?.payer,
+          }),
+        );
+        commit(() => res.json({ error: reason }));
       };
 
       // Step 4: Intercept response to settle before the protected body is sent
       const respondWithSettlement = async (body: unknown): Promise<void> => {
         if (settlementDone) return;
         settlementDone = true;
+
+        // A handler error is not charged.
+        if (res.statusCode >= 400) {
+          commit(() => originalSend(body));
+          return;
+        }
 
         console.log("💰 Settling payment on-chain...");
 
@@ -203,7 +232,7 @@ export function createCustomApp(
 
           if (!settleResult.success) {
             console.error("❌ Settlement failed:", settleResult);
-            sendSettlementFailure(settleResult.errorReason || "settlement_failed");
+            sendSettlementFailure(settleResult.errorReason || "settlement_failed", settleResult);
             return;
           }
 
@@ -211,16 +240,20 @@ export function createCustomApp(
 
           // Step 5: Add settlement headers (v2 protocol uses PAYMENT-RESPONSE)
           res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
-          originalJson(body);
+          commit(() => originalSend(body));
         } catch (error) {
           // A failed settle must not deliver the protected response. The client
           // receives the reason code; the full error stays in the server log.
           console.error("❌ Settlement failed:", error);
-          sendSettlementFailure(settlementFailureReason(error));
+          sendSettlementFailure(
+            settlementFailureReason(error),
+            error instanceof SettleError ? error : undefined,
+          );
         }
       };
 
-      res.json = function (this: Response, body: unknown): Response {
+      res.send = function (this: Response, body?: unknown): Response {
+        if (committing) return originalSend(body);
         void respondWithSettlement(body);
         return this;
       };
@@ -228,10 +261,9 @@ export function createCustomApp(
       // Continue to handler
       next();
     } catch (error) {
-      console.error(`❌ Payment processing error: ${error}`);
+      console.error("❌ Payment processing error:", error);
       res.status(500).json({
         error: "Payment Processing Error",
-        message: error instanceof Error ? error.message : "Unknown error",
       });
     }
   }

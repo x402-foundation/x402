@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, test } from "node:test";
 import type { Server } from "node:http";
-import { decodePaymentRequiredHeader } from "@x402/core/http";
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from "@x402/core/http";
 import {
   SettleError,
   type PaymentPayload,
@@ -152,7 +152,15 @@ describe("custom server payment failures", () => {
 
       assert.equal(response.status, 402);
       assert.deepEqual(body, { error: "insufficient_funds" });
-      assert.equal(response.headers.get("payment-response"), null);
+      assert.deepEqual(
+        decodePaymentResponseHeader(response.headers.get("payment-response") ?? ""),
+        {
+          success: false,
+          errorReason: "insufficient_funds",
+          transaction: "",
+          network: "eip155:84532",
+        },
+      );
       assert.ok(logged.includes(thrown));
     } finally {
       console.error = original;
@@ -181,6 +189,15 @@ describe("custom server payment failures", () => {
 
       assert.equal(response.status, 402);
       assert.deepEqual(body, { error: "settlement_failed" });
+      assert.deepEqual(
+        decodePaymentResponseHeader(response.headers.get("payment-response") ?? ""),
+        {
+          success: false,
+          errorReason: "settlement_failed",
+          transaction: "",
+          network: "eip155:84532",
+        },
+      );
       assert.ok(logged.includes(thrown));
     } finally {
       console.error = original;
@@ -213,7 +230,15 @@ describe("custom server payment failures", () => {
 
       assert.equal(response.status, 402);
       assert.deepEqual(body, { error: "settlement_pending" });
-      assert.equal(response.headers.get("payment-response"), null);
+      assert.deepEqual(
+        decodePaymentResponseHeader(response.headers.get("payment-response") ?? ""),
+        {
+          success: false,
+          errorReason: "settlement_pending",
+          transaction: "sig-1",
+          network: "eip155:84532",
+        },
+      );
       assert.ok(logged.includes(settleResult));
     } finally {
       console.error = original;
@@ -239,5 +264,84 @@ describe("custom server payment failures", () => {
     assert.equal(response.status, 200);
     assert.equal(body.city, "San Francisco");
     assert.ok(response.headers.get("payment-response"));
+  });
+
+  test("a thrown verify error returns 500 without the error text", async () => {
+    const logged: unknown[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      logged.push(args[1] ?? args[0]);
+    };
+    const thrown = new Error(leakedDetail);
+
+    try {
+      const base = await listen({
+        verify: async () => {
+          throw thrown;
+        },
+        settle: async () => {
+          throw new Error("settle should not run");
+        },
+      });
+      const response = await fetch(`${base}/weather`, {
+        headers: { "payment-signature": paymentHeader },
+      });
+      const body = await readBody(response);
+
+      assert.equal(response.status, 500);
+      assert.deepEqual(body, { error: "Payment Processing Error" });
+      assert.ok(logged.includes(thrown));
+    } finally {
+      console.error = original;
+    }
+  });
+});
+
+describe("custom server handler exits", () => {
+  test("res.send is settled too, and a handler error is not charged", async () => {
+    let settles = 0;
+    const app = createCustomApp(
+      {
+        buildPaymentRequirements: async () => [requirements],
+        createPaymentRequiredResponse: async (accepts, resource, error) => ({
+          x402Version: 2,
+          error,
+          resource,
+          accepts,
+        }),
+        verifyPayment: async () => ({ isValid: true }),
+        settlePayment: async () => {
+          settles++;
+          return {
+            success: false,
+            errorReason: "insufficient_funds",
+            transaction: "",
+            network: "eip155:84532",
+          };
+        },
+      },
+      { "GET /report": routes["GET /weather"], "GET /missing": routes["GET /weather"] },
+    );
+    app.get("/report", (_req, res) => {
+      res.send("paid report");
+    });
+    app.get("/missing", (_req, res) => {
+      res.status(404).json({ error: "not found" });
+    });
+    const server = app.listen(0);
+    servers.push(server);
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const headers = { "payment-signature": paymentHeader };
+
+    const report = await fetch(`${base}/report`, { headers });
+    assert.equal(report.status, 402);
+    assert.ok(!(await report.text()).includes("paid report"));
+    assert.equal(settles, 1);
+
+    const missing = await fetch(`${base}/missing`, { headers });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: "not found" });
+    assert.equal(settles, 1);
   });
 });

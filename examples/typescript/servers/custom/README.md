@@ -38,20 +38,37 @@ if (!verifyResult.isValid) {
 }
 
 // Execute handler, then settle. A thrown error or success: false returns 402
-// with the reason code and does not send the protected body.
+// with the reason code and a PAYMENT-RESPONSE header of fixed fields only.
 let settleResult;
 try {
   settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
 } catch (error) {
-  console.error(error);
-  const reason =
-    error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed";
-  res.status(402).json({ error: reason });
-  return;
+  console.error(error); // error details stay in the server log
+  settleResult = {
+    success: false,
+    errorReason:
+      error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed",
+    transaction: error instanceof SettleError ? error.transaction : "",
+    network: requirements.network,
+  };
 }
 if (!settleResult.success) {
   console.error(settleResult);
-  res.status(402).json({ error: settleResult.errorReason ?? "settlement_failed" });
+  // Send only the reason code and fixed fields to the client.
+  const reason = settleResult.errorReason ?? "settlement_failed";
+  res
+    .status(402)
+    .set(
+      "PAYMENT-RESPONSE",
+      encodePaymentResponseHeader({
+        success: false,
+        errorReason: reason,
+        transaction: settleResult.transaction,
+        network: settleResult.network,
+        payer: settleResult.payer,
+      }),
+    )
+    .json({ error: reason });
   return;
 }
 res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
@@ -142,10 +159,10 @@ PAYMENT-SIGNATURE: eyJwYXltZW50IjoiLi4uIn0=
 
 ### Response Headers
 
-| Header             | Status | Description                                   |
-| ------------------ | ------ | --------------------------------------------- |
-| `PAYMENT-REQUIRED` | 402    | Base64-encoded JSON with payment requirements |
-| `PAYMENT-RESPONSE` | 200    | Base64-encoded JSON with settlement details   |
+| Header             | Status   | Description                                   |
+| ------------------ | -------- | --------------------------------------------- |
+| `PAYMENT-REQUIRED` | 402      | Base64-encoded JSON with payment requirements |
+| `PAYMENT-RESPONSE` | 200, 402 | Base64-encoded JSON with settlement details   |
 
 ## Response Format
 
@@ -234,8 +251,8 @@ The custom implementation demonstrates each step of the x402 payment flow:
    - **Payment Provided**: Verify with facilitator
 5. **Verification** — Check payment signature and validity
 6. **Handler Execution** — Run protected endpoint handler
-7. **Settlement** — Settle payment on-chain (for 2xx responses). If settlement throws or returns `success: false`, respond 402 with the reason code and do not send the protected body. The full error stays in the server log.
-8. **Response** — On success, add settlement details in `PAYMENT-RESPONSE` header
+7. **Settlement** — Settle payment on-chain, unless the handler answered with an error status (400 or above). The example intercepts `res.send`, which `res.json` also uses, so the protected handler must answer with one of them. If settlement throws or returns `success: false`, respond 402 with the reason code and a `PAYMENT-RESPONSE` header with only the fixed fields, and do not send the protected body. Error details stay in the server log.
+8. **Response** — Add settlement details in `PAYMENT-RESPONSE` header
 
 ## Key Implementation Details
 
@@ -311,15 +328,32 @@ let settleResult;
 try {
   settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
 } catch (error) {
-  console.error(error);
-  const reason =
-    error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed";
-  res.status(402).json({ error: reason });
-  return;
+  console.error(error); // error details stay in the server log
+  settleResult = {
+    success: false,
+    errorReason:
+      error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed",
+    transaction: error instanceof SettleError ? error.transaction : "",
+    network: requirements.network,
+  };
 }
 if (!settleResult.success) {
   console.error(settleResult);
-  res.status(402).json({ error: settleResult.errorReason ?? "settlement_failed" });
+  // Send only the reason code and fixed fields to the client.
+  const reason = settleResult.errorReason ?? "settlement_failed";
+  res
+    .status(402)
+    .set(
+      "PAYMENT-RESPONSE",
+      encodePaymentResponseHeader({
+        success: false,
+        errorReason: reason,
+        transaction: settleResult.transaction,
+        network: settleResult.network,
+        payer: settleResult.payer,
+      }),
+    )
+    .json({ error: reason });
   return;
 }
 res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
