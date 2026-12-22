@@ -1862,6 +1862,22 @@ describe("Signature Verification", () => {
         );
       });
 
+      it("createJWS rejects a symmetric signer jwk before signing", async () => {
+        const sign = vi.fn();
+        const signer: JWSSigner = {
+          kid: serviceKid,
+          format: "jws",
+          algorithm: "ES256K",
+          sign,
+          jwk: { kty: "oct", k: "c2VjcmV0" },
+        };
+
+        await expect(createJWS({ a: 1 }, signer)).rejects.toThrow(
+          "jwk must not contain private key material",
+        );
+        expect(sign).not.toHaveBeenCalled();
+      });
+
       it("verifies with the header jwk without resolving kid", async () => {
         const keyPair = await generateES256KKeyPair();
         const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(keyPair));
@@ -1964,6 +1980,25 @@ describe("Signature Verification", () => {
           "jwk must not contain private key material",
         );
         await expect(verifyOfferSignatureJWS(offer, publicJwk)).rejects.toThrow(
+          "jwk must not contain private key material",
+        );
+      });
+
+      it("rejects a header jwk with symmetric key material", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({
+            alg: "ES256K",
+            kid: serviceKid,
+            jwk: { kty: "oct", k: "c2VjcmV0" },
+          })
+          .sign(await jose.importJWK(keyPair.privateKey, "ES256K"));
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "jwk must not contain private key material",
+        );
+        await expect(verifyOfferSignatureJWS(offer, keyPair.publicKey)).rejects.toThrow(
           "jwk must not contain private key material",
         );
       });

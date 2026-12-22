@@ -947,7 +947,7 @@ async function verifyJWS<T>(
 }
 
 /**
- * Reject a JWK that carries private key material
+ * Reject a JWK that carries private (`d`) or symmetric (`k`) key material
  *
  * @param jwk - The JWK to check
  */
@@ -955,7 +955,7 @@ function assertPublicJWK(jwk: jose.JWK): void {
   if (typeof jwk !== "object" || jwk === null || Array.isArray(jwk)) {
     throw new Error("jwk must be a JSON object");
   }
-  if ("d" in jwk) {
+  if ("d" in jwk || "k" in jwk) {
     throw new Error("jwk must not contain private key material");
   }
 }
