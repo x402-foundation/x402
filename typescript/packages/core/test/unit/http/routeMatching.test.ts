@@ -236,6 +236,54 @@ describe("specificity and literal-collision precedence", () => {
     }
   });
 
+  it("param-prefixed route beats a bare catch-all for deep paths, order-independent", () => {
+    // Regression: scalar wildcard counting cannot express that a bare `*`
+    // spans arbitrary depth while `:tenant` is a single bounded segment.
+    // GET /* counted fewer wildcards and shadowed the tenant route entirely.
+    const tenant = { accepts: [] as never[], description: "tenant admin route" };
+    const catchAll = { accepts: [] as never[], description: "root catch-all" };
+
+    for (const routes of [
+      { "GET /:tenant/admin/*": tenant, "GET /*": catchAll },
+      { "GET /*": catchAll, "GET /:tenant/admin/*": tenant },
+    ]) {
+      const match = probe(routes);
+      expect(match("/acme/admin/report", "GET")).toBe(tenant);
+      expect(match("/acme/other", "GET")).toBe(catchAll);
+      expect(match("/", "GET")).toBe(catchAll);
+    }
+  });
+
+  it("single-segment param beats a multi-segment glob at the same position, counts equal", () => {
+    // Both patterns carry one wildcard of identical literal length, so the
+    // old (wildcardCount, literalLength) keys tie and registration order used
+    // to decide — but `:a` matches exactly one segment while `*` spans many.
+    const param = { accepts: [] as never[], description: "param route" };
+    const glob = { accepts: [] as never[], description: "glob route" };
+
+    for (const routes of [
+      { "GET /:a/b": param, "GET /*/b": glob },
+      { "GET /*/b": glob, "GET /:a/b": param },
+    ]) {
+      const match = probe(routes);
+      expect(match("/z/b", "GET")).toBe(param);
+    }
+  });
+
+  it("exact route beats its own trailing-wildcard extension", () => {
+    const exact = { accepts: [] as never[], description: "exact route" };
+    const wild = { accepts: [] as never[], description: "wildcard route" };
+
+    for (const routes of [
+      { "GET /a/b": exact, "GET /a/b/*": wild },
+      { "GET /a/b/*": wild, "GET /a/b": exact },
+    ]) {
+      const match = probe(routes);
+      expect(match("/a/b", "GET")).toBe(exact);
+      expect(match("/a/b/c", "GET")).toBe(wild);
+    }
+  });
+
   it("does not match paths nobody registered", () => {
     const match = probe({
       "POST /v1/m/openai~gpt-4.1:batch": { accepts: [] as never[], description: "batch" },
