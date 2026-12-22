@@ -172,6 +172,7 @@ This page tracks which features are implemented in each SDK (TypeScript, Go, Pyt
 | dynamicPayTo | ✅ | ✅ | ✅ |
 | dynamicPrice | ✅ | ✅ | ✅ |
 | paywall (browser UI) | ✅ | ✅ | ✅ |
+| FetchRequestAdapter (Cloudflare Workers, Bun, Deno, SvelteKit, Remix) | ✅ | ❌ | ❌ |
 
 ## Client Safety Features
 
