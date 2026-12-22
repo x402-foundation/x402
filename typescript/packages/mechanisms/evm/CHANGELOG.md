@@ -1,5 +1,26 @@
 # @x402/evm Changelog
 
+## 2.35.0
+
+### Minor Changes
+
+- Updated dependencies [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7)
+- Updated dependencies [0bab090](https://github.com/x402-foundation/x402/commit/0bab090)
+- Updated dependencies [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57)
+- Updated dependencies [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24)
+- Updated dependencies [4732af1](https://github.com/x402-foundation/x402/commit/4732af1)
+- Updated dependencies [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f)
+  - @x402/core@2.35.0
+
+### Patch Changes
+
+- [857a73e](https://github.com/x402-foundation/x402/commit/857a73e): Fixed a batch-settlement file-lock race that could let two processes hold the same channel lock after recovering a dead owner's marker. Stale recovery now rechecks, unlinks, and recreates the marker under a recovery lock, a missing marker is not treated as stale, and release removes a marker only when it still belongs to the releasing holder. ([#4843](https://github.com/x402-foundation/x402/pull/4843)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- [8a3a151](https://github.com/x402-foundation/x402/commit/8a3a151): Exact EIP-3009 settlement now returns `invalid_exact_evm_facilitator_insufficient_balance` when a signature-shaped transfer revert is a relayer gas shortfall. The check is opt-in: it runs only for a `FacilitatorEvmSigner` that provides the new optional `estimateCallGas`, `getBalance` and `estimateFeesPerGas` methods. It prices the transfer with an `eth_estimateGas` that sets no fee cap and compares it with the facilitator's native balance. Signers without those methods, and failures where the balance covers the gas, keep the existing behaviour: `invalid_exact_evm_transaction_failed` when the transfer still simulates, otherwise `invalid_exact_evm_signature`. ([#4708](https://github.com/x402-foundation/x402/pull/4708)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen), [@mialbu](https://github.com/mialbu), [@claude](https://github.com/claude)!
+- [6a4d742](https://github.com/x402-foundation/x402/commit/6a4d742): Exact EIP-3009 settlement now returns `invalid_exact_evm_facilitator_insufficient_balance` when the broadcast fails without a specific reason and the facilitator's native balance cannot cover the transfer gas. This covers the node's `gas required exceeds allowance (N)` message and a bare `execution reverted`, both of which an underfunded facilitator produces. The balance decides, not the error text: any broadcast failure without a specific reason, including a transport or nonce error, reports the shortfall when the balance is in fact too low, and the original error stays in `errorMessage`. Without a proven shortfall the reason stays `invalid_exact_evm_transaction_failed`. Like the check added for signature-shaped reverts, this runs only for a `FacilitatorEvmSigner` that provides `estimateCallGas`, `getBalance` and `estimateFeesPerGas`. ([#4769](https://github.com/x402-foundation/x402/pull/4769)) - Thanks [@mialbu](https://github.com/mialbu) and [@claude](https://github.com/claude)!
+- [857f51d](https://github.com/x402-foundation/x402/commit/857f51d): Exact EIP-3009 settlement now returns `invalid_exact_evm_facilitator_insufficient_balance` when the node rejects the settlement transaction with `insufficient funds for gas`, meaning the facilitator's own native balance cannot pay for gas. This failure was reported as the payer's `invalid_exact_evm_insufficient_balance`. ([#4605](https://github.com/x402-foundation/x402/pull/4605)) - Thanks [@pjdurden](https://github.com/pjdurden)!
+- [57fbc7c](https://github.com/x402-foundation/x402/commit/57fbc7c): Report `invalid_exact_evm_transaction_failed` instead of `invalid_exact_evm_signature` when an `exact` EIP-3009 settlement broadcast fails with an invalid-signature revert but the same transfer still simulates, as when an ERC-1271 payer's signature check runs out of gas under the broadcast's gas estimate. ([#4705](https://github.com/x402-foundation/x402/pull/4705)) - Thanks [@mortezashojaei](https://github.com/mortezashojaei)!
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.34.0
 
 ### Minor Changes

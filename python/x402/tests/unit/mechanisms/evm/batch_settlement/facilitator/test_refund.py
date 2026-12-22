@@ -362,3 +362,17 @@ class TestRefundPendingReconcile:
         assert out.error_reason == ERR_REFUND_TRANSACTION_FAILED
         assert signer.write_calls == 0
         assert signer.read_calls == 0
+
+    def test_store_write_failure_on_timeout_is_terminal(self, pre_state):
+        """A timed-out broadcast whose pending record cannot be written is terminal."""
+
+        class _UnwritableStore(InMemoryPendingSettlementStore):
+            def set(self, key, tx_hash):
+                raise RuntimeError("store unavailable")
+
+        out = _refund(_Signer(wait_error=TimeoutError("timeout")), pending_store=_UnwritableStore())
+
+        assert out.success is False
+        assert out.error_reason == ERR_REFUND_TRANSACTION_FAILED
+        assert out.transaction == TX_HASH
+        assert "failed to persist for retry" in (out.error_message or "")

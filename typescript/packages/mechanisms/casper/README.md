@@ -85,7 +85,7 @@ const facilitator = new x402Facilitator().register("casper:*", new ExactCasperSc
 
 Facilitator `verify()` always performs live preflight checks after validating the payment shape and signature. If `speculativeRpcUrlConfig` contains a URL for the payment network, `verify()` runs Casper speculative execution against that endpoint and skips preflight checks; the simulation covers balance, nonce reuse, and contract entry-point failures. The speculative endpoint is network-specific and is often exposed separately from standard node JSON-RPC, commonly on port `7778`.
 
-When no speculative RPC URL is configured for the payment network, `verify()` uses `rpcUrlConfig` or the SDK's default network RPC URL to run targeted checks: support for `transfer_with_authorization` and the `balances` and `used_nonces` dictionaries on the token package's active contract, the CEP-18 payer balance, and the CEP-3009 `used_nonces` entry for the authorization nonce (item key `hex(blake2b(Key::to_bytes() || Bytes::to_bytes()))`; a missing entry means unused, a missing dictionary fails the preflight).
+When no speculative RPC URL is configured for the payment network, `verify()` uses `rpcUrlConfig` or the default network RPC URL. Targeted checks cover `transfer_with_authorization`, the `balances` and `used_nonces` dictionaries, the payer balance, and the CEP-3009 nonce entry keyed by `hex(blake2b(Key::to_bytes() || Bytes::to_bytes()))`. A missing nonce entry means unused; a missing dictionary fails the preflight.
 
 ## Integration Tests
 

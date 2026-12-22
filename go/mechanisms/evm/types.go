@@ -284,26 +284,20 @@ type FacilitatorEvmSigner interface {
 	GetCode(ctx context.Context, address string) ([]byte, error)
 }
 
-// FacilitatorEvmSignerWithGasReads extends FacilitatorEvmSigner with the reads that tell a
-// relayer gas shortfall apart from other broadcast failures. A signer that implements it lets
-// exact EIP-3009 settlement report the facilitator's insufficient native balance; without it,
-// only the node's explicit "insufficient funds for gas" message is reported that way.
-//
-// The check applies only when GetAddresses returns exactly one address. With several, the
-// address that sent the failed broadcast is unknown and the check is skipped.
+// FacilitatorEvmSignerWithGasReads adds the reads that distinguish a relayer gas
+// shortfall from other broadcast failures. The check runs only for a single address.
 type FacilitatorEvmSignerWithGasReads interface {
 	FacilitatorEvmSigner
 
-	// EstimateCallGas runs eth_estimateGas for data sent from one address to another, with no
-	// gas price and no fee cap. A fee cap makes the node limit the gas it tries to
-	// balance / maxFeePerGas, which hides the shortfall this estimate is meant to show.
+	// EstimateCallGas runs eth_estimateGas with no gas price and no fee cap.
+	// A fee cap hides a shortfall by limiting gas to what the sender can pay.
 	EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error)
 
 	// GetNativeBalance returns the native balance of an address, in wei.
 	GetNativeBalance(ctx context.Context, address string) (*big.Int, error)
 
-	// EstimateFeesPerGas returns the fees the signer attaches to the next settlement
-	// transaction. A gas shortfall is priced at maxFeePerGas.
+	// EstimateFeesPerGas returns the fees for the next settlement transaction.
+	// A gas shortfall is priced at maxFeePerGas.
 	EstimateFeesPerGas(ctx context.Context) (maxFeePerGas, maxPriorityFeePerGas *big.Int, err error)
 }
 

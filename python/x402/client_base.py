@@ -769,10 +769,7 @@ class x402ClientBase:
         before_hooks_completed: bool,
     ) -> Generator[HookCommand, Any, RecoveredPayloadResult | None]:
         """Run the failure hooks and return the first recovery, if any.
-
-        When a before hook aborted or raised, the hooks run for cleanup only:
-        every hook is notified, a recovery is not used and an exception from a
-        hook does not replace the rejection.
+        A before-hook abort or raise notifies every hook and keeps the rejection.
         """
         for _label, hook in get_labeled_client_hooks(
             "on_payment_creation_failure",
@@ -806,7 +803,6 @@ class x402ClientBase:
         selected = self._select_requirements_v2(payment_required.accepts)
 
         # 2. Build context
-        # One identity for this call, shared by its before, after and failure hooks.
         call = PaymentCreationCall()
         context = PaymentCreationContext(
             payment_required=payment_required,
@@ -818,8 +814,7 @@ class x402ClientBase:
         created_payload: PaymentPayload | None = None
         before_hooks_completed = False
         try:
-            # 3. Execute before hooks. A rejection here is handled like any other
-            # failure below, so failure hooks can clean up.
+            # 3. Execute before hooks
             for _label, hook in get_labeled_client_hooks(
                 "before_payment_creation",
                 self,
@@ -933,7 +928,6 @@ class x402ClientBase:
         selected = self._select_requirements_v1(payment_required.accepts)
 
         # 2. Build context
-        # One identity for this call, shared by its before, after and failure hooks.
         call = PaymentCreationCall()
         context = PaymentCreationContext(
             payment_required=payment_required,
@@ -944,8 +938,7 @@ class x402ClientBase:
 
         before_hooks_completed = False
         try:
-            # 3. Execute before hooks. A rejection here is handled like any other
-            # failure below, so failure hooks can clean up.
+            # 3. Execute before hooks
             for _label, hook in get_labeled_client_hooks(
                 "before_payment_creation",
                 self,
