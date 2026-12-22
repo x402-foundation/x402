@@ -2,6 +2,7 @@
 
 try:
     from eth_account import Account
+    from eth_account.messages import encode_typed_data
 except ImportError:
     import pytest
 
@@ -75,7 +76,43 @@ def test_signs_eip2612_permit_when_allowance_is_insufficient():
     assert info["amount"] == "1000"
     assert info["nonce"] == "3"
     assert info["deadline"] == "1700000060"
+    assert info["asset"] == ASSET
     assert signer.allowance_reads == [(ASSET, signer.address, PERMIT2_ADDRESS)]
+
+    permit = encode_typed_data(
+        full_message={
+            "types": {
+                "EIP712Domain": [
+                    {"name": "name", "type": "string"},
+                    {"name": "version", "type": "string"},
+                    {"name": "chainId", "type": "uint256"},
+                    {"name": "verifyingContract", "type": "address"},
+                ],
+                "Permit": [
+                    {"name": "owner", "type": "address"},
+                    {"name": "spender", "type": "address"},
+                    {"name": "value", "type": "uint256"},
+                    {"name": "nonce", "type": "uint256"},
+                    {"name": "deadline", "type": "uint256"},
+                ],
+            },
+            "primaryType": "Permit",
+            "domain": {
+                "name": "USDC",
+                "version": "2",
+                "chainId": 84532,
+                "verifyingContract": ASSET,
+            },
+            "message": {
+                "owner": signer.address,
+                "spender": PERMIT2_ADDRESS,
+                "value": 1000,
+                "nonce": 3,
+                "deadline": 1700000060,
+            },
+        }
+    )
+    assert Account.recover_message(permit, signature=info["signature"]) == signer.address
 
 
 def test_skips_both_extensions_when_allowance_is_sufficient():
@@ -110,6 +147,8 @@ def test_signs_when_allowance_read_fails():
 
 def test_falls_back_to_erc20_approval_without_token_name_and_version():
     signer = _ReadTxSigner(allowance=0)
+    signed: list[dict] = []
+    signer.sign_transaction = lambda tx: signed.append(tx) or "0x02ab"
 
     ext = try_sign_gas_sponsoring_extensions(
         signer, _requirements(name=None, version=None), {}, BOTH
@@ -121,6 +160,7 @@ def test_falls_back_to_erc20_approval_without_token_name_and_version():
     assert info["asset"] == ASSET
     assert info["spender"] == PERMIT2_ADDRESS
     assert info["signedTransaction"] == "0x02ab"
+    assert [(tx["chainId"], tx["to"]) for tx in signed] == [(84532, ASSET)]
 
 
 def test_skips_erc20_approval_when_signer_cannot_sign_transactions():
