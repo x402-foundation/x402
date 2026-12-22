@@ -96,6 +96,22 @@ type FacilitatorEvmSignerWithGasReads interface {
 }
 ```
 
+In Python, `FacilitatorWeb3Signer` provides the three reads, so the check runs without further setup. A custom signer opts in by adding the methods of `FacilitatorEvmSignerWithGasReads` to its `FacilitatorEvmSigner`:
+
+```python
+class FacilitatorEvmSignerWithGasReads(Protocol):
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run eth_estimateGas with no gas price and no fee cap."""
+
+    def get_native_balance(self, address: str) -> int:
+        """Return the relayer's native balance in wei."""
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Return (maxFeePerGas, maxPriorityFeePerGas) for the next settlement transaction."""
+```
+
+With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee. `FacilitatorWeb3Signer` sends with a fixed gas limit (500,000 by default) that the balance must cover, so the Python check compares the balance with the larger of the estimate and that limit. A custom signer that sends with a fixed limit can expose it as an int `gas_limit` attribute.
+
 The check runs only when the signer reports exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 
 ### Settlement pending and auto-recovery
