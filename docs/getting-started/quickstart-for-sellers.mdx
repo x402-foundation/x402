@@ -390,6 +390,95 @@ Integrate the payment middleware into your application. You will need to provide
     app.listen({ port: 4021 });
     ```
   </Tab>
+  <Tab title="Cloudflare Workers / Fetch API">
+    Use `FetchRequestAdapter` to integrate x402 into any runtime that exposes a Fetch API `Request` object (Cloudflare Workers, Bun, Deno, SvelteKit, Remix, and similar).
+
+    ```typescript
+    import {
+      x402ResourceServer,
+      x402HTTPResourceServer,
+      FetchRequestAdapter,
+      HTTPFacilitatorClient,
+    } from "@x402/core/server";
+    import { ExactEvmScheme } from "@x402/evm/exact/server";
+    import { ExactSvmScheme } from "@x402/svm/exact/server";
+
+    const evmAddress = "0xYourEvmAddress";
+    const svmAddress = "YourSolanaAddress";
+
+    const facilitatorClient = new HTTPFacilitatorClient({
+      url: "https://x402.org/facilitator",
+    });
+
+    const resourceServer = new x402ResourceServer(facilitatorClient)
+      .register("eip155:84532", new ExactEvmScheme())
+      .register("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", new ExactSvmScheme());
+
+    await resourceServer.initialize();
+
+    const routes = {
+      "GET /weather": {
+        accepts: [
+          {
+            scheme: "exact",
+            price: "$0.001",
+            network: "eip155:84532", // Base Sepolia
+            payTo: evmAddress,
+          },
+          {
+            scheme: "exact",
+            price: "$0.001",
+            network: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", // Solana Devnet
+            payTo: svmAddress,
+          },
+        ],
+        description: "Weather data",
+        mimeType: "application/json",
+      },
+    };
+
+    const httpServer = new x402HTTPResourceServer(resourceServer, routes);
+
+    // Cloudflare Workers fetch handler (same pattern works for Bun, Deno, SvelteKit, Remix, etc.)
+    export default {
+      async fetch(request: Request): Promise<Response> {
+        const adapter = new FetchRequestAdapter(request);
+        const result = await httpServer.processHTTPRequest({
+          adapter,
+          path: adapter.getPath(),
+          method: adapter.getMethod(),
+        });
+
+        if (result.status === "payment-error") {
+          return result.response;
+        }
+
+        if (result.status === "payment-verified") {
+          // Run your handler
+          const handlerResponse = new Response(
+            JSON.stringify({ report: { weather: "sunny", temperature: 70 } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+
+          if (handlerResponse.status < 400) {
+            const settled = await httpServer.processSettlement(result, handlerResponse.status);
+            if (settled.status === "settlement-failed") {
+              return settled.response;
+            }
+          }
+
+          return handlerResponse;
+        }
+
+        // No payment required — serve normally
+        return new Response(
+          JSON.stringify({ report: { weather: "sunny", temperature: 70 } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    };
+    ```
+  </Tab>
   <Tab title="Go (Gin)">
     Full example in the repo [here](https://github.com/x402-foundation/x402/tree/main/examples/go/servers/gin).
 
