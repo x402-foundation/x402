@@ -1858,7 +1858,7 @@ describe("Signature Verification", () => {
         };
 
         await expect(createJWS({ a: 1 }, signer)).rejects.toThrow(
-          "jwk must not contain private key material",
+          "jwk must not contain private or symmetric key material",
         );
       });
 
@@ -1873,7 +1873,7 @@ describe("Signature Verification", () => {
         };
 
         await expect(createJWS({ a: 1 }, signer)).rejects.toThrow(
-          "jwk must not contain private key material",
+          "jwk must not contain private or symmetric key material",
         );
         expect(sign).not.toHaveBeenCalled();
       });
@@ -1977,10 +1977,10 @@ describe("Signature Verification", () => {
         delete publicJwk.d;
 
         await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
-          "jwk must not contain private key material",
+          "jwk must not contain private or symmetric key material",
         );
         await expect(verifyOfferSignatureJWS(offer, publicJwk)).rejects.toThrow(
-          "jwk must not contain private key material",
+          "jwk must not contain private or symmetric key material",
         );
       });
 
@@ -1996,10 +1996,10 @@ describe("Signature Verification", () => {
         const offer: JWSSignedOffer = { format: "jws", signature: jws };
 
         await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
-          "jwk must not contain private key material",
+          "jwk must not contain private or symmetric key material",
         );
         await expect(verifyOfferSignatureJWS(offer, keyPair.publicKey)).rejects.toThrow(
-          "jwk must not contain private key material",
+          "jwk must not contain private or symmetric key material",
         );
       });
 

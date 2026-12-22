@@ -956,6 +956,6 @@ function assertPublicJWK(jwk: jose.JWK): void {
     throw new Error("jwk must be a JSON object");
   }
   if ("d" in jwk || "k" in jwk) {
-    throw new Error("jwk must not contain private key material");
+    throw new Error("jwk must not contain private or symmetric key material");
   }
 }
