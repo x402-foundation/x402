@@ -64,6 +64,16 @@ The strategy can:
 - Return `false` to skip this deposit attempt.
 - Return a base-unit string or bigint to choose a custom amount. The amount must cover the next voucher and still respects `maxDeposit` when a spend cap is set.
 
+### Withdraw Delay Limit
+
+The server announces `extra.withdrawDelay` in the 402, and it becomes the channel's `withdrawDelay`: without a cooperative refund, the payer waits that long to get an unused deposit back. The client therefore refuses, before signing a deposit or top-up, a delay longer than `maxWithdrawDelaySeconds`. The default is 7 days (`DEFAULT_MAX_WITHDRAW_DELAY_SECONDS`); the contract allows up to 30 days. Vouchers against an existing balance are not affected.
+
+```typescript
+const scheme = new BatchSettlementEvmScheme(signer, { maxWithdrawDelaySeconds: 24 * 60 * 60 });
+```
+
+The value must be a positive integer, otherwise the constructor throws. This is separate from core `spendControls`, which caps amounts rather than time.
+
 ### Voucher Signer Delegation
 
 By default, vouchers are signed by the same key as the payer. For better performance — especially when the payer is a **smart wallet** (EIP-1271) — delegate voucher signing to a dedicated EOA. The scheme commits this address as the channel's `payerAuthorizer`, so the facilitator can verify vouchers via fast ECDSA recovery instead of an onchain `isValidSignature` RPC.

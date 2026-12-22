@@ -23,6 +23,7 @@ import {
 } from "../../../src/batch-settlement/utils";
 import { PERMIT2_ADDRESS } from "../../../src/constants";
 import {
+  MAX_WITHDRAW_DELAY,
   MIN_WITHDRAW_DELAY,
   PERMIT2_DEPOSIT_COLLECTOR_ADDRESS,
 } from "../../../src/batch-settlement/constants";
@@ -910,6 +911,76 @@ function makeFailedSettle(
     extra,
   };
 }
+
+describe("BatchSettlementEvmScheme — maxWithdrawDelaySeconds", () => {
+  const sevenDays = 7 * 24 * 60 * 60;
+  const withDelay = (withdrawDelay: number) =>
+    makeRequirements({ extra: { ...makeRequirements().extra, withdrawDelay } });
+
+  it.each([
+    { name: "accepts exactly 7 days", delay: sevenDays },
+    {
+      name: "accepts the contract maximum when raised",
+      options: { maxWithdrawDelaySeconds: MAX_WITHDRAW_DELAY },
+      delay: MAX_WITHDRAW_DELAY,
+    },
+    {
+      name: "rejects 7 days plus one second",
+      delay: sevenDays + 1,
+      error: "exceeding the maximum of 604800s",
+    },
+    {
+      name: "rejects sooner when lowered",
+      options: { maxWithdrawDelaySeconds: 3600 },
+      delay: 3601,
+      error: "exceeding the maximum of 3600s",
+    },
+  ])("$name", async ({ options, delay, error }) => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const signTypedData = vi.spyOn(signer, "signTypedData");
+    const client = new BatchSettlementEvmScheme(signer, options);
+
+    const result = client.createPaymentPayload(2, withDelay(delay), SPEND_CAP);
+    if (error === undefined) {
+      const { payload } = await result;
+      expect(isBatchSettlementDepositPayload(payload as Record<string, unknown>)).toBe(true);
+      return;
+    }
+    await expect(result).rejects.toThrow(error);
+    expect(signTypedData).not.toHaveBeenCalled();
+  });
+
+  it("rejects a top-up but still signs vouchers against an existing balance", async () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const storage = new InMemoryClientChannelStorage();
+    const client = new BatchSettlementEvmScheme(signer, { storage });
+    const requirements = withDelay(MAX_WITHDRAW_DELAY);
+    const channelId = computeChannelId(buildChannelConfig(makeDeps({ signer }), requirements));
+    await storage.set(channelId.toLowerCase(), {
+      balance: "1000",
+      chargedCumulativeAmount: "0",
+    });
+
+    const { payload } = await client.createPaymentPayload(2, requirements, SPEND_CAP);
+    expect(isBatchSettlementVoucherPayload(payload as Record<string, unknown>)).toBe(true);
+
+    await expect(
+      client.createPaymentPayload(2, { ...requirements, amount: "1001" }, SPEND_CAP),
+    ).rejects.toThrow("exceeding the maximum of 604800s");
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "throws in the constructor for invalid maxWithdrawDelaySeconds %s",
+    value => {
+      expect(
+        () =>
+          new BatchSettlementEvmScheme(buildSigner(PAYER_PRIVATE_KEY), {
+            maxWithdrawDelaySeconds: value,
+          }),
+      ).toThrow("maxWithdrawDelaySeconds must be a positive integer");
+    },
+  );
+});
 
 describe("updateChannelFromSettle / schemeHooks", () => {
   it("applies capped chargedAmount to local cumulative and leaves balance unchanged", async () => {

@@ -15,6 +15,7 @@ export { refundChannel } from "./refund";
 export type { RefundOptions } from "./refund";
 export { createBatchSettlementClientHooks } from "./hooks";
 export { computeChannelId, normalizeChannelSalt } from "../utils";
+export { DEFAULT_MAX_WITHDRAW_DELAY_SECONDS } from "../constants";
 export type { ChannelSalt } from "../utils";
 export {
   CHARGE_COUNTS_METADATA_KEY,
