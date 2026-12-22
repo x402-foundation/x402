@@ -35,6 +35,7 @@
 | **Jay Mock** | PayPal | | |
 | **Adithya Dinesh** | StarkWare | | [@RealAdii](https://github.com/RealAdii) |
 | **Akira Toyoshima** | | | [@rrrrayyyy](https://github.com/rrrrayyyy) |
+| **Tejaswi Naidu** | RankSaga Ltd | | [@frostyhand](https://github.com/frostyhand) |
 
 ## Abstract
 
@@ -148,9 +149,9 @@ The `extra` object contains the following members for both methods:
 - `paymentFlow`: REQUIRED. The value MUST be `"escrow"`.
 - `assetTransferMethod`: OPTIONAL. The value MUST be `"encrypted-card"` or `"token-reference"`. If the resource server omits this member, the client uses `"encrypted-card"`.
 - `facilitator`: REQUIRED. The HTTPS origin of the facilitator.
-- `captureDeadline`: OPTIONAL. The Unix time, in seconds, after which the facilitator rejects a capture. The value MUST NOT be earlier than the current time plus `maxTimeoutSeconds`.
+- `captureDeadline`: OPTIONAL. The Unix time, in seconds, after which the facilitator rejects a capture. When the resource server sends the payment requirements, the value MUST NOT be earlier than the current time plus `maxTimeoutSeconds`.
 
-A facilitator MUST support `encrypted-card` and MAY support `token-reference`. A resource server that accepts both methods MUST include one `accepts` entry for each method. A client MUST NOT combine members from different entries.
+A resource server that accepts both methods MUST include one `accepts` entry for each method. A client MUST NOT combine members from different entries. The client MUST copy the entry that it selects to `accepted` without modification.
 
 The following example requests an authorization of 1.00 USD on the Visa network:
 
@@ -245,12 +246,12 @@ The wallet MUST create the JWE with the following protected header parameters:
 - `enc`: REQUIRED unless the `alg` value specifies the content encryption. The value MUST be `"A256GCM"` [[RFC7518]].
 - `kid`: REQUIRED. The value MUST equal the `kid` parameter of the key that the wallet selected.
 
-The wallet also includes any header parameter that the `alg` value requires. The wallet MUST NOT include the `zip` parameter. The facilitator MUST NOT use a key or a URL that the header supplies.
+The wallet also includes any header parameter that the `alg` value requires. The wallet MUST NOT include the `zip` parameter. The facilitator MUST select its private key by `kid` alone. It MUST NOT use a key or a URL that a `jwk`, `jku`, `x5c`, or `x5u` header parameter supplies.
 
 The JWE plaintext is a JSON object with the following members:
 
 - `pan`: REQUIRED. The card number or network token, as a string of 13 to 19 digits. The wallet does not indicate which of the two it sends.
-- `expiryMonth`: REQUIRED. The expiry month, as a string of two digits.
+- `expiryMonth`: REQUIRED. The expiry month, as a string of two digits from `01` to `12`.
 - `expiryYear`: REQUIRED. The expiry year, as a string of four digits.
 - `proofType`: REQUIRED. The type of card proof. The value MUST appear in `extra.proofTypes`.
 - `cryptogram`: REQUIRED if `proofType` is `"cryptogram"`. The cryptogram that the card network issued for this transaction.
@@ -261,6 +262,8 @@ The JWE plaintext is a JSON object with the following members:
 - `paymentId`: REQUIRED. The value MUST equal `payload.paymentId`.
 - `requirementsHash`: REQUIRED. The hash of the payment requirements that the client accepted.
 - `exp`: REQUIRED. The Unix time, in seconds, at which the credential expires.
+
+If `proofType` is `"cryptogram"`, the plaintext MUST NOT contain `cvv`. If `proofType` is `"cvv"`, the plaintext MUST NOT contain `cryptogram` or `eci`.
 
 The following example shows the plaintext for the payment requirements in [Section 4.2](#42-common-members):
 
@@ -338,25 +341,26 @@ The resource server then sends the payment payload to the `/settle` endpoint. It
 
 To process an authorization request, the facilitator MUST ensure the following, in order:
 
-1. The `accepted` object equals the `paymentRequirements` object that the resource server sent, and both conform to [Section 4](#4-payment-requirements). Otherwise, the facilitator returns `invalid_payment_requirements`.
+1. The `accepted` object equals the `paymentRequirements` object that the resource server sent, and both conform to [Section 4](#4-payment-requirements). If `captureDeadline` is present, it has not passed. Otherwise, the facilitator returns `invalid_payment_requirements`.
 2. The payload contains the members that the `assetTransferMethod` requires, and the `paymentId` conforms to [Section 6.1](#61-payment-identifier). Otherwise, the facilitator returns `invalid_payload`.
 3. The facilitator has authenticated the resource server and has assigned `payTo` to it. For `token-reference`, `extra.merchantReference` identifies the same merchant as `payTo`. Otherwise, the facilitator returns `card_merchant_not_recognized`.
-4. The resource server has not used the `paymentId` before. Otherwise, the facilitator returns `card_payment_id_used`.
-5. For `encrypted-card`, the facilitator holds the private key that `kid` identifies. Otherwise, the facilitator returns `card_key_unavailable`.
-6. For `encrypted-card`, the JWE and its plaintext meet all of the following conditions. Otherwise, the facilitator returns `card_credential_invalid`.
-   - The JWE header conforms to [Section 6.2](#62-encrypted-card-payload), and its `alg` parameter equals the `alg` parameter of the key.
+4. The request does not exceed the rate limits of the facilitator for the resource server ([Section 10.4](#104-card-testing)). Otherwise, the facilitator returns `card_rate_limited`.
+5. The resource server has not used the `paymentId` before. Otherwise, the facilitator returns `card_payment_id_used`.
+6. For `encrypted-card`, the facilitator holds the private key that `kid` identifies. Otherwise, the facilitator returns `card_key_unavailable`.
+7. For `encrypted-card`, the JWE and its plaintext meet all of the following conditions. Otherwise, the facilitator returns `card_credential_invalid`.
+   - The JWE header conforms to [Section 6.2](#62-encrypted-card-payload), its `kid` parameter appears in `extra.keyIds`, and its `alg` parameter equals the `alg` parameter of the key.
    - The JWE decrypts, and the plaintext conforms to [Section 6.2](#62-encrypted-card-payload).
    - The `paymentId` in the plaintext equals `payload.paymentId`.
    - The `requirementsHash` equals the hash that the facilitator computes from the `paymentRequirements` object that the resource server sent.
    - The `exp` time is in the future and is no later than the current time plus `maxTimeoutSeconds`. To allow for clock skew, the facilitator MAY accept a time that is outside either limit by up to 60 seconds.
    - No other payment has used the `cryptogram`.
    - The PSP supports the program that `programReferences` describes.
-7. The card belongs to the card network in `network`. For `token-reference`, the facilitator performs this check only if the token provider reports the card network. Otherwise, the facilitator returns `card_network_mismatch`.
-8. The request does not exceed the rate limits of the facilitator ([Section 10.4](#104-card-testing)). Otherwise, the facilitator returns `card_rate_limited`.
+8. The card belongs to the card network in `network`. For `token-reference`, the facilitator performs this check only if the token provider reports the card network. Otherwise, the facilitator returns `card_network_mismatch`.
+9. The request does not exceed the rate limits of the facilitator for the card ([Section 10.4](#104-card-testing)). Otherwise, the facilitator returns `card_rate_limited`.
 
 If a check fails, the facilitator MUST NOT perform the remaining checks or contact the PSP.
 
-If all checks succeed, the facilitator MUST record the `paymentId` as used in one atomic operation and then submit an authorization for `amount` to the PSP. If a concurrent request has already recorded the `paymentId`, the facilitator returns `card_payment_id_used`.
+If all checks succeed, the facilitator MUST record the `paymentId` and any `cryptogram` as used in one atomic operation and then submit an authorization for `amount` to the PSP. If a concurrent request has already recorded the `paymentId`, the facilitator returns `card_payment_id_used`. If a concurrent request has already recorded the `cryptogram`, the facilitator returns `card_credential_invalid`.
 
 For `token-reference`, if the token provider rejects the token, the facilitator returns `card_credential_invalid`. The client can then start a new payment with a new token.
 
@@ -372,7 +376,7 @@ The `payload` object of the request contains the following members:
 
 - `type`: REQUIRED. The value MUST be `"capture"` or `"void"`.
 - `paymentId`: REQUIRED. The identifier of the authorized payment.
-- `amount`: REQUIRED if `type` is `"capture"`. The amount to capture, in minor units of the currency.
+- `amount`: REQUIRED if `type` is `"capture"`. The amount to capture, in minor units of the currency and in the format of `amount` in [Section 4.2](#42-common-members).
 
 The resource server sets `accepted` to the payment requirements of the authorized payment.
 
@@ -390,13 +394,13 @@ To process a capture request or a void request, the facilitator MUST ensure the 
 
 1. The payload contains the members that this section requires. Otherwise, the facilitator returns `invalid_payload`.
 2. The facilitator has authenticated the resource server, and that resource server authorized the `paymentId` with the same `payTo`. For a void, the authorization can be pending. Otherwise, the facilitator returns `card_payment_not_found`.
-3. The resource server has not captured or voided the payment. Otherwise, the facilitator returns `card_payment_closed`.
+3. The resource server has not captured or voided the payment. Otherwise, the facilitator returns `card_payment_closed`. If an earlier capture or void has an unknown outcome, the facilitator first determines that outcome with the PSP, and returns `settlement_pending` while the outcome remains unknown.
 4. For a capture, `amount` is greater than zero and does not exceed the authorized amount. Otherwise, the facilitator returns `card_invalid_capture_amount`.
 5. For a capture, the `captureDeadline` has not passed and the authorization has not expired. Otherwise, the facilitator returns `card_authorization_expired`.
 
-If all checks succeed, the facilitator MUST record the capture or the void in one atomic operation and then submit it to the PSP. If a concurrent request has already recorded a capture or a void, the facilitator returns `card_payment_closed`.
+If all checks succeed, the facilitator MUST record the capture or the void in one atomic operation and then submit it to the PSP. If a concurrent request has already recorded a capture or a void, the facilitator returns `card_payment_closed`. If the PSP rejects the capture or the void, the facilitator removes the record. If the outcome is unknown, the facilitator keeps the record until it determines the outcome.
 
-If a void request refers to a pending authorization, the facilitator MUST first ask the PSP for the outcome of that authorization. If the authorization succeeded, the facilitator voids it. If the authorization failed, the facilitator returns `card_payment_not_found`. If the outcome is still unknown, the facilitator returns `settlement_pending`.
+If a void request refers to a pending authorization, the facilitator MUST ask the PSP for the outcome of that authorization before it records the void. If the authorization succeeded, the facilitator voids it. If the authorization failed, the facilitator returns `card_payment_not_found`. If the outcome is still unknown, the facilitator returns `settlement_pending`.
 
 The resource server can capture or void a payment once. If the resource server captures less than the authorized amount, the facilitator MUST release the remainder.
 
@@ -411,7 +415,7 @@ This document does not define a refund operation. The merchant funds each refund
 The facilitator responds with a `SettlementResponse` object [[X402]]. This document defines the following members for card payments:
 
 - `transaction`: The identifier that the PSP assigned to the payment.
-- `amount`: The amount that the issuer authorized or that the facilitator captured, in minor units of the currency.
+- `amount`: The amount that the issuer authorized or that the facilitator captured, in minor units of the currency. The facilitator omits this member in the response to a void.
 
 The following example shows the response to a successful authorization:
 
@@ -424,7 +428,7 @@ The following example shows the response to a successful authorization:
 }
 ```
 
-If the facilitator cannot determine the outcome of an operation, it returns the error `settlement_pending` [[X402]]. If the PSP has not assigned an identifier to the payment, the facilitator MUST set `transaction` to the `paymentId`. The facilitator MUST NOT report an unknown outcome as a decline. The facilitator MUST determine the outcome with the PSP before it submits the same operation or a conflicting operation.
+If the facilitator cannot determine the outcome of an operation, it returns the error `settlement_pending` [[X402]]. If the PSP has not assigned an identifier to the payment, the facilitator MUST set `transaction` to the `paymentId`. The facilitator MUST NOT report an unknown outcome as a decline. The facilitator MUST determine the outcome with the PSP before it submits the same operation or a conflicting operation. If the facilitator knows that the PSP has not received the operation, for example because it could not connect to the PSP, it returns the error `unexpected_settle_error` [[X402]].
 
 If a capture or a void fails, the authorization remains in effect and the resource server can send a new request. The facilitator MUST NOT report that it has released funds until the PSP confirms the release.
 
@@ -432,12 +436,14 @@ If a capture or a void fails, the authorization remains in effect and the resour
 
 The facilitator MUST NOT authorize a `paymentId` more than once, even if the first authorization failed or the facilitator uses a different PSP. To retry after a decline, the client MUST start a new payment with a new `paymentId` and a new credential.
 
-The facilitator MUST retain each `paymentId` until both of the following conditions are true:
+The facilitator MUST retain each `paymentId`, and a keyed hash of each `cryptogram`, until both of the following conditions are true:
 
 - The authorization has failed or expired, or the resource server has captured or voided the payment.
 - The facilitator no longer accepts the credential, including during any clock skew that it allows.
 
 If the client receives no response or the error `settlement_pending`, it MUST NOT assume that the issuer has not reserved funds.
+
+While the outcome of an authorization is unknown, the resource server SHOULD return `settlement_pending` to the client and SHOULD NOT send new payment requirements for the same purchase.
 
 A client or resource server that needs to repeat a request SHOULD use the `payment-identifier` extension [[PAYMENT-ID]]. With that extension, the facilitator returns its earlier response to a repeated request. The extension identifies one request and its retries. The `paymentId` identifies one payment across its authorization, capture, and void.
 
@@ -449,8 +455,8 @@ The `extra` object of each entry contains the following members:
 
 - `facilitator`: REQUIRED. The HTTPS origin of the facilitator.
 - `assetTransferMethods`: REQUIRED. An array of the methods that the facilitator supports.
-- `keyIds`: REQUIRED. A non-empty array of the identifiers of the current encryption keys.
-- `proofTypes`: REQUIRED. An array of the card proofs that the facilitator accepts.
+- `keyIds`: REQUIRED if the facilitator supports `encrypted-card`. A non-empty array of the identifiers of the current encryption keys.
+- `proofTypes`: REQUIRED if the facilitator supports `encrypted-card`. An array of the card proofs that the facilitator accepts.
 - `tokenProviders`: REQUIRED if the facilitator supports `token-reference`. An array of the token providers whose tokens the facilitator accepts.
 
 The following example shows a `/supported` response:
@@ -480,7 +486,7 @@ The resource server MUST copy `facilitator` and `keyIds` to its payment requirem
 
 ## 9. Error Codes
 
-This document uses the error codes `invalid_payment_requirements`, `invalid_payload`, and `settlement_pending` from [[X402]]. It defines the following additional error codes:
+This document uses the error codes `invalid_payment_requirements`, `invalid_payload`, `settlement_pending`, and `unexpected_settle_error` from [[X402]]. It defines the following additional error codes:
 
 | Error Code | Description |
 |---|---|
@@ -513,7 +519,7 @@ The agent and the resource server handle an encrypted card or a restricted token
 
 The wallet MUST NOT disclose plaintext card data to the agent or to the resource server. The facilitator MUST NOT disclose its private keys to the agent, to the wallet, or to the resource server.
 
-HTTP servers and proxies often log header fields, and a header field can carry the payment payload. An implementation MUST NOT write the `encryptedCard` value or the `token` value to logs, traces, or retry queues.
+HTTP servers and proxies often log header fields, and a header field can carry the payment payload. An implementation MUST NOT write the `encryptedCard` value or the `token` value to logs, traces, retry queues, or caches.
 
 After the authorization, the facilitator MUST NOT retain the `cvv` or a JWE that contains it.
 
