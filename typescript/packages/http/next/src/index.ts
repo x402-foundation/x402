@@ -237,12 +237,19 @@ export function paymentProxyFromConfig(
   return paymentProxy(routes, ResourceServer, paywallConfig, paywall, syncFacilitatorOnStart);
 }
 
+type ExplicitResponseTypeRouteHandler<T> = (
+  request: NextRequest,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ...args: any[]
+) => Promise<NextResponse<T>>;
+
 /**
  * Wraps a Next.js App Router API route handler with x402 payment protection (HTTP server instance).
  *
  * Use this when you need to configure HTTP-level hooks.
  *
- * @param routeHandler - The API route handler function to wrap
+ * @param routeHandler - The API route handler function to wrap. Any further arguments Next.js
+ * passes, such as the `{ params }` context of a dynamic route, are forwarded to it.
  * @param httpServer - Pre-configured x402HTTPResourceServer instance
  * @param paywallConfig - Optional configuration for the built-in paywall UI
  * @param paywall - Optional custom paywall provider (overrides default)
@@ -267,19 +274,35 @@ export function paymentProxyFromConfig(
  * export const GET = withX402FromHTTPServer(handler, httpServer);
  * ```
  */
+export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>(
+  routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
+  httpServer: x402HTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>;
+/** @inheritdoc */
 export function withX402FromHTTPServer<T = unknown>(
-  routeHandler: (request: NextRequest) => Promise<NextResponse<T>>,
+  routeHandler: ExplicitResponseTypeRouteHandler<T>,
+  httpServer: x402HTTPResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): ExplicitResponseTypeRouteHandler<T>;
+/** @inheritdoc */
+export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>(
+  routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
   httpServer: x402HTTPResourceServer,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
-): (request: NextRequest) => Promise<NextResponse<T>> {
+): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>> {
   const { init } = prepareHttpServer(httpServer, paywall, syncFacilitatorOnStart);
   let bazaarPromise = prepareBazaar(httpServer);
 
   let warnedNoMatch = false;
 
-  return async (request: NextRequest): Promise<NextResponse<T>> => {
+  return async (request: NextRequest, ...args: Args): Promise<NextResponse<T>> => {
     try {
       await init();
     } catch (error) {
@@ -326,7 +349,7 @@ export function withX402FromHTTPServer<T = unknown>(
               `the handler ran without payment. Check the route patterns passed to withX402.`,
           );
         }
-        return routeHandler(request);
+        return routeHandler(request, ...args);
 
       case "payment-error":
         return handlePaymentError(result.response) as NextResponse<T>;
@@ -334,7 +357,7 @@ export function withX402FromHTTPServer<T = unknown>(
       case "payment-verified": {
         let handlerResponse: NextResponse<T>;
         try {
-          handlerResponse = await routeHandler(request);
+          handlerResponse = await routeHandler(request, ...args);
         } catch (error) {
           const cancelSettlement = await result.cancellationDispatcher.cancel({
             reason: "handler_threw",
@@ -379,7 +402,8 @@ export function withX402FromHTTPServer<T = unknown>(
  * and guarantees that payment settlement only occurs after the handler returns a successful
  * response (status < 400). This provides more precise control over when payments are settled.
  *
- * @param routeHandler - The API route handler function to wrap
+ * @param routeHandler - The API route handler function to wrap. Any further arguments Next.js
+ * passes, such as the `{ params }` context of a dynamic route, are forwarded to it.
  * @param routes - Payment configuration for this route: either a bare route config
  * (matches any path, like the previous behavior) or a single-entry map keyed by the
  * route's path pattern (e.g. `{ "/api/users/[id]": config }`). Prefer the keyed form
@@ -421,14 +445,32 @@ export function withX402FromHTTPServer<T = unknown>(
  * );
  * ```
  */
+export function withX402<T = unknown, Args extends unknown[] = []>(
+  routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
+  routes: RoutesConfig,
+  server: x402ResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>;
+/** @inheritdoc */
 export function withX402<T = unknown>(
-  routeHandler: (request: NextRequest) => Promise<NextResponse<T>>,
+  routeHandler: ExplicitResponseTypeRouteHandler<T>,
+  routes: RoutesConfig,
+  server: x402ResourceServer,
+  paywallConfig?: PaywallConfig,
+  paywall?: PaywallProvider,
+  syncFacilitatorOnStart?: boolean,
+): ExplicitResponseTypeRouteHandler<T>;
+/** @inheritdoc */
+export function withX402<T = unknown, Args extends unknown[] = []>(
+  routeHandler: (request: NextRequest, ...args: Args) => Promise<NextResponse<T>>,
   routes: RoutesConfig,
   server: x402ResourceServer,
   paywallConfig?: PaywallConfig,
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
-): (request: NextRequest) => Promise<NextResponse<T>> {
+): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>> {
   const httpServer = new x402HTTPResourceServer(server, routes);
 
   return withX402FromHTTPServer(
