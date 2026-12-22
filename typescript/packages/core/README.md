@@ -355,7 +355,7 @@ const result = await httpServer.processHTTPRequest({
 });
 ```
 
-Then handle `result` the way the `@x402/hono` middleware does: return `result.response` for `payment-error`, run the handler, and call `processSettlement` for `payment-verified` when the handler status is below 400.
+Then handle `result` the way the `@x402/hono` middleware does: return `result.response` for `payment-error`, run the handler, and call `processSettlement` for `payment-verified` when the handler status is below 400. If settlement fails, return the settlement's `response` instead of the handler's, so the protected content is not sent unpaid.
 
 ## Implementation Packages
 
