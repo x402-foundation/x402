@@ -30,9 +30,26 @@ There is no single facilitator deployment model for every x402 integration. In p
 | ---- | ---------------- |
 | Fastest testnet or local quickstart | Use the public `x402.org` facilitator |
 | Managed production deployment | Use a production facilitator provider that supports your target network |
-| Full operational control | Run your own facilitator or [self-facilitate](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) inside your resource server |
+| Full operational control | Run your own facilitator or self-facilitate in-process using `LocalFacilitatorClient` (TypeScript) — see the [self-facilitation example](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) |
 
 **Important:** the public `x402.org` facilitator is intended for development and testnet workflows. Do not assume it is the default path for production mainnet routes. For mainnet deployments, use a production facilitator that supports your network, run your own facilitator, or self-facilitate.
+
+### Self-Facilitation with LocalFacilitatorClient
+
+If you want full control without running a separate facilitator process, you can run the facilitator in-process alongside your resource server. The TypeScript SDK provides `LocalFacilitatorClient` for this purpose — it wraps an `x402Facilitator` instance and implements the same `FacilitatorClient` interface as `HTTPFacilitatorClient`, so no other server code changes are needed.
+
+```typescript
+import { x402Facilitator } from "@x402/core/facilitator";
+import { LocalFacilitatorClient, x402ResourceServer } from "@x402/core/server";
+import { registerExactEvmScheme } from "@x402/evm/exact/facilitator";
+
+const facilitator = new x402Facilitator();
+registerExactEvmScheme(facilitator, { signer: evmSigner, networks: "eip155:84532" });
+
+const resourceServer = new x402ResourceServer(new LocalFacilitatorClient(facilitator));
+```
+
+See the [self-facilitation example](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) for a complete working server.
 
 ### Why Use a Facilitator?
 
