@@ -49,7 +49,7 @@ registerExactEvmScheme(facilitator, { signer: evmSigner, networks: "eip155:84532
 const resourceServer = new x402ResourceServer(new LocalFacilitatorClient(facilitator));
 ```
 
-See the [self-facilitation example](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) for a complete working server. See [SDK Features](/sdk-features) for which SDKs support `LocalFacilitatorClient`.
+See the [self-facilitation example](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) for a complete working server.
 
 ### Why Use a Facilitator?
 
