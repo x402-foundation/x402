@@ -75,7 +75,7 @@ A node does not always say that the relayer ran out of gas. The broadcast can fa
 
 The check needs three optional reads on the facilitator signer. Without them, only the node's explicit `insufficient funds for gas` message is reported as a facilitator shortfall.
 
-In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`. The balance is read for the first address that `getAddresses()` returns.
+In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`.
 
 In Go, implement `FacilitatorEvmSignerWithGasReads` in addition to `FacilitatorEvmSigner`:
 
@@ -96,7 +96,7 @@ type FacilitatorEvmSignerWithGasReads interface {
 }
 ```
 
-The Go check runs only when `GetAddresses()` returns exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
+The check runs only when the signer reports exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 
 ### Settlement pending and auto-recovery
 

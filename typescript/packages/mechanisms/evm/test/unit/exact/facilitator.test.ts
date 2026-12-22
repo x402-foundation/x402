@@ -1061,6 +1061,31 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
     });
 
+    it.each([
+      ["no address", []],
+      [
+        "several addresses",
+        [relayer, "0x1111111111111111111111111111111111111111" as `0x${string}`],
+      ],
+    ])(
+      "skips the gas check when the signer reports %s",
+      async (_label, addresses: `0x${string}`[]) => {
+        mockFacilitatorSigner.getAddresses = vi.fn().mockReturnValue(addresses);
+        mockFacilitatorSigner.writeContract = vi
+          .fn()
+          .mockRejectedValue(new Error("gas required exceeds allowance (19039)"));
+        const { estimateCallGas, getBalance, estimateFeesPerGas } = gasReads(0n, transferGas);
+
+        const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+        expect(estimateCallGas).not.toHaveBeenCalled();
+        expect(getBalance).not.toHaveBeenCalled();
+        expect(estimateFeesPerGas).not.toHaveBeenCalled();
+      },
+    );
+
     it("does not read the relayer balance for failures that already have a specific reason", async () => {
       mockFacilitatorSigner.writeContract = vi
         .fn()
