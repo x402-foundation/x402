@@ -111,7 +111,7 @@ func (s *facilitatorSvmSigner) ConfirmTransaction(
 		if err == nil && statuses != nil && statuses.Value != nil && len(statuses.Value) > 0 {
 			if status := statuses.Value[0]; status != nil {
 				if status.Err != nil {
-					return fmt.Errorf("transaction %s failed onchain", signature)
+					return &svmmech.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed onchain: %v", signature, status.Err)}
 				}
 				if status.ConfirmationStatus == rpc.ConfirmationStatusConfirmed ||
 					status.ConfirmationStatus == rpc.ConfirmationStatusFinalized {

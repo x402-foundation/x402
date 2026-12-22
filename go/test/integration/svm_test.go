@@ -169,7 +169,7 @@ func (s *realFacilitatorSvmSigner) ConfirmTransaction(ctx context.Context, signa
 			status := statuses.Value[0]
 			if status != nil {
 				if status.Err != nil {
-					return fmt.Errorf("transaction failed on-chain")
+					return &svm.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed on-chain: %v", signature, status.Err)}
 				}
 				if status.ConfirmationStatus == rpc.ConfirmationStatusConfirmed ||
 					status.ConfirmationStatus == rpc.ConfirmationStatusFinalized {
@@ -187,7 +187,7 @@ func (s *realFacilitatorSvmSigner) ConfirmTransaction(ctx context.Context, signa
 
 			if txErr == nil && txResult != nil && txResult.Meta != nil {
 				if txResult.Meta.Err != nil {
-					return fmt.Errorf("transaction failed on-chain")
+					return &svm.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed on-chain: %v", signature, txResult.Meta.Err)}
 				}
 				return nil
 			}
