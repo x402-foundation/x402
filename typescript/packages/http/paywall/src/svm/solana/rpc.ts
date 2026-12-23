@@ -6,6 +6,9 @@ import {
   SolanaRpcApiDevnet,
   SolanaRpcApiMainnet,
   RpcMainnet,
+  RpcTestnet,
+  SolanaRpcApiTestnet,
+  testnet,
 } from "@solana/kit";
 import { SOLANA_NETWORK_REFS } from "../../paywallUtils";
 
@@ -13,6 +16,11 @@ import { SOLANA_NETWORK_REFS } from "../../paywallUtils";
  * Default public RPC endpoint for Solana devnet
  */
 const DEVNET_RPC_URL = "https://api.devnet.solana.com";
+
+/**
+ * Default public RPC endpoint for Solana testnet
+ */
+const TESTNET_RPC_URL = "https://api.testnet.solana.com";
 
 /**
  * Default public RPC endpoint for Solana mainnet
@@ -29,6 +37,18 @@ export function createDevnetRpcClient(url?: string): RpcDevnet<SolanaRpcApiDevne
   return createSolanaRpc(
     url ? devnet(url) : devnet(DEVNET_RPC_URL),
   ) as RpcDevnet<SolanaRpcApiDevnet>;
+}
+
+/**
+ * Creates a Solana RPC client for the testnet network.
+ *
+ * @param url - Optional URL of the testnet network.
+ * @returns A Solana RPC client.
+ */
+export function createTestnetRpcClient(url?: string): RpcTestnet<SolanaRpcApiTestnet> {
+  return createSolanaRpc(
+    url ? testnet(url) : testnet(TESTNET_RPC_URL),
+  ) as RpcTestnet<SolanaRpcApiTestnet>;
 }
 
 /**
@@ -53,7 +73,10 @@ export function createMainnetRpcClient(url?: string): RpcMainnet<SolanaRpcApiMai
 export function getRpcClient(
   network: string,
   url?: string,
-): RpcDevnet<SolanaRpcApiDevnet> | RpcMainnet<SolanaRpcApiMainnet> {
+):
+  | RpcDevnet<SolanaRpcApiDevnet>
+  | RpcTestnet<SolanaRpcApiTestnet>
+  | RpcMainnet<SolanaRpcApiMainnet> {
   if (!network.startsWith("solana:")) {
     throw new Error(
       `Invalid network format. Expected CAIP-2 format (solana:reference), got: ${network}`,
@@ -61,7 +84,11 @@ export function getRpcClient(
   }
 
   const ref = network.split(":")[1];
-  const isDevnet = ref === SOLANA_NETWORK_REFS.DEVNET;
-
-  return isDevnet ? createDevnetRpcClient(url) : createMainnetRpcClient(url);
+  if (ref === SOLANA_NETWORK_REFS.DEVNET) {
+    return createDevnetRpcClient(url);
+  }
+  if (ref === SOLANA_NETWORK_REFS.TESTNET) {
+    return createTestnetRpcClient(url);
+  }
+  return createMainnetRpcClient(url);
 }
