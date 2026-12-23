@@ -83,7 +83,7 @@ async def test_fastmcp_wrapper_preserves_call_tool_result_meta():
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
 
-    assert result.isError is False
+    assert result.model_dump(by_alias=True)["isError"] is False
     assert result.content[0].text == "ok"
     assert result.meta["traceId"] == "trace-123"
     assert result.meta[MCP_PAYMENT_RESPONSE_META_KEY]["transaction"] == "0xtx123"
@@ -131,7 +131,7 @@ async def test_fastmcp_verifies_and_settles_against_matched_accept():
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
 
-    assert result.isError is False
+    assert result.model_dump(by_alias=True)["isError"] is False
     assert resource_server.verify_payment.call_args.args[1].network == "tvm:-3"
     assert resource_server.settle_payment.call_args.args[1].network == "tvm:-3"
 
@@ -172,9 +172,10 @@ async def test_fastmcp_returns_payment_required_when_no_accept_matches():
         ctx=MockFastMCPContext({MCP_PAYMENT_META_KEY: payload.model_dump(by_alias=True)})
     )
 
-    assert result.isError is True
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"] is True
     resource_server.verify_payment.assert_not_called()
-    assert "No matching payment requirements" in result.structuredContent["error"]
+    assert "No matching payment requirements" in wire["structuredContent"]["error"]
 
 
 @pytest.mark.asyncio
@@ -203,8 +204,9 @@ async def test_fastmcp_payment_required_omits_null_optional_fields():
     # No payment in context -> payment required result.
     result = await paid_tool(ctx=MockFastMCPContext({}))
 
-    assert result.isError is True
+    wire = result.model_dump(by_alias=True)
+    assert wire["isError"] is True
     # Optional ResourceInfo fields (description, mimeType, ...) default to None and
     # must be stripped rather than emitted as null.
-    assert result.structuredContent["resource"] == {"url": "mcp://tool/get_weather"}
-    assert all(value is not None for value in result.structuredContent["accepts"][0].values())
+    assert wire["structuredContent"]["resource"] == {"url": "mcp://tool/get_weather"}
+    assert all(value is not None for value in wire["structuredContent"]["accepts"][0].values())

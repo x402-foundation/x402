@@ -31,7 +31,9 @@ uv sync --reinstall-package x402
 
 ## Running
 
-All examples use the `create_payment_wrapper` API - a lean, functional approach to adding payments to MCP tools.
+All examples use `create_payment_wrapper_sync`. The shared `mcp_adapter.py` passes
+request metadata to x402 and configures SSE for either FastMCP (SDK 1.30+)
+or MCPServer (SDK 2.3+).
 
 ### Simple Mode (Recommended Starting Point)
 

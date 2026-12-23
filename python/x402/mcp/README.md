@@ -5,8 +5,14 @@ MCP (Model Context Protocol) integration for the x402 payment protocol. This pac
 ## Installation
 
 ```bash
-pip install x402
+pip install 'x402[mcp]'
 ```
+
+The extra supports MCP Python SDK 1.x from 1.30 and 2.x from 2.3. For native
+tool decorators use `from mcp.server.mcpserver import MCPServer` on 2.x or
+`from mcp.server.fastmcp import FastMCP` on 1.x. Apply `@create_payment_wrapper(...)`
+below `@app.tool()` in both cases. The x402 session continues to accept
+`timedelta` overrides for `read_timeout_seconds` on both SDKs.
 
 ## Quick Start
 
@@ -51,11 +57,10 @@ def handler(arguments, context):
     return {"content": [{"type": "text", "text": "Analysis result"}]}
 ```
 
-`create_payment_wrapper` (async) is FastMCP-native: it wraps an async tool
-handler, adds the `ctx` parameter for you, and returns a `CallToolResult`, so it
-can be registered directly with `mcp.tool(...)`. The sync wrapper above is the
-generic shape. For complete FastMCP servers in both styles, see
-[examples/python/servers/mcp](../../../examples/python/servers/mcp).
+`create_payment_wrapper` wraps an async tool handler, adds the `ctx` parameter
+for the SDK, and returns a `CallToolResult`. Register the wrapped tool directly
+with `mcp.tool(...)`. For servers that adapt the sync wrapper above to either
+SDK version, see [examples/python/servers/mcp](../../../examples/python/servers/mcp).
 
 ### Client - Using Factory Function
 
