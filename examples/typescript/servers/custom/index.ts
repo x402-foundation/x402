@@ -28,8 +28,9 @@ config();
  *    with the same PAYMENT-REQUIRED header so the client can read the offer again
  * 4. Execute handler. The handler must answer with res.send or res.json
  * 5. Settle payment unless the handler returned 400 or above. On success, add
- *    settlement headers. On failure, return 402 with the reason code and a
- *    PAYMENT-RESPONSE header that contains only the fixed fields
+ *    settlement headers. A SettleError or success: false returns 402 with the
+ *    reason code and a PAYMENT-RESPONSE header of only the fixed fields. Any
+ *    other thrown settlement error returns 502, because the outcome is unknown
  *
  * Use this approach when you need:
  * - Complete control over the payment flow
@@ -242,13 +243,17 @@ export function createCustomApp(
           res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
           commit(() => originalSend(body));
         } catch (error) {
-          // A failed settle must not deliver the protected response. The client
-          // receives the reason code; the full error stays in the server log.
+          // A failed settle must not deliver the protected response. The full
+          // error stays in the server log.
           console.error("❌ Settlement failed:", error);
-          sendSettlementFailure(
-            settlementFailureReason(error),
-            error instanceof SettleError ? error : undefined,
-          );
+          // SettleError is a definite facilitator response. Any other throw,
+          // including a timeout, can mean the payment already settled.
+          if (error instanceof SettleError) {
+            sendSettlementFailure(settlementFailureReason(error), error);
+            return;
+          }
+          res.status(502);
+          commit(() => res.json({ error: "Settlement Error" }));
         }
       };
 

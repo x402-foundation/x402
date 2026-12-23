@@ -37,19 +37,24 @@ if (!verifyResult.isValid) {
   return;
 }
 
-// Execute handler, then settle. A thrown error or success: false returns 402
+// Execute handler, then settle. A SettleError or success: false returns 402
 // with the reason code and a PAYMENT-RESPONSE header of fixed fields only.
+// Any other thrown settlement error returns 502: the payment may already have settled.
 let settleResult;
 try {
   settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
 } catch (error) {
   console.error(error); // error details stay in the server log
+  if (!(error instanceof SettleError)) {
+    res.status(502).json({ error: "Settlement Error" });
+    return;
+  }
   settleResult = {
     success: false,
-    errorReason:
-      error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed",
-    transaction: error instanceof SettleError ? error.transaction : "",
-    network: requirements.network,
+    errorReason: error.errorReason ?? "settlement_failed",
+    transaction: error.transaction,
+    network: error.network,
+    payer: error.payer,
   };
 }
 if (!settleResult.success) {
@@ -251,7 +256,7 @@ The custom implementation demonstrates each step of the x402 payment flow:
    - **Payment Provided**: Verify with facilitator
 5. **Verification** — Check payment signature and validity
 6. **Handler Execution** — Run protected endpoint handler
-7. **Settlement** — Settle payment on-chain, unless the handler answered with an error status (400 or above). The example intercepts `res.send`, which `res.json` also uses, so the protected handler must answer with one of them. If settlement throws or returns `success: false`, respond 402 with the reason code and a `PAYMENT-RESPONSE` header with only the fixed fields, and do not send the protected body. Error details stay in the server log.
+7. **Settlement** — Settle payment on-chain, unless the handler answered with an error status (400 or above). The example intercepts `res.send`, which `res.json` also uses, so the protected handler must answer with one of them. A `SettleError` or `success: false` returns 402 with the reason code and a `PAYMENT-RESPONSE` header with only the fixed fields. Any other thrown settlement error returns 502 with no `PAYMENT-RESPONSE`, because the payment may already have settled. Do not send the protected body. Error details stay in the server log.
 8. **Response** — Add settlement details in `PAYMENT-RESPONSE` header
 
 ## Key Implementation Details
@@ -329,12 +334,17 @@ try {
   settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
 } catch (error) {
   console.error(error); // error details stay in the server log
+  if (!(error instanceof SettleError)) {
+    // The outcome is unknown. The payment may already have settled.
+    res.status(502).json({ error: "Settlement Error" });
+    return;
+  }
   settleResult = {
     success: false,
-    errorReason:
-      error instanceof SettleError && error.errorReason ? error.errorReason : "settlement_failed",
-    transaction: error instanceof SettleError ? error.transaction : "",
-    network: requirements.network,
+    errorReason: error.errorReason ?? "settlement_failed",
+    transaction: error.transaction,
+    network: error.network,
+    payer: error.payer,
   };
 }
 if (!settleResult.success) {

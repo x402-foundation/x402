@@ -5,6 +5,7 @@ import { afterEach, describe, test } from "node:test";
 import type { Server } from "node:http";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from "@x402/core/http";
 import {
+  FacilitatorTimeoutError,
   SettleError,
   type PaymentPayload,
   type PaymentRequirements,
@@ -167,7 +168,7 @@ describe("custom server payment failures", () => {
     }
   });
 
-  test("a thrown error without a reason code becomes settlement_failed", async () => {
+  test("a thrown error that is not a SettleError returns 502 without PAYMENT-RESPONSE", async () => {
     const logged: unknown[] = [];
     const original = console.error;
     console.error = (...args: unknown[]) => {
@@ -187,17 +188,41 @@ describe("custom server payment failures", () => {
       });
       const body = await readBody(response);
 
-      assert.equal(response.status, 402);
-      assert.deepEqual(body, { error: "settlement_failed" });
-      assert.deepEqual(
-        decodePaymentResponseHeader(response.headers.get("payment-response") ?? ""),
-        {
-          success: false,
-          errorReason: "settlement_failed",
-          transaction: "",
-          network: "eip155:84532",
+      assert.equal(response.status, 502);
+      assert.deepEqual(body, { error: "Settlement Error" });
+      assert.equal(response.headers.get("payment-response"), null);
+      assert.ok(logged.includes(thrown));
+    } finally {
+      console.error = original;
+    }
+  });
+
+  test("a facilitator settlement timeout returns 502 and does not claim settlement failed", async () => {
+    const logged: unknown[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      logged.push(args[1] ?? args[0]);
+    };
+    const thrown = new FacilitatorTimeoutError("settle", 90_000);
+
+    try {
+      const base = await listen({
+        verify: async () => ({ isValid: true }),
+        settle: async () => {
+          throw thrown;
         },
-      );
+      });
+      const response = await fetch(`${base}/weather`, {
+        headers: { "payment-signature": paymentHeader },
+      });
+      const text = await response.text();
+
+      assert.equal(response.status, 502);
+      assert.equal(text.includes("San Francisco"), false);
+      assert.equal(text.includes("timed out"), false);
+      assert.equal(text.includes("settlement_failed"), false);
+      assert.deepEqual(JSON.parse(text), { error: "Settlement Error" });
+      assert.equal(response.headers.get("payment-response"), null);
       assert.ok(logged.includes(thrown));
     } finally {
       console.error = original;
