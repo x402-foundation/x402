@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { COMPUTE_BUDGET_PROGRAM_ADDRESS } from "@solana-program/compute-budget";
 import { x402Facilitator } from "@x402/core/facilitator";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
+import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import { AccountRole, generateKeyPairSigner, type Address } from "@solana/kit";
 import { ExactSvmScheme, type ExactSvmSchemeOptions } from "../../src/exact/facilitator/scheme";
 import { registerExactSvmScheme } from "../../src/exact/facilitator/register";
@@ -966,6 +968,69 @@ describe("ExactSvmScheme", () => {
       );
       expect(result.isValid).toBe(true);
       expect(result.payer).toBe(payer.address);
+    });
+
+    it("should verify and settle a transfer whose accounts are loaded from an address lookup table", async () => {
+      const feePayer = await generateKeyPairSigner();
+      const payer = await generateKeyPairSigner();
+      const payTo = await generateKeyPairSigner();
+      const lookupTable = await generateKeyPairSigner();
+      const [destinationATA] = await findAssociatedTokenPda({
+        mint: USDC_DEVNET_ADDRESS as Address,
+        owner: payTo.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      });
+      const tableAddresses = [USDC_DEVNET_ADDRESS as Address, destinationATA];
+      const transaction = await buildExactPaymentTransaction({
+        amount: 100000n,
+        feePayer: feePayer.address,
+        mint: USDC_DEVNET_ADDRESS as Address,
+        payTo: payTo.address,
+        payer,
+        addressesByLookupTableAddress: { [lookupTable.address]: tableAddresses },
+      });
+      mockSigner.getAddresses = vi.fn().mockReturnValue([feePayer.address]) as never;
+      mockSigner.simulateTransaction = vi.fn().mockResolvedValue(undefined) as never;
+      mockSigner.fetchAddressLookupTables = vi
+        .fn()
+        .mockResolvedValue({ [lookupTable.address]: tableAddresses }) as never;
+      mockSigner.signTransaction = vi.fn().mockResolvedValue("signed-wire") as never;
+      mockSigner.sendTransaction = vi.fn().mockResolvedValue("settleSig") as never;
+      mockSigner.confirmTransaction = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("confirmation timed out"))
+        .mockResolvedValue(undefined) as never;
+      const facilitator = new ExactSvmScheme(mockSigner);
+      const overrides = { extra: { feePayer: feePayer.address }, payTo: payTo.address };
+
+      const verified = await facilitator.verify(
+        v2Payment(transaction, overrides),
+        v2Requirements(overrides),
+      );
+      expect(verified.isValid).toBe(true);
+      expect(verified.payer).toBe(payer.address);
+
+      // The destination is read through the table.
+      const other = { ...overrides, payTo: (await generateKeyPairSigner()).address };
+      const wrongRecipient = await facilitator.verify(
+        v2Payment(transaction, other),
+        v2Requirements(other),
+      );
+      expect(wrongRecipient.invalidReason).toBe(Errors.ErrRecipientMismatch);
+
+      // A settle whose confirmation times out, then its retry, keep the payer.
+      const pending = await facilitator.settle(
+        v2Payment(transaction, overrides),
+        v2Requirements(overrides),
+      );
+      expect(pending.errorReason).toBe(Errors.ErrSettlementPending);
+      expect(pending.payer).toBe(payer.address);
+      const settled = await facilitator.settle(
+        v2Payment(transaction, overrides),
+        v2Requirements(overrides),
+      );
+      expect(settled.success).toBe(true);
+      expect(settled.payer).toBe(payer.address);
     });
 
     it("should accept a Token-2022 TransferChecked once simulation succeeds", async () => {

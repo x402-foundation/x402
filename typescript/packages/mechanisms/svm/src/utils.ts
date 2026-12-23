@@ -11,6 +11,7 @@ import {
   getTransactionDecoder,
   getCompiledTransactionMessageDecoder,
   getInstructionsFromCompiledTransactionMessage,
+  type Address,
   type Blockhash,
   type Transaction,
   createSolanaRpc,
@@ -244,14 +245,21 @@ export function selectHighestMutuallySupportedTransactionVersion(
 }
 
 /**
- * Extract the token sender (owner of the source token account) from a TransferChecked instruction
+ * Extract the token sender (owner of the source token account) from a TransferChecked instruction.
+ * Works without resolving Address Lookup Tables: an owner loaded from a table reads as "".
  *
  * @param transaction - The decoded transaction
  * @returns The token payer address as a base58 string
  */
 export function getTokenPayerFromTransaction(transaction: Transaction): string {
   const compiled = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
-  const instructions = getInstructionsFromCompiledTransactionMessage(compiled);
+  // Blank placeholders stand in for lookup-table accounts so their indices resolve.
+  const lookups = "addressTableLookups" in compiled ? (compiled.addressTableLookups ?? []) : [];
+  const blanks = (count: number) => Array<Address>(count).fill("" as Address);
+  const instructions = getInstructionsFromCompiledTransactionMessage(compiled, {
+    writable: blanks(lookups.reduce((sum, lookup) => sum + lookup.writableIndexes.length, 0)),
+    readonly: blanks(lookups.reduce((sum, lookup) => sum + lookup.readonlyIndexes.length, 0)),
+  });
 
   for (const ix of instructions) {
     const programAddress = ix.programAddress.toString();
@@ -263,10 +271,7 @@ export function getTokenPayerFromTransaction(transaction: Transaction): string {
     ) {
       const accounts = ix.accounts ?? [];
       // TransferChecked account order: [source, mint, destination, owner, ...]
-      if (accounts.length >= 4) {
-        const ownerAddress = accounts[3].address.toString();
-        if (ownerAddress) return ownerAddress;
-      }
+      if (accounts.length >= 4) return accounts[3].address.toString();
     }
   }
 
