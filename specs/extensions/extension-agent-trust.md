@@ -1,7 +1,7 @@
 # x402 Agent Trust Extension — Draft Proposal
 
-**Status:** Draft v0.3
-**Date:** December 22, 2026
+**Status:** Draft v0.4
+**Date:** December 23, 2026
 **Author:** Eric Hunt / Hello Hub (Otion LLC)
 **Extension Key:** `agent-trust`
 
@@ -186,10 +186,12 @@ The server provides delivery proof and opens the dispute window.
   "agent-trust": {
     "info": {
       "deliveryProof": {
-        "type": "signed-receipt",
+        "type": "attestation",
         "receipt": "0x...",
         "contentHash": "0x...",
-        "serverSignature": "0x..."
+        "serverSignature": "0x...",
+        "attester": "did:key:z6Mk...",
+        "criteriaHash": "0x..."
       },
       "dispute": {
         "windowEnds": 1740672154,
@@ -207,7 +209,9 @@ The server provides delivery proof and opens the dispute window.
             "type": { "type": "string", "enum": ["signed-receipt", "content-hash", "attestation"] },
             "receipt": { "type": "string" },
             "contentHash": { "type": "string" },
-            "serverSignature": { "type": "string" }
+            "serverSignature": { "type": "string" },
+            "attester": { "type": "string", "description": "DID or address of the entity that signed the attestation. When type is 'attestation', this SHOULD be an independent third party — clients MUST NOT count self-attestations (attester is the server or payTo address) as independent verification." },
+            "criteriaHash": { "type": "string", "description": "SHA-256 hash of the acceptance criteria agreed in PaymentRequired. Enables jurors and attesters to verify delivery against the same terms the client and server agreed to before payment." }
           }
         },
         "dispute": {
@@ -233,9 +237,14 @@ The facilitator reports verification outcomes for the extension.
 {
   "agent-trust": {
     "reputationVerified": true,
-    "deliveryVerified": false,
+    "deliveryVerified": true,
+    "deliveryChecks": {
+      "signatureValid": true,
+      "hashMatchesResponse": true,
+      "criteriaMet": null
+    },
     "stakeVerified": false,
-    "details": "Reputation score 85 verified via Agent Trust. No delivery proof yet (pending settlement). No stake detected."
+    "details": "Reputation score 85 verified via Agent Trust. Delivery proof: signature valid, content hash matches response body. No criteria hash in PaymentRequired (criteria check skipped). No stake detected."
   }
 }
 ```
