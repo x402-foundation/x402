@@ -15,7 +15,7 @@ This specification defines the transport-agnostic protocol. Concrete wire bindin
   - `authorization`: verify, deliver chunk, settle when the chunk closes.
   - `upfront`: settle, then deliver chunk.
   - `escrow`: lock or settle the chunk maximum, deliver chunk, settle the actual amount.
-- **Partial final chunk**: if generation ends before the final chunk fills, flows that settle after delivery (`authorization`, `escrow`) charge `ceil(unitsInChunk * amount / unitsPerChunk)` when the payment scheme supports partial settlement. Flows that settle before delivery (`upfront`) and schemes without partial settlement charge the full chunk `amount`.
+- **Partial final chunk**: if generation ends before the final chunk fills, flows that settle after delivery (`authorization`, `escrow`) charge `ceil(unitsInChunk * amount / unitsPerChunk)` when the payment scheme supports partial settlement, unless the chunk was already settled early under `refillAt` prefetch. Flows that settle before delivery (`upfront`) and schemes without partial settlement charge the full chunk `amount`.
 - **Optional chunk buffering**: on flows that settle after delivery, a server MAY stream units immediately after verification (capping seller risk at one chunk if settlement fails) or buffer each chunk, settle the actual amount, and flush only after settlement succeeds (discarding the buffer on failure). Buffering does not apply to `upfront`.
 
 ## Signaling and Correlation (`extra.stream`)
@@ -56,7 +56,7 @@ Refill offer:
 | `unit` | `string` | Optional (open) | Name of the metered unit (for example, `"token"`, `"byte"`, `"second"`), advisory for client display |
 | `unitsPerChunk` | `integer` | Optional (open) | Maximum units delivered per chunk (`>= 1`), advisory for client budgeting; the server's counter is authoritative |
 | `maxChunks` | `integer` | Optional (open) | Maximum chunks the server will sell in one stream (`>= 1`); omitted when unbounded |
-| `refillAt` | `integer` | Optional (open) | Advisory unit threshold within each chunk (`ceil(unitsPerChunk / 2) <= refillAt <= unitsPerChunk`) at which the server begins prefetching the next chunk; omitted when prefetch is disabled |
+| `refillAt` | `integer` | Optional (open) | Advisory unit threshold within each chunk (`ceil(unitsPerChunk / 2) <= refillAt <= unitsPerChunk`; requires `unitsPerChunk`) at which the server begins prefetching the next chunk; omitted when prefetch is disabled |
 
 This specification reserves `stream` as a key in `PaymentRequirements.extra`. Payment schemes MUST NOT use `extra.stream` for any other purpose.
 
@@ -129,7 +129,7 @@ Each refill produces one of four outcomes (returned as a transport response or i
 
 The server classifies every payment failure and drives the client through the next stream control message:
 
-1. **Rejected before funds move** (verification error, insufficient channel balance, cumulative state mismatch, fee or epoch change, terminal pre-broadcast error): the server returns `rejected`, releases the `(id, chunk)` claim, and MAY emit a new `payment-required` for the **same chunk** with updated scheme `extra` fields while the refill timer continues. The client MAY send one fresh payment per re-offer (capped at 2 attempts per chunk). Unrecoverable rejections end the stream with `payment_failed`.
+1. **Rejected before funds move** (verification error, insufficient channel balance, cumulative state mismatch, fee or epoch change, terminal pre-broadcast error): the server returns `rejected`, releases the `(id, chunk)` claim, and MAY emit a new `payment-required` for the **same chunk** with updated transient scheme `extra` fields (such as fee, epoch, or channel state; `extra` fields that define signing domains or asset identity MUST NOT change) while the refill timer continues. The client MAY send one fresh payment per re-offer (capped at 2 attempts per chunk). Unrecoverable rejections end the stream with `payment_failed`.
 2. **Outcome unknown** (`settlement_pending` still unresolved after server-side retry, or lost facilitator connection): the server MUST NOT re-offer the chunk, because the transaction may still confirm. It emits `payment-response` with the pending `SettlementResponse` (including `transaction`) and closes with `stream-end` (`reason: "payment_unresolved"`).
 3. **Post-delivery settlement failure** (`authorization` or `escrow` without buffering): the server emits `payment-response` with `success: false` and closes with `stream-end` (`reason: "payment_failed"`).
 

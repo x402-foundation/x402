@@ -230,14 +230,15 @@ Both client and server advertise streaming support during MCP initialization usi
   "capabilities": {
     "experimental": {
       "x402/metered-stream": {
-        "version": 1
+        "version": 1,
+        "refill": "method"
       }
     }
   }
 }
 ```
 
-If a streaming tool receives a paid `tools/call` from a client that did not advertise `x402/metered-stream`, the server MUST reject it with `isError: true` and `PaymentRequired.error: "streaming_not_supported"` before verifying or settling.
+Servers MAY omit `refill` (defaults to `"method"`, meaning `x402/stream/refill`) or set `"refill": "tool"` when using the `x402_stream_refill` tool fallback below. If a streaming tool receives a paid `tools/call` from a client that did not advertise `x402/metered-stream`, the server MUST reject it with `isError: true` and `PaymentRequired.error: "streaming_not_supported"` before verifying or settling.
 
 ### Opening the Stream and Control Notifications
 
@@ -308,7 +309,7 @@ The client submits refills via JSON-RPC method `x402/stream/refill` with `_meta[
 }
 ```
 
-For MCP implementations that do not expose custom JSON-RPC methods, the server MAY also expose a reserved tool named `x402_stream_refill`, invoked via `tools/call` with empty `arguments` and `_meta["x402/payment"]`.
+For MCP implementations that do not expose custom JSON-RPC methods, the server MAY expose a reserved tool named `x402_stream_refill` (advertised via `"refill": "tool"` in the `x402/metered-stream` capability), invoked via `tools/call` with empty `arguments` and `_meta["x402/payment"]`.
 
 Refill outcomes map to JSON-RPC results:
 

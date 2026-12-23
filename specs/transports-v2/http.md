@@ -274,9 +274,9 @@ Other streaming media types (such as binary or chunked framings) MAY be used ove
 
 ### Refill Requests and Responses
 
-- **Request**: `POST` with an empty body to the **original request URL** used to open the stream, with redirects disabled (`redirect: "error"`). The client MUST NOT send refills to `resource.url` or any other server-supplied URL.
+- **Request**: `POST` with an empty body to the **original request URL** used to open the stream, with redirects disabled (`redirect: "error"`). The client MUST NOT send refills to `resource.url` or any other server-supplied URL, and MUST send refills through a raw request path that bypasses 402 auto-pay middleware.
 - **Headers**: `PAYMENT-SIGNATURE` only (`PAYMENT-STREAM` is omitted because `accepted.extra.stream.id` identifies the request as a refill). The server intercepts refills on the endpoint path regardless of the original request's HTTP method and MUST NOT invoke the application handler.
-- **Responses**: status code only; receipts always arrive in the SSE stream as `x402-payment-response`:
+- **Responses**: status code only; receipts always arrive in the SSE stream as `x402-payment-response`. A `402 Payment Required` refill response MUST NOT carry `PAYMENT-REQUIRED` or a challenge body (any re-offer is sent only as an `x402-payment-required` SSE frame):
 
 | Outcome | HTTP Status |
 | ------- | ----------- |
