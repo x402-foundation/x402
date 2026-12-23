@@ -180,6 +180,23 @@ describe("near facilitator verify", () => {
     );
   });
 
+  it("rejects ft_transfer args the token contract would fail to deserialize (spec §7)", async () => {
+    const reqs = makeRequirements();
+    const scheme = new ExactNearScheme(mockFacilitatorSigner());
+
+    // JSON.parse keeps the last `amount`, so the parsed args match the requirements, but the
+    // token contract rejects the repeated field and the transfer can only fail on chain.
+    const args = new TextEncoder().encode(
+      `{"receiver_id":"${reqs.payTo}","amount":"1","amount":"${reqs.amount}"}`,
+    );
+    const { b64 } = await buildSignedDelegateB64({
+      actions: [actionCreators.functionCall("ft_transfer", args, 30_000_000_000_000n, 1n)],
+    });
+    const result = await scheme.verify(makePayload(b64, reqs), reqs);
+    expect(result.isValid).toBe(false);
+    expect(result.invalidReason).toBe("invalid_exact_near_payload_ft_transfer_args");
+  });
+
   it("enforces expiry and the deterministic timeout window (spec §5)", async () => {
     const reqs = makeRequirements();
 
