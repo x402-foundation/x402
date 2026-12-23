@@ -21,8 +21,6 @@ Example:
 
 from __future__ import annotations
 
-import json
-import re
 import warnings
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -45,7 +43,7 @@ from .types import (
     SyncPaymentRequiredHook,
 )
 from .utils import (
-    _extract_payment_required_from_object,
+    PaymentRequiredMismatchError,
     attach_payment_to_meta,
     convert_mcp_result,
     extract_payment_required_from_result,
@@ -147,7 +145,12 @@ class x402MCPSession:
         if not result.isError:
             return self._build_result(result, payment_made=False)
 
-        payment_required = self._extract_payment_required(result)
+        try:
+            payment_required = self._extract_payment_required(result)
+        except PaymentRequiredMismatchError as error:
+            # Fail closed before signing, but keep the probe the caller already paid for in time.
+            error.mcp_result = self._build_result(result, payment_made=False)
+            raise
         if payment_required is None:
             return self._build_result(result, payment_made=False)
 
@@ -169,7 +172,12 @@ class x402MCPSession:
                 read_timeout_seconds=paid_timeout,
             )
             response = self._build_result(result, payment_made=True)
-            corrective = self._extract_payment_required(result) if result.isError else None
+            try:
+                corrective = self._extract_payment_required(result) if result.isError else None
+            except PaymentRequiredMismatchError as error:
+                # Money is already in flight; do not drop the settlement receipt.
+                error.mcp_result = response
+                raise
             hook = getattr(self._x402_client, "handle_payment_response", None)
             recovered = None
             if callable(hook):
@@ -225,32 +233,12 @@ class x402MCPSession:
     def _extract_payment_required(self, result: Any) -> Any:
         """Extract PaymentRequired (x402 v1 or v2) from an error result.
 
-        Prefers ``structuredContent`` (per spec), falls back to parsing
-        ``content[0].text`` as JSON.  Also handles FastMCP-wrapped error
-        formats via regex fallback. Version-aware so v1 servers are detected too.
+        Shares ``extract_payment_required_from_result`` with the sync and async
+        clients so content[1] and FastMCP-wrapped text refuse the same way.
+        Raises PaymentRequiredMismatchError when structuredContent and content
+        text both parse but disagree.
         """
-        # Preferred path: check structuredContent first (per MCP x402 spec)
-        if hasattr(result, "structuredContent") and result.structuredContent:
-            sc = result.structuredContent
-            if isinstance(sc, dict) and "accepts" in sc:
-                pr = _extract_payment_required_from_object(sc)
-                if pr is not None:
-                    return pr
-
-        # Fallback: parse content[].text as JSON
-        if not hasattr(result, "content") or not result.content:
-            return None
-
-        for item in result.content:
-            if not hasattr(item, "text"):
-                continue
-            parsed = _try_extract_payment_json(item.text)
-            if parsed:
-                pr = _extract_payment_required_from_object(parsed)
-                if pr is not None:
-                    return pr
-
-        return None
+        return extract_payment_required_from_result(convert_mcp_result(result))
 
 
 class x402MCPClientSync:
@@ -374,7 +362,11 @@ class x402MCPClientSync:
         result = self._mcp_client.call_tool(params, **probe_kwargs)
         mcp_result = convert_mcp_result(result)
 
-        payment_required = extract_payment_required_from_result(mcp_result)
+        try:
+            payment_required = extract_payment_required_from_result(mcp_result)
+        except PaymentRequiredMismatchError as error:
+            error.mcp_result = mcp_result
+            raise
         if payment_required is None:
             return self._build_result(mcp_result, payment_made=False)
 
@@ -460,9 +452,15 @@ class x402MCPClientSync:
             mcp_result = convert_mcp_result(result)
             response = self._build_result(mcp_result, payment_made=True)
 
-            corrective = (
-                extract_payment_required_from_result(mcp_result) if mcp_result.is_error else None
-            )
+            try:
+                corrective = (
+                    extract_payment_required_from_result(mcp_result)
+                    if mcp_result.is_error
+                    else None
+                )
+            except PaymentRequiredMismatchError as error:
+                error.mcp_result = response
+                raise
             response_hook = getattr(self._payment_client, "handle_payment_response", None)
             recovered = None
             response_error = None
@@ -611,33 +609,6 @@ async def create_x402_mcp_client(
             )
             await mcp_session.initialize()
             yield mcp_session
-
-
-def _try_extract_payment_json(text: str) -> dict | None:
-    """Try to extract payment required JSON from text.
-
-    Handles both raw JSON and FastMCP-wrapped error format like:
-    ``Error executing tool get_weather: {"x402Version": 2, "accepts": [...]}``
-    """
-    # Try direct parse first
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict) and "accepts" in parsed:
-            return parsed
-    except (json.JSONDecodeError, TypeError):
-        pass
-
-    # Try to extract JSON from FastMCP error wrapper
-    match = re.search(r'\{.*"accepts"\s*:\s*\[.*\].*\}', text, re.DOTALL)
-    if match:
-        try:
-            parsed = json.loads(match.group(0))
-            if isinstance(parsed, dict) and "accepts" in parsed:
-                return parsed
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    return None
 
 
 def wrap_mcp_client_with_payment_sync(
