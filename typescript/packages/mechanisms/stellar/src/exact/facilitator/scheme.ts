@@ -35,6 +35,8 @@ const DEFAULT_TIMEOUT_SECONDS = 60;
 const SUPPORTED_X402_VERSION = 2;
 const DEFAULT_MAX_TRANSACTION_FEE_STROOPS = 50_000;
 const SIGNATURE_EXPIRATION_LEDGER_TOLERANCE = 2;
+// SEP-41 token events that change balances
+const BALANCE_CHANGE_EVENT_NAMES = new Set(["transfer", "mint", "burn", "clawback"]);
 
 /**
  * Returns a round-robin selector for choosing which signer to use.
@@ -660,6 +662,12 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
     for (const diagnosticEvent of events) {
       try {
+        // Diagnostic events include calls that reverted. Only events from
+        // successful contract calls can prove the payment transfer.
+        if (!diagnosticEvent.inSuccessfulContractCall) {
+          continue;
+        }
+
         const event = diagnosticEvent.event;
 
         if (event.type.name !== "contract") {
@@ -668,18 +676,6 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
         const body = event.body.v0;
         const topics = body.topics;
-
-        const topic = topics[0];
-        if (
-          topics.length < 3 ||
-          topic.type !== "scvSymbol" ||
-          topic.sym.toString() !== "transfer"
-        ) {
-          return invalidVerifyResponse(
-            "invalid_exact_stellar_payload_event_not_transfer",
-            fromAddress,
-          );
-        }
 
         const contractIdHash = event.contractId;
         if (!contractIdHash)
@@ -690,9 +686,29 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
         const eventContractAddress = Address.fromScAddress(
           xdr.ScAddress.scAddressTypeContract(contractIdHash),
         ).toString();
+
+        const topic = topics.length > 0 ? topics[0] : undefined;
+        const eventName = topic?.type === "scvSymbol" ? topic.sym.toString() : undefined;
+
         if (eventContractAddress !== expectedAsset) {
+          // Smart-account payers emit events from other contracts during __check_auth
+          // (for example verifier and policy events). Skip those, unless they report
+          // a balance change: the spec allows no balance changes besides the payment.
+          if (eventName !== undefined && !BALANCE_CHANGE_EVENT_NAMES.has(eventName)) {
+            continue;
+          }
           return invalidVerifyResponse(
-            "invalid_exact_stellar_payload_event_wrong_asset",
+            eventName === "transfer"
+              ? "invalid_exact_stellar_payload_event_wrong_asset"
+              : "invalid_exact_stellar_payload_event_not_transfer",
+            fromAddress,
+          );
+        }
+
+        // The asset itself may only emit the payment transfer.
+        if (topics.length < 3 || eventName !== "transfer") {
+          return invalidVerifyResponse(
+            "invalid_exact_stellar_payload_event_not_transfer",
             fromAddress,
           );
         }
