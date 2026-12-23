@@ -154,10 +154,11 @@ class x402MCPClient:
         payload: PaymentPayload,
         result: Any,
         settle_response: SettleResponse | None,
-    ) -> None:
+    ) -> Exception | None:
         """Tell observers a payment was submitted, including on a later mismatch.
 
-        A hook error is kept on the hook so the original mismatch still surfaces.
+        Returns the first observer error, including one raised by an awaitable hook.
+        The mismatch stays the raised exception.
         """
         after_context = AfterPaymentContext(
             tool_name=name,
@@ -165,13 +166,15 @@ class x402MCPClient:
             result=result,
             settle_response=settle_response,
         )
+        first_error = None
         for hook in self._after_payment_hooks:
             try:
                 outcome = hook(after_context)
                 if hasattr(outcome, "__await__"):
                     await outcome
-            except Exception:
-                continue
+            except Exception as error:
+                first_error = first_error or error
+        return first_error
 
     async def call_tool(
         self,
@@ -318,7 +321,9 @@ class x402MCPClient:
                     structured_content=result.structured_content,
                 )
                 error.mcp_result = paid
-                await self._notify_after_payment(name, payload, result, paid.payment_response)
+                error.observer_error = await self._notify_after_payment(
+                    name, payload, result, paid.payment_response
+                )
                 raise
             response_hook = getattr(self._payment_client, "handle_payment_response", None)
             recovered = None

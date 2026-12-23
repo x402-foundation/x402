@@ -283,9 +283,10 @@ class PaymentRequiredMismatchError(ValueError):
     paid output when a caller attaches it.
     """
 
-    def __init__(self, message: str, mcp_result: Any = None):
+    def __init__(self, message: str, mcp_result: Any = None, observer_error: BaseException | None = None):
         super().__init__(message)
         self.mcp_result = mcp_result
+        self.observer_error = observer_error
 
 
 def extract_payment_required_from_result(

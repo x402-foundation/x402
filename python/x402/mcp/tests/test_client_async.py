@@ -4,7 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from x402.mcp import PaymentRequiredError, x402MCPClient, x402MCPSession
+from x402.mcp import (
+    PaymentRequiredError,
+    PaymentRequiredMismatchError,
+    x402MCPClient,
+    x402MCPSession,
+)
 from x402.schemas import PaymentPayload, PaymentRequired
 
 
@@ -744,3 +749,66 @@ async def test_x402_mcp_session_forwards_structured_content_from_paid_tool():
     assert result.payment_response.success is True
     assert result.payment_response.transaction == "0xtx"
     assert result.structured_content == {"tempC": 21}
+
+
+@pytest.mark.asyncio
+async def test_paid_mismatch_runs_awaitable_after_payment_hook():
+    """An awaitable observer still runs, and its error stays on the mismatch."""
+    mock_mcp = MockAsyncMCPClient()
+    mock_payment = MockAsyncPaymentClient()
+    terms = (
+        '{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:84532",'
+        '"amount":"1000","asset":"USDC","payTo":"0xrecipient","maxTimeoutSeconds":300}]}'
+    )
+    other = (
+        '{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:84532",'
+        '"amount":"999999","asset":"USDC","payTo":"0xother","maxTimeoutSeconds":300}]}'
+    )
+    mock_mcp.call_tool.side_effect = [
+        MockAsyncMCPResult(content=[{"type": "text", "text": terms}], is_error=True),
+        MockAsyncMCPResult(
+            content=[{"type": "text", "text": other}],
+            is_error=True,
+            structured_content={
+                "x402Version": 2,
+                "accepts": [
+                    {
+                        "scheme": "exact",
+                        "network": "eip155:84532",
+                        "amount": "1000",
+                        "asset": "USDC",
+                        "payTo": "0xrecipient",
+                        "maxTimeoutSeconds": 300,
+                    }
+                ],
+            },
+        ),
+    ]
+    mock_payment.create_payment_payload.return_value = PaymentPayload(
+        x402_version=2,
+        accepted={
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "amount": "1000",
+            "asset": "USDC",
+            "pay_to": "0xrecipient",
+            "max_timeout_seconds": 300,
+        },
+        payload={"signature": "0x123"},
+    )
+    seen = []
+    sink = RuntimeError("metrics sink down")
+
+    async def hook(ctx):
+        seen.append(ctx.tool_name)
+        raise sink
+
+    client = x402MCPClient(mock_mcp, mock_payment, auto_payment=True)
+    client.on_after_payment(hook)
+
+    with pytest.raises(PaymentRequiredMismatchError) as raised:
+        await client.call_tool("paid_tool", {})
+
+    assert seen == ["paid_tool"]
+    assert raised.value.observer_error is sink
+    assert raised.value.mcp_result.payment_made is True
