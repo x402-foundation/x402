@@ -163,12 +163,18 @@ func main() {
 		// Settle payment
 		result, err := facilitator.Settle(ctx, reqBody.PaymentPayload, reqBody.PaymentRequirements)
 		if err != nil {
-			// All failures (business logic and system errors) are returned as errors
-			// You can extract structured information from SettleError if needed:
-			// if se, ok := err.(*x402.SettleError); ok {
-			//     log.Printf("Settlement failed: reason=%s, payer=%s, network=%s, tx=%s",
-			//                se.Reason, se.Payer, se.Network, se.Transaction)
-			// }
+			var settleErr *x402.SettleError
+			if errors.As(err, &settleErr) {
+				c.JSON(http.StatusOK, x402.SettleResponse{
+					Success:      false,
+					ErrorReason:  settleErr.ErrorReason,
+					ErrorMessage: settleErr.ErrorMessage,
+					Payer:        settleErr.Payer,
+					Transaction:  settleErr.Transaction,
+					Network:      settleErr.Network,
+				})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
