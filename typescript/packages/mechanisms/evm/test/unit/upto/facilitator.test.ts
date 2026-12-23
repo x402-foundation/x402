@@ -789,7 +789,9 @@ describe("UptoEvmScheme (Facilitator)", () => {
     it("reports an isValidSignature read that fails without a revert as failed-to-verify", async () => {
       mockSigner.readContract = vi.fn().mockImplementation(async args => {
         if (args?.functionName === "isValidSignature") {
-          throw new Error("HTTP request failed. Status: 503");
+          throw new Error(
+            "HTTP request failed. URL: https://rpc.example.com/v1/secret-key Status: 503",
+          );
         }
         return BigInt("999999999999999999");
       });
@@ -798,6 +800,8 @@ describe("UptoEvmScheme (Facilitator)", () => {
 
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(ErrPermit2FailedToVerifySignature);
+      expect(result.invalidMessage).toContain("503");
+      expect(result.invalidMessage).not.toContain("secret-key");
     });
 
     it("still rejects as an invalid signature when isValidSignature reverts", async () => {
