@@ -1,0 +1,3 @@
+kind: added
+body: Add LocalFacilitatorClient, a FacilitatorClient backed by an in-process x402Facilitator, so a resource server can verify and settle payments itself without a hand-written adapter.
+time: 2026-12-23T08:32:00Z
