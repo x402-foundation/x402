@@ -82,8 +82,8 @@ Client echoes the extension and appends an `id`:
 | Scenario | Server Response |
 |----------|-----------------|
 | New `id` | Process request normally |
-| Same `id`, same payload | Return cached response |
-| Same `id`, different payload | Return 409 Conflict |
+| Same `id`, same fingerprint | Return cached response |
+| Same `id`, different fingerprint | Return 409 Conflict |
 | `required: true`, no `id` provided | Return 400 Bad Request |
 
 ### Request Binding
@@ -106,6 +106,13 @@ cached response. Later requests with the same `id` and a different fingerprint
 should fail with `409 Conflict` instead of reusing the cached response or
 executing a second operation.
 
+An `id` identifies one request and its retries. When a scheme settles one
+payment in several steps, such as an authorization and a later capture, a step
+should not reuse the `id` of an earlier step. A reused `id` would return the
+cached response of the earlier step, or `409 Conflict` if the fingerprint
+differs between steps. The scheme, not the `id`, links the steps of one
+payment.
+
 Servers should avoid using `id` alone as the storage key for authorization
 decisions when the same backend handles multiple paid resources. Scope the key
 by tenant, merchant, route, or facilitator account when those boundaries exist.
@@ -116,6 +123,6 @@ by tenant, merchant, route, or facilitator account when those boundaries exist.
 
 Both resource servers and facilitators consume `PaymentPayload`, so this extension can be leveraged at either or both points:
 
-- **Resource server**: May use `id` for request deduplication and response caching
+- **Resource server**: May use `id` for request deduplication and response caching; generates the `id` of a settle step it starts, reuses same `id` on retries
 - **Facilitator**: May use `id` for verify/settle idempotency
 - **Client**: Generates unique `id`, reuses same `id` on retries; must provide `id` if server sets `required: true`
