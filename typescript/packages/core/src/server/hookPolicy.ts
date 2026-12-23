@@ -106,7 +106,8 @@ export function assertAcceptsAllowlistedAfterExtensionEnrich(
 }
 
 /**
- * Ensures scheme 402 enrichment only adds `extra` keys to matching accepts.
+ * Ensures scheme 402 enrichment only adds `extra` keys to matching accepts, or
+ * omits matching accepts the scheme cannot currently offer.
  * **`extra.paymentFlow`** and **`extra.assetTransferMethod`** are protocol-reserved on every
  * accept: their presence and values must match the baseline (enrichment must not add or
  * rewrite them).
@@ -122,60 +123,71 @@ export function assertAcceptsAdditiveExtraAfterSchemeEnrich(
   scheme: string,
   network: string,
 ): void {
-  if (baseline.length !== current.length) {
-    throw new Error(
-      `[x402] scheme "${scheme}" violated accepts mutation policy: accepts length changed (${baseline.length} → ${current.length})`,
-    );
-  }
-
+  let j = 0;
   for (let i = 0; i < baseline.length; i++) {
     const b = baseline[i];
-    const c = current[i];
-    const isMatchingAccept = b.scheme === scheme && b.network === network;
-
-    if (b.scheme !== c.scheme || b.network !== c.network) {
+    const c = current[j];
+    const own = b.scheme === scheme && b.network === network;
+    const violation = c ? enrichmentViolation(b, c, own) : "only matching accepts may be omitted";
+    // Match the first compatible entry, even when several offers are identical.
+    // Only owned entries may be skipped, and only if the hook shortened the list.
+    if (violation) {
+      if (own && baseline.length - i > current.length - j) continue;
       throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: scheme/network are immutable (index ${i})`,
+        `[x402] scheme "${scheme}" violated accepts mutation policy: ${violation} (index ${i})`,
       );
     }
+    j++;
+  }
+
+  if (j !== current.length) {
+    throw new Error(
+      `[x402] scheme "${scheme}" violated accepts mutation policy: accepts may not be added (${baseline.length} → ${current.length})`,
+    );
+  }
+}
+
+/**
+ * Checks a single retained offer against the scheme enrichment policy.
+ *
+ * @param b - Original offer
+ * @param c - Candidate offer
+ * @param own - Whether this scheme and network may enrich the offer
+ * @returns The policy violation, or undefined for a valid match
+ */
+function enrichmentViolation(
+  b: PaymentRequirements,
+  c: PaymentRequirements,
+  own: boolean,
+): string | undefined {
+  if (b.scheme !== c.scheme || b.network !== c.network) {
+    return "scheme/network are immutable";
+  }
+  if (
+    b.maxTimeoutSeconds !== c.maxTimeoutSeconds ||
+    b.payTo !== c.payTo ||
+    b.amount !== c.amount ||
+    b.asset !== c.asset
+  ) {
+    return "payment terms are immutable";
+  }
+  for (const key of Object.keys(b.extra)) {
+    if (!Object.prototype.hasOwnProperty.call(c.extra, key)) {
+      return `extra["${key}"] was removed`;
+    }
+    if (!deepEqual(c.extra[key], b.extra[key])) {
+      return `extra["${key}"] may not be changed`;
+    }
+  }
+  if (!own && Object.keys(c.extra).length !== Object.keys(b.extra).length) {
+    return "only matching accepts may receive new extra fields";
+  }
+  for (const key of RESERVED_PAYMENT_FLOW_EXTRA_KEYS) {
     if (
-      b.maxTimeoutSeconds !== c.maxTimeoutSeconds ||
-      b.payTo !== c.payTo ||
-      b.amount !== c.amount ||
-      b.asset !== c.asset
+      Object.prototype.hasOwnProperty.call(b.extra, key) !==
+      Object.prototype.hasOwnProperty.call(c.extra, key)
     ) {
-      throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: payment terms are immutable (index ${i})`,
-      );
-    }
-
-    for (const key of Object.keys(b.extra)) {
-      if (!Object.prototype.hasOwnProperty.call(c.extra, key)) {
-        throw new Error(
-          `[x402] scheme "${scheme}" violated accepts mutation policy: extra["${key}"] was removed (index ${i})`,
-        );
-      }
-      if (!deepEqual(c.extra[key], b.extra[key])) {
-        throw new Error(
-          `[x402] scheme "${scheme}" violated accepts mutation policy: extra["${key}"] may not be changed (index ${i})`,
-        );
-      }
-    }
-
-    if (!isMatchingAccept && Object.keys(c.extra).length !== Object.keys(b.extra).length) {
-      throw new Error(
-        `[x402] scheme "${scheme}" violated accepts mutation policy: only matching accepts may receive new extra fields (index ${i})`,
-      );
-    }
-
-    for (const key of RESERVED_PAYMENT_FLOW_EXTRA_KEYS) {
-      const inBaseline = Object.prototype.hasOwnProperty.call(b.extra, key);
-      const inCurrent = Object.prototype.hasOwnProperty.call(c.extra, key);
-      if (inBaseline !== inCurrent) {
-        throw new Error(
-          `[x402] scheme "${scheme}" violated accepts mutation policy: extra["${key}"] is protocol-reserved and immutable during enrichment (index ${i})`,
-        );
-      }
+      return `extra["${key}"] is protocol-reserved and immutable during enrichment`;
     }
   }
 }

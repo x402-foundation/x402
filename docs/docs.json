@@ -69,7 +69,8 @@
           "schemes/exact",
           "schemes/upto",
           "schemes/batch-settlement",
-          "schemes/clearing"
+          "schemes/clearing",
+          "schemes/work"
         ]
       },
       {

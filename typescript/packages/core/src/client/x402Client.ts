@@ -795,7 +795,8 @@ export class x402Client {
 
     // Step 1: Filter by registered schemes
     const supportedPaymentRequirements = paymentRequirements.filter(requirement => {
-      return !!findByNetworkAndScheme(clientSchemesByNetwork, requirement.scheme, requirement.network);
+      const client = findByNetworkAndScheme(clientSchemesByNetwork, requirement.scheme, requirement.network);
+      return client && (client.supportsPaymentRequirements?.(requirement) ?? true);
     })
 
     if (supportedPaymentRequirements.length === 0) {

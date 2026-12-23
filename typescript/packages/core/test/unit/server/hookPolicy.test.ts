@@ -216,6 +216,88 @@ describe("hookPolicy", () => {
     });
   });
 
+  describe("assertAcceptsAdditiveExtraAfterSchemeEnrich", () => {
+    it("preserves duplicate exact offers in their original order", () => {
+      const exact = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+      });
+      const baseline = snapshotPaymentRequirementsList([exact, exact]);
+      const retained = snapshotPaymentRequirementsList(baseline);
+      retained[1].extra.memo = "second";
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, retained, "exact", "eip155:8453"),
+      ).not.toThrow();
+    });
+
+    it("retains duplicate offers after omitting an unavailable profile", () => {
+      const work = buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network });
+      const baseline = snapshotPaymentRequirementsList([
+        { ...work, extra: { profile: "unavailable" } },
+        work,
+        work,
+      ]);
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, baseline.slice(1), "work", "quai:9"),
+      ).not.toThrow();
+    });
+
+    it("allows a scheme to omit only its own unavailable offer", () => {
+      const baseline = snapshotPaymentRequirementsList([
+        buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network }),
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+      ]);
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, [baseline[1]], "work", "quai:9"),
+      ).not.toThrow();
+    });
+
+    it("rejects removal of another scheme's offer", () => {
+      const baseline = snapshotPaymentRequirementsList([
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+        buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network }),
+      ]);
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, [baseline[1]], "work", "quai:9"),
+      ).toThrow(/scheme\/network are immutable/);
+    });
+
+    it("rejects removal of another scheme's trailing offer", () => {
+      const baseline = snapshotPaymentRequirementsList([
+        buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network }),
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+      ]);
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, [baseline[0]], "work", "quai:9"),
+      ).toThrow(/only matching accepts may be omitted/);
+    });
+
+    it("rejects changing a retained requirement", () => {
+      const baseline = snapshotPaymentRequirementsList([
+        buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network }),
+      ]);
+      const changed = snapshotPaymentRequirementsList(baseline);
+      changed[0].amount = "2";
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, changed, "work", "quai:9"),
+      ).toThrow(/payment terms are immutable/);
+    });
+
+    it("rejects adding a requirement", () => {
+      const baseline = snapshotPaymentRequirementsList([
+        buildPaymentRequirements({ scheme: "work", network: "quai:9" as Network }),
+      ]);
+      expect(() =>
+        assertAcceptsAdditiveExtraAfterSchemeEnrich(
+          baseline,
+          [...baseline, baseline[0]],
+          "work",
+          "quai:9",
+        ),
+      ).toThrow(/accepts may not be added/);
+    });
+  });
+
   describe("assertSettleResponseCoreUnchanged", () => {
     it("passes when only extensions change", () => {
       const base = buildSettleResponse({
