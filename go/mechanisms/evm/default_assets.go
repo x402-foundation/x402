@@ -169,6 +169,12 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	},
 }
 
+// NativeGasTokens maps a CAIP-2 network to the ERC-20 address of its native gas token.
+var NativeGasTokens = map[string]string{
+	"eip155:5042":    "0x3600000000000000000000000000000000000000",
+	"eip155:5042002": "0x3600000000000000000000000000000000000000",
+}
+
 // legacyNetworkChainIDs maps v1 network names to chain IDs (mirrors v1.NetworkChainIDs).
 var legacyNetworkChainIDs = map[string]int64{
 	"ethereum":           1,

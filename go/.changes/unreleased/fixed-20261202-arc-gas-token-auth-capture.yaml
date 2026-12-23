@@ -1,0 +1,3 @@
+kind: fixed
+body: Custom-operator auth-capture settle allows the facilitator balance to fall by the receipt gas fee when the payment token is that network's gas token. On Arc (eip155:5042 and eip155:5042002) that token is USDC. The allowance is ceil(gasUsed * effectiveGasPrice / 10^12) from TransactionReceipt. A signer that omits either gas field, and any other payment token, still rejects a facilitator drop.
+time: 2026-12-02T01:00:00Z

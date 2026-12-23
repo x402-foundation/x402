@@ -344,11 +344,13 @@ func (s *facilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context, tx
 	for i := 0; i < 30; i++ { // 30 seconds timeout
 		receipt, err := s.client.TransactionReceipt(ctx, hash)
 		if err == nil && receipt != nil {
-			return &evmmech.TransactionReceipt{
+			out := &evmmech.TransactionReceipt{
 				Status:      uint64(receipt.Status),
 				BlockNumber: receipt.BlockNumber.Uint64(),
 				TxHash:      receipt.TxHash.Hex(),
-			}, nil
+			}
+			out.SetMinedGas(receipt.GasUsed, receipt.EffectiveGasPrice)
+			return out, nil
 		}
 		time.Sleep(1 * time.Second)
 	}
