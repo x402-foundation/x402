@@ -7,6 +7,7 @@
 
 import * as jose from "jose";
 import { secp256k1 } from "@noble/curves/secp256k1";
+import { base58 } from "@scure/base";
 import type { JWSSigner } from "../src/offer-receipt/types";
 
 // ============================================================================
@@ -132,4 +133,139 @@ export async function generateES256KKeyPair(): Promise<{
     privateKey: await jose.exportJWK(privateKey),
     publicKey: await jose.exportJWK(publicKey),
   };
+}
+
+// ============================================================================
+// Ed25519 (EdDSA) Utilities - Web Crypto implementation
+// ============================================================================
+
+/**
+ * Create an EdDSA (Ed25519) JWS signer from a CryptoKey (FOR TESTING ONLY)
+ *
+ * @param privateKey - The CryptoKey private key (Ed25519)
+ * @param kid - The key identifier
+ * @returns A JWS signer
+ */
+export function createEdDSASigner(privateKey: CryptoKey, kid: string): JWSSigner {
+  return {
+    kid,
+    algorithm: "EdDSA",
+    format: "jws",
+    sign: async (signingInput: Uint8Array): Promise<string> => {
+      const signature = await crypto.subtle.sign("Ed25519", privateKey, signingInput);
+      return jose.base64url.encode(new Uint8Array(signature));
+    },
+  };
+}
+
+/**
+ * Generate an Ed25519 key pair for testing
+ *
+ * @returns Promise resolving to privateKey CryptoKey and publicKey JWK
+ */
+export async function generateEd25519KeyPair(): Promise<{
+  privateKey: CryptoKey;
+  publicKeyJWK: jose.JWK;
+}> {
+  const keyPair = (await crypto.subtle.generateKey("Ed25519", true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+
+  const publicKeyJWK = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+
+  return {
+    privateKey: keyPair.privateKey,
+    publicKeyJWK,
+  };
+}
+
+// ============================================================================
+// RSA (PS256) Utilities - Web Crypto implementation
+// ============================================================================
+
+/**
+ * Create a PS256 (RSASSA-PSS) JWS signer from a CryptoKey (FOR TESTING ONLY)
+ *
+ * @param privateKey - The CryptoKey private key (RSA-PSS, SHA-256)
+ * @param kid - The key identifier
+ * @returns A JWS signer
+ */
+export function createPS256Signer(privateKey: CryptoKey, kid: string): JWSSigner {
+  return {
+    kid,
+    algorithm: "PS256",
+    format: "jws",
+    sign: async (signingInput: Uint8Array): Promise<string> => {
+      const signature = await crypto.subtle.sign(
+        { name: "RSA-PSS", saltLength: 32 },
+        privateKey,
+        signingInput,
+      );
+      return jose.base64url.encode(new Uint8Array(signature));
+    },
+  };
+}
+
+/**
+ * Generate an RSA key pair for PS256 signing (FOR TESTING ONLY)
+ *
+ * @returns Promise resolving to privateKey CryptoKey and a public JWK with no `alg` member
+ */
+export async function generatePS256KeyPair(): Promise<{
+  privateKey: CryptoKey;
+  publicKeyJWK: jose.JWK;
+}> {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: "RSA-PSS",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+
+  const { kty, n, e } = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+
+  return {
+    privateKey: keyPair.privateKey,
+    publicKeyJWK: { kty, n, e },
+  };
+}
+
+// ============================================================================
+// DID Utilities
+// ============================================================================
+
+const MULTICODEC_VARINT_BY_CURVE: Record<string, number[]> = {
+  Ed25519: [0xed, 0x01],
+  secp256k1: [0xe7, 0x01],
+  "P-256": [0x80, 0x24],
+};
+
+/**
+ * Reduce a public JWK to its key material, dropping `alg` and other optional members
+ *
+ * @param jwk - The public JWK
+ * @returns A JWK with only kty, crv, x and (for EC keys) y
+ */
+export function toBareJWK(jwk: jose.JWK): jose.JWK {
+  const bare: jose.JWK = { kty: jwk.kty, crv: jwk.crv, x: jwk.x };
+  if (jwk.y) bare.y = jwk.y;
+  return bare;
+}
+
+/**
+ * Encode a public JWK as a multibase (base58-btc) multicodec public key
+ *
+ * @param jwk - The public JWK (Ed25519, secp256k1 or P-256)
+ * @returns The multibase string, as used in a did:key identifier and in publicKeyMultibase
+ */
+export function encodeMultibaseKey(jwk: jose.JWK): string {
+  const x = jose.base64url.decode(jwk.x!);
+  // EC keys are encoded as a compressed point: a parity byte for y, then x
+  const keyBytes = jwk.y ? [0x02 + (jose.base64url.decode(jwk.y).at(-1)! & 1), ...x] : [...x];
+  return `z${base58.encode(new Uint8Array([...MULTICODEC_VARINT_BY_CURVE[jwk.crv!], ...keyBytes]))}`;
 }
