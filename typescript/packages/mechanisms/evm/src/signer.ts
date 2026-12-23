@@ -90,6 +90,27 @@ export type FacilitatorEvmSigner = {
     gas?: bigint;
     dataSuffix?: `0x${string}`;
   }): Promise<`0x${string}`>;
+  /**
+   * `eth_estimateGas` for `to` / `data` from `account`, with no gas price and no fee cap.
+   * A fee cap makes the node limit the gas it will try to balance / maxFeePerGas.
+   * viem's `estimateGas` fills that cap unless called with `prepare: false`.
+   *
+   * Together with `getBalance` and `estimateFeesPerGas`, this lets exact EIP-3009 settlement
+   * report a relayer gas shortfall. That check runs only when `getAddresses()` returns exactly
+   * one address: with several, the address that sent the failed broadcast is unknown.
+   */
+  estimateCallGas?(args: {
+    to: `0x${string}`;
+    data: `0x${string}`;
+    account: `0x${string}`;
+  }): Promise<bigint>;
+  /** Native balance of `address`, in wei. */
+  getBalance?(args: { address: `0x${string}` }): Promise<bigint>;
+  /**
+   * Fee the signer attaches to the next settlement transaction.
+   * A gas shortfall is priced at `maxFeePerGas`.
+   */
+  estimateFeesPerGas?(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>;
   sendTransaction(args: { to: `0x${string}`; data: `0x${string}` }): Promise<`0x${string}`>;
   waitForTransactionReceipt(args: {
     hash: `0x${string}`;

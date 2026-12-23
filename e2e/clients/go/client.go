@@ -342,7 +342,7 @@ func RunPhasedScenario(
 			"refund":  refundResult,
 		}))
 	case "":
-		Emit(ToAggregate(issueRequest(ctx)))
+		EmitSingle(issueRequest(ctx))
 	default:
 		OutputError(fmt.Sprintf("Unknown BATCH_SETTLEMENT_PHASE: %s", batchPhase))
 	}
@@ -565,6 +565,18 @@ func Emit(result AggregateResult) {
 		log.Fatalf("Failed to marshal result: %v", err)
 	}
 	fmt.Println(string(data))
+}
+
+func EmitSingle(step StepResult) {
+	if !step.Success {
+		data, err := json.Marshal(step)
+		if err != nil {
+			log.Fatalf("Failed to marshal result: %v", err)
+		}
+		fmt.Println(string(data))
+		os.Exit(1)
+	}
+	Emit(ToAggregate(step))
 }
 
 func batchSettlementChannelSalt() string {

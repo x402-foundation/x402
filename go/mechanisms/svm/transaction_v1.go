@@ -196,10 +196,8 @@ func BuildClientTransaction(
 	return buildClientTransaction(version, feePayer, blockhash, instructions, computeUnitLimit, priceMicroLamports, false)
 }
 
-// BuildClientTransactionWithPriceInstruction is BuildClientTransaction for
-// verifiers that require a SetComputeUnitPrice instruction in version 0 (the
-// exact scheme): a zero price is emitted as SetComputeUnitPrice(0) rather than
-// omitted.
+// BuildClientTransactionWithPriceInstruction is BuildClientTransaction that always
+// emits SetComputeUnitPrice on version 0, including a zero price.
 func BuildClientTransactionWithPriceInstruction(
 	version solana.MessageVersion,
 	feePayer solana.PublicKey,

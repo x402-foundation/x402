@@ -20,7 +20,6 @@ import {
   ATA_CREATION_COMPUTE_UNITS,
   DEFAULT_COMPUTE_UNIT_LIMIT,
   DEFAULT_MAX_COMPUTE_UNITS,
-  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   MAX_MEMO_BYTES,
   MEMO_PROGRAM_ADDRESS,
   SPLIT_TRANSFER_COMPUTE_UNITS,
@@ -29,6 +28,7 @@ import type { ClientSvmConfig, ClientSvmSigner } from "../../signer";
 import type { ExactSvmPayloadV2 } from "../../types";
 import {
   applyTransactionV1Config,
+  clientComputeUnitPrice,
   computeBudgetInstructions,
   maxTransactionSize,
 } from "../../transactionV1";
@@ -176,7 +176,10 @@ export class ExactSvmScheme implements SchemeNetworkClient {
     // version 1 carries it in the message config and has no such prefix.
     const budget = {
       computeUnitLimit,
-      computeUnitPriceMicroLamports: DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config?.computeUnitPriceMicroLamports,
+      ),
+      emitZeroComputeUnitPrice: true,
     };
     const tx = pipe(
       createTransactionMessage({ version: transactionVersion }),

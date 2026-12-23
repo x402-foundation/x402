@@ -3108,12 +3108,147 @@ describe("BatchSettlementEvmScheme — onBeforeSettle", () => {
   it("aborts a voucher payload when no channel record exists", async () => {
     const config = buildChannelConfig();
     const channelId = computeChannelId(config);
+    const paymentPayload = buildVoucherPayload(channelId, "1000", config);
+    server.mergeRequestContext(paymentPayload, {
+      channelId,
+      pendingId: "pending-without-lock",
+      channelSnapshot: {
+        channelId,
+        channelConfig: config,
+        chargedCumulativeAmount: "0",
+        signedMaxClaimable: "1000",
+        signature: "0xdeadbeef",
+        balance: "10000",
+        totalClaimed: "0",
+        withdrawRequestedAt: 0,
+        refundNonce: 0,
+        lastRequestTimestamp: 0,
+      },
+    });
     const result = (await server.schemeHooks.onBeforeSettle!({
-      paymentPayload: buildVoucherPayload(channelId, "1000", config),
+      paymentPayload,
       requirements: makeRequirements({ amount: "1000" }),
     } as never)) as { abort: true; reason: string };
     expect(result?.abort).toBe(true);
     expect(result?.reason).toBe(Errors.ErrMissingChannel);
+    expect(await storage.get(channelId)).toBeUndefined();
+  });
+
+  it("aborts a voucher settle that has no verify context", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      lastRequestTimestamp: 0,
+    });
+
+    const result = (await server.schemeHooks.onBeforeSettle!({
+      paymentPayload: buildVoucherPayload(channelId, "100", config),
+      requirements: makeRequirements({ amount: "100" }),
+    } as never)) as { abort: true; reason: string };
+
+    expect(result?.abort).toBe(true);
+    expect(result?.reason).toBe(Errors.ErrChannelBusy);
+    expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("0");
+  });
+
+  it("does not charge a voucher a second time when settle is repeated", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "100000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      lastRequestTimestamp: 0,
+    });
+    const paymentPayload = await buildSignedVoucherPayload(channelId, "10000", config);
+    const verified = makeRequirements({ amount: "10000" });
+    expect(await runBeforeVerify(server, paymentPayload, verified)).toBeUndefined();
+    expect(
+      await server.schemeHooks.onAfterVerify!({
+        paymentPayload,
+        requirements: verified,
+        result: {
+          isValid: true,
+          payer: PAYER,
+          extra: { balance: "100000", totalClaimed: "0", refundNonce: "0" },
+        } as VerifyResponse,
+      } as never),
+    ).toBeUndefined();
+
+    const settleRequirements = makeRequirements({ amount: "700" });
+    const first = await server.schemeHooks.onBeforeSettle!({
+      paymentPayload,
+      requirements: settleRequirements,
+    } as never);
+    expect(first).toMatchObject({ skip: true });
+    expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("700");
+
+    const repeat = (await server.schemeHooks.onBeforeSettle!({
+      paymentPayload,
+      requirements: settleRequirements,
+    } as never)) as { abort: true; reason: string };
+    expect(repeat?.abort).toBe(true);
+    expect(repeat?.reason).toBe(Errors.ErrChannelBusy);
+    expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("700");
+  });
+
+  it("aborts when the stored charge moved after verify", async () => {
+    const config = buildChannelConfig();
+    const channelId = computeChannelId(config);
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "0",
+      signedMaxClaimable: "0",
+      signature: "0x",
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      lastRequestTimestamp: 0,
+    });
+    const paymentPayload = await buildSignedVoucherPayload(channelId, "1000", config);
+    const requirements = makeRequirements({ amount: "1000" });
+    expect(await runBeforeVerify(server, paymentPayload, requirements)).toBeUndefined();
+    expect(
+      await server.schemeHooks.onAfterVerify!({
+        paymentPayload,
+        requirements,
+        result: {
+          isValid: true,
+          payer: PAYER,
+          extra: { balance: "10000", totalClaimed: "0", refundNonce: "0" },
+        } as VerifyResponse,
+      } as never),
+    ).toBeUndefined();
+
+    await storage.updateChannel(channelId, current =>
+      current ? { ...current, chargedCumulativeAmount: "500" } : current,
+    );
+
+    const result = (await server.schemeHooks.onBeforeSettle!({
+      paymentPayload,
+      requirements: makeRequirements({ amount: "100" }),
+    } as never)) as { abort: true; reason: string };
+
+    expect(result?.abort).toBe(true);
+    expect(result?.reason).toBe(Errors.ErrCumulativeAmountMismatch);
+    expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("500");
   });
 
   it("upserts and charges a first-seen channel at settle", async () => {

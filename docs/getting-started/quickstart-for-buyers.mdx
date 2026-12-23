@@ -56,6 +56,9 @@ There are pre-configured [examples available in the x402 repo](https://github.co
 
     # For XRPL support, also add:
     npm install @x402/xrpl
+
+    # For Canton support, also add:
+    npm install @x402/canton
     ```
   </Tab>
   <Tab title="Go">
@@ -270,6 +273,24 @@ import { createXrplWalletSigner } from "@x402/xrpl";
 const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!));
 ```
 
+#### Canton
+
+Use `@x402/canton` with the participant that hosts your party (JSON Ledger API) to instantiate a signer:
+
+```typescript
+import { toClientCantonSigner } from "@x402/canton";
+
+const cantonSigner = toClientCantonSigner({
+  participantUrl: process.env.CANTON_PARTICIPANT_URL!,
+  token: process.env.CANTON_TOKEN!,
+  userId: process.env.CANTON_USER_ID!,
+  synchronizerId: process.env.CANTON_SYNCHRONIZER_ID!,
+  scanUrl: process.env.CANTON_SCAN_URL!,
+  party: process.env.CANTON_PARTY!,
+  privateKeyPem: process.env.CANTON_PRIVATE_KEY!,
+});
+```
+
 ### 3. Make Paid Requests Automatically
 
 <Tabs>
@@ -378,7 +399,7 @@ const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!
 
         // Create x402 client and register EVM scheme
         x402Client := x402.Newx402Client().
-            Register("eip155:*", evm.NewExactEvmScheme(evmSigner))
+            Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil))
 
         // Wrap HTTP client with payment handling
         httpClient := x402http.WrapHTTPClientWithPayment(
@@ -412,9 +433,11 @@ const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!
     ```
   </Tab>
   <Tab title="Python (httpx)">
-    **httpx** provides async HTTP client support with automatic 402 payment handling.
+    **httpx** provides both async and sync HTTP client support with automatic 402 payment handling.
 
     [Full HTTPX example](https://github.com/x402-foundation/x402/tree/main/examples/python/clients/httpx) | [Full Requests example](https://github.com/x402-foundation/x402/tree/main/examples/python/clients/requests)
+
+    **Async (`x402Client` + `x402HttpxClient`)**
 
     ```python
     import asyncio
@@ -449,6 +472,32 @@ const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!
 
 
     asyncio.run(main())
+    ```
+
+    **Sync (`x402ClientSync` + `x402SyncTransport`)**
+
+    ```python
+    import os
+    import httpx
+    from eth_account import Account
+
+    from x402 import x402ClientSync
+    from x402.http.clients import x402SyncTransport
+    from x402.mechanisms.evm import EthAccountSigner
+    from x402.mechanisms.evm.exact.register import register_exact_evm_client
+
+
+    def main() -> None:
+        client = x402ClientSync()
+        account = Account.from_key(os.getenv("EVM_PRIVATE_KEY"))
+        register_exact_evm_client(client, EthAccountSigner(account))
+
+        with httpx.Client(transport=x402SyncTransport(client)) as http:
+            response = http.get("https://api.example.com/paid-endpoint")
+            print(f"Response: {response.text}")
+
+
+    main()
     ```
   </Tab>
   <Tab title="Python (requests)">
@@ -607,6 +656,21 @@ You can register multiple payment schemes to handle different networks:
 
     const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.XRPL_SEED!));
     client.register("xrpl:*", new ExactXrplScheme(xrplSigner));
+
+    // For Canton support, also add:
+    import { toClientCantonSigner } from "@x402/canton";
+    import { ExactCantonScheme } from "@x402/canton/exact/client";
+
+    const cantonSigner = toClientCantonSigner({
+      participantUrl: process.env.CANTON_PARTICIPANT_URL!,
+      token: process.env.CANTON_TOKEN!,
+      userId: process.env.CANTON_USER_ID!,
+      synchronizerId: process.env.CANTON_SYNCHRONIZER_ID!,
+      scanUrl: process.env.CANTON_SCAN_URL!,
+      party: process.env.CANTON_PARTY!,
+      privateKeyPem: process.env.CANTON_PRIVATE_KEY!,
+    });
+    client.register("canton:*", new ExactCantonScheme(cantonSigner));
     ```
   </Tab>
   <Tab title="Go">
@@ -626,7 +690,7 @@ You can register multiple payment schemes to handle different networks:
 
     // Create client with multiple schemes
     x402Client := x402.Newx402Client().
-        Register("eip155:*", evm.NewExactEvmScheme(evmSigner)).
+        Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil)).
         Register("solana:*", svm.NewExactSvmScheme(svmSigner))
 
     // Wrap HTTP client with payment handling
@@ -863,7 +927,7 @@ try {
 
 ### Summary
 
-* Install x402 client packages (`@x402/fetch` or `@x402/axios`) and mechanism packages (`@x402/evm`, `@x402/svm`, `@x402/tvm`, `@x402/aptos`, `@x402/keeta`, `@x402/near`, `@x402/xrpl`)
+* Install x402 client packages (`@x402/fetch` or `@x402/axios`) and mechanism packages (`@x402/evm`, `@x402/svm`, `@x402/tvm`, `@x402/aptos`, `@x402/keeta`, `@x402/near`, `@x402/xrpl`, `@x402/canton`)
 * Create a wallet signer
 * Create an `x402Client` and register payment schemes (`exact` for fixed-price, `upto` for usage-based billing, `batch-settlement` for batched EVM micropayments when the server advertises it)
 * Use the provided wrapper/interceptor to make paid API requests

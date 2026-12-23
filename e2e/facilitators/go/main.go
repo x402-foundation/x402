@@ -425,6 +425,37 @@ func (s *realFacilitatorEvmSigner) GetCode(ctx context.Context, address string) 
 	return code, nil
 }
 
+// The three reads below make this signer an evmmech.FacilitatorEvmSignerWithGasReads. They
+// matter only for broadcast failures the node does not label, such as transport or nonce errors:
+// this signer sends with a fixed gas limit and no estimate, so a short relayer already gets the
+// node's explicit "insufficient funds for gas", which settlement maps without these reads.
+var _ evmmech.FacilitatorEvmSignerWithGasReads = (*realFacilitatorEvmSigner)(nil)
+
+// EstimateCallGas sets no gas price and no fee cap: with one, the node limits the gas it tries
+// to what the sender's balance pays for, which hides the shortfall.
+func (s *realFacilitatorEvmSigner) EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error) {
+	toAddress := common.HexToAddress(to)
+	return s.client.EstimateGas(ctx, ethereum.CallMsg{
+		From: common.HexToAddress(from),
+		To:   &toAddress,
+		Data: data,
+	})
+}
+
+func (s *realFacilitatorEvmSigner) GetNativeBalance(ctx context.Context, address string) (*big.Int, error) {
+	return s.GetBalance(ctx, address, "")
+}
+
+// EstimateFeesPerGas returns the gas price for both values: this signer sends legacy
+// transactions priced with SuggestGasPrice.
+func (s *realFacilitatorEvmSigner) EstimateFeesPerGas(ctx context.Context) (*big.Int, *big.Int, error) {
+	gasPrice, err := s.client.SuggestGasPrice(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get gas price: %w", err)
+	}
+	return gasPrice, new(big.Int).Set(gasPrice), nil
+}
+
 func (s *realFacilitatorEvmSigner) decodeRawTransaction(serialized string) (*types.Transaction, error) {
 	txBytes, err := hexutil.Decode(serialized)
 	if err != nil {
@@ -727,11 +758,13 @@ func (s *realFacilitatorSvmSigner) ConfirmTransaction(ctx context.Context, signa
 		if err == nil && statuses != nil && statuses.Value != nil && len(statuses.Value) > 0 {
 			status := statuses.Value[0]
 			if status != nil {
-				if status.Err != nil {
-					return fmt.Errorf("transaction failed on-chain")
-				}
+				// status.Err is already set at processed, where the block can still be dropped,
+				// so a failure is only final once the transaction is confirmed.
 				if status.ConfirmationStatus == rpc.ConfirmationStatusConfirmed ||
 					status.ConfirmationStatus == rpc.ConfirmationStatusFinalized {
+					if status.Err != nil {
+						return &svmmech.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed on-chain: %v", signature, status.Err)}
+					}
 					return nil
 				}
 			}
@@ -746,7 +779,7 @@ func (s *realFacilitatorSvmSigner) ConfirmTransaction(ctx context.Context, signa
 
 			if txErr == nil && txResult != nil && txResult.Meta != nil {
 				if txResult.Meta.Err != nil {
-					return fmt.Errorf("transaction failed on-chain")
+					return &svmmech.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed on-chain: %v", signature, txResult.Meta.Err)}
 				}
 				return nil
 			}

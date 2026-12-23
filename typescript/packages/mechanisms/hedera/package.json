@@ -1,9 +1,22 @@
 {
   "name": "@x402/hedera",
-  "version": "2.33.0",
+  "version": "2.35.0",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/cjs/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "exact/client": [
+        "./dist/cjs/exact/client/index.d.ts"
+      ],
+      "exact/server": [
+        "./dist/cjs/exact/server/index.d.ts"
+      ],
+      "exact/facilitator": [
+        "./dist/cjs/exact/facilitator/index.d.ts"
+      ]
+    }
+  },
   "scripts": {
     "build": "tsup && node ../../../scripts/mirror-cjs-dts.mjs",
     "test": "vitest run --coverage",
@@ -38,7 +51,7 @@
     "eslint-plugin-sonarjs": "^3.0.7",
     "prettier": "3.5.2",
     "tsup": "^8.4.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3",
     "vite": "^6.4.6",
     "vite-tsconfig-paths": "^5.1.4",

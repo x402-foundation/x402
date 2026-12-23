@@ -206,6 +206,23 @@ describe("wrapFetchWithPayment()", () => {
     );
   });
 
+  it.each(["", "   "])(
+    "should name the exception type when payment creation fails with a blank message (%j)",
+    async blank => {
+      const timeout = new Error(blank);
+      timeout.name = "TimeoutError";
+      (mockClient.createPaymentPayload as ReturnType<typeof vi.fn>).mockRejectedValue(timeout);
+
+      mockFetch.mockResolvedValue(createResponse(402, validPaymentRequired));
+
+      const caught = await wrappedFetch("https://api.example.com", { method: "GET" }).catch(e => e);
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toBe("Failed to create payment payload: TimeoutError");
+      expect(caught.cause).toBe(timeout);
+    },
+  );
+
   it("should reject with generic error message for unknown parsing errors", async () => {
     const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
     (

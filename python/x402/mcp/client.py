@@ -70,19 +70,19 @@ class MCPToolCallResult:
     Attributes:
         content: List of MCP content items from the tool response.
         is_error: Whether the tool returned an error.
-        structured_content: Structured tool output, when the MCP result has it.
         payment_response: Successful settlement response, if available.
         payment_made: Whether a payment payload was submitted, including failed
             or pending settlement; this alone does not confirm settlement.
         raw_result: The raw MCP CallToolResult for advanced use.
+        structured_content: Structured tool output, when the MCP result has it (keyword-only).
     """
 
     content: list[Any] = field(default_factory=list)
     is_error: bool = False
-    structured_content: dict[str, Any] | None = None
     payment_response: SettleResponse | dict | None = None
     payment_made: bool = False
     raw_result: Any = None
+    structured_content: dict[str, Any] | None = field(default=None, kw_only=True)
 
 
 class x402MCPSession:
@@ -182,6 +182,7 @@ class x402MCPSession:
                                 convert_mcp_result(result)
                             ),
                             payment_required=corrective,
+                            delivered=not result.isError,
                         )
                     )
                 except Exception as error:
@@ -473,6 +474,7 @@ class x402MCPClientSync:
                             requirements=accepted,
                             settle_response=extract_payment_response_from_result(mcp_result),
                             payment_required=corrective,
+                            delivered=not mcp_result.is_error,
                         )
                     )
                 except Exception as error:

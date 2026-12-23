@@ -262,6 +262,51 @@ client.OnPaymentCreationFailure(func(ctx x402.PaymentCreationFailureContext) (*x
 })
 ```
 
+When a before hook aborts or returns an error, the failure hooks also run so they can clean up. In that case the rejection stands: every failure hook is called, a recovered payload is not used, and an error from a failure hook does not replace the rejection. Failures after the before hooks keep normal recovery.
+
+### Correlating Hooks of One Call
+
+`ctx.Call` identifies one payment creation call. The before, after and failure hooks of that call receive the same pointer, and every call gets its own, also when concurrent calls use the same requirements. Use it as a map key and delete the entry in both the after and the failure hook:
+
+```go
+var mu sync.Mutex
+reservations := map[*x402.PaymentCreationCall]Reservation{}
+
+release := func(call *x402.PaymentCreationCall, commit bool) {
+    mu.Lock()
+    reservation, ok := reservations[call]
+    delete(reservations, call)
+    mu.Unlock()
+    if ok {
+        reservation.Close(commit)
+    }
+}
+
+client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
+    reservation, err := budget.Reserve(ctx.SelectedRequirements.GetAmount())
+    if err != nil {
+        return &x402.BeforePaymentCreationHookResult{Abort: true, Reason: "budget exceeded"}, nil
+    }
+    mu.Lock()
+    reservations[ctx.Call] = reservation
+    mu.Unlock()
+    return nil, nil
+})
+
+client.OnAfterPaymentCreation(func(ctx x402.PaymentCreatedContext) error {
+    release(ctx.Call, true)
+    return nil
+})
+
+// Also runs when a later before hook aborts or returns an error.
+client.OnPaymentCreationFailure(func(ctx x402.PaymentCreationFailureContext) (*x402.PaymentCreationFailureHookResult, error) {
+    release(ctx.Call, false)
+    return nil, nil
+})
+```
+
+The first failure hook that recovers ends the failure hooks, so register a hook that releases state before hooks that recover.
+
 ### Hook Use Cases
 
 **Logging:**
@@ -308,8 +353,8 @@ evmSigner, _ := evmsigners.NewClientSignerFromPrivateKey(evmKey)
 svmSigner, _ := svmsigners.NewClientSignerFromPrivateKey(svmKey)
 
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(evmSigner)).
-    Register("solana:*", svm.NewExactEvmScheme(svmSigner))
+    Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil)).
+    Register("solana:*", svm.NewExactSvmScheme(svmSigner))
 ```
 
 ### Custom HTTP Transport
@@ -417,7 +462,7 @@ func (c *x402HTTPClient) DoWithPayment(ctx context.Context, req *http.Request) (
 ```go
 // Error: "no client registered for network eip155:1 and scheme exact"
 // Solution: Register the mechanism
-client.Register("eip155:1", evm.NewExactEvmScheme(signer))
+client.Register("eip155:1", evm.NewExactEvmScheme(signer, nil))
 ```
 
 **Invalid Signer:**
@@ -470,7 +515,7 @@ signer, _ := evmsigners.NewClientSignerFromPrivateKey(os.Getenv("PRIVATE_KEY"))
 ✅ **Do** use wildcards for simplicity:
 
 ```go
-client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### 3. Reuse HTTP Clients
@@ -535,9 +580,9 @@ Complete examples are available in [`examples/go/clients/`](../examples/go/clien
 
 ```go
 // If server requires eip155:84532, client needs:
-client.Register("eip155:84532", evm.NewExactEvmScheme(signer))
+client.Register("eip155:84532", evm.NewExactEvmScheme(signer, nil))
 // OR
-client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Signature Verification Fails
@@ -601,7 +646,7 @@ func TestClientRegistration(t *testing.T) {
     signer, _ := evmsigners.NewClientSignerFromPrivateKey(testKey)
     
     client := x402.Newx402Client().
-        Register("eip155:*", evm.NewExactEvmScheme(signer))
+        Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
     
     // Test client behavior
 }
@@ -624,7 +669,7 @@ client.RegisterV1("base-sepolia", evmv1.NewExactEvmSchemeV1(signer))
 
 **V2:**
 ```go
-client.Register("eip155:84532", evm.NewExactEvmScheme(signer))
+client.Register("eip155:84532", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Network Identifiers
@@ -638,7 +683,7 @@ V2 clients can support both protocols:
 
 ```go
 client.
-    Register("eip155:*", evm.NewExactEvmScheme(signer)).      // V2
+    Register("eip155:*", evm.NewExactEvmScheme(signer, nil)).      // V2
     RegisterV1("base-sepolia", evmv1.NewExactEvmSchemeV1(signer)) // V1 fallback
 ```
 

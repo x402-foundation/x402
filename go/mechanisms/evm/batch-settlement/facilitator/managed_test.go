@@ -715,6 +715,15 @@ func managedDeps(t *testing.T, store storage.ChannelStorage[*FacilitatorChannel]
 	}
 }
 
+func boundManagedDeps(t *testing.T, store storage.ChannelStorage[*FacilitatorChannel], lock storage.ChannelLockStorage, authorizer *fakeAuthorizerSigner, signer evm.FacilitatorEvmSigner, channelIds ...string) VoucherStoreDeps {
+	t.Helper()
+	deps := managedDeps(t, store, lock, authorizer, signer)
+	for _, channelId := range channelIds {
+		bindManagedIdentity(t, deps.DelegatedAuthStore, channelId, "svc")
+	}
+	return deps
+}
+
 func pendingIdFrom(resp *x402.VerifyResponse) string {
 	if resp == nil || resp.Extra == nil {
 		return ""

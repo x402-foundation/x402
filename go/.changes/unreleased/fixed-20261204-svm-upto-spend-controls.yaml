@@ -1,3 +1,0 @@
-kind: fixed
-body: 'The SVM `upto` client now recognizes the network''s default stablecoin, so a client with default spend controls can pay `upto` USDC requirements instead of rejecting them as non-default assets. Those requirements are now held to the per-payment cap (default $1), as EVM `upto` already is, including under `AllowAnyAsset`; raise it with `MaxAmountPerPayment` or turn it off with `DisableMaxAmountPerPayment`.'
-time: 2026-12-04T12:00:00Z

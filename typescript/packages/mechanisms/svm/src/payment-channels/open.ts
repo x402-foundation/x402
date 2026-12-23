@@ -46,6 +46,7 @@ import {
   applyTransactionV1Config,
   type BuildableTransactionVersion,
   checkTransactionV1Budget,
+  clientComputeUnitPrice,
   computeBudgetInstructions,
   getCompiledInstructions,
   maxTransactionSize,
@@ -510,17 +511,7 @@ export async function buildOpenPaymentChannelTransaction(args: BuildOpenArgs): P
       `computeUnitLimit must be an integer in [0, ${OPEN_MAX_COMPUTE_UNIT_LIMIT}], received ${args.computeUnitLimit}`,
     );
   }
-  const computeUnitPrice =
-    args.computeUnitPriceMicroLamports ?? DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS;
-  if (
-    !Number.isSafeInteger(computeUnitPrice) ||
-    computeUnitPrice < 0 ||
-    computeUnitPrice > MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS
-  ) {
-    throw new Error(
-      `computeUnitPriceMicroLamports must be an integer in [0, ${MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS}], received ${args.computeUnitPriceMicroLamports}`,
-    );
-  }
+  const computeUnitPrice = clientComputeUnitPrice(args.computeUnitPriceMicroLamports);
   // Spec layout: optional ComputeBudget prefix (SetComputeUnitLimit MUST
   // precede SetComputeUnitPrice) → exactly one open → optional Memo suffix.
   // Version 1 has no prefix; its budget lives in the message config.

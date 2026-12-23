@@ -47,6 +47,14 @@ import {
   resolvePermit2DepositBranch,
   verifyPermit2DepositAuthorization,
 } from "./deposit-permit2";
+import {
+  bindDelegatedAuthForDeposit,
+  checkDelegatedChannelBinding,
+  depositMayHaveLanded,
+  depositOpenToken,
+  revertDelegatedBinding,
+  type DelegatedDepositBinding,
+} from "./delegatedAuth";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
@@ -371,16 +379,70 @@ async function verifySharedDepositState(
  *
  * @param payload - Batch deposit payload.
  * @param transferMethod - The resolved asset transfer method.
- * @returns The pending-settlement store key, or `undefined`.
+ * @param network - CAIP-2 network identifier.
+ * @returns The pending-settlement store key scoped to `(network, channelId, signature)`, or `undefined`.
  */
 function depositSettlementCacheKey(
   payload: BatchSettlementDepositPayload,
   transferMethod: BatchSettlementAssetTransferMethod,
+  network: string,
 ): string | undefined {
-  if (transferMethod === "eip3009") {
-    return payload.deposit.authorization.erc3009Authorization?.signature;
+  const sig =
+    transferMethod === "eip3009"
+      ? payload.deposit.authorization.erc3009Authorization?.signature
+      : payload.deposit.authorization.permit2Authorization?.signature;
+  if (!sig) {
+    return undefined;
   }
-  return payload.deposit.authorization.permit2Authorization?.signature;
+  return `batch-settlement-deposit:${network}:${payload.voucher.channelId.toLowerCase()}:${sig}`;
+}
+
+/**
+ * Returns whether onchain channel state reflects an already-open channel (top-up)
+ * rather than a brand-new channel open.
+ *
+ * @param state - Onchain channel state read prior to deposit.
+ * @returns `true` if any channel state field is non-zero.
+ */
+export function isChannelAlreadyOpen(state: ChannelState | undefined): boolean {
+  if (!state) {
+    return false;
+  }
+  return (
+    state.balance > 0n ||
+    state.totalClaimed > 0n ||
+    state.withdrawRequestedAt !== 0 ||
+    state.refundNonce > 0n
+  );
+}
+
+/**
+ * Returns whether a verify response's flat `extra` map reflects an already-open channel.
+ *
+ * @param extra - `VerifyResponse.extra` from `verifyDeposit`.
+ * @returns `true` if any serialized channel state field is non-zero.
+ */
+export function isVerifyExtraChannelOpen(extra: Record<string, unknown> | undefined): boolean {
+  if (!extra) {
+    return false;
+  }
+  for (const key of ["balance", "totalClaimed", "refundNonce"] as const) {
+    const val = extra[key];
+    if (typeof val === "string" && val.length > 0) {
+      try {
+        if (BigInt(val) > 0n) {
+          return true;
+        }
+      } catch {
+        // ignore malformed values
+      }
+    }
+  }
+  const wd = extra.withdrawRequestedAt;
+  if (typeof wd === "number" && wd !== 0) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -487,6 +549,7 @@ async function reconcilePendingDeposit(
  * @param allowedFactories - Allowlisted ERC-6492 factory addresses for counterfactual deposits.
  * @param store - Pending-settlement store. Defaults to a fresh in-memory store when
  *   omitted (no cross-call sharing).
+ * @param delegated - Optional delegated caller-identity binding to persist before broadcast.
  * @returns A {@link SettleResponse} with the transaction hash and updated channel state in `extra`.
  */
 export async function settleDeposit(
@@ -498,6 +561,7 @@ export async function settleDeposit(
   dataSuffix?: `0x${string}`,
   allowedFactories: string[] = [],
   store: PendingSettlementStore = new InMemoryPendingSettlementStore(),
+  delegated?: DelegatedDepositBinding,
 ): Promise<SettleResponse> {
   const { deposit, voucher } = payload;
   const config = payload.channelConfig;
@@ -508,16 +572,39 @@ export async function settleDeposit(
   // that transaction instead of re-broadcasting (which would revert on replay
   // — the authorization's nonce/signature has already been consumed onchain).
   const transferMethod = resolveDepositTransferMethod(payload, requirements);
-  const cacheKey = depositSettlementCacheKey(payload, transferMethod);
+  const cacheKey = depositSettlementCacheKey(payload, transferMethod, requirements.network);
   if (cacheKey) {
     const cachedTx = await store.get(cacheKey);
     if (cachedTx) {
+      if (delegated) {
+        const authErr = await checkDelegatedChannelBinding(
+          delegated.store,
+          voucher.channelId,
+          requirements.network,
+          delegated.callerIdentity,
+          true,
+          true,
+        );
+        if (authErr) {
+          return {
+            success: false,
+            errorReason: authErr,
+            errorMessage:
+              authErr === Errors.ErrDelegatedSettleUnauthenticated
+                ? "delegated deposit reconcile is unauthenticated"
+                : authErr,
+            transaction: "",
+            network: requirements.network,
+            payer,
+          };
+        }
+      }
       // Remove before reconciling (rather than after) so a concurrent retry
       // of the same payload misses here instead of also reconciling: it
       // falls through to the normal broadcast path, which independently
       // rejects it as an on-chain replay (nonce already consumed).
       await store.delete(cacheKey);
-      return reconcilePendingDeposit(
+      const reconciled = await reconcilePendingDeposit(
         signer,
         payment,
         payload,
@@ -527,6 +614,15 @@ export async function settleDeposit(
         store,
         cacheKey,
       );
+      if (!reconciled.success && delegated && !depositMayHaveLanded(reconciled)) {
+        await revertDelegatedBinding(
+          delegated,
+          voucher.channelId,
+          requirements.network,
+          depositOpenToken(cacheKey),
+        );
+      }
+      return reconciled;
     }
   }
 
@@ -553,6 +649,9 @@ export async function settleDeposit(
     };
   }
 
+  let openToken = "";
+  let shouldRevertBinding = false;
+
   try {
     const execution = await resolveDepositExecution(
       signer,
@@ -571,6 +670,46 @@ export async function settleDeposit(
         network: requirements.network,
         payer: execution.payer,
       };
+    }
+
+    if (delegated) {
+      if (isChannelAlreadyOpen(verified.preState)) {
+        const authErr = await checkDelegatedChannelBinding(
+          delegated.store,
+          voucher.channelId,
+          requirements.network,
+          delegated.callerIdentity,
+          true,
+          true,
+        );
+        if (authErr) {
+          return {
+            success: false,
+            errorReason: authErr,
+            errorMessage:
+              authErr === Errors.ErrDelegatedSettleUnauthenticated
+                ? "delegated deposit settle is unauthenticated"
+                : authErr,
+            transaction: "",
+            network: requirements.network,
+            payer,
+          };
+        }
+      } else {
+        openToken = depositOpenToken(cacheKey ?? "");
+        const bound = await bindDelegatedAuthForDeposit(
+          delegated,
+          openToken,
+          voucher.channelId,
+          requirements.network,
+          payer,
+          config.receiver,
+        );
+        if (!bound.ok) {
+          return bound.response;
+        }
+        shouldRevertBinding = bound.created;
+      }
     }
 
     // ERC-6492 counterfactual deposit: deploy the undeployed wallet (gated by the factory
@@ -621,7 +760,7 @@ export async function settleDeposit(
       receiptSigner = signer;
     }
 
-    return await withPendingSettlementStore(store, cacheKey, () =>
+    const settled = await withPendingSettlementStore(store, cacheKey, () =>
       waitAndReturnSettleResponse(receiptSigner, tx, requirements.network, payer, {
         failedStatusReason: Errors.ErrDepositTransactionFailed,
         revertedReason: Errors.ErrTransactionReverted,
@@ -653,6 +792,10 @@ export async function settleDeposit(
         },
       }),
     );
+    if (settled.success || depositMayHaveLanded(settled)) {
+      shouldRevertBinding = false;
+    }
+    return settled;
   } catch (e) {
     return {
       success: false,
@@ -662,6 +805,10 @@ export async function settleDeposit(
       network: requirements.network,
       payer,
     };
+  } finally {
+    if (shouldRevertBinding && delegated) {
+      await revertDelegatedBinding(delegated, voucher.channelId, requirements.network, openToken);
+    }
   }
 }
 

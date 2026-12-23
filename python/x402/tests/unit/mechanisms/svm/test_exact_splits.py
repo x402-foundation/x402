@@ -63,6 +63,7 @@ from x402.mechanisms.svm.signers import KeypairSigner
 from x402.mechanisms.svm.utils import derive_ata
 from x402.schemas import (
     AbortResult,
+    AssetAmount,
     PaymentAbortedError,
     PaymentCreationContext,
     PaymentPayload,
@@ -883,6 +884,98 @@ class TestServerWithSplits:
         server = ExactSvmServerScheme()
         enhanced = server.enhance_payment_requirements(requirements(p, splits=[]), self.kind(p), [])
         assert enhanced.extra["feePayer"] == addr(p.fee_payer)
+
+
+class TestServerSplitAmountResolution:
+    @staticmethod
+    def resolve_splits(
+        p: Parties,
+        amounts: list[Any],
+        total: str = "1050000",
+        server: ExactSvmServerScheme | None = None,
+    ) -> PaymentRequirements:
+        receivers = [p.platform, p.referrer]
+        splits = [
+            {"payTo": addr(receivers[i]), "amount": amount} for i, amount in enumerate(amounts)
+        ]
+        req = requirements(p, splits=splits)
+        req.amount = total
+        kind = SupportedKind(
+            x402_version=2,
+            scheme="exact",
+            network=SOLANA_DEVNET_CAIP2,
+            extra={"feePayer": addr(p.fee_payer), "maxSplits": 8},
+        )
+        return (server or ExactSvmServerScheme()).enhance_payment_requirements(req, kind, [])
+
+    @staticmethod
+    def split_amounts(req: PaymentRequirements) -> list[str]:
+        return [split["amount"] for split in req.extra["splits"]]
+
+    def test_resolves_dollar_number_and_asset_amount_receivers_through_the_money_parser(self, p):
+        req = self.resolve_splits(p, ["$0.04", {"amount": "10000", "asset": USDC_DEVNET_ADDRESS}])
+        assert self.split_amounts(req) == ["40000", "10000"]
+        assert self.split_amounts(self.resolve_splits(p, [0.04, "0.01"])) == ["40000", "10000"]
+
+    def test_keeps_base_unit_strings_as_they_are(self, p):
+        assert self.split_amounts(self.resolve_splits(p, ["40000", "10000"])) == ["40000", "10000"]
+
+    def test_runs_receivers_through_registered_money_parsers(self, p):
+        server = ExactSvmServerScheme().register_money_parser(
+            lambda amount, network: AssetAmount(
+                amount=str(int(float(amount) * 1000)), asset=USDC_DEVNET_ADDRESS
+            )
+        )
+        req = self.resolve_splits(p, ["$40", "$10"], server=server)
+        assert self.split_amounts(req) == ["40000", "10000"]
+
+    def test_floors_percent_shares_of_the_total_and_leaves_the_dust_to_the_primary_pay_to(self, p):
+        req = self.resolve_splits(p, ["33.33%", "33.33%"], total="1000001")
+        assert self.split_amounts(req) == ["333300", "333300"]
+        legs = parse_payment_legs(req)
+        assert legs[0].amount == 333401
+        assert sum(leg.amount for leg in legs) == 1000001
+
+    def test_resolves_percents_with_up_to_two_decimals(self, p):
+        assert self.split_amounts(self.resolve_splits(p, ["10%", "0.01%"])) == ["105000", "105"]
+
+    def test_mixes_dollar_percent_and_base_unit_receivers(self, p):
+        req = self.resolve_splits(p, ["$0.04", "10%"])
+        assert self.split_amounts(req) == ["40000", "105000"]
+        assert [leg.amount for leg in parse_payment_legs(req)] == [905000, 40000, 105000]
+
+    @pytest.mark.parametrize("amounts", [["60%", "50%"], ["50%", "50%"], ["$1", "10%"], ["$2"]])
+    def test_rejects_receivers_that_do_not_leave_a_positive_remainder_of_the_total(
+        self, p, amounts
+    ):
+        with pytest.raises(SplitsError) as exc:
+            self.resolve_splits(p, amounts)
+        assert exc.value.reason == ERR_SPLIT_REMAINDER_NOT_POSITIVE
+
+    @pytest.mark.parametrize("amount", ["10.555%", "-10%"])
+    def test_rejects_malformed_percent_amounts(self, p, amount):
+        with pytest.raises(ValueError, match="Invalid money format"):
+            self.resolve_splits(p, [amount])
+
+    def test_rejects_a_zero_percent_receiver(self, p):
+        with pytest.raises(SplitsError) as exc:
+            self.resolve_splits(p, ["0%"])
+        assert exc.value.reason == ERR_SPLITS_INVALID
+
+    def test_rejects_amounts_in_another_asset(self, p):
+        with pytest.raises(ValueError, match="does not match the payment asset"):
+            self.resolve_splits(p, [{"amount": "10000", "asset": "OtherMint"}])
+
+    def test_leaves_malformed_entries_for_the_split_rules_to_reject(self, p):
+        req = requirements(p, splits=[{"payTo": addr(p.platform)}, None, "split"])
+        kind = SupportedKind(
+            x402_version=2,
+            scheme="exact",
+            network=SOLANA_DEVNET_CAIP2,
+            extra={"feePayer": addr(p.fee_payer), "maxSplits": 8},
+        )
+        with pytest.raises(SplitsError):
+            ExactSvmServerScheme().enhance_payment_requirements(req, kind, [])
 
 
 @pytest.mark.parametrize("version", [0, 1])

@@ -85,9 +85,9 @@ A facilitator verifying an `exact` scheme payment on Casper MUST reject any payl
    - `authorization.to` MUST equal `PaymentRequirements.payTo`.
    - `authorization.value` MUST equal `PaymentRequirements.amount`.
    - Current chain time MUST satisfy `validAfter < now < validBefore` (strict bounds, per CEP-3009).
-   - `nonce` MUST NOT have previously been consumed or canceled for `from` on this token contract (CEP-3009 `authorization_state`).
+   - `nonce` MUST NOT have previously been consumed or canceled for `from` on this token contract. A facilitator reading state directly checks the CEP-3009 `used_nonces` dictionary, keyed by `hex(blake2b(Key::to_bytes(from) || Bytes::to_bytes(nonce)))` (`Bytes` carries a little-endian u32 length prefix): a missing entry means the nonce is unused, while a missing `used_nonces` dictionary MUST be treated as a failed check, not as an unused nonce. `authorization_state` is the contract's read entry point for the same data, not a dictionary.
 4. **Verify** the token contract identified by `PaymentRequirements.asset` exists on `PaymentRequirements.network` and supports the CEP-3009 `transfer_with_authorization` entry point.
-5. **Simulate (optional)** the `transfer_with_authorization` call on the token contract via Casper's `speculative_exec` RPC to ensure success. Facilitators MAY skip this step and rely on the targeted state checks above (balance, `authorization_state`, current chain time).
+5. **Simulate (optional)** the `transfer_with_authorization` call on the token contract via Casper's `speculative_exec` RPC to ensure success. Facilitators MAY skip this step and rely on the targeted state checks above (balance, `used_nonces`, current chain time).
 
 ## Settlement
 

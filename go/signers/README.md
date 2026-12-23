@@ -112,7 +112,7 @@ The architecture flows from mechanisms to signers:
 3. Applications Use Helpers
    ↓
    signer := evmsigners.NewClientSignerFromPrivateKey(key)
-   client.Register("eip155:*", evm.NewExactEvmScheme(signer))
+   client.Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 ```
 
 ### Why This Matters

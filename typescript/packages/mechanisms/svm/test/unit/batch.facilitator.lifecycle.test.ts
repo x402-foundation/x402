@@ -573,7 +573,11 @@ describe("batch facilitator lifecycle", () => {
       type: "deposit" as const,
       voucher,
     };
-    api.validateDeposit = vi.fn().mockResolvedValue({ channelId });
+    api.validateDeposit = vi.fn().mockResolvedValue({
+      channelId,
+      isTopUp: false,
+      terms: { receiverAuthorizer: feePayer.address },
+    });
     await expect(
       scheme.verify({ accepted: requirements(), payload: deposit, x402Version: 2 }, requirements()),
     ).resolves.toMatchObject({ isValid: true, extra: { channelId } });

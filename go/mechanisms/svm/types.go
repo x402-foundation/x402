@@ -274,8 +274,11 @@ type FacilitatorSvmSigner interface {
 	// Returns transaction signature or error if send fails
 	SendTransaction(ctx context.Context, tx *solana.Transaction, network string) (solana.Signature, error)
 
-	// ConfirmTransaction waits for transaction confirmation
-	// Returns error if confirmation fails or times out
+	// ConfirmTransaction waits for transaction confirmation.
+	// Returns an error if confirmation fails or times out. Return a
+	// *TransactionOnchainFailureError when the chain confirmed the transaction
+	// with an execution error; schemes treat that as terminal and any other error
+	// as settlement_pending.
 	ConfirmTransaction(ctx context.Context, signature solana.Signature, network string) error
 }
 
@@ -451,13 +454,8 @@ type ClientConfig struct {
 	// builds (entries 0 and/or 1), for a signer that cannot sign version 1.
 	// Nil means ClientSupportedTransactionVersions.
 	TransactionVersions []int
-	// ComputeUnitPriceMicroLamports is the compute-unit price of the
-	// transactions this client builds, paid by the fee payer: exact payments
-	// and upto channel opens. Nil uses DefaultComputeUnitPriceMicrolamports. 0
-	// pays no priority fee; exact version 0 payments still carry
-	// SetComputeUnitPrice(0) because the exact verifier requires the
-	// instruction. The facilitator rejects a price above its
-	// MaxPriorityFeeMicroLamports.
+	// ComputeUnitPriceMicroLamports prices exact payments and upto opens.
+	// Nil uses DefaultComputeUnitPriceMicrolamports. Exact version 0 still emits SetComputeUnitPrice(0).
 	ComputeUnitPriceMicroLamports *uint64
 }
 

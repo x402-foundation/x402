@@ -181,6 +181,10 @@ function depositedReceipt(channelId: `0x${string}`, newBalance = 10_000n) {
   return vi.fn().mockResolvedValue({ status: "success", logs: [log] });
 }
 
+function depositKey(channelId: string, sig: string): string {
+  return `batch-settlement-deposit:${NETWORK}:${channelId.toLowerCase()}:${sig}`;
+}
+
 describe("BatchSettlementEvmScheme deposit pending-settlement store integration", () => {
   const authorizer = buildAuthorizerSigner();
   let store: PendingSettlementStore;
@@ -204,10 +208,10 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
 
     expect(result.success).toBe(true);
     expect(signer.writeContract).toHaveBeenCalledTimes(1);
-    expect(await store.get("0xfeedface1")).toBeUndefined();
+    expect(await store.get(depositKey(channelId, "0xfeedface1"))).toBeUndefined();
   });
 
-  it("cache-miss + failed receipt wait: returns settlement_pending and populates the store keyed by the authorization signature", async () => {
+  it("cache-miss + failed receipt wait: returns settlement_pending and populates the store keyed by network, channelId, and authorization signature", async () => {
     mockedMulticall.mockResolvedValue(VERIFY_MULTICALL_RESULT);
     const signer = buildSigner({
       waitForTransactionReceipt: vi.fn().mockRejectedValue(new Error("rpc: timeout")),
@@ -224,7 +228,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     expect(result.success).toBe(false);
     expect(result.errorReason).toBe(ErrSettlementPending);
     expect(result.transaction).toBe(MOCK_TX_HASH);
-    expect(await store.get("0xfeedface2")).toBe(MOCK_TX_HASH);
+    expect(await store.get(depositKey(channelId, "0xfeedface2"))).toBe(MOCK_TX_HASH);
   });
 
   it("cache-hit: skips verify/broadcast and reconciles with the Deposited balance plus one read", async () => {
@@ -236,7 +240,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
       pendingSettlementStore: store,
     });
     const dp = buildDepositPayload(channelId, config, "0xfeedface3");
-    await store.set("0xfeedface3", MOCK_TX_HASH);
+    await store.set(depositKey(channelId, "0xfeedface3"), MOCK_TX_HASH);
 
     const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
 
@@ -256,7 +260,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
       expect.objectContaining({ hash: MOCK_TX_HASH }),
     );
     expect(mockedMulticall).toHaveBeenCalledTimes(1);
-    expect(await store.get("0xfeedface3")).toBeUndefined();
+    expect(await store.get(depositKey(channelId, "0xfeedface3"))).toBeUndefined();
   });
 
   it("cache-hit: returns the Deposited balance when the post-confirm read fails", async () => {
@@ -268,7 +272,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
       pendingSettlementStore: store,
     });
     const dp = buildDepositPayload(channelId, config, "0xfeedface7");
-    await store.set("0xfeedface7", MOCK_TX_HASH);
+    await store.set(depositKey(channelId, "0xfeedface7"), MOCK_TX_HASH);
 
     const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
 
@@ -277,7 +281,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     expect(result.extra).toEqual({
       channelState: { channelId, balance: "12345" },
     });
-    expect(await store.get("0xfeedface7")).toBeUndefined();
+    expect(await store.get(depositKey(channelId, "0xfeedface7"))).toBeUndefined();
   });
 
   it("cache-hit: fails terminally without reading when the receipt has no Deposited event", async () => {
@@ -290,7 +294,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
       pendingSettlementStore: store,
     });
     const dp = buildDepositPayload(channelId, config, "0xfeedface8");
-    await store.set("0xfeedface8", MOCK_TX_HASH);
+    await store.set(depositKey(channelId, "0xfeedface8"), MOCK_TX_HASH);
 
     const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
 
@@ -298,7 +302,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     expect(result.errorReason).toBe(Errors.ErrDepositTransactionFailed);
     expect(result.transaction).toBe(MOCK_TX_HASH);
     expect(mockedMulticall).not.toHaveBeenCalled();
-    expect(await store.get("0xfeedface8")).toBeUndefined();
+    expect(await store.get(depositKey(channelId, "0xfeedface8"))).toBeUndefined();
   });
 
   it("cache-hit: fails with ErrReceiptLogsUnavailable when the signer drops the receipt logs", async () => {
@@ -309,7 +313,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
       pendingSettlementStore: store,
     });
     const dp = buildDepositPayload(channelId, config, "0xfeedface9");
-    await store.set("0xfeedface9", MOCK_TX_HASH);
+    await store.set(depositKey(channelId, "0xfeedface9"), MOCK_TX_HASH);
 
     const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
 
@@ -328,7 +332,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     const config = buildChannelConfig();
     const channelId = computeChannelId(config);
     const dp = buildDepositPayload(channelId, config, "0xfeedface4");
-    await store.set("0xfeedface4", MOCK_TX_HASH);
+    await store.set(depositKey(channelId, "0xfeedface4"), MOCK_TX_HASH);
 
     const result = await scheme.settle(envelopeDeposit(dp), makeRequirements());
 
@@ -336,7 +340,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     expect(result.errorReason).toBe(ErrSettlementPending);
     expect(result.transaction).toBe(MOCK_TX_HASH);
     expect(signer.writeContract).not.toHaveBeenCalled();
-    expect(await store.get("0xfeedface4")).toBe(MOCK_TX_HASH);
+    expect(await store.get(depositKey(channelId, "0xfeedface4"))).toBe(MOCK_TX_HASH);
   });
 
   it("terminal verify failure (insufficient balance) never touches the store", async () => {
@@ -360,7 +364,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
     expect(result.success).toBe(false);
     expect(result.errorReason).toBe(Errors.ErrInsufficientBalance);
     expect(signer.writeContract).not.toHaveBeenCalled();
-    expect(await store.get("0xfeedface5")).toBeUndefined();
+    expect(await store.get(depositKey(channelId, "0xfeedface5"))).toBeUndefined();
   });
 
   it("cache-hit: maps a Permit2 execution failure instead of re-broadcasting", async () => {
@@ -396,7 +400,7 @@ describe("BatchSettlementEvmScheme deposit pending-settlement store integration"
         },
       },
     };
-    await store.set("0xfeedface-permit2", MOCK_TX_HASH);
+    await store.set(depositKey(channelId, "0xfeedface-permit2"), MOCK_TX_HASH);
 
     const result = await scheme.settle(
       envelopeDeposit(dp),

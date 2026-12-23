@@ -326,6 +326,11 @@ class FacilitatorWeb3Signer:
         self._nonce_stale = False
 
     @property
+    def gas_limit(self) -> int:
+        """The fixed gas limit this signer sends facilitator transactions with."""
+        return self._gas_limit
+
+    @property
     def address(self) -> str:
         """The signer's Ethereum address (checksummed)."""
         return self._account.address
@@ -654,6 +659,57 @@ class FacilitatorWeb3Signer:
             abi=_ERC20_BALANCE_ABI,
         )
         return contract.functions.balanceOf(Web3.to_checksum_address(address)).call()
+
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run ``eth_estimateGas`` with no gas price and no fee cap.
+
+        The request goes to the provider directly and carries only ``from``,
+        ``to`` and ``data``, so no middleware or gas price strategy can add a
+        fee field. With a fee, the node limits the gas it tries to what the
+        sender's balance pays for.
+
+        Args:
+            from_address: Sender of the call.
+            to: Contract address.
+            data: Encoded calldata.
+
+        Returns:
+            Estimated gas.
+
+        Raises:
+            ValueError: The node rejected the estimate, for example with a revert.
+        """
+        response = self._w3.provider.make_request(
+            "eth_estimateGas",  # type: ignore[arg-type]
+            [
+                {
+                    "from": Web3.to_checksum_address(from_address),
+                    "to": Web3.to_checksum_address(to),
+                    "data": "0x" + bytes(data).hex(),
+                }
+            ],
+        )
+        error = response.get("error")
+        if error is not None:
+            message = error.get("message") if isinstance(error, dict) else None
+            raise ValueError(message or str(error))
+        return int(response["result"], 16)
+
+    def get_native_balance(self, address: str) -> int:
+        """Get the native balance of an address, in wei."""
+        return self._w3.eth.get_balance(Web3.to_checksum_address(address))
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Get the fees this signer attaches to its transactions.
+
+        This signer sends legacy transactions priced with the node's gas
+        price, so both values are that price.
+
+        Returns:
+            Tuple of (maxFeePerGas, maxPriorityFeePerGas) in wei.
+        """
+        gas_price = self._w3.eth.gas_price
+        return (gas_price, gas_price)
 
     def get_code(self, address: str) -> bytes:
         """Get bytecode at address.

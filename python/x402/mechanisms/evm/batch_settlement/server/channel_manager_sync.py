@@ -7,8 +7,9 @@ from typing import Any
 
 from .....schemas import SettleError
 from ..authorizer_signer import sign_claim_batch, sign_refund
+from ..claims import apply_claimed_totals
+from ..storage import Channel
 from ..types import VoucherClaim
-from ..utils import compute_channel_id
 from .channel_manager_common import (
     AUTO_JOB_PRIORITY,
     AutoJob,
@@ -22,6 +23,7 @@ from .channel_manager_common import (
     ClaimResult,
     RefundResult,
     SettleResult,
+    assert_refund_allowed,
     balance_capped_channel_ids,
     build_claim_payment_payload,
     build_payment_requirements,
@@ -29,18 +31,17 @@ from .channel_manager_common import (
     build_refund_claims,
     build_refund_payment_payload,
     build_settle_payment_payload,
+    channel_is_held,
     filter_in_network,
     format_facilitator_failure,
     get_claimable_vouchers_from_channels,
     get_idle_channels_for_refund,
-    has_live_pending_request,
     has_refundable_balance,
     is_claim_simulation_failure,
     normalize_settle_error,
     now_ms,
     sync_unclaimable_channel,
 )
-from .storage import Channel
 
 
 class BatchSettlementChannelManagerSync:
@@ -102,21 +103,24 @@ class BatchSettlementChannelManagerSync:
         return {"claims": claims, "settle": settle}
 
     def refund(self, channel_ids: list[str] | None = None) -> list[RefundResult]:
-        storage = self._scheme.get_storage()
-        channels = storage.list()
+        assert_refund_allowed(self._scheme, self._network)
+        channels = self._scheme.get_storage().list()
 
-        now = now_ms()
         if channel_ids is not None:
             requested = {c.lower() for c in channel_ids}
             channels = [c for c in channels if c.channel_id.lower() in requested]
-        targets = [c for c in channels if not has_live_pending_request(c, now)]
+        lock = self._scheme.get_lock_storage()
+        targets = [c for c in channels if not channel_is_held(lock, c.channel_id)]
 
         if not targets:
             return []
         return self._refund_channels(targets)
 
     def refund_idle_channels(self, idle_secs: int) -> list[RefundResult]:
-        targets = get_idle_channels_for_refund(self._scheme.get_storage().list(), idle_secs)
+        assert_refund_allowed(self._scheme, self._network)
+        targets = get_idle_channels_for_refund(
+            self._scheme.get_storage().list(), idle_secs, self._scheme.get_lock_storage()
+        )
         return self._refund_channels(targets)
 
     def get_claimable_vouchers(self, idle_secs: int | None = None) -> list[VoucherClaim]:
@@ -138,7 +142,8 @@ class BatchSettlementChannelManagerSync:
 
         self._start_auto_timer("claim", self._auto_settle_config.claim_interval_secs)
         self._start_auto_timer("settle", self._auto_settle_config.settle_interval_secs)
-        self._start_auto_timer("refund", self._auto_settle_config.refund_interval_secs)
+        if not self._scheme.is_facilitator_managed_voucher_store(self._network):
+            self._start_auto_timer("refund", self._auto_settle_config.refund_interval_secs)
 
     def stop(self, flush: bool = False) -> None:
         self._running = False
@@ -253,6 +258,8 @@ class BatchSettlementChannelManagerSync:
             cfg.on_settle(result)
 
     def _run_refund_job(self) -> None:
+        if self._scheme.is_facilitator_managed_voucher_store(self._network):
+            return
         cfg = self._auto_settle_config
         if cfg.select_refund_channels is None:
             return
@@ -310,15 +317,14 @@ class BatchSettlementChannelManagerSync:
     ) -> None:
         """Submit a batch, splitting it when simulation fails.
 
-        With `probe`, a single claim rejected at simulation only resyncs its row. It is neither
-        reported nor retried, because the claim was a speculative uncapped attempt.
+        A `probe` rejection only resyncs its row. It is not reported or retried.
         """
         claim_started_at = now_ms()
         try:
             result = self._submit_claim(batch)
             results.append(result)
             self._pending_settle = True
-            self._update_claimed_sessions(batch)
+            apply_claimed_totals(self._scheme.get_storage(), batch, self._network)
         except Exception as err:
             if not is_claim_simulation_failure(err):
                 errors.append(err)
@@ -355,10 +361,7 @@ class BatchSettlementChannelManagerSync:
         results: list[ClaimResult],
         errors: list[BaseException],
     ) -> None:
-        """Submit the part of a resynced row that is still claimable, capped at the balance.
-
-        Runs once per failed claim and is not resynced or retried again if it fails.
-        """
+        """Claim the resynced row once, capped at the balance. A failure is not resynced or retried."""
         claims = get_claimable_vouchers_from_channels([channel], None)
         if not claims:
             return
@@ -368,13 +371,13 @@ class BatchSettlementChannelManagerSync:
             errors.append(err)
             return
         self._pending_settle = True
-        self._update_claimed_sessions(claims)
+        apply_claimed_totals(self._scheme.get_storage(), claims, self._network)
 
     def _refund_channels(self, channels: list[Channel]) -> list[RefundResult]:
-        now = now_ms()
+        lock = self._scheme.get_lock_storage()
         results: list[RefundResult] = []
         for c in filter_in_network(channels, self._network):
-            if has_live_pending_request(c, now) or not has_refundable_balance(c):
+            if not has_refundable_balance(c) or channel_is_held(lock, c.channel_id):
                 continue
             results.append(self._refund_channel(c))
         return results
@@ -396,7 +399,12 @@ class BatchSettlementChannelManagerSync:
             else None
         )
 
-        requirements = build_payment_requirements(self._receiver, self._token, self._network)
+        requirements = build_payment_requirements(
+            self._receiver,
+            self._token,
+            self._network,
+            receiver_authorizer=target.channel_config.receiver_authorizer,
+        )
         payment_payload = build_refund_payment_payload(
             target,
             claims,
@@ -411,14 +419,10 @@ class BatchSettlementChannelManagerSync:
         if not response.success:
             raise RuntimeError(format_facilitator_failure("Refund", response))
 
-        def update(current: Channel | None) -> Channel | None:
-            if current is None:
-                return current
-            if has_live_pending_request(current, now_ms()):
-                return current
-            return None
-
-        self._scheme.get_storage().update_channel(target.channel_id, update)
+        if not channel_is_held(self._scheme.get_lock_storage(), target.channel_id):
+            self._scheme.get_storage().update_channel(
+                target.channel_id, lambda current: None if current else current
+            )
 
         return RefundResult(channel=target.channel_id, transaction=response.transaction)
 
@@ -441,28 +445,6 @@ class BatchSettlementChannelManagerSync:
         if not response.success:
             raise ClaimRejectedError(response)
         return ClaimResult(vouchers=len(claims), transaction=response.transaction)
-
-    def _update_claimed_sessions(self, claims: list) -> None:
-        storage = self._scheme.get_storage()
-        for claim in claims:
-            channel_id = compute_channel_id(claim.channel, self._network)
-            channel = storage.get(channel_id)
-            if channel is None:
-                continue
-            claimed_amount = int(claim.total_claimed)
-            if claimed_amount <= int(channel.total_claimed):
-                continue
-
-            def update(current: Channel | None, _claimed: int = claimed_amount) -> Channel | None:
-                if current is None or _claimed <= int(current.total_claimed):
-                    return current
-                next_ch = current.copy()
-                next_ch.total_claimed = str(_claimed)
-                if int(current.balance) < _claimed:
-                    next_ch.balance = str(_claimed)
-                return next_ch
-
-            storage.update_channel(channel_id, update)
 
     def _build_auto_settlement_context(self, now_ms_val: int) -> AutoSettlementContext:
         return AutoSettlementContext(

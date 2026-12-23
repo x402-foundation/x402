@@ -11,13 +11,11 @@ export type SelectClaimableVouchersOptions = {
 /**
  * Collects vouchers that are eligible for onchain claiming.
  *
- * A voucher is claimable when its `chargedCumulativeAmount` exceeds what has
- * already been claimed onchain and the channel still holds unclaimed balance.
  * The claim is capped at the stored balance, since the contract rejects a claim
  * above it. An optional idle filter skips sessions that received a request
  * within the last `idleSecs` seconds, except channels with a pending timed
  * withdrawal: those vouchers must land before `finalizeWithdraw` or they become
- * unclaimable. Input order is preserved.
+ * unclaimable.
  *
  * @param channels - Channel records to inspect.
  * @param opts - Optional wall-clock and idle filter.

@@ -7,6 +7,7 @@
     "dev": "tsx index.ts builder-pattern",
     "dev:hooks": "tsx index.ts hooks",
     "dev:mechanism-helper-registration": "tsx index.ts mechanism-helper-registration",
+    "test": "tsx --test expectation.test.ts",
     "format": "prettier -c .prettierrc --write \"**/*.{ts,js,cjs,json,md}\"",
     "format:check": "prettier -c .prettierrc --check \"**/*.{ts,js,cjs,json,md}\"",
     "lint": "eslint . --ext .ts --fix",
@@ -31,7 +32,7 @@
     "eslint-plugin-jsdoc": "^50.6.9",
     "eslint-plugin-prettier": "^5.2.6",
     "prettier": "3.5.2",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3"
   }
 }

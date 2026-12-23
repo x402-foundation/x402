@@ -497,6 +497,21 @@ describe("BatchSvmRentCleanupManager — cleanup", () => {
     expect(await storage.get(NETWORK, b.channelId)).toBeUndefined();
   });
 
+  it("createRentCleanupManager forwards the scheme's compute unit price", async () => {
+    await seed();
+    fetchMaybeChannelMock.mockResolvedValue(channelAccount({ status: ChannelStatus.Distributed }));
+    const scheme = new BatchSvmScheme(cleanupSigner(feePayer), {
+      channelStorage: storage,
+      computeUnitPriceMicroLamports: 10_000,
+    });
+
+    await scheme.createRentCleanupManager(NETWORK).cleanup({ maxTxsPerSigner: 1 });
+
+    expect(submitChannelMock.mock.calls[0]![4]).toMatchObject({
+      computeUnitPriceMicroLamports: 10_000,
+    });
+  });
+
   // A failed batch strands every channel in it, so reporting only the first
   // would hide the rest from the operator watching onError.
   it("reports every channel in a reclaim batch that failed to broadcast", async () => {
