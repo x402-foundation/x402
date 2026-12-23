@@ -1,3 +1,5 @@
+import type { UptoContracts } from "./types";
+
 /**
  * Casper mainnet CAIP-2 network identifier.
  */
@@ -19,9 +21,34 @@ export const CASPER_CAIP2_FAMILY = "casper:*";
 export const SCHEME_EXACT = "exact";
 
 /**
+ * Upto payment scheme identifier.
+ */
+export const SCHEME_UPTO = "upto";
+
+/**
  * Default Casper payment amount, in motes, for settlement transactions.
  */
 export const DEFAULT_PAYMENT_MOTES = 2_500_000_000;
+
+/**
+ * Default Casper payment amount, in motes, for upto settlement transactions.
+ */
+export const DEFAULT_UPTO_PAYMENT_MOTES = 5_500_000_000;
+
+/**
+ * Time-to-live, in milliseconds, of upto settlement cache entries.
+ */
+export const SETTLEMENT_TTL_MS = 120_000;
+
+/**
+ * Canonical upto Permit2 and proxy contract packages keyed by CAIP-2 network identifier.
+ */
+export const UPTO_CONTRACTS_BY_NETWORK: Record<string, UptoContracts> = {
+  [CASPER_TESTNET_CAIP2]: {
+    permit2Package: "d1549567f9fda00fd55ea3679a6014cd4c1e1fab20088b96189fb51ca1b99e30",
+    proxyPackage: "d81c118c879d7977eccd505b2bdb5cad793170302ec13493dbbe81a92bd97e2d",
+  },
+};
 
 /**
  * Default network configurations keyed by CAIP-2 network identifier.

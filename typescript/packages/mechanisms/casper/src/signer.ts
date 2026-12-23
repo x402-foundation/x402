@@ -63,6 +63,147 @@ export async function createClientCasperSigner(
   return toClientCasperSigner(PrivateKey.fromHex(privateKey, algorithm));
 }
 
+// Cross-realm brands. Under CommonJS each entry point bundles its own copy of
+// these classes, and a duplicate install has another, so class identity is not
+// enough: the brands are global symbols every copy shares.
+const EXECUTION_ERROR_BRAND: unique symbol = Symbol.for(
+  "@x402/casper/CasperTransactionExecutionError",
+);
+const REJECTED_ERROR_BRAND: unique symbol = Symbol.for(
+  "@x402/casper/CasperTransactionRejectedError",
+);
+
+/**
+ * Whether a value carries a brand on its prototype chain.
+ *
+ * @param value - Value to test.
+ * @param brand - Brand symbol.
+ * @returns True when `value[brand] === true`.
+ */
+function hasBrand(value: unknown, brand: symbol): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as Record<symbol, unknown>)[brand] === true
+  );
+}
+
+/**
+ * Whether an error is a {@link CasperTransactionExecutionError} from any copy of
+ * this package (another bundle or install), not only this module's class.
+ *
+ * @param value - Value to test.
+ * @returns True for a branded execution error.
+ */
+export function isCasperTransactionExecutionError(
+  value: unknown,
+): value is CasperTransactionExecutionError {
+  return (
+    hasBrand(value, EXECUTION_ERROR_BRAND) &&
+    typeof (value as CasperTransactionExecutionError).executionMessage === "string"
+  );
+}
+
+/**
+ * Whether an error is a {@link CasperTransactionRejectedError} from any copy of
+ * this package (another bundle or install), not only this module's class.
+ *
+ * @param value - Value to test.
+ * @returns True for a branded rejection error.
+ */
+export function isCasperTransactionRejectedError(
+  value: unknown,
+): value is CasperTransactionRejectedError {
+  return hasBrand(value, REJECTED_ERROR_BRAND);
+}
+
+/**
+ * Thrown by `waitForTransaction` when the transaction was executed on chain and reverted.
+ */
+export class CasperTransactionExecutionError extends Error {
+  readonly executionMessage: string;
+
+  /**
+   * @param executionMessage - Error message reported by the execution result.
+   */
+  constructor(executionMessage: string) {
+    super(`transaction execution failed: ${executionMessage}`);
+    this.name = "CasperTransactionExecutionError";
+    this.executionMessage = executionMessage;
+  }
+
+  /** @returns The cross-realm brand. */
+  get [EXECUTION_ERROR_BRAND](): true {
+    return true;
+  }
+
+  /**
+   * Matches errors from any copy of this class by brand. Subclasses keep the
+   * ordinary prototype check.
+   *
+   * @param value - Value to test.
+   * @returns Whether `value` is an instance.
+   */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    if (this !== CasperTransactionExecutionError) {
+      return Function.prototype[Symbol.hasInstance].call(this, value);
+    }
+    return isCasperTransactionExecutionError(value);
+  }
+}
+
+/**
+ * Thrown by `putTransaction` when the node answered with a JSON-RPC error response,
+ * meaning the transaction was not broadcast.
+ */
+export class CasperTransactionRejectedError extends Error {
+  /**
+   * @param message - Submission failure message.
+   */
+  constructor(message: string) {
+    super(message);
+    this.name = "CasperTransactionRejectedError";
+  }
+
+  /** @returns The cross-realm brand. */
+  get [REJECTED_ERROR_BRAND](): true {
+    return true;
+  }
+
+  /**
+   * Matches errors from any copy of this class by brand. Subclasses keep the
+   * ordinary prototype check.
+   *
+   * @param value - Value to test.
+   * @returns Whether `value` is an instance.
+   */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    if (this !== CasperTransactionRejectedError) {
+      return Function.prototype[Symbol.hasInstance].call(this, value);
+    }
+    return isCasperTransactionRejectedError(value);
+  }
+}
+
+/**
+ * Whether an error from casper-js-sdk is a JSON-RPC error response from the node
+ * (as opposed to an HTTP-status or network failure).
+ *
+ * @param error - Error thrown by the RPC client.
+ * @returns True when `sourceErr` is a non-Error object with a numeric `code`.
+ */
+function isJsonRpcErrorResponse(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("sourceErr" in error)) return false;
+  const sourceErr = error.sourceErr;
+  return (
+    typeof sourceErr === "object" &&
+    sourceErr !== null &&
+    !(sourceErr instanceof Error) &&
+    "code" in sourceErr &&
+    typeof sourceErr.code === "number"
+  );
+}
+
 /**
  * Create a facilitator signer from a Casper private key.
  *
@@ -126,7 +267,10 @@ export async function toFacilitatorCasperSigner(
             ? ` - ${JSON.stringify(error.sourceErr)}`
             : "";
         const message = error instanceof Error ? `${error.message}${sourceErr}` : String(error);
-        throw new Error(`transaction submission failed: ${message}`);
+        const submissionMessage = `transaction submission failed: ${message}`;
+        throw isJsonRpcErrorResponse(error)
+          ? new CasperTransactionRejectedError(submissionMessage)
+          : new Error(submissionMessage);
       }
     },
 
@@ -142,7 +286,7 @@ export async function toFacilitatorCasperSigner(
         if (execInfo && execInfo.blockHeight !== 0 && execInfo.executionResult) {
           const errorMessage = execInfo.executionResult.errorMessage;
           if (errorMessage) {
-            throw new Error(`transaction execution failed: ${errorMessage}`);
+            throw new CasperTransactionExecutionError(errorMessage);
           }
           return;
         }

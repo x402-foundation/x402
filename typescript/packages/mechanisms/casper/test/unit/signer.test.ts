@@ -28,11 +28,16 @@ vi.mock("casper-js-sdk", async importOriginal => {
 
 import { KeyAlgorithm, PrivateKey, type Transaction } from "casper-js-sdk";
 import {
+  CasperTransactionExecutionError,
+  CasperTransactionRejectedError,
   createClientCasperSigner,
   createFacilitatorCasperSigner,
+  isCasperTransactionExecutionError,
+  isCasperTransactionRejectedError,
   toClientCasperSigner,
   toFacilitatorCasperSigner,
 } from "../../src/signer";
+import { ForeignExecutionError, ForeignRejectedError } from "./foreignSignerErrors";
 
 function privateKeyHex(privateKey: InstanceType<typeof PrivateKey>): string {
   return Buffer.from(privateKey.toBytes()).toString("hex");
@@ -261,5 +266,143 @@ describe("Casper signer adapters", () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     await timeoutExpectation;
+  });
+
+  it("throws a typed execution error when the transaction reverts", async () => {
+    const privateKey = PrivateKey.generate(KeyAlgorithm.ED25519);
+    const signer = await toFacilitatorCasperSigner(privateKey, {
+      rpcUrlConfig: { "casper:casper-test": "http://localhost:11101/rpc" },
+    });
+    rpcClient.getTransactionByTransactionHash.mockResolvedValue({
+      executionInfo: {
+        blockHeight: 42,
+        executionResult: { errorMessage: "User error: 40231" },
+      },
+    });
+
+    const error = await signer
+      .waitForTransaction("casper:casper-test", "abc123")
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(CasperTransactionExecutionError);
+    expect((error as CasperTransactionExecutionError).executionMessage).toBe("User error: 40231");
+    expect((error as Error).message).toBe("transaction execution failed: User error: 40231");
+  });
+
+  it("keeps wait timeouts as plain errors", async () => {
+    vi.useFakeTimers();
+    const privateKey = PrivateKey.generate(KeyAlgorithm.ED25519);
+    const signer = await toFacilitatorCasperSigner(privateKey, {
+      rpcUrlConfig: { "casper:casper-test": "http://localhost:11101/rpc" },
+    });
+    rpcClient.getTransactionByTransactionHash.mockResolvedValue({
+      executionInfo: { blockHeight: 0, executionResult: undefined },
+    });
+
+    const waitPromise = signer
+      .waitForTransaction("casper:casper-test", "abc123")
+      .catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const error = await waitPromise;
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(CasperTransactionExecutionError);
+  });
+
+  it("throws a typed rejection error for JSON-RPC error responses", async () => {
+    const privateKey = PrivateKey.generate(KeyAlgorithm.ED25519);
+    const signer = await toFacilitatorCasperSigner(privateKey, {
+      rpcUrlConfig: { "casper:casper-test": "http://localhost:11101/rpc" },
+    });
+    const rpcError = new Error("invalid transaction") as Error & { sourceErr: unknown };
+    rpcError.sourceErr = { code: -32008, message: "invalid transaction" };
+    rpcClient.putTransaction.mockRejectedValue(rpcError);
+
+    const error = await signer
+      .putTransaction("casper:casper-test", {} as Transaction)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(CasperTransactionRejectedError);
+    expect((error as Error).message).toMatch(/^transaction submission failed: /);
+  });
+
+  it("keeps transport and HTTP-status submission failures as plain errors", async () => {
+    const privateKey = PrivateKey.generate(KeyAlgorithm.ED25519);
+    const signer = await toFacilitatorCasperSigner(privateKey, {
+      rpcUrlConfig: { "casper:casper-test": "http://localhost:11101/rpc" },
+    });
+    const httpError = new Error("HTTP 502") as Error & { sourceErr: unknown };
+    httpError.sourceErr = new Error("Bad Gateway");
+
+    for (const failure of [new TypeError("fetch failed"), httpError]) {
+      rpcClient.putTransaction.mockRejectedValue(failure);
+      const error = await signer
+        .putTransaction("casper:casper-test", {} as Transaction)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(CasperTransactionRejectedError);
+      expect((error as Error).message).toMatch(/^transaction submission failed: /);
+    }
+  });
+});
+
+describe("Casper signer error brands", () => {
+  it("recognises the package's own errors", () => {
+    const execution = new CasperTransactionExecutionError("User error: 60001");
+    const rejected = new CasperTransactionRejectedError("transaction submission failed: x");
+    expect(isCasperTransactionExecutionError(execution)).toBe(true);
+    expect(isCasperTransactionRejectedError(rejected)).toBe(true);
+    expect(execution).toBeInstanceOf(CasperTransactionExecutionError);
+    expect(rejected).toBeInstanceOf(CasperTransactionRejectedError);
+    expect(execution).toBeInstanceOf(Error);
+  });
+
+  it("recognises errors from another copy of the classes", () => {
+    const execution = new ForeignExecutionError("User error: 60001");
+    const rejected = new ForeignRejectedError("transaction submission failed: x");
+    expect(isCasperTransactionExecutionError(execution)).toBe(true);
+    expect(isCasperTransactionRejectedError(rejected)).toBe(true);
+    expect(execution instanceof CasperTransactionExecutionError).toBe(true);
+    expect(rejected instanceof CasperTransactionRejectedError).toBe(true);
+  });
+
+  it("does not confuse the two brands", () => {
+    const execution = new CasperTransactionExecutionError("User error: 60001");
+    const rejected = new CasperTransactionRejectedError("transaction submission failed: x");
+    expect(isCasperTransactionRejectedError(execution)).toBe(false);
+    expect(isCasperTransactionExecutionError(rejected)).toBe(false);
+    expect(execution instanceof CasperTransactionRejectedError).toBe(false);
+    expect(rejected instanceof CasperTransactionExecutionError).toBe(false);
+  });
+
+  it("does not brand plain errors or non-errors", () => {
+    const plain = new Error("transaction execution failed: User error: 60001");
+    plain.name = "CasperTransactionExecutionError";
+    for (const value of [plain, new Error("x"), "x", undefined, null, 1, {}]) {
+      expect(isCasperTransactionExecutionError(value)).toBe(false);
+      expect(isCasperTransactionRejectedError(value)).toBe(false);
+      expect(value instanceof CasperTransactionExecutionError).toBe(false);
+      expect(value instanceof CasperTransactionRejectedError).toBe(false);
+    }
+  });
+
+  it("keeps ordinary instanceof for user subclasses", () => {
+    class Custom extends CasperTransactionExecutionError {}
+    expect(new Custom("x")).toBeInstanceOf(Custom);
+    expect(new Custom("x")).toBeInstanceOf(CasperTransactionExecutionError);
+    expect(isCasperTransactionExecutionError(new Custom("x"))).toBe(true);
+    expect(new CasperTransactionExecutionError("x") instanceof Custom).toBe(false);
+  });
+
+  it("keeps the exact error messages and names", () => {
+    const execution = new CasperTransactionExecutionError("User error: 60001");
+    expect(execution.message).toBe("transaction execution failed: User error: 60001");
+    expect(execution.name).toBe("CasperTransactionExecutionError");
+    expect(execution.executionMessage).toBe("User error: 60001");
+    expect(Object.keys(execution)).toEqual(["name", "executionMessage"]);
+    const rejected = new CasperTransactionRejectedError("m");
+    expect(rejected.message).toBe("m");
+    expect(rejected.name).toBe("CasperTransactionRejectedError");
   });
 });

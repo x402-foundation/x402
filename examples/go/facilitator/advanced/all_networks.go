@@ -13,6 +13,7 @@ import (
 	"github.com/make-software/casper-go-sdk/v2/types/keypair"
 	x402 "github.com/x402-foundation/x402/go/v2"
 	casperFacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/facilitator"
+	uptoCasperFacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/facilitator"
 	evm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/facilitator"
 	uptoevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/upto/facilitator"
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/facilitator"
@@ -97,6 +98,8 @@ func runAllNetworksExample(evmPrivateKey, svmPrivateKey, casperPrivateKey string
 	// Register Casper scheme if signer is available (only explicitly specified networks)
 	if casperSigner != nil {
 		facilitator.Register([]x402.Network{casperNetwork}, casperFacilitator.NewExactCasperScheme(casperSigner, &casperFacilitator.ExactCasperSchemeConfig{}))
+		// Upto is deployed on casper:casper-test only
+		facilitator.Register([]x402.Network{casperNetwork}, uptoCasperFacilitator.NewUptoCasperScheme(casperSigner, nil))
 	}
 
 	// Add lifecycle hooks

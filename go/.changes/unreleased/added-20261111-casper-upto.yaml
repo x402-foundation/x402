@@ -1,0 +1,3 @@
+kind: added
+body: 'Add the Casper upto scheme (client, server and facilitator) on casper:casper-test: the client signs a Permit2 PermitWitnessTransferFrom authorization for a maximum amount, and the facilitator settles any amount up to it through the x402UptoPermit2Proxy, including zero settlement, with chain-time verification of the Permit2 nonce, CEP-18 allowance and balance, optional speculative_exec simulation, settlement_pending reconciliation and duplicate-settlement protection, plus upto wiring in the Go examples and e2e.'
+time: 2026-11-11T12:00:00.000000+01:00

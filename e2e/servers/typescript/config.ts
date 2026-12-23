@@ -10,6 +10,7 @@ import { base58 } from "@scure/base";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { ExactAptosScheme } from "@x402/aptos/exact/server";
 import { ExactCasperScheme } from "@x402/casper/exact/server";
+import { UptoCasperScheme as UptoCasperServerScheme } from "@x402/casper/upto/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { ExactKeetaScheme } from "@x402/keeta/exact/server";
 import { ExactStellarScheme } from "@x402/stellar/exact/server";
@@ -207,6 +208,7 @@ async function registerFamilySchemes(
       return;
     case "casper":
       server.register(pattern, new ExactCasperScheme());
+      server.register(pattern, new UptoCasperServerScheme());
       return;
     case "hedera":
       server.register(pattern, new ExactHederaScheme());

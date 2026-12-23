@@ -15,6 +15,8 @@ import (
 	"github.com/x402-foundation/x402/go/v2/extensions/eip2612gassponsor"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 	ginmw "github.com/x402-foundation/x402/go/v2/http/gin"
+	casperpkg "github.com/x402-foundation/x402/go/v2/mechanisms/casper"
+	uptocasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/server"
 	uptoevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/upto/server"
 	uptosvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/upto/server"
 	svmsigners "github.com/x402-foundation/x402/go/v2/signers/svm"
@@ -27,8 +29,9 @@ func main() {
 
 	evmAddress := os.Getenv("EVM_PAYEE_ADDRESS")
 	svmAddress := os.Getenv("SVM_PAYEE_ADDRESS")
-	if evmAddress == "" && svmAddress == "" {
-		fmt.Println("One of EVM_PAYEE_ADDRESS or SVM_PAYEE_ADDRESS is required")
+	casperAddress := os.Getenv("CASPER_PAYEE_ADDRESS")
+	if evmAddress == "" && svmAddress == "" && casperAddress == "" {
+		fmt.Println("One of EVM_PAYEE_ADDRESS, SVM_PAYEE_ADDRESS or CASPER_PAYEE_ADDRESS is required")
 		os.Exit(1)
 	}
 
@@ -40,6 +43,7 @@ func main() {
 
 	evmNetwork := x402.Network("eip155:84532")
 	svmNetwork := x402.Network("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1")
+	casperNetwork := x402.Network("casper:casper-test")
 
 	fmt.Printf("Starting Gin x402 upto server...\n")
 	fmt.Printf("  Facilitator: %s\n", facilitatorURL)
@@ -93,6 +97,24 @@ func main() {
 		resourceServer = resourceServer.Register(svmNetwork, uptosvm.NewUptoSvmScheme(svmConfig))
 	}
 
+	if casperAddress != "" {
+		// Upto is deployed on casper:casper-test only. The client must have
+		// approved Permit2 on csprUSD for at least the max price before paying
+		// (see go/mechanisms/casper/README.md).
+		if _, err := casperpkg.GetUptoContracts(string(casperNetwork)); err != nil {
+			fmt.Printf("Casper upto is not available on %s: %v\n", casperNetwork, err)
+			os.Exit(1)
+		}
+		fmt.Printf("  Casper Payee address: %s (%s)\n", casperAddress, casperNetwork)
+		accepts = append(accepts, x402http.PaymentOption{
+			Scheme:  "upto",
+			Price:   maxPrice,
+			Network: casperNetwork,
+			PayTo:   casperAddress,
+		})
+		resourceServer = resourceServer.Register(casperNetwork, uptocasper.NewUptoCasperScheme())
+	}
+
 	initCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := resourceServer.Initialize(initCtx); err != nil {
@@ -121,7 +143,7 @@ func main() {
 	r.GET("/api/generate", func(c *ginfw.Context) {
 		// Simulate work that produces a variable cost.
 		// In production this might be LLM token count, bytes served, compute time, etc.
-		maxAmountAtomic := 100000 // 10 cents in 6-decimal USDC atomic units
+		maxAmountAtomic := 10000 // 1 cents in 6-decimal atomic units (USDC, csprUSD)
 		actualUsage := rand.Intn(maxAmountAtomic + 1)
 
 		// Tell the middleware to settle only what was actually used.

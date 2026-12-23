@@ -12,6 +12,7 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 	exactcasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/client"
+	uptocasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/client"
 	exactevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/client"
 	uptoevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/upto/client"
 	exactsvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/client"
@@ -67,7 +68,8 @@ func runAllNetworksExample(ctx context.Context, evmPrivateKey, svmPrivateKey, ca
 			return fmt.Errorf("failed to create Casper signer: %w", err)
 		}
 		client.Register("casper:*", exactcasper.NewExactCasperScheme(casperSigner))
-		fmt.Printf("✅ Registered Casper networks (casper:*) — exact\n")
+		client.Register("casper:casper-test", uptocasper.NewUptoCasperScheme(casperSigner)) // upto is testnet-only
+		fmt.Printf("✅ Registered Casper networks (casper:*) — exact; casper:casper-test — upto\n")
 	}
 
 	// Wrap HTTP client with payment handling

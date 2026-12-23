@@ -79,6 +79,20 @@ Set the route `price` to the maximum authorized amount. In the handler, use sett
     });
     ```
   </Tab>
+  <Tab title="TypeScript (Casper)">
+    ```typescript
+    import { x402ResourceServer } from "@x402/express";
+    import { UptoCasperScheme } from "@x402/casper/upto/server";
+    import { HTTPFacilitatorClient } from "@x402/core/server";
+
+    const facilitatorClient = new HTTPFacilitatorClient({ url: process.env.FACILITATOR_URL! });
+
+    // Upto is deployed on Casper testnet only (see the Casper upto spec:
+    // https://github.com/x402-foundation/x402/blob/main/specs/schemes/upto/scheme_upto_casper.md)
+    const resourceServer = new x402ResourceServer(facilitatorClient)
+      .register("casper:casper-test", new UptoCasperScheme());
+    ```
+  </Tab>
   <Tab title="Go (EVM)">
     ```go
     routes := x402http.RoutesConfig{

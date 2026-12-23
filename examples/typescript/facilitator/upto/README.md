@@ -1,6 +1,6 @@
 # Upto Facilitator Example
 
-Express.js facilitator for the **`upto`** scheme on Base Sepolia and/or Solana Devnet. Authorizes a payment ceiling at verify time and settles only the metered amount.
+Express.js facilitator for the **`upto`** scheme on Base Sepolia, Solana Devnet and/or Casper Testnet. Authorizes a payment ceiling at verify time and settles only the metered amount.
 
 For SVM, this example wires [`UptoSvmRentCleanupManager`](../../../../typescript/packages/mechanisms/svm/src/upto/facilitator/rentCleanupManager.ts) to the scheme's shared channel storage. The manager runs on an interval to abandon-close stale Open channels, distribute Sealed ones, and batch-reclaim rent from Distributed PDAs.
 
@@ -12,6 +12,7 @@ Pair with [`servers/upto/`](../../servers/upto/) for a full usage-based billing 
 - At least one facilitator key:
   - **EVM**: Base Sepolia ETH for gas (`EVM_PRIVATE_KEY`)
   - **SVM**: Solana Devnet SOL for channel opens and cleanup txs (`SVM_PRIVATE_KEY`)
+  - **Casper**: Casper Testnet CSPR for settle gas (`CASPER_PRIVATE_KEY`), from the [CSPR.live testnet faucet](https://testnet.cspr.live/tools/faucet)
 
 **Security:** Facilitator keys sign on-chain settlement. Keep them separate from seller `payTo` wallets and fund only for gas.
 
@@ -19,7 +20,7 @@ Pair with [`servers/upto/`](../../servers/upto/) for a full usage-based billing 
 
 ```bash
 cp .env-local .env
-# fill EVM_PRIVATE_KEY and/or SVM_PRIVATE_KEY
+# fill EVM_PRIVATE_KEY, SVM_PRIVATE_KEY and/or CASPER_PRIVATE_KEY
 
 cd ../../
 pnpm install && pnpm build
@@ -47,6 +48,21 @@ Tune policy with:
 | `MAX_CHANNEL_LIFETIME_SECS`       | `3600`  | Max `maxTimeoutSeconds` / `expiresAt` at verify/deposit |
 
 For production, replace `InMemoryPaymentChannelStorage` with a durable store so cleanup survives restarts and works across facilitator replicas.
+
+## Casper
+
+When `CASPER_PRIVATE_KEY` is set, the example registers `UptoCasperScheme` on `CASPER_NETWORK` (default `casper:casper-test`). The facilitator settles through the `x402UptoPermit2Proxy` contract and pays the gas, 5.5 CSPR per settle by default. The upto contracts are deployed only on Casper Testnet, so the example exits at startup if `CASPER_NETWORK` names a network without them.
+
+| Env var                        | Default              | Purpose                                                                |
+| ------------------------------ | -------------------- | ---------------------------------------------------------------------- |
+| `CASPER_PRIVATE_KEY`           | —                    | Facilitator key as 64-character hex                                    |
+| `CASPER_PRIVATE_KEY_ALGORITHM` | `ed25519`            | `ed25519` or `secp256k1`                                               |
+| `CASPER_RPC_URL`               | SDK testnet RPC      | Node JSON-RPC for chain reads and settlement                           |
+| `CASPER_SPECULATIVE_RPC_URL`   | unset                | Speculative execution endpoint; when set, verify also simulates settle |
+
+The speculative endpoint receives a settle deploy signed by the facilitator, valid for 2 minutes, so point it only at a node you trust.
+
+Payers must approve the Permit2 contract to spend their CEP-18 tokens once before their first `upto` payment. The settlement cache and pending-settlement store are in-memory by default; pass shared stores to `UptoCasperScheme` when more than one replica can settle. See the [`@x402/casper` README](../../../../typescript/packages/mechanisms/casper/README.md) for the full verification rules.
 
 ## SVM receiver authorizer (optional delegation)
 
@@ -128,3 +144,5 @@ cd servers/upto && FACILITATOR_URL=http://localhost:4022 pnpm dev
 # Terminal 3 — any client with upto schemes registered (e.g. clients/fetch)
 cd clients/fetch && RESOURCE_SERVER_URL=http://localhost:4021 ENDPOINT_PATH=/api/generate pnpm start
 ```
+
+For Casper, set `CASPER_ADDRESS` on the server (and `CASPER_PRIVATE_KEY` here). `clients/fetch` doesn't register Casper yet, so pay with a client that registers `UptoCasperScheme` from `@x402/casper/upto/client`.
