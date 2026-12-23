@@ -10,3 +10,4 @@ description: "Community-maintained x402 SDKs."
 | [raxol_payments](https://github.com/DROOdotFOO/raxol/tree/master/packages/raxol_payments) | x402 client for Elixir/OTP agents, with ledger-enforced spend limits | Elixir | [GitHub](https://github.com/DROOdotFOO/raxol/tree/master/packages/raxol_payments) · [Hex](https://hex.pm/packages/raxol_payments) |
 | [x402-rs](https://github.com/x402-rs/x402-rs/blob/main/README.md) | Rust toolkit for x402 | Rust | [GitHub](https://github.com/x402-rs/x402-rs) |
 | [x402-rails](https://github.com/quiknode-labs/x402-rails/blob/main/README.md) | x402 for Rails applications by Quicknode | Ruby | [GitHub](https://github.com/quiknode-labs/x402-rails) |
+| [Provian Agent SDK](https://provian.ai/developers/) | Self-custodial agent wallet for x402 v2 USDC payments on Base and Solana | TypeScript | [GitHub](https://github.com/LongevityManiac/provian/tree/master/provian-agent-sdk) · [npm](https://www.npmjs.com/package/@provian/agent-sdk) |
