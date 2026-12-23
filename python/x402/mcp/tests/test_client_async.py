@@ -687,7 +687,7 @@ async def test_x402_mcp_session_forwards_structured_content_from_free_tool():
 
 
 @pytest.mark.asyncio
-async def test_x402_mcp_session_forwards_structured_content_from_paid_tool():
+async def test_x402_mcp_session_paid_tool():
     session = MockAsyncMCPClient()
     payment = MockAsyncPaymentClient()
     session.call_tool.side_effect = [
@@ -736,6 +736,7 @@ async def test_x402_mcp_session_forwards_structured_content_from_paid_tool():
             "max_timeout_seconds": 300,
         },
         payload={"signature": "0x123"},
+        resource={"url": "mcp://tool/paid_weather", "description": "Weather"},
     )
 
     result = await x402MCPSession(session, payment).call_tool("paid_weather", {})
@@ -744,3 +745,10 @@ async def test_x402_mcp_session_forwards_structured_content_from_paid_tool():
     assert result.payment_response.success is True
     assert result.payment_response.transaction == "0xtx"
     assert result.structured_content == {"tempC": 21}
+
+    sent_payment = session.call_tool.call_args.kwargs["meta"]["x402/payment"]
+    assert sent_payment["resource"] == {
+        "url": "mcp://tool/paid_weather",
+        "description": "Weather",
+    }
+    assert "extensions" not in sent_payment
