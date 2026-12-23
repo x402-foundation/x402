@@ -8,12 +8,24 @@ import {
   resolvePaymentFlow,
   resolvePaymentFlowPhases,
   resolveFailurePathSettlement,
+  STREAMING_NOT_SUPPORTED_ERROR,
+  createStreamOpenOfferExtra,
+  handleStreamRefill,
+  parseStreamRefillTarget,
+  validateStreamConfig,
+} from "../server";
+import type {
+  StreamConfig,
+  StreamOpenContext,
+  StreamRefillOutcome,
+  StreamRegistry,
 } from "../server";
 import {
   decodePaymentSignatureHeader,
   encodePaymentRequiredHeader,
   encodePaymentResponseHeader,
 } from ".";
+import { PAYMENT_STREAM_HEADER, PAYMENT_STREAM_VERSION } from "./paymentStream";
 import {
   PaymentPayload,
   PaymentRequired,
@@ -24,6 +36,7 @@ import {
   Network,
   PaymentRequirements,
 } from "../types";
+import type { PaymentFlowName } from "../types/mechanisms";
 import { x402Version } from "..";
 import { safeBase64Encode } from "../utils";
 
@@ -214,6 +227,12 @@ export interface RouteConfig {
 
   // Extensions
   extensions?: Record<string, unknown>;
+
+  /**
+   * Sells the response as a metered stream. Streaming is signaled by `accepts[].extra.stream`,
+   * independently of `mimeType` (which defaults to `"text/event-stream"` when omitted).
+   */
+  stream?: StreamConfig;
 }
 
 /**
@@ -235,6 +254,30 @@ export function checkIfBazaarNeeded(routes: RoutesConfig): boolean {
   return Object.values(routes).some(routeConfig => {
     return !!(routeConfig.extensions && "bazaar" in routeConfig.extensions);
   });
+}
+
+/**
+ * HTTP status for a refill outcome.
+ *
+ * @param outcome - Refill outcome
+ * @returns 204 granted, 402 rejected or unresolved, 409 conflict, 410 gone
+ */
+function streamRefillStatus(outcome: StreamRefillOutcome): number {
+  switch (outcome.kind) {
+    case "granted":
+      return 204;
+    case "rejected":
+    case "unresolved":
+      return 402;
+    case "conflict":
+      return 409;
+    case "gone":
+      return 410;
+    default: {
+      const exhaustive: never = outcome;
+      return exhaustive;
+    }
+  }
 }
 
 /**
@@ -330,6 +373,8 @@ export type HTTPProcessResult =
       cancellationDispatcher: PaymentCancellationDispatcher;
       beforeHandlerSettlement?: CompletedSettlement;
       declaredExtensions?: Record<string, unknown>;
+      /** Present on metered streaming routes; pass to `PaymentStreamController.open`. */
+      stream?: StreamOpenContext;
     } & VerifiedPayment)
   | { type: "payment-error"; response: HTTPResponseInstructions };
 
@@ -470,6 +515,9 @@ export class x402HTTPResourceServer {
         : { "*": routes as RouteConfig };
 
     for (const [pattern, config] of Object.entries(normalizedRoutes)) {
+      if (config.stream) {
+        validateStreamConfig(config.stream, `Route "${pattern}" stream`);
+      }
       const parsed = this.parseRoutePattern(pattern);
       this.compiledRoutes.push({
         verb: parsed.verb,
@@ -605,11 +653,13 @@ export class x402HTTPResourceServer {
     // Check for payment header (v1 or v2)
     const paymentPayload = this.extractPayment(adapter);
 
+    const streamConfig = routeConfig.stream;
+
     // Create resource info, using config override if provided
     const resourceInfo = {
       url: routeConfig.resource || enrichedContext.adapter.getUrl(),
       description: routeConfig.description || "",
-      mimeType: routeConfig.mimeType || "",
+      mimeType: routeConfig.mimeType || (streamConfig ? "text/event-stream" : ""),
       ...(routeConfig.serviceName !== undefined && { serviceName: routeConfig.serviceName }),
       ...(routeConfig.tags !== undefined && { tags: routeConfig.tags }),
       ...(routeConfig.iconUrl !== undefined && { iconUrl: routeConfig.iconUrl }),
@@ -621,6 +671,18 @@ export class x402HTTPResourceServer {
       paymentOptions,
       enrichedContext,
     );
+    if (streamConfig) {
+      requirements = requirements.map(requirement => {
+        const flow =
+          typeof requirement.extra?.paymentFlow === "string"
+            ? (requirement.extra.paymentFlow as PaymentFlowName)
+            : "authorization";
+        return {
+          ...requirement,
+          extra: { ...requirement.extra, stream: createStreamOpenOfferExtra(streamConfig, flow) },
+        };
+      });
+    }
 
     let extensions = routeConfig.extensions;
     if (extensions) {
@@ -659,6 +721,20 @@ export class x402HTTPResourceServer {
           routeConfig.customPaywallHtml,
           unpaidBody,
         ),
+      };
+    }
+
+    if (streamConfig && !parseStreamRefillTarget(paymentPayload) && !this.hasStreamOptIn(adapter)) {
+      const errorResponse = await this.ResourceServer.createPaymentRequiredResponse(
+        requirements,
+        resourceInfo,
+        STREAMING_NOT_SUPPORTED_ERROR,
+        extensions,
+        transportContext,
+      );
+      return {
+        type: "payment-error",
+        response: this.createHTTPResponse(errorResponse, routeKey, false, paywallConfig),
       };
     }
 
@@ -774,6 +850,22 @@ export class x402HTTPResourceServer {
         beforeHandlerSettlement ? ["before-handler"] : [],
       );
 
+      const stream: StreamOpenContext | undefined = streamConfig && {
+        streamConfig,
+        resourceInfo,
+        paymentFlow: flow,
+        supportsSettlementOverrides:
+          this.ResourceServer.supportsSettlementOverrides(matchingRequirements),
+        payer: beforeHandlerSettlement?.result.payer ?? verifyResult.payer,
+        declaredExtensions: extensions,
+        transportContext,
+        resourceServer: this.ResourceServer,
+        initialPaymentPayload: paymentPayload,
+        initialRequirements: matchingRequirements,
+        baseRequirements: requirements[paymentRequired.accepts.indexOf(matchingRequirements)],
+        beforeHandlerSettlement,
+      };
+
       return {
         type: "payment-verified",
         cancellationDispatcher,
@@ -782,6 +874,7 @@ export class x402HTTPResourceServer {
         paymentRequirements: matchingRequirements,
         payer: verifyResult.payer ?? beforeHandlerSettlement?.result.payer,
         declaredExtensions: extensions,
+        ...(stream ? { stream } : {}),
       };
     } catch (error) {
       if (error instanceof FacilitatorResponseError) {
@@ -962,6 +1055,36 @@ export class x402HTTPResourceServer {
   requiresPayment(context: HTTPRequestContext): boolean {
     const method = context.method || context.adapter.getMethod();
     return this.getRouteConfig(context.path, method, context.decodedPath) !== undefined;
+  }
+
+  /**
+   * Handles a metered stream refill: a `POST` to a streaming route's path whose payment echoes
+   * `accepted.extra.stream.id`, whatever method opened the stream. Call before
+   * {@link x402HTTPResourceServer.requiresPayment}; refills never reach the application handler.
+   *
+   * @param context - HTTP request context
+   * @param registry - Stream registry shared with the open streams' controllers
+   * @returns Status-only response instructions, or null when the request is not a refill
+   */
+  async tryHandleStreamRefill(
+    context: HTTPRequestContext,
+    registry: StreamRegistry,
+  ): Promise<HTTPResponseInstructions | null> {
+    const method = (context.method || context.adapter.getMethod()).toUpperCase();
+    if (method !== "POST" || !this.isStreamRoutePath(context.path, context.decodedPath)) {
+      return null;
+    }
+    const paymentPayload = this.extractPayment(context.adapter);
+    if (!paymentPayload || !parseStreamRefillTarget(paymentPayload)) {
+      return null;
+    }
+    const outcome = await handleStreamRefill({
+      registry,
+      resourceServer: this.ResourceServer,
+      paymentPayload,
+      transportContext: { request: { ...context, method } } satisfies HTTPTransportContext,
+    });
+    return { status: streamRefillStatus(outcome), headers: { "Cache-Control": "no-store" } };
   }
 
   /**
@@ -1347,6 +1470,38 @@ export class x402HTTPResourceServer {
     }
 
     return null;
+  }
+
+  /**
+   * Whether the request opted in to metered streaming.
+   *
+   * @param adapter - HTTP adapter
+   * @returns True when `PAYMENT-STREAM` carries the supported version
+   */
+  private hasStreamOptIn(adapter: HTTPAdapter): boolean {
+    const header =
+      adapter.getHeader(PAYMENT_STREAM_HEADER.toLowerCase()) ??
+      adapter.getHeader(PAYMENT_STREAM_HEADER);
+    return header?.trim() === PAYMENT_STREAM_VERSION;
+  }
+
+  /**
+   * Whether a path belongs to a metered streaming route, for any HTTP method.
+   *
+   * @param path - Request path
+   * @param decodedPath - Framework decoded routing view, if distinct from path
+   * @returns True when a route with `stream` config matches
+   */
+  private isStreamRoutePath(path: string, decodedPath?: string): boolean {
+    const candidates = [this.normalizePath(path)];
+    if (decodedPath !== undefined && decodedPath !== path) {
+      candidates.push(this.normalizeDecodedPath(decodedPath));
+    }
+    return this.compiledRoutes.some(
+      route =>
+        route.config.stream !== undefined &&
+        candidates.some(candidate => route.regex.test(candidate)),
+    );
   }
 
   /**
