@@ -485,6 +485,7 @@ class TestX402HTTPAdapter:
 
     def test_rejects_oversized_auth_retry_402(self) -> None:
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             extensions={
                 "sign-in-with-x": {"info": {"nonce": "abc"}},
@@ -532,6 +533,7 @@ class TestX402HTTPAdapter:
 
     def test_rejects_oversized_paid_retry_402(self) -> None:
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             accepts=[make_payment_requirements()],
         )
@@ -570,6 +572,7 @@ class TestX402HTTPAdapter:
 
     def test_rejects_oversized_recovery_402(self) -> None:
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             accepts=[make_payment_requirements()],
         )

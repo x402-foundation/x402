@@ -540,6 +540,7 @@ func TestX402MCPClient_CallTool_AutoPaymentE2E(t *testing.T) {
 func TestX402MCPClient_CallTool_ForwardsStructuredContentFromPaidTool(t *testing.T) {
 	paymentRequired := types.PaymentRequired{
 		X402Version: 2,
+		Resource:    &types.ResourceInfo{URL: "mcp://tool/weather"},
 		Accepts: []types.PaymentRequirements{
 			{
 				Scheme:            "exact",

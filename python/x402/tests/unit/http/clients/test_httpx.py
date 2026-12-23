@@ -477,6 +477,7 @@ class TestOversizedPaymentResponses:
     @pytest.mark.asyncio
     async def test_rejects_oversized_auth_retry_402(self) -> None:
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             extensions={
                 "sign-in-with-x": {"info": {"nonce": "abc"}},
@@ -517,6 +518,7 @@ class TestOversizedPaymentResponses:
     @pytest.mark.asyncio
     async def test_rejects_oversized_paid_retry_402(self) -> None:
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             accepts=[make_payment_requirements()],
         )
@@ -542,6 +544,7 @@ class TestOversizedPaymentResponses:
     @pytest.mark.asyncio
     async def test_rejects_oversized_recovery_402(self) -> None:
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             accepts=[make_payment_requirements()],
         )
@@ -1068,6 +1071,7 @@ class TestBasicFunctionalityParameterized:
     async def test_paid_402_without_bound_request_is_returned(self):
         """A paid retry 402 from the inner transport has no request bound."""
         required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             accepts=[make_payment_requirements()],
         )
@@ -1160,6 +1164,7 @@ class TestErrorHandlingTransport:
         mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(blank))
 
         payment_required = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
             x402_version=2,
             accepts=[make_payment_requirements()],
         )

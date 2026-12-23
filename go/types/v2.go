@@ -132,6 +132,7 @@ func (p *PaymentRequired) UnmarshalJSON(data []byte) error {
 	}
 	*p = PaymentRequired(decoded)
 	return nil
+}
 
 // MarshalJSON requires a non-empty resource.url (spec 5.1.2 / TS PaymentRequiredV2Schema).
 func (p PaymentRequired) MarshalJSON() ([]byte, error) {
