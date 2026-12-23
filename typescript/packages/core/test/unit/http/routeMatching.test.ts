@@ -123,11 +123,130 @@ describe("HEAD route matching", () => {
     expect(getRouteConfig("/api/premium", "HEAD")?.config).toBe(headConfig);
   });
 
+  it("prefers an explicit HEAD wildcard over the GET exact-literal fallback", () => {
+    const getConfig = { accepts: [], description: "GET route" };
+    const headConfig = { accepts: [], description: "HEAD wildcard route" };
+    const httpServer = new x402HTTPResourceServer({} as x402ResourceServer, {
+      "GET /api/premium": getConfig,
+      "HEAD /api/*": headConfig,
+    });
+    const getRouteConfig = (
+      httpServer as unknown as {
+        getRouteConfig: (
+          path: string,
+          method: string,
+        ) => { config: typeof getConfig; pattern: string } | undefined;
+      }
+    ).getRouteConfig.bind(httpServer);
+
+    expect(getRouteConfig("/api/premium", "HEAD")?.config).toBe(headConfig);
+  });
+
   it("does not treat HEAD as equivalent to non-GET methods", () => {
     const httpServer = new x402HTTPResourceServer({} as x402ResourceServer, {
       "POST /api/premium": { accepts: [] },
     });
 
     expect(httpServer.requiresPayment(context("/api/premium", "HEAD"))).toBe(false);
+  });
+});
+
+describe("exact-match and literal-collision precedence", () => {
+  type RouteConfigProbe = {
+    getRouteConfig: (
+      path: string,
+      method: string,
+    ) => { config: { description?: string }; pattern: string } | undefined;
+  };
+
+  function probe(routes: Record<string, { accepts: never[]; description: string }>) {
+    const httpServer = new x402HTTPResourceServer({} as x402ResourceServer, routes);
+    const getRouteConfig = (httpServer as unknown as RouteConfigProbe).getRouteConfig.bind(
+      httpServer,
+    );
+    return (path: string, method: string = "POST") => getRouteConfig(path, method)?.config;
+  }
+
+  // Literal colons in resource paths compile to [^/]+ wildcards, so a variant
+  // route like "...:batch" also matches every sibling path sharing its prefix.
+  // The exact registered route for the sibling must win regardless of
+  // registration order, because the route table is a config object and order
+  // is not a meaningful priority signal to sellers.
+  it("exact sibling route beats a colon-compiled wildcard regardless of registration order", () => {
+    const batch = { accepts: [] as never[], description: "batch route" };
+    const nano = { accepts: [] as never[], description: "nano route" };
+
+    for (const routes of [
+      { "POST /v1/m/openai~gpt-4.1:batch": batch, "POST /v1/m/openai~gpt-4.1-nano": nano },
+      { "POST /v1/m/openai~gpt-4.1-nano": nano, "POST /v1/m/openai~gpt-4.1:batch": batch },
+    ]) {
+      const match = probe(routes);
+      expect(match("/v1/m/openai~gpt-4.1-nano")).toBe(nano);
+      expect(match("/v1/m/openai~gpt-4.1:batch")).toBe(batch);
+    }
+  });
+
+  it("disambiguates sibling variant suffixes (:tee vs :batch) in both directions", () => {
+    const tee = { accepts: [] as never[], description: "tee route" };
+    const batch = { accepts: [] as never[], description: "batch route" };
+    const match = probe({
+      "POST /v1/m/deepseek~deepseek-v4.1-flash-1214:tee": tee,
+      "POST /v1/m/deepseek~deepseek-v4.1-flash-1214:batch": batch,
+    });
+
+    expect(match("/v1/m/deepseek~deepseek-v4.1-flash-1214:tee")).toBe(tee);
+    expect(match("/v1/m/deepseek~deepseek-v4.1-flash-1214:batch")).toBe(batch);
+  });
+
+  it("specific exact route beats an explicit catch-all wildcard, catch-all still catches the rest", () => {
+    const users = { accepts: [] as never[], description: "users route" };
+    const catchAll = { accepts: [] as never[], description: "catch-all route" };
+
+    for (const routes of [
+      { "GET /api/*": catchAll, "GET /api/users": users },
+      { "GET /api/users": users, "GET /api/*": catchAll },
+    ]) {
+      const match = probe(routes);
+      expect(match("/api/users", "GET")).toBe(users);
+      expect(match("/api/other", "GET")).toBe(catchAll);
+    }
+  });
+
+  it("intentional :param routes still match dynamic segment values", () => {
+    const byId = { accepts: [] as never[], description: "user by id" };
+    const match = probe({ "GET /api/users/:id": byId });
+
+    expect(match("/api/users/123", "GET")).toBe(byId);
+    expect(match("/api/users/abc", "GET")).toBe(byId);
+    expect(match("/api/users", "GET")).toBeUndefined();
+  });
+
+  it("exact route beats its own trailing-wildcard extension", () => {
+    const exact = { accepts: [] as never[], description: "exact route" };
+    const wild = { accepts: [] as never[], description: "wildcard route" };
+
+    for (const routes of [
+      { "GET /a/b": exact, "GET /a/b/*": wild },
+      { "GET /a/b/*": wild, "GET /a/b": exact },
+    ]) {
+      const match = probe(routes);
+      expect(match("/a/b", "GET")).toBe(exact);
+      expect(match("/a/b/c", "GET")).toBe(wild);
+    }
+  });
+
+  it("matches an exact route in any letter case, like the wildcard match", () => {
+    const premium = { accepts: [] as never[], description: "premium route" };
+    const catchAll = { accepts: [] as never[], description: "catch-all route" };
+    const match = probe({ "GET /api/*": catchAll, "GET /api/premium": premium });
+
+    expect(match("/api/Premium", "GET")).toBe(premium);
+  });
+
+  it("does not match paths nobody registered", () => {
+    const match = probe({
+      "POST /v1/m/openai~gpt-4.1:batch": { accepts: [] as never[], description: "batch" },
+    });
+    expect(match("/v1/m/openai~gpt-4.2-nano")).toBeUndefined();
   });
 });
