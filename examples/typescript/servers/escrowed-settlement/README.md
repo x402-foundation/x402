@@ -4,9 +4,11 @@ Reference server for the `escrowed-settlement` extension
 ([spec](../../../specs/extensions/escrowed-settlement.md)), Timotheia binding.
 
 The server advertises an external escrow agreement in its `402` challenge
-(a valid v2 `PaymentRequired`: `resource`, `exact` + `escrowed-settlement`
-entries in `accepts`, per-order `nonce` in the extension `info`). The client
-funds the agreement (funds lock in the escrow contract, never with this
+(a valid v2 `PaymentRequired`: `resource` and a single
+`escrowed-settlement` entry in `accepts` — escrow-only, `required: true`,
+no `exact` entry this example cannot settle — per-order `nonce` in the
+extension `info`).
+The client funds the agreement (funds lock in the escrow contract, never with this
 server) and retries with a valid v2 `PaymentPayload` (`accepted` = the
 escrow entry, `payload: {}`, full `info` echo). The server claims the
 `agreementId` atomically, verifies the agreement state itself — funded,

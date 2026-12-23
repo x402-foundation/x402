@@ -6,9 +6,11 @@
 //
 // Flow:
 //   1. GET /premium without payment proof
-//      -> 402, a valid core v2 PaymentRequired: `resource`, an `exact`
-//         entry and an `escrowed-settlement` entry in `accepts` (both with
-//         `maxTimeoutSeconds`), plus the extension advertising a Timotheia
+//      -> 402, a valid core v2 PaymentRequired: `resource` and a single
+//         `escrowed-settlement` entry in `accepts` (with
+//         `maxTimeoutSeconds`; escrow-only, `required: true` — this example
+//         has no immediate settle path, so it advertises no `exact` entry),
+//         plus the extension advertising a Timotheia
 //         agreement the client must fund and a per-order `nonce`.
 //   2. Client funds the agreement (see the client example), then retries
 //      with a valid v2 PaymentPayload in the PAYMENT-SIGNATURE header
@@ -39,7 +41,10 @@ const OFFER = {
   amount: "5000000", // 5 USDC, smallest unit
   payTo: process.env.PAY_TO ?? "0x1111111111111111111111111111111111111111",
   escrowContract: "0x09B8a527bb6a9f1bee5f5334acd849011e9067bF",
-  conditions: [{ type: "optimistic", windowSeconds: 86400 }],
+  conditions: [{ type: "optimistic", windowSeconds: 86400 }] as Array<{
+    type: string;
+    windowSeconds?: number;
+  }>,
   // Set AGREEMENT_EXPIRES_AT (unix seconds) to advertise + enforce expiry.
   expiresAt: process.env.AGREEMENT_EXPIRES_AT
     ? Number(process.env.AGREEMENT_EXPIRES_AT)
@@ -101,7 +106,7 @@ function escrowEntry() {
 
 function advertisedInfo(nonce: string) {
   return {
-    required: false,
+    required: true,
     provider: OFFER.provider,
     agreementId: OFFER.agreementId,
     nonce,
@@ -127,17 +132,8 @@ function challenge(host: string | undefined, error?: string) {
       description: "Premium content, escrowed settlement",
       mimeType: "application/json",
     },
-    accepts: [
-      {
-        scheme: "exact",
-        network: OFFER.network,
-        amount: OFFER.amount,
-        asset: OFFER.asset,
-        payTo: OFFER.payTo,
-        maxTimeoutSeconds: 60,
-      },
-      escrowEntry(),
-    ],
+    // Escrow-only: advertise only the entry this server can settle.
+    accepts: [escrowEntry()],
     extensions: {
       "escrowed-settlement": { info: advertisedInfo(nonce), schema },
     },
@@ -167,6 +163,9 @@ function conditionsMatch(agreement: any): boolean {
   return OFFER.conditions.every(want =>
     list.some((got: any) => {
       if (!got || got.type !== want.type) return false;
+      // Window-less conditions (arbiter, panel, ...) match on type alone,
+      // mirroring the client helper.
+      if (want.windowSeconds === undefined) return true;
       const window = Number(
         got.windowSeconds ?? got.vetoWindowSeconds ?? NaN,
       );
@@ -197,7 +196,7 @@ async function verifyEscrow(payload: any): Promise<VerifyResult> {
   const echo = payload?.extensions?.["escrowed-settlement"]?.info;
   if (
     !echo ||
-    echo.required !== false ||
+    echo.required !== true ||
     echo.provider !== OFFER.provider ||
     echo.agreementId !== OFFER.agreementId ||
     echo.network !== OFFER.network ||

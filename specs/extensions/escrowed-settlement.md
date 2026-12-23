@@ -61,14 +61,6 @@ the agreement the client must fund; `schema` is the JSON Schema for `info`.
   },
   "accepts": [
     {
-      "scheme": "exact",
-      "network": "eip155:8453",
-      "amount": "5000000",
-      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-      "payTo": "0x1111111111111111111111111111111111111111",
-      "maxTimeoutSeconds": 60
-    },
-    {
       "scheme": "escrowed-settlement",
       "network": "eip155:8453",
       "amount": "5000000",
@@ -81,7 +73,7 @@ the agreement the client must fund; `schema` is the JSON Schema for `info`.
   "extensions": {
     "escrowed-settlement": {
       "info": {
-        "required": false,
+        "required": true,
         "provider": "timotheia",
         "agreementId": "89",
         "nonce": "ord_01J9Z3K7Q8X2M4N6P8R0T2V4W6",
@@ -129,7 +121,9 @@ offer itself is represented as an `accepts` entry with
 `scheme: "escrowed-settlement"` whose `network`, `amount`, `asset`, and
 `payTo` match `info`, and whose `extra` carries `provider` and
 `agreementId`. A server MAY also include ordinary entries (e.g. `exact`) so
-the client can choose immediate or escrowed settlement. When escrow is the
+the client can choose immediate or escrowed settlement — but only entries it
+can actually settle: advertising an `exact` entry that the server then
+rejects strands standard clients that prefer a scheme they support. When escrow is the
 only rail, the server sets `required: true` and `accepts` contains exactly
 one entry — the `escrowed-settlement` entry — and no immediate scheme. That
 is how a generic gateway tells escrow-only from an immediate offer: by the
@@ -194,7 +188,7 @@ delete or overwrite any advertised field.
   "extensions": {
     "escrowed-settlement": {
       "info": {
-        "required": false,
+        "required": true,
         "provider": "timotheia",
         "agreementId": "89",
         "nonce": "ord_01J9Z3K7Q8X2M4N6P8R0T2V4W6",
