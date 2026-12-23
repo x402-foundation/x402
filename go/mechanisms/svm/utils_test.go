@@ -2,6 +2,7 @@ package svm
 
 import (
 	"encoding/base64"
+	"math"
 	"strings"
 	"testing"
 
@@ -227,4 +228,89 @@ func TestDecodeTransactionRejectsUnknownMessageVersions(t *testing.T) {
 
 	_, err = DecodeTransaction(base64.StdEncoding.EncodeToString(raw))
 	require.ErrorContains(t, err, "unsupported message version: 2")
+}
+
+func TestParseAmountRejectsUint64Overflow(t *testing.T) {
+	amount, err := ParseAmount("18446744073709.551615", 6)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(18446744073709551615), amount)
+
+	for _, input := range []string{"18446744073710", "18446744073709.551616"} {
+		_, err := ParseAmount(input, 6)
+		require.ErrorContains(t, err, "overflows uint64", input)
+	}
+
+	// 10^20 does not fit uint64; the float64 scale used to wrap it silently.
+	_, err = ParseAmount("1", 20)
+	require.ErrorContains(t, err, "overflows uint64")
+
+	// Representable amounts with more than 19 decimals still parse.
+	amount, err = ParseAmount("0.00000000000000000001", 20)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), amount)
+
+	_, err = ParseAmount("0.99999999999999999999", 20)
+	require.ErrorContains(t, err, "overflows uint64")
+
+	amount, err = ParseAmount("0.1", 20)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(10_000_000_000_000_000_000), amount)
+
+	_, err = ParseAmount("1", -1)
+	require.ErrorContains(t, err, "invalid decimals")
+}
+
+func TestParseAmountValidatesFullFractionalPart(t *testing.T) {
+	cases := []struct {
+		input    string
+		decimals int
+	}{
+		{"1.000000abc", 6},
+		{"1.12x", 1},
+		{"1.5-", 0},
+		{"0.1 2", 6},
+	}
+	for _, tc := range cases {
+		_, err := ParseAmount(tc.input, tc.decimals)
+		require.ErrorContains(t, err, "invalid decimal part", tc.input)
+	}
+
+	// Valid digits past the token decimals are still truncated.
+	amount, err := ParseAmount("1.1234567", 6)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1_123_456), amount)
+}
+
+func TestParseAmountBoundsDecimals(t *testing.T) {
+	amount, err := ParseAmount("0", maxDecimals)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(0), amount)
+
+	for _, decimals := range []int{maxDecimals + 1, math.MaxInt} {
+		_, err := ParseAmount("0.1", decimals)
+		require.ErrorContains(t, err, "invalid decimals")
+	}
+}
+
+func TestFormatAmountExactPastNineteenDecimals(t *testing.T) {
+	assert.Equal(t, "0.00000000000000000001", FormatAmount(1, 20))
+	assert.Equal(t, "0.1", FormatAmount(10_000_000_000_000_000_000, 20))
+	assert.Equal(t, "0.18446744073709551615", FormatAmount(math.MaxUint64, 20))
+	assert.Equal(t, "18446744073709.551615", FormatAmount(math.MaxUint64, 6))
+	assert.Equal(t, "18446744073709551615", FormatAmount(math.MaxUint64, 0))
+	assert.Equal(t, "1.5", FormatAmount(1_500_000, 6))
+	assert.Equal(t, "0.000001", FormatAmount(1, 6))
+	assert.Equal(t, "0", FormatAmount(0, 20))
+}
+
+func TestParseFormatAmountRoundTrip(t *testing.T) {
+	amounts := []uint64{1, 7, 10, 1_500_000, 123_456_789, math.MaxUint64}
+	for decimals := 0; decimals <= 30; decimals++ {
+		for _, amount := range amounts {
+			formatted := FormatAmount(amount, decimals)
+			parsed, err := ParseAmount(formatted, decimals)
+			require.NoError(t, err, "decimals=%d amount=%d", decimals, amount)
+			assert.Equal(t, amount, parsed, "decimals=%d formatted=%s", decimals, formatted)
+		}
+	}
 }
