@@ -67,7 +67,7 @@ All EIP-712 signatures in this extension use the following domain structure:
 ```javascript
 {
   name: "<artifact-specific name>",
-  version: "1",
+  version: "<schema version>",
   chainId: 1
 }
 ```
@@ -79,8 +79,8 @@ Where `name` is:
 The `chainId` is hardcoded to `1` (Ethereum mainnet) for all EIP-712 signatures in this extension. This is intentional: EIP-712 is used here purely as an off-chain signing format, not for on-chain transaction submission. The payment network is already identified by the `network` field in the payload. Using a constant `chainId` ensures EIP-712 signing works uniformly regardless of the payment network (including non-EVM networks like Solana).
 
 > **Versioning note:** EIP-712 artifacts have two distinct version fields:
-> - **Domain `version`** (string `"1"`): Indicates the EIP-712 schema version. Changing the canonical `types` or `primaryType` requires bumping this version.
-> - **Payload `version`** (integer `1`): Indicates the offer/receipt semantic version. This field is part of the signed payload and travels with the artifact for use outside x402.
+> - **Domain `version`** MUST be `"1"` for offers and v1 receipts, and `"2"` for v2 receipts. Changing the canonical `types` or `primaryType` requires bumping this version.
+> - **Payload `version`** (integer `1` or `2`): Indicates the offer/receipt semantic version. This field is part of the signed payload and travels with the artifact for use outside x402.
 
 **3.2.1 EIP-712 Schema Is Normative and Not Transmitted**
 
@@ -263,7 +263,7 @@ This allows servers to limit how long they commit to specific pricing or terms. 
 
 **5. Receipt**
 
-A receipt is a signed statement returned by the resource server **only on success**, confirming that payment was received and service was delivered.
+A receipt is a signed statement returned by the resource server **only on success**, attesting to the issuer's view of payment and service delivery.
 
 **5.1 Placement**
 
@@ -275,7 +275,7 @@ extensions["offer-receipt"].info.receipt
 
 This placement is the same for both x402 v1 and v2.
 
-See §6.2 and §6.3 for complete examples.
+See §§6.5–6.8 for complete examples.
 
 **5.2 Receipt Payload Fields**
 
@@ -283,7 +283,7 @@ The canonical receipt payload contains the following fields:
 
 | Field         | Type   | Required | Description                                                        |
 | ------------- | ------ | -------- | ------------------------------------------------------------------ |
-| `version`     | number | Yes      | Receipt payload schema version (currently `1`)                     |
+| `version`     | number | Yes      | Receipt payload schema version (`1` or `2`)                        |
 | `network`     | string | Yes      | Blockchain network identifier (CAIP-2 format, e.g., "eip155:8453") |
 | `resourceUrl` | string | Yes      | The paid resource URL                                              |
 | `payer`       | string | Yes      | Payer identifier (commonly a wallet address)                       |
@@ -294,7 +294,21 @@ The receipt is **privacy-minimal** by default and intentionally omits transactio
 
 **Note**: Servers MUST convert v1 network identifiers (e.g., "base-sepolia") to CAIP-2 format (e.g., "eip155:84532") in the receipt payload.
 
-**5.3 EIP-712 Types for Receipt (Normative Schema)**
+**5.2.1 Optional content binding**
+
+Servers MAY issue a v2 receipt to bind their statement to a specific response. A v1 receipt MUST NOT carry any of these fields. A v2 receipt MUST include the first three together. The two optional fields are independent.
+
+| Field                 | Type   | Required | Meaning |
+| --------------------- | ------ | -------- | ------- |
+| `contentHash`         | string | Yes      | Digest of the response defined in §5.6 |
+| `contentHashAlg`      | string | Yes      | `"sha256"` for both digests |
+| `contentHashEncoding` | string | Yes      | `"raw"` or `"jcs"` (§5.6) |
+| `requestHash`         | string | No       | Digest of the original request body (§5.6) |
+| `amount`              | string | No       | Actual settled amount in atomic units as an unsigned decimal integer without leading zeros, except `"0"` |
+
+Digests MUST be `0x` followed by 64 lowercase hexadecimal digits. JWS issuers MUST omit unused optional fields. EIP-712 issuers MUST encode them as `""`. Issuers SHOULD omit request and amount bindings by default. Digests of predictable inputs can disclose information through guessing.
+
+**5.3 EIP-712 Types for Receipt Version 1 (Normative Schema)**
 
 The following `types` and `primaryType` are the canonical EIP-712 schema for receipts. Per §3.2.1, these definitions are used for signing and verification but MUST NOT be transmitted on the wire.
 
@@ -320,6 +334,20 @@ The following `types` and `primaryType` are the canonical EIP-712 schema for rec
 ```
 
 For the optional `transaction` field, implementations MUST set unused fields to empty string `""`. This rule applies only to EIP-712 signing, where fixed schemas require all fields to be present. Verifiers MUST treat empty-string optional fields as equivalent to absence.
+
+**5.3.1 EIP-712 Types for Receipt Version 2**
+
+For payload version `2`, signers and verifiers MUST use domain `{ name: "x402 receipt", version: "2", chainId: 1 }` and primary type `Receipt`. Append the following fields in order to the `Receipt` array in §5.3, retaining every v1 field including `transaction`:
+
+```json
+[
+  { "name": "contentHash", "type": "string" },
+  { "name": "contentHashAlg", "type": "string" },
+  { "name": "contentHashEncoding", "type": "string" },
+  { "name": "requestHash", "type": "string" },
+  { "name": "amount", "type": "string" }
+]
+```
 
 **5.4 Receipt Examples**
 
@@ -368,10 +396,13 @@ For the optional `transaction` field, implementations MUST set unused fields to 
 
 **5.5 Receipt Verification**
 
+Verifiers MUST reject unsupported versions, malformed bindings and v2 fields on a v1 receipt. A verifier requiring a specific binding MUST reject a receipt missing it. The content, request and amount checks in §5.6 apply to both signature formats.
+
 **For EIP-712:**
+
 1. Extract `receipt.payload` and `receipt.signature`
-2. Check `payload.version` to select the appropriate EIP-712 types (currently only version `1` is defined; see §5.3)
-3. Construct the EIP-712 typed data hash using the domain (`name: "x402 receipt"`, `version: "1"`, `chainId: 1`) and the types for the payload version. The `receipt.payload` object MUST be used exactly as transmitted; verifiers MUST NOT reconstruct or infer payload fields from surrounding x402 context.
+2. Select the domain and types by `payload.version` (§3.2 and §§5.3–5.3.1)
+3. Compute the typed data hash using that domain and schema. Verifiers MUST use the transmitted payload and MUST NOT infer fields from surrounding payment context.
 4. Verify the signature and recover the signer address
 5. Confirm the signer is authorized to sign for the service identified by `payload.resourceUrl` (see §4.5.1)
 6. Confirm `issuedAt` is within acceptable verifier policy
@@ -380,7 +411,7 @@ For the optional `transaction` field, implementations MUST set unused fields to 
 **For JWS:**
 1. Parse the JWS compact string from `receipt.signature`
 2. Extract `kid` from the JWS header; extract the payload by base64url-decoding the JWS payload component
-3. Check the payload's `version` to determine how to interpret the remaining fields (currently only version `1` is defined)
+3. Check the payload's `version` to determine how to interpret the remaining fields (versions `1` and `2` are defined)
 4. Obtain the public key: if `jwk` is present in the header, the verifier MAY use it instead of resolving `kid`; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ. Two keys match when, after the resolved key is expressed as a JWK, both have the same JWK thumbprint per [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
 5. Verify the JWS signature over the complete payload
 6. Confirm the key is authorized to sign for the service identified by the payload's `resourceUrl` (see §4.5.1)
@@ -389,6 +420,22 @@ For the optional `transaction` field, implementations MUST set unused fields to 
 
 When verifying a receipt outside the immediate x402 payment session (e.g., for reputation, auditing, or dispute resolution), verifiers SHOULD evaluate signer authorization as of the receipt's `issuedAt` time, not merely at the time of verification. Revocation or removal of a signing key from a mutable authorization source SHOULD be treated as prospective — it prevents future reliance on that key but does not by itself prove the key was unauthorized at `issuedAt`.
 
+
+**5.6 Content, request and amount verification**
+
+To verify content, recompute SHA-256 using the signed `contentHashEncoding` and compare it with `contentHash`. A mismatch MUST fail the content check.
+
+- **HTTP, `raw`** — Use the original response bytes before HTTP content coding, excluding transfer framing. Decode gzip, br or other content codings before checking. Never parse and re-serialize the body. An empty body has a digest. If the bytes are unavailable, the issuer MAY issue a v1 receipt.
+- **JSON, `jcs`** — Use the UTF-8 bytes of the [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonical form of an I-JSON value. Reject duplicate keys, invalid Unicode and non-finite numbers. Encode integers outside the safe integer range as strings. If parsing would lose precision, use `raw` for HTTP or omit content binding.
+- **MCP tool results** — Use `jcs` over an object containing exactly `content`, plus `structuredContent` and `isError` whenever present. Preserve array order and explicit `isError: false`. Exclude top-level `_meta` (which can carry the receipt itself), the JSON-RPC envelope and all other top-level fields.
+
+For example, the canonical bytes for a successful MCP result with an explicit false flag and empty content are the UTF-8 encoding of `{"content":[],"isError":false}`. Omitting the flag gives `{"content":[]}`.
+
+**Request.** When present, `requestHash` covers the HTTP request body bytes as received after transfer framing is removed and before content decoding or parsing. It excludes headers and the URL. Issuers MUST omit it if the original bytes are unavailable. A verifier checking the input MUST hash those same bytes and compare the result. A parsed tool argument object cannot substitute for original HTTP bytes.
+
+**Amount.** Issuers MAY use the settled amount from the settlement response, or the accepted amount for an exact payment. They MUST NOT substitute an authorized maximum for an unknown settled amount. A verifier checking the price MUST compare the amount with the expected settlement in the correct asset and apply the accepted scheme's terms. An amount alone does not identify the asset, payee or complete offer.
+
+A matching digest links an authorized issuer's statement to specific content. It does not establish buyer receipt, acceptance, factual accuracy, independent settlement, reproducibility or refund authority. A payer MAY separately attest to what it received by citing the body digest and the SHA-256 digest of the compact JWS or the canonical JSON of `{format, payload, signature}` for EIP-712. Such an attestation is outside this extension.
 
 **6. Protocol Integration Examples**
 
@@ -858,11 +905,11 @@ This extension defines signed offers and signed receipts that can be carried alo
 
 - **Attestation-backed discovery and trust for paid endpoints**: Signed offers and receipts can be embedded as evidence in attestations (e.g., user reviews). Those attestations can support discovery, filtering, and reputation scoring for paid API/service endpoints — an area that typically lacks the trust provided by user reviews in app stores and ecommerce sites.
 
-- **Auditability and dispute/feedback evidence**: Signed artifacts provide verifiable evidence of what terms were presented and, when applicable, that service was delivered. This supports auditing, customer support, and dispute workflows, including scenarios involving automated purchasers (agents) and enterprise procurement.
+- **Auditability and dispute/feedback evidence**: Signed artifacts provide verifiable evidence of the terms presented and any response digest signed by the issuer. This supports auditing, customer support, and dispute workflows, including scenarios involving automated purchasers (agents) and enterprise procurement.
 
-- **Agent-to-agent commerce**: Autonomous agents making purchasing decisions need machine-verifiable proof of terms and delivery. Signed offers let an agent's principal (human or system) audit what deals the agent accepted; receipts prove the agent received the promised service.
+- **Agent-to-agent commerce**: Autonomous agents making purchasing decisions need machine-verifiable proof of terms and delivery. Signed offers let a principal audit the proposed terms. The agent can check retained results against v2 receipts.
 
-- **Why offers matter even without receipts**: A signed offer can be used as evidence even when no receipt is available (e.g., the user did not complete payment, the service did not return a receipt, or the user wants to provide feedback about pricing/terms). Offers prove the server's stated terms at a point in time; receipts prove successful service delivery.
+- **Why offers matter even without receipts**: A signed offer can be used as evidence even when no receipt is available (e.g., the user did not complete payment, the service did not return a receipt, or the user wants to provide feedback about pricing/terms). Offers record the server's stated terms at a point in time.
 
 **9. Integration with Proof Systems**
 
@@ -873,7 +920,7 @@ The `offer` and `receipt` objects defined in this extension are designed to be u
 - Implementations MUST ensure canonicalization rules are applied consistently (JCS for JWS payloads, EIP-712 rules for EIP-712).
 - Servers MUST NOT include the `signature` field in the payload being signed to avoid circularity.
 - Servers should consider replay implications of long-lived signed offers; including `validUntil` can reduce risk.
-- Receipts and offers are transferable artifacts; possession of a valid server signature is sufficient for verification. Transport-layer security (HTTPS) is essential.
+- Receipts and offers are transferable artifacts; verifiers MUST check signer authorization (§4.5.1) before relying on them. Transport-layer security (HTTPS) is essential.
 
 **11. Privacy Considerations**
 

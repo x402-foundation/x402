@@ -124,6 +124,7 @@ export interface ToolResult {
 
 interface MCPPaymentTransportContext {
   toolName: string;
+  resourceUrl: string;
   arguments: Record<string, unknown>;
   meta?: Record<string, unknown>;
   result?: ToolResult | WrappedToolResult;
@@ -297,6 +298,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
   };
   const transportContext: MCPPaymentTransportContext = {
     toolName,
+    resourceUrl: createToolResourceUrl(toolName, config.resource?.url),
     arguments: args,
     meta: _meta,
   };

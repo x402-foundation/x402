@@ -4,7 +4,7 @@
  * Based on: x402/specs/extensions/extension-offer-and-receipt.md (v1.0)
  *
  * Offers prove payment requirements originated from a resource server.
- * Receipts prove service was delivered after payment.
+ * Receipts attest to the issuer's statement after payment.
  */
 
 import type { JWK } from "jose";
@@ -18,6 +18,15 @@ export const OFFER_RECEIPT = "offer-receipt";
  * Supported signature formats (§3.1)
  */
 export type SignatureFormat = "jws" | "eip712";
+
+/**
+ * Response-body hash encoding for delivery binding (§5.6)
+ *
+ * - "raw": hash of the identity-encoded body bytes, before HTTP Content-Encoding
+ * - "jcs": hash of the RFC 8785 (JCS) canonical form, reproducible from parsed
+ *   data in any language even after the raw bytes are re-serialized
+ */
+export type ResponseHashEncoding = "raw" | "jcs";
 
 // ============================================================================
 // Low-Level Signer Interfaces
@@ -132,7 +141,7 @@ export type SignedOffer = JWSSignedOffer | EIP712SignedOffer;
  * Optional: transaction (for verifiability over privacy)
  */
 export interface ReceiptPayload {
-  /** Receipt payload schema version (currently 1) */
+  /** Receipt payload schema version (1 or 2) */
   version: number;
   /** Blockchain network identifier (CAIP-2 format, e.g., "eip155:8453") */
   network: string;
@@ -144,6 +153,16 @@ export interface ReceiptPayload {
   issuedAt: number;
   /** Blockchain transaction hash (optional - for verifiability over privacy) */
   transaction: string;
+  /** SHA-256 digest of the response (§5.6), required for v2. */
+  contentHash?: string;
+  /** Digest algorithm for both v2 hashes. */
+  contentHashAlg?: "sha256";
+  /** Encoding of the response before hashing. */
+  contentHashEncoding?: ResponseHashEncoding;
+  /** Digest of original request bytes, when available. */
+  requestHash?: string;
+  /** Settled atomic units, independent of the authorized maximum. */
+  amount?: string;
 }
 
 /**
@@ -182,6 +201,13 @@ export type SignedReceipt = JWSSignedReceipt | EIP712SignedReceipt;
 export interface OfferReceiptDeclaration {
   /** Include transaction hash in receipt (default: false for privacy). Set to true for verifiability. */
   includeTxHash?: boolean;
+  /**
+   * Bind a hash of the delivered response body into the receipt (default: false,
+   * §5.6). Requires response bytes or a successful MCP tool result.
+   */
+  includeResponseDigest?: boolean;
+  /** Include the settled amount in v2 receipts when known (default: false). */
+  includeAmount?: boolean;
   /** Offer validity duration in seconds. Default: 300 (see x402ResourceServer.ts) */
   offerValiditySeconds?: number;
 }
@@ -224,6 +250,7 @@ export interface OfferReceiptIssuer {
     payer: string,
     network: string,
     transaction?: string,
+    response?: ResponseDigestInput,
   ): Promise<SignedReceipt>;
 }
 
@@ -307,4 +334,31 @@ export interface ReceiptInput {
   network: string;
   /** The transaction hash (optional, for verifiability) */
   transaction?: string;
+  /**
+   * Bind the delivered response body to the receipt (proof-of-delivery, §5.6).
+   * When provided, the receipt uses version 2.
+   */
+  response?: ResponseDigestInput;
+}
+
+/**
+ * Input describing the delivered response to bind into a receipt (§5.6).
+ */
+export interface ResponseDigestInput {
+  /**
+   * The delivered response body. A string or Uint8Array is hashed as-is for
+   * encoding "raw", before HTTP Content-Encoding. Objects/arrays are rejected.
+   * A parsed I-JSON value is canonicalized (JCS) for
+   * encoding "jcs"; large integers must be represented as JSON strings.
+   */
+  body: string | Uint8Array | Record<string, unknown> | unknown[] | number | boolean | null;
+  /**
+   * How to hash `body`. Defaults to "jcs" for JSON values (object/array) and
+   * "raw" for strings/bytes.
+   */
+  encoding?: ResponseHashEncoding;
+  /** Original HTTP request bytes before content decoding or parsing. */
+  requestBody?: Uint8Array;
+  /** Settled amount in atomic units, if disclosed. */
+  amount?: string;
 }

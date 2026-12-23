@@ -12,11 +12,19 @@
  */
 
 import * as jose from "jose";
-import { hashTypedData, recoverTypedDataAddress, type Hex, type TypedDataDomain } from "viem";
+import {
+  bytesToHex,
+  hashTypedData,
+  recoverTypedDataAddress,
+  type Hex,
+  type TypedDataDomain,
+} from "viem";
 import type {
   JWSSigner,
   OfferPayload,
   ReceiptPayload,
+  ResponseHashEncoding,
+  ResponseDigestInput,
   SignedOffer,
   SignedReceipt,
   OfferInput,
@@ -175,7 +183,7 @@ function serializeObject(obj: Record<string, unknown>): string {
 export async function hashCanonical(obj: unknown): Promise<Uint8Array> {
   const canonical = canonicalize(obj);
   const data = new TextEncoder().encode(canonical);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", new Uint8Array(data));
   return new Uint8Array(hashBuffer);
 }
 
@@ -264,10 +272,12 @@ export function createOfferDomain(): TypedDataDomain {
 /**
  * Create EIP-712 domain for receipt signing
  *
+ * @param version - Receipt payload version
  * @returns The EIP-712 domain object
  */
-export function createReceiptDomain(): TypedDataDomain {
-  return { name: "x402 receipt", version: "1", chainId: 1 };
+export function createReceiptDomain(version = 1): TypedDataDomain {
+  if (version !== 1 && version !== 2) throw new Error("Unsupported receipt version");
+  return { name: "x402 receipt", version: String(version), chainId: 1 };
 }
 
 /**
@@ -287,7 +297,7 @@ export const OFFER_TYPES = {
 };
 
 /**
- * EIP-712 types for Receipt (§5.3)
+ * EIP-712 types for Receipt payload version 1 (§5.3)
  */
 export const RECEIPT_TYPES = {
   Receipt: [
@@ -299,6 +309,158 @@ export const RECEIPT_TYPES = {
     { name: "transaction", type: "string" },
   ],
 };
+
+/**
+ * EIP-712 types for Receipt payload version 2 (§5.3)
+ *
+ * Adds the optional delivery-binding fields. Unused fields are the empty
+ * string, mirroring the `transaction` convention (§5.3).
+ */
+export const RECEIPT_TYPES_V2 = {
+  Receipt: [
+    ...RECEIPT_TYPES.Receipt,
+    { name: "contentHash", type: "string" },
+    { name: "contentHashAlg", type: "string" },
+    { name: "contentHashEncoding", type: "string" },
+    { name: "requestHash", type: "string" },
+    { name: "amount", type: "string" },
+  ],
+};
+
+/**
+ * Select the canonical EIP-712 Receipt types for a payload version (§5.5).
+ *
+ * @param version - The receipt payload version
+ * @returns The EIP-712 types for that version
+ */
+export function receiptTypesForVersion(version: number): typeof RECEIPT_TYPES {
+  if (version === 1) return RECEIPT_TYPES;
+  if (version === 2) return RECEIPT_TYPES_V2;
+  throw new Error("Unsupported receipt version");
+}
+
+// ============================================================================
+// Response Digest (Delivery Binding, §5.6)
+// ============================================================================
+
+/**
+ * Compute the SHA-256 of some bytes as a 0x-prefixed hex string.
+ *
+ * @param data - The bytes to hash
+ * @returns The 0x-prefixed lowercase hex digest
+ */
+async function sha256Hex(data: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(data));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+/**
+ * Hash a delivered response body for a delivery receipt (§5.6).
+ *
+ * - "raw" hashes the exact bytes (strings are UTF-8 encoded).
+ * - "jcs" hashes the RFC 8785 canonical form of a JSON value, so the receipt
+ *   stays verifiable even after the raw bytes are parsed and re-serialized.
+ *
+ * @param body - The response body (string/bytes for "raw", JSON value for "jcs")
+ * @param encoding - The hash encoding; defaults to "jcs" for JSON values, else "raw"
+ * @returns The 0x-prefixed sha256 digest and the encoding actually used
+ */
+export async function hashResponseBody(
+  body: ResponseDigestInput["body"],
+  encoding?: ResponseHashEncoding,
+): Promise<{ hash: string; encoding: ResponseHashEncoding }> {
+  const isBytes = body instanceof Uint8Array;
+  const isString = typeof body === "string";
+  const enc: ResponseHashEncoding = encoding ?? (isBytes || isString ? "raw" : "jcs");
+  if (enc !== "raw" && enc !== "jcs") {
+    throw new TypeError("Unsupported response hash encoding");
+  }
+
+  let bytes: Uint8Array;
+  if (enc === "jcs") {
+    assertJsonValue(body);
+    bytes = getCanonicalBytes(body);
+  } else if (isBytes) {
+    bytes = body;
+  } else if (isString) {
+    bytes = new TextEncoder().encode(body);
+  } else {
+    throw new TypeError("raw response hashing requires a string or Uint8Array");
+  }
+  return { hash: await sha256Hex(bytes), encoding: enc };
+}
+
+/**
+ * Reject values that JSON serialization could omit, coerce or silently round.
+ *
+ * @param value - Parsed response data
+ */
+function assertJsonValue(value: unknown): void {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return;
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      throw new TypeError("Represent large response integers as JSON strings, or use raw bytes");
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) assertJsonValue(item);
+    return;
+  }
+  if (
+    typeof value === "object" &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+  ) {
+    for (const item of Object.values(value)) assertJsonValue(item);
+    return;
+  }
+  throw new TypeError("JCS response hashing requires parsed JSON values");
+}
+
+const digestPattern = /^0x[0-9a-f]{64}$/;
+const amountPattern = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * Check the signed field set before interpreting optional bindings (§5.2.1).
+ *
+ * @param payload - Receipt to validate
+ * @param format - Optional fields use empty strings only in EIP-712
+ */
+function validateReceiptBindings(
+  payload: Omit<ReceiptPayload, "transaction">,
+  format: "jws" | "eip712",
+): void {
+  if (payload.version === 1) {
+    if (
+      ["contentHash", "contentHashAlg", "contentHashEncoding", "requestHash", "amount"].some(
+        key => key in payload,
+      )
+    ) {
+      throw new Error("Unexpected v2 fields on v1 receipt");
+    }
+    return;
+  }
+  if (payload.version !== 2) throw new Error("Unsupported receipt version");
+  const { contentHash, contentHashAlg, contentHashEncoding, requestHash, amount } = payload;
+  if (
+    typeof contentHash !== "string" ||
+    !digestPattern.test(contentHash) ||
+    contentHashAlg !== "sha256" ||
+    (contentHashEncoding !== "raw" && contentHashEncoding !== "jcs")
+  ) {
+    throw new Error("Invalid receipt content binding");
+  }
+  const absent = format === "jws" ? undefined : "";
+  if (
+    requestHash !== absent &&
+    (typeof requestHash !== "string" || !digestPattern.test(requestHash))
+  ) {
+    throw new Error("Invalid receipt request hash");
+  }
+  if (amount !== absent && (typeof amount !== "string" || !amountPattern.test(amount))) {
+    throw new Error("Invalid receipt amount");
+  }
+}
 
 // ============================================================================
 // EIP-712 Payload Preparation
@@ -338,15 +500,9 @@ export function prepareOfferForEIP712(payload: OfferPayload): {
  * @param payload - The receipt payload
  * @returns The prepared message object for EIP-712
  */
-export function prepareReceiptForEIP712(payload: ReceiptPayload): {
-  version: bigint;
-  network: string;
-  resourceUrl: string;
-  payer: string;
-  issuedAt: bigint;
-  transaction: string;
-} {
-  return {
+export function prepareReceiptForEIP712(payload: ReceiptPayload) {
+  validateReceiptBindings(payload, "eip712");
+  const message = {
     version: BigInt(payload.version),
     network: payload.network,
     resourceUrl: payload.resourceUrl,
@@ -354,6 +510,9 @@ export function prepareReceiptForEIP712(payload: ReceiptPayload): {
     issuedAt: BigInt(payload.issuedAt),
     transaction: payload.transaction,
   };
+  if (payload.version === 1) return message;
+  const { contentHash, contentHashAlg, contentHashEncoding, requestHash, amount } = payload;
+  return { ...message, contentHash, contentHashAlg, contentHashEncoding, requestHash, amount };
 }
 
 // ============================================================================
@@ -376,18 +535,28 @@ export function hashOfferTypedData(payload: OfferPayload): Hex {
 }
 
 /**
+ * Use one version selection for hashing, signing and signer recovery.
+ *
+ * @param payload - Receipt fields exactly as signed
+ * @returns EIP-712 typed data for the receipt version
+ */
+function receiptTypedData(payload: ReceiptPayload) {
+  return {
+    domain: createReceiptDomain(payload.version),
+    types: receiptTypesForVersion(payload.version),
+    primaryType: "Receipt" as const,
+    message: prepareReceiptForEIP712(payload),
+  };
+}
+
+/**
  * Hash receipt typed data for EIP-712
  *
  * @param payload - The receipt payload
  * @returns The EIP-712 hash
  */
 export function hashReceiptTypedData(payload: ReceiptPayload): Hex {
-  return hashTypedData({
-    domain: createReceiptDomain(),
-    types: RECEIPT_TYPES,
-    primaryType: "Receipt",
-    message: prepareReceiptForEIP712(payload),
-  });
+  return hashTypedData(receiptTypedData(payload));
 }
 
 // ============================================================================
@@ -434,12 +603,7 @@ export async function signReceiptEIP712(
   payload: ReceiptPayload,
   signTypedData: SignTypedDataFn,
 ): Promise<Hex> {
-  return signTypedData({
-    domain: createReceiptDomain(),
-    types: RECEIPT_TYPES,
-    primaryType: "Receipt",
-    message: prepareReceiptForEIP712(payload) as unknown as Record<string, unknown>,
-  });
+  return signTypedData(receiptTypedData(payload));
 }
 
 // ============================================================================
@@ -645,16 +809,13 @@ export function extractOfferPayload(offer: SignedOffer): OfferPayload {
 // ============================================================================
 
 /**
- * Create a receipt payload for EIP-712 (requires all fields per spec §5.3)
+ * Build the common receipt fields. EIP-712 requires placeholders for optional strings.
  *
- * Per spec: "implementations MUST set unused fields to empty string"
- * for EIP-712 signing where fixed schemas require all fields.
- *
- * @param input - The receipt input parameters
- * @returns The receipt payload with all fields
+ * @param input - Receipt data from the issuer
+ * @returns A v1 receipt unless the issuer supplied response content
  */
-function createReceiptPayloadForEIP712(input: ReceiptInput): ReceiptPayload {
-  return {
+async function createReceiptPayload(input: ReceiptInput): Promise<ReceiptPayload> {
+  const payload: ReceiptPayload = {
     version: EXTENSION_VERSION,
     network: input.network,
     resourceUrl: input.resourceUrl,
@@ -662,31 +823,25 @@ function createReceiptPayloadForEIP712(input: ReceiptInput): ReceiptPayload {
     issuedAt: Math.floor(Date.now() / 1000),
     transaction: input.transaction ?? "",
   };
-}
+  if (!input.response) return payload;
 
-/**
- * Create a receipt payload for JWS (omits optional fields when not provided)
- *
- * Per spec §5.2: transaction is optional and should be omitted in JWS
- * when not provided (privacy-minimal by default).
- *
- * @param input - The receipt input parameters
- * @returns The receipt payload with optional fields omitted if not provided
- */
-function createReceiptPayloadForJWS(
-  input: ReceiptInput,
-): Omit<ReceiptPayload, "transaction"> & { transaction?: string } {
-  const payload: Omit<ReceiptPayload, "transaction"> & { transaction?: string } = {
-    version: EXTENSION_VERSION,
-    network: input.network,
-    resourceUrl: input.resourceUrl,
-    payer: input.payer,
-    issuedAt: Math.floor(Date.now() / 1000),
-  };
-  if (input.transaction) {
-    payload.transaction = input.transaction;
+  const { body, encoding, requestBody, amount } = input.response;
+  if (requestBody !== undefined && !(requestBody instanceof Uint8Array)) {
+    throw new TypeError("Request binding requires original bytes");
   }
-  return payload;
+  const [content, requestHash] = await Promise.all([
+    hashResponseBody(body, encoding),
+    requestBody === undefined ? "" : sha256Hex(requestBody),
+  ]);
+  return {
+    ...payload,
+    version: 2,
+    contentHash: content.hash,
+    contentHashAlg: "sha256",
+    contentHashEncoding: content.encoding,
+    requestHash,
+    amount: amount ?? "",
+  };
 }
 
 /**
@@ -700,7 +855,14 @@ export async function createReceiptJWS(
   input: ReceiptInput,
   signer: JWSSigner,
 ): Promise<JWSSignedReceipt> {
-  const payload = createReceiptPayloadForJWS(input);
+  const { transaction, requestHash, amount, ...fields } = await createReceiptPayload(input);
+  const payload = {
+    ...fields,
+    ...(transaction && { transaction }),
+    ...(requestHash && { requestHash }),
+    ...(amount && { amount }),
+  };
+  validateReceiptBindings(payload, "jws");
   const jws = await createJWS(payload, signer);
   return { format: "jws", signature: jws };
 }
@@ -716,7 +878,7 @@ export async function createReceiptEIP712(
   input: ReceiptInput,
   signTypedData: SignTypedDataFn,
 ): Promise<EIP712SignedReceipt> {
-  const payload = createReceiptPayloadForEIP712(input);
+  const payload = await createReceiptPayload(input);
   const signature = await signReceiptEIP712(payload, signTypedData);
   return { format: "eip712", payload, signature };
 }
@@ -799,10 +961,7 @@ export async function verifyReceiptSignatureEIP712(
   }
 
   const signer = await recoverTypedDataAddress({
-    domain: createReceiptDomain(),
-    types: RECEIPT_TYPES,
-    primaryType: "Receipt",
-    message: prepareReceiptForEIP712(receipt.payload),
+    ...receiptTypedData(receipt.payload),
     signature: receipt.signature as Hex,
   });
 
@@ -862,6 +1021,7 @@ export async function verifyReceiptSignatureJWS(
     throw new Error(`Expected jws format, got ${receipt.format}`);
   }
   const { payload } = await verifyJWS<ReceiptPayload>(receipt.signature, publicKey, false);
+  validateReceiptBindings(payload, "jws");
   return payload;
 }
 
@@ -898,7 +1058,9 @@ export async function verifyReceiptSignatureJWSWithHeaderJwk(
   if (receipt.format !== "jws") {
     throw new Error(`Expected jws format, got ${receipt.format}`);
   }
-  return verifyJWS<ReceiptPayload>(receipt.signature, undefined, true);
+  const result = await verifyJWS<ReceiptPayload>(receipt.signature, undefined, true);
+  validateReceiptBindings(result.payload, "jws");
+  return result;
 }
 
 /**

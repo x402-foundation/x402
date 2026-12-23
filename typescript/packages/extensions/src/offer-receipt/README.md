@@ -32,15 +32,15 @@ Enables signed offers and receipts for the x402 payment protocol (v1.0).
 
 The **Offer** is signed by the resource server and included in the 402 response. Each `accepts[]` entry has a corresponding signed offer, proving those specific payment requirements are authentic.
 
-The **Receipt** is signed by the resource server after successful payment and included in the success response. It proves service was delivered.
+The **Receipt** is signed by the resource server after successful payment and included in the success response. It records the issuer's statement. A client can check response content when the server includes a v2 digest.
 
 ## Why Receipts?
 
-Receipts are **portable proofs of paid service**. They enable:
+Receipts support the following uses.
 
 - **Verified user reviews**: Like a "Verified Purchase" badge
-- **Audit trails**: Cryptographic proof of service delivery
-- **Dispute resolution**: Evidence that service was delivered after payment
+- **Audit trails**: A signed record of the response digest when enabled
+- **Dispute resolution**: A way to compare retained content with a signed digest
 - **Agent memory**: AI agents can prove past interactions with services
 
 ## Why Offers?
@@ -85,6 +85,21 @@ const routes = {
   }
 };
 ```
+
+### Optional content binding
+
+By default, the server issues version 1 receipts. For a route that settles after the handler, enable version 2 with the following declaration.
+
+```typescript
+declareOfferReceiptExtension({ includeResponseDigest: true, includeAmount: true });
+```
+
+- HTTP uses the original response bytes. Missing or already compressed bytes give a v1 receipt. An empty body is a valid v2 input.
+- For an optional request digest, supply `createOfferReceiptExtension(issuer, request => capturedBytes.get(request.adapter))`, where your application keeps original request bytes in a per-request map. Return `undefined` when unavailable. Never reconstruct bytes from parsed JSON.
+- MCP hashes the canonical JSON of `content`, `structuredContent` when present, and `isError` when present, including `false`. Exclude top-level `_meta` and other fields. Preserve exact integers as strings before the handler returns.
+- `includeAmount` is optional and defaults to false. Only the settled amount or the accepted exact price can be included. An unknown amount stays unbound.
+
+After checking the signature and the signer's authority, require the bindings your application needs. For HTTP bytes, compare `(await hashResponseBody(bytes, "raw")).hash` with the signed `contentHash` for `raw` responses. For `jcs`, pass the parsed I-JSON value to `hashResponseBody(value, "jcs")`. Check `requestHash` against the original request bytes and `amount` against the expected settlement separately. A matching digest does not establish buyer acceptance or independent settlement.
 
 ### Signature Formats
 
@@ -143,7 +158,7 @@ const response = await fetchWithPay(url);
 const receipt = extractReceiptFromResponse(response);
 
 // Match receipt to captured offer using receipt payload fields
-// (receipt contains network, amount, etc. to identify which offer was accepted)
+// Check any disclosed amount separately against the expected settlement.
 ```
 
 ### Raw Flow
@@ -163,7 +178,7 @@ We may add a `wrapFetchWithPaymentExtended` wrapper that selects payment options
 
 ## Using Receipts as Proofs
 
-Signed receipts serve as cryptographic proofs of commercial transactions. These proofs can be submitted to downstream trust and reputation platforms:
+A signed receipt can be submitted to downstream trust and reputation platforms.
 
 - **[OMATrust](https://github.com/oma3dao/omatrust-docs)** - Decentralized reputation system for verified user reviews and service attestations
 - **[PEAC Protocol](https://github.com/peacprotocol/peac)** - Payment Evidence and Attestation Chain for commercial transaction proofs
