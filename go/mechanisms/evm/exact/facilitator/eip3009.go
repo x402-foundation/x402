@@ -273,7 +273,23 @@ func (f *ExactEvmScheme) settleEIP3009(
 
 	txHash, err := ExecuteTransferWithAuthorization(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix)
 	if err != nil {
-		return nil, x402.NewSettleError(parseEIP3009TransferError(err), verifyResp.Payer, network, "", err.Error())
+		reason := parseEIP3009TransferError(err)
+		switch {
+		// Ambiguous broadcast failures also report a short relayer native balance.
+		// Failures that already have a specific reason skip the extra reads.
+		case (reason == ErrInvalidSignature || reason == ErrFailedToExecuteTransfer) &&
+			facilitatorCannotCoverTransferGas(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix):
+			reason = ErrFacilitatorInsufficientBalance
+		// The token reports an ERC-1271 isValidSignature call that ran out of gas as an invalid
+		// signature. Gas estimation for the broadcast can be capped below what the payer's check
+		// needs, while an eth_call is not. If the same transfer still simulates, the signature is
+		// valid and the failure belongs to the transaction.
+		case reason == ErrInvalidSignature:
+			if simulated, _ := SimulateEIP3009Transfer(ctx, f.signer, tokenAddress, parsedAuthorization, sigData); simulated {
+				reason = ErrTransactionFailed
+			}
+		}
+		return nil, x402.NewSettleError(reason, verifyResp.Payer, network, "", err.Error())
 	}
 
 	return f.awaitEIP3009Settlement(ctx, evmPayload.Signature, tokenAddress, parsedAuthorization, network, verifyResp.Payer, txHash)

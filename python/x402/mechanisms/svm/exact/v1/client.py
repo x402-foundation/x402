@@ -57,6 +57,7 @@ class ExactSvmSchemeV1:
         signer: ClientSvmSigner,
         rpc_url: str | None = None,
         transaction_versions: Sequence[int] | None = None,
+        compute_unit_price_micro_lamports: int | None = None,
     ):
         """Create ExactSvmSchemeV1.
 
@@ -66,10 +67,15 @@ class ExactSvmSchemeV1:
             transaction_versions: Transaction message versions this client's
                 signer can build (``0`` and/or ``1``). Defaults to both; the
                 highest version the facilitator also advertises is built.
+            compute_unit_price_micro_lamports: Compute-unit price, in
+                microlamports, of the payments this client builds. ``None``
+                uses 1. ``0`` pays no priority fee. Version 0 payments still
+                include ``SetComputeUnitPrice(0)``.
         """
         self._signer = signer
         self._transaction_versions = normalize_client_transaction_versions(transaction_versions)
         self._custom_rpc_url = rpc_url
+        self._compute_unit_price_micro_lamports = compute_unit_price_micro_lamports
         self._clients: dict[str, SvmRpcClient] = {}
         self._mint_cache: MintMetadataCache = {}
 
@@ -175,6 +181,7 @@ class ExactSvmSchemeV1:
             payer=fee_payer,
             instructions=[transfer_ix, memo_ix],
             recent_blockhash=blockhash,
+            compute_unit_price_micro_lamports=self._compute_unit_price_micro_lamports,
         )
 
         # Partially sign as the token authority; the facilitator fills the

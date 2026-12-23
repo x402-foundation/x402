@@ -519,9 +519,11 @@ func (t *PaymentRoundTripper) dispatchPaymentResponseHooks(
 	build *v2PaymentBuild,
 	resp *http.Response,
 ) (bool, error) {
+	delivered := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
 	prCtx := x402.PaymentResponseContext{
 		PaymentPayload: build.paymentPayload,
 		Requirements:   build.requirements,
+		Delivered:      &delivered,
 	}
 
 	if settleHeader := resp.Header.Get("PAYMENT-RESPONSE"); settleHeader != "" {

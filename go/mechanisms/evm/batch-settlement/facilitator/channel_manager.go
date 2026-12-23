@@ -589,7 +589,7 @@ func (m *FacilitatorChannelManager) Claim(ctx context.Context, opts *Facilitator
 
 	for _, network := range order {
 		group := byNetwork[network]
-		claims := storage.SelectClaimableVouchers(channelBases(group), &storage.SelectClaimableOptions{Now: time.Now().UnixMilli()})
+		claims := storage.SelectClaimableVouchers(channelBases(group), &storage.SelectClaimableOptions{Now: time.Now().UnixMilli(), CapAtBalance: true})
 		if len(claims) == 0 {
 			continue
 		}

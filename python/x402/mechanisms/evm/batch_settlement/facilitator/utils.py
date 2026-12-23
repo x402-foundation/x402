@@ -8,14 +8,13 @@ from typing import Any
 try:
     from eth_account import Account
     from eth_account.messages import encode_typed_data
-    from eth_keys.constants import SECPK1_N
     from eth_utils import to_checksum_address
 except ImportError as e:
     raise ImportError(
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
 
-from .....schemas import PaymentRequirements
+from .....schemas import PaymentRequirements, SettleResponse
 from ...multicall import MulticallCall, multicall
 from ...signer import FacilitatorEvmSigner
 from ...verify import verify_typed_data_strict
@@ -28,6 +27,7 @@ from ..constants import (
 )
 from ..errors import (
     ERR_CHANNEL_ID_MISMATCH,
+    ERR_RECEIPT_LOGS_UNAVAILABLE,
     ERR_RECEIVER_AUTHORIZER_MISMATCH,
     ERR_RECEIVER_MISMATCH,
     ERR_RPC_READ_FAILED,
@@ -37,8 +37,13 @@ from ..errors import (
     ERR_WITHDRAW_DELAY_MISMATCH,
     ERR_WITHDRAW_DELAY_OUT_OF_RANGE,
 )
-from ..types import ChannelConfig, ChannelState
-from ..utils import coerce_bytes32, compute_channel_id, get_batch_settlement_eip712_domain
+from ..types import ChannelConfig, ChannelState, ChannelStateExtra
+from ..utils import (
+    coerce_bytes32,
+    compute_channel_id,
+    get_batch_settlement_eip712_domain,
+    is_contract_recoverable_signature,
+)
 
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 
@@ -80,18 +85,6 @@ def erc3009_authorization_time_invalid_reason(valid_after: int, valid_before: in
     if valid_after > now:
         return ERR_VALID_AFTER_IN_FUTURE
     return None
-
-
-def is_contract_recoverable_signature(signature: bytes) -> bool:
-    """Return whether x402BatchSettlement's OpenZeppelin ECDSA recovery accepts signature.
-
-    It requires 65 bytes, a low s value and v of 27 or 28.
-    """
-    return (
-        len(signature) == 65
-        and int.from_bytes(signature[32:64], "big") <= SECPK1_N // 2
-        and signature[64] in (27, 28)
-    )
 
 
 def _signature_to_bytes(signature: str | bytes) -> bytes:
@@ -199,6 +192,7 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
     """Read onchain channel state via a 3-call multicall."""
     target = to_checksum_address(BATCH_SETTLEMENT_ADDRESS)
     channel_id_bytes = coerce_bytes32(channel_id)
+    read_at = int(time.time() * 1000)
 
     results = multicall(
         signer,
@@ -228,7 +222,7 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
         raise RuntimeError(f"{ERR_RPC_READ_FAILED}: multicall returned failure for {channel_id}")
 
     ch_balance, ch_total_claimed = _unpack_pair(results[0].result)
-    _, wd_initiated_at = _unpack_pair(results[1].result)
+    withdraw_amount, wd_initiated_at = _unpack_pair(results[1].result)
     refund_nonce = results[2].result
 
     return ChannelState(
@@ -236,6 +230,36 @@ def read_channel_state(signer: FacilitatorEvmSigner, channel_id: str) -> Channel
         total_claimed=int(ch_total_claimed),
         withdraw_requested_at=int(wd_initiated_at),
         refund_nonce=int(refund_nonce),
+        withdraw_amount=int(withdraw_amount),
+        read_at=read_at,
+    )
+
+
+def to_channel_state_extra(channel_id: str, state: ChannelState) -> dict[str, Any]:
+    """Serialize channel state into the wire ``channelState`` shape."""
+    return ChannelStateExtra(
+        channel_id=channel_id,
+        balance=str(state.balance),
+        total_claimed=str(state.total_claimed),
+        withdraw_requested_at=state.withdraw_requested_at,
+        refund_nonce=str(state.refund_nonce),
+    ).to_dict()
+
+
+def receipt_logs_unavailable_response(
+    transaction: str, network: str, payer: str | None
+) -> SettleResponse:
+    """Terminal failure for a successful receipt whose ``logs`` field is missing."""
+    return SettleResponse(
+        success=False,
+        error_reason=ERR_RECEIPT_LOGS_UNAVAILABLE,
+        error_message=(
+            "signer returned a receipt without logs; batch settlement requires "
+            "wait_for_transaction_receipt to return receipt logs"
+        ),
+        transaction=transaction,
+        network=network,
+        payer=payer,
     )
 
 
@@ -266,4 +290,6 @@ __all__ = [
     "validate_channel_config",
     "read_channel_state",
     "parse_requirements_amount",
+    "receipt_logs_unavailable_response",
+    "to_channel_state_extra",
 ]

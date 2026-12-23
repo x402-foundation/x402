@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
+import type { PendingSettlementStore } from "@x402/core/facilitator";
 import type { Network } from "@x402/core/types";
 import type { FacilitatorConcordiumSigner, GrpcConfig } from "../../src/signer";
 import type { SignableV1Transaction } from "../../src/types";
@@ -70,7 +72,8 @@ vi.mock("@concordium/web-sdk", async importOriginal => {
 });
 
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
-import { buildBasicAccountSigner } from "@concordium/web-sdk";
+import { buildBasicAccountSigner, RpcError } from "@concordium/web-sdk";
+import { ExactConcordiumScheme } from "../../src/exact/facilitator/scheme";
 import { toConcordiumFacilitatorSigner } from "../../src/signer";
 
 const SPONSOR_ADDRESS = "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW";
@@ -278,7 +281,7 @@ describe("Concordium Signer", () => {
         createGrpcConfig(),
       );
 
-      const info = await signer.waitForFinalization(TX_HASH);
+      const info = await signer.waitForFinalization(TX_HASH, 40);
       expect(info).toEqual({ txHash: TX_HASH, status: "committed", sender: "" });
     });
 
@@ -426,6 +429,223 @@ describe("Concordium Signer", () => {
       await expect(signer.getTokenDecimals("USDR")).resolves.toBe(6);
       expect(mockTokenFromId).toHaveBeenCalled();
       expect(mockTokenBalanceOf).toHaveBeenCalled();
+    });
+
+    function finalizedTransferStatus() {
+      return {
+        status: "finalized",
+        outcome: {
+          summary: {
+            transactionType: "transfer",
+            sender: { address: SENDER_ADDRESS },
+            transfer: {
+              to: { address: SPONSOR_ADDRESS },
+              amount: { microCcd: 1_000_000n },
+            },
+          },
+        },
+      };
+    }
+
+    function transactionNotFound(): RpcError {
+      return new RpcError("transaction not found.", "NOT_FOUND");
+    }
+
+    async function settleTransfer(
+      timeoutMs: number,
+      pendingSettlementStore?: PendingSettlementStore,
+      signedTransaction: SignableV1Transaction = createSampleTx(),
+    ) {
+      const signer = toConcordiumFacilitatorSigner(
+        SPONSOR_ADDRESS,
+        { kind: "signer" } as any,
+        createGrpcConfig(),
+      );
+      const facilitator = new ExactConcordiumScheme({
+        signer,
+        finalizationTimeoutMs: timeoutMs,
+        pendingSettlementStore,
+      });
+      vi.spyOn(facilitator, "verify").mockResolvedValue({
+        isValid: true,
+        payer: SENDER_ADDRESS,
+      });
+
+      return facilitator.settle(
+        {
+          x402Version: 2,
+          accepted: { scheme: "exact", network: CONCORDIUM_TESTNET_CAIP2 } as any,
+          payload: { signedTransaction } as any,
+        },
+        {
+          scheme: "exact",
+          network: CONCORDIUM_TESTNET_CAIP2,
+          amount: "1000000",
+          asset: "CCD",
+          payTo: SPONSOR_ADDRESS,
+          maxTimeoutSeconds: 600,
+          extra: { feePayer: SPONSOR_ADDRESS },
+        },
+      );
+    }
+
+    it("settles when the first status call is NOT_FOUND and a later call is a finalized transfer", async () => {
+      mockGrpcClient.getBlockItemStatus
+        .mockRejectedValueOnce(transactionNotFound())
+        .mockResolvedValue(finalizedTransferStatus());
+
+      const result = await settleTransfer(1_000);
+
+      expect(result).toEqual({
+        success: true,
+        network: CONCORDIUM_TESTNET_CAIP2,
+        transaction: TX_HASH,
+        payer: SENDER_ADDRESS,
+      });
+      expect(mockGrpcClient.waitForTransactionFinalization).not.toHaveBeenCalled();
+    });
+
+    it("returns settlement_pending when NOT_FOUND lasts until the deadline", async () => {
+      vi.useFakeTimers();
+      const deadline = Date.now() + 450;
+      const startedAt: number[] = [];
+      const store = new InMemoryPendingSettlementStore();
+      mockGrpcClient.getBlockItemStatus.mockImplementation(() => {
+        startedAt.push(Date.now());
+        return Promise.reject(transactionNotFound());
+      });
+
+      try {
+        const pending = settleTransfer(450, store);
+        await vi.runAllTimersAsync();
+        const result = await pending;
+
+        expect(result).toMatchObject({
+          success: false,
+          transaction: TX_HASH,
+          payer: SENDER_ADDRESS,
+          errorReason: "settlement_pending",
+        });
+        expect(Object.values(store.entriesSnapshot())).toEqual([TX_HASH]);
+        expect(startedAt.length).toBeGreaterThan(1);
+        for (const started of startedAt) {
+          expect(started).toBeLessThan(deadline);
+        }
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not read block item status again when the wait lands on the deadline", async () => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const startedAt: number[] = [];
+      mockGrpcClient.getBlockItemStatus.mockImplementation(() => {
+        startedAt.push(Date.now());
+        return Promise.reject(transactionNotFound());
+      });
+
+      try {
+        const pending = settleTransfer(20);
+        await vi.advanceTimersByTimeAsync(20);
+        const result = await pending;
+
+        expect(result).toMatchObject({
+          success: false,
+          errorReason: "settlement_pending",
+          transaction: TX_HASH,
+        });
+        expect(startedAt).toEqual([start]);
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not accept a finalized status that arrives after the deadline", async () => {
+      vi.useFakeTimers();
+      const store = new InMemoryPendingSettlementStore();
+      const signedTransaction = createSampleTx();
+      let resolveStatus: (status: ReturnType<typeof finalizedTransferStatus>) => void = () =>
+        undefined;
+      mockGrpcClient.getBlockItemStatus.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveStatus = resolve;
+          }),
+      );
+
+      try {
+        const pending = settleTransfer(20, store, signedTransaction);
+        await vi.advanceTimersByTimeAsync(21);
+        resolveStatus(finalizedTransferStatus());
+        const result = await pending;
+
+        expect(result).toMatchObject({
+          success: false,
+          errorReason: "settlement_pending",
+          transaction: TX_HASH,
+          payer: SENDER_ADDRESS,
+        });
+        expect(Object.values(store.entriesSnapshot())).toEqual([TX_HASH]);
+        expect(mockGrpcClient.sendTransaction).toHaveBeenCalledTimes(1);
+
+        mockGrpcClient.getBlockItemStatus.mockResolvedValue(finalizedTransferStatus());
+        const retried = await settleTransfer(1_000, store, signedTransaction);
+
+        expect(retried).toEqual({
+          success: true,
+          network: CONCORDIUM_TESTNET_CAIP2,
+          transaction: TX_HASH,
+          payer: SENDER_ADDRESS,
+        });
+        expect(mockGrpcClient.sendTransaction).toHaveBeenCalledTimes(1);
+        expect(store.entriesSnapshot()).toEqual({});
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it("returns settlement_pending when the status call never resolves", async () => {
+      mockGrpcClient.getBlockItemStatus.mockImplementation(() => new Promise(() => {}));
+      const store = new InMemoryPendingSettlementStore();
+      const started = Date.now();
+
+      try {
+        const result = await settleTransfer(80, store);
+        const elapsed = Date.now() - started;
+
+        expect(elapsed).toBeLessThan(1_000);
+        expect(result).toMatchObject({
+          success: false,
+          errorReason: "settlement_pending",
+          transaction: TX_HASH,
+          payer: SENDER_ADDRESS,
+        });
+        expect(Object.values(store.entriesSnapshot())).toEqual([TX_HASH]);
+      } finally {
+        mockGrpcClient.getBlockItemStatus.mockReset();
+      }
+    }, 1_500);
+
+    it("returns settlement_pending when status fails with an error other than NOT_FOUND", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      mockGrpcClient.getBlockItemStatus.mockRejectedValue(
+        new RpcError("node unavailable", "UNAVAILABLE"),
+      );
+
+      const result = await settleTransfer(5_000, store);
+
+      expect(result).toMatchObject({
+        success: false,
+        errorReason: "settlement_pending",
+        errorMessage: "node unavailable",
+        transaction: TX_HASH,
+      });
+      expect(Object.values(store.entriesSnapshot())).toEqual([TX_HASH]);
+      expect(mockGrpcClient.getBlockItemStatus).toHaveBeenCalledTimes(1);
     });
   });
 });

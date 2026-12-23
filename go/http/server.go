@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"log"
 	"net/http"
 	"net/url"
@@ -1312,10 +1311,15 @@ func (s *x402HTTPResourceServer) createHTTPResponseV2(paymentRequired types.Paym
 		return nil, fmt.Errorf("failed to encode payment required header: %w", err)
 	}
 
+	status := 402
+	if paymentRequired.Error == "permit2_allowance_required" {
+		status = 412
+	}
+
 	if isWebBrowser {
 		html := s.generatePaywallHTMLV2(paymentRequired, paywallConfig, customHTML)
 		return &HTTPResponseInstructions{
-			Status: 402,
+			Status: status,
 			Headers: map[string]string{
 				"Content-Type":     "text/html",
 				"PAYMENT-REQUIRED": encodedHeader,
@@ -1339,7 +1343,7 @@ func (s *x402HTTPResourceServer) createHTTPResponseV2(paymentRequired types.Paym
 	}
 
 	return &HTTPResponseInstructions{
-		Status: 402,
+		Status: status,
 		Headers: map[string]string{
 			"Content-Type":     contentType,
 			"PAYMENT-REQUIRED": encodedHeader,
@@ -1436,23 +1440,23 @@ func (s *x402HTTPResourceServer) generatePaywallHTML(paymentRequired x402.Paymen
 	configScript := fmt.Sprintf(`<script>
 		window.x402 = {
 			paymentRequired: %s,
-			appName: "%s",
-			appLogo: "%s",
+			appName: %s,
+			appLogo: %s,
 			amount: %.6f,
 			testnet: %t,
 			displayAmount: %.2f,
-			currentUrl: "%s",
+			currentUrl: %s,
 			faucetUrls: %s,
 			rpcUrls: %s
 		};
 	</script>`,
 		string(requirementsJSON),
-		html.EscapeString(appName),
-		html.EscapeString(appLogo),
+		marshalJSString(appName),
+		marshalJSString(appLogo),
 		displayAmount,
 		testnet,
 		displayAmount,
-		html.EscapeString(currentURL),
+		marshalJSString(currentURL),
 		marshalURLMap(faucetURLs),
 		marshalURLMap(rpcURLs),
 	)
@@ -1529,28 +1533,34 @@ func injectPaywallConfig(template string, paymentRequired types.PaymentRequired,
 	configScript := fmt.Sprintf(`<script>
 		window.x402 = {
 			paymentRequired: %s,
-			appName: "%s",
-			appLogo: "%s",
+			appName: %s,
+			appLogo: %s,
 			amount: %.6f,
 			testnet: %t,
 			displayAmount: %.2f,
-			currentUrl: "%s",
+			currentUrl: %s,
 			faucetUrls: %s,
 			rpcUrls: %s
 		};
 	</script>`,
 		string(requirementsJSON),
-		html.EscapeString(appName),
-		html.EscapeString(appLogo),
+		marshalJSString(appName),
+		marshalJSString(appLogo),
 		displayAmount,
 		testnet,
 		displayAmount,
-		html.EscapeString(currentURL),
+		marshalJSString(currentURL),
 		marshalURLMap(faucetURLs),
 		marshalURLMap(rpcURLs),
 	)
 
 	return strings.Replace(template, "</head>", configScript+"\n</head>", 1)
+}
+
+// marshalJSString renders s as a JS string literal; json.Marshal escapes <, > and & so it cannot close the <script>.
+func marshalJSString(s string) string {
+	encoded, _ := json.Marshal(s)
+	return string(encoded)
 }
 
 // marshalURLMap renders a CAIP-2 keyed URL map (FaucetURLs, RPCURLs) as a JS literal: a JSON object or `undefined`.

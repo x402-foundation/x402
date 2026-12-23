@@ -41,13 +41,19 @@ const URL_IN_TEXT = /https?:\/\/\S+/gi;
  * Client-visible reason for a failed payer code lookup. `invalidMessage` is returned to the
  * caller, and a transport error can embed the signer URL (including a query token). Strip URLs.
  *
+ * Also used for a failed payer `isValidSignature` read, with its own fallback.
+ *
  * @param error - The thrown lookup failure, or any non-Error value caught at the call site.
- * @returns A URL-stripped message, truncated to 200 characters, or a fixed fallback when empty.
+ * @param fallback - The message to return when the error carries no text.
+ * @returns A URL-stripped message, truncated to 200 characters, or the fallback when empty.
  */
-export function payerCodeLookupFailureMessage(error: unknown): string {
+export function payerCodeLookupFailureMessage(
+  error: unknown,
+  fallback = "payer eth_getCode failed",
+): string {
   const raw = error instanceof Error ? error.message : String(error);
   const stripped = raw.replace(URL_IN_TEXT, "[redacted-url]").replace(/\s+/g, " ").trim();
-  return stripped.length > 0 ? stripped.slice(0, 200) : "payer eth_getCode failed";
+  return stripped.length > 0 ? stripped.slice(0, 200) : fallback;
 }
 
 // EIP-2 low-s bound: s <= n/2.
@@ -175,7 +181,105 @@ const ERC1271_ABI = [
 ] as const;
 
 /**
+ * Outcome of a signature check that keeps a failed RPC read apart from a bad signature.
+ *
+ * - `valid`: ecrecover matched, or the wallet's `isValidSignature` returned the magic value.
+ * - `invalid`: the signature does not check out. For a contract wallet this includes a revert,
+ *   an empty return and a non-magic return: the wallet answered and did not accept it.
+ * - `unverifiable`: the payer `eth_getCode` or the `isValidSignature` call itself failed
+ *   (transport error, timeout, rate limit), so nothing was decided about the signature; `error`
+ *   carries what was thrown. Callers should report a retryable failed-to-verify reason, not an
+ *   invalid signature.
+ */
+export type SignatureCheckResult =
+  | { status: "valid" }
+  | { status: "invalid" }
+  | { status: "unverifiable"; error: unknown };
+
+/**
+ * Errors that mean the contract answered `isValidSignature` without a usable result: an empty
+ * return (the contract has no such function) or bytes that do not decode as `bytes4`.
+ */
+const NO_USABLE_ANSWER_ERRORS = new Set([
+  "ContractFunctionZeroDataError",
+  "AbiDecodingZeroDataError",
+  "AbiDecodingDataSizeTooSmallError",
+  "AbiDecodingDataSizeInvalidError",
+  "PositionOutOfBoundsError",
+]);
+
+/**
+ * viem errors that mean the read never got a contract answer: the transport failed, timed out or
+ * was rate limited, or the node was unavailable.
+ */
+const FAILED_READ_ERRORS = new Set([
+  "HttpRequestError",
+  "TimeoutError",
+  "WebSocketRequestError",
+  "SocketClosedError",
+  "LimitExceededRpcError",
+  "ResourceUnavailableRpcError",
+]);
+
+/** viem errors that mean the contract answered `isValidSignature` and did not accept. */
+const REJECTION_ERRORS = new Set([
+  "ContractFunctionRevertedError",
+  "ExecutionRevertedError",
+  ...NO_USABLE_ANSWER_ERRORS,
+]);
+
+/**
+ * The error and its `cause` chain, where viem puts the underlying error (at most 8 levels).
+ *
+ * @param error - The thrown value.
+ * @returns The error followed by its causes, outermost first.
+ */
+function causeChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current: unknown = error;
+  for (let depth = 0; current && depth < 8; depth++) {
+    chain.push(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+  return chain;
+}
+
+/**
+ * Whether a thrown `isValidSignature` call is the contract rejecting the signature rather than a
+ * failed read.
+ *
+ * Known viem error names decide first, anywhere in the `cause` chain: a transport or
+ * availability error ({@link FAILED_READ_ERRORS}) is a failed read, so text it happens to carry
+ * ("returned no data", "revert") cannot make it a rejection; a revert, JSON-RPC code 3 ("execution
+ * reverted") or a call that returned no usable data ({@link REJECTION_ERRORS}) is a rejection.
+ * Only when no known name or code is present (a signer that throws plain errors) does the message
+ * text decide: {@link isContractRevert} or "returned no data". Anything else is a failed read.
+ *
+ * @param error - The value thrown by `readContract`.
+ * @returns `true` when the contract answered and did not accept, `false` for a failed read.
+ */
+function isContractRejection(error: unknown): boolean {
+  const chain = causeChain(error);
+  const nameOf = (e: unknown): string => {
+    const name = (e as { name?: unknown }).name;
+    return typeof name === "string" ? name : "";
+  };
+  if (chain.some(e => FAILED_READ_ERRORS.has(nameOf(e)))) return false;
+  if (chain.some(e => REJECTION_ERRORS.has(nameOf(e)) || (e as { code?: unknown }).code === 3)) {
+    return true;
+  }
+  return chain.some(e => {
+    if (isContractRevert(e)) return true;
+    const message = (e as { message?: unknown }).message;
+    return typeof message === "string" && /returned no data/i.test(message);
+  });
+}
+
+/**
  * Verify a typed-data signature using strict on-chain SignatureChecker semantics.
+ *
+ * Returns a boolean: a failed RPC read and a bad signature both read as `false`. Callers that
+ * report a reason should use {@link checkTypedDataSignature}, which keeps them apart.
  *
  * @param signer - Facilitator signer used for `eth_getCode` and `isValidSignature` calls.
  * @param params - Typed-data verification parameters.
@@ -198,6 +302,34 @@ export async function verifyTypedDataSignature(
     signature: `0x${string}`;
   },
 ): Promise<boolean> {
+  return (await checkTypedDataSignature(signer, params)).status === "valid";
+}
+
+/**
+ * Like {@link verifyTypedDataSignature}, but reports a failed RPC read as `unverifiable`
+ * instead of folding it into an invalid signature.
+ *
+ * @param signer - Facilitator signer used for `eth_getCode` and `isValidSignature` calls.
+ * @param params - Typed-data verification parameters.
+ * @param params.address - The address that is expected to have signed the data.
+ * @param params.domain - EIP-712 domain.
+ * @param params.types - EIP-712 type definitions.
+ * @param params.primaryType - The primary type to hash.
+ * @param params.message - The typed-data message.
+ * @param params.signature - The signature to verify.
+ * @returns The check outcome; `unverifiable` when no signature check could run.
+ */
+export async function checkTypedDataSignature(
+  signer: FacilitatorEvmSigner,
+  params: {
+    address: `0x${string}`;
+    domain: TypedDataDomain;
+    types: Record<string, readonly { name: string; type: string }[]>;
+    primaryType: string;
+    message: Record<string, unknown>;
+    signature: `0x${string}`;
+  },
+): Promise<SignatureCheckResult> {
   let digest: `0x${string}`;
   try {
     digest = hashTypedData({
@@ -209,9 +341,9 @@ export async function verifyTypedDataSignature(
   } catch {
     // Malformed typed data (e.g. non-checksummed address that viem rejects).
     // Treat as an invalid signature rather than propagating the error.
-    return false;
+    return { status: "invalid" };
   }
-  return verifyHashSignature(signer, params.address, digest, params.signature);
+  return checkHashSignature(signer, params.address, digest, params.signature);
 }
 
 /**
@@ -229,16 +361,34 @@ export async function verifyHashSignature(
   digest: `0x${string}`,
   signature: `0x${string}`,
 ): Promise<boolean> {
-  // getCode must be guarded: a transient RPC error should return false (invalid sig
-  // semantics) rather than propagating as an unhandled rejection. All callers rely on
-  // this function returning a boolean, never throwing.
+  // Never throws: a transient RPC error reads as false. Callers that report a reason should
+  // use checkHashSignature, which returns unverifiable for it.
+  return (await checkHashSignature(signer, address, digest, signature)).status === "valid";
+}
+
+/**
+ * Like {@link verifyHashSignature}, but reports a failed payer `eth_getCode` or a failed
+ * `isValidSignature` read as `unverifiable`. Never throws.
+ *
+ * @param signer - Facilitator signer used for `eth_getCode` and `isValidSignature` calls.
+ * @param address - The address that is expected to have produced the signature.
+ * @param digest - The EIP-191 / EIP-712 message hash to verify against.
+ * @param signature - The signature to verify.
+ * @returns The check outcome; `unverifiable` when no signature check could run.
+ */
+export async function checkHashSignature(
+  signer: FacilitatorEvmSigner,
+  address: `0x${string}`,
+  digest: `0x${string}`,
+  signature: `0x${string}`,
+): Promise<SignatureCheckResult> {
   let code: `0x${string}` | undefined;
   try {
     code = await signer.getCode({ address });
-  } catch {
-    return false;
+  } catch (error) {
+    return { status: "unverifiable", error };
   }
-  return verifyHashSignatureWithCode(signer, address, code, digest, signature);
+  return checkHashSignatureWithCode(signer, address, code, digest, signature);
 }
 
 /**
@@ -262,10 +412,33 @@ export function verifyHashSignatureWithCode(
   digest: `0x${string}`,
   signature: `0x${string}`,
 ): Promise<boolean> {
+  return checkHashSignatureWithCode(signer, address, code, digest, signature).then(
+    result => result.status === "valid",
+  );
+}
+
+/**
+ * Like {@link verifyHashSignatureWithCode}, but reports a failed `isValidSignature` read as
+ * `unverifiable`. The ECDSA path makes no RPC call, so it is only ever `valid` or `invalid`.
+ *
+ * @param signer - Facilitator signer used for `isValidSignature` calls on deployed contracts.
+ * @param address - The address that is expected to have produced the signature.
+ * @param code - Pre-fetched bytecode at `address`; `undefined` or `"0x"` takes the ECDSA path.
+ * @param digest - The message hash to verify against.
+ * @param signature - The signature to verify.
+ * @returns The check outcome; `unverifiable` when the `isValidSignature` read failed.
+ */
+export async function checkHashSignatureWithCode(
+  signer: FacilitatorEvmSigner,
+  address: `0x${string}`,
+  code: `0x${string}` | undefined,
+  digest: `0x${string}`,
+  signature: `0x${string}`,
+): Promise<SignatureCheckResult> {
   if (!code || code === "0x") {
-    return verifyECDSA(address, digest, signature);
+    return { status: (await verifyECDSA(address, digest, signature)) ? "valid" : "invalid" };
   }
-  return verifyERC1271(signer, address, digest, signature);
+  return checkERC1271(signer, address, digest, signature);
 }
 
 /**
@@ -306,94 +479,36 @@ export async function verifyERC1271(
   digest: `0x${string}`,
   signature: `0x${string}`,
 ): Promise<boolean> {
+  return (await checkERC1271(signer, address, digest, signature)).status === "valid";
+}
+
+/**
+ * Like {@link verifyERC1271}, but keeps a failed read apart from a rejection: a revert, an
+ * empty return or a non-magic return is `invalid`; a transport failure is `unverifiable`.
+ *
+ * @param signer - Facilitator signer used to call `isValidSignature` on the contract.
+ * @param address - The contract address whose `isValidSignature` is called.
+ * @param digest - The hash passed as the first argument to `isValidSignature`.
+ * @param signature - The signature bytes passed as the second argument.
+ * @returns The check outcome; `unverifiable` when the call did not reach an answer.
+ */
+export async function checkERC1271(
+  signer: FacilitatorEvmSigner,
+  address: `0x${string}`,
+  digest: `0x${string}`,
+  signature: `0x${string}`,
+): Promise<SignatureCheckResult> {
+  let result: unknown;
   try {
-    const result = (await signer.readContract({
+    result = await signer.readContract({
       address,
       abi: ERC1271_ABI,
       functionName: "isValidSignature",
       args: [digest, signature],
-    })) as `0x${string}` | undefined;
-    if (typeof result !== "string") return false;
-    return result.toLowerCase().startsWith(ERC1271_MAGIC_VALUE);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Outcome of {@link checkTypedDataSignature}. `unverifiable` means an RPC call the check needed
- * failed, so nothing was decided about the signature.
- */
-export type SignatureCheckResult =
-  | { status: "valid" }
-  | { status: "invalid" }
-  | { status: "unverifiable"; error: unknown };
-
-/**
- * Same routing as {@link verifyTypedDataSignature}, but keeps RPC failures apart from invalid
- * signatures instead of folding both into `false`.
- *
- * - The address's `eth_getCode` fails: `unverifiable`.
- * - No code: ecrecover decides `valid` or `invalid`.
- * - Code: `isValidSignature` returning the magic value is `valid`; a revert or any other return
- *   is `invalid`; a failure that is not a revert (transport, timeout) is `unverifiable`.
- *
- * @param signer - Facilitator signer used for `eth_getCode` and `isValidSignature` calls.
- * @param params - Typed-data verification parameters.
- * @param params.address - The address that is expected to have signed the data.
- * @param params.domain - EIP-712 domain.
- * @param params.types - EIP-712 type definitions.
- * @param params.primaryType - The primary type to hash.
- * @param params.message - The typed-data message.
- * @param params.signature - The signature to verify.
- * @returns The check outcome; `unverifiable` carries the RPC error.
- */
-export async function checkTypedDataSignature(
-  signer: FacilitatorEvmSigner,
-  params: {
-    address: `0x${string}`;
-    domain: TypedDataDomain;
-    types: Record<string, readonly { name: string; type: string }[]>;
-    primaryType: string;
-    message: Record<string, unknown>;
-    signature: `0x${string}`;
-  },
-): Promise<SignatureCheckResult> {
-  let digest: `0x${string}`;
-  try {
-    digest = hashTypedData({
-      domain: params.domain,
-      types: params.types,
-      primaryType: params.primaryType,
-      message: params.message,
     });
-  } catch {
-    return { status: "invalid" };
-  }
-
-  let code: `0x${string}` | undefined;
-  try {
-    code = await signer.getCode({ address: params.address });
   } catch (error) {
-    return { status: "unverifiable", error };
+    return isContractRejection(error) ? { status: "invalid" } : { status: "unverifiable", error };
   }
-
-  if (!code || code === "0x") {
-    const valid = await verifyECDSA(params.address, digest, params.signature);
-    return { status: valid ? "valid" : "invalid" };
-  }
-
-  try {
-    const result = (await signer.readContract({
-      address: params.address,
-      abi: ERC1271_ABI,
-      functionName: "isValidSignature",
-      args: [digest, params.signature],
-    })) as `0x${string}` | undefined;
-    const valid =
-      typeof result === "string" && result.toLowerCase().startsWith(ERC1271_MAGIC_VALUE);
-    return { status: valid ? "valid" : "invalid" };
-  } catch (error) {
-    return isContractRevert(error) ? { status: "invalid" } : { status: "unverifiable", error };
-  }
+  if (typeof result !== "string") return { status: "invalid" };
+  return { status: result.toLowerCase().startsWith(ERC1271_MAGIC_VALUE) ? "valid" : "invalid" };
 }

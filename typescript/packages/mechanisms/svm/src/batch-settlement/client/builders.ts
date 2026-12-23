@@ -12,6 +12,7 @@ import type { PaymentRequirements } from "@x402/core/types";
 
 import { buildTopUpPaymentChannelTransaction, parseU64 } from "../../payment-channels/open";
 import { requireTokenProgramHint } from "../../payment-channels/requirements";
+import { clientComputeUnitPrice } from "../../transactionV1";
 import { createRpcClient, resolveBlockhash, resolveTransactionVersion } from "../../utils";
 import { deriveBatchChannelId } from "../codec";
 import { BatchError } from "../errors";
@@ -136,10 +137,14 @@ export async function buildBatchVoucherPayload(args: BatchBuildArgs): Promise<Ba
  *
  * @param args - Builder inputs and the amount to add
  * @param args.depositAmount - Escrow to add (base units)
+ * @param args.computeUnitPriceMicroLamports - Price in microlamports per compute unit. Unset uses 1. `0` omits the price.
  * @returns The `deposit` payload
  */
 export async function buildBatchTopUpPayload(
-  args: BatchTransactionBuildArgs & { depositAmount: bigint | string },
+  args: BatchTransactionBuildArgs & {
+    depositAmount: bigint | string;
+    computeUnitPriceMicroLamports?: number | undefined;
+  },
 ): Promise<BatchDepositPayload> {
   const transactionVersion = resolveTransactionVersion(
     args.requirements.extra,
@@ -168,6 +173,7 @@ export async function buildBatchTopUpPayload(
     amount,
     blockhash: blockhash as Parameters<typeof buildTopUpPaymentChannelTransaction>[0]["blockhash"],
     channelId: resolved.channelId,
+    computeUnitPriceMicroLamports: clientComputeUnitPrice(args.computeUnitPriceMicroLamports),
     feePayer: resolved.feePayer,
     memo: resolved.memo,
     mint: args.requirements.asset,
