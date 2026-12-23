@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -690,6 +691,10 @@ func isValidIconUrl(s string) bool {
 	// A trailing dot names the same host ("localhost." resolves like "localhost").
 	host = strings.TrimSuffix(strings.ToLower(asciiHost), ".")
 	if host == "" {
+		return false
+	}
+	// Reject empty labels ("localhost..", "a..b"), as Python's idna.encode does.
+	if slices.Contains(strings.Split(host, "."), "") {
 		return false
 	}
 	if _, isLoopback := loopbackHostnames[host]; isLoopback {

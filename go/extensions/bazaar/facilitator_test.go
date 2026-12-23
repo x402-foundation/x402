@@ -312,6 +312,9 @@ func TestIsValidIconUrl(t *testing.T) {
 	t.Run("rejects trailing-dot loopback hosts", func(t *testing.T) {
 		assert.False(t, isValidIconUrl("http://localhost./icon.png"))
 		assert.False(t, isValidIconUrl("http://127.0.0.1./icon.png"))
+		assert.False(t, isValidIconUrl("http://localhost../icon.png"))
+		assert.False(t, isValidIconUrl("http://127.0.0.1../icon.png"))
+		assert.False(t, isValidIconUrl("https://cdn..example.com/icon.png"))
 		assert.True(t, isValidIconUrl("https://cdn.example.com./icon.png"))
 	})
 

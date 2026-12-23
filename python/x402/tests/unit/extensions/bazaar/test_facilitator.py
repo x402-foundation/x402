@@ -746,6 +746,9 @@ class TestIsValidIconUrl:
     def test_rejects_trailing_dot_loopback_hosts(self) -> None:
         assert _is_valid_icon_url("http://localhost./icon.png") is False
         assert _is_valid_icon_url("http://127.0.0.1./icon.png") is False
+        assert _is_valid_icon_url("http://localhost../icon.png") is False
+        assert _is_valid_icon_url("http://127.0.0.1../icon.png") is False
+        assert _is_valid_icon_url("https://cdn..example.com/icon.png") is False
         assert _is_valid_icon_url("https://cdn.example.com./icon.png") is True
 
     def test_rejects_localhost(self) -> None:
