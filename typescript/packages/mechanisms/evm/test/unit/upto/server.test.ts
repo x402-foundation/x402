@@ -208,6 +208,22 @@ describe("UptoEvmScheme (Server)", () => {
       expect(result.extra?.version).toBe("2");
     });
 
+    it("should fill the EIP-712 domain missing from extra for a default asset", async () => {
+      const network = "eip155:84532";
+      const asset = DEFAULT_ASSETS[network]![0]!;
+      const result = await server.enhancePaymentRequirements(
+        { ...baseRequirements, network, asset: asset.asset, extra: { version: "custom" } },
+        { x402Version: 2, scheme: "upto", network },
+        [],
+      );
+
+      expect(result.extra).toEqual({
+        name: asset.name,
+        version: "custom",
+        assetTransferMethod: "permit2",
+      });
+    });
+
     it("should not include facilitatorAddress when not provided", async () => {
       const result = await server.enhancePaymentRequirements(
         baseRequirements,

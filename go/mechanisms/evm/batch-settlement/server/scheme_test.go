@@ -284,6 +284,36 @@ func TestEnhancePaymentRequirements_PassesThroughAssetTransferMethod(t *testing.
 	}
 }
 
+func TestEnhancePaymentRequirements_FillsAssetTransferMethodForPermit2DefaultAsset(t *testing.T) {
+	const network = "eip155:4326"
+	asset, err := evm.GetDefaultAsset(network, "")
+	if err != nil {
+		t.Fatalf("GetDefaultAsset: %v", err)
+	}
+	enhance := func(extra map[string]interface{}) interface{} {
+		s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+		out, err := s.EnhancePaymentRequirements(context.Background(), types.PaymentRequirements{
+			Network: network,
+			Asset:   asset.Asset,
+			Amount:  "1000",
+			Extra:   extra,
+		}, types.SupportedKind{Extra: map[string]interface{}{
+			"receiverAuthorizer": "0x4444444444444444444444444444444444444444",
+		}}, nil)
+		if err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		return out.Extra["assetTransferMethod"]
+	}
+
+	if got := enhance(nil); got != "permit2" {
+		t.Fatalf("assetTransferMethod = %v, want permit2", got)
+	}
+	if got := enhance(map[string]interface{}{"assetTransferMethod": "eip3009"}); got != "eip3009" {
+		t.Fatalf("route assetTransferMethod overwritten: %v", got)
+	}
+}
+
 func TestEnhancePaymentRequirements_DefaultsMinDepositTo10xAmount(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	req := types.PaymentRequirements{

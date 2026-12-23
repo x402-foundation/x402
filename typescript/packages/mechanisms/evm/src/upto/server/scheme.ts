@@ -100,9 +100,9 @@ export class UptoEvmScheme implements SchemeNetworkServer {
     extensionKeys: string[],
   ): Promise<PaymentRequirements> {
     void extensionKeys;
+    const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
     let amount = paymentRequirements.amount;
     if (amount.includes(".")) {
-      const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
       if (!asset) {
         throw new Error(
           `Token ${paymentRequirements.asset} is not a registered asset for network ${paymentRequirements.network}; provide amount in atomic units`,
@@ -114,6 +114,7 @@ export class UptoEvmScheme implements SchemeNetworkServer {
       ...paymentRequirements,
       amount,
       extra: {
+        ...(asset && { name: asset.name, version: asset.version }),
         ...paymentRequirements.extra,
         assetTransferMethod: "permit2",
         ...(supportedKind.extra?.facilitatorAddress

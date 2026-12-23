@@ -8,7 +8,12 @@ import {
   MoneyParser,
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
-import { findDefaultAsset, getDefaultAsset, type ExactDefaultAssetInfo } from "../../defaultAssets";
+import {
+  defaultAssetExtra,
+  findDefaultAsset,
+  getDefaultAsset,
+  type ExactDefaultAssetInfo,
+} from "../../defaultAssets";
 import { isUint256DecimalString, type AssetTransferMethod } from "../../types";
 
 /**
@@ -21,30 +26,6 @@ function requireUint256Amount(amount: string): void {
     return;
   }
   throw new Error(`amount must be a uint256 decimal string, got ${JSON.stringify(amount)}`);
-}
-
-/**
- * `extra` fields a client needs to pay with a known default asset.
- *
- * EIP-3009 tokens always need name/version for their transferWithAuthorization domain.
- * Permit2 tokens only need them if the token supports EIP-2612 (for gasless permit signing).
- * Omitting name/version for permit2 tokens signals the client to skip EIP-2612 and use
- * ERC-20 approval gas sponsoring instead.
- *
- * @param assetInfo - Default asset entry
- * @returns EIP-712 domain and transfer method fields for `extra`
- */
-function defaultAssetExtra(assetInfo: ExactDefaultAssetInfo): Record<string, unknown> {
-  const includeEip712Domain = !assetInfo.assetTransferMethod || assetInfo.supportsEip2612;
-  return {
-    ...(includeEip712Domain && {
-      name: assetInfo.name,
-      version: assetInfo.version,
-    }),
-    ...(assetInfo.assetTransferMethod && {
-      assetTransferMethod: assetInfo.assetTransferMethod,
-    }),
-  };
 }
 
 /**
