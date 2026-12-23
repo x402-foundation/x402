@@ -152,20 +152,6 @@ export function handlePaymentError(response: HTTPResponseInstructions): NextResp
  * @param beforeHandlerSettlement - Optional before-handler settle for PAYMENT-RESPONSE echo
  * @returns The response with settlement headers or an error response if settlement fails
  */
-/**
- * Apply payment response headers onto a Fetch Headers object, merging Access-Control-Expose-Headers.
- *
- * @param target - Target Headers instance to mutate
- * @param headers - Payment headers to apply
- */
-export function applyHeadersToWebHeaders(target: Headers, headers: Record<string, string>): void {
-  applyPaymentResponseHeaders(
-    headers,
-    name => target.get(name),
-    (name, value) => target.set(name, value),
-  );
-}
-
 export async function handleSettlement(
   httpServer: x402HTTPResourceServer,
   response: NextResponse,
@@ -250,4 +236,18 @@ export async function handleSettlement(
       headers: { "Content-Type": "application/json" },
     });
   }
+}
+
+/**
+ * Apply payment response headers onto a Fetch Headers object, merging Access-Control-Expose-Headers.
+ *
+ * @param target - Target Headers instance to mutate
+ * @param headers - Payment headers to apply
+ */
+export function applyHeadersToWebHeaders(target: Headers, headers: Record<string, string>): void {
+  applyPaymentResponseHeaders(
+    headers,
+    name => target.get(name),
+    (name, value) => target.set(name, value),
+  );
 }

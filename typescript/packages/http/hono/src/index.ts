@@ -152,20 +152,6 @@ function decodedRoutePath(c: Context): string {
  * app.use(paymentMiddlewareFromHTTPServer(httpServer));
  * ```
  */
-/**
- * Apply payment response headers onto a Fetch Response, merging Access-Control-Expose-Headers.
- *
- * @param res - The Fetch Response to mutate
- * @param headers - Payment headers to apply
- */
-function applyHeadersToResponse(res: Response, headers: Record<string, string>): void {
-  applyPaymentResponseHeaders(
-    headers,
-    name => res.headers.get(name),
-    (name, value) => res.headers.set(name, value),
-  );
-}
-
 export function paymentMiddlewareFromHTTPServer(
   httpServer: x402HTTPResourceServer,
   paywallConfig?: PaywallConfig,
@@ -485,3 +471,17 @@ export { RouteConfigurationError, SETTLEMENT_OVERRIDES_HEADER } from "@x402/core
 export type { RouteValidationError } from "@x402/core/server";
 
 export { HonoAdapter } from "./adapter";
+
+/**
+ * Apply payment response headers onto a Fetch Response, merging Access-Control-Expose-Headers.
+ *
+ * @param res - The Fetch Response to mutate
+ * @param headers - Payment headers to apply
+ */
+function applyHeadersToResponse(res: Response, headers: Record<string, string>): void {
+  applyPaymentResponseHeaders(
+    headers,
+    name => res.headers.get(name),
+    (name, value) => res.headers.set(name, value),
+  );
+}
