@@ -930,9 +930,9 @@ async function verifyJWS<T>(
     keyThumbprint = headerThumbprint;
   } else {
     if (providedKey) {
-      key = "kty" in providedKey ? await importAsymmetricJWK(providedKey) : providedKey;
+      key = "kty" in providedKey ? await importAsymmetricJWK(providedKey, header.alg) : providedKey;
     } else if (header.kid) {
-      key = await extractPublicKeyFromKid(header.kid);
+      key = await extractPublicKeyFromKid(header.kid, header.alg);
     } else {
       throw new Error("No public key provided and JWS header missing kid");
     }

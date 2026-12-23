@@ -15,14 +15,26 @@ const MULTICODEC_ED25519_PUB = 0xed;
 const MULTICODEC_SECP256K1_PUB = 0xe7;
 const MULTICODEC_P256_PUB = 0x1200;
 
+// JWS algorithm implied by a JWK's curve (RFC 7518 §3.4, RFC 8037 §3.1, RFC 8812 §3.2)
+const JWS_ALG_BY_CURVE: Record<string, string> = {
+  Ed25519: "EdDSA",
+  Ed448: "EdDSA",
+  "P-256": "ES256",
+  "P-384": "ES384",
+  "P-521": "ES512",
+  secp256k1: "ES256K",
+};
+
 /**
  * Extract a public key from a DID key identifier (kid).
  * Supports did:key, did:jwk, did:web.
  *
  * @param kid - The key identifier (DID URL, e.g., did:key:z6Mk..., did:web:example.com#key-1)
+ * @param alg - JWS algorithm the key will verify. Required in WebCrypto runtimes for an RSA
+ *   JWK that has no `alg` member; EC and OKP keys take the algorithm of their curve.
  * @returns The extracted public key
  */
-export async function extractPublicKeyFromKid(kid: string): Promise<jose.KeyLike> {
+export async function extractPublicKeyFromKid(kid: string, alg?: string): Promise<jose.KeyLike> {
   const [didPart, fragment] = kid.split("#");
   const parts = didPart.split(":");
 
@@ -37,9 +49,9 @@ export async function extractPublicKeyFromKid(kid: string): Promise<jose.KeyLike
     case "key":
       return extractKeyFromDidKey(identifier);
     case "jwk":
-      return extractKeyFromDidJwk(identifier);
+      return extractKeyFromDidJwk(identifier, alg);
     case "web":
-      return resolveDidWeb(identifier, fragment);
+      return resolveDidWeb(identifier, fragment, alg);
     default:
       throw new Error(
         `Unsupported DID method "${method}". Supported: did:key, did:jwk, did:web. ` +
@@ -104,12 +116,13 @@ async function extractKeyFromDidKey(identifier: string): Promise<jose.KeyLike> {
  * Extract public key from did:jwk identifier (base64url-encoded JWK)
  *
  * @param identifier - The did:jwk identifier (without the "did:jwk:" prefix)
+ * @param alg - JWS algorithm the key will verify
  * @returns The extracted public key
  */
-async function extractKeyFromDidJwk(identifier: string): Promise<jose.KeyLike> {
+async function extractKeyFromDidJwk(identifier: string, alg?: string): Promise<jose.KeyLike> {
   const jwkJson = new TextDecoder().decode(jose.base64url.decode(identifier));
   const jwk = JSON.parse(jwkJson) as jose.JWK;
-  return importAsymmetricJWK(jwk);
+  return importAsymmetricJWK(jwk, alg);
 }
 
 /**
@@ -117,9 +130,14 @@ async function extractKeyFromDidJwk(identifier: string): Promise<jose.KeyLike> {
  *
  * @param identifier - The did:web identifier (without the "did:web:" prefix)
  * @param fragment - Optional fragment to identify specific key
+ * @param alg - JWS algorithm the key will verify
  * @returns The extracted public key
  */
-async function resolveDidWeb(identifier: string, fragment?: string): Promise<jose.KeyLike> {
+async function resolveDidWeb(
+  identifier: string,
+  fragment?: string,
+  alg?: string,
+): Promise<jose.KeyLike> {
   const parts = identifier.split(":");
   const domain = decodeURIComponent(parts[0]);
   const path = parts.slice(1).map(decodeURIComponent).join("/");
@@ -156,7 +174,7 @@ async function resolveDidWeb(identifier: string, fragment?: string): Promise<jos
   }
 
   if (method.publicKeyJwk) {
-    return importAsymmetricJWK(method.publicKeyJwk);
+    return importAsymmetricJWK(method.publicKeyJwk, alg);
   }
   if (method.publicKeyMultibase) {
     return extractKeyFromDidKey(method.publicKeyMultibase);
@@ -189,13 +207,19 @@ function readMulticodec(bytes: Uint8Array): { codec: number; keyBytes: Uint8Arra
 /**
  * Import an asymmetric JWK as a KeyLike
  *
+ * jose's WebCrypto build cannot import a JWK without an algorithm; its Node build can.
+ * The algorithm is `alg`, else the JWK's own `alg`, else the one its curve implies.
+ *
  * @param jwk - The JWK to import
- * @param alg - Optional JWS algorithm for the key
+ * @param alg - JWS algorithm the key will verify
  * @returns The imported key
  */
 export async function importAsymmetricJWK(jwk: jose.JWK, alg?: string): Promise<jose.KeyLike> {
   // WebCrypto runtimes need `ext` to export the key for its thumbprint.
-  const key = await jose.importJWK({ ...jwk, ext: true }, alg);
+  const key = await jose.importJWK(
+    { ...jwk, ext: true },
+    alg ?? jwk.alg ?? JWS_ALG_BY_CURVE[jwk.crv ?? ""],
+  );
   if (key instanceof Uint8Array) {
     throw new Error("Symmetric keys are not supported");
   }
