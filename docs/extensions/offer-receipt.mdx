@@ -361,6 +361,7 @@ import {
   extractOffersFromPaymentRequired,
   decodeSignedOffers,
   verifyOfferSignatureJWS,
+  verifyOfferSignatureJWSWithHeaderJwk,
   verifyOfferSignatureEIP712,
   isJWSSignedOffer,
 } from "@x402/extensions/offer-receipt";
@@ -373,7 +374,13 @@ const decodedOffers = decodeSignedOffers(signedOffers);
 // Verify an offer signature
 for (const decoded of decodedOffers) {
   if (isJWSSignedOffer(decoded.signedOffer)) {
-    await verifyOfferSignatureJWS(decoded.signedOffer);
+    // If the server included a `jwk` header, verify using it directly
+    // (no DID resolution needed). Returns the key's RFC 7638 thumbprint —
+    // use this thumbprint (not the `kid` string) to check signer authorization.
+    const { keyThumbprint } = await verifyOfferSignatureJWSWithHeaderJwk(decoded.signedOffer);
+
+    // Alternatively, verify by resolving the `kid` DID URL:
+    // await verifyOfferSignatureJWS(decoded.signedOffer);
   } else {
     await verifyOfferSignatureEIP712(decoded.signedOffer);
   }
@@ -387,6 +394,7 @@ import {
   extractReceiptFromResponse,
   verifyReceiptMatchesOffer,
   verifyReceiptSignatureJWS,
+  verifyReceiptSignatureJWSWithHeaderJwk,
   verifyReceiptSignatureEIP712,
   isJWSSignedReceipt,
 } from "@x402/extensions/offer-receipt";
@@ -396,7 +404,13 @@ const signedReceipt = extractReceiptFromResponse(paidResponse);
 
 // Verify the receipt signature
 if (isJWSSignedReceipt(signedReceipt)) {
-  await verifyReceiptSignatureJWS(signedReceipt);
+  // If the server included a `jwk` header, verify using it directly
+  // (no DID resolution needed). Returns the key's RFC 7638 thumbprint —
+  // use this thumbprint (not the `kid` string) to check signer authorization.
+  const { keyThumbprint } = await verifyReceiptSignatureJWSWithHeaderJwk(signedReceipt);
+
+  // Alternatively, verify by resolving the `kid` DID URL:
+  // await verifyReceiptSignatureJWS(signedReceipt);
 } else {
   await verifyReceiptSignatureEIP712(signedReceipt);
 }
