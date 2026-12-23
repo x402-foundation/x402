@@ -151,7 +151,7 @@ describe("HEAD route matching", () => {
   });
 });
 
-describe("specificity and literal-collision precedence", () => {
+describe("exact-match and literal-collision precedence", () => {
   type RouteConfigProbe = {
     getRouteConfig: (
       path: string,
@@ -221,55 +221,6 @@ describe("specificity and literal-collision precedence", () => {
     expect(match("/api/users", "GET")).toBeUndefined();
   });
 
-  it("explicit param route beats a same-position glob for dynamic paths, order-independent", () => {
-    const byId = { accepts: [] as never[], description: "user by id" };
-    const glob = { accepts: [] as never[], description: "users glob" };
-
-    // Both regexes match "/api/users/123": the glob is the less specific answer.
-    for (const routes of [
-      { "GET /api/users/:id": byId, "GET /api/users/*": glob },
-      { "GET /api/users/*": glob, "GET /api/users/:id": byId },
-    ]) {
-      const match = probe(routes);
-      expect(match("/api/users/123", "GET")).toBe(byId);
-      expect(match("/api/users/123/extra", "GET")).toBe(glob);
-    }
-  });
-
-  it("param-prefixed route beats a bare catch-all for deep paths, order-independent", () => {
-    // Regression: scalar wildcard counting cannot express that a bare `*`
-    // spans arbitrary depth while `:tenant` is a single bounded segment.
-    // GET /* counted fewer wildcards and shadowed the tenant route entirely.
-    const tenant = { accepts: [] as never[], description: "tenant admin route" };
-    const catchAll = { accepts: [] as never[], description: "root catch-all" };
-
-    for (const routes of [
-      { "GET /:tenant/admin/*": tenant, "GET /*": catchAll },
-      { "GET /*": catchAll, "GET /:tenant/admin/*": tenant },
-    ]) {
-      const match = probe(routes);
-      expect(match("/acme/admin/report", "GET")).toBe(tenant);
-      expect(match("/acme/other", "GET")).toBe(catchAll);
-      expect(match("/", "GET")).toBe(catchAll);
-    }
-  });
-
-  it("single-segment param beats a multi-segment glob at the same position, counts equal", () => {
-    // Both patterns carry one wildcard of identical literal length, so the
-    // old (wildcardCount, literalLength) keys tie and registration order used
-    // to decide — but `:a` matches exactly one segment while `*` spans many.
-    const param = { accepts: [] as never[], description: "param route" };
-    const glob = { accepts: [] as never[], description: "glob route" };
-
-    for (const routes of [
-      { "GET /:a/b": param, "GET /*/b": glob },
-      { "GET /*/b": glob, "GET /:a/b": param },
-    ]) {
-      const match = probe(routes);
-      expect(match("/z/b", "GET")).toBe(param);
-    }
-  });
-
   it("exact route beats its own trailing-wildcard extension", () => {
     const exact = { accepts: [] as never[], description: "exact route" };
     const wild = { accepts: [] as never[], description: "wildcard route" };
@@ -281,20 +232,6 @@ describe("specificity and literal-collision precedence", () => {
       const match = probe(routes);
       expect(match("/a/b", "GET")).toBe(exact);
       expect(match("/a/b/c", "GET")).toBe(wild);
-    }
-  });
-
-  it("a route that continues after a mid-path wildcard beats the shorter catch-all", () => {
-    const raw = { accepts: [] as never[], description: "raw file" };
-    const files = { accepts: [] as never[], description: "file listing" };
-
-    for (const routes of [
-      { "GET /files/*/raw": raw, "GET /files/*": files },
-      { "GET /files/*": files, "GET /files/*/raw": raw },
-    ]) {
-      const match = probe(routes);
-      expect(match("/files/a/b/raw", "GET")).toBe(raw);
-      expect(match("/files/a/b", "GET")).toBe(files);
     }
   });
 

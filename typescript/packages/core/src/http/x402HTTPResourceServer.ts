@@ -264,23 +264,6 @@ export interface ResourceServerTransportExtensionHooks {
 }
 
 /**
- * Specificity classification of one path segment. `*` compiles to a
- * multi-segment `.*?` that can swallow arbitrary depth, making it the least
- * specific; a pure `:param`/`[param]` token constrains exactly one segment; a
- * mixed segment embeds a param in literal text; fully literal text is the most
- * constrained.
- */
-export type RouteSegmentKind = "static" | "mixed" | "param" | "catchall";
-
-/**
- * One positional segment of a route pattern, with its specificity classification
- */
-export interface RouteSegment {
-  kind: RouteSegmentKind;
-  literalLength: number;
-}
-
-/**
  * Compiled route for efficient matching
  */
 export interface CompiledRoute {
@@ -289,107 +272,6 @@ export interface CompiledRoute {
   config: RouteConfig;
   pattern: string;
   literalPath: string;
-  segments: RouteSegment[];
-}
-
-const SEGMENT_RANK: Record<RouteSegmentKind, number> = {
-  static: 1,
-  mixed: 2,
-  param: 3,
-  catchall: 4,
-};
-
-/**
- * Split a route path into positional segments with specificity classifications.
- * Mirrors the wildcard recognition of the regex compilation: `*` anywhere in a
- * segment, `[param]` tokens, and `:param` tokens (colon followed by a letter or
- * underscore).
- *
- * @param path - Route path as written in the pattern
- * @returns Positional segment classifications, left to right
- */
-function tokenizeSegments(path: string): RouteSegment[] {
-  return path.split("/").map(token => {
-    let literalLength = 0;
-    let hasStar = false;
-    let hasParam = false;
-    for (let i = 0; i < token.length; i++) {
-      const ch = token[i];
-      if (ch === "*") {
-        hasStar = true;
-      } else if (ch === "[") {
-        const close = token.indexOf("]", i + 1);
-        if (close > i + 1) {
-          hasParam = true;
-          i = close;
-        } else {
-          literalLength++;
-        }
-      } else if (ch === ":" && /[a-zA-Z_]/.test(token[i + 1] ?? "")) {
-        const rest = token.slice(i + 1).match(/^[a-zA-Z_][a-zA-Z0-9_]*/);
-        if (rest) {
-          hasParam = true;
-          i += rest[0].length;
-        } else {
-          literalLength++;
-        }
-      } else {
-        literalLength++;
-      }
-    }
-    const kind: RouteSegmentKind = hasStar
-      ? "catchall"
-      : hasParam && literalLength === 0
-        ? "param"
-        : hasParam
-          ? "mixed"
-          : "static";
-    return { kind, literalLength };
-  });
-}
-
-/**
- * Compare two routes segment by segment, left to right: at each position the
- * more constrained segment kind wins, because specificity is positional, not
- * additive. A bare `/*` must not outrank `/:tenant/admin/*` merely for
- * counting fewer wildcards — a single bounded segment is always a more
- * specific answer than a wildcard of arbitrary depth at the same position. A
- * route that ends outranks any continuation, so "/a/b" beats "/a/b/*" even
- * though the trailing wildcard also matches the bare prefix — unless the
- * shorter route itself ends in a catch-all, which counts as a catch-all
- * past its end. Within a position of equal kind, the longer literal share
- * is more constrained.
- *
- * @param a - First route segment list
- * @param b - Second route segment list
- * @returns Negative when a is more specific, positive when b is, zero on ties
- */
-function compareRouteSegments(a: RouteSegment[], b: RouteSegment[]): number {
-  // Past a route's end the rank depends on how it ends: a trailing catch-all
-  // conceptually continues as catch-all at every later position, because `*`
-  // spans arbitrary depth — otherwise `/files/*` would outrank `/files/*/raw`
-  // and shadow it for deep paths. Any other ending is a true end, which
-  // outranks any continuation, so `/a/b` still beats `/a/b/*` for the bare
-  // prefix.
-  const rankAt = (segments: RouteSegment[], i: number): number => {
-    if (i < segments.length) {
-      return SEGMENT_RANK[segments[i].kind];
-    }
-    const last = segments[segments.length - 1];
-    return last !== undefined && last.kind === "catchall" ? SEGMENT_RANK.catchall : 0;
-  };
-  const positions = Math.max(a.length, b.length);
-  for (let i = 0; i < positions; i++) {
-    const rankA = rankAt(a, i);
-    const rankB = rankAt(b, i);
-    if (rankA !== rankB) {
-      return rankA - rankB;
-    }
-    if (i < a.length && i < b.length && a[i].literalLength !== b[i].literalLength) {
-      return b[i].literalLength - a[i].literalLength;
-    }
-  }
-  return 0;
 }
 
 /**
@@ -596,16 +478,8 @@ export class x402HTTPResourceServer {
         config,
         pattern: parsed.path,
         literalPath: this.normalizePath(parsed.path),
-        segments: parsed.segments,
       });
     }
-
-    // Match the most specific route rather than the first registered one. Route
-    // tables are config objects, so registration order is not a reliable signal
-    // of intent — and a wildcard-ish route (e.g. a literal colon swallowed by
-    // :param parsing) must never shadow a more specific sibling. Sorting is
-    // stable, so routes of equal specificity keep registration order.
-    this.compiledRoutes.sort((a, b) => compareRouteSegments(a.segments, b.segments));
 
     const paymentFlowErrors = this.validateRouteConfiguration({
       includeMissingScheme: false,
@@ -1636,12 +1510,7 @@ export class x402HTTPResourceServer {
    * @param pattern - Route pattern like "GET /api/*", "/api/[id]", or "/api/:id"
    * @returns Parsed pattern with verb and regex
    */
-  private parseRoutePattern(pattern: string): {
-    verb: string;
-    regex: RegExp;
-    path: string;
-    segments: RouteSegment[];
-  } {
+  private parseRoutePattern(pattern: string): { verb: string; regex: RegExp; path: string } {
     const [verb, path] = pattern.includes(" ") ? pattern.split(/\s+/) : ["*", pattern];
 
     // A trailing "/*" must also match the bare prefix. normalizePath strips the
@@ -1669,7 +1538,7 @@ export class x402HTTPResourceServer {
       "is",
     );
 
-    return { verb: verb.toUpperCase(), regex, path, segments: tokenizeSegments(path) };
+    return { verb: verb.toUpperCase(), regex, path };
   }
 
   /**
