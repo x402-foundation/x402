@@ -734,7 +734,7 @@ export class x402HTTPResourceServer {
       );
       return {
         type: "payment-error",
-        response: this.createHTTPResponse(errorResponse, false, paywallConfig),
+        response: this.createHTTPResponse(errorResponse, routeKey, false, paywallConfig),
       };
     }
 

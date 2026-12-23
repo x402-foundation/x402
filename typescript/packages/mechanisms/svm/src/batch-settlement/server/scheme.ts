@@ -113,9 +113,6 @@ export class BatchSvmScheme implements SchemeNetworkServer {
     channel: { default: "authorization", supported: ["authorization"] },
   } as const satisfies Record<string, PaymentFlowConfig>;
   readonly dynamicExtraFields = [...DYNAMIC_EXTRA_FIELDS];
-  /** Server-signed channels bill exact partial amounts; client-signed channels bill full chunks. */
-  readonly supportsSettlementOverrides = (requirements: PaymentRequirements): boolean =>
-    requirements.extra?.voucherSigner === "server";
   readonly schemeHooks: SchemeServerHooks;
 
   private readonly store: ChannelStore;
@@ -147,6 +144,15 @@ export class BatchSvmScheme implements SchemeNetworkServer {
       onVerifiedPaymentCanceled: ctx => this.onCanceled(ctx),
     };
   }
+
+  /**
+   * Server-signed channels bill exact partial amounts; client-signed channels bill full chunks.
+   *
+   * @param requirements - Payment requirements for the chunk or request
+   * @returns True when the channel uses server-signed vouchers
+   */
+  readonly supportsSettlementOverrides = (requirements: PaymentRequirements): boolean =>
+    requirements.extra?.voucherSigner === "server";
 
   /**
    * Attach the receiver authorizer's `CloseAuthorization` to a refund, so the

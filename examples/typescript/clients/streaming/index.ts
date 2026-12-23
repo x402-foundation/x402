@@ -32,8 +32,7 @@ const { values: args } = parseArgs({
     verbose: { type: "boolean", default: false },
   },
 });
-const requestUrl =
-  args.url ?? `${process.env.RESOURCE_SERVER_URL || "http://localhost:4021"}/chat`;
+const requestUrl = args.url ?? `${process.env.RESOURCE_SERVER_URL || "http://localhost:4021"}/chat`;
 
 const evmPrivateKey = (process.env.EVM_PRIVATE_KEY?.trim() ?? "") as `0x${string}`;
 const clearingOperatorUrl = process.env.CLEARING_OPERATOR_URL?.trim();
