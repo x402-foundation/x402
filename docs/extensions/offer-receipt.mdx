@@ -194,6 +194,10 @@ const jwsSigner: JWSSigner = {
   kid,
   format: "jws",
   algorithm: "ES256",
+  // Optional: include the public key in the JWS header so verifiers can
+  // verify without resolving the DID document. Must be the public half of
+  // the signing key and must match `kid`. Omit to require DID resolution.
+  jwk: publicKeyJwk as jose.JWK,
   async sign(payload: Uint8Array): Promise<string> {
     const sign = crypto.createSign("SHA256");
     sign.update(payload);
