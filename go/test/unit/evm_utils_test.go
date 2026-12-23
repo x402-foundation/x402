@@ -242,6 +242,13 @@ func TestParseAmount(t *testing.T) {
 		// Errors
 		{"Invalid format", "abc", 6, "", true},
 		{"Multiple dots", "1.2.3", 6, "", true},
+		{"Trailing dot", "1.", 6, "1000000", false},
+		{"Negative fraction keeps sign", "-0.5", 6, "-500000", false},
+		{"Negative amount keeps sign", "-1.5", 6, "-1500000", false},
+		{"Leading plus", "+1.5", 6, "", true},
+		{"Minus inside fraction", "1.-5", 6, "", true},
+		{"Plus inside fraction", "1.+5", 6, "", true},
+		{"Trailing text past precision", "1.000000junk", 6, "", true},
 	}
 
 	for _, tt := range tests {
