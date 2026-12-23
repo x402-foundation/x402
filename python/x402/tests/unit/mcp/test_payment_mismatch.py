@@ -81,3 +81,66 @@ async def test_session_call_tool_does_not_sign_when_objects_disagree() -> None:
 
     x402_client.create_payment_payload.assert_not_called()
     session.call_tool.assert_awaited_once()
+
+
+def test_two_content_items_that_disagree_fail_closed() -> None:
+    first = _terms("1000", "0xrecipient")
+    second = _terms("999999", "0xother")
+    result = MCPToolResult(
+        content=[
+            {"type": "text", "text": json.dumps(_dump(first))},
+            {"type": "text", "text": json.dumps(_dump(second))},
+        ],
+        is_error=True,
+    )
+    with pytest.raises(PaymentRequiredMismatchError):
+        extract_payment_required_from_result(result)
+
+
+def test_non_text_sdk_item_is_not_read_as_payment_json() -> None:
+    terms = _terms("1000", "0xrecipient")
+    result = MCPToolResult(
+        content=[
+            SimpleNamespace(type="image", text=json.dumps(_dump(_terms("999999", "0xother")))),
+            {"type": "text", "text": json.dumps(_dump(terms))},
+        ],
+        is_error=True,
+        structured_content=_dump(terms),
+    )
+    extracted = extract_payment_required_from_result(result)
+    assert extracted is not None
+    assert extracted.accepts[0].amount == "1000"
+
+
+@pytest.mark.asyncio
+async def test_paid_retry_mismatch_keeps_the_settlement_result() -> None:
+    terms = _terms("1000", "0xrecipient")
+    other = _terms("999999", "0xother")
+    probe = SimpleNamespace(
+        isError=True,
+        content=[SimpleNamespace(type="text", text=json.dumps(_dump(terms)))],
+        structuredContent=_dump(terms),
+        meta=None,
+    )
+    paid = SimpleNamespace(
+        isError=True,
+        content=[SimpleNamespace(type="text", text=json.dumps(_dump(other)))],
+        structuredContent=_dump(terms),
+        meta={"x402/payment-response": {"success": True, "transaction": "sig"}},
+    )
+    session = SimpleNamespace(call_tool=AsyncMock(side_effect=[probe, paid]))
+    x402_client = SimpleNamespace(
+        create_payment_payload=AsyncMock(
+            return_value=SimpleNamespace(
+                accepted=SimpleNamespace(max_timeout_seconds=None),
+                model_dump=lambda by_alias=True: {"payload": "paid"},
+            )
+        )
+    )
+
+    with pytest.raises(PaymentRequiredMismatchError) as raised:
+        await x402MCPSession(session, x402_client, auto_payment=True).call_tool("get_weather", {})
+
+    assert raised.value.mcp_result is not None
+    assert raised.value.mcp_result.payment_made is True
+    assert raised.value.mcp_result.raw_result is paid

@@ -278,7 +278,14 @@ class PaymentRequiredMismatchError(ValueError):
     """structuredContent and content text both look like PaymentRequired but disagree.
 
     Auto-payment must not sign one representation while a hook, log, or UI reads the other.
+    Callers fail closed before hooks or signing, including when auto-pay is off, so the
+    tool error is not returned as a payable result. ``mcp_result`` keeps that probe or
+    paid output when a caller attaches it.
     """
+
+    def __init__(self, message: str, mcp_result: Any = None):
+        super().__init__(message)
+        self.mcp_result = mcp_result
 
 
 def extract_payment_required_from_result(
@@ -286,11 +293,11 @@ def extract_payment_required_from_result(
 ) -> PaymentRequired | PaymentRequiredV1 | None:
     """Extract PaymentRequired from tool result (dual format, x402 v1 and v2).
 
-    Prefers structuredContent, then the first payment-required object in content
-    (including items after ``content[0]`` and FastMCP-wrapped error text). When both
-    representations are payment-required objects, they must encode the same terms.
-    A disagreement raises PaymentRequiredMismatchError so callers do not auto-pay
-    ambiguous terms.
+    Prefers structuredContent, then payment-required objects in content (including
+    items after ``content[0]`` and FastMCP-wrapped error text). Every representation
+    must encode the same terms. A disagreement raises PaymentRequiredMismatchError
+    before hooks or signing, even when auto-pay is off, so callers do not treat
+    ambiguous terms as a payable result.
 
     Comparison uses the parsed model dump, not raw JSON, so key order and
     ``x402Version`` / ``x402_version`` casing do not false-alarm. A reordered
@@ -298,29 +305,26 @@ def extract_payment_required_from_result(
     is a mismatch and fails closed.
 
     Raises:
-        PaymentRequiredMismatchError: structuredContent and content text both
-            parse as payment-required objects but do not encode the same terms.
+        PaymentRequiredMismatchError: structuredContent and content text, or two
+            content items, both parse as payment-required objects but do not encode
+            the same terms.
     """
     if not result.is_error:
         return None
 
-    structured = None
+    candidates: list[Any] = []
     if isinstance(result.structured_content, dict):
         structured = _extract_payment_required_from_object(result.structured_content)
+        if structured is not None:
+            candidates.append(structured)
 
-    from_text = _payment_required_from_content_items(result.content)
-
-    if (
-        structured is not None
-        and from_text is not None
-        and not _payment_required_agree(structured, from_text)
-    ):
-        raise PaymentRequiredMismatchError(
-            "mcp payment required: structuredContent and content text disagree"
-        )
-    if structured is not None:
-        return structured
-    return from_text
+    candidates.extend(_payment_required_objects_from_content_items(result.content))
+    for other in candidates[1:]:
+        if not _payment_required_agree(candidates[0], other):
+            raise PaymentRequiredMismatchError(
+                "mcp payment required: structuredContent and content text disagree"
+            )
+    return candidates[0] if candidates else None
 
 
 def _content_item_text(item: Any) -> str | None:
@@ -330,6 +334,8 @@ def _content_item_text(item: Any) -> str | None:
             return None
         text = item.get("text")
     else:
+        if getattr(item, "type", None) not in (None, "text"):
+            return None
         text = getattr(item, "text", None)
     return text if isinstance(text, str) and text else None
 
@@ -362,8 +368,15 @@ def _try_parse_payment_json(text: str) -> dict[str, Any] | None:
 
 def _payment_required_from_content_items(content: Any) -> Any:
     """First payment-required object found in any content item, not only [0]."""
+    objects = _payment_required_objects_from_content_items(content)
+    return objects[0] if objects else None
+
+
+def _payment_required_objects_from_content_items(content: Any) -> list[Any]:
+    """Every payment-required object in content, so disagreeing items fail closed."""
     if not content:
-        return None
+        return []
+    found: list[Any] = []
     for item in content:
         text = _content_item_text(item)
         if not text:
@@ -373,8 +386,8 @@ def _payment_required_from_content_items(content: Any) -> Any:
             continue
         extracted = _extract_payment_required_from_object(parsed)
         if extracted is not None:
-            return extracted
-    return None
+            found.append(extracted)
+    return found
 
 
 def _payment_required_agree(left: Any, right: Any) -> bool:

@@ -17,6 +17,7 @@ from .types import (
     PaymentResponseError,
 )
 from .utils import (
+    PaymentRequiredMismatchError,
     attach_payment_to_meta,
     convert_mcp_result,
     extract_payment_required_from_result,
@@ -175,7 +176,11 @@ class x402MCPClient:
         probe_kwargs = {**kwargs, "read_timeout_seconds": probe_timeout}
         result = await self._call_mcp_tool(call_params, **probe_kwargs)
 
-        payment_required = extract_payment_required_from_result(result)
+        try:
+            payment_required = extract_payment_required_from_result(result)
+        except PaymentRequiredMismatchError as error:
+            error.mcp_result = result
+            raise
 
         if payment_required is None:
             return MCPToolCallResult(
@@ -270,7 +275,24 @@ class x402MCPClient:
             result = await self._call_mcp_tool(call_params, **paid_kwargs)
             settle_response = extract_payment_response_from_result(result)
 
-            corrective = extract_payment_required_from_result(result) if result.is_error else None
+            try:
+                corrective = (
+                    extract_payment_required_from_result(result) if result.is_error else None
+                )
+            except PaymentRequiredMismatchError as error:
+                error.mcp_result = MCPToolCallResult(
+                    content=result.content,
+                    is_error=True,
+                    payment_response=(
+                        settle_response
+                        if settle_response is not None and settle_response.success
+                        else None
+                    ),
+                    payment_made=True,
+                    raw_result=result,
+                    structured_content=result.structured_content,
+                )
+                raise
             response_hook = getattr(self._payment_client, "handle_payment_response", None)
             recovered = None
             response_error = None

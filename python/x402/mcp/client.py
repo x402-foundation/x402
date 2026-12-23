@@ -43,6 +43,7 @@ from .types import (
     SyncPaymentRequiredHook,
 )
 from .utils import (
+    PaymentRequiredMismatchError,
     attach_payment_to_meta,
     convert_mcp_result,
     extract_payment_required_from_result,
@@ -144,7 +145,12 @@ class x402MCPSession:
         if not result.isError:
             return self._build_result(result, payment_made=False)
 
-        payment_required = self._extract_payment_required(result)
+        try:
+            payment_required = self._extract_payment_required(result)
+        except PaymentRequiredMismatchError as error:
+            # Fail closed before signing, but keep the probe the caller already paid for in time.
+            error.mcp_result = self._build_result(result, payment_made=False)
+            raise
         if payment_required is None:
             return self._build_result(result, payment_made=False)
 
@@ -166,7 +172,12 @@ class x402MCPSession:
                 read_timeout_seconds=paid_timeout,
             )
             response = self._build_result(result, payment_made=True)
-            corrective = self._extract_payment_required(result) if result.isError else None
+            try:
+                corrective = self._extract_payment_required(result) if result.isError else None
+            except PaymentRequiredMismatchError as error:
+                # Money is already in flight; do not drop the settlement receipt.
+                error.mcp_result = response
+                raise
             hook = getattr(self._x402_client, "handle_payment_response", None)
             recovered = None
             if callable(hook):
@@ -351,7 +362,11 @@ class x402MCPClientSync:
         result = self._mcp_client.call_tool(params, **probe_kwargs)
         mcp_result = convert_mcp_result(result)
 
-        payment_required = extract_payment_required_from_result(mcp_result)
+        try:
+            payment_required = extract_payment_required_from_result(mcp_result)
+        except PaymentRequiredMismatchError as error:
+            error.mcp_result = mcp_result
+            raise
         if payment_required is None:
             return self._build_result(mcp_result, payment_made=False)
 
@@ -437,9 +452,15 @@ class x402MCPClientSync:
             mcp_result = convert_mcp_result(result)
             response = self._build_result(mcp_result, payment_made=True)
 
-            corrective = (
-                extract_payment_required_from_result(mcp_result) if mcp_result.is_error else None
-            )
+            try:
+                corrective = (
+                    extract_payment_required_from_result(mcp_result)
+                    if mcp_result.is_error
+                    else None
+                )
+            except PaymentRequiredMismatchError as error:
+                error.mcp_result = response
+                raise
             response_hook = getattr(self._payment_client, "handle_payment_response", None)
             recovered = None
             response_error = None
