@@ -1,0 +1,3 @@
+kind: fixed
+body: Exact EVM `EnhancePaymentRequirements` now fills missing `extra.assetTransferMethod` when a route prices a known default asset as an atomic amount, matching dollar-string pricing.
+time: 2026-12-23T08:30:00Z
