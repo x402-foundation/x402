@@ -554,9 +554,6 @@ func TestFacilitatorGetSupported(t *testing.T) {
 // TestFacilitatorCanHandle - SKIPPED: CanHandle method removed in refactoring
 // TODO: Reimplement if needed
 
-// TestLocalFacilitatorClient - SKIPPED: NewLocalFacilitatorClient removed in refactoring
-// TODO: Reimplement if needed
-
 func TestFacilitatorNetworkPatternMatching(t *testing.T) {
 	ctx := context.Background()
 	facilitator := Newx402Facilitator()

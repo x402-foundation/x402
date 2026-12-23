@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -114,6 +115,108 @@ func TestEnhancePaymentRequirementsConvertsDottedBaseUSDCAmount(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "10000", result.Amount)
+	asset := evm.DefaultAssets[network][0]
+	assert.Equal(t, asset.Name, result.Extra["name"])
+	assert.Equal(t, asset.Version, result.Extra["version"])
+}
+
+func TestEnhancePaymentRequirementsFillsDefaultAssetExtra(t *testing.T) {
+	server := NewExactEvmScheme()
+	network := "eip155:84532"
+	asset := evm.DefaultAssets[network][0]
+	requirements := types.PaymentRequirements{
+		Scheme:            "exact",
+		Network:           network,
+		Asset:             strings.ToLower(asset.Asset),
+		Amount:            "10000",
+		PayTo:             "0x1234567890123456789012345678901234567890",
+		MaxTimeoutSeconds: 300,
+		Extra:             map[string]interface{}{},
+	}
+
+	result, err := server.EnhancePaymentRequirements(context.Background(), requirements, types.SupportedKind{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "10000", result.Amount)
+	assert.Equal(t, map[string]interface{}{"name": asset.Name, "version": asset.Version}, result.Extra)
+}
+
+func TestEnhancePaymentRequirementsKeepsCallerExtra(t *testing.T) {
+	server := NewExactEvmScheme()
+	network := "eip155:84532"
+	asset := evm.DefaultAssets[network][0]
+	requirements := types.PaymentRequirements{
+		Scheme:            "exact",
+		Network:           network,
+		Asset:             asset.Asset,
+		Amount:            "10000",
+		PayTo:             "0x1234567890123456789012345678901234567890",
+		MaxTimeoutSeconds: 300,
+		Extra: map[string]interface{}{
+			"name":                "Custom",
+			"assetTransferMethod": "permit2",
+		},
+	}
+
+	result, err := server.EnhancePaymentRequirements(context.Background(), requirements, types.SupportedKind{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{
+		"name":                "Custom",
+		"version":             asset.Version,
+		"assetTransferMethod": "permit2",
+	}, result.Extra)
+}
+
+func TestEnhancePaymentRequirementsAddsPermit2WithoutEIP2612(t *testing.T) {
+	server := NewExactEvmScheme()
+	var network string
+	var asset evm.DefaultAssetInfo
+	found := false
+	for n, assets := range evm.DefaultAssets {
+		for _, candidate := range assets {
+			if candidate.AssetTransferMethod == evm.AssetTransferMethodPermit2 && !candidate.SupportsEip2612 {
+				network = n
+				asset = candidate
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	require.True(t, found)
+
+	result, err := server.EnhancePaymentRequirements(context.Background(), types.PaymentRequirements{
+		Scheme:            "exact",
+		Network:           network,
+		Asset:             asset.Asset,
+		Amount:            "10000",
+		PayTo:             "0x1234567890123456789012345678901234567890",
+		MaxTimeoutSeconds: 300,
+		Extra:             map[string]interface{}{},
+	}, types.SupportedKind{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"assetTransferMethod": "permit2"}, result.Extra)
+}
+
+func TestEnhancePaymentRequirementsLeavesUnknownAssetTransferMethodUnset(t *testing.T) {
+	server := NewExactEvmScheme()
+	result, err := server.EnhancePaymentRequirements(context.Background(), types.PaymentRequirements{
+		Scheme:            "exact",
+		Network:           "eip155:84532",
+		Asset:             "0x1234567890123456789012345678901234567890",
+		Amount:            "10000",
+		PayTo:             "0x1234567890123456789012345678901234567890",
+		MaxTimeoutSeconds: 300,
+		Extra:             map[string]interface{}{},
+	}, types.SupportedKind{}, nil)
+
+	require.NoError(t, err)
+	_, hasATM := result.Extra["assetTransferMethod"]
+	assert.False(t, hasATM)
 }
 
 func TestEnhancePaymentRequirementsRejectsNonCanonicalAtomicAmount(t *testing.T) {

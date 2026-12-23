@@ -171,6 +171,15 @@ verifyResp, err := facilitator.Verify(ctx, payloadBytes, requirementsBytes)
 settleResp, err := facilitator.Settle(ctx, payloadBytes, requirementsBytes)
 ```
 
+To verify and settle in the same process instead of calling a facilitator over HTTP, wrap an `x402Facilitator` in `LocalFacilitatorClient`:
+
+```go
+facilitator := x402.Newx402Facilitator()
+server := x402.Newx402ResourceServer(
+    x402.WithFacilitatorClient(x402.NewLocalFacilitatorClient(facilitator)),
+)
+```
+
 ## Middleware
 
 ### Gin Middleware

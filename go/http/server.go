@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -302,7 +303,19 @@ type x402HTTPResourceServer struct {
 	protectedRequestHooks          []ProtectedRequestHook
 	extensionProtectedRequestHooks []scopedProtectedRequestHook
 	warnMissingBeforeHandlerOnce   sync.Once
+	paymentRequiredHeaderWarnings  map[string]int
+	paymentRequiredHeaderWarningMu sync.Mutex
 }
+
+// Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects a
+// single header value over 8,190 bytes. Node.js fetch (undici) fails once the names and
+// values of all response headers together reach 16 KB. Only this one header is visible
+// here, so the second threshold is a proxy: cookies, CORS and caching headers can push a
+// response with a smaller PAYMENT-REQUIRED header over that limit too.
+const (
+	paymentRequiredHeaderWarnBytes = 8190
+	paymentRequiredHeaderMaxBytes  = 16 * 1024
+)
 
 type scopedProtectedRequestHook struct {
 	key  string
@@ -323,8 +336,9 @@ func Newx402HTTPResourceServer(routes RoutesConfig, opts ...x402.ResourceServerO
 // Wrappedx402HTTPResourceServer wraps an existing resource server with HTTP functionality.
 func Wrappedx402HTTPResourceServer(routes RoutesConfig, resourceServer *x402.X402ResourceServer) *x402HTTPResourceServer {
 	server := &x402HTTPResourceServer{
-		X402ResourceServer: resourceServer,
-		compiledRoutes:     []CompiledRoute{},
+		X402ResourceServer:            resourceServer,
+		compiledRoutes:                []CompiledRoute{},
+		paymentRequiredHeaderWarnings: make(map[string]int),
 	}
 
 	// Handle both single route and multiple routes
@@ -573,11 +587,15 @@ func (s *x402HTTPResourceServer) ProcessHTTPRequest(ctx context.Context, reqCtx 
 	}
 
 	// Find matching route
-	routeConfig, routePattern := s.getRouteConfig(reqCtx.Path, reqCtx.Method, reqCtx.DecodedPath)
+	routeConfig, routePattern, routeVerb := s.getRouteConfig(reqCtx.Path, reqCtx.Method, reqCtx.DecodedPath)
 	if routeConfig == nil {
 		return HTTPProcessResult{Type: ResultNoPaymentRequired}
 	}
 	reqCtx.RoutePattern = routePattern
+	routeKey := routePattern
+	if routeVerb != "*" {
+		routeKey = routeVerb + " " + routePattern
+	}
 
 	// Execute protected request hooks before any payment processing
 	for _, hook := range s.protectedRequestHooks {
@@ -684,6 +702,7 @@ func (s *x402HTTPResourceServer) ProcessHTTPRequest(ctx context.Context, reqCtx 
 
 		response, err := s.createHTTPResponseV2(
 			paymentRequired,
+			routeKey,
 			s.isWebBrowser(reqCtx.Adapter),
 			paywallConfig,
 			routeConfig.CustomPaywallHTML,
@@ -716,7 +735,7 @@ func (s *x402HTTPResourceServer) ProcessHTTPRequest(ctx context.Context, reqCtx 
 			extensions,
 		)
 
-		response, err := s.createHTTPResponseV2(paymentRequired, false, paywallConfig, "", nil)
+		response, err := s.createHTTPResponseV2(paymentRequired, routeKey, false, paywallConfig, "", nil)
 		if err != nil {
 			log.Printf("[x402] Failed to create payment response: %v", err)
 			return HTTPProcessResult{
@@ -756,7 +775,7 @@ func (s *x402HTTPResourceServer) ProcessHTTPRequest(ctx context.Context, reqCtx 
 			typedPayload,
 		)
 
-		response, err := s.createHTTPResponseV2(paymentRequired, false, paywallConfig, "", nil)
+		response, err := s.createHTTPResponseV2(paymentRequired, routeKey, false, paywallConfig, "", nil)
 		if err != nil {
 			log.Printf("[x402] Failed to create payment response: %v", err)
 			return HTTPProcessResult{
@@ -893,7 +912,7 @@ func (s *x402HTTPResourceServer) RequiresPayment(reqCtx HTTPRequestContext) bool
 	if method == "" {
 		method = reqCtx.Adapter.GetMethod()
 	}
-	routeConfig, _ := s.getRouteConfig(reqCtx.Path, method, reqCtx.DecodedPath)
+	routeConfig, _, _ := s.getRouteConfig(reqCtx.Path, method, reqCtx.DecodedPath)
 	return routeConfig != nil
 }
 
@@ -1204,11 +1223,11 @@ func (s *x402HTTPResourceServer) buildSettlementFailureResult(errorReason string
 // Helper Methods
 // ============================================================================
 
-// getRouteConfig finds matching route configuration and returns the route pattern.
+// getRouteConfig finds matching route configuration and returns the route pattern and verb.
 //
 // Checks the escaped path first, then the framework's decodedPath (if distinct),
 // so a route can't be bypassed via either representation.
-func (s *x402HTTPResourceServer) getRouteConfig(path, method, decodedPath string) (*RouteConfig, string) {
+func (s *x402HTTPResourceServer) getRouteConfig(path, method, decodedPath string) (*RouteConfig, string, string) {
 	upperMethod := strings.ToUpper(method)
 	// A method-less route must not gate the CORS preflight: the browser sends
 	// OPTIONS without a payment and only sends the paid request if it succeeds.
@@ -1217,33 +1236,33 @@ func (s *x402HTTPResourceServer) getRouteConfig(path, method, decodedPath string
 		return verb == upperMethod || (verb == "*" && upperMethod != "OPTIONS")
 	}
 
-	findMatch := func(candidate string) (*RouteConfig, string) {
+	findMatch := func(candidate string) (*RouteConfig, string, string) {
 		for _, route := range s.compiledRoutes {
 			if route.Regex.MatchString(candidate) && verbMatches(route.Verb) {
 				config := route.Config // Make a copy
-				return &config, route.Pattern
+				return &config, route.Pattern, route.Verb
 			}
 		}
 		if upperMethod == http.MethodHead {
 			for _, route := range s.compiledRoutes {
 				if route.Regex.MatchString(candidate) && route.Verb == http.MethodGet {
 					config := route.Config // Make a copy
-					return &config, route.Pattern
+					return &config, route.Pattern, route.Verb
 				}
 			}
 		}
-		return nil, ""
+		return nil, "", ""
 	}
 
-	if config, pattern := findMatch(normalizePath(path)); config != nil {
-		return config, pattern
+	if config, pattern, verb := findMatch(normalizePath(path)); config != nil {
+		return config, pattern, verb
 	}
 
 	if decodedPath != "" && decodedPath != path {
 		return findMatch(normalizeDecodedPath(decodedPath))
 	}
 
-	return nil, ""
+	return nil, "", ""
 }
 
 // extractPaymentV2 extracts V2 payment from headers (V2 only)
@@ -1301,15 +1320,17 @@ func (s *x402HTTPResourceServer) isWebBrowser(adapter HTTPAdapter) bool {
 // Args:
 //
 //	paymentRequired: The payment required response
+//	routeKey: Matched route, e.g. "GET /weather"
 //	isWebBrowser: Whether the request is from a web browser
 //	paywallConfig: Optional paywall configuration
 //	customHTML: Optional custom HTML for the paywall
 //	unpaidResponse: Optional custom response for API clients (ignored for browser requests)
-func (s *x402HTTPResourceServer) createHTTPResponseV2(paymentRequired types.PaymentRequired, isWebBrowser bool, paywallConfig *PaywallConfig, customHTML string, unpaidResponse *UnpaidResponse) (*HTTPResponseInstructions, error) {
+func (s *x402HTTPResourceServer) createHTTPResponseV2(paymentRequired types.PaymentRequired, routeKey string, isWebBrowser bool, paywallConfig *PaywallConfig, customHTML string, unpaidResponse *UnpaidResponse) (*HTTPResponseInstructions, error) {
 	encodedHeader, err := encodePaymentRequiredHeader(paymentRequired)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode payment required header: %w", err)
 	}
+	s.warnIfPaymentRequiredHeaderTooLarge(routeKey, encodedHeader, paymentRequired)
 
 	status := 402
 	if paymentRequired.Error == "permit2_allowance_required" {
@@ -1362,6 +1383,72 @@ func (s *x402HTTPResourceServer) CreateSettlementHeaders(response *x402.SettleRe
 	return map[string]string{
 		"PAYMENT-RESPONSE": encodedHeader,
 	}, nil
+}
+
+// warnIfPaymentRequiredHeaderTooLarge warns once per route and size threshold when the
+// encoded PAYMENT-REQUIRED header is large enough for common HTTP clients to reject the 402.
+func (s *x402HTTPResourceServer) warnIfPaymentRequiredHeaderTooLarge(routeKey, header string, paymentRequired types.PaymentRequired) {
+	threshold := 0
+	if len(header) > paymentRequiredHeaderMaxBytes {
+		threshold = paymentRequiredHeaderMaxBytes
+	} else if len(header) > paymentRequiredHeaderWarnBytes {
+		threshold = paymentRequiredHeaderWarnBytes
+	}
+
+	s.paymentRequiredHeaderWarningMu.Lock()
+	if threshold <= s.paymentRequiredHeaderWarnings[routeKey] {
+		s.paymentRequiredHeaderWarningMu.Unlock()
+		return
+	}
+	s.paymentRequiredHeaderWarnings[routeKey] = threshold
+	s.paymentRequiredHeaderWarningMu.Unlock()
+
+	type fieldSize struct {
+		name string
+		size int
+	}
+	encodedSize := func(value interface{}) int {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return 0
+		}
+		return len(base64.StdEncoding.EncodeToString(data))
+	}
+	fields := []fieldSize{
+		{name: "x402Version", size: encodedSize(paymentRequired.X402Version)},
+		{name: "accepts", size: encodedSize(paymentRequired.Accepts)},
+	}
+	if paymentRequired.Error != "" {
+		fields = append(fields, fieldSize{name: "error", size: encodedSize(paymentRequired.Error)})
+	}
+	if paymentRequired.Resource != nil {
+		fields = append(fields, fieldSize{name: "resource", size: encodedSize(paymentRequired.Resource)})
+	}
+	for key, value := range paymentRequired.Extensions {
+		fields = append(fields, fieldSize{name: "extensions." + key, size: encodedSize(value)})
+	}
+	sort.Slice(fields, func(i, j int) bool {
+		return fields[i].size > fields[j].size
+	})
+	limit := 3
+	if len(fields) < limit {
+		limit = len(fields)
+	}
+	parts := make([]string, 0, limit)
+	for _, field := range fields[:limit] {
+		parts = append(parts, fmt.Sprintf("%s (%d bytes)", field.name, field.size))
+	}
+	largestFields := strings.Join(parts, ", ")
+
+	impact := "Python aiohttp clients reject a header value over 8190 bytes, and Node.js fetch fails once all response headers together reach 16384 bytes"
+	if threshold == paymentRequiredHeaderMaxBytes {
+		impact = "Node.js fetch (undici) fails with UND_ERR_HEADERS_OVERFLOW once all response headers together reach 16384 bytes, and never sees the 402"
+	}
+
+	log.Printf(
+		`[x402] Route "%s": PAYMENT-REQUIRED header is %d bytes encoded, over %d. %s. Largest fields: %s. Keep Bazaar examples to one representative item, not a full response.`,
+		routeKey, len(header), threshold, impact, largestFields,
+	)
 }
 
 // generatePaywallHTMLV2 generates HTML paywall for V2 PaymentRequired.
