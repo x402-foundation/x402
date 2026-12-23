@@ -6,7 +6,7 @@ Shared hook types used by x402Client, x402ResourceServer, and x402Facilitator.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -379,6 +379,14 @@ class CompletedSettlement:
 # ============================================================================
 
 
+class PaymentCreationCall:
+    """Identifies one ``create_payment_payload`` call.
+    Hooks of that call share this instance as ``context.call``.
+    """
+
+    __slots__ = ("__weakref__",)
+
+
 @dataclass
 class PaymentCreationContext:
     """Context for payment creation hooks.
@@ -386,10 +394,15 @@ class PaymentCreationContext:
     Attributes:
         payment_required: The 402 response from the server.
         selected_requirements: The selected payment requirements.
+        call: Identity of this ``create_payment_payload`` call, shared by its hooks.
+            Keyword-only; excluded from equality and ``repr``.
     """
 
     payment_required: PaymentRequired | PaymentRequiredV1
     selected_requirements: PaymentRequirements | PaymentRequirementsV1
+    call: PaymentCreationCall = field(
+        default_factory=PaymentCreationCall, kw_only=True, compare=False, repr=False
+    )
 
 
 @dataclass

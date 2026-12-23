@@ -146,6 +146,8 @@ For MCP tools, the `extensions.bazaar.info.input` object will contain:
 
 Capture an output example with the same input you advertise. For HTTP endpoints, use the advertised query parameters or request body. For MCP tools, use the arguments in `input.example`. For example, the weather listing above pairs `city=San Francisco` with a response for San Francisco. Refresh the example when the advertised input or the response format changes.
 
+Keep output examples to one representative item. Large examples inflate the `PAYMENT-REQUIRED` header: Python aiohttp rejects a single header value over 8,190 bytes, and Node.js fetch (undici) fails once all response headers together reach 16,384 bytes. If you see a `[x402] PAYMENT-REQUIRED header is … bytes encoded` warning in your server logs, shorten the `output.example` or `inputSchema` in your Bazaar declaration.
+
 Bazaar validates the discovery metadata against its schema. A listing can pass validation while carrying a stale output example.
 
 ### Quickstart for Buyers

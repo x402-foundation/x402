@@ -71,7 +71,11 @@ from .erc6492 import (
 )
 
 # Signer protocols
-from .signer import ClientEvmSigner, FacilitatorEvmSigner
+from .signer import (
+    ClientEvmSigner,
+    FacilitatorEvmSigner,
+    FacilitatorEvmSignerWithGasReads,
+)
 
 # Signer implementations
 from .signers import EthAccountSigner, EthAccountSignerWithRPC, FacilitatorWeb3Signer
@@ -191,6 +195,7 @@ __all__ = [
     # Signer protocols
     "ClientEvmSigner",
     "FacilitatorEvmSigner",
+    "FacilitatorEvmSignerWithGasReads",
     # Signer implementations
     "EthAccountSigner",
     "EthAccountSignerWithRPC",

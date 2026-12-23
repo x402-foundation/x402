@@ -30,9 +30,26 @@ There is no single facilitator deployment model for every x402 integration. In p
 | ---- | ---------------- |
 | Fastest testnet or local quickstart | Use the public `x402.org` facilitator |
 | Managed production deployment | Use a production facilitator provider that supports your target network |
-| Full operational control | Run your own facilitator or [self-facilitate](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) inside your resource server |
+| Full operational control | Run your own facilitator or self-facilitate in-process using `LocalFacilitatorClient` (TypeScript) — see the [self-facilitation example](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) |
 
 **Important:** the public `x402.org` facilitator is intended for development and testnet workflows. Do not assume it is the default path for production mainnet routes. For mainnet deployments, use a production facilitator that supports your network, run your own facilitator, or self-facilitate.
+
+### Self-Facilitation with LocalFacilitatorClient
+
+If you want full control without running a separate facilitator process, you can run the facilitator in-process alongside your resource server. The TypeScript SDK provides `LocalFacilitatorClient` for this purpose — it wraps an `x402Facilitator` instance and implements the same `FacilitatorClient` interface as `HTTPFacilitatorClient`, so no other server code changes are needed.
+
+```typescript
+import { x402Facilitator } from "@x402/core/facilitator";
+import { LocalFacilitatorClient, x402ResourceServer } from "@x402/core/server";
+import { registerExactEvmScheme } from "@x402/evm/exact/facilitator";
+
+const facilitator = new x402Facilitator();
+registerExactEvmScheme(facilitator, { signer: evmSigner, networks: "eip155:84532" });
+
+const resourceServer = new x402ResourceServer(new LocalFacilitatorClient(facilitator));
+```
+
+See the [self-facilitation example](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers/self-facilitation) for a complete working server.
 
 ### Why Use a Facilitator?
 
@@ -75,7 +92,7 @@ A node does not always say that the relayer ran out of gas. The broadcast can fa
 
 The check needs three optional reads on the facilitator signer. Without them, only the node's explicit `insufficient funds for gas` message is reported as a facilitator shortfall.
 
-In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`. The balance is read for the first address that `getAddresses()` returns.
+In TypeScript, provide `estimateCallGas`, `getBalance` and `estimateFeesPerGas` on the `FacilitatorEvmSigner`. `toFacilitatorEvmSigner` does not add them; it forwards the methods of the client you pass in. `estimateCallGas` must run `eth_estimateGas` with no gas price and no fee cap, which with viem means calling `estimateGas` with `prepare: false`.
 
 In Go, implement `FacilitatorEvmSignerWithGasReads` in addition to `FacilitatorEvmSigner`:
 
@@ -96,7 +113,23 @@ type FacilitatorEvmSignerWithGasReads interface {
 }
 ```
 
-The Go check runs only when `GetAddresses()` returns exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
+In Python, `FacilitatorWeb3Signer` provides the three reads, so the check runs without further setup. A custom signer opts in by adding the methods of `FacilitatorEvmSignerWithGasReads` to its `FacilitatorEvmSigner`:
+
+```python
+class FacilitatorEvmSignerWithGasReads(Protocol):
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run eth_estimateGas with no gas price and no fee cap."""
+
+    def get_native_balance(self, address: str) -> int:
+        """Return the relayer's native balance in wei."""
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Return (maxFeePerGas, maxPriorityFeePerGas) for the next settlement transaction."""
+```
+
+With web3.py, send the `eth_estimateGas` request with only `from`, `to` and `data`, as `FacilitatorWeb3Signer` does, so that no gas price strategy or middleware adds a fee. `FacilitatorWeb3Signer` sends with a fixed gas limit (500,000 by default) that the balance must cover, so the Python check compares the balance with the larger of the estimate and that limit. A custom signer that sends with a fixed limit can expose it as an int `gas_limit` attribute.
+
+The check runs only when the signer reports exactly one address. With several, the address that sent the failed broadcast is unknown, so the check is skipped.
 
 ### Settlement pending and auto-recovery
 

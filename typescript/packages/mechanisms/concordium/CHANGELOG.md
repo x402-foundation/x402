@@ -1,5 +1,22 @@
 # @x402/concordium Changelog
 
+## 2.35.0
+
+### Minor Changes
+
+- Updated dependencies [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7)
+- Updated dependencies [0bab090](https://github.com/x402-foundation/x402/commit/0bab090)
+- Updated dependencies [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57)
+- Updated dependencies [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24)
+- Updated dependencies [4732af1](https://github.com/x402-foundation/x402/commit/4732af1)
+- Updated dependencies [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f)
+  - @x402/core@2.35.0
+
+### Patch Changes
+
+- [94dbc0c](https://github.com/x402-foundation/x402/commit/94dbc0c): Bound each Concordium block-item status read by the remaining finalization timeout, and keep polling while the node reports the submitted transaction as not found. A transaction that is not finalized before the timeout, or whose status cannot be read after broadcast, returns `settlement_pending` with the transaction hash. The next settle for the same payload polls that hash instead of submitting again. Callers that treated `finalization_timeout` or `finalization_failed: ... finalization timed out` as terminal should handle `settlement_pending`. ([#4496](https://github.com/x402-foundation/x402/pull/4496)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen), [@HarshAnand1900](https://github.com/HarshAnand1900)!
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.34.0
 
 ### Minor Changes

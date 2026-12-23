@@ -388,7 +388,9 @@ function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex):
 
 /**
  * Reports whether the relayer balance is below an uncapped estimate of the transfer gas.
- * Missing estimate or balance reads return false. The fee sample is after the failed broadcast.
+ * Missing estimate or balance reads return false. So does a signer that does not report exactly
+ * one address: `writeContract` does not say which address sent, so with several the balance of
+ * one says nothing about the broadcast that failed. The fee sample is after the failed broadcast.
  *
  * @param signer - Facilitator signer that broadcast the transfer
  * @param erc20Address - ERC-20 token contract address
@@ -405,10 +407,11 @@ export async function facilitatorCannotCoverTransferGas(
   const estimateCallGas = signer.estimateCallGas;
   const getBalance = signer.getBalance;
   const estimateFeesPerGas = signer.estimateFeesPerGas;
-  const relayer = signer.getAddresses()[0];
-  if (!estimateCallGas || !getBalance || !estimateFeesPerGas || relayer === undefined) {
+  const addresses = signer.getAddresses();
+  if (!estimateCallGas || !getBalance || !estimateFeesPerGas || addresses.length !== 1) {
     return false;
   }
+  const relayer = addresses[0];
 
   try {
     const gas = await estimateCallGas({

@@ -269,6 +269,38 @@ client.on_after_payment_creation(after_payment)
 client.on_payment_creation_failure(on_failure)
 ```
 
+When a before hook returns `AbortResult` or raises, the failure hooks also run so they can clean up. In that case the rejection stands: every failure hook is called, a `RecoveredPayloadResult` is not used, and an exception from a failure hook does not replace the rejection. Failures after the before hooks keep normal recovery.
+
+`ctx.call` identifies one `create_payment_payload` call. The before, after and failure hooks of that call receive the same object, and every call gets its own, also when concurrent calls use the same requirements. Use it as a dictionary key to correlate state across hooks:
+
+```python
+from weakref import WeakKeyDictionary
+
+reservations = WeakKeyDictionary()
+
+
+def reserve(ctx):
+    reservations[ctx.call] = budget.reserve(ctx.selected_requirements)
+
+
+def commit(ctx):
+    reservations.pop(ctx.call).commit()
+
+
+def release(ctx):
+    # Also runs when a later before hook aborts or raises.
+    reservation = reservations.pop(ctx.call, None)
+    if reservation is not None:
+        reservation.release()
+
+
+client.on_before_payment_creation(reserve)
+client.on_after_payment_creation(commit)
+client.on_payment_creation_failure(release)
+```
+
+The first failure hook that recovers ends the failure hooks, so register a hook that releases state before hooks that recover.
+
 ### Server Hooks
 
 ```python

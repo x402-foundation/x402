@@ -433,9 +433,11 @@ const cantonSigner = toClientCantonSigner({
     ```
   </Tab>
   <Tab title="Python (httpx)">
-    **httpx** provides async HTTP client support with automatic 402 payment handling.
+    **httpx** provides both async and sync HTTP client support with automatic 402 payment handling.
 
     [Full HTTPX example](https://github.com/x402-foundation/x402/tree/main/examples/python/clients/httpx) | [Full Requests example](https://github.com/x402-foundation/x402/tree/main/examples/python/clients/requests)
+
+    **Async (`x402Client` + `x402HttpxClient`)**
 
     ```python
     import asyncio
@@ -470,6 +472,32 @@ const cantonSigner = toClientCantonSigner({
 
 
     asyncio.run(main())
+    ```
+
+    **Sync (`x402ClientSync` + `x402SyncTransport`)**
+
+    ```python
+    import os
+    import httpx
+    from eth_account import Account
+
+    from x402 import x402ClientSync
+    from x402.http.clients import x402SyncTransport
+    from x402.mechanisms.evm import EthAccountSigner
+    from x402.mechanisms.evm.exact.register import register_exact_evm_client
+
+
+    def main() -> None:
+        client = x402ClientSync()
+        account = Account.from_key(os.getenv("EVM_PRIVATE_KEY"))
+        register_exact_evm_client(client, EthAccountSigner(account))
+
+        with httpx.Client(transport=x402SyncTransport(client)) as http:
+            response = http.get("https://api.example.com/paid-endpoint")
+            print(f"Response: {response.text}")
+
+
+    main()
     ```
   </Tab>
   <Tab title="Python (requests)">
