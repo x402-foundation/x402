@@ -100,10 +100,12 @@ export class UptoEvmScheme implements SchemeNetworkServer {
     extensionKeys: string[],
   ): Promise<PaymentRequirements> {
     void extensionKeys;
+    const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
     return Promise.resolve({
       ...paymentRequirements,
       amount: toAtomicAmount(paymentRequirements),
       extra: {
+        ...(asset && { name: asset.name, version: asset.version }),
         ...paymentRequirements.extra,
         assetTransferMethod: "permit2",
         ...(supportedKind.extra?.facilitatorAddress
