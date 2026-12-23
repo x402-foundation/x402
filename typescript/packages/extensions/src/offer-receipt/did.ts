@@ -194,7 +194,8 @@ function readMulticodec(bytes: Uint8Array): { codec: number; keyBytes: Uint8Arra
  * @returns The imported key
  */
 export async function importAsymmetricJWK(jwk: jose.JWK, alg?: string): Promise<jose.KeyLike> {
-  const key = await jose.importJWK(jwk, alg);
+  // WebCrypto runtimes need `ext` to export the key for its thumbprint.
+  const key = await jose.importJWK({ ...jwk, ext: true }, alg);
   if (key instanceof Uint8Array) {
     throw new Error("Symmetric keys are not supported");
   }

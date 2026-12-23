@@ -829,6 +829,7 @@ export interface JWSVerificationResult<T> {
  *
  * @param offer - The JWS signed offer
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
+ *   A CryptoKey must be extractable when the header has a `jwk`, to compute its thumbprint.
  * @returns The verified payload
  */
 export async function verifyOfferSignatureJWS(
@@ -850,6 +851,7 @@ export async function verifyOfferSignatureJWS(
  *
  * @param receipt - The JWS signed receipt
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
+ *   A CryptoKey must be extractable when the header has a `jwk`, to compute its thumbprint.
  * @returns The verified payload
  */
 export async function verifyReceiptSignatureJWS(
@@ -935,6 +937,9 @@ async function verifyJWS<T>(
       throw new Error("No public key provided and JWS header missing kid");
     }
     if (headerThumbprint || useHeaderJwk) {
+      if ("extractable" in key && !key.extractable) {
+        throw new Error("publicKey must be extractable to compare it with the JWS header jwk");
+      }
       keyThumbprint = await jose.calculateJwkThumbprint(await jose.exportJWK(key));
     }
     if (headerThumbprint && headerThumbprint !== keyThumbprint) {
