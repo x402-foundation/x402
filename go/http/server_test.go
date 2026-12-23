@@ -206,9 +206,9 @@ func TestProcessHTTPRequestPaymentRequired(t *testing.T) {
 	if result.Response.IsHTML {
 		t.Error("Expected non-HTML response")
 	}
-	body, ok := result.Response.Body.(map[string]string)
-	if !ok || body["error"] != "Payment required" {
-		t.Errorf("Expected body {error: Payment required}, got %#v", result.Response.Body)
+	body, ok := result.Response.Body.(types.PaymentRequired)
+	if !ok || body.Error != "Payment required" {
+		t.Errorf("Expected PaymentRequired body with error 'Payment required', got %#v", result.Response.Body)
 	}
 }
 
@@ -2061,9 +2061,9 @@ func TestProcessHTTPRequest_VerifyFailureIncludesInvalidReasonInJSONBody(t *test
 	if result.Response.IsHTML {
 		t.Fatal("expected non-HTML response")
 	}
-	body, ok := result.Response.Body.(map[string]string)
-	if !ok || body["error"] != "insufficient_funds" {
-		t.Fatalf("expected body {error: insufficient_funds}, got %#v", result.Response.Body)
+	body, ok := result.Response.Body.(types.PaymentRequired)
+	if !ok || body.Error != "insufficient_funds" {
+		t.Fatalf("expected PaymentRequired body with error insufficient_funds, got %#v", result.Response.Body)
 	}
 	decoded, err := decodePaymentRequiredHeader(result.Response.Headers["PAYMENT-REQUIRED"])
 	if err != nil {
@@ -2156,9 +2156,9 @@ func TestProcessHTTPRequest_Permit2AllowanceRequiredReturns412(t *testing.T) {
 	if result.Response.Status != http.StatusPreconditionFailed {
 		t.Fatalf("expected status 412, got %d", result.Response.Status)
 	}
-	body, ok := result.Response.Body.(map[string]string)
-	if !ok || body["error"] != "permit2_allowance_required" {
-		t.Fatalf("expected body {error: permit2_allowance_required}, got %#v", result.Response.Body)
+	body, ok := result.Response.Body.(types.PaymentRequired)
+	if !ok || body.Error != "permit2_allowance_required" {
+		t.Fatalf("expected PaymentRequired body with error permit2_allowance_required, got %#v", result.Response.Body)
 	}
 	if result.Response.Headers["PAYMENT-REQUIRED"] == "" {
 		t.Fatal("expected PAYMENT-REQUIRED header")
