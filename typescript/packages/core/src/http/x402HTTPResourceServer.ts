@@ -1307,7 +1307,8 @@ export class x402HTTPResourceServer {
       // defensible answer — no wildcard compilation of another route may
       // shadow it. This is what keeps a literal colon in a path (parsed as
       // :param elsewhere) from misquoting sibling resources.
-      const exactLiteral = (route: CompiledRoute): boolean => route.literalPath === candidate;
+      const exactLiteral = (route: CompiledRoute): boolean =>
+        route.literalPath.toLowerCase() === candidate.toLowerCase();
       const regexMatch = (route: CompiledRoute): boolean => route.regex.test(candidate);
       // Verb-exactness dominates path shape across BOTH passes: the HEAD→GET
       // fallback is a fallback of last resort, so an explicit HEAD wildcard

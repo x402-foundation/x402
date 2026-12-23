@@ -235,6 +235,14 @@ describe("exact-match and literal-collision precedence", () => {
     }
   });
 
+  it("matches an exact route in any letter case, like the wildcard match", () => {
+    const premium = { accepts: [] as never[], description: "premium route" };
+    const catchAll = { accepts: [] as never[], description: "catch-all route" };
+    const match = probe({ "GET /api/*": catchAll, "GET /api/premium": premium });
+
+    expect(match("/api/Premium", "GET")).toBe(premium);
+  });
+
   it("does not match paths nobody registered", () => {
     const match = probe({
       "POST /v1/m/openai~gpt-4.1:batch": { accepts: [] as never[], description: "batch" },
