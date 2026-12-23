@@ -32,6 +32,7 @@ export const STREAM_CONTROL_EVENTS = {
 const DEFAULT_REFILL_TIMEOUT_SECONDS = 60;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 15_000;
 const DEFAULT_CHUNK_SETTLE_MARGIN_SECONDS = 15;
+const DEFAULT_UPFRONT_REFILL_DRAIN_MS = 500;
 
 /** `accepts[].extra.stream` on the open offer (chunk 1, no stream ID). */
 export type StreamOpenOfferExtra = {
@@ -79,6 +80,11 @@ export type StreamConfig = {
    * not expire during slow delivery.
    */
   readonly chunkDeadlineSeconds?: number;
+  /**
+   * Upfront flows only: milliseconds to wait at `stream.end()` for an already-offered `refillAt`
+   * refill to arrive and settle before closing the stream (default 500; 0 closes immediately).
+   */
+  readonly upfrontRefillDrainMs?: number;
 };
 
 /** Terminal `stream-end` reason. */
@@ -158,6 +164,7 @@ type ResolvedStreamConfig = {
   readonly maxPausedPerPayer: number;
   readonly keepaliveIntervalMs: number;
   readonly chunkDeadlineMs?: number;
+  readonly upfrontRefillDrainMs: number;
 };
 
 type ActiveChunkPayment = ChunkPayment & {
@@ -227,6 +234,10 @@ export function validateStreamConfig(config: StreamConfig, label = "Stream confi
       "keepaliveIntervalMs must be a positive number",
     !isOptional(config.chunkDeadlineSeconds, isPositiveNumber) &&
       "chunkDeadlineSeconds must be a positive number",
+    !isOptional(
+      config.upfrontRefillDrainMs,
+      value => typeof value === "number" && Number.isFinite(value) && value >= 0,
+    ) && "upfrontRefillDrainMs must be a non-negative number",
     !isOptional(
       refillAt,
       value => isPositiveInteger(value) && value >= minRefillAt && value <= unitsPerChunk,
@@ -993,12 +1004,31 @@ export class PaymentStreamController implements PaymentStream {
   }
 
   /**
-   * Waits for a refill already claimed when the stream ends; cancels a granted settle-after refill
-   * that will never be delivered. Unused `upfront` refills are forfeited.
+   * Waits for a refill already claimed when the stream ends; on `upfront` streams also briefly
+   * drains an open `refillAt` offer so an in-flight refill settles and emits its receipt instead
+   * of failing with `gone`. Cancels a granted settle-after refill that will never be delivered.
+   * Unused `upfront` refills are forfeited.
    */
   private async settleInFlightRefill(): Promise<void> {
     const pending = this.pendingRefill;
     this.pendingRefill = undefined;
+    if (
+      pending &&
+      this.context.paymentFlow === "upfront" &&
+      !this.disconnected &&
+      this.config.upfrontRefillDrainMs > 0
+    ) {
+      const drain = new AbortController();
+      const onLifecycleAbort = (): void => drain.abort();
+      this.lifecycle.signal.addEventListener("abort", onLifecycleAbort, { once: true });
+      const timer = setTimeout(() => drain.abort(), this.config.upfrontRefillDrainMs);
+      try {
+        await raceAbort(pending.outcome, drain.signal);
+      } finally {
+        clearTimeout(timer);
+        this.lifecycle.signal.removeEventListener("abort", onLifecycleAbort);
+      }
+    }
     const prior = await this.registry.close(this.streamId);
     if (!pending) {
       return;
@@ -1148,6 +1178,7 @@ function resolveStreamConfig(config: StreamConfig, flow: PaymentFlowName): Resol
     keepaliveIntervalMs: config.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS,
     chunkDeadlineMs:
       config.chunkDeadlineSeconds === undefined ? undefined : config.chunkDeadlineSeconds * 1000,
+    upfrontRefillDrainMs: config.upfrontRefillDrainMs ?? DEFAULT_UPFRONT_REFILL_DRAIN_MS,
   };
 }
 

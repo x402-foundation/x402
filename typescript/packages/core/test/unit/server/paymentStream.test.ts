@@ -1252,7 +1252,11 @@ describe("PaymentStreamController refills", () => {
 
   it("aborts an unpaid prefetch offer when the stream ends", async () => {
     const harness = await createHarness("upfront");
-    const { stream, sink } = await openStream(harness, { unitsPerChunk: 10, refillAt: 5 });
+    const { stream, sink } = await openStream(harness, {
+      unitsPerChunk: 10,
+      refillAt: 5,
+      upfrontRefillDrainMs: 25,
+    });
 
     await sendUnits(stream, 5);
     const summary = await stream.end();
@@ -1260,6 +1264,35 @@ describe("PaymentStreamController refills", () => {
     expect(sink.offers()).toHaveLength(1);
     expect(summary).toMatchObject({ chunksPurchased: 1, reason: "complete" });
     expect(await harness.registry.get(stream.streamId)).toBeUndefined();
+  });
+
+  it("drains an in-flight upfront prefetch refill arriving right after stream.end()", async () => {
+    const harness = await createHarness("upfront");
+    const { stream, sink } = await openStream(harness, {
+      unitsPerChunk: 10,
+      refillAt: 5,
+      upfrontRefillDrainMs: 200,
+    });
+
+    await sendUnits(stream, 5);
+    const [offer] = sink.offers();
+    const ending = stream.end();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const outcome = await handleStreamRefill({
+      registry: harness.registry,
+      resourceServer: harness.resourceServer,
+      paymentPayload: refillPayload(offer),
+    });
+    const summary = await ending;
+
+    expect(outcome).toEqual({ kind: "granted" });
+    expect(sink.receipts().map(r => r.chunk)).toEqual([1, 2]);
+    expect(summary).toMatchObject({
+      chunksPurchased: 2,
+      unitsDelivered: 5,
+      totalCharged: "2000",
+      reason: "complete",
+    });
   });
 
   it("early-settles and prefetches the next authorization chunk at refillAt", async () => {

@@ -296,6 +296,30 @@ export async function* parseSSEStream(
 }
 
 /**
+ * Parses an SSE byte stream into per-chunk batches of classified frames, so {@link runPaymentStream}
+ * can see a buffered `stream-end` before signing a `payment-required` frame from the same chunk.
+ *
+ * @param byteStream - Response body bytes
+ * @yields Non-empty arrays of classified frames parsed from each chunk
+ */
+async function* parseSSEBatches(
+  byteStream: AsyncIterable<Uint8Array>,
+): AsyncGenerator<ParsedStreamFrame[]> {
+  const decoder = new TextDecoder();
+  const parser = new SSEEventParser();
+  for await (const bytes of byteStream) {
+    const events = parser.feed(decoder.decode(bytes, { stream: true }));
+    if (events.length > 0) {
+      yield events.map(classifySSEEvent);
+    }
+  }
+  const trailing = parser.feed(decoder.decode());
+  if (trailing.length > 0) {
+    yield trailing.map(classifySSEEvent);
+  }
+}
+
+/**
  * Consumes a metered stream: yields application events, pays each valid refill offer through
  * `sendRefill`, and reports every payment outcome to `client.onPaymentOutcome` (in-stream
  * receipts, same-chunk re-offers before signing the retry, and unreceipted payments if the
@@ -326,52 +350,58 @@ export async function* runPaymentStream(
     { readonly payload: PaymentPayload; remainingReceipts: number }
   >([[1, { payload: initialPayload, remainingReceipts: receiptsPerChunk }]]);
   try {
-    for await (const frame of parseSSEStream(params.byteStream)) {
-      switch (frame.kind) {
-        case "application":
-          yield frame.event;
-          break;
-        case "payment_required": {
-          const chunk = guard.accept(frame.paymentRequired);
-          const previous = unreceipted.get(chunk);
-          if (previous) {
-            unreceipted.delete(chunk);
-            await client.onPaymentOutcome(previous.payload, {
-              paymentRequired: frame.paymentRequired,
-            });
-          }
-          const payload = await client.createPaymentPayload(frame.paymentRequired);
-          unreceipted.set(chunk, { payload, remainingReceipts: receiptsPerChunk });
-          sendRefill(payload).catch(() => undefined);
-          break;
-        }
-        case "payment_response": {
-          const { chunk, settlementResponse } = frame.paymentResponse;
-          const entry = unreceipted.get(chunk);
-          if (entry) {
-            entry.remainingReceipts -= 1;
-            if (entry.remainingReceipts <= 0 || !settlementResponse.success) {
-              unreceipted.delete(chunk);
+    for await (const batch of parseSSEBatches(params.byteStream)) {
+      const endsInBatch = batch.some(frame => frame.kind === "stream_end");
+      for (const frame of batch) {
+        switch (frame.kind) {
+          case "application":
+            yield frame.event;
+            break;
+          case "payment_required": {
+            if (endsInBatch) {
+              break;
             }
-            await client.onPaymentOutcome(entry.payload, { settleResponse: settlementResponse });
+            const chunk = guard.accept(frame.paymentRequired);
+            const previous = unreceipted.get(chunk);
+            if (previous) {
+              unreceipted.delete(chunk);
+              await client.onPaymentOutcome(previous.payload, {
+                paymentRequired: frame.paymentRequired,
+              });
+            }
+            const payload = await client.createPaymentPayload(frame.paymentRequired);
+            unreceipted.set(chunk, { payload, remainingReceipts: receiptsPerChunk });
+            sendRefill(payload).catch(() => undefined);
+            break;
           }
-          break;
-        }
-        case "stream_end":
-          if (frame.summary.reason === "complete" && pinned.paymentFlow === "escrow") {
-            for (const [chunk, entry] of unreceipted) {
-              if (entry.remainingReceipts < receiptsPerChunk) {
+          case "payment_response": {
+            const { chunk, settlementResponse } = frame.paymentResponse;
+            const entry = unreceipted.get(chunk);
+            if (entry) {
+              entry.remainingReceipts -= 1;
+              if (entry.remainingReceipts <= 0 || !settlementResponse.success) {
                 unreceipted.delete(chunk);
               }
+              await client.onPaymentOutcome(entry.payload, { settleResponse: settlementResponse });
             }
+            break;
           }
-          params.onSummary?.(frame.summary);
-          return;
-        case "unknown_control":
-          break;
-        default: {
-          const exhaustive: never = frame;
-          throw new Error(`[x402] Unhandled stream frame: ${JSON.stringify(exhaustive)}`);
+          case "stream_end":
+            if (frame.summary.reason === "complete" && pinned.paymentFlow === "escrow") {
+              for (const [chunk, entry] of unreceipted) {
+                if (entry.remainingReceipts < receiptsPerChunk) {
+                  unreceipted.delete(chunk);
+                }
+              }
+            }
+            params.onSummary?.(frame.summary);
+            return;
+          case "unknown_control":
+            break;
+          default: {
+            const exhaustive: never = frame;
+            throw new Error(`[x402] Unhandled stream frame: ${JSON.stringify(exhaustive)}`);
+          }
         }
       }
     }

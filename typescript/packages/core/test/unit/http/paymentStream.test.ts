@@ -777,6 +777,30 @@ describe("x402HTTPClient.consumePaymentStream", () => {
     );
     await expect(unregistered.run()).rejects.toThrow("cannot be converted");
   });
+
+  it("skips signing a refill offer when stream-end is already buffered in the same chunk", async () => {
+    const harness = createClientHarness();
+
+    const combined =
+      formatSSEEvent("delta", "hello") +
+      control(SSE_EVENT_PAYMENT_RESPONSE, {
+        chunk: 1,
+        unitsCharged: 1,
+        settlementResponse: buildSettleResponse({ success: true, network }),
+      }) +
+      offerFrame(harness, 2) +
+      formatSSEEvent("delta", " world") +
+      endFrame({ chunksPurchased: 1, unitsDelivered: 2, totalCharged: "1000" });
+
+    const result = await consume(harness, [combined]);
+    await result.run();
+
+    expect(result.events.map(e => e.data)).toEqual(["hello", " world"]);
+    expect(result.refills).toHaveLength(0);
+    expect(harness.hookCalls).toHaveLength(1);
+    expect(harness.hookCalls[0]).toMatchObject({ success: true });
+    expect(result.getSummary()).toMatchObject({ chunksPurchased: 1, reason: "complete" });
+  });
 });
 
 class MockHTTPAdapter implements HTTPAdapter {
