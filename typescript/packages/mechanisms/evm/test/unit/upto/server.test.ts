@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { DEFAULT_ASSETS } from "../../../src/defaultAssets";
 import { UptoEvmScheme } from "../../../src/upto/server/scheme";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentRequirements } from "@x402/core/types";
 import { convertToTokenAmount } from "@x402/core/utils";
 
 const FACILITATOR_ADDRESS = "0xFAC11174700123456789012345678901234aBCDe";
@@ -223,6 +223,26 @@ describe("UptoEvmScheme (Server)", () => {
         assetTransferMethod: "permit2",
       });
     });
+
+    it.each(["$0.01", "asset amount"])(
+      "should omit the EIP-712 domain for a default asset without EIP-2612 priced as %s",
+      async kind => {
+        const [network, asset] = Object.entries(DEFAULT_ASSETS)
+          .map(([n, assets]) => [n as Network, assets[0]!] as const)
+          .find(([, a]) => a.assetTransferMethod === "permit2" && !a.supportsEip2612)!;
+        const price = await server.parsePrice(
+          kind === "asset amount" ? { amount: "10000", asset: asset.asset } : kind,
+          network,
+        );
+        const result = await server.enhancePaymentRequirements(
+          { ...baseRequirements, network, ...price },
+          { x402Version: 2, scheme: "upto", network },
+          [],
+        );
+
+        expect(result.extra).toEqual({ assetTransferMethod: "permit2" });
+      },
+    );
 
     it("should not include facilitatorAddress when not provided", async () => {
       const result = await server.enhancePaymentRequirements(
