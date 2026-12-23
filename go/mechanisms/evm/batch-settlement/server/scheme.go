@@ -800,6 +800,9 @@ func (s *BatchSettlementEvmScheme) EnhancePaymentRequirements(
 	if _, ok := requirements.Extra["version"]; !ok {
 		requirements.Extra["version"] = assetInfo.Version
 	}
+	if _, ok := requirements.Extra["assetTransferMethod"]; !ok && assetInfo.AssetTransferMethod != "" {
+		requirements.Extra["assetTransferMethod"] = string(assetInfo.AssetTransferMethod)
+	}
 
 	minDeposit, hintErr := s.ResolveMinDepositHint(requirements)
 	if hintErr != nil {

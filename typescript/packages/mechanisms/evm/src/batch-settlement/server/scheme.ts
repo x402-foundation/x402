@@ -20,7 +20,7 @@ import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import type { FacilitatorClient } from "@x402/core/server";
 import { getAddress, isAddress } from "viem";
 import { BatchSettlementChannelManager } from "./channelManager";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { defaultAssetExtra, findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
 import type { AuthorizerSigner, BatchSettlementAssetTransferMethod } from "../types";
 import {
   BATCH_SETTLEMENT_SCHEME,
@@ -477,10 +477,9 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
 
   /**
    * Injects batched-specific fields into the payment requirements returned to
-   * the client (receiverAuthorizer, withdrawDelay). Asset metadata (name,
-   * version, assetTransferMethod) is left untouched — it is already set by
-   * `parsePrice` or supplied explicitly by the caller, and is not re-derived
-   * from the default-asset registry here so unlisted networks keep working.
+   * the client (receiverAuthorizer, withdrawDelay). For a known default asset,
+   * missing asset metadata (name, version, assetTransferMethod) is filled in;
+   * values already in `extra` are kept, and unlisted assets are left untouched.
    *
    * @param paymentRequirements - Base payment requirements from the middleware.
    * @param supportedKind - Matched scheme/network kind (extra may contain overrides).
@@ -502,6 +501,9 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     _extensionKeys: string[],
   ): Promise<PaymentRequirements> {
     void _extensionKeys;
+
+    const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
+    const assetExtra = asset && defaultAssetExtra(asset);
 
     switch (this.configuredMode) {
       case "facilitator": {
@@ -533,6 +535,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
         return {
           ...paymentRequirements,
           extra: {
+            ...assetExtra,
             ...baseExtra,
             receiverAuthorizer: getAddress(advertisedAuthorizer),
             withdrawDelay: advertisedDelay,
@@ -563,6 +566,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
         return {
           ...paymentRequirements,
           extra: {
+            ...assetExtra,
             ...paymentRequirements.extra,
             receiverAuthorizer: getAddress(receiverAuthorizer),
             withdrawDelay: this.withdrawDelay,
@@ -852,24 +856,10 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     const assetInfo = getDefaultAsset(network, symbol);
     const tokenAmount = convertToTokenAmount(amount, assetInfo.decimals);
 
-    // EIP-3009 tokens always need name/version for their transferWithAuthorization domain.
-    // Permit2 tokens only need them if the token supports EIP-2612 (for gasless permit signing).
-    // Omitting name/version for permit2 tokens signals the client to skip EIP-2612 and use
-    // ERC-20 approval gas sponsoring instead.
-    const includeEip712Domain = !assetInfo.assetTransferMethod || assetInfo.supportsEip2612;
-
     return {
       amount: tokenAmount,
       asset: assetInfo.asset,
-      extra: {
-        ...(includeEip712Domain && {
-          name: assetInfo.name,
-          version: assetInfo.version,
-        }),
-        ...(assetInfo.assetTransferMethod && {
-          assetTransferMethod: assetInfo.assetTransferMethod,
-        }),
-      },
+      extra: defaultAssetExtra(assetInfo),
     };
   }
 
