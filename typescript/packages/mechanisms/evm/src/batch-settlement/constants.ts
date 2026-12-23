@@ -25,6 +25,9 @@ export const MIN_WITHDRAW_DELAY = 900;
 /** Maximum withdraw delay in seconds (30 days), matching the onchain constant. */
 export const MAX_WITHDRAW_DELAY = 2_592_000;
 
+/** Default ceiling, in seconds, on the server-announced withdraw delay a client will deposit under (7 days). */
+export const DEFAULT_MAX_WITHDRAW_DELAY_SECONDS = 7 * 24 * 60 * 60;
+
 /** EIP-712 domain fields shared across all batch-settlement typed-data signatures. */
 export const BATCH_SETTLEMENT_DOMAIN = {
   name: "x402 Batch Settlement",
