@@ -1,6 +1,6 @@
 # Measurement Profile: draft-2 HTTP observations
 
-**Status:** proposed revision of [draft-1](../measurement-profile.md), for the same [#4563 review](https://github.com/x402-foundation/x402/pull/4563). This is not an adopted x402 standard. It changes no SDK, payment or settlement behaviour.
+**Status:** proposed revision of [draft-1](../measurement-profile.md), for the same [#4563 review](https://github.com/x402-foundation/x402/pull/4563) (succeeded by [draft-3](draft-3.md) for check-table accounting and idempotency split). This is not an adopted x402 standard. It changes no SDK, payment or settlement behaviour.
 
 This revision addresses [meloliva14's two reporting gaps](https://github.com/x402-foundation/x402/pull/4563#issuecomment-7334838422): availability and challenge failure definitions, and where a collector read payment terms. The original ten signed fixtures remain unchanged under `x402-measurement-profile/draft-1`. In particular, draft-1's `undefined-check.json` still rejects `x402.challenge-correctness` as `definition_missing`. The checker selects rules by `record.profile`; a newer table MUST NOT reinterpret an older signed record.
 

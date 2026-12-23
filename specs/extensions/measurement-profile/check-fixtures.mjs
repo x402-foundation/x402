@@ -12,7 +12,9 @@ const PROBE_LEVELS = ["listing", "unpaid_request", "paid_call", "chain_read", "p
 const UNITS = ["host", "resource", "payment_option", "payment", "wallet"];
 const TERMS_SOURCES = ["payment_required", "listing", "none"];
 const NEXT_PROFILE = "x402-measurement-profile/draft-2";
+const DRAFT3_PROFILE = "x402-measurement-profile/draft-3";
 const NEXT_TERMS_SOURCES = ["header", "body", "both", "listing", "none", "mixed", "unobserved"];
+const NOT_MEASURED_REASONS = ["no_permission", "out_of_scope", "fetch_failed", "not_defined"];
 // The profile's check table: each check's fixed level, and whether its failure
 // definition is fixed in this draft.
 const CHECKS = {
@@ -23,8 +25,22 @@ const CHECKS = {
 };
 const NEXT_CHECKS = {
   ...CHECKS,
-  "x402.availability": { level: "passive", defined: true, probes: ["unpaid_request"] },
-  "x402.challenge-correctness": { level: "passive", defined: true, probes: ["unpaid_request"] },
+  "x402.availability": { level: "passive", defined: true, requiresHttpEvidence: true, probes: ["unpaid_request"] },
+  "x402.challenge-correctness": { level: "passive", defined: true, requiresHttpEvidence: true, probes: ["unpaid_request"] },
+};
+const DRAFT3_CHECKS = {
+  "x402.payto-nonzero": {
+    level: "passive",
+    defined: true,
+    requiresTerms: true,
+    probes: ["listing", "unpaid_request", "paid_call", "permissioned"],
+  },
+  "x402.availability": { level: "passive", defined: true, requiresHttpEvidence: true, probes: ["unpaid_request"] },
+  "x402.challenge-correctness": { level: "passive", defined: true, requiresHttpEvidence: true, probes: ["unpaid_request"] },
+  "x402.client-intent-nonce": { level: "passive", defined: true, probes: ["paid_call", "permissioned"] },
+  "x402.seller-retry-idempotency": { level: "permissioned", defined: true, probes: ["permissioned"] },
+  "x402.replay-protection": { level: "permissioned", defined: true, probes: ["permissioned"] },
+  "x402.payto-key-storage": { level: "permissioned", defined: false },
 };
 
 // TEST KEYS ONLY. Each private key is derived from a public string so anyone can
@@ -81,6 +97,7 @@ function serializeJcs(value) {
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+const isNonEmpty = (v) => typeof v === "string" && v.trim().length > 0;
 const isPin = (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 const hasOnly = (obj, allowed) => Object.keys(obj).every((k) => allowed.includes(k));
 const isTime = (v) =>
@@ -94,21 +111,44 @@ function withoutSignature(record) {
   return rest;
 }
 
+function tableFor(profile) {
+  if (profile === DRAFT3_PROFILE) return DRAFT3_CHECKS;
+  if (profile === NEXT_PROFILE) return NEXT_CHECKS;
+  return CHECKS;
+}
+
 // Shape and type errors. A missing member is left to the requirement that needs it.
 function isMalformed(r) {
-  if (!isObject(r) || ![PROFILE, NEXT_PROFILE].includes(r.profile)) return true;
-  const next = r.profile === NEXT_PROFILE;
+  if (!isObject(r) || ![PROFILE, NEXT_PROFILE, DRAFT3_PROFILE].includes(r.profile)) return true;
+  const v2Plus = r.profile === NEXT_PROFILE || r.profile === DRAFT3_PROFILE;
+  const v3 = r.profile === DRAFT3_PROFILE;
   if (!hasOnly(r, ["profile", "kid", "definition", "checks", "not_measured", "signature"])) return true;
   if ("kid" in r && typeof r.kid !== "string") return true;
   if ("signature" in r && typeof r.signature !== "string") return true;
   const d = r.definition;
   if (d !== undefined) {
-    if (!isObject(d) || !hasOnly(d, ["probe_level", "unit", "population", "as_of", "terms_source", ...(next ? ["method", "observations"] : [])])) return true;
+    const allowedDef = [
+      "probe_level",
+      "unit",
+      "population",
+      "as_of",
+      "terms_source",
+      ...(v2Plus ? ["method", "observations"] : []),
+      ...(v3 ? ["permission"] : []),
+    ];
+    if (!isObject(d) || !hasOnly(d, allowedDef)) return true;
     if ("probe_level" in d && !PROBE_LEVELS.includes(d.probe_level)) return true;
     if ("unit" in d && !UNITS.includes(d.unit)) return true;
-    if ("terms_source" in d && !(next ? NEXT_TERMS_SOURCES : TERMS_SOURCES).includes(d.terms_source)) return true;
+    if ("terms_source" in d && !(v2Plus ? NEXT_TERMS_SOURCES : TERMS_SOURCES).includes(d.terms_source)) return true;
     for (const name of ["method", "observations"]) {
       if (name in d && (!isObject(d[name]) || !hasOnly(d[name], ["uri", "sha256"]) || typeof d[name].uri !== "string")) return true;
+    }
+    if ("permission" in d) {
+      const perm = d.permission;
+      if (d.probe_level !== "permissioned" || !isObject(perm) || !hasOnly(perm, ["granted_by", "scope", "as_of", "sha256"])) {
+        return true;
+      }
+      if (!isNonEmpty(perm.granted_by) || !isNonEmpty(perm.scope) || !isTime(perm.as_of)) return true;
     }
     if ("as_of" in d && !isTime(d.as_of)) return true;
     const p = d.population;
@@ -126,7 +166,11 @@ function isMalformed(r) {
     if (!hasOnly(c, ["id", "level", "checked", "failed"]) || !isCount(c.checked) || !isCount(c.failed)) return true;
     if (c.failed > c.checked || (isCount(d?.population?.size) && c.checked > d.population.size)) return true;
   }
-  return r.not_measured.some((c) => !hasOnly(c, ["id", "level"]));
+  for (const c of r.not_measured) {
+    if (!hasOnly(c, v3 ? ["id", "level", "reason"] : ["id", "level"])) return true;
+    if ("reason" in c && !NOT_MEASURED_REASONS.includes(c.reason)) return true;
+  }
+  return false;
 }
 
 // Returns null for a valid record, otherwise one reason code. The rules run in
@@ -139,7 +183,7 @@ export function evaluate(pointer, record, keySet) {
   if (!isObject(pointer) || !isPin(pointer.sha256)) return "not_pinned";
   const population = record.definition?.population;
   if (population !== undefined && !isPin(population.sha256)) return "not_pinned";
-  for (const name of ["method", "observations"]) {
+  for (const name of ["method", "observations", "permission"]) {
     if (record.definition?.[name] !== undefined && !isPin(record.definition[name].sha256)) return "not_pinned";
   }
   if (pointer.sha256 !== sha256(jcs(record))) return "digest_mismatch";
@@ -157,28 +201,38 @@ export function evaluate(pointer, record, keySet) {
 
   // Requirement 4: state the definition.
   const d = record.definition;
+  const v2Plus = record.profile === NEXT_PROFILE || record.profile === DRAFT3_PROFILE;
+  const v3 = record.profile === DRAFT3_PROFILE;
   const complete =
     isObject(d) &&
     ["probe_level", "unit", "as_of", "terms_source"].every((k) => k in d) &&
     isObject(d.population) &&
     isCount(d.population.size);
   if (!complete) return "definition_incomplete";
-  const checks = record.profile === NEXT_PROFILE ? NEXT_CHECKS : CHECKS;
+  const checks = tableFor(record.profile);
   if (record.checks.some((c) => !checks[c.id]?.defined)) return "definition_missing";
   if (record.not_measured.some((c) => !checks[c.id])) return "definition_missing";
-  const httpChecks = record.checks.filter((c) => checks[c.id].probes);
+  const httpChecks = record.checks.filter((c) => checks[c.id].requiresHttpEvidence);
   if (httpChecks.length && (!isObject(d.method) || !isObject(d.observations))) return "definition_incomplete";
   if (httpChecks.length && d.unit !== "resource") return "definition_mismatch";
-  if (record.profile === NEXT_PROFILE && d.terms_source === "mixed" && !isObject(d.observations)) return "definition_incomplete";
+  if (v2Plus && d.terms_source === "mixed" && !isObject(d.observations)) return "definition_incomplete";
+  if (v3 && record.checks.some((c) => checks[c.id].requiresTerms) && ["none", "unobserved"].includes(d.terms_source)) {
+    return "terms_unavailable";
+  }
 
   // Requirement 3: say what was not measured.
   if ([...record.checks, ...record.not_measured].some((c) => c.level !== checks[c.id].level)) {
     return "level_mismatch";
   }
+  if (v3 && record.checks.some((c) => c.checked === 0)) return "zero_checked_in_results";
+  if (v3 && record.checks.length + record.not_measured.length !== Object.keys(checks).length) {
+    return "incomplete_check_accounting";
+  }
   if (d.probe_level !== "permissioned" && record.checks.some((c) => c.level === "permissioned")) {
     return "result_above_probe_level";
   }
-  if (httpChecks.some((c) => !checks[c.id].probes.includes(d.probe_level))) return "result_above_probe_level";
+  const probedChecks = record.checks.filter((c) => checks[c.id].probes);
+  if (probedChecks.some((c) => !checks[c.id].probes.includes(d.probe_level))) return "result_above_probe_level";
   return null;
 }
 
@@ -213,7 +267,7 @@ function main() {
     const want = expect.verdict === "valid" ? "valid" : `invalid ${expect.reason}`;
     const ok = got === want && (expect.verdict === "valid") === (expect.reason === undefined);
     if (!ok) failures += 1;
-    console.log(`${ok ? "ok  " : "FAIL"}  ${file.padEnd(28)} ${got}${ok ? "" : `  (fixture states: ${want})`}`);
+    console.log(`${ok ? "ok  " : "FAIL"}  ${file.padEnd(36)} ${got}${ok ? "" : `  (fixture states: ${want})`}`);
   }
   console.log(`${fixtureFiles.length} fixtures, ${fixtureFiles.length - failures} reach their stated verdict`);
   process.exitCode = failures === 0 ? 0 : 1;

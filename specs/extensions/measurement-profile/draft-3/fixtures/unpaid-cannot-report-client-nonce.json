@@ -1,0 +1,79 @@
+{
+  "summary": "Synthetic draft-3 conformance case: unpaid-cannot-report-client-nonce (romeoreynolds #5: unpaid_request cannot report x402.client-intent-nonce (requires paid_call or permissioned))",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-3/unpaid-cannot-report-client-nonce.json",
+    "sha256": "5469281174957ce6fc47f9ff2a9996b1f6fa4d6b9335855ef28587af0a4f047b"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-3",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-2/population.json",
+        "sha256": "fd09e724e0164684fdd8c89c3435ce381e5fd563ea35f6ff55e585cb1078ced3",
+        "size": 3
+      },
+      "as_of": "2026-12-07T00:00:00Z",
+      "terms_source": "mixed",
+      "method": {
+        "uri": "https://publisher.example/fixtures/draft-2/method.json",
+        "sha256": "bbf80168476d275e71f8a7c2774235a4e84bc2896c19161b8951913a9e4a64cc"
+      },
+      "observations": {
+        "uri": "https://publisher.example/fixtures/draft-2/observations.json",
+        "sha256": "0f7c35a9d73266bb34af828faff008518163426167d083aeae8b3b9ffeb657b5"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 2,
+        "failed": 0
+      },
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "checked": 3,
+        "failed": 1
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "checked": 2,
+        "failed": 1
+      },
+      {
+        "id": "x402.client-intent-nonce",
+        "level": "passive",
+        "checked": 1,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.seller-retry-idempotency",
+        "level": "permissioned",
+        "reason": "no_permission"
+      },
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned",
+        "reason": "no_permission"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned",
+        "reason": "not_defined"
+      }
+    ],
+    "signature": "ed25519:bPjqN0/6obpy1MA7oqTxPBrXgSuuxG5h/MFiLL2R3Fo5DBnbAyuuSJmpIcX8hTEj00ejIxxnqaDCoYFwWnNNCg=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "result_above_probe_level"
+  }
+}

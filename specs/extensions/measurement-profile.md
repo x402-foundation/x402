@@ -1,6 +1,6 @@
 # Measurement Profile
 
-**Version history:** this page defines `draft-1`. The proposed [draft-2 HTTP revision](measurement-profile/draft-2.md) adds explicit availability/challenge definitions and header/body provenance. The original ten signed fixtures are unchanged; the checker selects rules by profile version.
+**Version history:** this page defines `draft-1`. The proposed [draft-2 HTTP revision](measurement-profile/draft-2.md) adds explicit availability/challenge definitions and header/body provenance, and [draft-3](measurement-profile/draft-3.md) adds full check-table accounting, non-vacuous counts, terms/probe guards, reviewer-asserted permission pins and split retry-idempotency checks. Earlier signed fixtures remain unchanged; the checker selects rules by profile version.
 
 **Status:** draft for discussion in the Measurement & Trust workstream proposed in [#4127](https://github.com/x402-foundation/x402/issues/4127). Member names, check ids and reason codes are drafts. Nothing here changes how payments are made, verified or settled.
 
