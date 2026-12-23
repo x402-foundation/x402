@@ -54,13 +54,13 @@ Every scheme declares which payment flows it supports per asset transfer method.
 
 | Flow | Verify before handler | Settle before handler | Settle after handler | Description |
 |---|---|---|---|---|
-| `authorization` | ✅ | ❌ | ✅ | Verify the authorization signature before serving the response; charge after. Default for all current schemes. |
+| `authorization` | ✅ | ❌ | ✅ | Verify the authorization signature before serving the response; charge after. |
 | `upfront` | ❌ | ✅ | ❌ | Settle before the handler runs; no after-handler settle. Payment is committed before the resource is served. |
 | `escrow` | ❌ | ✅ | ✅ | Settle before the handler (deposit) and again after (claim). Settle hooks fire once per settle — see [Lifecycle Hooks](/advanced-concepts/lifecycle-hooks) for how to branch on `phase`. |
 
 The server resolves the flow from the scheme's `paymentFlows` table using the `assetTransferMethod` in the payment requirements. When the resolved flow is not `authorization`, the server signals it to clients via `extra.paymentFlow` in the 402 response.
 
-The `exact` scheme supports both `authorization` (default) and `upfront` flows on all networks. Servers opt in per route by setting `extra.paymentFlow: "upfront"` in the route's `accepts` config. The `upto` and `batch-settlement` schemes support `authorization` only. The `auth-capture` scheme supports `escrow` (default) and `authorization` flows, selected per route via `extra.paymentFlow`. The `clearing` scheme supports `upfront` only: the facilitator settles with the clearing operator before the resource handler runs, and resource servers advertise `extra.paymentFlow: "upfront"`.
+The `exact` scheme uses `authorization` by default. Where the network implementation supports it, servers opt in to `upfront` per route by setting `extra.paymentFlow: "upfront"` in the route's `accepts` config. The flow of the `upto` scheme depends on the network implementation. The `batch-settlement` scheme supports `authorization` only. The `auth-capture` scheme supports `escrow` (default) and `authorization` flows, selected per route via `extra.paymentFlow`. The `clearing` scheme supports `upfront` only: the facilitator settles with the clearing operator before the resource handler runs, and resource servers advertise `extra.paymentFlow: "upfront"`. If a route asks for a flow its scheme does not support, the server rejects it and the error lists the supported flows.
 
 ### Specs
 
