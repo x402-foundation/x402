@@ -322,7 +322,7 @@ def extract_payment_required_from_result(
     for other in candidates[1:]:
         if not _payment_required_agree(candidates[0], other):
             raise PaymentRequiredMismatchError(
-                "mcp payment required: structuredContent and content text disagree"
+                "mcp payment required: payment objects disagree"
             )
     return candidates[0] if candidates else None
 

@@ -176,6 +176,7 @@ class x402MCPSession:
                 corrective = self._extract_payment_required(result) if result.isError else None
             except PaymentRequiredMismatchError as error:
                 # Money is already in flight; do not drop the settlement receipt.
+                # This session wrapper has no after-payment hook list.
                 error.mcp_result = response
                 raise
             hook = getattr(self._x402_client, "handle_payment_response", None)
@@ -331,6 +332,29 @@ class x402MCPClientSync:
         self._after_payment_hooks.append(hook)
         return self
 
+    def _notify_after_payment(
+        self,
+        name: str,
+        payload: PaymentPayload,
+        result: Any,
+        settle_response: SettleResponse | None,
+    ) -> None:
+        """Tell observers a payment was submitted, including on a later mismatch.
+
+        A hook error is kept on the hook so the original mismatch still surfaces.
+        """
+        after_context = AfterPaymentContext(
+            tool_name=name,
+            payment_payload=payload,
+            result=result,
+            settle_response=settle_response,
+        )
+        for hook in self._after_payment_hooks:
+            try:
+                hook(after_context)
+            except Exception:
+                continue
+
     def call_tool(
         self,
         name: str,
@@ -460,6 +484,7 @@ class x402MCPClientSync:
                 )
             except PaymentRequiredMismatchError as error:
                 error.mcp_result = response
+                self._notify_after_payment(name, payload, mcp_result, response.payment_response)
                 raise
             response_hook = getattr(self._payment_client, "handle_payment_response", None)
             recovered = None

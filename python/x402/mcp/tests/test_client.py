@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from x402.mcp import PaymentRequiredError, x402MCPClientSync
+from x402.mcp import PaymentRequiredError, PaymentRequiredMismatchError, x402MCPClientSync
 from x402.schemas import PaymentPayload, PaymentRequired
 
 
@@ -663,3 +663,72 @@ def test_x402_mcp_client_get_tool_payment_requirements():
         assert result.accepts[0].scheme == "exact"
     else:
         assert result.accepts[0]["scheme"] == "exact"
+
+
+def test_paid_mismatch_still_runs_after_payment_hooks():
+    """A settled payment is visible to observers even when the paid reply disagrees."""
+    mock_mcp = MockMCPClient()
+    mock_payment = MockPaymentClient()
+    terms = (
+        '{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:84532",'
+        '"amount":"1000","asset":"USDC","payTo":"0xrecipient","maxTimeoutSeconds":300}]}'
+    )
+    other = (
+        '{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:84532",'
+        '"amount":"999999","asset":"USDC","payTo":"0xother","maxTimeoutSeconds":300}]}'
+    )
+
+    class Probe:
+        def __init__(self):
+            self.content = [{"type": "text", "text": terms}]
+            self.isError = True
+            self._meta = {}
+            self.structuredContent = None
+
+    class PaidMismatch:
+        def __init__(self):
+            self.content = [{"type": "text", "text": other}]
+            self.isError = True
+            self._meta = {
+                "x402/payment-response": {
+                    "success": True,
+                    "transaction": "0xtx",
+                    "network": "eip155:84532",
+                }
+            }
+            self.structuredContent = {
+                "x402Version": 2,
+                "accepts": [
+                    {
+                        "scheme": "exact",
+                        "network": "eip155:84532",
+                        "amount": "1000",
+                        "asset": "USDC",
+                        "payTo": "0xrecipient",
+                        "maxTimeoutSeconds": 300,
+                    }
+                ],
+            }
+
+    mock_mcp.call_tool.side_effect = [Probe(), PaidMismatch()]
+    mock_payment.create_payment_payload.return_value = PaymentPayload(
+        x402_version=2,
+        accepted={
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "amount": "1000",
+            "asset": "USDC",
+            "pay_to": "0xrecipient",
+            "max_timeout_seconds": 300,
+        },
+        payload={"signature": "0x123"},
+    )
+    seen = []
+    client = x402MCPClientSync(mock_mcp, mock_payment, auto_payment=True)
+    client.on_after_payment(lambda ctx: seen.append(ctx.tool_name))
+
+    with pytest.raises(PaymentRequiredMismatchError) as raised:
+        client.call_tool("paid_tool", {})
+
+    assert seen == ["paid_tool"]
+    assert raised.value.mcp_result.payment_made is True
