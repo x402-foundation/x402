@@ -1002,6 +1002,107 @@ The `setSettlementOverrides` amount supports three formats:
 
 The resolved amount must always be &lt;= the authorized maximum. If the amount is `"0"`, no onchain transaction occurs and the client is not charged.
 
+### Accessing the verified payment in route handlers
+
+After the middleware verifies a payment, your route handler can read the verified payment details — the raw payment payload, the matched payment requirements, and the facilitator-reported payer address — without decoding the `PAYMENT-SIGNATURE` header yourself.
+
+Use `getVerifiedPayment()` from the same package as your middleware:
+
+<Tabs>
+  <Tab title="Express">
+    ```typescript
+    import express from "express";
+    import { paymentMiddleware, getVerifiedPayment, x402ResourceServer } from "@x402/express";
+
+    const app = express();
+
+    app.use(paymentMiddleware(routes, server));
+
+    app.get("/weather", (req, res) => {
+      const payment = getVerifiedPayment(req);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      res.json({ weather: "sunny", paidBy: payment?.payer });
+    });
+    ```
+  </Tab>
+  <Tab title="Next.js">
+    ```typescript
+    // app/api/weather/route.ts
+    import { NextRequest, NextResponse } from "next/server";
+    import { withX402, getVerifiedPayment } from "@x402/next";
+    import { server } from "../../../proxy";
+
+    const handler = async (req: NextRequest) => {
+      const payment = getVerifiedPayment(req);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      return NextResponse.json({ weather: "sunny", paidBy: payment?.payer });
+    };
+
+    export const GET = withX402(handler, { "/api/weather": routeConfig }, server);
+    ```
+
+    `getVerifiedPayment` is only available inside handlers wrapped with `withX402`. It is not available behind `paymentProxy`, which runs in a separate middleware context.
+  </Tab>
+  <Tab title="Hono">
+    ```typescript
+    import { Hono } from "hono";
+    import { paymentMiddleware, getVerifiedPayment, x402ResourceServer } from "@x402/hono";
+
+    const app = new Hono();
+
+    app.use(paymentMiddleware(routes, server));
+
+    app.get("/weather", (c) => {
+      const payment = getVerifiedPayment(c);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      return c.json({ weather: "sunny", paidBy: payment?.payer });
+    });
+    ```
+  </Tab>
+  <Tab title="Fastify">
+    ```typescript
+    import Fastify from "fastify";
+    import { paymentMiddleware, getVerifiedPayment, x402ResourceServer } from "@x402/fastify";
+
+    const app = Fastify();
+
+    paymentMiddleware(app, routes, server);
+
+    app.get("/weather", async (request) => {
+      const payment = getVerifiedPayment(request);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      return { weather: "sunny", paidBy: payment?.payer };
+    });
+    ```
+  </Tab>
+</Tabs>
+
+With the default `authorization` flow, the payment is settled only after the handler responds, so settlement can still fail. Do not treat a verified payment as a final one.
+
+The `VerifiedPayment` type has three fields:
+
+```typescript
+interface VerifiedPayment {
+  paymentPayload: PaymentPayload;         // The raw signed payment payload
+  paymentRequirements: PaymentRequirements; // The matched payment requirements
+  payer?: string;                         // Wallet address reported by the facilitator (if available)
+}
+```
+
+For Go and Python, the payload and requirements are already available directly on the request context — see the Go (`x402_payload`, `PayloadFromContext`) and Python (`request.state.payment_payload`, `g.payment_payload`) middleware documentation.
+
 ### 3. Test Your Integration
 
 To verify:

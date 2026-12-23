@@ -16,6 +16,7 @@ from ....schemas import (
 from ..asset_cache import start_asset_contract_check
 from ..constants import (
     ERR_AUTHORIZATION_VALUE_MISMATCH,
+    ERR_FACILITATOR_INSUFFICIENT_BALANCE,
     ERR_FACTORY_NOT_ALLOWED,
     ERR_FAILED_TO_GET_NETWORK_CONFIG,
     ERR_FAILED_TO_VERIFY_SIGNATURE,
@@ -45,6 +46,7 @@ from ..exact.eip3009_utils import (
     classify_eip3009_signature,
     diagnose_eip3009_simulation_failure,
     execute_transfer_with_authorization,
+    facilitator_cannot_cover_transfer_gas,
     is_plain_non_canonical_ecdsa_signature,
     parse_eip3009_authorization,
     parse_eip3009_transfer_error,
@@ -597,12 +599,27 @@ class ExactEvmScheme:
 
         except Exception as e:
             error_reason = parse_eip3009_transfer_error(e)
+            # A short relayer balance is reported on its own, whatever the broadcast error was:
+            # this checks the balance and does not classify the error, so a transport or nonce
+            # failure reports it too. Failures that already have a specific reason cause no
+            # extra reads.
+            if (
+                sending_transfer
+                and error_reason in (ERR_INVALID_SIGNATURE, ERR_TRANSACTION_FAILED)
+                and facilitator_cannot_cover_transfer_gas(
+                    self._signer,
+                    token_address,
+                    parsed_authorization,
+                    sig_data,
+                    data_suffix=data_suffix,
+                )
+            ):
+                error_reason = ERR_FACILITATOR_INSUFFICIENT_BALANCE
             # The token reports an ERC-1271 isValidSignature call that ran out of gas as an
             # invalid signature. Gas estimation for the broadcast can be capped below what the
-            # payer's check needs, for example by the sender's native balance, while an eth_call
-            # is not. If the same transfer still simulates, the signature is valid and the
-            # failure belongs to the transaction.
-            if sending_transfer and error_reason == ERR_INVALID_SIGNATURE:
+            # payer's check needs, while an eth_call is not. If the same transfer still
+            # simulates, the signature is valid and the failure belongs to the transaction.
+            elif sending_transfer and error_reason == ERR_INVALID_SIGNATURE:
                 simulated, _ = simulate_eip3009_transfer_result(
                     self._signer,
                     token_address,

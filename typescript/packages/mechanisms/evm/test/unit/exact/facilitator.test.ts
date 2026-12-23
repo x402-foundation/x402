@@ -9,7 +9,7 @@ import { NETWORKS } from "../../../src/v1";
 import { x402ExactPermit2ProxyAddress, PERMIT2_ADDRESS } from "../../../src/constants";
 import { ERC20_APPROVAL_GAS_SPONSORING_KEY } from "../../../src/exact/extensions";
 import { MULTICALL3_ADDRESS } from "../../../src/multicall";
-import { concat, encodeAbiParameters } from "viem";
+import { concat, encodeAbiParameters, HttpRequestError } from "viem";
 import * as Errors from "../../../src/exact/facilitator/errors";
 import { resetAssetContractCache } from "../../../src/assetCache";
 import {
@@ -1061,6 +1061,31 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
     });
 
+    it.each([
+      ["no address", []],
+      [
+        "several addresses",
+        [relayer, "0x1111111111111111111111111111111111111111" as `0x${string}`],
+      ],
+    ])(
+      "skips the gas check when the signer reports %s",
+      async (_label, addresses: `0x${string}`[]) => {
+        mockFacilitatorSigner.getAddresses = vi.fn().mockReturnValue(addresses);
+        mockFacilitatorSigner.writeContract = vi
+          .fn()
+          .mockRejectedValue(new Error("gas required exceeds allowance (19039)"));
+        const { estimateCallGas, getBalance, estimateFeesPerGas } = gasReads(0n, transferGas);
+
+        const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+        expect(estimateCallGas).not.toHaveBeenCalled();
+        expect(getBalance).not.toHaveBeenCalled();
+        expect(estimateFeesPerGas).not.toHaveBeenCalled();
+      },
+    );
+
     it("does not read the relayer balance for failures that already have a specific reason", async () => {
       mockFacilitatorSigner.writeContract = vi
         .fn()
@@ -1671,6 +1696,25 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // matches what on-chain SignatureChecker.isValidSignatureNow would return.
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(Errors.ErrInvalidSignature);
+    });
+
+    it("should report a failed isValidSignature read on a deployed wallet as failed_to_verify_signature", async () => {
+      mockFacilitatorSigner.getCode = vi.fn().mockResolvedValue("0x6080604052");
+      // The call never reached the wallet: no signature check ran.
+      mockFacilitatorSigner.readContract = vi
+        .fn()
+        .mockRejectedValue(new HttpRequestError({ url: "https://rpc.example", status: 503 }));
+
+      const result = await cfFacilitator.verify(
+        makeERC6492Payload(erc6492Sig),
+        erc6492Requirements,
+      );
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(Errors.ErrFailedToVerifySignature);
+      // The RPC error stays in the message (a 503 is not a timeout), with the signer URL stripped.
+      expect(result.invalidMessage).toContain("503");
+      expect(result.invalidMessage).not.toContain("https://rpc.example");
     });
   });
 

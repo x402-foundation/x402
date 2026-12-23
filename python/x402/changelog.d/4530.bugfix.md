@@ -1,0 +1,1 @@
+Connection options such as `proxy`, `verify`, `cert` and `http2` passed to `wrapHttpxWithPayment` or `x402HttpxClient` now apply to payment requests. Previously a `proxy` sent every request around the payment transport, and the other options were ignored.

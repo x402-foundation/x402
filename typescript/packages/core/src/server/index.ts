@@ -62,6 +62,7 @@ export {
 export type { SettleResponseCoreSnapshot } from "./hookPolicy";
 
 export { HTTPFacilitatorClient } from "../http/httpFacilitatorClient";
+export { LocalFacilitatorClient } from "./localFacilitatorClient";
 export type { FacilitatorClient, FacilitatorConfig } from "../http/httpFacilitatorClient";
 export {
   FacilitatorResponseError,
@@ -72,6 +73,9 @@ export {
 export { attachBackgroundInitHandler, isFatalStartupInitError } from "../http/backgroundInit";
 export { prepareHttpServer } from "../http/prepareHttpServer";
 export type { PreparedHttpServer } from "../http/prepareHttpServer";
+export { registerBazaar } from "../http/registerBazaar";
+export type { BazaarStartupModule } from "../http/registerBazaar";
+export { FetchRequestAdapter } from "../http/fetchRequestAdapter";
 
 export {
   x402HTTPResourceServer,
@@ -86,6 +90,7 @@ export type {
   HTTPTransportContext,
   HTTPResponseInstructions,
   HTTPProcessResult,
+  VerifiedPayment,
   PaywallConfig,
   PaywallProvider,
   RouteConfig,
