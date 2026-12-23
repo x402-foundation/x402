@@ -17,6 +17,7 @@ Packages that **read or write** the `extensions` property on x402 payloads (`Pay
 | [PEAC Protocol](https://x402.peacprotocol.org) | Verifiable receipts for x402 payments | TypeScript | [GitHub](https://github.com/peacprotocol/peac) · [npm](https://www.npmjs.com/package/@peac/adapter-x402) |
 | [x402aff](https://github.com/MiroShark/x402aff) | Affiliate builder-code revenue splits | Python, TypeScript | [GitHub](https://github.com/MiroShark/x402aff) · [PyPI](https://pypi.org/project/x402aff/) · [npm](https://www.npmjs.com/package/x402aff) |
 | [x402r](https://x402r.org) | Non-custodial refund and arbitration protocol | TypeScript | [GitHub](https://github.com/BackTrackCo/x402r-sdk) · [npm](https://www.npmjs.com/package/@x402r/sdk) |
+| [MolTrust x402 gate](https://github.com/MoltyCel/moltrust-api/tree/main/packages/x402) | Check the paying agent's mandate before verify and settle, from a MolTrust receipt in `extensions.moltrust` bound to the payment | JavaScript, Python | [GitHub](https://github.com/MoltyCel/moltrust-api/tree/main/packages/x402) · [npm](https://www.npmjs.com/package/@moltrust/x402) · [PyPI](https://pypi.org/project/moltrust-x402/) |
 
 ## Third-party utilities
 
