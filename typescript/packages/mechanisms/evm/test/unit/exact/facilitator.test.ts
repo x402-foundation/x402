@@ -3,11 +3,26 @@ import { ExactEvmScheme } from "../../../src/exact/facilitator/scheme";
 import { ExactEvmScheme as ClientExactEvmScheme } from "../../../src/exact/client/scheme";
 import type { ClientEvmSigner, FacilitatorEvmSigner } from "../../../src/signer";
 import { PaymentRequirements, PaymentPayload } from "@x402/core/types";
+import { x402Facilitator } from "@x402/core/facilitator";
+import { registerExactEvmScheme } from "../../../src/exact/facilitator/register";
+import { NETWORKS } from "../../../src/v1";
 import { x402ExactPermit2ProxyAddress, PERMIT2_ADDRESS } from "../../../src/constants";
 import { ERC20_APPROVAL_GAS_SPONSORING_KEY } from "../../../src/exact/extensions";
 import { MULTICALL3_ADDRESS } from "../../../src/multicall";
-import { concat, encodeAbiParameters } from "viem";
+import { concat, encodeAbiParameters, HttpRequestError } from "viem";
 import * as Errors from "../../../src/exact/facilitator/errors";
+import { resetAssetContractCache } from "../../../src/assetCache";
+import {
+  checkPermit2Prerequisites,
+  diagnosePermit2SimulationFailure,
+  mapSettleError,
+  simulatePermit2Settle,
+  simulatePermit2SettleWithErc20Approval,
+  simulatePermit2SettleWithPermit,
+  splitEip2612Signature,
+  validateEip2612PermitForPayment,
+} from "../../../src/shared/permit2";
+import { validateErc20ApprovalForPayment } from "../../../src/shared/erc20approval";
 
 // Mock viem's transaction parsing utilities for ERC-20 approval tests
 // Uses importOriginal to preserve all other viem exports (getAddress, etc.)
@@ -35,6 +50,7 @@ const mockGetCodeEOAPayer =
 // while delegating other calls to `impl`. Keeps "default: valid sig" semantics
 // for tests that override readContract for other purposes (nonce, allowance, etc.).
 const sigValid = "0x1626ba7e";
+
 function rcWithSig(
   impl: unknown | ((args: { address?: string; functionName?: string }) => unknown),
   sigResponse: string = sigValid,
@@ -48,6 +64,12 @@ function rcWithSig(
   });
 }
 
+// Settle validates the broadcast hash before waiting on it, so mocks must return well-formed ones.
+const MOCK_TX_HASH = ("0x" + "a1".repeat(32)) as `0x${string}`;
+const MOCK_BROADCAST_TX_HASH = ("0x" + "b2".repeat(32)) as `0x${string}`;
+const MOCK_TRANSFER_TX_HASH = ("0x" + "c3".repeat(32)) as `0x${string}`;
+const MOCK_SETTLE_TX_HASH = ("0x" + "d4".repeat(32)) as `0x${string}`;
+
 describe("ExactEvmScheme (Facilitator)", () => {
   let facilitator: ExactEvmScheme;
   let mockFacilitatorSigner: FacilitatorEvmSigner;
@@ -55,6 +77,8 @@ describe("ExactEvmScheme (Facilitator)", () => {
   let mockClientSigner: ClientEvmSigner;
 
   beforeEach(() => {
+    resetAssetContractCache();
+
     // Create mock client signer
     mockClientSigner = {
       address: "0x1234567890123456789012345678901234567890",
@@ -72,8 +96,8 @@ describe("ExactEvmScheme (Facilitator)", () => {
         return 0n;
       }),
       verifyTypedData: vi.fn().mockResolvedValue(true),
-      writeContract: vi.fn().mockResolvedValue("0xtxhash"),
-      sendTransaction: vi.fn().mockResolvedValue("0xtxhash"),
+      writeContract: vi.fn().mockResolvedValue(MOCK_TX_HASH),
+      sendTransaction: vi.fn().mockResolvedValue(MOCK_TX_HASH),
       waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success" }),
       // Default: asset is a deployed contract. Individual tests that need an EOA payer
       // should use mockGetCodeEOAPayer() to keep the asset as a contract.
@@ -146,7 +170,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
             value: requirements.amount,
             validAfter: "0",
             validBefore: "999999999999",
-            nonce: "0x00",
+            nonce: `0x${"00".repeat(32)}`,
           },
           signature: "0x",
         },
@@ -243,7 +267,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const result = await facilitator.verify(fullPayload, modifiedRequirements);
 
       expect(result.isValid).toBe(false);
-      expect(result.invalidReason).toBe(Errors.ErrRecipientMismatch);
+      expect(result.invalidReason).toBe("invalid_exact_evm_payload_recipient_mismatch");
     });
 
     it("should reject if amount doesn't match", async () => {
@@ -577,9 +601,147 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const result = await facilitator.settle(permit2Payload, requirements);
 
       expect(result.success).toBe(true);
-      expect(result.transaction).toBe("0xtxhash");
+      expect(result.transaction).toBe(MOCK_TX_HASH);
       expect(result.payer).toBe(mockClientSigner.address);
       expect(mockFacilitatorSigner.writeContract).toHaveBeenCalled();
+    });
+
+    it("should report settlement_pending with the broadcast tx hash when the receipt wait fails", async () => {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
+      };
+
+      mockFacilitatorSigner.readContract = rcWithSig(undefined);
+      mockFacilitatorSigner.waitForTransactionReceipt = vi
+        .fn()
+        .mockRejectedValue(new Error("rpc: timeout waiting for receipt"));
+
+      const permit2Payload: PaymentPayload = {
+        x402Version: 2,
+        payload: {
+          signature: "0xmocksignature",
+          permit2Authorization: {
+            from: mockClientSigner.address,
+            permitted: {
+              token: requirements.asset,
+              amount: requirements.amount,
+            },
+            spender: x402ExactPermit2ProxyAddress,
+            nonce: "12345",
+            deadline: "999999999999",
+            witness: {
+              to: requirements.payTo,
+              validAfter: "0",
+            },
+          },
+        },
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+
+      const result = await facilitator.settle(permit2Payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrSettlementPending);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+      expect(result.payer).toBe(mockClientSigner.address);
+    });
+
+    it("should fail terminally when the signer reports success without a usable tx hash", async () => {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
+      };
+
+      mockFacilitatorSigner.readContract = rcWithSig(undefined);
+      mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue("0xnothash");
+
+      const permit2Payload: PaymentPayload = {
+        x402Version: 2,
+        payload: {
+          signature: "0xmocksignature",
+          permit2Authorization: {
+            from: mockClientSigner.address,
+            permitted: {
+              token: requirements.asset,
+              amount: requirements.amount,
+            },
+            spender: x402ExactPermit2ProxyAddress,
+            nonce: "12345",
+            deadline: "999999999999",
+            witness: {
+              to: requirements.payTo,
+              validAfter: "0",
+            },
+          },
+        },
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+
+      const result = await facilitator.settle(permit2Payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(result.transaction).toBe("");
+      expect(mockFacilitatorSigner.waitForTransactionReceipt).not.toHaveBeenCalled();
+    });
+
+    it("should report settlement_pending when the receipt wait throws a programmer error", async () => {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
+      };
+
+      mockFacilitatorSigner.readContract = rcWithSig(undefined);
+      mockFacilitatorSigner.waitForTransactionReceipt = vi
+        .fn()
+        .mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'status')"));
+
+      const permit2Payload: PaymentPayload = {
+        x402Version: 2,
+        payload: {
+          signature: "0xmocksignature",
+          permit2Authorization: {
+            from: mockClientSigner.address,
+            permitted: {
+              token: requirements.asset,
+              amount: requirements.amount,
+            },
+            spender: x402ExactPermit2ProxyAddress,
+            nonce: "12345",
+            deadline: "999999999999",
+            witness: {
+              to: requirements.payTo,
+              validAfter: "0",
+            },
+          },
+        },
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+
+      const result = await facilitator.settle(permit2Payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrSettlementPending);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
     });
 
     it("should fail Permit2 settlement when signature verification fails", async () => {
@@ -630,6 +792,317 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
   });
 
+  describe("EIP-3009 settlement", () => {
+    it("should report settlement_pending with the broadcast tx hash when the receipt wait fails", async () => {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2" },
+      };
+
+      const paymentPayload = await client.createPaymentPayload(2, requirements);
+      const fullPayload: PaymentPayload = {
+        ...paymentPayload,
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+
+      mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue(MOCK_BROADCAST_TX_HASH);
+      mockFacilitatorSigner.waitForTransactionReceipt = vi
+        .fn()
+        .mockRejectedValue(new Error("rpc: timeout waiting for receipt"));
+
+      const result = await facilitator.settle(fullPayload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrSettlementPending);
+      expect(result.transaction).toBe(MOCK_BROADCAST_TX_HASH);
+    });
+
+    const eip3009Requirements: PaymentRequirements = {
+      scheme: "exact",
+      network: "eip155:84532",
+      amount: "1000000",
+      asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+      maxTimeoutSeconds: 300,
+      extra: { name: "USDC", version: "2" },
+    };
+    const relayer = "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0" as `0x${string}`;
+    const transferGas = 135_325n;
+    const maxFeePerGas = 6_000_000n;
+
+    async function eip3009Payload(): Promise<PaymentPayload> {
+      const paymentPayload = await client.createPaymentPayload(2, eip3009Requirements);
+      return {
+        ...paymentPayload,
+        accepted: eip3009Requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+    }
+
+    function gasReads(balance: bigint, estimate: bigint | Error) {
+      const estimateCallGas = vi.fn(async () => {
+        if (estimate instanceof Error) {
+          throw estimate;
+        }
+        return estimate;
+      });
+      const getBalance = vi.fn(async () => balance);
+      const estimateFeesPerGas = vi.fn(async () => ({
+        maxFeePerGas,
+        maxPriorityFeePerGas: 0n,
+      }));
+      Object.assign(mockFacilitatorSigner, {
+        estimateCallGas,
+        getBalance,
+        estimateFeesPerGas,
+      });
+      return { estimateCallGas, getBalance, estimateFeesPerGas };
+    }
+
+    it("settles when the relayer balance covers transfer gas", async () => {
+      const { estimateCallGas, getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+      expect(mockFacilitatorSigner.writeContract).toHaveBeenCalled();
+      expect(estimateCallGas).not.toHaveBeenCalled();
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+
+    it("reports a facilitator gas shortfall when the uncapped transfer fits only above the relayer balance", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("execution reverted: FiatTokenV2: invalid signature"));
+      const balance = 84_700n * maxFeePerGas;
+      const { estimateCallGas, getBalance } = gasReads(balance, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.transaction).toBe("");
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+      expect(Object.keys(estimateCallGas.mock.calls[0]![0])).toEqual(["to", "data", "account"]);
+      expect(estimateCallGas.mock.calls[0]![0]).toMatchObject({
+        to: eip3009Requirements.asset,
+        account: relayer,
+      });
+      expect(getBalance).toHaveBeenCalledWith({ address: relayer });
+    });
+
+    const invalidSignatureRevert = new Error("execution reverted: FiatTokenV2: invalid signature");
+
+    /** Makes the eth_call simulation of the transfer reject the signature too. */
+    function simulationRejectsSignature() {
+      mockFacilitatorSigner.readContract = rcWithSig(
+        ({ functionName }: { functionName?: string }) =>
+          functionName === "transferWithAuthorization"
+            ? Promise.reject(invalidSignatureRevert)
+            : 0n,
+      );
+    }
+
+    it("keeps invalid_exact_evm_signature when the uncapped estimate and the simulation both revert", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+      simulationRejectsSignature();
+      const { estimateCallGas, getBalance } = gasReads(0n, invalidSignatureRevert);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrInvalidSignature);
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+
+    it("reports a transaction failure when the relayer balance covers the gas and the transfer still simulates", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("keeps invalid_exact_evm_signature when the relayer balance covers the gas and the simulation rejects the signature", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+      simulationRejectsSignature();
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrInvalidSignature);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("falls back to the simulation when the signer has no balance reads", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(invalidSignatureRevert);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+    });
+
+    // The message reported in #4589: the estimate ran out of gas at the node's cap.
+    const gasAllowanceCapError = new Error(
+      "Execution reverted with reason: gas required exceeds allowance (19039)",
+    );
+
+    it("reports a facilitator gas shortfall when the gas allowance error comes with a short relayer balance", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
+      const { estimateCallGas, getBalance } = gasReads(19_039n * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.errorMessage).toBe(gasAllowanceCapError.message);
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+      expect(getBalance).toHaveBeenCalledWith({ address: relayer });
+    });
+
+    it("keeps the generic reason when the gas allowance error comes with a sufficient relayer balance", async () => {
+      // The cap was the node's RPC gas cap, not the relayer balance.
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("gas required exceeds allowance (50000000)"));
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    it("keeps the generic reason when the uncapped estimate reverts too", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
+      const { getBalance } = gasReads(0n, new Error("execution reverted"));
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+
+    it("keeps the generic reason when the signer has no balance reads", async () => {
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(gasAllowanceCapError);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+    });
+
+    // The balance covers intrinsic gas but not the whole transfer, so the estimate runs out of
+    // gas inside the token call and the node reports a bare revert (seen again in #4589).
+    it("reports a facilitator gas shortfall when a bare revert comes with a short relayer balance", async () => {
+      const bareRevert = new Error("Execution reverted for an unknown reason.");
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(bareRevert);
+      const { estimateCallGas } = gasReads(57_000n * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.errorMessage).toBe(bareRevert.message);
+      expect(estimateCallGas).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the generic reason for a bare revert when the relayer balance covers the gas", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("Execution reverted for an unknown reason."));
+      const { getBalance } = gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+      expect(getBalance).toHaveBeenCalled();
+    });
+
+    // The branch arbitrates on the balance and does not classify the error: a failure that is
+    // not a revert still reports the shortfall when the relayer cannot cover the transfer.
+    it("reports a facilitator gas shortfall for a transport failure when the relayer balance is short", async () => {
+      const transportError = new Error("HTTP request failed. Status: 503");
+      mockFacilitatorSigner.writeContract = vi.fn().mockRejectedValue(transportError);
+      gasReads(19_039n * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrFacilitatorInsufficientBalance);
+      expect(result.errorMessage).toBe(transportError.message);
+    });
+
+    it("keeps the generic reason for a transport failure when the relayer balance covers the gas", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(new Error("HTTP request failed. Status: 503"));
+      gasReads(transferGas * maxFeePerGas, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+    });
+
+    it.each([
+      ["no address", []],
+      [
+        "several addresses",
+        [relayer, "0x1111111111111111111111111111111111111111" as `0x${string}`],
+      ],
+    ])(
+      "skips the gas check when the signer reports %s",
+      async (_label, addresses: `0x${string}`[]) => {
+        mockFacilitatorSigner.getAddresses = vi.fn().mockReturnValue(addresses);
+        mockFacilitatorSigner.writeContract = vi
+          .fn()
+          .mockRejectedValue(new Error("gas required exceeds allowance (19039)"));
+        const { estimateCallGas, getBalance, estimateFeesPerGas } = gasReads(0n, transferGas);
+
+        const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+        expect(estimateCallGas).not.toHaveBeenCalled();
+        expect(getBalance).not.toHaveBeenCalled();
+        expect(estimateFeesPerGas).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not read the relayer balance for failures that already have a specific reason", async () => {
+      mockFacilitatorSigner.writeContract = vi
+        .fn()
+        .mockRejectedValue(
+          new Error("execution reverted: FiatTokenV2: authorization is used or canceled"),
+        );
+      const { estimateCallGas, getBalance } = gasReads(0n, transferGas);
+
+      const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrEip3009NonceAlreadyUsed);
+      expect(estimateCallGas).not.toHaveBeenCalled();
+      expect(getBalance).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Error cases", () => {
     it("should handle invalid signature format", async () => {
       const requirements: PaymentRequirements = {
@@ -651,7 +1124,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
             value: requirements.amount,
             validAfter: "0",
             validBefore: "999999999999",
-            nonce: "0x00",
+            nonce: `0x${"00".repeat(32)}`,
           },
           signature: "0xinvalid", // Invalid signature
         },
@@ -659,7 +1132,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         resource: { url: "", description: "", mimeType: "" },
       };
 
-      // Mock verifyTypedData to return false for invalid signature
+      mockFacilitatorSigner.getCode = vi.fn().mockResolvedValue("0x");
       mockFacilitatorSigner.verifyTypedData = vi.fn().mockResolvedValue(false);
 
       const result = await facilitator.verify(payload, requirements);
@@ -925,6 +1398,29 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.payer).toBe(erc6492Payer);
     });
 
+    it("rejects a wrapper whose factory calldata is empty, even with the factory allowlisted", async () => {
+      mockFacilitatorSigner.getCode = vi
+        .fn()
+        .mockImplementation(mockGetCodeEOAPayer("0x036CbD53842c5426634e7929541eC2318f3dCF7e"));
+      mockFacilitatorSigner.readContract = rcWithSig(({ address }: { address: string }) => {
+        if (address === MULTICALL3_ADDRESS) {
+          return Promise.resolve([
+            { success: false, returnData: "0x" },
+            { success: true, returnData: "0x" },
+          ]);
+        }
+        return Promise.resolve(BigInt("10000000"));
+      });
+
+      const result = await cfFacilitator.verify(
+        makeERC6492Payload(makeERC6492Sig(factory, "0x", garbageInnerSig)),
+        erc6492Requirements,
+      );
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(Errors.ErrInvalidSignature);
+    });
+
     it("should accept ERC-6492 when verifyTypedData returns true and simulation passes", async () => {
       mockFacilitatorSigner.verifyTypedData = vi.fn().mockResolvedValue(true);
       mockFacilitatorSigner.getCode = vi
@@ -1086,7 +1582,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
         .fn()
         .mockImplementation(mockGetCodeEOAPayer(erc6492Requirements.asset));
       mockFacilitatorSigner.sendTransaction = vi.fn().mockResolvedValue("0xdeploytx");
-      mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue("0xtransfertx");
+      mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue(MOCK_TRANSFER_TX_HASH);
       mockFacilitatorSigner.waitForTransactionReceipt = vi
         .fn()
         .mockResolvedValue({ status: "success" });
@@ -1100,7 +1596,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // Deploy tx was sent, then the transfer was submitted with the inner signature.
       expect(mockFacilitatorSigner.sendTransaction).toHaveBeenCalled();
       expect(mockFacilitatorSigner.writeContract).toHaveBeenCalled();
-      expect(result.transaction).toBe("0xtransfertx");
+      expect(result.transaction).toBe(MOCK_TRANSFER_TX_HASH);
     });
 
     it("settle classifies a post-deploy transfer revert (deployed wallet rejects inner sig)", async () => {
@@ -1121,6 +1617,13 @@ describe("ExactEvmScheme (Facilitator)", () => {
       mockFacilitatorSigner.writeContract = vi
         .fn()
         .mockRejectedValue(new Error("execution reverted: invalid signature"));
+      // A simulation of the same transfer against the deployed wallet rejects it too.
+      mockFacilitatorSigner.readContract = rcWithSig(
+        ({ functionName }: { functionName?: string }) =>
+          functionName === "transferWithAuthorization"
+            ? Promise.reject(new Error("execution reverted: invalid signature"))
+            : 0n,
+      );
 
       const result = await facilitatorWithFactory.settle(
         makeERC6492Payload(nonEcdsaErc6492Sig),
@@ -1194,6 +1697,25 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(Errors.ErrInvalidSignature);
     });
+
+    it("should report a failed isValidSignature read on a deployed wallet as failed_to_verify_signature", async () => {
+      mockFacilitatorSigner.getCode = vi.fn().mockResolvedValue("0x6080604052");
+      // The call never reached the wallet: no signature check ran.
+      mockFacilitatorSigner.readContract = vi
+        .fn()
+        .mockRejectedValue(new HttpRequestError({ url: "https://rpc.example", status: 503 }));
+
+      const result = await cfFacilitator.verify(
+        makeERC6492Payload(erc6492Sig),
+        erc6492Requirements,
+      );
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(Errors.ErrFailedToVerifySignature);
+      // The RPC error stays in the message (a 503 is not a timeout), with the signer URL stripped.
+      expect(result.invalidMessage).toContain("503");
+      expect(result.invalidMessage).not.toContain("https://rpc.example");
+    });
   });
 
   describe("EIP-2612 Gas Sponsoring - Settlement", () => {
@@ -1262,7 +1784,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const result = await facilitator.settle(payload, permit2Requirements);
 
       expect(result.success).toBe(true);
-      expect(result.transaction).toBe("0xtxhash");
+      expect(result.transaction).toBe(MOCK_TX_HASH);
 
       const writeCall = (mockFacilitatorSigner.writeContract as ReturnType<typeof vi.fn>).mock
         .calls[0][0];
@@ -1277,7 +1799,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const result = await facilitator.settle(payload, permit2Requirements);
 
       expect(result.success).toBe(true);
-      expect(result.transaction).toBe("0xtxhash");
+      expect(result.transaction).toBe(MOCK_TX_HASH);
 
       const writeCall = (mockFacilitatorSigner.writeContract as ReturnType<typeof vi.fn>).mock
         .calls[0][0];
@@ -1815,8 +2337,9 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // settle's re-verify has simulate=false, so no simulation calls
       mockFacilitatorSigner.readContract = rcWithSig(undefined);
 
-      const SETTLE_TX_HASH = "0xsettle_tx_hash_mock" as `0x${string}`;
-      const mockSendTransactions = vi.fn().mockResolvedValue([SETTLE_TX_HASH]);
+      const APPROVAL_TX_HASH = ("0x" + "11".repeat(32)) as `0x${string}`;
+      const SETTLE_TX_HASH = ("0x" + "22".repeat(32)) as `0x${string}`;
+      const mockSendTransactions = vi.fn().mockResolvedValue([APPROVAL_TX_HASH, SETTLE_TX_HASH]);
       const mockExtWaitForReceipt = vi.fn().mockResolvedValue({ status: "success" });
 
       // Extension signer has all FacilitatorEvmSigner methods + sendTransactions
@@ -1855,6 +2378,140 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(mockFacilitatorSigner.writeContract).not.toHaveBeenCalled();
 
       expect(result.success).toBe(true);
+    });
+
+    it("should fail when the extension signer returns an invalid settlement transaction hash", async () => {
+      const { parseTransaction, recoverTransactionAddress } = await import("viem");
+      vi.mocked(parseTransaction).mockReturnValue({
+        to: TOKEN_ADDRESS,
+        data: APPROVE_CALLDATA as `0x${string}`,
+      } as any);
+      vi.mocked(recoverTransactionAddress).mockResolvedValue(PAYER);
+
+      mockFacilitatorSigner.readContract = rcWithSig(undefined);
+
+      const mockSendTransactions = vi.fn().mockResolvedValue(["0xapproval"]);
+      const mockExtWaitForReceipt = vi.fn();
+
+      const mockContext = {
+        getExtension: vi.fn().mockImplementation((key: string) => {
+          if (key === ERC20_APPROVAL_GAS_SPONSORING_KEY) {
+            return {
+              key: ERC20_APPROVAL_GAS_SPONSORING_KEY,
+              signer: {
+                getAddresses: vi.fn().mockReturnValue([PAYER]),
+                readContract: mockFacilitatorSigner.readContract,
+                verifyTypedData: mockFacilitatorSigner.verifyTypedData,
+                writeContract: vi.fn(),
+                sendTransaction: vi.fn(),
+                waitForTransactionReceipt: mockExtWaitForReceipt,
+                getCode: vi.fn().mockResolvedValue("0x"),
+                sendTransactions: mockSendTransactions,
+              },
+            };
+          }
+          return undefined;
+        }),
+      };
+
+      const payload = makeErc20Permit2Payload(makeValidErc20Extension());
+      const result = await facilitator.settle(payload, erc20Requirements, mockContext);
+
+      expect(mockExtWaitForReceipt).not.toHaveBeenCalled();
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrErc20ApprovalBroadcastFailed);
+      expect(result.transaction).toBe("");
+    });
+
+    it("should succeed when the extension signer bundles approval + settle into a single hash", async () => {
+      // The extension signer owns execution strategy: it may bundle transactions
+      // atomically (e.g. Flashbots, smart account batching) and return a single hash
+      // for the bundle rather than one hash per input.
+      const { parseTransaction, recoverTransactionAddress } = await import("viem");
+      vi.mocked(parseTransaction).mockReturnValue({
+        to: TOKEN_ADDRESS,
+        data: APPROVE_CALLDATA as `0x${string}`,
+      } as any);
+      vi.mocked(recoverTransactionAddress).mockResolvedValue(PAYER);
+
+      mockFacilitatorSigner.readContract = rcWithSig(undefined);
+
+      const BUNDLE_TX_HASH = ("0x" + "ef".repeat(32)) as `0x${string}`;
+      const mockSendTransactions = vi.fn().mockResolvedValue([BUNDLE_TX_HASH]);
+      const mockExtWaitForReceipt = vi.fn().mockResolvedValue({ status: "success" });
+
+      const mockContext = {
+        getExtension: vi.fn().mockImplementation((key: string) => {
+          if (key === ERC20_APPROVAL_GAS_SPONSORING_KEY) {
+            return {
+              key: ERC20_APPROVAL_GAS_SPONSORING_KEY,
+              signer: {
+                getAddresses: vi.fn().mockReturnValue([PAYER]),
+                readContract: mockFacilitatorSigner.readContract,
+                verifyTypedData: mockFacilitatorSigner.verifyTypedData,
+                writeContract: vi.fn(),
+                sendTransaction: vi.fn(),
+                waitForTransactionReceipt: mockExtWaitForReceipt,
+                getCode: vi.fn().mockResolvedValue("0x"),
+                sendTransactions: mockSendTransactions,
+              },
+            };
+          }
+          return undefined;
+        }),
+      };
+
+      const payload = makeErc20Permit2Payload(makeValidErc20Extension());
+      const result = await facilitator.settle(payload, erc20Requirements, mockContext);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(BUNDLE_TX_HASH);
+    });
+
+    it("should report settlement_pending when the extension signer's receipt wait fails", async () => {
+      const { parseTransaction, recoverTransactionAddress } = await import("viem");
+      vi.mocked(parseTransaction).mockReturnValue({
+        to: TOKEN_ADDRESS,
+        data: APPROVE_CALLDATA as `0x${string}`,
+      } as any);
+      vi.mocked(recoverTransactionAddress).mockResolvedValue(PAYER);
+
+      mockFacilitatorSigner.readContract = rcWithSig(undefined);
+
+      const APPROVAL_TX_HASH = ("0x" + "11".repeat(32)) as `0x${string}`;
+      const SETTLE_TX_HASH = ("0x" + "ef".repeat(32)) as `0x${string}`;
+      const mockSendTransactions = vi.fn().mockResolvedValue([APPROVAL_TX_HASH, SETTLE_TX_HASH]);
+      const mockExtWaitForReceipt = vi
+        .fn()
+        .mockRejectedValue(new Error("rpc: timeout waiting for receipt"));
+
+      const mockContext = {
+        getExtension: vi.fn().mockImplementation((key: string) => {
+          if (key === ERC20_APPROVAL_GAS_SPONSORING_KEY) {
+            return {
+              key: ERC20_APPROVAL_GAS_SPONSORING_KEY,
+              signer: {
+                getAddresses: vi.fn().mockReturnValue([PAYER]),
+                readContract: mockFacilitatorSigner.readContract,
+                verifyTypedData: mockFacilitatorSigner.verifyTypedData,
+                writeContract: vi.fn(),
+                sendTransaction: vi.fn(),
+                waitForTransactionReceipt: mockExtWaitForReceipt,
+                getCode: vi.fn().mockResolvedValue("0x"),
+                sendTransactions: mockSendTransactions,
+              },
+            };
+          }
+          return undefined;
+        }),
+      };
+
+      const payload = makeErc20Permit2Payload(makeValidErc20Extension());
+      const result = await facilitator.settle(payload, erc20Requirements, mockContext);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrSettlementPending);
+      expect(result.transaction).toBe(SETTLE_TX_HASH);
     });
 
     it("should resolve extension signer by network when signerForNetwork is present", async () => {
@@ -1963,7 +2620,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
     beforeEach(() => {
       mockFacilitatorSigner.verifyTypedData = vi.fn().mockResolvedValue(true);
       mockFacilitatorSigner.readContract = rcWithSig(0n);
-      mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue("0xsettletxhash");
+      mockFacilitatorSigner.writeContract = vi.fn().mockResolvedValue(MOCK_SETTLE_TX_HASH);
       mockFacilitatorSigner.sendTransaction = vi.fn().mockResolvedValue("0xdeploytxhash");
       mockFacilitatorSigner.waitForTransactionReceipt = vi
         .fn()
@@ -1986,6 +2643,28 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe(Errors.ErrFactoryNotAllowed);
       expect(mockFacilitatorSigner.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it("should fail settle when the ERC-6492 factory transaction reverts", async () => {
+      mockFacilitatorSigner.getCode = vi
+        .fn()
+        .mockImplementation(mockGetCodeEOAPayer("0x036CbD53842c5426634e7929541eC2318f3dCF7e"));
+      mockFacilitatorSigner.sendTransaction = vi.fn().mockResolvedValue("0xdeploytxhash");
+      mockFacilitatorSigner.waitForTransactionReceipt = vi
+        .fn()
+        .mockResolvedValue({ status: "reverted" });
+      const scheme = new ExactEvmScheme(mockFacilitatorSigner, {
+        eip6492AllowedFactories: [SETTLE_FACTORY],
+      });
+
+      const result = await scheme.settle(
+        makeSettlePayload(makeSettleErc6492Sig(SETTLE_FACTORY)),
+        settleRequirements,
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(Errors.ErrSmartWalletDeploymentFailed);
+      expect(mockFacilitatorSigner.writeContract).not.toHaveBeenCalled();
     });
 
     it("should deploy and settle when factory is in allowlist", async () => {
@@ -2016,6 +2695,28 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.success).toBe(true);
       expect(mockFacilitatorSigner.sendTransaction).toHaveBeenCalledOnce();
       expect(mockFacilitatorSigner.writeContract).toHaveBeenCalled();
+    });
+
+    // Settle's ERC-6492 branch must decide whether to deploy from the code lookup verify already
+    // performed, not a second eth_getCode for the same payer.
+    it("should reuse verify payer code on ERC-6492 path", async () => {
+      mockFacilitatorSigner.getCode = vi
+        .fn()
+        .mockImplementation(mockGetCodeEOAPayer("0x036CbD53842c5426634e7929541eC2318f3dCF7e"));
+      const scheme = new ExactEvmScheme(mockFacilitatorSigner, {
+        eip6492AllowedFactories: [SETTLE_FACTORY],
+      });
+
+      const result = await scheme.settle(
+        makeSettlePayload(makeSettleErc6492Sig(SETTLE_FACTORY)),
+        settleRequirements,
+      );
+
+      expect(result.success).toBe(true);
+      const payerGetCodeCalls = vi
+        .mocked(mockFacilitatorSigner.getCode)
+        .mock.calls.filter(([args]) => args.address.toLowerCase() === SETTLE_PAYER.toLowerCase());
+      expect(payerGetCodeCalls).toHaveLength(1);
     });
 
     it("should match factory address case-insensitively", async () => {
@@ -2115,4 +2816,911 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(mockFacilitatorSigner.sendTransaction).not.toHaveBeenCalled();
     });
   });
+
+  describe("asset contract cache", () => {
+    async function deployedPayment(): Promise<{
+      payload: PaymentPayload;
+      requirements: PaymentRequirements;
+    }> {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2" },
+      };
+      const paymentPayload = await client.createPaymentPayload(2, requirements);
+      return {
+        payload: {
+          ...paymentPayload,
+          accepted: requirements,
+          resource: { url: "test", description: "", mimeType: "" },
+        },
+        requirements,
+      };
+    }
+
+    function getCodeCount(address: string): number {
+      return vi
+        .mocked(mockFacilitatorSigner.getCode)
+        .mock.calls.filter(([args]) => args.address.toLowerCase() === address.toLowerCase()).length;
+    }
+
+    it("caches the asset contract check but not the payer code lookup", async () => {
+      const { payload, requirements } = await deployedPayment();
+      const payer = mockClientSigner.address;
+
+      const first = await facilitator.verify(payload, requirements);
+      expect(first.isValid).toBe(true);
+      const payerCallsAfterFirst = getCodeCount(payer);
+      expect(payerCallsAfterFirst).toBeGreaterThan(0);
+
+      for (let attempt = 2; attempt <= 3; attempt++) {
+        const result = await facilitator.verify(payload, requirements);
+        expect(result.isValid).toBe(true);
+      }
+
+      expect(getCodeCount(requirements.asset)).toBe(1);
+      expect(getCodeCount(payer)).toBe(payerCallsAfterFirst * 3);
+    });
+
+    it("does not cache a positive asset check when Permit2 fails a cheap pre-check", async () => {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
+      };
+      const permit2Payload: PaymentPayload = {
+        x402Version: 2,
+        payload: {
+          signature: "0xmocksignature",
+          permit2Authorization: {
+            from: mockClientSigner.address,
+            permitted: {
+              token: requirements.asset,
+              amount: requirements.amount,
+            },
+            spender: "0x0000000000000000000000000000000000000001",
+            nonce: "12345",
+            deadline: "999999999999",
+            witness: {
+              to: requirements.payTo,
+              validAfter: "0",
+            },
+          },
+        },
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+
+      const rejected = await facilitator.verify(permit2Payload, requirements);
+      expect(rejected.invalidReason).toBe("invalid_permit2_spender");
+
+      await vi.waitFor(() => expect(getCodeCount(requirements.asset)).toBeGreaterThanOrEqual(1));
+      const assetCallsAfterReject = getCodeCount(requirements.asset);
+
+      const { payload, requirements: eip3009Req } = await deployedPayment();
+      const accepted = await facilitator.verify(payload, eip3009Req);
+      expect(accepted.isValid).toBe(true);
+      expect(getCodeCount(eip3009Req.asset)).toBe(assetCallsAfterReject + 1);
+    });
+
+    it("scopes the cache per network so a hit on one chain does not answer for another", async () => {
+      const { payload, requirements } = await deployedPayment();
+      const first = await facilitator.verify(payload, requirements);
+      expect(first.isValid).toBe(true);
+
+      const otherNetwork = "eip155:8453";
+      requirements.network = otherNetwork;
+      payload.accepted.network = otherNetwork;
+      const second = await facilitator.verify(payload, requirements);
+      expect(second.isValid).toBe(true);
+
+      expect(getCodeCount(requirements.asset)).toBe(2);
+    });
+  });
+
+  describe("required amount validation", () => {
+    const amounts = ["1e4", "10000.0", "0x2710", "0.01", "1_000", "+1000", " 1000 "];
+
+    async function signedPayload(assetTransferMethod?: "permit2", amount = "1000") {
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount,
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: {
+          name: "USDC",
+          version: "2",
+          ...(assetTransferMethod ? { assetTransferMethod } : {}),
+        },
+      };
+      const paymentPayload = await client.createPaymentPayload(2, requirements);
+      const fullPayload: PaymentPayload = {
+        ...paymentPayload,
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      };
+      return { requirements, fullPayload };
+    }
+
+    it.each(amounts)("rejects EIP-3009 verify for %s", async amount => {
+      const { requirements, fullPayload } = await signedPayload();
+      const result = await facilitator.verify(fullPayload, { ...requirements, amount });
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_evm_required_amount");
+    });
+
+    it.each(amounts)("rejects EIP-3009 settle for %s", async amount => {
+      const { requirements, fullPayload } = await signedPayload();
+      const result = await facilitator.settle(fullPayload, { ...requirements, amount });
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_exact_evm_required_amount");
+    });
+
+    it.each(amounts)("rejects Permit2 verify for %s", async amount => {
+      const { requirements, fullPayload } = await signedPayload("permit2");
+      const result = await facilitator.verify(fullPayload, { ...requirements, amount });
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_evm_required_amount");
+    });
+
+    it.each(amounts)("rejects Permit2 settle for %s", async amount => {
+      const { requirements, fullPayload } = await signedPayload("permit2");
+      const result = await facilitator.settle(fullPayload, { ...requirements, amount });
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_exact_evm_required_amount");
+    });
+
+    it("rejects a one-unit Permit2 underpayment above Number.MAX_SAFE_INTEGER", async () => {
+      const permitted = 2n ** 53n;
+      const { requirements, fullPayload } = await signedPayload("permit2", permitted.toString());
+
+      const result = await facilitator.settle(fullPayload, {
+        ...requirements,
+        amount: (permitted + 1n).toString(),
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("permit2_amount_mismatch");
+      expect(mockFacilitatorSigner.writeContract).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("shared Permit2 helpers", () => {
+  it("splitEip2612Signature normalizes a raw y-parity recovery byte to 27/28", () => {
+    const rs = "aa".repeat(64);
+    expect(splitEip2612Signature(`${rs}00`).v).toBe(27);
+    expect(splitEip2612Signature(`${rs}01`).v).toBe(28);
+    expect(splitEip2612Signature(`0x${rs}00`).v).toBe(27);
+    expect(splitEip2612Signature(`${rs}1b`).v).toBe(27);
+    expect(splitEip2612Signature(`${rs}1c`).v).toBe(28);
+  });
+
+  it("mapSettleError maps known revert strings and truncates unknown ones", () => {
+    const payload = {
+      accepted: { scheme: "exact", network: "eip155:84532" },
+    } as PaymentPayload;
+    const payer = "0x1234567890123456789012345678901234567890" as `0x${string}`;
+
+    expect(mapSettleError(new Error("Permit2612AmountMismatch"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2612AmountMismatch,
+    );
+    expect(mapSettleError(new Error("InvalidAmount()"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2InvalidAmount,
+    );
+    expect(mapSettleError(new Error("InvalidDestination"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2InvalidDestination,
+    );
+    expect(mapSettleError(new Error("InvalidOwner"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2InvalidOwner,
+    );
+    expect(mapSettleError(new Error("PaymentTooEarly"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2PaymentTooEarly,
+    );
+    expect(mapSettleError(new Error("InvalidSignature"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2InvalidSignature,
+    );
+    expect(mapSettleError(new Error("SignatureExpired"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2InvalidSignature,
+    );
+    expect(mapSettleError(new Error("InvalidNonce"), payload, payer).errorReason).toBe(
+      Errors.ErrPermit2InvalidNonce,
+    );
+    expect(
+      mapSettleError(new Error(Errors.ErrErc20ApprovalTxFailed), payload, payer).errorReason,
+    ).toBe(Errors.ErrErc20ApprovalBroadcastFailed);
+    expect(mapSettleError(new Error("AmountExceedsPermitted"), payload, payer).errorReason).toBe(
+      "upto_amount_exceeds_permitted",
+    );
+    expect(mapSettleError(new Error("UnauthorizedFacilitator"), payload, payer).errorReason).toBe(
+      "upto_unauthorized_facilitator",
+    );
+    expect(
+      mapSettleError(new Error("something else exploded"), payload, payer).errorReason,
+    ).toContain(Errors.ErrTransactionFailed);
+    expect(mapSettleError("not-an-error", payload, payer).errorReason).toBe(
+      Errors.ErrTransactionFailed,
+    );
+
+    const sig = "aa".repeat(64) + "1b";
+    expect(splitEip2612Signature(sig)).toEqual({
+      r: `0x${"aa".repeat(32)}`,
+      s: `0x${"aa".repeat(32)}`,
+      v: 27,
+    });
+    expect(splitEip2612Signature(`0x${sig}`).v).toBe(27);
+    expect(() => splitEip2612Signature("0xab")).toThrow(/invalid EIP-2612 signature length/);
+
+    const future = String(Math.floor(Date.now() / 1000) + 3600);
+    const token = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+    const valid = {
+      from: payer,
+      asset: token,
+      spender: PERMIT2_ADDRESS,
+      amount: "1000",
+      nonce: "1",
+      deadline: future,
+      signature: `0x${sig}`,
+      version: "1",
+    };
+    expect(validateEip2612PermitForPayment(valid, payer, token as `0x${string}`)).toEqual({
+      isValid: true,
+    });
+    expect(
+      validateEip2612PermitForPayment(
+        { ...valid, from: "0x0000000000000000000000000000000000000001" },
+        payer,
+        token as `0x${string}`,
+      ).invalidReason,
+    ).toBe(Errors.ErrEip2612FromMismatch);
+    expect(
+      validateEip2612PermitForPayment(
+        { ...valid, asset: "0x0000000000000000000000000000000000000002" },
+        payer,
+        token as `0x${string}`,
+      ).invalidReason,
+    ).toBe(Errors.ErrEip2612AssetMismatch);
+    expect(
+      validateEip2612PermitForPayment(
+        { ...valid, spender: "0x0000000000000000000000000000000000000003" },
+        payer,
+        token as `0x${string}`,
+      ).invalidReason,
+    ).toBe(Errors.ErrEip2612SpenderNotPermit2);
+    expect(
+      validateEip2612PermitForPayment({ ...valid, deadline: "1" }, payer, token as `0x${string}`)
+        .invalidReason,
+    ).toBe(Errors.ErrEip2612DeadlineExpired);
+  });
+});
+
+describe("registerExactEvmScheme (facilitator)", () => {
+  it("installs exact v2 on the requested networks and exact v1 on every supported network", () => {
+    const facilitator = new x402Facilitator();
+    const signer: FacilitatorEvmSigner = {
+      getAddresses: () => ["0x742D35CC6634c0532925A3b844BC9E7595F0BEb0"],
+      readContract: vi.fn(),
+      verifyTypedData: vi.fn(),
+      writeContract: vi.fn(),
+      sendTransaction: vi.fn(),
+      waitForTransactionReceipt: vi.fn(),
+      getCode: vi.fn(),
+    };
+    registerExactEvmScheme(facilitator, {
+      signer,
+      networks: ["eip155:84532", "eip155:8453"],
+      eip6492AllowedFactories: ["0x1111111111111111111111111111111111111111"],
+      simulateInSettle: true,
+    });
+
+    const supported = facilitator.getSupported();
+    const v2 = supported.kinds.filter(k => k.x402Version === 2 && k.scheme === "exact");
+    const v1 = supported.kinds.filter(k => k.x402Version === 1 && k.scheme === "exact");
+    expect(v2.map(k => k.network).sort()).toEqual(["eip155:8453", "eip155:84532"]);
+    expect(v1.map(k => k.network).sort()).toEqual([...NETWORKS].sort());
+  });
+});
+
+describe("validateErc20ApprovalForPayment", () => {
+  const payer = "0x1234567890123456789012345678901234567890" as `0x${string}`;
+  const token = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as `0x${string}`;
+  const validInfo = {
+    from: payer,
+    asset: token,
+    spender: PERMIT2_ADDRESS,
+    amount: "1000",
+    signedTransaction: ("0x" + "ab".repeat(32)) as `0x${string}`,
+    version: "1",
+  };
+
+  it("rejects invalid format, from/asset/spender mismatches, and parse failures", async () => {
+    expect(
+      (
+        await validateErc20ApprovalForPayment(
+          { ...validInfo, from: "not-an-address" },
+          payer,
+          token,
+        )
+      ).invalidReason,
+    ).toBe(Errors.ErrErc20ApprovalInvalidFormat);
+    expect(
+      (
+        await validateErc20ApprovalForPayment(
+          { ...validInfo, from: "0x0000000000000000000000000000000000000001" },
+          payer,
+          token,
+        )
+      ).invalidReason,
+    ).toBe(Errors.ErrErc20ApprovalFromMismatch);
+    expect(
+      (
+        await validateErc20ApprovalForPayment(
+          { ...validInfo, asset: "0x0000000000000000000000000000000000000002" },
+          payer,
+          token,
+        )
+      ).invalidReason,
+    ).toBe(Errors.ErrErc20ApprovalAssetMismatch);
+    expect(
+      (
+        await validateErc20ApprovalForPayment(
+          { ...validInfo, spender: "0x0000000000000000000000000000000000000003" },
+          payer,
+          token,
+        )
+      ).invalidReason,
+    ).toBe(Errors.ErrErc20ApprovalSpenderNotPermit2);
+
+    const { parseTransaction } = await import("viem");
+    vi.mocked(parseTransaction).mockImplementation(() => {
+      throw new Error("bad tx");
+    });
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxParseFailed,
+    );
+  });
+
+  it("rejects a parsed tx that targets the wrong contract or selector", async () => {
+    const { parseTransaction, recoverTransactionAddress } = await import("viem");
+    vi.mocked(parseTransaction).mockReturnValue({ to: undefined, data: "0x" } as never);
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxWrongTarget,
+    );
+
+    vi.mocked(parseTransaction).mockReturnValue({
+      to: token,
+      data: "0xdeadbeef",
+    } as never);
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxWrongSelector,
+    );
+
+    vi.mocked(parseTransaction).mockReturnValue({
+      to: token,
+      data: "0x095ea7b3",
+    } as never);
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxInvalidCalldata,
+    );
+
+    const approveWrongSpender =
+      "0x095ea7b3" +
+      "0000000000000000000000000000000000000000000000000000000000000001" +
+      "0000000000000000000000000000000000000000000000000000000000000001";
+    vi.mocked(parseTransaction).mockReturnValue({
+      to: token,
+      data: approveWrongSpender,
+    } as never);
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxWrongSpender,
+    );
+
+    const approvePermit2 =
+      "0x095ea7b3" +
+      PERMIT2_ADDRESS.slice(2).toLowerCase().padStart(64, "0") +
+      "0000000000000000000000000000000000000000000000000000000000000001";
+    vi.mocked(parseTransaction).mockReturnValue({
+      to: token,
+      data: approvePermit2,
+    } as never);
+    vi.mocked(recoverTransactionAddress).mockRejectedValue(new Error("bad sig"));
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxInvalidSignature,
+    );
+
+    vi.mocked(recoverTransactionAddress).mockResolvedValue(
+      "0x0000000000000000000000000000000000000001",
+    );
+    expect((await validateErc20ApprovalForPayment(validInfo, payer, token)).invalidReason).toBe(
+      Errors.ErrErc20ApprovalTxSignerMismatch,
+    );
+  });
+});
+
+describe("shared Permit2 simulation helpers", () => {
+  const payer = "0x1234567890123456789012345678901234567890" as `0x${string}`;
+  const token = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as `0x${string}`;
+  const config = { proxyAddress: x402ExactPermit2ProxyAddress, proxyABI: [] };
+  const permit2Payload = {
+    signature: "0xsig",
+    permit2Authorization: {
+      from: payer,
+      permitted: { token, amount: "1000" },
+      spender: x402ExactPermit2ProxyAddress,
+      nonce: "1",
+      deadline: "9",
+      witness: { to: payer, validAfter: "0" },
+    },
+  };
+
+  it("simulate helpers return false on RPC failure and when simulateTransactions is missing", async () => {
+    const signer = {
+      readContract: vi.fn().mockRejectedValue(new Error("rpc")),
+    } as unknown as FacilitatorEvmSigner;
+
+    const failing = await diagnosePermit2SimulationFailure(
+      config,
+      signer,
+      token,
+      permit2Payload,
+      "1000",
+    );
+    expect(failing.invalidReason).toBe(Errors.ErrPermit2SimulationFailed);
+
+    const prereqFailOpen = await checkPermit2Prerequisites(config, signer, token, payer, "1000");
+    expect(prereqFailOpen.isValid).toBe(true);
+
+    expect(await simulatePermit2Settle(config, signer, [])).toBe(false);
+    expect(
+      await simulatePermit2SettleWithPermit(config, signer, [], {
+        from: payer,
+        asset: token,
+        spender: PERMIT2_ADDRESS,
+        amount: "1000",
+        nonce: "1",
+        deadline: "9",
+        signature: `0x${"aa".repeat(65)}`,
+        version: "1",
+      }),
+    ).toBe(false);
+    expect(
+      await simulatePermit2SettleWithErc20Approval(config, signer, [], {
+        signedTransaction: "0x01",
+      }),
+    ).toBe(false);
+    expect(
+      await simulatePermit2SettleWithErc20Approval(
+        config,
+        {
+          ...signer,
+          simulateTransactions: vi.fn().mockRejectedValue(new Error("sim failed")),
+        },
+        [],
+        { signedTransaction: "0x01" },
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("x402Facilitator malformed exact EVM payloads", () => {
+  const network = "eip155:84532";
+  const payer = "0x1234567890123456789012345678901234567890";
+  const payTo = "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0";
+  const asset = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+  const requirements: PaymentRequirements = {
+    scheme: "exact",
+    network,
+    amount: "1000000",
+    asset,
+    payTo,
+    maxTimeoutSeconds: 300,
+    extra: { name: "USDC", version: "2" },
+  };
+  const authorization = {
+    from: payer,
+    to: payTo,
+    value: requirements.amount,
+    validAfter: "0",
+    validBefore: "999999999999",
+    nonce: "0x00",
+  };
+  const permit2Authorization = {
+    from: payer,
+    spender: x402ExactPermit2ProxyAddress,
+    nonce: "1",
+    deadline: "999999999999",
+    permitted: { token: asset, amount: requirements.amount },
+    witness: { to: payTo, validAfter: "0" },
+  };
+
+  const cases: { name: string; payload: Record<string, unknown> }[] = [
+    { name: "empty authorization", payload: { authorization: {} } },
+    {
+      name: "missing value",
+      payload: {
+        authorization: {
+          from: payer,
+          to: payTo,
+          validAfter: "0",
+          validBefore: "999999999999",
+          nonce: "0x00",
+        },
+      },
+    },
+    {
+      name: "non-numeric value",
+      payload: { authorization: { ...authorization, value: "abc" } },
+    },
+    { name: "missing authorization", payload: {} },
+    { name: "empty permit2 authorization", payload: { permit2Authorization: {} } },
+    {
+      name: "non-numeric permit2 amount",
+      payload: {
+        permit2Authorization: {
+          ...permit2Authorization,
+          permitted: { token: asset, amount: "abc" },
+        },
+      },
+    },
+    {
+      name: "missing validBefore",
+      payload: {
+        authorization: {
+          from: payer,
+          to: payTo,
+          value: requirements.amount,
+          validAfter: "0",
+          nonce: "0x00",
+        },
+      },
+    },
+    {
+      name: "missing nonce",
+      payload: {
+        authorization: {
+          from: payer,
+          to: payTo,
+          value: requirements.amount,
+          validAfter: "0",
+          validBefore: "999999999999",
+        },
+      },
+    },
+    {
+      name: "non-string value",
+      payload: { authorization: { ...authorization, value: 1000000 } },
+    },
+    {
+      name: "non-string validBefore",
+      payload: { authorization: { ...authorization, validBefore: 999999999999 } },
+    },
+    {
+      name: "non-string permit2 amount",
+      payload: {
+        permit2Authorization: {
+          ...permit2Authorization,
+          permitted: { token: asset, amount: 1000000 },
+        },
+      },
+    },
+    { name: "missing signature", payload: { authorization } },
+    { name: "missing permit2 signature", payload: { permit2Authorization } },
+  ];
+
+  function makeFacilitator() {
+    const getCode = vi.fn().mockResolvedValue("0x6080604052" as `0x${string}`);
+    const signer: FacilitatorEvmSigner = {
+      getAddresses: () => [payTo as `0x${string}`],
+      readContract: vi.fn().mockResolvedValue("0x1626ba7e"),
+      verifyTypedData: vi.fn().mockResolvedValue(true),
+      writeContract: vi.fn(),
+      sendTransaction: vi.fn(),
+      waitForTransactionReceipt: vi.fn(),
+      getCode,
+    };
+    const facilitator = registerExactEvmScheme(new x402Facilitator(), {
+      signer,
+      networks: network,
+    });
+    return { facilitator, getCode };
+  }
+
+  function payment(payload: Record<string, unknown>): PaymentPayload {
+    return {
+      x402Version: 2,
+      payload,
+      accepted: requirements,
+      resource: { url: "https://example.com", description: "", mimeType: "" },
+    };
+  }
+
+  it.each(cases)(
+    "verify returns invalid_exact_evm_payload for $name",
+    async ({ payload: body }) => {
+      const { facilitator, getCode } = makeFacilitator();
+      const result = await facilitator.verify(payment(body), requirements);
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_evm_payload");
+      expect(getCode).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)(
+    "settle returns invalid_exact_evm_payload for $name",
+    async ({ payload: body }) => {
+      const { facilitator, getCode } = makeFacilitator();
+      const result = await facilitator.settle(payment(body), requirements);
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_exact_evm_payload");
+      expect(result.transaction).toBe("");
+      expect(result.network).toBe(network);
+      expect(getCode).not.toHaveBeenCalled();
+    },
+  );
+});
+
+const MISSING = Symbol("missing");
+const UINT256_PLUS_ONE = (1n << 256n).toString();
+
+function fieldPath(parent: string | undefined, key: string): string {
+  return parent === undefined ? key : `${parent}.${key}`;
+}
+
+function applyField(
+  payload: Record<string, unknown>,
+  parent: string | undefined,
+  key: string,
+  value: unknown,
+): void {
+  const target = parent === undefined ? payload : (payload[parent] as Record<string, unknown>);
+  if (value === MISSING) {
+    delete target[key];
+    return;
+  }
+  target[key] = value;
+}
+
+function setPath(root: Record<string, unknown>, path: string[], value: unknown): void {
+  let cursor = root;
+  for (const key of path.slice(0, -1)) {
+    cursor = cursor[key] as Record<string, unknown>;
+  }
+  const leaf = path[path.length - 1];
+  if (value === MISSING) {
+    delete cursor[leaf];
+    return;
+  }
+  cursor[leaf] = value;
+}
+
+describe("exact EVM malformed payload field errors", () => {
+  const network = "eip155:84532";
+  const payer = "0x1234567890123456789012345678901234567890";
+  const recipient = "0x0987654321098765432109876543210987654321";
+  const asset = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+  const nonce = `0x${"11".repeat(32)}`;
+  const requirements: PaymentRequirements = {
+    scheme: "exact",
+    network,
+    amount: "100000",
+    asset,
+    payTo: recipient,
+    maxTimeoutSeconds: 3600,
+    extra: { name: "USD Coin", version: "2" },
+  };
+
+  const eip3009Cases: { name: string; parent?: string; key: string; value: unknown }[] = [
+    { name: "authorization missing", key: "authorization", value: MISSING },
+    { name: "authorization not object", key: "authorization", value: "oops" },
+    { name: "signature not string", key: "signature", value: 123 },
+    { name: "from missing", parent: "authorization", key: "from", value: MISSING },
+    { name: "from not an address", parent: "authorization", key: "from", value: "not-an-address" },
+    { name: "value missing", parent: "authorization", key: "value", value: MISSING },
+    { name: "value not numeric", parent: "authorization", key: "value", value: "abc" },
+    { name: "value null", parent: "authorization", key: "value", value: null },
+    { name: "value json number", parent: "authorization", key: "value", value: 100000 },
+    { name: "value negative", parent: "authorization", key: "value", value: "-1" },
+    {
+      name: "value over digit limit",
+      parent: "authorization",
+      key: "value",
+      value: "1".repeat(5000),
+    },
+    { name: "value above uint256", parent: "authorization", key: "value", value: UINT256_PLUS_ONE },
+    { name: "validBefore missing", parent: "authorization", key: "validBefore", value: MISSING },
+    {
+      name: "validBefore too long",
+      parent: "authorization",
+      key: "validBefore",
+      value: "9".repeat(79),
+    },
+    { name: "validAfter not string", parent: "authorization", key: "validAfter", value: [] },
+    { name: "to not string", parent: "authorization", key: "to", value: 123 },
+    { name: "nonce not string", parent: "authorization", key: "nonce", value: 123 },
+    { name: "nonce not hex", parent: "authorization", key: "nonce", value: "zz" },
+    { name: "nonce not 32 bytes", parent: "authorization", key: "nonce", value: "0x0001" },
+  ];
+
+  const permit2Cases: { name: string; path: string[]; value: unknown }[] = [
+    { name: "authorization not object", path: ["permit2Authorization"], value: "oops" },
+    { name: "permitted not object", path: ["permit2Authorization", "permitted"], value: null },
+    { name: "witness not object", path: ["permit2Authorization", "witness"], value: [] },
+    { name: "from not string", path: ["permit2Authorization", "from"], value: 123 },
+    { name: "spender missing", path: ["permit2Authorization", "spender"], value: MISSING },
+    { name: "token not string", path: ["permit2Authorization", "permitted", "token"], value: null },
+    { name: "witness to not string", path: ["permit2Authorization", "witness", "to"], value: 123 },
+    { name: "nonce not numeric", path: ["permit2Authorization", "nonce"], value: "abc" },
+    {
+      name: "nonce above uint256",
+      path: ["permit2Authorization", "nonce"],
+      value: UINT256_PLUS_ONE,
+    },
+    { name: "deadline missing", path: ["permit2Authorization", "deadline"], value: MISSING },
+    {
+      name: "deadline over digit limit",
+      path: ["permit2Authorization", "deadline"],
+      value: "1".repeat(5000),
+    },
+    { name: "amount negative", path: ["permit2Authorization", "permitted", "amount"], value: "-1" },
+    {
+      name: "amount json number",
+      path: ["permit2Authorization", "permitted", "amount"],
+      value: 1000,
+    },
+    { name: "validAfter list", path: ["permit2Authorization", "witness", "validAfter"], value: [] },
+    { name: "signature not string", path: ["signature"], value: 123 },
+  ];
+
+  function eip3009Body(): Record<string, unknown> {
+    return {
+      signature: `0x${"00".repeat(65)}`,
+      authorization: {
+        from: payer,
+        to: recipient,
+        value: "100000",
+        validAfter: "0",
+        validBefore: "9999999999",
+        nonce,
+      },
+    };
+  }
+
+  function permit2Body(): Record<string, unknown> {
+    return {
+      signature: `0x${"aa".repeat(65)}`,
+      permit2Authorization: {
+        from: payer,
+        permitted: { token: asset, amount: "1000" },
+        spender: x402ExactPermit2ProxyAddress,
+        nonce: "12345678901234567890",
+        deadline: "9999999999",
+        witness: { to: recipient, validAfter: "0" },
+      },
+    };
+  }
+
+  function payment(body: Record<string, unknown>): PaymentPayload {
+    return {
+      x402Version: 2,
+      payload: body,
+      accepted: requirements,
+      resource: { url: "https://example.com", description: "", mimeType: "" },
+    };
+  }
+
+  function facilitatorWithWrite() {
+    const getCode = vi.fn().mockResolvedValue("0x6080604052" as `0x${string}`);
+    const writeContract = vi.fn();
+    const signer: FacilitatorEvmSigner = {
+      getAddresses: () => [recipient as `0x${string}`],
+      readContract: vi.fn().mockResolvedValue("0x1626ba7e"),
+      verifyTypedData: vi.fn().mockResolvedValue(true),
+      writeContract,
+      sendTransaction: vi.fn(),
+      waitForTransactionReceipt: vi.fn(),
+      getCode,
+    };
+    const facilitator = registerExactEvmScheme(new x402Facilitator(), {
+      signer,
+      networks: network,
+    });
+    return { facilitator, getCode, writeContract };
+  }
+
+  it.each(eip3009Cases)(
+    "verify rejects malformed EIP-3009 payload: $name",
+    async ({ parent, key, value }) => {
+      const body = eip3009Body();
+      applyField(body, parent, key, value);
+      const { facilitator, getCode } = facilitatorWithWrite();
+      const result = await facilitator.verify(payment(body), requirements);
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_evm_payload");
+      expect(result.invalidMessage?.startsWith(`${fieldPath(parent, key)} must be `)).toBe(true);
+      expect(getCode).not.toHaveBeenCalled();
+    },
+  );
+
+  it("verify reports payer for a malformed EIP-3009 payload with a readable from", async () => {
+    const body = eip3009Body();
+    applyField(body, "authorization", "value", "abc");
+    const { facilitator } = facilitatorWithWrite();
+    const result = await facilitator.verify(payment(body), requirements);
+    expect(result.invalidReason).toBe("invalid_exact_evm_payload");
+    expect(result.payer).toBe(payer);
+  });
+
+  it.each(eip3009Cases)(
+    "settle rejects malformed EIP-3009 payload: $name",
+    async ({ parent, key, value }) => {
+      const body = eip3009Body();
+      applyField(body, parent, key, value);
+      const { facilitator, writeContract } = facilitatorWithWrite();
+      const result = await facilitator.settle(payment(body), requirements);
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_exact_evm_payload");
+      expect(result.errorMessage?.startsWith(`${fieldPath(parent, key)} must be `)).toBe(true);
+      expect(result.network).toBe(network);
+      expect(result.transaction).toBe("");
+      expect(writeContract).not.toHaveBeenCalled();
+    },
+  );
+
+  it("settle reports payer for a malformed EIP-3009 payload with a readable from", async () => {
+    const body = eip3009Body();
+    applyField(body, "authorization", "value", "abc");
+    const { facilitator } = facilitatorWithWrite();
+    const result = await facilitator.settle(payment(body), requirements);
+    expect(result.errorReason).toBe("invalid_exact_evm_payload");
+    expect(result.payer).toBe(payer);
+  });
+
+  it.each(permit2Cases)(
+    "verify rejects malformed Permit2 payload: $name",
+    async ({ path, value }) => {
+      const body = permit2Body();
+      setPath(body, path, value);
+      const { facilitator, getCode } = facilitatorWithWrite();
+      const result = await facilitator.verify(payment(body), requirements);
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_evm_payload");
+      expect(result.invalidMessage?.startsWith(`${path.join(".")} must be `)).toBe(true);
+      expect(getCode).not.toHaveBeenCalled();
+    },
+  );
+
+  it("verify reports payer for a malformed Permit2 payload with a readable from", async () => {
+    const body = permit2Body();
+    setPath(body, ["permit2Authorization", "deadline"], "abc");
+    const { facilitator } = facilitatorWithWrite();
+    const result = await facilitator.verify(payment(body), requirements);
+    expect(result.invalidReason).toBe("invalid_exact_evm_payload");
+    expect(result.payer).toBe(payer);
+  });
+
+  it.each(permit2Cases)(
+    "settle rejects malformed Permit2 payload: $name",
+    async ({ path, value }) => {
+      const body = permit2Body();
+      setPath(body, path, value);
+      const { facilitator, writeContract } = facilitatorWithWrite();
+      const result = await facilitator.settle(payment(body), requirements);
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_exact_evm_payload");
+      expect(result.errorMessage?.startsWith(`${path.join(".")} must be `)).toBe(true);
+      expect(result.network).toBe(network);
+      expect(result.transaction).toBe("");
+      expect(writeContract).not.toHaveBeenCalled();
+    },
+  );
 });

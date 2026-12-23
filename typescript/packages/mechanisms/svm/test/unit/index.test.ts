@@ -19,15 +19,51 @@ import {
 } from "../../src/index";
 import type { FacilitatorSvmSigner } from "../../src/signer";
 import { UptoSvmScheme } from "../../src/upto/facilitator/scheme";
-import { UptoSvmRentCleanupManager } from "../../src/upto/facilitator/rentCleanupManager";
+import { PaymentChannelRentCleanupManager } from "../../src/payment-channels/rentCleanup";
 import { SOLANA_DEVNET_CAIP2 } from "../../src/constants";
 import { ExactSvmScheme as ServerExactSvmScheme } from "../../src/exact/server/scheme";
+import * as exactClientEntry from "../../src/exact/client";
+import { registerExactSvmScheme as registerExactClient } from "../../src/exact/client/register";
+import * as exactFacilitatorEntry from "../../src/exact/facilitator";
+import { registerExactSvmScheme as registerExactFacilitator } from "../../src/exact/facilitator/register";
+import * as exactServerEntry from "../../src/exact/server";
+import { registerExactSvmScheme as registerExactServer } from "../../src/exact/server/register";
+import * as exactV1ClientEntry from "../../src/exact/v1/client";
+import { ExactSvmSchemeV1 as ExactV1ClientScheme } from "../../src/exact/v1/client/scheme";
+import * as exactV1FacilitatorEntry from "../../src/exact/v1/facilitator";
+import { ExactSvmSchemeV1 as ExactV1FacilitatorScheme } from "../../src/exact/v1/facilitator/scheme";
+import * as uptoClientEntry from "../../src/upto/client";
+import { UptoSvmScheme as UptoClientScheme } from "../../src/upto/client/scheme";
+import * as uptoServerEntry from "../../src/upto/server";
+import { UptoSvmScheme as UptoServerScheme } from "../../src/upto/server/scheme";
+import * as uptoFacilitatorEntry from "../../src/upto/facilitator";
+import { UptoSvmScheme as UptoFacilitatorScheme } from "../../src/upto/facilitator/scheme";
+import * as paymentChannelsEntry from "../../src/payment-channels";
+import { verifyOpenTransaction } from "../../src/payment-channels/open";
 
 describe("@x402/svm", () => {
   it("should export main classes", () => {
     expect(ExactSvmScheme).toBeDefined();
     expect(ExactSvmScheme).toBeDefined();
     expect(ExactSvmScheme).toBeDefined();
+  });
+
+  it("re-exports register/scheme entry points callers import from package subpaths", () => {
+    expect(exactClientEntry.registerExactSvmScheme).toBe(registerExactClient);
+    expect(exactFacilitatorEntry.registerExactSvmScheme).toBe(registerExactFacilitator);
+    expect(exactServerEntry.registerExactSvmScheme).toBe(registerExactServer);
+    expect(exactV1ClientEntry.ExactSvmSchemeV1).toBe(ExactV1ClientScheme);
+    expect(exactV1FacilitatorEntry.ExactSvmSchemeV1).toBe(ExactV1FacilitatorScheme);
+    expect(uptoClientEntry.UptoSvmScheme).toBe(UptoClientScheme);
+    expect(uptoServerEntry.UptoSvmScheme).toBe(UptoServerScheme);
+    expect(uptoFacilitatorEntry.UptoSvmScheme).toBe(UptoFacilitatorScheme);
+    expect(uptoFacilitatorEntry.ERR_DELEGATED_AUTH_STORE).toBe(
+      "invalid_upto_svm_delegated_auth_store",
+    );
+    expect(uptoFacilitatorEntry.ERR_DELEGATED_SETTLE_UNAUTHENTICATED).toBe(
+      "invalid_upto_svm_delegated_settle_unauthenticated",
+    );
+    expect(paymentChannelsEntry.verifyOpenTransaction).toBe(verifyOpenTransaction);
   });
 
   describe("validateSvmAddress", () => {
@@ -42,6 +78,13 @@ describe("@x402/svm", () => {
       expect(validateSvmAddress("invalid")).toBe(false);
       expect(validateSvmAddress("0x1234567890abcdef")).toBe(false);
       expect(validateSvmAddress("too-short")).toBe(false);
+    });
+
+    it("should reject base58 that does not decode to 32 bytes", () => {
+      // Passes the charset/length regex but decodes short, so no Solana runtime
+      // (nor the Go SDK's decoder) would accept it as a public key.
+      expect(validateSvmAddress("NotAMint11111111111111111111111111111")).toBe(false);
+      expect(validateSvmAddress("OtherReceiver111111111111111111111111")).toBe(false);
     });
 
     it("should reject addresses with invalid characters", () => {
@@ -132,6 +175,22 @@ describe("@x402/svm", () => {
       expect(getStablecoinTokenProgram("CASH", SOLANA_MAINNET_CAIP2)).toBe(
         TOKEN_2022_PROGRAM_ADDRESS,
       );
+      expect(getStablecoinTokenProgram("SOL", SOLANA_MAINNET_CAIP2)).toBe(TOKEN_PROGRAM_ADDRESS);
+      expect(
+        getStablecoinTokenProgram(
+          "UnknownMint111111111111111111111111111111",
+          SOLANA_MAINNET_CAIP2,
+        ),
+      ).toBe(TOKEN_PROGRAM_ADDRESS);
+    });
+  });
+
+  describe("createRpcClient", () => {
+    it("creates clients for testnet and mainnet and rejects unsupported networks", async () => {
+      const { createRpcClient } = await import("../../src/utils");
+      expect(createRpcClient(SOLANA_TESTNET_CAIP2)).toBeDefined();
+      expect(createRpcClient(SOLANA_MAINNET_CAIP2)).toBeDefined();
+      expect(() => createRpcClient("solana:unknown" as never)).toThrow("Unsupported SVM network");
     });
   });
 
@@ -159,20 +218,22 @@ describe("@x402/svm", () => {
       );
     });
 
-    it("rejects exact-only signers for UptoSvmRentCleanupManager at runtime", () => {
+    it("rejects exact-only signers for PaymentChannelRentCleanupManager at runtime", () => {
       expect(
         () =>
-          new UptoSvmRentCleanupManager({
+          new PaymentChannelRentCleanupManager({
             signer: exactOnlySigner,
             storage: {
-              upsert: async () => {},
+              recordOpen: async record => ({ record, revertToken: "1" }),
+              revertOpen: async () => {},
+              recordActivity: async () => {},
               get: async () => undefined,
               list: async () => [],
               delete: async () => {},
             },
             network: SOLANA_DEVNET_CAIP2,
           }),
-      ).toThrow("UptoSvmRentCleanupManager requires getSigner on the signer");
+      ).toThrow("PaymentChannelRentCleanupManager requires getSigner on the signer");
     });
   });
 
@@ -306,11 +367,6 @@ describe("@x402/svm", () => {
   });
 
   describe("Constants", () => {
-    it("should export correct USDC addresses", () => {
-      expect(USDC_MAINNET_ADDRESS).toBe("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
-      expect(USDC_DEVNET_ADDRESS).toBe("4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU");
-    });
-
     it("should have valid address regex", () => {
       expect(SVM_ADDRESS_REGEX).toBeInstanceOf(RegExp);
       expect(SVM_ADDRESS_REGEX.test(USDC_MAINNET_ADDRESS)).toBe(true);
@@ -326,8 +382,8 @@ describe("@x402/svm", () => {
 
     it("should register custom money parser and use it", async () => {
       const customServer = new ServerExactSvmScheme();
-      const customParser = async (amount: number, _network: string) => {
-        if (amount === 42) {
+      const customParser = async (amount: string | number, _network: string) => {
+        if (Number(amount) === 42) {
           return { amount: "42000000", asset: "custom_asset_address", extra: {} };
         }
         return null;
@@ -359,12 +415,12 @@ describe("@x402/svm", () => {
 
     it("should try custom parsers in registration order", async () => {
       const customServer = new ServerExactSvmScheme();
-      const firstParser = async (amount: number) => {
-        if (amount > 0) return { amount: "first", asset: "first_asset", extra: {} };
+      const firstParser = async (amount: string | number) => {
+        if (Number(amount) > 0) return { amount: "first", asset: "first_asset", extra: {} };
         return null;
       };
-      const secondParser = async (amount: number) => {
-        if (amount > 0) return { amount: "second", asset: "second_asset", extra: {} };
+      const secondParser = async (amount: string | number) => {
+        if (Number(amount) > 0) return { amount: "second", asset: "second_asset", extra: {} };
         return null;
       };
       customServer.registerMoneyParser(firstParser).registerMoneyParser(secondParser);

@@ -14,6 +14,11 @@ export const ERC3009_DEPOSIT_COLLECTOR_ADDRESS =
 export const PERMIT2_DEPOSIT_COLLECTOR_ADDRESS =
   "0x4020425FAf3B746C082C2f942b4E5159887B0005" as const;
 
+export const CHANNEL_STATE_REREAD_DELAYS_MS = [150, 400, 1_000] as const;
+
+/** Default server SDK multiplier for `extra.minDeposit` when no floor is configured. */
+export const DEFAULT_SERVER_MIN_DEPOSIT_MULTIPLIER = 10;
+
 /** Minimum withdraw delay in seconds (15 minutes), matching the onchain constant. */
 export const MIN_WITHDRAW_DELAY = 900;
 

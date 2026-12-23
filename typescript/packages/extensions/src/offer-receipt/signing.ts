@@ -12,12 +12,19 @@
  */
 
 import * as jose from "jose";
-import { hashTypedData, recoverTypedDataAddress, type Hex, type TypedDataDomain } from "viem";
+import {
+  bytesToHex,
+  hashTypedData,
+  recoverTypedDataAddress,
+  type Hex,
+  type TypedDataDomain,
+} from "viem";
 import type {
   JWSSigner,
   OfferPayload,
   ReceiptPayload,
   ResponseHashEncoding,
+  ResponseDigestInput,
   SignedOffer,
   SignedReceipt,
   OfferInput,
@@ -33,7 +40,7 @@ import {
   type JWSSignedReceipt,
   type EIP712SignedReceipt,
 } from "./types";
-import { extractPublicKeyFromKid } from "./did";
+import { extractPublicKeyFromKid, importAsymmetricJWK } from "./did";
 
 // ============================================================================
 // JCS Canonicalization (RFC 8785)
@@ -42,36 +49,59 @@ import { extractPublicKeyFromKid } from "./did";
 /**
  * Canonicalize a JSON object using JCS (RFC 8785)
  *
- * Rules:
- * 1. Object keys are sorted lexicographically by UTF-16 code units
+ * Produces the same text as ECMAScript `JSON.stringify` with object keys
+ * sorted, which is what RFC 8785 specifies:
+ * 1. Object keys are sorted by UTF-16 code units
  * 2. No whitespace between tokens
- * 3. Numbers use shortest representation (no trailing zeros)
- * 4. Strings use minimal escaping
+ * 3. Numbers use ECMAScript Number-to-String (e.g. `1e+21`, `-0` → `0`); NaN/Infinity are rejected
+ * 4. Strings use `JSON.stringify` escaping (`\b \t \n \f \r \" \\`, other controls as `\u00xx`);
+ *    lone surrogates are rejected
  * 5. null, true, false are lowercase literals
+ *
+ * Like `JSON.stringify`, `toJSON` is honored, boxed primitives are unwrapped,
+ * undefined object members are omitted, and undefined or missing array
+ * elements become `null`. Values with no JSON representation (top-level
+ * undefined, functions, symbols, BigInt) are rejected.
  *
  * @param value - The object to canonicalize
  * @returns The canonicalized JSON string
  */
 export function canonicalize(value: unknown): string {
-  return serializeValue(value);
+  const result = serializeValue(value, "");
+  if (result === undefined) throw new Error("Cannot canonicalize undefined");
+  return result;
 }
 
 /**
  * Serialize a value to canonical JSON
  *
  * @param value - The value to serialize
- * @returns The serialized string
+ * @param key - The property key or array index holding the value (passed to `toJSON`)
+ * @returns The serialized string, or undefined when the value is undefined
  */
-function serializeValue(value: unknown): string {
+function serializeValue(value: unknown, key: string): string | undefined {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { toJSON?: unknown }).toJSON === "function"
+  ) {
+    value = (value as { toJSON: (key: string) => unknown }).toJSON(key);
+  }
+  if (value instanceof Number || value instanceof String || value instanceof Boolean) {
+    value = value.valueOf();
+  }
+
+  if (value === undefined) return undefined;
   if (value === null) return "null";
-  if (value === undefined) return "null";
 
   const type = typeof value;
   if (type === "boolean") return value ? "true" : "false";
   if (type === "number") return serializeNumber(value as number);
   if (type === "string") return serializeString(value as string);
   if (Array.isArray(value)) return serializeArray(value);
-  if (type === "object") return serializeObject(value as Record<string, unknown>);
+  if (type === "object" && !(value instanceof BigInt)) {
+    return serializeObject(value as Record<string, unknown>);
+  }
 
   throw new Error(`Cannot canonicalize value of type ${type}`);
 }
@@ -95,21 +125,21 @@ function serializeNumber(num: number): string {
  * @returns The serialized string with proper escaping
  */
 function serializeString(str: string): string {
-  let result = '"';
   for (let i = 0; i < str.length; i++) {
-    const char = str[i];
     const code = str.charCodeAt(i);
-    if (code < 0x20) {
-      result += "\\u" + code.toString(16).padStart(4, "0");
-    } else if (char === '"') {
-      result += '\\"';
-    } else if (char === "\\") {
-      result += "\\\\";
-    } else {
-      result += char;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      throw new Error(`Cannot canonicalize lone surrogate at index ${i}`);
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new Error(`Cannot canonicalize lone surrogate at index ${i}`);
     }
   }
-  return result + '"';
+  return JSON.stringify(str);
 }
 
 /**
@@ -119,7 +149,11 @@ function serializeString(str: string): string {
  * @returns The serialized string
  */
 function serializeArray(arr: unknown[]): string {
-  return "[" + arr.map(serializeValue).join(",") + "]";
+  const items: string[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    items.push(serializeValue(arr[i], String(i)) ?? "null");
+  }
+  return "[" + items.join(",") + "]";
 }
 
 /**
@@ -132,9 +166,9 @@ function serializeObject(obj: Record<string, unknown>): string {
   const keys = Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const pairs: string[] = [];
   for (const key of keys) {
-    const value = obj[key];
+    const value = serializeValue(obj[key], key);
     if (value !== undefined) {
-      pairs.push(serializeString(key) + ":" + serializeValue(value));
+      pairs.push(serializeString(key) + ":" + value);
     }
   }
   return "{" + pairs.join(",") + "}";
@@ -179,7 +213,10 @@ export function getCanonicalBytes(obj: unknown): Uint8Array {
  * @returns The JWS compact serialization string
  */
 export async function createJWS<T extends object>(payload: T, signer: JWSSigner): Promise<string> {
-  const headerObj = { alg: signer.algorithm, kid: signer.kid };
+  if (signer.jwk) assertPublicJWK(signer.jwk);
+  const headerObj = signer.jwk
+    ? { alg: signer.algorithm, kid: signer.kid, jwk: signer.jwk }
+    : { alg: signer.algorithm, kid: signer.kid };
   const headerB64 = jose.base64url.encode(new TextEncoder().encode(JSON.stringify(headerObj)));
   const canonical = canonicalize(payload);
   const payloadB64 = jose.base64url.encode(new TextEncoder().encode(canonical));
@@ -194,7 +231,7 @@ export async function createJWS<T extends object>(payload: T, signer: JWSSigner)
  * @param jws - The JWS compact serialization string
  * @returns The decoded header object
  */
-export function extractJWSHeader(jws: string): { alg: string; kid?: string } {
+export function extractJWSHeader(jws: string): { alg: string; kid?: string; jwk?: jose.JWK } {
   const parts = jws.split(".");
   if (parts.length !== 3) throw new Error("Invalid JWS format");
   const headerJson = jose.base64url.decode(parts[0]);
@@ -235,10 +272,12 @@ export function createOfferDomain(): TypedDataDomain {
 /**
  * Create EIP-712 domain for receipt signing
  *
+ * @param version - Receipt payload version
  * @returns The EIP-712 domain object
  */
-export function createReceiptDomain(): TypedDataDomain {
-  return { name: "x402 receipt", version: "1", chainId: 1 };
+export function createReceiptDomain(version = 1): TypedDataDomain {
+  if (version !== 1 && version !== 2) throw new Error("Unsupported receipt version");
+  return { name: "x402 receipt", version: String(version), chainId: 1 };
 }
 
 /**
@@ -279,15 +318,12 @@ export const RECEIPT_TYPES = {
  */
 export const RECEIPT_TYPES_V2 = {
   Receipt: [
-    { name: "version", type: "uint256" },
-    { name: "network", type: "string" },
-    { name: "resourceUrl", type: "string" },
-    { name: "payer", type: "string" },
-    { name: "issuedAt", type: "uint256" },
-    { name: "transaction", type: "string" },
-    { name: "responseHash", type: "string" },
-    { name: "responseHashAlg", type: "string" },
-    { name: "responseHashEncoding", type: "string" },
+    ...RECEIPT_TYPES.Receipt,
+    { name: "contentHash", type: "string" },
+    { name: "contentHashAlg", type: "string" },
+    { name: "contentHashEncoding", type: "string" },
+    { name: "requestHash", type: "string" },
+    { name: "amount", type: "string" },
   ],
 };
 
@@ -298,7 +334,9 @@ export const RECEIPT_TYPES_V2 = {
  * @returns The EIP-712 types for that version
  */
 export function receiptTypesForVersion(version: number): typeof RECEIPT_TYPES {
-  return version >= 2 ? RECEIPT_TYPES_V2 : RECEIPT_TYPES;
+  if (version === 1) return RECEIPT_TYPES;
+  if (version === 2) return RECEIPT_TYPES_V2;
+  throw new Error("Unsupported receipt version");
 }
 
 // ============================================================================
@@ -313,10 +351,7 @@ export function receiptTypesForVersion(version: number): typeof RECEIPT_TYPES {
  */
 async function sha256Hex(data: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(data));
-  const bytes = new Uint8Array(digest);
-  let hex = "0x";
-  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
-  return hex;
+  return bytesToHex(new Uint8Array(digest));
 }
 
 /**
@@ -331,7 +366,7 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
  * @returns The 0x-prefixed sha256 digest and the encoding actually used
  */
 export async function hashResponseBody(
-  body: string | Uint8Array | Record<string, unknown> | unknown[],
+  body: ResponseDigestInput["body"],
   encoding?: ResponseHashEncoding,
 ): Promise<{ hash: string; encoding: ResponseHashEncoding }> {
   const isBytes = body instanceof Uint8Array;
@@ -343,7 +378,8 @@ export async function hashResponseBody(
 
   let bytes: Uint8Array;
   if (enc === "jcs") {
-    bytes = new TextEncoder().encode(canonicalizeResponse(body));
+    assertJsonValue(body);
+    bytes = getCanonicalBytes(body);
   } else if (isBytes) {
     bytes = body;
   } else if (isString) {
@@ -355,44 +391,75 @@ export async function hashResponseBody(
 }
 
 /**
- * Canonicalize delivery JSON without changing legacy offer/receipt signatures.
+ * Reject values that JSON serialization could omit, coerce or silently round.
  *
- * @param value - A parsed I-JSON value
- * @returns RFC 8785 canonical JSON
+ * @param value - Parsed response data
  */
-function canonicalizeResponse(value: unknown): string {
-  if (value === null || typeof value === "boolean") return JSON.stringify(value);
-  if (typeof value === "string") {
-    if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)) {
-      throw new TypeError("JCS requires valid Unicode strings");
-    }
-    return JSON.stringify(value);
-  }
+function assertJsonValue(value: unknown): void {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return;
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new TypeError("JCS requires finite numbers");
     if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
       throw new TypeError("Represent large response integers as JSON strings, or use raw bytes");
     }
-    return JSON.stringify(value);
+    return;
   }
   if (Array.isArray(value)) {
-    return "[" + Array.from(value, item => canonicalizeResponse(item)).join(",") + "]";
+    for (const item of value) assertJsonValue(item);
+    return;
   }
   if (
     typeof value === "object" &&
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
   ) {
-    const object = value as Record<string, unknown>;
-    return (
-      "{" +
-      Object.keys(object)
-        .sort()
-        .map(key => canonicalizeResponse(key) + ":" + canonicalizeResponse(object[key]))
-        .join(",") +
-      "}"
-    );
+    for (const item of Object.values(value)) assertJsonValue(item);
+    return;
   }
   throw new TypeError("JCS response hashing requires parsed JSON values");
+}
+
+const digestPattern = /^0x[0-9a-f]{64}$/;
+const amountPattern = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * Check the signed field set before interpreting optional bindings (§5.2.1).
+ *
+ * @param payload - Receipt to validate
+ * @param format - Optional fields use empty strings only in EIP-712
+ */
+function validateReceiptBindings(
+  payload: Omit<ReceiptPayload, "transaction">,
+  format: "jws" | "eip712",
+): void {
+  if (payload.version === 1) {
+    if (
+      ["contentHash", "contentHashAlg", "contentHashEncoding", "requestHash", "amount"].some(
+        key => key in payload,
+      )
+    ) {
+      throw new Error("Unexpected v2 fields on v1 receipt");
+    }
+    return;
+  }
+  if (payload.version !== 2) throw new Error("Unsupported receipt version");
+  const { contentHash, contentHashAlg, contentHashEncoding, requestHash, amount } = payload;
+  if (
+    typeof contentHash !== "string" ||
+    !digestPattern.test(contentHash) ||
+    contentHashAlg !== "sha256" ||
+    (contentHashEncoding !== "raw" && contentHashEncoding !== "jcs")
+  ) {
+    throw new Error("Invalid receipt content binding");
+  }
+  const absent = format === "jws" ? undefined : "";
+  if (
+    requestHash !== absent &&
+    (typeof requestHash !== "string" || !digestPattern.test(requestHash))
+  ) {
+    throw new Error("Invalid receipt request hash");
+  }
+  if (amount !== absent && (typeof amount !== "string" || !amountPattern.test(amount))) {
+    throw new Error("Invalid receipt amount");
+  }
 }
 
 // ============================================================================
@@ -433,8 +500,9 @@ export function prepareOfferForEIP712(payload: OfferPayload): {
  * @param payload - The receipt payload
  * @returns The prepared message object for EIP-712
  */
-export function prepareReceiptForEIP712(payload: ReceiptPayload): Record<string, unknown> {
-  const message: Record<string, unknown> = {
+export function prepareReceiptForEIP712(payload: ReceiptPayload) {
+  validateReceiptBindings(payload, "eip712");
+  const message = {
     version: BigInt(payload.version),
     network: payload.network,
     resourceUrl: payload.resourceUrl,
@@ -442,14 +510,9 @@ export function prepareReceiptForEIP712(payload: ReceiptPayload): Record<string,
     issuedAt: BigInt(payload.issuedAt),
     transaction: payload.transaction,
   };
-  // Version 2 adds the delivery-binding fields. Unused optional fields are the
-  // empty string, mirroring the `transaction` convention (spec §5.3).
-  if (payload.version >= 2) {
-    message.responseHash = payload.responseHash ?? "";
-    message.responseHashAlg = payload.responseHashAlg ?? "";
-    message.responseHashEncoding = payload.responseHashEncoding ?? "";
-  }
-  return message;
+  if (payload.version === 1) return message;
+  const { contentHash, contentHashAlg, contentHashEncoding, requestHash, amount } = payload;
+  return { ...message, contentHash, contentHashAlg, contentHashEncoding, requestHash, amount };
 }
 
 // ============================================================================
@@ -472,18 +535,28 @@ export function hashOfferTypedData(payload: OfferPayload): Hex {
 }
 
 /**
+ * Use one version selection for hashing, signing and signer recovery.
+ *
+ * @param payload - Receipt fields exactly as signed
+ * @returns EIP-712 typed data for the receipt version
+ */
+function receiptTypedData(payload: ReceiptPayload) {
+  return {
+    domain: createReceiptDomain(payload.version),
+    types: receiptTypesForVersion(payload.version),
+    primaryType: "Receipt" as const,
+    message: prepareReceiptForEIP712(payload),
+  };
+}
+
+/**
  * Hash receipt typed data for EIP-712
  *
  * @param payload - The receipt payload
  * @returns The EIP-712 hash
  */
 export function hashReceiptTypedData(payload: ReceiptPayload): Hex {
-  return hashTypedData({
-    domain: createReceiptDomain(),
-    types: receiptTypesForVersion(payload.version),
-    primaryType: "Receipt",
-    message: prepareReceiptForEIP712(payload),
-  });
+  return hashTypedData(receiptTypedData(payload));
 }
 
 // ============================================================================
@@ -530,12 +603,7 @@ export async function signReceiptEIP712(
   payload: ReceiptPayload,
   signTypedData: SignTypedDataFn,
 ): Promise<Hex> {
-  return signTypedData({
-    domain: createReceiptDomain(),
-    types: receiptTypesForVersion(payload.version),
-    primaryType: "Receipt",
-    message: prepareReceiptForEIP712(payload),
-  });
+  return signTypedData(receiptTypedData(payload));
 }
 
 // ============================================================================
@@ -741,15 +809,12 @@ export function extractOfferPayload(offer: SignedOffer): OfferPayload {
 // ============================================================================
 
 /**
- * Create a receipt payload for EIP-712 (requires all fields per spec §5.3)
+ * Build the common receipt fields. EIP-712 requires placeholders for optional strings.
  *
- * Per spec: "implementations MUST set unused fields to empty string"
- * for EIP-712 signing where fixed schemas require all fields.
- *
- * @param input - The receipt input parameters
- * @returns The receipt payload with all fields
+ * @param input - Receipt data from the issuer
+ * @returns A v1 receipt unless the issuer supplied response content
  */
-async function createReceiptPayloadForEIP712(input: ReceiptInput): Promise<ReceiptPayload> {
+async function createReceiptPayload(input: ReceiptInput): Promise<ReceiptPayload> {
   const payload: ReceiptPayload = {
     version: EXTENSION_VERSION,
     network: input.network,
@@ -758,46 +823,25 @@ async function createReceiptPayloadForEIP712(input: ReceiptInput): Promise<Recei
     issuedAt: Math.floor(Date.now() / 1000),
     transaction: input.transaction ?? "",
   };
-  if (input.response) {
-    const { hash, encoding } = await hashResponseBody(input.response.body, input.response.encoding);
-    payload.version = 2;
-    payload.responseHash = hash;
-    payload.responseHashAlg = "sha256";
-    payload.responseHashEncoding = encoding;
-  }
-  return payload;
-}
+  if (!input.response) return payload;
 
-/**
- * Create a receipt payload for JWS (omits optional fields when not provided)
- *
- * Per spec §5.2: transaction is optional and should be omitted in JWS
- * when not provided (privacy-minimal by default).
- *
- * @param input - The receipt input parameters
- * @returns The receipt payload with optional fields omitted if not provided
- */
-async function createReceiptPayloadForJWS(
-  input: ReceiptInput,
-): Promise<Omit<ReceiptPayload, "transaction"> & { transaction?: string }> {
-  const payload: Omit<ReceiptPayload, "transaction"> & { transaction?: string } = {
-    version: EXTENSION_VERSION,
-    network: input.network,
-    resourceUrl: input.resourceUrl,
-    payer: input.payer,
-    issuedAt: Math.floor(Date.now() / 1000),
+  const { body, encoding, requestBody, amount } = input.response;
+  if (requestBody !== undefined && !(requestBody instanceof Uint8Array)) {
+    throw new TypeError("Request binding requires original bytes");
+  }
+  const [content, requestHash] = await Promise.all([
+    hashResponseBody(body, encoding),
+    requestBody === undefined ? "" : sha256Hex(requestBody),
+  ]);
+  return {
+    ...payload,
+    version: 2,
+    contentHash: content.hash,
+    contentHashAlg: "sha256",
+    contentHashEncoding: content.encoding,
+    requestHash,
+    amount: amount ?? "",
   };
-  if (input.transaction) {
-    payload.transaction = input.transaction;
-  }
-  if (input.response) {
-    const { hash, encoding } = await hashResponseBody(input.response.body, input.response.encoding);
-    payload.version = 2;
-    payload.responseHash = hash;
-    payload.responseHashAlg = "sha256";
-    payload.responseHashEncoding = encoding;
-  }
-  return payload;
 }
 
 /**
@@ -811,7 +855,14 @@ export async function createReceiptJWS(
   input: ReceiptInput,
   signer: JWSSigner,
 ): Promise<JWSSignedReceipt> {
-  const payload = await createReceiptPayloadForJWS(input);
+  const { transaction, requestHash, amount, ...fields } = await createReceiptPayload(input);
+  const payload = {
+    ...fields,
+    ...(transaction && { transaction }),
+    ...(requestHash && { requestHash }),
+    ...(amount && { amount }),
+  };
+  validateReceiptBindings(payload, "jws");
   const jws = await createJWS(payload, signer);
   return { format: "jws", signature: jws };
 }
@@ -827,7 +878,7 @@ export async function createReceiptEIP712(
   input: ReceiptInput,
   signTypedData: SignTypedDataFn,
 ): Promise<EIP712SignedReceipt> {
-  const payload = await createReceiptPayloadForEIP712(input);
+  const payload = await createReceiptPayload(input);
   const signature = await signReceiptEIP712(payload, signTypedData);
   return { format: "eip712", payload, signature };
 }
@@ -910,10 +961,7 @@ export async function verifyReceiptSignatureEIP712(
   }
 
   const signer = await recoverTypedDataAddress({
-    domain: createReceiptDomain(),
-    types: receiptTypesForVersion(receipt.payload.version),
-    primaryType: "Receipt",
-    message: prepareReceiptForEIP712(receipt.payload),
+    ...receiptTypedData(receipt.payload),
     signature: receipt.signature as Hex,
   });
 
@@ -921,12 +969,26 @@ export async function verifyReceiptSignatureEIP712(
 }
 
 /**
+ * Result of JWS verification that may use the header `jwk`
+ */
+export interface JWSVerificationResult<T> {
+  payload: T;
+  /**
+   * RFC 7638 thumbprint (SHA-256, base64url) of the key that verified the signature.
+   * Establish signer authorization (§4.5.1) for this key, never for the `kid` string.
+   */
+  keyThumbprint: string;
+}
+
+/**
  * Verify a JWS signed offer.
  * Does NOT verify signer authorization for the resourceUrl - see spec §4.5.1.
  * If no publicKey provided, extracts from kid (supports did:key, did:jwk, did:web).
+ * A header `jwk` must match the key used, by RFC 7638 thumbprint (§4.5 step 4).
  *
  * @param offer - The JWS signed offer
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
+ *   A CryptoKey must be extractable when the header has a `jwk`, to compute its thumbprint.
  * @returns The verified payload
  */
 export async function verifyOfferSignatureJWS(
@@ -936,18 +998,19 @@ export async function verifyOfferSignatureJWS(
   if (offer.format !== "jws") {
     throw new Error(`Expected jws format, got ${offer.format}`);
   }
-  const key = await resolveVerificationKey(offer.signature, publicKey);
-  const { payload } = await jose.compactVerify(offer.signature, key);
-  return JSON.parse(new TextDecoder().decode(payload)) as OfferPayload;
+  const { payload } = await verifyJWS<OfferPayload>(offer.signature, publicKey, false);
+  return payload;
 }
 
 /**
  * Verify a JWS signed receipt.
  * Does NOT verify signer authorization for the resourceUrl - see spec §4.5.1.
  * If no publicKey provided, extracts from kid (supports did:key, did:jwk, did:web).
+ * A header `jwk` must match the key used, by RFC 7638 thumbprint (§5.5 step 4).
  *
  * @param receipt - The JWS signed receipt
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
+ *   A CryptoKey must be extractable when the header has a `jwk`, to compute its thumbprint.
  * @returns The verified payload
  */
 export async function verifyReceiptSignatureJWS(
@@ -957,37 +1020,109 @@ export async function verifyReceiptSignatureJWS(
   if (receipt.format !== "jws") {
     throw new Error(`Expected jws format, got ${receipt.format}`);
   }
-  const key = await resolveVerificationKey(receipt.signature, publicKey);
-  const { payload } = await jose.compactVerify(receipt.signature, key);
-  return JSON.parse(new TextDecoder().decode(payload)) as ReceiptPayload;
+  const { payload } = await verifyJWS<ReceiptPayload>(receipt.signature, publicKey, false);
+  validateReceiptBindings(payload, "jws");
+  return payload;
 }
 
 /**
- * Resolve the verification key for JWS verification
+ * Verify a JWS signed offer with the header `jwk` when present, without resolving `kid`
+ * (§4.5 step 4). Without a header `jwk`, the key is extracted from kid.
+ * Does NOT verify signer authorization: `kid` may not have been resolved, so establish
+ * authorization for the returned keyThumbprint, never for the `kid` string - see spec §4.5.1.
+ *
+ * @param offer - The JWS signed offer
+ * @returns The verified payload and the thumbprint of the key that verified it
+ */
+export async function verifyOfferSignatureJWSWithHeaderJwk(
+  offer: JWSSignedOffer,
+): Promise<JWSVerificationResult<OfferPayload>> {
+  if (offer.format !== "jws") {
+    throw new Error(`Expected jws format, got ${offer.format}`);
+  }
+  return verifyJWS<OfferPayload>(offer.signature, undefined, true);
+}
+
+/**
+ * Verify a JWS signed receipt with the header `jwk` when present, without resolving `kid`
+ * (§5.5 step 4). Without a header `jwk`, the key is extracted from kid.
+ * Does NOT verify signer authorization: `kid` may not have been resolved, so establish
+ * authorization for the returned keyThumbprint, never for the `kid` string - see spec §4.5.1.
+ *
+ * @param receipt - The JWS signed receipt
+ * @returns The verified payload and the thumbprint of the key that verified it
+ */
+export async function verifyReceiptSignatureJWSWithHeaderJwk(
+  receipt: JWSSignedReceipt,
+): Promise<JWSVerificationResult<ReceiptPayload>> {
+  if (receipt.format !== "jws") {
+    throw new Error(`Expected jws format, got ${receipt.format}`);
+  }
+  const result = await verifyJWS<ReceiptPayload>(receipt.signature, undefined, true);
+  validateReceiptBindings(result.payload, "jws");
+  return result;
+}
+
+/**
+ * Verify a JWS and report the thumbprint of the key that verified it
+ *
+ * Key selection: a provided key, else the header `jwk` when useHeaderJwk is set, else the key
+ * extracted from kid. A header `jwk` is rejected if it carries private key material, and must
+ * match a provided or kid-extracted key by RFC 7638 thumbprint.
  *
  * @param jws - The JWS compact serialization string
  * @param providedKey - Optional explicit public key
- * @returns The resolved public key
+ * @param useHeaderJwk - Use the header `jwk` instead of resolving kid
+ * @returns The verified payload and key thumbprint
  */
-async function resolveVerificationKey(
+async function verifyJWS<T>(
   jws: string,
-  providedKey?: jose.KeyLike | jose.JWK,
-): Promise<jose.KeyLike> {
-  if (providedKey) {
-    if ("kty" in providedKey) {
-      const key = await jose.importJWK(providedKey);
-      if (key instanceof Uint8Array) {
-        throw new Error("Symmetric keys are not supported for JWS verification");
-      }
-      return key;
-    }
-    return providedKey;
-  }
-
+  providedKey: jose.KeyLike | jose.JWK | undefined,
+  useHeaderJwk: boolean,
+): Promise<JWSVerificationResult<T>> {
   const header = extractJWSHeader(jws);
-  if (!header.kid) {
-    throw new Error("No public key provided and JWS header missing kid");
+  if (header.jwk !== undefined) assertPublicJWK(header.jwk);
+
+  const headerThumbprint = header.jwk ? await jose.calculateJwkThumbprint(header.jwk) : undefined;
+
+  let key: jose.KeyLike;
+  let keyThumbprint = "";
+  if (!providedKey && useHeaderJwk && header.jwk && headerThumbprint) {
+    key = await importAsymmetricJWK(header.jwk, header.alg);
+    keyThumbprint = headerThumbprint;
+  } else {
+    if (providedKey) {
+      key = "kty" in providedKey ? await importAsymmetricJWK(providedKey) : providedKey;
+    } else if (header.kid) {
+      key = await extractPublicKeyFromKid(header.kid);
+    } else {
+      throw new Error("No public key provided and JWS header missing kid");
+    }
+    if (headerThumbprint || useHeaderJwk) {
+      if ("extractable" in key && !key.extractable) {
+        throw new Error("publicKey must be extractable to compare it with the JWS header jwk");
+      }
+      keyThumbprint = await jose.calculateJwkThumbprint(await jose.exportJWK(key));
+    }
+    if (headerThumbprint && headerThumbprint !== keyThumbprint) {
+      throw new Error("JWS header jwk does not match the verification key");
+    }
   }
 
-  return extractPublicKeyFromKid(header.kid);
+  const { payload } = await jose.compactVerify(jws, key);
+  return { payload: JSON.parse(new TextDecoder().decode(payload)) as T, keyThumbprint };
+}
+
+/**
+ * Reject a JWK that carries private (`d`) or symmetric (`k`) key material
+ *
+ * @param jwk - The JWK to check
+ */
+function assertPublicJWK(jwk: jose.JWK): void {
+  if (typeof jwk !== "object" || jwk === null || Array.isArray(jwk)) {
+    throw new Error("jwk must be a JSON object");
+  }
+  if ("d" in jwk || "k" in jwk) {
+    throw new Error("jwk must not contain private or symmetric key material");
+  }
 }

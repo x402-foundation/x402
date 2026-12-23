@@ -20,7 +20,7 @@ import { toFacilitatorEvmSigner } from "@x402/evm";
 import { UptoEvmScheme } from "@x402/evm/upto/facilitator";
 import { toFacilitatorSvmSigner } from "@x402/svm";
 import {
-  InMemoryUptoChannelStorage,
+  InMemoryPaymentChannelStorage,
   UptoSvmRentCleanupManager,
   UptoSvmScheme,
 } from "@x402/svm/upto/facilitator";
@@ -61,7 +61,7 @@ const maxChannelLifetimeSecs = Number.parseInt(
   10,
 );
 
-const channelStorage = new InMemoryUptoChannelStorage();
+const channelStorage = new InMemoryPaymentChannelStorage();
 const facilitator = new x402Facilitator()
   .onBeforeVerify(async (context) => {
     console.log("Before verify", context);
@@ -148,11 +148,13 @@ if (svmPrivateKey) {
   );
   console.info(`SVM Facilitator account: ${svmAccount.address}`);
 
-  const svmSigner = toFacilitatorSvmSigner(svmAccount);
+  const svmSigner = toFacilitatorSvmSigner(
+    svmAccount,
+    svmRpcUrl ? { defaultRpcUrl: svmRpcUrl } : undefined,
+  );
   const svmUptoScheme = new UptoSvmScheme(svmSigner, {
     channelStorage,
     maxChannelLifetimeSecs,
-    rpcUrl: svmRpcUrl,
   });
   facilitator.register(SVM_NETWORK, svmUptoScheme);
 
@@ -237,17 +239,6 @@ app.post("/settle", async (req, res) => {
   } catch (error) {
     console.error("Settle error:", error);
 
-    if (
-      error instanceof Error &&
-      error.message.includes("Settlement aborted:")
-    ) {
-      return res.json({
-        success: false,
-        errorReason: error.message.replace("Settlement aborted: ", ""),
-        network: req.body?.paymentPayload?.network || "unknown",
-      } as SettleResponse);
-    }
-
     res.status(500).json({
       error: error instanceof Error ? error.message : "Unknown error",
     });
@@ -285,11 +276,14 @@ app.listen(parseInt(PORT), () => {
 
 /**
  * Stop rent cleanup and exit the process on SIGINT/SIGTERM.
+ *
+ * Awaits the in-flight pass so a settle that is already broadcast is not
+ * abandoned before its storage entry is updated.
  */
-function shutdown(): void {
-  rentCleanupManager?.stop();
+async function shutdown(): Promise<void> {
+  await rentCleanupManager?.stop();
   process.exit(0);
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());

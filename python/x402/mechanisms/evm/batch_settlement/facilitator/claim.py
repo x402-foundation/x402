@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 try:
     from eth_utils import to_checksum_address
 except ImportError as e:
@@ -10,8 +12,9 @@ except ImportError as e:
     ) from e
 
 from .....schemas import PaymentRequirements, SettleResponse
-from ...constants import TX_STATUS_SUCCESS
+from ...settle_receipt import wait_for_receipt_and_build_response
 from ...signer import FacilitatorEvmSigner
+from ...utils import truncate_error_message
 from ..abi import BATCH_SETTLEMENT_ABI
 from ..authorizer_signer import sign_claim_batch
 from ..constants import BATCH_SETTLEMENT_ADDRESS
@@ -22,7 +25,8 @@ from ..errors import (
     ERR_CLAIM_TRANSACTION_FAILED,
 )
 from ..types import AuthorizerSigner, ClaimPayload, VoucherClaim
-from .utils import to_contract_channel_config
+from ..utils import compute_channel_id
+from .utils import read_channel_state, to_channel_state_extra, to_contract_channel_config
 
 
 def build_voucher_claim_args(claims: list[VoucherClaim]) -> list[tuple]:
@@ -38,6 +42,19 @@ def build_voucher_claim_args(claims: list[VoucherClaim]) -> list[tuple]:
         )
         for c in claims
     ]
+
+
+def _read_failed_claim_extra(
+    signer: FacilitatorEvmSigner, claims: list[VoucherClaim], network: str
+) -> dict[str, Any] | None:
+    if len(claims) != 1:
+        return None
+    try:
+        channel_id = compute_channel_id(claims[0].channel, network)
+        state = read_channel_state(signer, channel_id)
+    except Exception:
+        return None
+    return {"channelState": to_channel_state_extra(channel_id, state)}
 
 
 def execute_claim_with_signature(
@@ -83,9 +100,10 @@ def execute_claim_with_signature(
         return SettleResponse(
             success=False,
             error_reason=ERR_CLAIM_SIMULATION_FAILED,
-            error_message=str(e)[:500],
+            error_message=truncate_error_message(str(e)),
             transaction="",
             network=network,
+            extra=_read_failed_claim_extra(signer, payload.claims, network),
         )
 
     try:
@@ -97,29 +115,22 @@ def execute_claim_with_signature(
             sig_bytes,
             data_suffix=data_suffix,
         )
-        receipt = signer.wait_for_transaction_receipt(tx)
-        if receipt.status != TX_STATUS_SUCCESS:
-            return SettleResponse(
-                success=False,
-                error_reason=ERR_CLAIM_TRANSACTION_FAILED,
-                error_message=f"transaction reverted (receipt status {receipt.status})",
-                transaction=tx,
-                network=network,
-            )
-        return SettleResponse(
-            success=True,
-            transaction=tx,
-            network=network,
-            amount="",
-        )
     except Exception as e:
         return SettleResponse(
             success=False,
             error_reason=ERR_CLAIM_TRANSACTION_FAILED,
-            error_message=str(e)[:500],
+            error_message=truncate_error_message(str(e)),
             transaction="",
             network=network,
         )
+
+    return wait_for_receipt_and_build_response(
+        signer,
+        tx,
+        network,
+        None,
+        failed_reason=ERR_CLAIM_TRANSACTION_FAILED,
+    )
 
 
 __all__ = ["build_voucher_claim_args", "execute_claim_with_signature"]

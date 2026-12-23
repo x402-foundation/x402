@@ -260,7 +260,17 @@ type FacilitatorEvmSigner interface {
 	// Used for smart wallet deployment where calldata is pre-encoded
 	SendTransaction(ctx context.Context, to string, data []byte) (string, error)
 
-	// WaitForTransactionReceipt waits for a transaction to be mined
+	// WaitForTransactionReceipt waits for a transaction to be mined.
+	//
+	// Unlike the TypeScript (viem, confirmationTimeoutMs) and Python (web3.py,
+	// confirmation_timeout_seconds) SDKs, this SDK ships no concrete
+	// FacilitatorEvmSigner — implementations are supplied entirely by the
+	// facilitator. Implementers are responsible for bounding this call
+	// themselves (e.g. an internal deadline, or honoring ctx's deadline) so a
+	// stuck RPC node cannot block a settlement indefinitely. A receipt-wait
+	// failure surfaces to callers as ErrSettlementPending with the broadcast
+	// hash preserved, so timing out is always safe. ~120-180s matches the
+	// other SDKs' defaults.
 	WaitForTransactionReceipt(ctx context.Context, txHash string) (*TransactionReceipt, error)
 
 	// GetBalance gets the balance of an address for a specific token
@@ -272,6 +282,23 @@ type FacilitatorEvmSigner interface {
 	// GetCode returns the bytecode at the given address
 	// Returns empty slice if address is an EOA or doesn't exist
 	GetCode(ctx context.Context, address string) ([]byte, error)
+}
+
+// FacilitatorEvmSignerWithGasReads adds the reads that distinguish a relayer gas
+// shortfall from other broadcast failures. The check runs only for a single address.
+type FacilitatorEvmSignerWithGasReads interface {
+	FacilitatorEvmSigner
+
+	// EstimateCallGas runs eth_estimateGas with no gas price and no fee cap.
+	// A fee cap hides a shortfall by limiting gas to what the sender can pay.
+	EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error)
+
+	// GetNativeBalance returns the native balance of an address, in wei.
+	GetNativeBalance(ctx context.Context, address string) (*big.Int, error)
+
+	// EstimateFeesPerGas returns the fees for the next settlement transaction.
+	// A gas shortfall is priced at maxFeePerGas.
+	EstimateFeesPerGas(ctx context.Context) (maxFeePerGas, maxPriorityFeePerGas *big.Int, err error)
 }
 
 // TypedDataDomain represents the EIP-712 domain separator
@@ -304,13 +331,6 @@ type AssetInfo struct {
 	Decimals            int
 	AssetTransferMethod AssetTransferMethod
 	SupportsEip2612     bool
-}
-
-// NetworkConfig contains network-specific configuration
-// See DEFAULT_ASSETS.md for guidelines on adding new chains
-type NetworkConfig struct {
-	ChainID      *big.Int
-	DefaultAsset AssetInfo
 }
 
 // PayloadToMap converts an ExactEIP3009Payload to a map for JSON marshaling
@@ -530,4 +550,8 @@ type ERC6492SignatureData struct {
 	Factory         [20]byte // CREATE2 factory address (zero address if not ERC-6492)
 	FactoryCalldata []byte   // Calldata to deploy the wallet (empty if not ERC-6492)
 	InnerSignature  []byte   // The actual signature (EIP-1271 or EOA)
+
+	// CodeDeployed reports whether the signer had bytecode, as determined by
+	// VerifyUniversalSignature. Zero value elsewhere.
+	CodeDeployed bool
 }

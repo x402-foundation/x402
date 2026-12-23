@@ -16,18 +16,34 @@ import type { ClientEvmSigner } from "../../signer";
 import { hexToBigInt } from "viem";
 import {
   AUTH_CAPTURE_SCHEME,
-  EIP3009_TOKEN_COLLECTOR_ADDRESS,
-  PERMIT2_TOKEN_COLLECTOR_ADDRESS,
+  DEFAULT_MAX_CAPTURE_WINDOW_SECONDS,
+  resolveAuthCaptureDeployment,
 } from "../constants";
 import {
   computePayerAgnosticPaymentInfoHash,
+  deriveBoundSalt,
+  extraAddress,
   generateSalt,
+  isSaltBindingOn,
   signERC3009,
   signPermit2,
 } from "../nonce";
 import type { AuthCaptureExtra, Eip3009Payload, PaymentInfoStruct, Permit2Payload } from "../types";
 import { findDefaultAsset } from "../../defaultAssets";
-import { parseChainId } from "../utils";
+import { getEvmChainId } from "../../utils";
+
+/**
+ * Client-side policy for {@link AuthCaptureEvmScheme}.
+ */
+export interface AuthCaptureClientOptions {
+  /**
+   * Longest `extra.captureDeadline` window, in seconds from now, that the client will sign.
+   * A longer window is rejected before signing. Must be a positive integer.
+   *
+   * @default DEFAULT_MAX_CAPTURE_WINDOW_SECONDS (7 days)
+   */
+  maxCaptureWindowSeconds?: number;
+}
 
 /**
  * Client-side implementation of the auth-capture scheme: derives the canonical
@@ -39,12 +55,27 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
   readonly scheme = AUTH_CAPTURE_SCHEME;
   findDefaultAsset = findDefaultAsset;
 
+  private readonly maxCaptureWindowSeconds: number;
+
   /**
    * Construct a client-side auth-capture scheme bound to a specific signer.
    *
    * @param signer - Client-side signer that exposes `address` and `signTypedData`.
+   * @param options - Optional client policy (see {@link AuthCaptureClientOptions}).
+   * @throws If `options.maxCaptureWindowSeconds` is not a positive integer.
    */
-  constructor(private readonly signer: ClientEvmSigner) {}
+  constructor(
+    private readonly signer: ClientEvmSigner,
+    options?: AuthCaptureClientOptions,
+  ) {
+    const maxWindow = options?.maxCaptureWindowSeconds ?? DEFAULT_MAX_CAPTURE_WINDOW_SECONDS;
+    if (!Number.isSafeInteger(maxWindow) || maxWindow <= 0) {
+      throw new Error(
+        `maxCaptureWindowSeconds must be a positive integer number of seconds (got ${maxWindow})`,
+      );
+    }
+    this.maxCaptureWindowSeconds = maxWindow;
+  }
 
   /**
    * Build and sign an auth-capture payment payload for the given requirements.
@@ -87,8 +118,17 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
     if (!extra.feeRecipient) {
       throw new Error(`'feeRecipient' is required in payment requirements extra`);
     }
-    if (typeof extra.captureDeadline !== "number") {
+    if (!Number.isSafeInteger(extra.captureDeadline)) {
       throw new Error(`'captureDeadline' is required in payment requirements extra`);
+    }
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const captureWindowSeconds = extra.captureDeadline - nowSeconds;
+    if (captureWindowSeconds > this.maxCaptureWindowSeconds) {
+      throw new Error(
+        `'captureDeadline' is ${captureWindowSeconds}s from now, exceeding the ` +
+          `maximum capture window of ${this.maxCaptureWindowSeconds}s; funds could not be reclaimed ` +
+          `until then. Raise maxCaptureWindowSeconds on AuthCaptureEvmScheme to allow it.`,
+      );
     }
     if (typeof extra.refundDeadline !== "number") {
       throw new Error(`'refundDeadline' is required in payment requirements extra`);
@@ -105,12 +145,24 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
       );
     }
 
-    const chainId = parseChainId(requirements.network);
+    const chainId = getEvmChainId(requirements.network);
+    const deployment = resolveAuthCaptureDeployment(extra.authCaptureEscrow);
+    if (!deployment) {
+      throw new Error(`Invalid authCaptureEscrow in payment requirements extra`);
+    }
     const maxAmount = requirements.amount;
-    const nowSeconds = Math.floor(Date.now() / 1000);
     const preApprovalExpiry = nowSeconds + requirements.maxTimeoutSeconds;
-    const salt = generateSalt();
     const assetTransferMethod = extra.assetTransferMethod ?? "eip3009";
+
+    const bindOn = isSaltBindingOn(extra);
+    const saltNonce = generateSalt();
+    const salt = bindOn
+      ? deriveBoundSalt(
+          extraAddress(extra.receiverAuthorizer),
+          extraAddress(extra.policy),
+          saltNonce,
+        )
+      : saltNonce;
 
     // Build the canonical PaymentInfo struct (Solidity field names — do not rename).
     const paymentInfo: PaymentInfoStruct = {
@@ -129,7 +181,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
     };
 
     // Payer-agnostic PaymentInfo hash — used as ERC-3009 nonce or Permit2 nonce.
-    const nonce = computePayerAgnosticPaymentInfoHash(chainId, paymentInfo);
+    const nonce = computePayerAgnosticPaymentInfoHash(chainId, paymentInfo, deployment.escrow);
 
     if (assetTransferMethod === "permit2") {
       const permit2Authorization: Permit2Payload["permit2Authorization"] = {
@@ -138,19 +190,21 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
           token: requirements.asset as `0x${string}`,
           amount: maxAmount,
         },
-        spender: PERMIT2_TOKEN_COLLECTOR_ADDRESS,
+        spender: deployment.permit2Collector,
         nonce: hexToBigInt(nonce).toString(),
         deadline: String(preApprovalExpiry),
       };
       const signature = await signPermit2(this.signer, permit2Authorization, chainId);
-      const payload: Permit2Payload = { permit2Authorization, signature, salt };
+      const payload: Permit2Payload = bindOn
+        ? { permit2Authorization, signature, salt, saltNonce }
+        : { permit2Authorization, signature, salt };
       return { x402Version, payload: payload as unknown as Record<string, unknown> };
     }
 
     // Default: EIP-3009 ReceiveWithAuthorization to the canonical EIP-3009 token collector.
     const authorization: Eip3009Payload["authorization"] = {
       from: this.signer.address,
-      to: EIP3009_TOKEN_COLLECTOR_ADDRESS,
+      to: deployment.eip3009Collector,
       value: maxAmount,
       validAfter: "0",
       validBefore: String(preApprovalExpiry),
@@ -163,7 +217,9 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
       requirements.asset as `0x${string}`,
       chainId,
     );
-    const payload: Eip3009Payload = { authorization, signature, salt };
+    const payload: Eip3009Payload = bindOn
+      ? { authorization, signature, salt, saltNonce }
+      : { authorization, signature, salt };
     return { x402Version, payload: payload as unknown as Record<string, unknown> };
   }
 }

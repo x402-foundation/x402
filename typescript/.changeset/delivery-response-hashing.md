@@ -1,5 +1,6 @@
 ---
-"@x402/extensions": patch
+"@x402/extensions": minor
+"@x402/mcp": patch
 ---
 
-Fixed delivery receipt hashing to reject parsed objects in raw mode and invalid or unsafe-integer JCS inputs. Defined raw digests over identity-encoded body bytes and kept legacy receipt canonicalization unchanged. The settlement hook now reads responseBody and omits the optional delivery binding when only content-encoded bytes are available.
+Add opt-in v2 offer-receipt content binding for HTTP responses and MCP results. Version 2 uses EIP-712 domain "2" or JWS and can include a digest of original HTTP request bytes and the settled amount. The MCP wrapper passes the configured resource URL to settlement extensions. Issuance remains v1 by default.

@@ -4,6 +4,16 @@ import { getDefaultAsset, NEAR_MAINNET_CAIP2, NEAR_TESTNET_CAIP2 } from "../../s
 import { ExactNearScheme } from "../../src/exact/server/scheme";
 
 describe("near server scheme", () => {
+  describe("paymentFlows", () => {
+    it("declares authorization and upfront with authorization as the default", () => {
+      const scheme = new ExactNearScheme();
+      expect(scheme.defaultAssetTransferMethod).toBe("default");
+      expect(scheme.paymentFlows).toEqual({
+        default: { supported: ["authorization", "upfront"], default: "authorization" },
+      });
+    });
+  });
+
   it("parses dollar money into atomic units with the official Circle testnet USDC asset", async () => {
     const scheme = new ExactNearScheme();
     const parsed = await scheme.parsePrice("$1.00", NEAR_TESTNET_CAIP2);
@@ -38,6 +48,30 @@ describe("near server scheme", () => {
   it("rejects invalid money strings via core money parsing", async () => {
     const scheme = new ExactNearScheme();
     await expect(scheme.parsePrice("1e-6", "near:testnet")).rejects.toThrow(/Invalid money format/);
+  });
+
+  it("rejects explicit amount without asset", async () => {
+    const scheme = new ExactNearScheme();
+    await expect(scheme.parsePrice({ amount: "100" }, "near:testnet")).rejects.toThrow(
+      /Asset is required/,
+    );
+  });
+
+  it("uses a registered money parser before default conversion", async () => {
+    const scheme = new ExactNearScheme();
+    scheme.registerMoneyParser(async () => ({
+      amount: "42",
+      asset: "custom.testnet",
+      extra: {},
+    }));
+
+    const parsed = await scheme.parsePrice("$9.99", "near:testnet");
+    expect(parsed).toEqual({ amount: "42", asset: "custom.testnet", extra: {} });
+  });
+
+  it("returns undefined for an unknown asset", () => {
+    const scheme = new ExactNearScheme();
+    expect(scheme.getAssetDecimals("unknown.testnet", NEAR_TESTNET_CAIP2)).toBeUndefined();
   });
 
   it("does not inject a relayer into client-facing requirements (spec §3)", async () => {

@@ -94,7 +94,10 @@ export {
   verifyReceiptSignatureEIP712,
   verifyOfferSignatureJWS,
   verifyReceiptSignatureJWS,
+  verifyOfferSignatureJWSWithHeaderJwk,
+  verifyReceiptSignatureJWSWithHeaderJwk,
   type EIP712VerificationResult,
+  type JWSVerificationResult,
 } from "./signing";
 
 // DID resolution utilities

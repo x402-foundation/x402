@@ -1,8 +1,7 @@
 import type { PaymentRequirements } from "@x402/core/types";
 
+import { BASIS_POINTS_DENOMINATOR } from "../payment-channels/commitments";
 import type { ChannelSplit } from "../payment-channels/open";
-
-const BASIS_POINTS_DENOMINATOR = 10_000;
 
 /** Resolved payment-channel fields derived from SVM `upto` requirements. */
 export interface UptoSvmPaymentChannelConfig {

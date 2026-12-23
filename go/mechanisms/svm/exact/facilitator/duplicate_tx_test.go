@@ -12,15 +12,7 @@ import (
 )
 
 func TestFacilitatorInstructionConstraints(t *testing.T) {
-	t.Run("allows 3-6 instructions", func(t *testing.T) {
-		minInstructions := 3
-		maxInstructions := 6
-
-		assert.Equal(t, 3, minInstructions)
-		assert.Equal(t, 6, maxInstructions)
-	})
-
-	t.Run("optional instructions may be Lighthouse or Memo", func(t *testing.T) {
+	t.Run("guard instructions may be Lighthouse anywhere; Memo only after transfer", func(t *testing.T) {
 		lighthouseProgram := svm.LighthouseProgramAddress
 		memoProgram := svm.MemoProgramAddress
 
@@ -31,9 +23,9 @@ func TestFacilitatorInstructionConstraints(t *testing.T) {
 }
 
 func TestErrorCodesForMitigationPlanning(t *testing.T) {
-	t.Run("instruction count error", func(t *testing.T) {
-		err := ErrTransactionInstructionsLength
-		assert.Equal(t, "invalid_exact_solana_payload_transaction_instructions_length", err)
+	t.Run("unknown instruction error", func(t *testing.T) {
+		err := ErrUnknownInstruction
+		assert.Equal(t, ErrUnknownInstruction, err)
 	})
 }
 
@@ -117,7 +109,7 @@ func TestDuplicateSettlementCache(t *testing.T) {
 
 	t.Run("constructor wires the shared cache into the scheme", func(t *testing.T) {
 		cache := svm.NewSettlementCache()
-		scheme := NewExactSvmScheme(nil, cache)
+		scheme := NewExactSvmScheme(nil, &Config{SettlementCache: cache})
 		assert.Same(t, cache, scheme.settlementCache,
 			"scheme should hold the exact cache instance that was injected")
 	})

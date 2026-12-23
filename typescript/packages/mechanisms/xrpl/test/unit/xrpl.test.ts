@@ -18,6 +18,7 @@ import {
   simulateSignedTransaction,
 } from "../../src";
 import { RLUSD_CURRENCY, RLUSD_TESTNET_ISSUER } from "../../src/defaultAssets";
+import { x402Client, type SpendControls } from "@x402/core/client";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import type { Client, Payment, Transaction } from "xrpl";
 
@@ -357,6 +358,17 @@ describe("XRPL exact utilities", () => {
 });
 
 describe("ExactXrplScheme server", () => {
+  describe("paymentFlows", () => {
+    it("declares authorization and upfront with authorization as the default", () => {
+      const server = new ExactXrplServerScheme();
+      expect(server.defaultAssetTransferMethod).toBe("sequence");
+      expect(server.paymentFlows).toEqual({
+        sequence: { supported: ["authorization", "upfront"], default: "authorization" },
+        ticketSequence: { supported: ["authorization", "upfront"], default: "authorization" },
+      });
+    });
+  });
+
   it("passes through explicit AssetAmount pricing", async () => {
     const server = new ExactXrplServerScheme();
 
@@ -466,7 +478,7 @@ describe("ExactXrplScheme server", () => {
     const server = new ExactXrplServerScheme();
 
     await expect(server.parsePrice("$0.10", XRPL_TESTNET)).resolves.toEqual({
-      amount: "0.1",
+      amount: "0.10",
       asset: RLUSD_CURRENCY,
       extra: { issuer: RLUSD_TESTNET_ISSUER },
     });
@@ -487,7 +499,7 @@ describe("ExactXrplScheme server", () => {
   });
 
   it("parses Money before custom parser dispatch", async () => {
-    const parser = vi.fn(async (amount: number) => ({
+    const parser = vi.fn(async (amount: string | number) => ({
       amount: String(amount),
       asset: "USD",
       extra: { issuer },
@@ -499,7 +511,7 @@ describe("ExactXrplScheme server", () => {
       asset: "USD",
       extra: { issuer },
     });
-    expect(parser).toHaveBeenCalledWith(0.01, XRPL_TESTNET);
+    expect(parser).toHaveBeenCalledWith("0.01", XRPL_TESTNET);
   });
 
   it("adds fee metadata while preserving caller extras", async () => {
@@ -603,6 +615,81 @@ describe("ExactXrplScheme server", () => {
 });
 
 describe("ExactXrplScheme client", () => {
+  describe("spend controls", () => {
+    async function createPayment(price: string, controls?: SpendControls | false) {
+      const signer = createXrplWalletSigner(payerWallet);
+      const sign = vi.fn(signer.sign);
+      const client = new x402Client().register(
+        XRPL_TESTNET,
+        new ExactXrplClientScheme(
+          { ...signer, sign },
+          { preparePaymentTransaction: preparePaymentForTest },
+        ),
+      );
+      if (controls !== undefined) client.setSpendControls(controls);
+      const parsed = await new ExactXrplServerScheme().parsePrice(price, XRPL_TESTNET);
+      const requirements: PaymentRequirements = {
+        ...baseIouRequirements,
+        ...parsed,
+        extra: { ...parsed.extra, areFeesSponsored: false },
+      };
+      return {
+        client,
+        sign,
+        paymentRequired: { x402Version: 2, accepts: [requirements] },
+      };
+    }
+
+    it.each(["$2", "$100", "$100.0"])(
+      "rejects %s above the default cap before signing",
+      async price => {
+        const { client, sign, paymentRequired } = await createPayment(price);
+
+        await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+          /maxAmountPerPayment/,
+        );
+        expect(sign).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["$6", "$5"],
+      ["$1", "$0.50"],
+    ])("rejects %s above a configured %s cap", async (price, cap) => {
+      const { client, sign, paymentRequired } = await createPayment(price, {
+        maxAmountPerPayment: cap,
+      });
+
+      await expect(client.createPaymentPayload(paymentRequired)).rejects.toThrow(
+        /maxAmountPerPayment/,
+      );
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it.each(["1", "0.5"])("signs %s RLUSD at the configured cap", async amount => {
+      const { client, sign, paymentRequired } = await createPayment(amount, {
+        maxAmountPerPayment: amount,
+      });
+
+      const payload = await client.createPaymentPayload(paymentRequired);
+
+      expect(sign).toHaveBeenCalledOnce();
+      expect(decode(String(payload.payload.signedTxBlob)).Amount).toEqual({
+        currency: RLUSD_CURRENCY,
+        issuer: RLUSD_TESTNET_ISSUER,
+        value: amount,
+      });
+    });
+
+    it("allows an over-cap payment when spend controls are disabled", async () => {
+      const { client, sign, paymentRequired } = await createPayment("$100", false);
+
+      await client.createPaymentPayload(paymentRequired);
+
+      expect(sign).toHaveBeenCalledOnce();
+    });
+  });
+
   it("creates a signed XRP payment payload", async () => {
     const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
       getCurrentLedgerIndex: async () => 980,

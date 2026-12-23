@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from x402.http.types import RouteConfig
 from x402.http.x402_http_server_base import (
-    PAYMENT_REQUIRED_CACHE_CONTROL,
     with_private_cache_control,
     x402HTTPServerBase,
 )
@@ -23,6 +24,10 @@ def _requirements(amount: str = "2000") -> PaymentRequirements:
         max_timeout_seconds=60,
         extra={},
     )
+
+
+def _dollar_requirements() -> PaymentRequirements:
+    return _requirements(amount="10000000")
 
 
 class TestRawAtomicUnits:
@@ -67,24 +72,60 @@ class TestPercentFormat:
 
 class TestDollarFormat:
     def test_one_dollar_default_decimals(self):
-        reqs = _requirements()
-        assert x402HTTPServerBase.resolve_settlement_override_amount("$1.00", reqs) == "1000000"
+        reqs = _dollar_requirements()
+        assert x402HTTPServerBase.resolve_settlement_override_amount("$1.00", reqs, 6) == "1000000"
 
     def test_five_cents_default_decimals(self):
-        reqs = _requirements()
-        assert x402HTTPServerBase.resolve_settlement_override_amount("$0.05", reqs) == "50000"
+        reqs = _dollar_requirements()
+        assert x402HTTPServerBase.resolve_settlement_override_amount("$0.05", reqs, 6) == "50000"
 
     def test_five_cents_eight_decimals(self):
-        reqs = _requirements()
+        reqs = _dollar_requirements()
         assert x402HTTPServerBase.resolve_settlement_override_amount("$0.05", reqs, 8) == "5000000"
 
     def test_fractional_dollar(self):
-        reqs = _requirements()
-        assert x402HTTPServerBase.resolve_settlement_override_amount("$0.001", reqs) == "1000"
+        reqs = _dollar_requirements()
+        assert x402HTTPServerBase.resolve_settlement_override_amount("$0.001", reqs, 6) == "1000"
 
     def test_zero_dollars(self):
+        reqs = _dollar_requirements()
+        assert x402HTTPServerBase.resolve_settlement_override_amount("$0", reqs, 6) == "0"
+
+    def test_pads_and_truncates_toward_zero_without_rounding(self):
+        reqs = _dollar_requirements()
+        assert (
+            x402HTTPServerBase.resolve_settlement_override_amount("$1.0000005", reqs, 6)
+            == "1000000"
+        )
+        assert x402HTTPServerBase.resolve_settlement_override_amount("$0.0000005", reqs, 6) == "0"
+        assert x402HTTPServerBase.resolve_settlement_override_amount("$0.0000009", reqs, 6) == "0"
+
+    def test_throws_when_decimals_are_unknown(self):
+        reqs = _dollar_requirements()
+        with pytest.raises(ValueError, match="asset decimals are unknown"):
+            x402HTTPServerBase.resolve_settlement_override_amount("$1.00", reqs)
+
+
+class TestAuthorizedMaximumEnforcement:
+    def test_throws_when_raw_atomic_unit_override_exceeds_requirements_amount(self):
         reqs = _requirements()
-        assert x402HTTPServerBase.resolve_settlement_override_amount("$0", reqs) == "0"
+        with pytest.raises(ValueError, match="exceeds the authorized maximum"):
+            x402HTTPServerBase.resolve_settlement_override_amount("2001", reqs)
+
+    def test_throws_when_percent_override_resolves_above_100_percent(self):
+        reqs = _requirements()
+        with pytest.raises(ValueError, match="exceeds the authorized maximum"):
+            x402HTTPServerBase.resolve_settlement_override_amount("500%", reqs)
+
+    def test_throws_when_dollar_override_resolves_above_requirements_amount(self):
+        reqs = _requirements(amount="999999")
+        with pytest.raises(ValueError, match="exceeds the authorized maximum"):
+            x402HTTPServerBase.resolve_settlement_override_amount("$1.00", reqs, 6)
+
+    def test_does_not_throw_when_resolved_amount_equals_requirements_amount(self):
+        reqs = _requirements()
+        x402HTTPServerBase.resolve_settlement_override_amount("100%", reqs)
+        x402HTTPServerBase.resolve_settlement_override_amount(reqs.amount, reqs)
 
 
 class TestHttpSettlementOverrides:
@@ -118,10 +159,89 @@ class TestHttpSettlementOverrides:
         assert effective.amount == "700"
 
 
-class TestCacheControl:
-    def test_payment_required_cache_control_constant(self):
-        assert PAYMENT_REQUIRED_CACHE_CONTROL == "no-store"
+class TestDollarOverrideDecimalsLookup:
+    def test_throws_when_scheme_missing(self):
+        from x402.http.types import PaymentOption, RouteConfig
+        from x402.server import x402ResourceServerSync
 
+        server = x402ResourceServerSync()
+        http_server = x402HTTPServerBase(
+            server,
+            {
+                "*": RouteConfig(
+                    accepts=PaymentOption(
+                        scheme="exact",
+                        pay_to="0x3333333333333333333333333333333333333333",
+                        price="10000",
+                        network="eip155:8453",
+                    )
+                )
+            },
+        )
+        with pytest.raises(ValueError, match="asset decimals are unknown"):
+            http_server._apply_settlement_overrides(_requirements(), {"amount": "$0.001"})
+
+    def test_throws_when_get_asset_decimals_returns_none(self):
+        from x402.http.types import PaymentOption, RouteConfig
+        from x402.server import x402ResourceServerSync
+
+        class _Scheme:
+            scheme = "batch-settlement"
+
+            def get_asset_decimals(self, _asset, _network):
+                return None
+
+        server = x402ResourceServerSync()
+        server.register("eip155:8453", _Scheme())
+        http_server = x402HTTPServerBase(
+            server,
+            {
+                "*": RouteConfig(
+                    accepts=PaymentOption(
+                        scheme="batch-settlement",
+                        pay_to="0x3333333333333333333333333333333333333333",
+                        price="10000",
+                        network="eip155:8453",
+                    )
+                )
+            },
+        )
+        with pytest.raises(ValueError, match="asset decimals are unknown"):
+            http_server._apply_settlement_overrides(_requirements(), {"amount": "$0.05"})
+
+    def test_resolves_using_scheme_get_asset_decimals(self):
+        from x402.http.types import PaymentOption, RouteConfig
+        from x402.server import x402ResourceServerSync
+
+        class _Scheme:
+            scheme = "batch-settlement"
+
+            def get_asset_decimals(self, _asset, _network):
+                return 8
+
+        server = x402ResourceServerSync()
+        server.register("eip155:8453", _Scheme())
+        http_server = x402HTTPServerBase(
+            server,
+            {
+                "*": RouteConfig(
+                    accepts=PaymentOption(
+                        scheme="batch-settlement",
+                        pay_to="0x3333333333333333333333333333333333333333",
+                        price="10000",
+                        network="eip155:8453",
+                    )
+                )
+            },
+        )
+        effective = http_server._apply_settlement_overrides(
+            _dollar_requirements(),
+            {"amount": "$0.05"},
+        )
+        assert effective.amount == "5000000"
+
+
+class TestCacheControl:
     def test_with_private_cache_control_without_existing_header(self):
         assert with_private_cache_control(None) == "private"
         assert with_private_cache_control("") == "private"

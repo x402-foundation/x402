@@ -11,7 +11,7 @@ const (
 	ErrMissingSignature            = "invalid_exact_evm_payload_missing_signature"
 	ErrFailedToGetNetworkConfig    = "invalid_exact_evm_failed_to_get_network_config"
 	ErrMissingEip712Domain         = "invalid_exact_evm_missing_eip712_domain"
-	ErrRecipientMismatch           = "invalid_exact_evm_recipient_mismatch"
+	ErrRecipientMismatch           = "invalid_exact_evm_payload_recipient_mismatch"
 	ErrInvalidAuthorizationValue   = "invalid_exact_evm_authorization_value"
 	ErrInvalidRequiredAmount       = "invalid_exact_evm_required_amount"
 	ErrAuthorizationValueMismatch  = "invalid_exact_evm_payload_authorization_value_mismatch"
@@ -22,6 +22,7 @@ const (
 	ErrInvalidSignatureFormat      = "invalid_exact_evm_signature_format"
 	ErrFailedToVerifySignature     = "invalid_exact_evm_failed_to_verify_signature"
 	ErrInvalidSignature            = "invalid_exact_evm_signature"
+	ErrInvalidSignatureS           = "invalid_exact_evm_non_canonical_signature"
 	ErrValidBeforeExpired          = "invalid_exact_evm_payload_authorization_valid_before"
 	ErrValidAfterInFuture          = "invalid_exact_evm_payload_authorization_valid_after"
 	ErrEip3009TokenNameMismatch    = "invalid_exact_evm_token_name_mismatch"
@@ -30,13 +31,19 @@ const (
 	ErrEip3009SimulationFailed     = "invalid_exact_evm_transaction_simulation_failed"
 
 	// EIP-3009 Settle errors
-	ErrVerificationFailed      = "invalid_exact_evm_verification_failed"
-	ErrFailedToParseSignature  = "invalid_exact_evm_failed_to_parse_signature"
+	ErrVerificationFailed     = "invalid_exact_evm_verification_failed"
+	ErrFailedToParseSignature = "invalid_exact_evm_failed_to_parse_signature"
+	// Reserved wire value: settle now reads deployment from the verify it already awaited, so
+	// it no longer performs the eth_getCode this reported on. Do not reassign.
 	ErrFailedToCheckDeployment = "invalid_exact_evm_failed_to_check_deployment"
 	ErrFailedToExecuteTransfer = "invalid_exact_evm_failed_to_execute_transfer"
-	ErrFailedToGetReceipt      = "invalid_exact_evm_failed_to_get_receipt"
-	ErrTransactionFailed       = "invalid_exact_evm_transaction_failed"
-	ErrTransferEventMismatch   = "invalid_exact_evm_transfer_event_mismatch"
+	// Reserved wire value (exact/v1); do not reassign.
+	ErrFailedToGetReceipt    = "invalid_exact_evm_failed_to_get_receipt"
+	ErrTransactionFailed     = "invalid_exact_evm_transaction_failed"
+	ErrTransferEventMismatch = "invalid_exact_evm_transfer_event_mismatch"
+	ErrSettlementPending     = evm.ErrSettlementPending
+	// The facilitator's native balance cannot pay the gas for the settlement transaction.
+	ErrFacilitatorInsufficientBalance = "invalid_exact_evm_facilitator_insufficient_balance"
 
 	// Smart wallet errors (shared by EIP-3009 and Permit2)
 	ErrUndeployedSmartWallet       = "invalid_exact_evm_payload_undeployed_smart_wallet"
@@ -66,7 +73,7 @@ const (
 	ErrPermit2SimulationFailed    = evm.ErrPermit2SimulationFailed
 	ErrPermit2InsufficientBalance = evm.ErrPermit2InsufficientBalance
 	ErrPermit2ProxyNotDeployed    = evm.ErrPermit2ProxyNotDeployed
-	ErrErc20ApprovalTxFailed      = "erc20_approval_tx_failed"
+	ErrErc20ApprovalTxFailed      = evm.ErrErc20ApprovalTxFailed
 
 	// ERC-20 approval gas sponsoring errors
 	ErrErc20ApprovalInsufficientEth = evm.ErrErc20ApprovalInsufficientEth

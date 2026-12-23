@@ -17,7 +17,7 @@ import (
 )
 
 func TestNewx402HTTPClient(t *testing.T) {
-	x402Client := x402.Newx402Client()
+	x402Client := x402.Newx402Client().DisableSpendControls()
 	client := Newx402HTTPClient(x402Client)
 	if client == nil {
 		t.Fatal("Expected client to be created")
@@ -52,8 +52,8 @@ func TestPaymentRoundTripper_OnPaymentRequiredHeaderRetry(t *testing.T) {
 		}
 		return stringResponse(http.StatusOK, nil, "ok")
 	})
-	client := Newx402HTTPClient(x402.Newx402Client()).
-		OnPaymentRequired(func(_ context.Context, paymentRequired types.PaymentRequired) (*PaymentRequiredHookResult, error) {
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls()).
+		OnPaymentRequired(func(_ context.Context, paymentRequired types.PaymentRequired, _ string) (*PaymentRequiredHookResult, error) {
 			if paymentRequired.Extensions["sign-in-with-x"] == nil {
 				t.Fatal("paymentRequired missing SIWX extension")
 			}
@@ -84,6 +84,252 @@ func TestPaymentRoundTripper_OnPaymentRequiredHeaderRetry(t *testing.T) {
 	}
 }
 
+func TestReadLimitedBody(t *testing.T) {
+	t.Run("short body", func(t *testing.T) {
+		body, err := readLimitedBody(strings.NewReader("response"))
+		if err != nil {
+			t.Fatalf("readLimitedBody() error = %v", err)
+		}
+		if string(body) != "response" {
+			t.Fatalf("readLimitedBody() body = %q, want response", body)
+		}
+	})
+
+	t.Run("exact limit", func(t *testing.T) {
+		body, err := readLimitedBody(io.LimitReader(testZeroReader{}, maxControlPlaneResponseBytes))
+		if err != nil {
+			t.Fatalf("readLimitedBody() error = %v", err)
+		}
+		if int64(len(body)) != maxControlPlaneResponseBytes {
+			t.Fatalf("readLimitedBody() length = %d, want %d", len(body), maxControlPlaneResponseBytes)
+		}
+	})
+
+	t.Run("over limit", func(t *testing.T) {
+		body, err := readLimitedBody(io.LimitReader(testZeroReader{}, maxControlPlaneResponseBytes+1))
+		if body != nil {
+			t.Fatalf("readLimitedBody() body length = %d, want nil", len(body))
+		}
+		if !errors.Is(err, ErrResponseBodyTooLarge) {
+			t.Fatalf("readLimitedBody() error = %v, want ErrResponseBodyTooLarge", err)
+		}
+	})
+
+	t.Run("reader error", func(t *testing.T) {
+		readErr := errors.New("read failed")
+		body, err := readLimitedBody(errorReader{err: readErr})
+		if body != nil {
+			t.Fatalf("readLimitedBody() body length = %d, want nil", len(body))
+		}
+		if !errors.Is(err, readErr) {
+			t.Fatalf("readLimitedBody() error = %v, want %v", err, readErr)
+		}
+	})
+}
+
+type errorReader struct {
+	err error
+}
+
+func (r errorReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestPaymentRoundTripper_RejectsOversizedInitial402(t *testing.T) {
+	body := &oneShotBody{reader: io.LimitReader(testZeroReader{}, maxControlPlaneResponseBytes+1)}
+	rt := &PaymentRoundTripper{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusPaymentRequired,
+				Header:     make(http.Header),
+				Body:       body,
+			}, nil
+		}),
+		retryCount: &sync.Map{},
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.com/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("RoundTrip() response = %v, want nil", resp)
+	}
+	if !errors.Is(err, ErrResponseBodyTooLarge) {
+		t.Fatalf("RoundTrip() error = %v, want ErrResponseBodyTooLarge", err)
+	}
+	if !body.closed {
+		t.Fatal("response body was not closed")
+	}
+}
+
+func TestPaymentRoundTripper_RejectsOversizedAuthRetry402(t *testing.T) {
+	required := types.PaymentRequired{
+		X402Version: 2,
+		Extensions: map[string]interface{}{
+			"sign-in-with-x": map[string]interface{}{"info": map[string]interface{}{"nonce": "abc"}},
+		},
+		Accepts: []types.PaymentRequirements{
+			{Scheme: "exact", Network: "eip155:1"},
+		},
+	}
+	encodedRequired, err := encodePaymentRequiredHeader(required)
+	if err != nil {
+		t.Fatalf("encodePaymentRequiredHeader() error = %v", err)
+	}
+
+	authBody := &oneShotBody{reader: io.LimitReader(testZeroReader{}, maxControlPlaneResponseBytes+1)}
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("SIGN-IN-WITH-X") == "" {
+			return stringResponse(http.StatusPaymentRequired, map[string]string{
+				"PAYMENT-REQUIRED": encodedRequired,
+			}, "")
+		}
+		return &http.Response{
+			StatusCode: http.StatusPaymentRequired,
+			Header:     make(http.Header),
+			Body:       authBody,
+		}, nil
+	})
+	client := Newx402HTTPClient(x402.Newx402Client()).
+		OnPaymentRequired(func(context.Context, types.PaymentRequired, string) (*PaymentRequiredHookResult, error) {
+			return &PaymentRequiredHookResult{
+				Headers: map[string]string{"SIGN-IN-WITH-X": "signed"},
+			}, nil
+		})
+	rt := &PaymentRoundTripper{
+		Transport:  transport,
+		x402Client: client,
+		retryCount: &sync.Map{},
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.com/profile", nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("RoundTrip() response = %v, want nil", resp)
+	}
+	if !errors.Is(err, ErrResponseBodyTooLarge) {
+		t.Fatalf("RoundTrip() error = %v, want ErrResponseBodyTooLarge", err)
+	}
+	if !authBody.closed {
+		t.Fatal("auth retry response body was not closed")
+	}
+}
+
+func TestPaymentRoundTripper_RejectsOversizedPaidRetry402(t *testing.T) {
+	scheme := &hookSchemeClient{scheme: "test-scheme"}
+	x402Client := x402.Newx402Client().DisableSpendControls()
+	x402Client.Register("eip155:1", scheme)
+
+	accepts := []types.PaymentRequirements{{
+		Scheme:  "test-scheme",
+		Network: "eip155:1",
+		Asset:   "USDC",
+		Amount:  "100",
+		PayTo:   "0xrecipient",
+	}}
+	encodedRequired := paymentRequiredHeader(t, accepts)
+	paidBody := &oneShotBody{reader: io.LimitReader(testZeroReader{}, maxControlPlaneResponseBytes+1)}
+
+	rt := &PaymentRoundTripper{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("PAYMENT-SIGNATURE") == "" {
+				return stringResponse(http.StatusPaymentRequired, map[string]string{
+					"PAYMENT-REQUIRED": encodedRequired,
+				}, "")
+			}
+			return &http.Response{
+				StatusCode: http.StatusPaymentRequired,
+				Header:     make(http.Header),
+				Body:       paidBody,
+			}, nil
+		}),
+		x402Client: Newx402HTTPClient(x402Client),
+		retryCount: &sync.Map{},
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.com/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("RoundTrip() response = %v, want nil", resp)
+	}
+	if !errors.Is(err, ErrResponseBodyTooLarge) {
+		t.Fatalf("RoundTrip() error = %v, want ErrResponseBodyTooLarge", err)
+	}
+	if !paidBody.closed {
+		t.Fatal("paid retry response body was not closed")
+	}
+}
+
+func TestPaymentRoundTripper_RejectsOversizedRecovery402(t *testing.T) {
+	scheme := &hookSchemeClient{scheme: "test-scheme", signalRecover: true}
+	x402Client := x402.Newx402Client().DisableSpendControls()
+	x402Client.Register("eip155:1", scheme)
+
+	accepts := []types.PaymentRequirements{{
+		Scheme:  "test-scheme",
+		Network: "eip155:1",
+		Asset:   "USDC",
+		Amount:  "100",
+		PayTo:   "0xrecipient",
+	}}
+	encodedRequired := paymentRequiredHeader(t, accepts)
+	recoveryBody := &oneShotBody{reader: io.LimitReader(testZeroReader{}, maxControlPlaneResponseBytes+1)}
+	attempt := 0
+
+	rt := &PaymentRoundTripper{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			attempt++
+			if req.Header.Get("PAYMENT-SIGNATURE") == "" {
+				return stringResponse(http.StatusPaymentRequired, map[string]string{
+					"PAYMENT-REQUIRED": encodedRequired,
+				}, "")
+			}
+			if attempt == 2 {
+				return stringResponse(http.StatusPaymentRequired, map[string]string{
+					"PAYMENT-REQUIRED": encodedRequired,
+				}, "")
+			}
+			return &http.Response{
+				StatusCode: http.StatusPaymentRequired,
+				Header:     make(http.Header),
+				Body:       recoveryBody,
+			}, nil
+		}),
+		x402Client: Newx402HTTPClient(x402Client),
+		retryCount: &sync.Map{},
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.com/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("RoundTrip() response = %v, want nil", resp)
+	}
+	if !errors.Is(err, ErrResponseBodyTooLarge) {
+		t.Fatalf("RoundTrip() error = %v, want ErrResponseBodyTooLarge", err)
+	}
+	if !recoveryBody.closed {
+		t.Fatal("recovery response body was not closed")
+	}
+	if attempt != 3 {
+		t.Fatalf("attempts = %d, want 3", attempt)
+	}
+}
+
 func TestPaymentRoundTripper_OnPaymentRequiredHookSkippedWithoutHeaders(t *testing.T) {
 	required := types.PaymentRequired{
 		X402Version: 2,
@@ -97,8 +343,8 @@ func TestPaymentRoundTripper_OnPaymentRequiredHookSkippedWithoutHeaders(t *testi
 	}
 
 	calls := 0
-	client := Newx402HTTPClient(x402.Newx402Client()).
-		OnPaymentRequired(func(context.Context, types.PaymentRequired) (*PaymentRequiredHookResult, error) {
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls()).
+		OnPaymentRequired(func(context.Context, types.PaymentRequired, string) (*PaymentRequiredHookResult, error) {
 			calls++
 			return nil, nil
 		})
@@ -128,6 +374,55 @@ func TestPaymentRoundTripper_OnPaymentRequiredHookSkippedWithoutHeaders(t *testi
 	}
 }
 
+func TestPaymentRoundTripper_OnPaymentRequiredPassesRequestURL(t *testing.T) {
+	required := types.PaymentRequired{
+		X402Version: 2,
+		Accepts: []types.PaymentRequirements{
+			{Scheme: "unsupported", Network: "eip155:1"},
+		},
+	}
+	encodedRequired, err := encodePaymentRequiredHeader(required)
+	if err != nil {
+		t.Fatalf("encodePaymentRequiredHeader() error = %v", err)
+	}
+
+	var receivedURL string
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls()).
+		OnPaymentRequired(func(_ context.Context, _ types.PaymentRequired, requestURL string) (*PaymentRequiredHookResult, error) {
+			receivedURL = requestURL
+			return nil, nil
+		})
+	rt := &PaymentRoundTripper{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := stringResponse(http.StatusPaymentRequired, map[string]string{
+				"PAYMENT-REQUIRED": encodedRequired,
+			}, "")
+			if err != nil {
+				return nil, err
+			}
+			resp.Request = req
+			return resp, nil
+		}),
+		x402Client: client,
+		retryCount: &sync.Map{},
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "https://test.com/resource", nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "cannot fulfill V2 payment requirements") {
+		t.Fatalf("RoundTrip() error = %v, want payment fallback error", err)
+	}
+	if receivedURL != "https://test.com/resource" {
+		t.Fatalf("requestURL = %q, want %q", receivedURL, "https://test.com/resource")
+	}
+}
+
 func TestPaymentRoundTripper_RegisteredExtensionHookRetry(t *testing.T) {
 	required := types.PaymentRequired{
 		X402Version: 2,
@@ -153,10 +448,10 @@ func TestPaymentRoundTripper_RegisteredExtensionHookRetry(t *testing.T) {
 		}
 		return stringResponse(http.StatusOK, nil, "ok")
 	})
-	x402Client := x402.Newx402Client().
+	x402Client := x402.Newx402Client().DisableSpendControls().
 		RegisterExtension(testHTTPClientExtension{
 			key: "test-extension",
-			hook: func(_ context.Context, paymentRequired types.PaymentRequired) (*PaymentRequiredHookResult, error) {
+			hook: func(_ context.Context, paymentRequired types.PaymentRequired, _ string) (*PaymentRequiredHookResult, error) {
 				if paymentRequired.Extensions["test-extension"] == nil {
 					t.Fatal("paymentRequired missing test extension")
 				}
@@ -204,10 +499,10 @@ func TestPaymentRoundTripper_RegisteredExtensionHookSkippedWithoutDeclaration(t 
 	}
 
 	calls := 0
-	x402Client := x402.Newx402Client().
+	x402Client := x402.Newx402Client().DisableSpendControls().
 		RegisterExtension(testHTTPClientExtension{
 			key: "test-extension",
-			hook: func(context.Context, types.PaymentRequired) (*PaymentRequiredHookResult, error) {
+			hook: func(context.Context, types.PaymentRequired, string) (*PaymentRequiredHookResult, error) {
 				calls++
 				return &PaymentRequiredHookResult{Headers: map[string]string{"X-EXTENSION-AUTH": "signed"}}, nil
 			},
@@ -239,7 +534,7 @@ func TestPaymentRoundTripper_RegisteredExtensionHookSkippedWithoutDeclaration(t 
 }
 
 func TestEncodePaymentSignatureHeader(t *testing.T) {
-	client := Newx402HTTPClient(x402.Newx402Client())
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 
 	tests := []struct {
 		name     string
@@ -319,6 +614,13 @@ type oneShotBody struct {
 	closeCalls int
 }
 
+type testZeroReader struct{}
+
+func (testZeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
 type failingBody struct {
 	readErr    error
 	closeErr   error
@@ -396,7 +698,7 @@ func stringResponse(status int, headers map[string]string, body string) (*http.R
 }
 
 func TestGetPaymentRequiredResponse(t *testing.T) {
-	client := Newx402HTTPClient(x402.Newx402Client())
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 
 	// Test v2 header format
 	requirements := x402.PaymentRequired{
@@ -458,6 +760,15 @@ func TestGetPaymentRequiredResponse(t *testing.T) {
 		t.Errorf("Expected version 1, got %d", result.X402Version)
 	}
 
+	v1LegacyBody := []byte(`{"x402Version":1,"accepts":[{"scheme":"exact","network":"base-sepolia","maxAmountRequired":"10000","resource":"https://api.example.com/premium-data","payTo":"0xrecipient","maxTimeoutSeconds":60,"asset":"0x036CbD53842c5426634e7929541eC2318f3dCF7e"}]}`)
+	result, err = client.GetPaymentRequiredResponse(map[string]string{}, v1LegacyBody)
+	if err != nil {
+		t.Fatalf("Unexpected error for v1 legacy network: %v", err)
+	}
+	if result.X402Version != 1 || len(result.Accepts) != 1 || result.Accepts[0].Network != "base-sepolia" {
+		t.Fatalf("decoded v1 legacy network: %+v", result)
+	}
+
 	// Test no payment required found
 	_, err = client.GetPaymentRequiredResponse(map[string]string{}, nil)
 	if err == nil {
@@ -466,7 +777,7 @@ func TestGetPaymentRequiredResponse(t *testing.T) {
 }
 
 func TestGetPaymentSettleResponse(t *testing.T) {
-	client := Newx402HTTPClient(x402.Newx402Client())
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 
 	settleResponse := x402.SettleResponse{
 		Success:     true,
@@ -565,6 +876,26 @@ func TestEncodePaymentResponseHeader_ChannelStateOrder(t *testing.T) {
 	}
 }
 
+func TestEncodePaymentResponseHeaderOmitsExtensionResponses(t *testing.T) {
+	encoded, err := encodePaymentResponseHeader(x402.SettleResponse{
+		Success:            true,
+		Transaction:        "0xtx",
+		Network:            "eip155:1",
+		ExtensionResponses: map[string]interface{}{"bazaar": map[string]interface{}{"status": "accepted"}},
+	})
+	if err != nil {
+		t.Fatalf("encodePaymentResponseHeader: %v", err)
+	}
+
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if strings.Contains(string(decoded), "extensionResponses") || strings.Contains(string(decoded), "bazaar") {
+		t.Fatalf("extension responses leaked into PAYMENT-RESPONSE: %s", decoded)
+	}
+}
+
 func TestPaymentRoundTripper(t *testing.T) {
 	// Create a test server that returns 402 first, then 200
 	callCount := 0
@@ -610,7 +941,7 @@ func TestPaymentRoundTripper(t *testing.T) {
 	}
 
 	// Create x402 client
-	x402Client := x402.Newx402Client()
+	x402Client := x402.Newx402Client().DisableSpendControls()
 	x402Client.Register("test:1", mockClient)
 
 	// Create HTTP client wrapper
@@ -682,11 +1013,11 @@ func TestPaymentRoundTripper_ReplaysOneShotBody(t *testing.T) {
 			}))
 			defer server.Close()
 
-			x402Client := x402.Newx402Client()
+			x402Client := x402.Newx402Client().DisableSpendControls()
 			x402Client.Register("test:1", &mockSchemeClient{scheme: "mock"})
 			client := Newx402HTTPClient(x402Client)
 			if tt.authRetry {
-				client.OnPaymentRequired(func(context.Context, types.PaymentRequired) (*PaymentRequiredHookResult, error) {
+				client.OnPaymentRequired(func(context.Context, types.PaymentRequired, string) (*PaymentRequiredHookResult, error) {
 					return &PaymentRequiredHookResult{Headers: map[string]string{"SIGN-IN-WITH-X": "signed"}}, nil
 				})
 			}
@@ -872,7 +1203,7 @@ func TestPaymentRoundTripperNoRetryOn200(t *testing.T) {
 	}))
 	defer server.Close()
 
-	x402Client := Newx402HTTPClient(x402.Newx402Client())
+	x402Client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 	httpClient := WrapHTTPClientWithPayment(http.DefaultClient, x402Client)
 
 	ctx := context.Background()
@@ -895,7 +1226,7 @@ func TestDoWithPayment(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := Newx402HTTPClient(x402.Newx402Client())
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 	ctx := context.Background()
 	req, _ := http.NewRequestWithContext(ctx, "GET", server.URL, nil)
 
@@ -919,7 +1250,7 @@ func TestGetWithPayment(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := Newx402HTTPClient(x402.Newx402Client())
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 	ctx := context.Background()
 
 	resp, err := client.GetWithPayment(ctx, server.URL)
@@ -942,7 +1273,7 @@ func TestPostWithPayment(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := Newx402HTTPClient(x402.Newx402Client())
+	client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 	ctx := context.Background()
 
 	resp, err := client.PostWithPayment(ctx, server.URL, strings.NewReader("test body"))
@@ -961,7 +1292,7 @@ func (m *mockSchemeClient) Scheme() string {
 	return m.scheme
 }
 
-func (m *mockSchemeClient) CreatePaymentPayload(ctx context.Context, requirements types.PaymentRequirements) (types.PaymentPayload, error) {
+func (m *mockSchemeClient) CreatePaymentPayload(ctx context.Context, requirements types.PaymentRequirements, _ x402.PaymentPayloadContext) (types.PaymentPayload, error) {
 	return types.PaymentPayload{
 		X402Version: 2,
 		Payload:     map[string]interface{}{"mock": "payload"},
@@ -981,7 +1312,7 @@ type hookSchemeClient struct {
 
 func (m *hookSchemeClient) Scheme() string { return m.scheme }
 
-func (m *hookSchemeClient) CreatePaymentPayload(ctx context.Context, requirements types.PaymentRequirements) (types.PaymentPayload, error) {
+func (m *hookSchemeClient) CreatePaymentPayload(ctx context.Context, requirements types.PaymentRequirements, _ x402.PaymentPayloadContext) (types.PaymentPayload, error) {
 	m.createPayloadCnt++
 	return types.PaymentPayload{
 		X402Version: 2,
@@ -1025,10 +1356,10 @@ func paymentResponseHeader(t *testing.T, settle x402.SettleResponse) string {
 
 // TestPaymentRoundTripper_DispatchesOnPaymentResponseOnSuccess verifies that a
 // successful retry (200 + PAYMENT-RESPONSE) auto-fires the scheme's hook. User
-// code should not need to call ProcessSettleResponse manually.
+// code should not need to update local channel state manually.
 func TestPaymentRoundTripper_DispatchesOnPaymentResponseOnSuccess(t *testing.T) {
 	scheme := &hookSchemeClient{scheme: "test-scheme"}
-	x402Client := x402.Newx402Client()
+	x402Client := x402.Newx402Client().DisableSpendControls()
 	x402Client.Register("eip155:1", scheme)
 
 	accepts := []types.PaymentRequirements{{
@@ -1074,6 +1405,88 @@ func TestPaymentRoundTripper_DispatchesOnPaymentResponseOnSuccess(t *testing.T) 
 	}
 }
 
+func TestPaymentRoundTripper_PassesDeliveredToPaymentResponseHooks(t *testing.T) {
+	accepts := []types.PaymentRequirements{{
+		Scheme:  "test-scheme",
+		Network: "eip155:1",
+		Asset:   "USDC",
+		Amount:  "100",
+		PayTo:   "0xrecipient",
+	}}
+
+	for _, tt := range []struct {
+		name          string
+		paidStatus    int
+		paidHeader    string
+		wantDelivered bool
+	}{
+		{
+			name:          "2xx settle response",
+			paidStatus:    http.StatusOK,
+			paidHeader:    "PAYMENT-RESPONSE",
+			wantDelivered: true,
+		},
+		{
+			name:          "non-2xx settle response",
+			paidStatus:    http.StatusInternalServerError,
+			paidHeader:    "PAYMENT-RESPONSE",
+			wantDelivered: false,
+		},
+		{
+			name:          "corrective 402",
+			paidStatus:    http.StatusPaymentRequired,
+			paidHeader:    "PAYMENT-REQUIRED",
+			wantDelivered: false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := &hookSchemeClient{scheme: "test-scheme"}
+			x402Client := x402.Newx402Client().DisableSpendControls()
+			x402Client.Register("eip155:1", scheme)
+			var delivered []*bool
+			x402Client.OnPaymentResponse(func(_ context.Context, prCtx x402.PaymentResponseContext) (x402.PaymentResponseResult, error) {
+				delivered = append(delivered, prCtx.Delivered)
+				return x402.PaymentResponseResult{}, nil
+			})
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("PAYMENT-SIGNATURE") == "" {
+					w.Header().Set("PAYMENT-REQUIRED", paymentRequiredHeader(t, accepts))
+					w.WriteHeader(http.StatusPaymentRequired)
+					return
+				}
+				switch tt.paidHeader {
+				case "PAYMENT-RESPONSE":
+					w.Header().Set(tt.paidHeader, paymentResponseHeader(t, x402.SettleResponse{
+						Success:     true,
+						Transaction: "0xtx",
+						Network:     "eip155:1",
+					}))
+				default:
+					w.Header().Set(tt.paidHeader, paymentRequiredHeader(t, accepts))
+				}
+				w.WriteHeader(tt.paidStatus)
+			}))
+			defer server.Close()
+
+			httpClient := WrapHTTPClientWithPayment(&http.Client{}, Newx402HTTPClient(x402Client))
+			req, _ := http.NewRequestWithContext(context.Background(), "GET", server.URL, nil)
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer resp.Body.Close()
+
+			if len(delivered) != 1 || delivered[0] == nil {
+				t.Fatalf("expected one hook call with Delivered set, got %v", delivered)
+			}
+			if *delivered[0] != tt.wantDelivered {
+				t.Fatalf("Delivered = %v, want %v", *delivered[0], tt.wantDelivered)
+			}
+		})
+	}
+}
+
 func TestPaymentRoundTripper_PropagatesPaymentResponseHookErrors(t *testing.T) {
 	accepts := []types.PaymentRequirements{{
 		Scheme:  "test-scheme",
@@ -1097,7 +1510,7 @@ func TestPaymentRoundTripper_PropagatesPaymentResponseHookErrors(t *testing.T) {
 				signalRecover: tt.corrective,
 				settleErr:     hookErr,
 			}
-			x402Client := x402.Newx402Client()
+			x402Client := x402.Newx402Client().DisableSpendControls()
 			x402Client.Register("eip155:1", scheme)
 
 			responseBody := &oneShotBody{reader: strings.NewReader("response")}
@@ -1158,7 +1571,7 @@ func TestPaymentRoundTripper_PropagatesPaymentResponseHookErrors(t *testing.T) {
 // transport rebuilds the payload and retries one more time.
 func TestPaymentRoundTripper_RetriesOnceWhenHookSignalsRecovered(t *testing.T) {
 	scheme := &hookSchemeClient{scheme: "test-scheme", signalRecover: true}
-	x402Client := x402.Newx402Client()
+	x402Client := x402.Newx402Client().DisableSpendControls()
 	x402Client.Register("eip155:1", scheme)
 
 	accepts := []types.PaymentRequirements{{
@@ -1239,7 +1652,7 @@ func TestPaymentRoundTripper_RetriesOnceWhenHookSignalsRecovered(t *testing.T) {
 // without recovery propagates as-is — no extra retries, no infinite loops.
 func TestPaymentRoundTripper_NoRecoveryWhenHookDeclines(t *testing.T) {
 	scheme := &hookSchemeClient{scheme: "test-scheme", signalRecover: false}
-	x402Client := x402.Newx402Client()
+	x402Client := x402.Newx402Client().DisableSpendControls()
 	x402Client.Register("eip155:1", scheme)
 
 	accepts := []types.PaymentRequirements{{
@@ -1288,7 +1701,7 @@ func TestWrapHTTPClientWithPayment_DoesNotMutateInput(t *testing.T) {
 	originalDefault := http.DefaultClient.Transport
 	defer func() { http.DefaultClient.Transport = originalDefault }()
 
-	x402Client := Newx402HTTPClient(x402.Newx402Client())
+	x402Client := Newx402HTTPClient(x402.Newx402Client().DisableSpendControls())
 
 	wrapped := WrapHTTPClientWithPayment(http.DefaultClient, x402Client)
 

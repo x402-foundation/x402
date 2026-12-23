@@ -86,6 +86,15 @@ const routes = {
 const httpServer = new x402HTTPResourceServer(resourceServer, routes);
 ```
 
+To verify and settle in the same process instead of calling a facilitator over HTTP, wrap an `x402Facilitator` (see [Facilitator Usage](#facilitator-usage)) in `LocalFacilitatorClient`:
+
+```typescript
+import { x402ResourceServer, LocalFacilitatorClient } from '@x402/core/server';
+
+const resourceServer = new x402ResourceServer(new LocalFacilitatorClient(facilitator))
+  .register('eip155:*', new ExactEvmScheme());
+```
+
 ### Facilitator Usage
 
 ```typescript
@@ -201,7 +210,7 @@ spendControls: {
 |---------|---------|
 | `spendControls: false` | Disable all spend controls (any asset, no caps). Useful for UI-confirmed flows (paywall) and tests. |
 | `maxAmountPerPayment` | USD ceiling on payments in recognized USD-pegged assets (default **`$1`**). Applies to every default asset the registered scheme's `findDefaultAsset` knows about. Set a higher `Money` value to raise the cap, or **`false`** to remove it. |
-| `allowedAssets` | Opt-in for non-default tokens. Omit for default assets only; `true` to allow any asset; or a list of `{ network, asset }` (optional atomic `maxAmountPerPayment` per entry). `asset` may be an on-chain id or a default-asset symbol (e.g. `"PYUSD"`). |
+| `allowedAssets` | Opt-in for non-default tokens. Omit for default assets only; `true` to allow any asset; or a list of `{ network, asset }` (optional integer atomic `maxAmountPerPayment` per entry, e.g. `"2000000"`, not `"$1"`). `asset` may be an onchain id or a default-asset symbol (e.g. `"PYUSD"`). |
 
 Network scoping is separate: register only the networks you intend to pay on (e.g. `registerExactEvmScheme(client, { signer, networks: ['eip155:8453'] })`). Unregistered networks are never selected regardless of spend controls.
 
@@ -239,6 +248,15 @@ client
     // Return { recovered: true, payload: ... } to recover
   });
 ```
+
+Each `createPaymentPayload` call shares one context object across its before,
+after, and failure hooks. Use that object as a `WeakMap` key to correlate
+reservations across hooks, including concurrent calls using the same requirements.
+The context gains `paymentPayload` after creation and `error` on failure.
+
+When a before hook aborts or throws, failure hooks run for cleanup. Recovery
+results and cleanup errors cannot override that rejection, and all failure hooks
+are notified. Failures after the before hooks complete retain normal recovery.
 
 ### Server Hooks
 
@@ -332,6 +350,21 @@ For framework-specific middleware, use:
 - `@x402/next` - Next.js integration
 - `@x402/axios` - Axios interceptor
 - `@x402/fetch` - Fetch wrapper
+
+For runtimes whose handlers receive a Fetch API `Request` (Cloudflare Workers, Bun, Deno, SvelteKit, Remix and similar), pass a `FetchRequestAdapter` to the `httpServer` from [Server Usage](#server-usage):
+
+```typescript
+import { FetchRequestAdapter } from '@x402/core/http';
+
+const adapter = new FetchRequestAdapter(request);
+const result = await httpServer.processHTTPRequest({
+  adapter,
+  path: adapter.getPath(),
+  method: adapter.getMethod(),
+});
+```
+
+Then handle `result` the way the `@x402/hono` middleware does: return `result.response` for `payment-error`, run the handler, and call `processSettlement` for `payment-verified` when the handler status is below 400. If settlement fails, return the settlement's `response` instead of the handler's, so the protected content is not sent unpaid.
 
 ## Implementation Packages
 

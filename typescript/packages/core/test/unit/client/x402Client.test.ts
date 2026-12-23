@@ -1,6 +1,11 @@
-import { describe, it, expect } from "vitest";
-import { x402Client } from "../../../src/client/x402Client";
-import { PaymentPolicy } from "../../../src/client/x402Client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  BeforePaymentCreationHook,
+  PaymentCreationContext,
+  PaymentCreationFailureContext,
+  PaymentPolicy,
+  x402Client,
+} from "../../../src/client/x402Client";
 import { MockSchemeNetworkClient } from "../../mocks";
 import { buildPaymentPayload, buildPaymentRequired, buildPaymentRequirements } from "../../mocks";
 import { Network, PaymentRequirements } from "../../../src/types";
@@ -792,6 +797,23 @@ describe("x402Client", () => {
         expect(evmClient.createPaymentPayloadCalls.length).toBe(1);
       });
 
+      it("should use a wildcard scheme on a network that has another scheme registered", async () => {
+        const client = new x402Client();
+        const exactClient = new MockSchemeNetworkClient("exact");
+        client.register("eip155:*" as Network, exactClient);
+        client.register("eip155:8453" as Network, new MockSchemeNetworkClient("upto"));
+
+        const paymentRequired = buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+          ],
+        });
+
+        await client.createPaymentPayload(paymentRequired);
+
+        expect(exactClient.createPaymentPayloadCalls.length).toBe(1);
+      });
+
       it("should handle exact network matches", async () => {
         const client = new x402Client();
         const mockClient = new MockSchemeNetworkClient("exact");
@@ -1002,6 +1024,41 @@ describe("x402Client", () => {
         expect(mockClient.createPaymentPayloadCalls[0].requirements).toEqual(upfrontReq);
       });
 
+      describe("authorization-only client on Base EIP-3009", () => {
+        const offer = buildPaymentRequirements({
+          scheme: "exact",
+          network: "eip155:8453",
+          extra: { assetTransferMethod: "eip3009" },
+        });
+
+        function setup() {
+          const scheme = new MockSchemeNetworkClient("exact");
+          const client = new x402Client();
+          client.register(offer.network, scheme);
+          client.registerPolicy((_version, requirements) =>
+            requirements.filter(r => (r.extra?.paymentFlow ?? "authorization") === "authorization"),
+          );
+          return { client, scheme };
+        }
+
+        it("creates a payload for the default authorization flow when paymentFlow is omitted", async () => {
+          const { client, scheme } = setup();
+          await client.createPaymentPayload(buildPaymentRequired({ accepts: [offer] }));
+
+          expect(scheme.createPaymentPayloadCalls.map(call => call.requirements)).toEqual([offer]);
+        });
+
+        it("refuses an upfront offer before creating a payload", async () => {
+          const { client, scheme } = setup();
+          const upfront = { ...offer, extra: { ...offer.extra, paymentFlow: "upfront" } };
+
+          await expect(
+            client.createPaymentPayload(buildPaymentRequired({ accepts: [upfront] })),
+          ).rejects.toThrow();
+          expect(scheme.createPaymentPayloadCalls).toHaveLength(0);
+        });
+      });
+
       it("should let custom policies override authorization preference", async () => {
         const client = new x402Client();
         const mockClient = new MockSchemeNetworkClient("exact");
@@ -1185,6 +1242,48 @@ describe("x402Client", () => {
       ]);
     });
 
+    it("aborts payment creation when a before hook requests it", async () => {
+      const client = new x402Client();
+      const mockClient = new MockSchemeNetworkClient("exact");
+      client.register("eip155:*" as Network, mockClient);
+      client.onBeforePaymentCreation(async () => ({ abort: true, reason: "policy" }));
+
+      await expect(
+        client.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("Payment creation aborted: policy");
+      expect(mockClient.createPaymentPayloadCalls).toHaveLength(0);
+    });
+
+    it("continues when a before hook returns a result that does not abort", async () => {
+      const client = new x402Client();
+      const mockClient = new MockSchemeNetworkClient("exact");
+      client.register("eip155:*" as Network, mockClient);
+      // The hook type only returns `{ abort: true }`. These results exercise the
+      // runtime checks for a missing abort flag and an explicit false.
+      client.onBeforePaymentCreation(async () => {
+        return {} as { abort: true; reason: string };
+      });
+      client.onBeforePaymentCreation(async () => {
+        return { abort: false } as unknown as { abort: true; reason: string };
+      });
+
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+          ],
+        }),
+      );
+
+      expect(mockClient.createPaymentPayloadCalls).toHaveLength(1);
+    });
+
     it("should skip lifecycle hooks for undeclared extensions", async () => {
       const client = new x402Client();
       let extensionCalled = false;
@@ -1251,6 +1350,84 @@ describe("x402Client", () => {
 
       expect(result).toBe(recoveredPayload);
       expect(order).toEqual(["manual-failure", "scheme-failure", "extension-failure"]);
+    });
+
+    it("should attach paymentPayload to failure context only after scheme payload creation succeeds", async () => {
+      // (a) When scheme createPaymentPayload itself throws, paymentPayload is omitted
+      const schemeFailClient = new x402Client();
+      let schemeFailCtx: { paymentPayload?: unknown } | undefined;
+      schemeFailClient.register(
+        "eip155:*" as Network,
+        new MockSchemeNetworkClient("exact", new Error("scheme threw"), {
+          onPaymentCreationFailure: async ctx => {
+            schemeFailCtx = ctx;
+          },
+        }),
+      );
+      await expect(
+        schemeFailClient.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("scheme threw");
+      expect(schemeFailCtx).toBeDefined();
+      expect(schemeFailCtx?.paymentPayload).toBeUndefined();
+
+      // (b) When enrichPaymentPayload throws, paymentPayload is attached
+      const enrichFailClient = new x402Client();
+      let enrichFailCtx: { paymentPayload?: unknown } | undefined;
+      enrichFailClient.register(
+        "eip155:*" as Network,
+        new MockSchemeNetworkClient("exact", undefined, {
+          onPaymentCreationFailure: async ctx => {
+            enrichFailCtx = ctx;
+          },
+        }),
+      );
+      enrichFailClient.registerExtension({
+        key: "boom",
+        enrichPaymentPayload: async () => {
+          throw new Error("enrichment failed");
+        },
+      });
+      await expect(
+        enrichFailClient.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("enrichment failed");
+      expect(enrichFailCtx?.paymentPayload).toBeDefined();
+
+      // (c) When afterPaymentCreation hook throws, paymentPayload is attached
+      const afterFailClient = new x402Client();
+      let afterFailCtx: { paymentPayload?: unknown } | undefined;
+      afterFailClient.register(
+        "eip155:*" as Network,
+        new MockSchemeNetworkClient("exact", undefined, {
+          onPaymentCreationFailure: async ctx => {
+            afterFailCtx = ctx;
+          },
+        }),
+      );
+      afterFailClient.onAfterPaymentCreation(async () => {
+        throw new Error("after hook failed");
+      });
+      await expect(
+        afterFailClient.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow("after hook failed");
+      expect(afterFailCtx?.paymentPayload).toBeDefined();
     });
 
     it("should run declared payment response hooks after manual and scheme hooks", async () => {
@@ -1650,6 +1827,79 @@ describe("x402Client", () => {
       expect(mockClient.createPaymentPayloadCalls).toHaveLength(1);
     });
 
+    it("drops a non-integer 402 amount on the per-asset atomic cap path", async () => {
+      const customAsset = "0xCustomToken";
+      const { client } = clientWithDefaultAsset(usdc, {
+        allowedAssets: [{ asset: customAsset, network, maxAmountPerPayment: "10000" }],
+      });
+
+      await expect(
+        client.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [
+              buildPaymentRequirements({
+                scheme: "exact",
+                network,
+                asset: customAsset,
+                amount: "1.5",
+              }),
+            ],
+          }),
+        ),
+      ).rejects.toThrow(/allowedAssets maxAmountPerPayment/);
+    });
+
+    it("keeps a sibling accept when a mixed offer has a non-integer per-asset amount", async () => {
+      const customAsset = "0xCustomToken";
+      const { client, mockClient } = clientWithDefaultAsset(usdc, {
+        allowedAssets: [{ asset: customAsset, network, maxAmountPerPayment: "10000" }],
+      });
+
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: customAsset,
+              amount: "1.5",
+            }),
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: customAsset,
+              amount: "100",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls[0].requirements.amount).toBe("100");
+    });
+
+    it("errors when a per-asset cap is not an integer atomic amount", async () => {
+      const customAsset = "0xCustomToken";
+      for (const cap of ["$1", "1.5"] as const) {
+        const { client } = clientWithDefaultAsset(usdc, {
+          allowedAssets: [{ asset: customAsset, network, maxAmountPerPayment: cap }],
+        });
+
+        await expect(
+          client.createPaymentPayload(
+            buildPaymentRequired({
+              accepts: [
+                buildPaymentRequirements({
+                  scheme: "exact",
+                  network,
+                  asset: customAsset,
+                  amount: "100",
+                }),
+              ],
+            }),
+          ),
+        ).rejects.toThrow(/maxAmountPerPayment must be an integer atomic amount/);
+      }
+    });
+
     it("overrides the USD cap for default assets by id or symbol", async () => {
       const { client: byId, mockClient: mockById } = clientWithDefaultAsset(usdc, {
         allowedAssets: [{ asset: usdc.asset, network, maxAmountPerPayment: "500000" }],
@@ -1881,5 +2131,340 @@ describe("x402Client", () => {
         ),
       ).rejects.toThrow(/maxAmountPerPayment/);
     });
+
+    it("passes the resolved atomic spend cap on payment payload context", async () => {
+      const { client, mockClient } = clientWithDefaultAsset(usdc);
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: usdc.asset,
+              amount: "1000",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBe("1000000");
+    });
+
+    it("omits the spend cap on context when spend controls are disabled", async () => {
+      const { client, mockClient } = clientWithDefaultAsset(usdc, false);
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: usdc.asset,
+              amount: "5000000",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBeUndefined();
+    });
+
+    it("omits the spend cap on context when the USD cap is disabled", async () => {
+      const { client, mockClient } = clientWithDefaultAsset(usdc, { maxAmountPerPayment: false });
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: usdc.asset,
+              amount: "5000000",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBeUndefined();
+    });
+
+    it("passes a custom Money USD cap on context in atomic units", async () => {
+      const { client, mockClient } = clientWithDefaultAsset(usdc, { maxAmountPerPayment: "$5" });
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: usdc.asset,
+              amount: "1000",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBe("5000000");
+    });
+
+    it("passes an allowedAssets atomic cap on context", async () => {
+      const { client, mockClient } = clientWithDefaultAsset(usdc, {
+        allowedAssets: [{ asset: usdc.asset, network, maxAmountPerPayment: "500000" }],
+      });
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: usdc.asset,
+              amount: "100",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls[0].context?.maxAmountPerPayment).toBe("500000");
+    });
+
+    function withAsset(asset: unknown): PaymentRequirements {
+      return {
+        ...buildPaymentRequirements({
+          scheme: "exact",
+          network,
+          amount: "1000",
+        }),
+        asset,
+      } as unknown as PaymentRequirements;
+    }
+
+    it("rejects a requirement that is missing asset", async () => {
+      const { client } = clientWithDefaultAsset();
+      await expect(
+        client.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [withAsset(undefined)],
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: "Error",
+        message: expect.stringMatching(/missing asset/),
+      });
+    });
+
+    it("rejects a non-string asset when spend controls are off", async () => {
+      const { client } = clientWithDefaultAsset(usdc, false);
+      await expect(
+        client.createPaymentPayload(
+          buildPaymentRequired({
+            accepts: [withAsset(84532)],
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: "Error",
+        message: expect.stringMatching(/missing asset/),
+      });
+    });
+
+    it("pays the option that has an asset when another option does not", async () => {
+      const { client, mockClient } = clientWithDefaultAsset();
+      await client.createPaymentPayload(
+        buildPaymentRequired({
+          accepts: [
+            withAsset(undefined),
+            buildPaymentRequirements({
+              scheme: "exact",
+              network,
+              asset: usdc.asset,
+              amount: "1000",
+            }),
+          ],
+        }),
+      );
+      expect(mockClient.createPaymentPayloadCalls).toHaveLength(1);
+      expect(mockClient.createPaymentPayloadCalls[0].requirements.asset).toBe(usdc.asset);
+    });
+  });
+});
+
+describe("payment creation hook context", () => {
+  const paymentRequired = buildPaymentRequired({ extensions: { budget: {} } });
+  let client: x402Client;
+  let scheme: MockSchemeNetworkClient;
+
+  beforeEach(() => {
+    client = new x402Client();
+    scheme = new MockSchemeNetworkClient("test-scheme");
+    client.register("test:network", scheme);
+  });
+
+  it("shares one context across manual, scheme and extension hooks", async () => {
+    const contexts: PaymentCreationContext[] = [];
+    const before: BeforePaymentCreationHook = async context => {
+      expect(context).not.toHaveProperty("paymentPayload");
+      contexts.push(context);
+    };
+    client.onBeforePaymentCreation(before);
+    client.register(
+      "test:network",
+      new MockSchemeNetworkClient("test-scheme", undefined, {
+        onBeforePaymentCreation: before,
+        onAfterPaymentCreation: async context => {
+          contexts.push(context);
+        },
+      }),
+    );
+    client.registerExtension({
+      key: "budget",
+      hooks: {
+        onBeforePaymentCreation: async (_declaration, context) => before(context),
+        onAfterPaymentCreation: async (_declaration, context) => {
+          contexts.push(context);
+        },
+      },
+    });
+    client.onAfterPaymentCreation(async context => {
+      contexts.push(context);
+    });
+
+    const payload = await client.createPaymentPayload(paymentRequired);
+
+    expect(contexts).toHaveLength(6);
+    for (const context of contexts) {
+      expect(context).toBe(contexts[0]);
+      expect(context.paymentRequired).toBe(paymentRequired);
+      expect(context.selectedRequirements).toBe(paymentRequired.accepts[0]);
+    }
+    expect(contexts[0]).toHaveProperty("paymentPayload", payload);
+    expect(payload).not.toHaveProperty("error");
+  });
+
+  it("keeps concurrent reservations separate when an after hook throws", async () => {
+    const contexts: PaymentCreationContext[] = [];
+    const holds = new Set<PaymentCreationContext>();
+    const bothStarted = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    const failure = new Error("after hook failed");
+    const createPayload = vi.spyOn(scheme, "createPaymentPayload").mockImplementation(async () => {
+      const attempt = createPayload.mock.calls.length;
+      if (attempt === 2) bothStarted.resolve();
+      await bothStarted.promise;
+      if (attempt === 2) await releaseSecond.promise;
+      return { x402Version: 2, payload: { attempt } };
+    });
+    client.onBeforePaymentCreation(async context => {
+      contexts.push(context);
+      holds.add(context);
+    });
+    client.onAfterPaymentCreation(async context => {
+      if (context.paymentPayload.payload.attempt === 1) throw failure;
+      expect(holds.delete(context)).toBe(true);
+    });
+    client.onPaymentCreationFailure(async context => {
+      expect(context).toBe(contexts[0]);
+      expect(context.error).toBe(failure);
+      expect(holds.delete(context)).toBe(true);
+    });
+
+    const first = client.createPaymentPayload(paymentRequired);
+    const second = client.createPaymentPayload(paymentRequired);
+    try {
+      await expect(first).rejects.toBe(failure);
+      expect(contexts[0]).not.toBe(contexts[1]);
+      expect(holds.size).toBe(1);
+      expect(holds.has(contexts[1])).toBe(true);
+    } finally {
+      releaseSecond.resolve();
+      await second;
+    }
+    expect(holds.size).toBe(0);
+  });
+
+  describe.each(["manual", "scheme", "extension"] as const)("%s before hook", source => {
+    it.each(["abort", "throw"] as const)(
+      "releases reservations after %s without recovering",
+      async mode => {
+        const holds = new Set<PaymentCreationContext>();
+        const failures: PaymentCreationFailureContext[] = [];
+        const released: boolean[] = [];
+        const failure = new Error("approval failed");
+        const order: string[] = [];
+        const stop: BeforePaymentCreationHook = async () => {
+          if (mode === "throw") throw failure;
+          return { abort: true, reason: "approval denied" };
+        };
+        client.onBeforePaymentCreation(async context => {
+          holds.add(context);
+        });
+        if (source === "manual") client.onBeforePaymentCreation(stop);
+        client.onBeforePaymentCreation(async () => {
+          order.push("later-manual-before");
+        });
+        client.onPaymentCreationFailure(async () => {
+          order.push("manual-failure");
+          return { recovered: true, payload: buildPaymentPayload() };
+        });
+        scheme = new MockSchemeNetworkClient("test-scheme", undefined, {
+          onBeforePaymentCreation: source === "scheme" ? stop : undefined,
+          onPaymentCreationFailure: async () => {
+            order.push("scheme-failure");
+            throw new Error("cleanup failed");
+          },
+        });
+        client.register("test:network", scheme);
+        client.registerExtension({
+          key: "budget",
+          hooks: {
+            onBeforePaymentCreation:
+              source === "extension" ? async (_declaration, context) => stop(context) : undefined,
+            onPaymentCreationFailure: async (_declaration, context) => {
+              order.push("extension-failure");
+              failures.push(context);
+              released.push(holds.delete(context));
+            },
+          },
+        });
+        const after = vi.fn();
+        client.onAfterPaymentCreation(after);
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const result = client.createPaymentPayload(paymentRequired);
+          if (mode === "throw") await expect(result).rejects.toBe(failure);
+          else await expect(result).rejects.toThrow("Payment creation aborted: approval denied");
+          expect(holds.size).toBe(0);
+        }
+        const expected = ["manual-failure", "scheme-failure", "extension-failure"];
+        if (source !== "manual") expected.unshift("later-manual-before");
+        expect(order).toEqual([...expected, ...expected]);
+        expect(released).toEqual([true, true]);
+        expect(failures).toHaveLength(2);
+        for (const context of failures) {
+          if (mode === "throw") expect(context.error).toBe(failure);
+          else expect(context.error.message).toBe("Payment creation aborted: approval denied");
+        }
+        expect(scheme.createPaymentPayloadCalls).toHaveLength(0);
+        expect(after).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it("preserves failure recovery after the before hooks have passed", async () => {
+    const failure = new Error("scheme failed");
+    const recovered = buildPaymentPayload();
+    let beforeContext: PaymentCreationContext | undefined;
+    scheme.setPayloadResult(failure);
+    client.onBeforePaymentCreation(async context => {
+      beforeContext = context;
+    });
+    client.onPaymentCreationFailure(async context => {
+      expect(context).toBe(beforeContext);
+      expect(context.error).toBe(failure);
+      return { recovered: true, payload: recovered };
+    });
+
+    await expect(client.createPaymentPayload(paymentRequired)).resolves.toBe(recovered);
+    expect(scheme.createPaymentPayloadCalls).toHaveLength(1);
+  });
+
+  it("preserves failure-hook errors after the before hooks have passed", async () => {
+    const failure = new Error("recovery failed");
+    scheme.setPayloadResult(new Error("scheme failed"));
+    client.onPaymentCreationFailure(async () => {
+      throw failure;
+    });
+
+    await expect(client.createPaymentPayload(paymentRequired)).rejects.toBe(failure);
   });
 });

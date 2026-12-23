@@ -22,9 +22,10 @@ import { ExactKeetaScheme as ExactKeetaFacilitator } from "../../src/exact/facil
 import { ExactKeetaScheme as ExactKeetaServer } from "../../src/exact/server/scheme";
 import { toClientKeetaSigner, toFacilitatorKeetaSigner } from "../../src/signer";
 import type { ExactKeetaPayload } from "../../src/types";
-import { KEETA_TESTNET_CAIP2 } from "../../src/constants";
+import { KEETA_MAINNET_CAIP2, KEETA_TESTNET_CAIP2 } from "../../src/constants";
 import { USDC_MAINNET_ADDRESS, USDC_TESTNET_ADDRESS } from "../../src/defaultAssets";
-import { KTA_TESTNET_ADDRESS } from "../../src/utils";
+import { getUsdcAddress, KTA_TESTNET_ADDRESS } from "../../src/utils";
+import { convertToTokenAmount } from "@x402/core/utils";
 
 // Load mnemonics from environment (all optional, ephemeral accounts are generated if absent)
 const CLIENT_MNEMONIC = process.env.KEETA_CLIENT_MNEMONIC;
@@ -180,6 +181,13 @@ describe("Keeta Integration Tests", () => {
 
     [usdcTestnetAddress, usdcMainnetAddress] = [USDC_TESTNET_ADDRESS, USDC_MAINNET_ADDRESS];
   }, 60000); // Allow up to 60s for faucet funding to confirm
+
+  describe("Default asset drift", () => {
+    it("hardcoded USDC addresses match the network resolver", async () => {
+      expect(await getUsdcAddress(KEETA_TESTNET_CAIP2)).toBe(USDC_TESTNET_ADDRESS);
+      expect(await getUsdcAddress(KEETA_MAINNET_CAIP2)).toBe(USDC_MAINNET_ADDRESS);
+    }, 30000);
+  });
 
   describe("x402Client / x402ResourceServer / x402Facilitator - Keeta Flow", () => {
     let client: x402Client;
@@ -522,10 +530,10 @@ describe("Keeta Integration Tests", () => {
       // Use mainnet USDC as stand-in (doesn't exist on testnet)
       const CUSTOM_TOKEN = usdcMainnetAddress;
       keetaServer.registerMoneyParser(async (amount, _network) => {
-        if (amount > 100) {
+        if (Number(amount) > 100) {
           return {
             // 8 decimal token (different from default USDC with 6 decimals)
-            amount: String(Math.round(amount * 1e8)),
+            amount: convertToTokenAmount(String(amount), 8),
             asset: CUSTOM_TOKEN,
             extra: { tier: "large" },
           };
@@ -564,9 +572,9 @@ describe("Keeta Integration Tests", () => {
 
       keetaServer
         .registerMoneyParser(async amount => {
-          if (amount > 1000) {
+          if (Number(amount) > 1000) {
             return {
-              amount: String(Math.round(amount * 1e8)),
+              amount: convertToTokenAmount(String(amount), 8),
               asset: TOKEN_A,
               extra: { tier: "vip" },
             };
@@ -574,9 +582,9 @@ describe("Keeta Integration Tests", () => {
           return null;
         })
         .registerMoneyParser(async amount => {
-          if (amount > 100) {
+          if (Number(amount) > 100) {
             return {
-              amount: String(Math.round(amount * 1e6)),
+              amount: convertToTokenAmount(String(amount), 6),
               asset: TOKEN_B,
               extra: { tier: "premium" },
             };

@@ -4,8 +4,10 @@
  * Based on: x402/specs/extensions/extension-offer-and-receipt.md (v1.0)
  *
  * Offers prove payment requirements originated from a resource server.
- * Receipts prove service was delivered after payment.
+ * Receipts attest to the issuer's statement after payment.
  */
+
+import type { JWK } from "jose";
 
 /**
  * Extension identifier constant
@@ -49,6 +51,12 @@ export interface JWSSigner extends Signer {
   format: "jws";
   /** JWS algorithm (e.g., ES256K, EdDSA) */
   algorithm: string;
+  /**
+   * Public key to include as the optional `jwk` header (§3.3). Omitted when unset.
+   * Must be the public half of the key `sign` uses and match `kid`; `createJWS` cannot
+   * check either.
+   */
+  jwk?: JWK;
 }
 
 /**
@@ -133,7 +141,7 @@ export type SignedOffer = JWSSignedOffer | EIP712SignedOffer;
  * Optional: transaction (for verifiability over privacy)
  */
 export interface ReceiptPayload {
-  /** Receipt payload schema version (currently 1) */
+  /** Receipt payload schema version (1 or 2) */
   version: number;
   /** Blockchain network identifier (CAIP-2 format, e.g., "eip155:8453") */
   network: string;
@@ -145,15 +153,16 @@ export interface ReceiptPayload {
   issuedAt: number;
   /** Blockchain transaction hash (optional - for verifiability over privacy) */
   transaction: string;
-  /**
-   * 0x-prefixed hash of the delivered response body (proof-of-delivery, §5.6).
-   * Present only in payload version >= 2. Empty string means "not bound".
-   */
-  responseHash?: string;
-  /** Hash algorithm for `responseHash` (currently "sha256"). Version >= 2 only. */
-  responseHashAlg?: string;
-  /** Encoding the `responseHash` was computed over ("raw" | "jcs"). Version >= 2 only. */
-  responseHashEncoding?: ResponseHashEncoding | "";
+  /** SHA-256 digest of the response (§5.6), required for v2. */
+  contentHash?: string;
+  /** Digest algorithm for both v2 hashes. */
+  contentHashAlg?: "sha256";
+  /** Encoding of the response before hashing. */
+  contentHashEncoding?: ResponseHashEncoding;
+  /** Digest of original request bytes, when available. */
+  requestHash?: string;
+  /** Settled atomic units, independent of the authorized maximum. */
+  amount?: string;
 }
 
 /**
@@ -194,9 +203,11 @@ export interface OfferReceiptDeclaration {
   includeTxHash?: boolean;
   /**
    * Bind a hash of the delivered response body into the receipt (default: false,
-   * §5.6). Turns a proof-of-payment receipt into a proof-of-delivery receipt.
+   * §5.6). Requires response bytes or a successful MCP tool result.
    */
   includeResponseDigest?: boolean;
+  /** Include the settled amount in v2 receipts when known (default: false). */
+  includeAmount?: boolean;
   /** Offer validity duration in seconds. Default: 300 (see x402ResourceServer.ts) */
   offerValiditySeconds?: number;
 }
@@ -325,8 +336,7 @@ export interface ReceiptInput {
   transaction?: string;
   /**
    * Bind the delivered response body to the receipt (proof-of-delivery, §5.6).
-   * When provided, the receipt is issued as payload version 2 with the
-   * response-hash fields populated.
+   * When provided, the receipt uses version 2.
    */
   response?: ResponseDigestInput;
 }
@@ -341,10 +351,14 @@ export interface ResponseDigestInput {
    * A parsed I-JSON value is canonicalized (JCS) for
    * encoding "jcs"; large integers must be represented as JSON strings.
    */
-  body: string | Uint8Array | Record<string, unknown> | unknown[];
+  body: string | Uint8Array | Record<string, unknown> | unknown[] | number | boolean | null;
   /**
    * How to hash `body`. Defaults to "jcs" for JSON values (object/array) and
    * "raw" for strings/bytes.
    */
   encoding?: ResponseHashEncoding;
+  /** Original HTTP request bytes before content decoding or parsing. */
+  requestBody?: Uint8Array;
+  /** Settled amount in atomic units, if disclosed. */
+  amount?: string;
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,16 @@ func (s *ExactSvmScheme) DefaultAssetTransferMethod() string {
 	return x402.SDKDefaultAssetTransferMethod
 }
 
+// GetAssetDecimals implements AssetDecimalsProvider. Returns the decimal precision for a
+// known default asset. ok is false when the asset is unrecognized.
+func (s *ExactSvmScheme) GetAssetDecimals(asset string, network x402.Network) (int, bool) {
+	found := svm.FindDefaultAsset(asset, string(network))
+	if found == nil {
+		return 0, false
+	}
+	return found.Decimals, true
+}
+
 // DynamicExtraFields returns extra keys regenerated on each PaymentRequired response.
 func (s *ExactSvmScheme) DynamicExtraFields() []string {
 	return []string{"recentBlockhash", "lastValidBlockHeight"}
@@ -50,7 +61,7 @@ func (s *ExactSvmScheme) DynamicExtraFields() []string {
 func (s *ExactSvmScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
 	return map[string]x402.PaymentFlowConfig{
 		x402.SDKDefaultAssetTransferMethod: {
-			Supported: []x402.PaymentFlowName{x402.PaymentFlowAuthorization},
+			Supported: []x402.PaymentFlowName{x402.PaymentFlowAuthorization, x402.PaymentFlowUpfront},
 			Default:   x402.PaymentFlowAuthorization,
 		},
 	}
@@ -58,7 +69,7 @@ func (s *ExactSvmScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
 
 // RegisterMoneyParser registers a custom money parser in the parser chain.
 // Multiple parsers can be registered - they will be tried in registration order.
-// Each parser receives a decimal amount (e.g., 1.50 for $1.50).
+// Each parser receives a decimal string (e.g., "1.50" for $1.50).
 // If a parser returns nil, the next parser in the chain will be tried.
 // The default parser is always the final fallback.
 //
@@ -72,16 +83,16 @@ func (s *ExactSvmScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
 //
 // Example:
 //
-//	svmServer.RegisterMoneyParser(func(amount float64, network x402.Network) (*x402.AssetAmount, error) {
-//	    // Use custom token for large amounts
-//	    if amount > 100 {
-//	        return &x402.AssetAmount{
-//	            Amount: fmt.Sprintf("%.0f", amount * 1e9),
-//	            Asset:  "CustomTokenMint111111111111111111111",
-//	            Extra:  map[string]interface{}{"token": "CUSTOM", "tier": "large"},
-//	        }, nil
+//	svmServer.RegisterMoneyParser(func(amount string, network x402.Network) (*x402.AssetAmount, error) {
+//	    tokenAmount, err := x402.ConvertToTokenAmount(amount, 9)
+//	    if err != nil {
+//	        return nil, err
 //	    }
-//	    return nil, nil // Use next parser
+//	    return &x402.AssetAmount{
+//	        Amount: tokenAmount,
+//	        Asset:  "CustomTokenMint111111111111111111111",
+//	        Extra:  map[string]interface{}{"token": "CUSTOM", "tier": "large"},
+//	    }, nil
 //	})
 func (s *ExactSvmScheme) RegisterMoneyParser(parser x402.MoneyParser) *ExactSvmScheme {
 	s.moneyParsers = append(s.moneyParsers, parser)
@@ -104,8 +115,7 @@ func (s *ExactSvmScheme) RegisterMoneyParser(parser x402.MoneyParser) *ExactSvmS
 func (s *ExactSvmScheme) ParsePrice(price x402.Price, network x402.Network) (x402.AssetAmount, error) {
 	networkStr := string(network)
 
-	// Get network config to determine the default asset
-	config, err := svm.GetNetworkConfig(networkStr)
+	defaultAsset, err := svm.GetDefaultAsset(networkStr, "")
 	if err != nil {
 		return x402.AssetAmount{}, err
 	}
@@ -118,7 +128,7 @@ func (s *ExactSvmScheme) ParsePrice(price x402.Price, network x402.Network) (x40
 				return x402.AssetAmount{}, errors.New(ErrAmountMustBeString)
 			}
 
-			asset := config.DefaultAsset.Address
+			asset := defaultAsset.Asset
 			if assetVal, hasAsset := priceMap["asset"]; hasAsset {
 				if assetStr, ok := assetVal.(string); ok {
 					asset = assetStr
@@ -140,8 +150,8 @@ func (s *ExactSvmScheme) ParsePrice(price x402.Price, network x402.Network) (x40
 		}
 	}
 
-	// Parse Money to decimal number
-	decimalAmount, err := s.parseMoneyToDecimal(price)
+	// Parse Money to a decimal string
+	decimalAmount, symbol, err := x402.ParseMoney(price)
 	if err != nil {
 		return x402.AssetAmount{}, err
 	}
@@ -161,55 +171,24 @@ func (s *ExactSvmScheme) ParsePrice(price x402.Price, network x402.Network) (x40
 	}
 
 	// All custom parsers returned nil, use default conversion
-	return s.defaultMoneyConversion(decimalAmount, config)
+	return s.defaultMoneyConversion(decimalAmount, network, symbol)
 }
 
-// parseMoneyToDecimal converts Money (string | number) to decimal amount
-func (s *ExactSvmScheme) parseMoneyToDecimal(price x402.Price) (float64, error) {
-	// Handle string prices
-	if priceStr, ok := price.(string); ok {
-		// Remove $ sign and currency identifiers
-		cleanPrice := strings.TrimSpace(priceStr)
-		cleanPrice = strings.TrimPrefix(cleanPrice, "$")
-		cleanPrice = strings.TrimSpace(cleanPrice)
-
-		// Check if it contains a currency/asset identifier
-		parts := strings.Fields(cleanPrice)
-		if len(parts) >= 1 {
-			// Use the first part as the amount
-			amount, err := strconv.ParseFloat(parts[0], 64)
-			if err != nil {
-				return 0, fmt.Errorf(ErrFailedToParsePrice+": '%s': %w", priceStr, err)
-			}
-			return amount, nil
-		}
+// defaultMoneyConversion converts decimal amount to a default-asset AssetAmount
+func (s *ExactSvmScheme) defaultMoneyConversion(amount string, network x402.Network, symbol string) (x402.AssetAmount, error) {
+	assetInfo, err := svm.GetDefaultAsset(string(network), symbol)
+	if err != nil {
+		return x402.AssetAmount{}, err
 	}
 
-	// Handle number input
-	switch v := price.(type) {
-	case float64:
-		return v, nil
-	case int:
-		return float64(v), nil
-	case int64:
-		return float64(v), nil
-	}
-
-	return 0, fmt.Errorf(ErrInvalidPriceFormat+": %v", price)
-}
-
-// defaultMoneyConversion converts decimal amount to USDC AssetAmount
-func (s *ExactSvmScheme) defaultMoneyConversion(amount float64, config *svm.NetworkConfig) (x402.AssetAmount, error) {
-	// Convert decimal to smallest unit (e.g., $1.50 -> 1500000 for USDC with 6 decimals)
-	amountStr := fmt.Sprintf("%.6f", amount)
-	parsedAmount, err := svm.ParseAmount(amountStr, config.DefaultAsset.Decimals)
+	tokenAmount, err := x402.ConvertToTokenAmount(amount, assetInfo.Decimals)
 	if err != nil {
 		return x402.AssetAmount{}, fmt.Errorf(ErrFailedToConvertAmount+": %w", err)
 	}
 
 	return x402.AssetAmount{
-		Amount: strconv.FormatUint(parsedAmount, 10),
-		Asset:  config.DefaultAsset.Address,
+		Amount: tokenAmount,
+		Asset:  assetInfo.Asset,
 		Extra:  make(map[string]interface{}),
 	}, nil
 }
@@ -226,21 +205,23 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 
 	// Get network config
 	networkStr := string(requirements.Network)
-	config, err := svm.GetNetworkConfig(networkStr)
-	if err != nil {
+	if _, err := svm.NormalizeNetwork(networkStr); err != nil {
 		return requirements, err
 	}
 
 	// Get asset info
 	var assetInfo *svm.AssetInfo
+	var err error
 	if requirements.Asset != "" {
 		assetInfo, err = svm.GetAssetInfo(networkStr, requirements.Asset)
 		if err != nil {
 			return requirements, err
 		}
 	} else {
-		// Use default asset if not specified
-		assetInfo = &config.DefaultAsset
+		assetInfo, err = svm.GetAssetInfo(networkStr, "")
+		if err != nil {
+			return requirements, err
+		}
 		requirements.Asset = assetInfo.Address
 	}
 
@@ -265,6 +246,31 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 		if feePayer, ok := supportedKind.Extra["feePayer"]; ok {
 			requirements.Extra["feePayer"] = feePayer
 		}
+		// Forward the facilitator's accepted transaction message versions so
+		// the client can pick one it is able to build.
+		if versions, ok := supportedKind.Extra[svm.ExtraTransactionVersions]; ok {
+			requirements.Extra[svm.ExtraTransactionVersions] = versions
+		}
+	}
+
+	splits, err := s.resolveSplitAmounts(requirements.Extra["splits"], requirements)
+	if err != nil {
+		return requirements, err
+	}
+	if splits != nil {
+		requirements.Extra["splits"] = splits
+	}
+
+	// Reject splits the selected facilitator does not advertise (§5.5)
+	// before the client signs.
+	if svm.UsesSplitTerms(requirements) {
+		legs, err := svm.ParsePaymentLegs(requirements)
+		if err != nil {
+			return requirements, err
+		}
+		if err := svm.AssertWithinCapabilities(legs, svm.GetSplitCapabilities(supportedKind.Extra)); err != nil {
+			return requirements, err
+		}
 	}
 
 	s.enrichRecentBlockhash(ctx, requirements.Extra)
@@ -279,6 +285,59 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 	}
 
 	return requirements, nil
+}
+
+// resolveSplitAmounts resolves each split amount to base units. It returns nil
+// when rawSplits is not an array, and malformed entries pass through for
+// ParsePaymentLegs to reject.
+func (s *ExactSvmScheme) resolveSplitAmounts(rawSplits interface{}, requirements types.PaymentRequirements) ([]interface{}, error) {
+	normalized, _ := svm.NormalizeJSON(rawSplits)
+	splits, ok := normalized.([]interface{})
+	if !ok {
+		return nil, nil
+	}
+	for _, raw := range splits {
+		split, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		amount, hasAmount := split["amount"]
+		if !hasAmount {
+			continue
+		}
+		resolved, err := s.resolveSplitAmount(amount, requirements)
+		if err != nil {
+			return nil, err
+		}
+		split["amount"] = resolved
+	}
+	return splits, nil
+}
+
+// resolveSplitAmount resolves one split amount to base units. A price must be
+// in the requirements' asset.
+func (s *ExactSvmScheme) resolveSplitAmount(amount interface{}, requirements types.PaymentRequirements) (string, error) {
+	str, isString := amount.(string)
+	if isString && svm.CanonicalAmount.MatchString(str) {
+		return str, nil
+	}
+
+	total, ok := new(big.Int).SetString(requirements.Amount, 10)
+	if !ok {
+		return "", fmt.Errorf("invalid requirements amount: %s", requirements.Amount)
+	}
+	if percentAmount, isPercent := x402.ResolvePercentAmount(str, total); isPercent {
+		return percentAmount.String(), nil
+	}
+
+	parsed, err := s.ParsePrice(amount, x402.Network(requirements.Network))
+	if err != nil {
+		return "", err
+	}
+	if parsed.Asset != requirements.Asset {
+		return "", fmt.Errorf("split amount asset %s does not match the payment asset %s", parsed.Asset, requirements.Asset)
+	}
+	return parsed.Amount, nil
 }
 
 func (s *ExactSvmScheme) enrichRecentBlockhash(ctx context.Context, extra map[string]interface{}) {

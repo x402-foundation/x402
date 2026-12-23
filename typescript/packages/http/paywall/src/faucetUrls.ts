@@ -13,6 +13,15 @@ export const FAUCET_URLS: Record<string, string> = {
   "eip155:2201": "https://faucet.stable.xyz/faucet", // Stable Testnet
   "eip155:72344": "https://testnet.radiustech.xyz/wallet", // Radius Testnet
   "eip155:11142220": "https://faucet.circle.com/", // Celo Sepolia
+  "eip155:1328": "https://faucet.circle.com/", // Sei Testnet
+  "eip155:10143": "https://faucet.circle.com/", // Monad Testnet
+  "eip155:5042002": "https://faucet.circle.com/", // Arc Testnet
+  "eip155:11155111": "https://faucet.circle.com/", // Ethereum Sepolia
+  "eip155:11155420": "https://faucet.circle.com/", // OP Sepolia
+  "eip155:80002": "https://faucet.circle.com/", // Polygon Amoy
+  "eip155:43113": "https://faucet.circle.com/", // Avalanche Fuji
+  "eip155:4801": "https://faucet.circle.com/", // World Chain Sepolia
+  "eip155:51": "https://faucet.circle.com/", // XDC Apothem
   // SVM testnets
   "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1": "https://faucet.circle.com/",
   // AVM testnets

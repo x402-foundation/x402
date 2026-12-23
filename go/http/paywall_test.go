@@ -136,6 +136,56 @@ func TestPaywallBuilder_Build(t *testing.T) {
 	})
 }
 
+type acceptsCapturingHandler struct {
+	prefix    string
+	gotReq    types.PaymentRequirements
+	gotAccept []string
+}
+
+func (h *acceptsCapturingHandler) Supports(req types.PaymentRequirements) bool {
+	return strings.HasPrefix(req.Network, h.prefix)
+}
+
+func (h *acceptsCapturingHandler) GenerateHTML(req types.PaymentRequirements, paymentRequired types.PaymentRequired, _ *PaywallConfig) string {
+	h.gotReq = req
+	h.gotAccept = nil
+	for _, r := range paymentRequired.Accepts {
+		h.gotAccept = append(h.gotAccept, r.Network)
+	}
+	return "<captured>"
+}
+
+func TestPaywallBuilder_AcceptsOrderPassedToHandler(t *testing.T) {
+	tests := []struct {
+		name     string
+		accepts  []string
+		expected []string
+	}{
+		{"moves the selected requirement to the front", []string{"solana:mainnet", "eip155:8453"}, []string{"eip155:8453", "solana:mainnet"}},
+		{"keeps the order when the first requirement has a handler", []string{"eip155:8453", "solana:mainnet"}, []string{"eip155:8453", "solana:mainnet"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paymentRequired := makePaymentRequired(tt.accepts[0])
+			paymentRequired.Accepts = append(paymentRequired.Accepts, makePaymentRequired(tt.accepts[1]).Accepts[0])
+
+			handler := &acceptsCapturingHandler{prefix: "eip155:"}
+			NewPaywallBuilder().WithNetwork(handler).Build().GenerateHTML(paymentRequired, nil)
+
+			if handler.gotReq.Network != "eip155:8453" {
+				t.Errorf("expected requirement eip155:8453, got %q", handler.gotReq.Network)
+			}
+			if strings.Join(handler.gotAccept, ",") != strings.Join(tt.expected, ",") {
+				t.Errorf("expected accepts %v, got %v", tt.expected, handler.gotAccept)
+			}
+			if paymentRequired.Accepts[0].Network != tt.accepts[0] {
+				t.Error("expected the caller's accepts to be left unchanged")
+			}
+		})
+	}
+}
+
 func TestPaywallBuilder_WithConfig(t *testing.T) {
 	var capturedConfig *PaywallConfig
 
@@ -272,6 +322,30 @@ func TestRegisterPaywallProvider(t *testing.T) {
 			t.Error("expected built-in template with window.x402 injection")
 		}
 	})
+
+	t.Run("no provider writes the request URL as a JS string", func(t *testing.T) {
+		server := Newx402HTTPResourceServer(routes)
+		req := makePaymentRequired("eip155:8453")
+		req.Resource.URL = "https://api.example.com/weather?city=NYC&units=metric"
+
+		got := server.generatePaywallHTMLV2(req, nil, "")
+		want := `currentUrl: "https://api.example.com/weather?city=NYC\u0026units=metric"`
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %s in built-in template output", want)
+		}
+	})
+
+	t.Run("no provider passes RPCURLs to the built-in template", func(t *testing.T) {
+		server := Newx402HTTPResourceServer(routes)
+		network := "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+		config := &PaywallConfig{RPCURLs: map[string]string{network: "https://rpc.example.com"}}
+
+		got := server.generatePaywallHTMLV2(makePaymentRequired(network), config, "")
+		want := `rpcUrls: {"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp":"https://rpc.example.com"}`
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in built-in template output", want)
+		}
+	})
 }
 
 // --- injectPaywallConfig tests ---
@@ -308,11 +382,26 @@ func TestInjectPaywallConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("escapes HTML in config values", func(t *testing.T) {
+	t.Run("does not let config values close the script tag", func(t *testing.T) {
 		config := &PaywallConfig{AppName: `<script>alert("xss")</script>`}
 		got := injectPaywallConfig(template, paymentReq, config)
 		if strings.Contains(got, `<script>alert("xss")</script>`) {
-			t.Error("expected HTML-escaped appName, got raw script tag")
+			t.Error("expected escaped appName, got raw script tag")
+		}
+	})
+
+	t.Run("writes config strings as JS strings", func(t *testing.T) {
+		req := makePaymentRequired("eip155:8453")
+		req.Resource.URL = "https://api.example.com/weather?city=NYC&units=metric"
+		config := &PaywallConfig{AppName: `Tom & Jerry's "Shop"`}
+		got := injectPaywallConfig(template, req, config)
+		for _, want := range []string{
+			`currentUrl: "https://api.example.com/weather?city=NYC\u0026units=metric"`,
+			`appName: "Tom \u0026 Jerry's \"Shop\""`,
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("expected %s in output, got %q", want, got)
+			}
 		}
 	})
 
@@ -346,6 +435,26 @@ func TestInjectPaywallConfig(t *testing.T) {
 		got := injectPaywallConfig(template, paymentReq, nil)
 		if !strings.Contains(got, "faucetUrls: undefined") {
 			t.Errorf("expected faucetUrls: undefined in output, got %q", got)
+		}
+	})
+
+	t.Run("injects RPCURLs map when set", func(t *testing.T) {
+		config := &PaywallConfig{
+			RPCURLs: map[string]string{
+				"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp": "https://rpc.example.com/?key=k",
+			},
+		}
+		got := injectPaywallConfig(template, paymentReq, config)
+		want := `rpcUrls: {"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp":"https://rpc.example.com/?key=k"}`
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in output, got %q", want, got)
+		}
+	})
+
+	t.Run("emits rpcUrls: undefined when RPCURLs unset", func(t *testing.T) {
+		got := injectPaywallConfig(template, paymentReq, nil)
+		if !strings.Contains(got, "rpcUrls: undefined") {
+			t.Errorf("expected rpcUrls: undefined in output, got %q", got)
 		}
 	})
 }

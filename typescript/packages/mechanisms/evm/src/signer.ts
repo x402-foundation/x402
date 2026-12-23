@@ -72,6 +72,7 @@ export type FacilitatorEvmSigner = {
     abi: readonly unknown[];
     functionName: string;
     args?: readonly unknown[];
+    account?: `0x${string}`;
   }): Promise<unknown>;
   verifyTypedData(args: {
     address: `0x${string}`;
@@ -89,12 +90,56 @@ export type FacilitatorEvmSigner = {
     gas?: bigint;
     dataSuffix?: `0x${string}`;
   }): Promise<`0x${string}`>;
+  /**
+   * `eth_estimateGas` for `to` / `data` from `account`, with no gas price and no fee cap.
+   * A fee cap makes the node limit the gas it will try to balance / maxFeePerGas.
+   * viem's `estimateGas` fills that cap unless called with `prepare: false`.
+   *
+   * Together with `getBalance` and `estimateFeesPerGas`, this lets exact EIP-3009 settlement
+   * report a relayer gas shortfall. That check runs only when `getAddresses()` returns exactly
+   * one address: with several, the address that sent the failed broadcast is unknown.
+   */
+  estimateCallGas?(args: {
+    to: `0x${string}`;
+    data: `0x${string}`;
+    account: `0x${string}`;
+  }): Promise<bigint>;
+  /** Native balance of `address`, in wei. */
+  getBalance?(args: { address: `0x${string}` }): Promise<bigint>;
+  /**
+   * Fee the signer attaches to the next settlement transaction.
+   * A gas shortfall is priced at `maxFeePerGas`.
+   */
+  estimateFeesPerGas?(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>;
   sendTransaction(args: { to: `0x${string}`; data: `0x${string}` }): Promise<`0x${string}`>;
-  waitForTransactionReceipt(args: { hash: `0x${string}` }): Promise<{
+  waitForTransactionReceipt(args: {
+    hash: `0x${string}`;
+    /** Milliseconds to wait before giving up; set by {@link toFacilitatorEvmSigner}. */
+    timeout?: number;
+  }): Promise<{
     status: string;
     logs?: readonly Log[];
   }>;
   getCode(args: { address: `0x${string}` }): Promise<`0x${string}` | undefined>;
+  simulateCalls?(args: {
+    account: `0x${string}`;
+    calls: readonly {
+      to: `0x${string}`;
+      data?: `0x${string}`;
+      abi?: readonly unknown[];
+      functionName?: string;
+      args?: readonly unknown[];
+      gas?: bigint;
+    }[];
+  }): Promise<{
+    results: readonly {
+      status: "success" | "failure";
+      result?: unknown;
+      logs?: readonly Log[];
+      data?: `0x${string}`;
+      gasUsed?: bigint;
+    }[];
+  }>;
 };
 
 /**
@@ -171,18 +216,44 @@ export function toClientEvmSigner(
   return result;
 }
 
+type FacilitatorEvmReceiptArgs = Parameters<FacilitatorEvmSigner["waitForTransactionReceipt"]>[0];
+type FacilitatorEvmReceipt = Awaited<ReturnType<FacilitatorEvmSigner["waitForTransactionReceipt"]>>;
+
+/** viem's own `waitForTransactionReceipt` default, so wrapping is behavior-preserving. */
+const DEFAULT_CONFIRMATION_TIMEOUT_MS = 180_000;
+
 /**
  * Converts a viem client with single address to a FacilitatorEvmSigner
  * Wraps the single address in a getAddresses() function for compatibility
  *
+ * Every receipt wait the returned signer performs is bounded by `confirmationTimeoutMs`.
+ * Facilitators behind a platform request deadline (serverless functions, gateway timeouts)
+ * should set it below that deadline, so settlement reports `settlement_pending` with the
+ * broadcast hash instead of the process being killed mid-wait.
+ *
+ * The client's receipt type is preserved, so a viem client (whose receipts always carry `logs`)
+ * yields a signer that satisfies `BatchSettlementFacilitatorEvmSigner`.
+ *
  * @param client - The client to convert (must have 'address' property)
+ * @param options - Optional signer behavior
+ * @param options.confirmationTimeoutMs - Receipt-wait bound in milliseconds. Defaults to 180_000.
  * @returns FacilitatorEvmSigner with getAddresses() support
  */
-export function toFacilitatorEvmSigner(
-  client: Omit<FacilitatorEvmSigner, "getAddresses"> & { address: `0x${string}` },
-): FacilitatorEvmSigner {
+export function toFacilitatorEvmSigner<TReceipt extends FacilitatorEvmReceipt>(
+  client: Omit<FacilitatorEvmSigner, "getAddresses" | "waitForTransactionReceipt"> & {
+    address: `0x${string}`;
+    waitForTransactionReceipt(args: FacilitatorEvmReceiptArgs): Promise<TReceipt>;
+  },
+  {
+    confirmationTimeoutMs = DEFAULT_CONFIRMATION_TIMEOUT_MS,
+  }: { confirmationTimeoutMs?: number } = {},
+): Omit<FacilitatorEvmSigner, "waitForTransactionReceipt"> & {
+  waitForTransactionReceipt(args: FacilitatorEvmReceiptArgs): Promise<TReceipt>;
+} {
   return {
     ...client,
     getAddresses: () => [client.address],
+    waitForTransactionReceipt: args =>
+      client.waitForTransactionReceipt({ ...args, timeout: confirmationTimeoutMs }),
   };
 }

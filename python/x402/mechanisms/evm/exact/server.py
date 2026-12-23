@@ -3,16 +3,23 @@
 from collections.abc import Callable
 
 from ....schemas import AssetAmount, Network, PaymentRequirements, Price, SupportedKind
+from ....schemas.helpers import convert_to_token_amount, parse_money
 from ..constants import SCHEME_EXACT
+from ..default_assets import find_default_asset, get_default_asset
+from ..types import _is_uint256_string
 from ..utils import (
     get_asset_info,
-    get_network_config,
     parse_amount,
-    parse_money_to_decimal,
 )
 
 # Type alias for money parser (sync)
-MoneyParser = Callable[[float, str], AssetAmount | None]
+MoneyParser = Callable[[str | int | float, str], AssetAmount | None]
+
+
+def _require_uint256_amount(amount: str) -> None:
+    if _is_uint256_string(amount):
+        return
+    raise ValueError(f"amount must be a uint256 decimal string, got {amount!r}")
 
 
 class ExactEvmScheme:
@@ -20,14 +27,18 @@ class ExactEvmScheme:
 
     Parses prices and enhances payment requirements with EIP-712 domain info.
 
-    Note: Money/price parsing lives here, not as a standalone utility.
-    USD→atomic conversion is scheme-specific.
+    Note: parse_price orchestrates shared helpers plus scheme asset/extra.
 
     Attributes:
         scheme: The scheme identifier ("exact").
     """
 
     scheme = SCHEME_EXACT
+    default_asset_transfer_method = "eip3009"
+    payment_flows = {
+        "eip3009": {"supported": ("authorization", "upfront"), "default": "authorization"},
+        "permit2": {"supported": ("authorization", "upfront"), "default": "authorization"},
+    }
 
     def __init__(self):
         """Create ExactEvmScheme."""
@@ -37,7 +48,7 @@ class ExactEvmScheme:
         """Register custom money parser in the parser chain.
 
         Multiple parsers can be registered - tried in registration order.
-        Each parser receives decimal amount (e.g., 1.50 for $1.50).
+        Each parser receives a decimal string (e.g., "1.50" for $1.50).
         If parser returns None, next parser is tried.
         Default parser is always the final fallback.
 
@@ -49,6 +60,11 @@ class ExactEvmScheme:
         """
         self._money_parsers.append(parser)
         return self
+
+    def get_asset_decimals(self, asset: str, network: Network) -> int | None:
+        """Decimals for a known default asset, or ``None``."""
+        found = find_default_asset(asset, str(network))
+        return found["decimals"] if found is not None else None
 
     def parse_price(self, price: Price, network: Network) -> AssetAmount:
         """Parse price into asset amount.
@@ -71,29 +87,41 @@ class ExactEvmScheme:
         if isinstance(price, dict) and "amount" in price:
             if not price.get("asset"):
                 raise ValueError(f"Asset address required for AssetAmount on {network}")
-            return AssetAmount(
+            parsed = AssetAmount(
                 amount=price["amount"],
                 asset=price["asset"],
                 extra=price.get("extra", {}),
             )
+            if "." not in parsed.amount:
+                _require_uint256_amount(parsed.amount)
+            return parsed
 
         # Already an AssetAmount object
         if isinstance(price, AssetAmount):
             if not price.asset:
                 raise ValueError(f"Asset address required for AssetAmount on {network}")
+            if "." not in price.amount:
+                _require_uint256_amount(price.amount)
             return price
 
         # Parse Money to decimal
-        decimal_amount = parse_money_to_decimal(price)
+        parsed = parse_money(price)
+        decimal_amount = parsed["amount"]
+        symbol = parsed.get("symbol")
 
         # Try custom parsers (sync)
         for parser in self._money_parsers:
             result = parser(decimal_amount, str(network))
             if result is not None:
+                if "." not in result.amount:
+                    _require_uint256_amount(result.amount)
                 return result
 
-        # Default: convert to USDC
-        return self._default_money_conversion(decimal_amount, str(network))
+        # Default: convert using the network (or ticker) default asset
+        parsed = self._default_money_conversion(decimal_amount, str(network), symbol)
+        if "." not in parsed.amount:
+            _require_uint256_amount(parsed.amount)
+        return parsed
 
     def enhance_payment_requirements(
         self,
@@ -116,17 +144,9 @@ class ExactEvmScheme:
         Returns:
             Enhanced payment requirements.
         """
-        config = get_network_config(str(requirements.network))
-
         # Default asset
         if not requirements.asset:
-            default = config.get("default_asset")
-            if not default or not default.get("address"):
-                raise ValueError(
-                    f"No default stablecoin configured for network {requirements.network}; "
-                    "use register_money_parser or specify an explicit asset address"
-                )
-            requirements.asset = default["address"]
+            requirements.asset = get_default_asset(str(requirements.network))["asset"]
 
         try:
             asset_info = get_asset_info(str(requirements.network), requirements.asset)
@@ -157,13 +177,16 @@ class ExactEvmScheme:
             if "assetTransferMethod" not in requirements.extra and atm:
                 requirements.extra["assetTransferMethod"] = atm
 
+        _require_uint256_amount(requirements.amount)
         return requirements
 
-    def _default_money_conversion(self, amount: float, network: str) -> AssetAmount:
+    def _default_money_conversion(
+        self, amount: str, network: str, symbol: str | None = None
+    ) -> AssetAmount:
         """Convert decimal amount to network's default stablecoin AssetAmount.
 
         Args:
-            amount: Decimal amount (e.g., 1.50).
+            amount: Decimal amount as a string (e.g., "1.50").
             network: Network identifier.
 
         Returns:
@@ -172,16 +195,10 @@ class ExactEvmScheme:
         Raises:
             ValueError: If no default stablecoin is configured for the network.
         """
-        config = get_network_config(network)
-        asset = config.get("default_asset")
+        from ..default_assets import ExactDefaultAssetInfo
 
-        if not asset or not asset.get("address"):
-            raise ValueError(
-                f"No default stablecoin configured for network {network}; "
-                "use register_money_parser or specify an explicit AssetAmount"
-            )
-
-        token_amount = int(amount * (10 ** asset["decimals"]))
+        asset: ExactDefaultAssetInfo = get_default_asset(network, symbol)
+        token_amount = convert_to_token_amount(amount, asset["decimals"])
 
         atm = asset.get("asset_transfer_method")
         include_eip712_domain = not atm or asset.get("supports_eip2612", False)
@@ -195,6 +212,6 @@ class ExactEvmScheme:
 
         return AssetAmount(
             amount=str(token_amount),
-            asset=asset["address"],
+            asset=asset["asset"],
             extra=extra,
         )

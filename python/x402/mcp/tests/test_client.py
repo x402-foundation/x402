@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from x402.mcp import PaymentRequiredError, x402MCPClientSync
-from x402.schemas import PaymentPayload, PaymentRequired
+from x402.mcp import MCPToolCallResult, PaymentRequiredError, x402MCPClientSync
+from x402.schemas import PaymentPayload, PaymentRequired, SettleResponse
 
 
 class MockMCPClient:
@@ -29,6 +29,26 @@ class MockPaymentClient:
         self.create_payment_payload = Mock()
 
 
+def test_mcp_tool_call_result_preserves_positional_constructor():
+    content = [{"type": "text", "text": "success"}]
+    receipt = SettleResponse(success=True, transaction="0xtx", network="eip155:84532")
+    raw_result = object()
+
+    result = MCPToolCallResult(content, False, receipt, True, raw_result)
+
+    assert result.content is content
+    assert result.is_error is False
+    assert result.payment_response is receipt
+    assert result.payment_made is True
+    assert result.raw_result is raw_result
+    assert result.structured_content is None
+
+
+def test_mcp_tool_call_result_rejects_positional_structured_content():
+    with pytest.raises(TypeError):
+        MCPToolCallResult([], False, None, False, None, {})
+
+
 def test_x402_mcp_client_free_tool():
     """Test calling a free tool (no payment required)."""
     mock_mcp = MockMCPClient()
@@ -50,6 +70,26 @@ def test_x402_mcp_client_free_tool():
     assert result.payment_made is False
     assert result.is_error is False
     assert len(result.content) > 0
+    mock_payment.create_payment_payload.assert_not_called()
+
+
+def test_x402_mcp_client_forwards_structured_content_from_free_tool():
+    mock_mcp = MockMCPClient()
+    mock_payment = MockPaymentClient()
+
+    class MockMCPResult:
+        def __init__(self):
+            self.content = [{"type": "text", "text": '{"tempC":21}'}]
+            self.isError = False
+            self._meta = {}
+            self.structuredContent = {"tempC": 21}
+
+    mock_mcp.call_tool = Mock(return_value=MockMCPResult())
+
+    client = x402MCPClientSync(mock_mcp, mock_payment, auto_payment=True)
+    result = client.call_tool("weather", {})
+
+    assert result.structured_content == {"tempC": 21}
     mock_payment.create_payment_payload.assert_not_called()
 
 
@@ -109,6 +149,62 @@ def test_x402_mcp_client_payment_required_auto_payment():
     assert result.payment_response is not None
     assert result.payment_response.success is True
     assert mock_payment.create_payment_payload.called
+
+
+def test_x402_mcp_client_forwards_structured_content_from_paid_tool():
+    mock_mcp = MockMCPClient()
+    mock_payment = MockPaymentClient()
+
+    class MockMCPResultPaymentRequired:
+        def __init__(self):
+            self.content = [
+                {
+                    "type": "text",
+                    "text": '{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:84532","amount":"1000","asset":"USDC","payTo":"0xrecipient","maxTimeoutSeconds":300}]}',
+                }
+            ]
+            self.isError = True
+            self._meta = {}
+            self.structuredContent = None
+
+    class MockMCPResultSuccess:
+        def __init__(self):
+            self.content = [{"type": "text", "text": '{"tempC":21}'}]
+            self.isError = False
+            self._meta = {
+                "x402/payment-response": {
+                    "success": True,
+                    "transaction": "0xtx",
+                    "network": "eip155:84532",
+                }
+            }
+            self.structuredContent = {"tempC": 21}
+
+    mock_mcp.call_tool.side_effect = [
+        MockMCPResultPaymentRequired(),
+        MockMCPResultSuccess(),
+    ]
+
+    mock_payment.create_payment_payload.return_value = PaymentPayload(
+        x402_version=2,
+        accepted={
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "amount": "1000",
+            "asset": "USDC",
+            "pay_to": "0xrecipient",
+            "max_timeout_seconds": 300,
+        },
+        payload={"signature": "0x123"},
+    )
+
+    client = x402MCPClientSync(mock_mcp, mock_payment, auto_payment=True)
+    result = client.call_tool("paid_weather", {})
+
+    assert result.payment_response is not None
+    assert result.payment_response.success is True
+    assert result.payment_response.transaction == "0xtx"
+    assert result.structured_content == {"tempC": 21}
 
 
 def test_x402_mcp_client_payment_required_no_auto_payment():
@@ -224,6 +320,26 @@ def test_wrap_mcp_client_with_payment_from_config():
 
     assert isinstance(client, x402MCPClientSync)
     assert client.client == mock_mcp
+
+
+def test_wrap_mcp_client_with_payment_from_config_forwards_spend_controls():
+    """wrap_mcp_client_with_payment_from_config_sync must apply spend_controls."""
+    from x402.mcp import wrap_mcp_client_with_payment_from_config_sync
+
+    class MockSchemeClient:
+        scheme = "mock"
+
+    mock_mcp = MockMCPClient()
+
+    client = wrap_mcp_client_with_payment_from_config_sync(
+        mock_mcp,
+        config={
+            "schemes": [{"network": "eip155:84532", "client": MockSchemeClient()}],
+            "spend_controls": {"max_amount_per_payment": "$5"},
+        },
+    )
+
+    assert client.payment_client._spend_controls == {"max_amount_per_payment": "$5"}
 
 
 def test_x402_mcp_client_payment_client():

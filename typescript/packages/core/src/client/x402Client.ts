@@ -1,5 +1,5 @@
 import { x402Version } from "..";
-import { SchemeNetworkClient } from "../types/mechanisms";
+import { DefaultAsset, SchemeNetworkClient } from "../types/mechanisms";
 import { PaymentPayload, PaymentRequirements } from "../types/payments";
 import {
   Money,
@@ -13,10 +13,8 @@ import {
   convertToTokenAmount,
   deepEqual,
   findByNetworkAndScheme,
-  findSchemesByNetwork,
   networkMatchesPattern,
-  numberToDecimalString,
-  parseMoneyString,
+  parseMoney,
   toComparableArray,
 } from "../utils";
 
@@ -24,6 +22,7 @@ import {
  * Client Hook Context Interfaces
  */
 
+/** Context shared by all creation hooks for one createPaymentPayload call. */
 export interface PaymentCreationContext {
   paymentRequired: PaymentRequired;
   selectedRequirements: PaymentRequirements;
@@ -35,6 +34,7 @@ export interface PaymentCreatedContext extends PaymentCreationContext {
 
 export interface PaymentCreationFailureContext extends PaymentCreationContext {
   error: Error;
+  paymentPayload?: PaymentPayload;
 }
 
 /**
@@ -63,6 +63,8 @@ export type OnPaymentCreationFailureHook = (
 export interface PaymentResponseContext {
   paymentPayload: PaymentPayload;
   requirements: PaymentRequirements;
+  /** Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP `!isError`). */
+  delivered?: boolean;
   settleResponse?: SettleResponse;
   paymentRequired?: PaymentRequired;
   error?: Error;
@@ -164,7 +166,7 @@ export interface SpendControlAsset {
   network: Network;
   /** On-chain asset id, or a default-asset symbol (e.g. `"PYUSD"`). */
   asset: string;
-  /** Optional atomic per-payment cap. Omit to allow uncapped. */
+  /** Optional integer atomic per-payment cap (e.g. `"2000000"`), not `"$1"`. Omit to allow uncapped. */
   maxAmountPerPayment?: string;
 }
 
@@ -188,9 +190,83 @@ export interface SpendControls {
    * Opt-in non-default assets.
    * - omit: default assets only
    * - `true`: allow any asset (USD cap still applies to defaults)
-   * - list: defaults plus listed entries; optional atomic `maxAmountPerPayment` per entry
+   * - list: defaults plus listed entries; optional integer atomic `maxAmountPerPayment` per entry
    */
   allowedAssets?: true | SpendControlAsset[];
+}
+
+/**
+ * Returns whether `amount` is an integer atomic string.
+ *
+ * @param amount - Amount to test
+ * @returns True when the value is all digits
+ */
+function isAtomicAmount(amount: string): boolean {
+  return /^\d+$/.test(amount);
+}
+
+/**
+ * Finds the matching `allowedAssets` entry for a requirement.
+ *
+ * @param controls - Active spend controls
+ * @param requirement - Payment requirement
+ * @param defaultAsset - Default-asset lookup result
+ * @returns Matching entry, if any
+ */
+function findSpendControlAssetEntry(
+  controls: SpendControls,
+  requirement: PaymentRequirements,
+  defaultAsset: DefaultAsset | undefined,
+): SpendControlAsset | undefined {
+  if (controls.allowedAssets === true) {
+    return undefined;
+  }
+  return controls.allowedAssets?.find(entry => {
+    if (!networkMatchesPattern(entry.network, requirement.network)) {
+      return false;
+    }
+    if (entry.asset.toLowerCase() === requirement.asset.toLowerCase()) {
+      return true;
+    }
+    return (
+      defaultAsset != null && defaultAsset.symbol.toLowerCase() === entry.asset.toLowerCase()
+    );
+  });
+}
+
+/**
+ * Resolves the atomic spend cap for filtering and payload context.
+ *
+ * @param controls - Client spend controls
+ * @param requirement - Payment requirement
+ * @param defaultAsset - Default-asset lookup result
+ * @returns Atomic cap, or undefined when uncapped
+ */
+function resolveAtomicSpendCap(
+  controls: SpendControls | false,
+  requirement: PaymentRequirements,
+  defaultAsset: DefaultAsset | undefined,
+): string | undefined {
+  if (controls === false) {
+    return undefined;
+  }
+
+  const assetEntry = findSpendControlAssetEntry(controls, requirement, defaultAsset);
+  if (assetEntry?.maxAmountPerPayment != null) {
+    if (!isAtomicAmount(assetEntry.maxAmountPerPayment)) {
+      throw new Error(
+        `spendControls.allowedAssets[].maxAmountPerPayment must be an integer atomic amount, not a dollar value; got ${JSON.stringify(assetEntry.maxAmountPerPayment)}`,
+      );
+    }
+    return assetEntry.maxAmountPerPayment;
+  }
+
+  if (!defaultAsset || controls.maxAmountPerPayment === false) {
+    return undefined;
+  }
+
+  const usdLimit = controls.maxAmountPerPayment ?? DEFAULT_MAX_AMOUNT_PER_PAYMENT;
+  return convertToTokenAmount(parseMoney(usdLimit).amount, defaultAsset.decimals);
 }
 
 /**
@@ -405,8 +481,8 @@ export class x402Client {
   }
 
   /**
-   * Register a hook to execute when payment payload creation fails.
-   * Can recover from failure by returning { recovered: true, payload: PaymentPayload }
+   * Register a hook for payment payload creation failure.
+   * Recovery is ignored when a before hook aborts or throws. Those runs only notify hooks.
    *
    * @param hook - The hook function to register
    * @returns The x402Client instance for chaining
@@ -475,20 +551,23 @@ export class x402Client {
       paymentRequired,
       selectedRequirements: requirements,
     };
+    let beforeHooksCompleted = false;
 
-    for (const hook of this.getLabeledHooks(
-      "beforePaymentCreation",
-      paymentRequired.x402Version,
-      requirements,
-      paymentRequired.extensions,
-    )) {
-      const result = await hook(context);
-      if (result && "abort" in result && result.abort) {
-        throw new Error(`Payment creation aborted: ${result.reason}`);
-      }
-    }
-
+    let createdPayload: PaymentPayload | undefined;
     try {
+      for (const hook of this.getLabeledHooks(
+        "beforePaymentCreation",
+        paymentRequired.x402Version,
+        requirements,
+        paymentRequired.extensions,
+      )) {
+        const result = await hook(context);
+        if (result && "abort" in result && result.abort) {
+          throw new Error(`Payment creation aborted: ${result.reason}`);
+        }
+      }
+      beforeHooksCompleted = true;
+
       const schemeNetworkClient = findByNetworkAndScheme(clientSchemesByNetwork, requirements.scheme, requirements.network);
       if (!schemeNetworkClient) {
         throw new Error(`No client registered for scheme: ${requirements.scheme} and network: ${requirements.network}`);
@@ -497,7 +576,14 @@ export class x402Client {
       const partialPayload = await schemeNetworkClient.createPaymentPayload(
         paymentRequired.x402Version,
         requirements,
-        { extensions: paymentRequired.extensions },
+        {
+          extensions: paymentRequired.extensions,
+          maxAmountPerPayment: resolveAtomicSpendCap(
+            this.spendControls,
+            requirements,
+            schemeNetworkClient.findDefaultAsset?.(requirements.asset, requirements.network),
+          ),
+        },
       );
 
       let paymentPayload: PaymentPayload;
@@ -519,14 +605,15 @@ export class x402Client {
           accepted: requirements,
         };
       }
+      createdPayload = paymentPayload;
 
       // Enrich payload via registered client extensions (for non-scheme extensions)
       paymentPayload = await this.enrichPaymentPayloadWithExtensions(paymentPayload, paymentRequired);
+      createdPayload = paymentPayload;
 
-      const createdContext: PaymentCreatedContext = {
-        ...context,
+      const createdContext: PaymentCreatedContext = Object.assign(context, {
         paymentPayload,
-      };
+      });
 
       for (const hook of this.getLabeledHooks(
         "afterPaymentCreation",
@@ -539,10 +626,10 @@ export class x402Client {
 
       return paymentPayload;
     } catch (error) {
-      const failureContext: PaymentCreationFailureContext = {
-        ...context,
+      const failureContext: PaymentCreationFailureContext = Object.assign(context, {
         error: error as Error,
-      };
+        ...(createdPayload ? { paymentPayload: createdPayload } : {}),
+      });
 
       for (const hook of this.getLabeledHooks(
         "onPaymentCreationFailure",
@@ -550,9 +637,14 @@ export class x402Client {
         requirements,
         paymentRequired.extensions,
       )) {
-        const result = await hook(failureContext);
-        if (result && "recovered" in result && result.recovered) {
-          return result.payload;
+        try {
+          const result = await hook(failureContext);
+          if (beforeHooksCompleted && result && "recovered" in result && result.recovered) {
+            return result.payload;
+          }
+        } catch (hookError) {
+          // A rejected before hook remains rejected, and later hooks can still clean up.
+          if (beforeHooksCompleted) throw hookError;
         }
       }
 
@@ -685,10 +777,11 @@ export class x402Client {
    * Selection process:
    * 1. Filter by registered schemes (network + scheme support)
    * 2. Drop accepts with unrecognized `extra.paymentFlow`
-   * 3. Enforce spend controls (allowlist, per-asset caps, USD cap on default assets)
-   * 4. Apply all registered policies in order
-   * 5. Prefer authorization (omit or explicit) over upfront/escrow when both remain
-   * 6. Use selector to choose final requirement
+   * 3. Drop accepts whose `asset` is not a non-empty string
+   * 4. Enforce spend controls (allowlist, per-asset caps, USD cap on default assets)
+   * 5. Apply all registered policies in order
+   * 6. Prefer authorization (omit or explicit) over upfront/escrow when both remain
+   * 7. Use selector to choose final requirement
    *
    * @param x402Version - The x402 protocol version
    * @param paymentRequirements - Array of available payment requirements
@@ -702,12 +795,7 @@ export class x402Client {
 
     // Step 1: Filter by registered schemes
     const supportedPaymentRequirements = paymentRequirements.filter(requirement => {
-      let clientSchemes = findSchemesByNetwork(clientSchemesByNetwork, requirement.network);
-      if (!clientSchemes) {
-        return false;
-      }
-
-      return clientSchemes.has(requirement.scheme);
+      return !!findByNetworkAndScheme(clientSchemesByNetwork, requirement.scheme, requirement.network);
     })
 
     if (supportedPaymentRequirements.length === 0) {
@@ -736,14 +824,24 @@ export class x402Client {
       );
     }
 
-    // Step 3: Enforce spend controls
+    // Step 3: Drop accepts whose asset is not a non-empty string
+    const assetRequirements = recognizedFlowRequirements.filter(
+      requirement => typeof requirement.asset === "string" && requirement.asset.length > 0,
+    );
+    if (assetRequirements.length === 0) {
+      throw new Error(
+        `Payment requirement is missing asset for x402 version: ${x402Version}`,
+      );
+    }
+
+    // Step 4: Enforce spend controls
     let filteredRequirements = this.applySpendControls(
       x402Version,
-      recognizedFlowRequirements,
+      assetRequirements,
       clientSchemesByNetwork,
     );
 
-    // Step 4: Apply all policies in order
+    // Step 5: Apply all policies in order
     for (const policy of this.policies) {
       filteredRequirements = policy(x402Version, filteredRequirements);
 
@@ -752,7 +850,7 @@ export class x402Client {
       }
     }
 
-    // Step 5: Prefer authorization when both post- and pre-handler flows remain
+    // Step 6: Prefer authorization when both post- and pre-handler flows remain
     const authorizationAccepts = filteredRequirements.filter(
       requirement =>
         requirement.extra?.paymentFlow == null ||
@@ -762,7 +860,7 @@ export class x402Client {
       filteredRequirements = authorizationAccepts;
     }
 
-    // Step 6: Use selector to choose final requirement
+    // Step 7: Use selector to choose final requirement
     return this.paymentRequirementsSelector(x402Version, filteredRequirements);
   }
 
@@ -789,8 +887,6 @@ export class x402Client {
       x402Version === 1
         ? (requirement as unknown as PaymentRequirementsV1).maxAmountRequired
         : requirement.amount;
-    const isAtomicAmount = (amount: string) => /^\d+$/.test(amount);
-    const amountOf = (requirement: PaymentRequirements) => BigInt(rawAmountOf(requirement));
     const schemeFor = (requirement: PaymentRequirements) =>
       findByNetworkAndScheme(
         clientSchemesByNetwork,
@@ -799,27 +895,9 @@ export class x402Client {
       );
     const defaultAssetFor = (requirement: PaymentRequirements) =>
       schemeFor(requirement)?.findDefaultAsset?.(requirement.asset, requirement.network);
-    const matchesAssetEntry = (
-      entry: SpendControlAsset,
-      requirement: PaymentRequirements,
-    ) => {
-      if (!networkMatchesPattern(entry.network, requirement.network)) {
-        return false;
-      }
-      if (entry.asset.toLowerCase() === requirement.asset.toLowerCase()) {
-        return true;
-      }
-      const defaultAsset = defaultAssetFor(requirement);
-      return (
-        defaultAsset != null &&
-        defaultAsset.symbol.toLowerCase() === entry.asset.toLowerCase()
-      );
-    };
-    const assetEntries =
-      controls.allowedAssets === true ? undefined : controls.allowedAssets;
-    const allowAnyAsset = controls.allowedAssets === true;
     const findAssetEntry = (requirement: PaymentRequirements) =>
-      assetEntries?.find(entry => matchesAssetEntry(entry, requirement));
+      findSpendControlAssetEntry(controls, requirement, defaultAssetFor(requirement));
+    const allowAnyAsset = controls.allowedAssets === true;
 
     let filtered = allowAnyAsset
       ? requirements
@@ -847,46 +925,38 @@ export class x402Client {
     let rejectedUsdSymbol: string | undefined;
 
     filtered = filtered.filter(requirement => {
-      const assetEntry = findAssetEntry(requirement);
-      if (assetEntry?.maxAmountPerPayment != null) {
-        const ok = amountOf(requirement) <= BigInt(assetEntry.maxAmountPerPayment);
-        if (!ok) rejectedByAssetCap = true;
-        return ok;
-      }
-
       const defaultAsset = defaultAssetFor(requirement);
-      if (!defaultAsset) {
-        // Opt-in non-default asset without a per-entry cap: uncapped.
-        return true;
-      }
-
-      if (usdLimit === false) {
+      const assetEntry = findSpendControlAssetEntry(controls, requirement, defaultAsset);
+      const cap = resolveAtomicSpendCap(controls, requirement, defaultAsset);
+      if (cap === undefined) {
         return true;
       }
 
       const rawAmount = rawAmountOf(requirement);
       if (!isAtomicAmount(rawAmount)) {
+        if (assetEntry?.maxAmountPerPayment != null) {
+          rejectedByAssetCap = true;
+          return false;
+        }
         // Decimal ledger value (e.g. XRPL IOU "0.01") — 1:1 USD vs the Money cap.
+        if (usdLimit === false) {
+          return true;
+        }
         const valueScaled = BigInt(convertToTokenAmount(rawAmount, 18));
-        const capScaled = BigInt(
-          convertToTokenAmount(
-            numberToDecimalString(parseMoneyString(String(usdLimit))),
-            18,
-          ),
-        );
+        const capScaled = BigInt(convertToTokenAmount(parseMoney(usdLimit).amount, 18));
         const ok = valueScaled <= capScaled;
-        if (!ok) rejectedUsdSymbol = defaultAsset.symbol;
+        if (!ok) rejectedUsdSymbol = defaultAsset?.symbol;
         return ok;
       }
 
-      const maxAtomic = BigInt(
-        convertToTokenAmount(
-          numberToDecimalString(parseMoneyString(String(usdLimit))),
-          defaultAsset.decimals,
-        ),
-      );
-      const ok = amountOf(requirement) <= maxAtomic;
-      if (!ok) rejectedUsdSymbol = defaultAsset.symbol;
+      const ok = BigInt(rawAmount) <= BigInt(cap);
+      if (!ok) {
+        if (assetEntry?.maxAmountPerPayment != null) {
+          rejectedByAssetCap = true;
+        } else {
+          rejectedUsdSymbol = defaultAsset?.symbol;
+        }
+      }
       return ok;
     });
 

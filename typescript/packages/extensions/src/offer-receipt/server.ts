@@ -74,39 +74,59 @@ const OFFER_SCHEMA = {
   required: ["offers"],
 };
 
-/**
- * JSON Schema for receipt extension data (§6.5)
- */
-const RECEIPT_SCHEMA = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  type: "object",
-  properties: {
-    receipt: {
-      type: "object",
-      properties: {
-        format: { type: "string" },
-        payload: {
-          type: "object",
-          properties: {
-            version: { type: "integer" },
-            network: { type: "string" },
-            resourceUrl: { type: "string" },
-            payer: { type: "string" },
-            issuedAt: { type: "integer" },
-            transaction: { type: "string" },
-            responseHash: { type: "string" },
-            responseHashAlg: { type: "string" },
-            responseHashEncoding: { type: "string", enum: ["raw", "jcs", ""] },
-          },
-          required: ["version", "network", "resourceUrl", "payer", "issuedAt"],
-        },
-        signature: { type: "string" },
-      },
-      required: ["format", "signature"],
-    },
-  },
-  required: ["receipt"],
+const DELIVERY_FIELDS = {
+  contentHash: { type: "string", pattern: "^0x[0-9a-f]{64}$" },
+  contentHashAlg: { const: "sha256" },
+  contentHashEncoding: { enum: ["raw", "jcs"] },
+  requestHash: { type: "string", pattern: "^(0x[0-9a-f]{64})?$" },
+  amount: { type: "string", pattern: "^(0|[1-9][0-9]*)?$" },
 };
+
+/**
+ * Only v2 EIP-712 receipts expose binding fields outside the signature.
+ *
+ * @param receipt - Receipt included in the settlement response
+ * @returns JSON schema for its envelope (§6.5)
+ */
+function receiptSchema(receipt: SignedReceipt) {
+  const bindings =
+    receipt.format === "eip712" && receipt.payload.version === 2 ? DELIVERY_FIELDS : {};
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      receipt: {
+        type: "object",
+        properties: {
+          format: { type: "string" },
+          payload: {
+            type: "object",
+            properties: {
+              version: { type: "integer" },
+              network: { type: "string" },
+              resourceUrl: { type: "string" },
+              payer: { type: "string" },
+              issuedAt: { type: "integer" },
+              transaction: { type: "string" },
+              ...bindings,
+            },
+            required: [
+              "version",
+              "network",
+              "resourceUrl",
+              "payer",
+              "issuedAt",
+              ...Object.keys(bindings),
+            ],
+          },
+          signature: { type: "string" },
+        },
+        required: ["format", "signature"],
+      },
+    },
+    required: ["receipt"],
+  };
+}
 
 // ============================================================================
 // Extension Factory
@@ -136,6 +156,44 @@ function requirementsToOfferInput(
   };
 }
 
+interface ToolTransport {
+  toolName: string;
+  resourceUrl: string;
+  result?: { content: unknown[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+}
+
+/**
+ * Select only the delivered fields. The top-level MCP metadata includes the receipt.
+ *
+ * @param transport - Server-side HTTP or MCP context
+ * @returns Response to bind, if the transport provided a usable body
+ */
+function deliveryInput(
+  transport: HTTPTransportContext | ToolTransport,
+): ResponseDigestInput | undefined {
+  if ("toolName" in transport) {
+    const result = transport.result;
+    if (!result || result.isError || !Array.isArray(result.content)) return;
+    const { content, structuredContent, isError } = result;
+    return {
+      encoding: "jcs",
+      body: {
+        content,
+        ...(structuredContent !== undefined && { structuredContent }),
+        ...(isError !== undefined && { isError }),
+      },
+    };
+  }
+  if (transport.responseBody === undefined) return;
+  const encoded = Object.entries(transport.responseHeaders ?? {}).some(
+    ([name, value]) =>
+      name.toLowerCase() === "content-encoding" &&
+      value.trim() !== "" &&
+      value.trim().toLowerCase() !== "identity",
+  );
+  if (!encoded) return { body: transport.responseBody, encoding: "raw" };
+}
+
 /**
  * Creates an offer-receipt extension for use with x402ResourceServer.
  *
@@ -144,9 +202,13 @@ function requirementsToOfferInput(
  * 2. Add signed receipts to settlement responses after successful payment
  *
  * @param issuer - The issuer to use for creating and signing offers and receipts
+ * @param getRawRequestBody - Optional accessor for original HTTP bytes captured before parsing
  * @returns ResourceServerExtension that can be registered with x402ResourceServer
  */
-export function createOfferReceiptExtension(issuer: OfferReceiptIssuer): ResourceServerExtension {
+export function createOfferReceiptExtension(
+  issuer: OfferReceiptIssuer,
+  getRawRequestBody?: (request: HTTPTransportContext["request"]) => Uint8Array | undefined,
+): ResourceServerExtension {
   return {
     key: OFFER_RECEIPT,
 
@@ -225,39 +287,32 @@ export function createOfferReceiptExtension(issuer: OfferReceiptIssuer): Resourc
       }
       const transaction = context.result.transaction;
 
-      // Get resource URL from transport context
-      const resourceUrl = (
-        context.transportContext as HTTPTransportContext
-      )?.request?.adapter?.getUrl?.();
-
+      const transport = context.transportContext as
+        | HTTPTransportContext
+        | ToolTransport
+        | undefined;
+      if (!transport) return undefined;
+      const isTool = "toolName" in transport;
+      const includeDigest = config?.includeResponseDigest === true;
+      const resourceUrl = isTool ? transport.resourceUrl : transport.request?.adapter?.getUrl?.();
       if (!resourceUrl) {
         console.warn("[offer-receipt] No resource URL available for signing receipt");
         return undefined;
       }
 
-      // Determine whether to include transaction hash (default: false for privacy)
       const includeTxHash = config?.includeTxHash === true;
-
-      // Determine whether to bind a hash of the delivered response body (default:
-      // false). When enabled and a body is available on the transport context, the
-      // receipt is upgraded to a proof-of-delivery receipt (§5.6). If no body is
-      // available, a payment-only receipt is issued instead of failing.
-      const includeResponseDigest = config?.includeResponseDigest === true;
-      const transport = context.transportContext as HTTPTransportContext | undefined;
-      const encoded = Object.entries(transport?.responseHeaders ?? {}).some(
-        ([name, value]) =>
-          name.toLowerCase() === "content-encoding" &&
-          value.trim() !== "" &&
-          value.trim().toLowerCase() !== "identity",
-      );
-      // Compressed bodies are not identity bytes; keep a v1 receipt in that case.
-      const responseBody = includeResponseDigest && !encoded ? transport?.responseBody : undefined;
-      const response: ResponseDigestInput | undefined =
-        responseBody !== undefined
-          ? { body: new Uint8Array(responseBody), encoding: "raw" }
-          : undefined;
-
       try {
+        const response =
+          includeDigest && context.phase === "after-handler" ? deliveryInput(transport) : undefined;
+        if (isTool && !response) return undefined;
+        if (response && !isTool && getRawRequestBody) {
+          response.requestBody = getRawRequestBody(transport.request);
+        }
+        if (response && config?.includeAmount === true) {
+          response.amount =
+            context.result.amount ??
+            (context.requirements.scheme === "exact" ? context.requirements.amount : undefined);
+        }
         const signedReceipt: SignedReceipt = await issuer.issueReceipt(
           resourceUrl,
           payer,
@@ -270,7 +325,7 @@ export function createOfferReceiptExtension(issuer: OfferReceiptIssuer): Resourc
           info: {
             receipt: signedReceipt,
           },
-          schema: RECEIPT_SCHEMA,
+          schema: receiptSchema(signedReceipt),
         };
       } catch (error) {
         console.error("[offer-receipt] Failed to sign receipt:", error);
@@ -295,6 +350,7 @@ export function declareOfferReceiptExtension(
     [OFFER_RECEIPT]: {
       includeTxHash: config?.includeTxHash,
       includeResponseDigest: config?.includeResponseDigest,
+      includeAmount: config?.includeAmount,
       offerValiditySeconds: config?.offerValiditySeconds,
     },
   };

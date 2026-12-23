@@ -38,25 +38,23 @@ Both artifacts use the same top-level structure, differing only in their payload
 
 Both `offer` and `receipt` objects MUST have the following structure:
 
-| Field         | Type    | Required     | Description                                 |
-| ------------- | ------- | ------------ | ------------------------------------------- |
-| `format`      | string  | Yes          | `"eip712"` or `"jws"`                       |
-| `payload`     | object  | EIP-712 only | The canonical payload fields (omit for JWS) |
-| `signature`   | string  | Yes          | The signature (format-specific encoding)    |
-| `acceptIndex` | integer | No           | Index into `accepts[]` (offers only)        |
+| Field        | Type    | Required     | Description                                              |
+| ------------ | ------- | ------------ | -------------------------------------------------------- |
+| `format`     | string  | Yes          | `"eip712"` or `"jws"`                                    |
+| `payload`    | object  | EIP-712 only | The canonical payload fields (omit for JWS)              |
+| `signature`  | string  | Yes          | The signature (format-specific encoding)                 |
+| `acceptIndex`| integer | No           | Index into `accepts[]` (offers only)                     |
 
 See §4.1.1 for `acceptIndex` usage and verification requirements.
 
 **3.1.1 Format-Specific Rules**
 
 **When `format = "eip712"`:**
-
 - `payload` is REQUIRED and contains the canonical payload fields
 - `signature` is a hex-encoded ECDSA signature (`0x`-prefixed, 65 bytes: r+s+v)
 - `network` MUST be `eip155:<chainId>` and `payTo` MUST be a valid EVM address
 
 **When `format = "jws"`:**
-
 - `payload` MUST be omitted (the JWS compact string already contains the payload)
 - `signature` is a JWS Compact Serialization string (`header.payload.signature`)
 
@@ -69,22 +67,20 @@ All EIP-712 signatures in this extension use the following domain structure:
 ```javascript
 {
   name: "<artifact-specific name>",
-  version: "1",
+  version: "<schema version>",
   chainId: 1
 }
 ```
 
 Where `name` is:
-
 - `"x402 offer"` for signed offers
 - `"x402 receipt"` for receipts
 
 The `chainId` is hardcoded to `1` (Ethereum mainnet) for all EIP-712 signatures in this extension. This is intentional: EIP-712 is used here purely as an off-chain signing format, not for on-chain transaction submission. The payment network is already identified by the `network` field in the payload. Using a constant `chainId` ensures EIP-712 signing works uniformly regardless of the payment network (including non-EVM networks like Solana).
 
 > **Versioning note:** EIP-712 artifacts have two distinct version fields:
->
-> - **Domain `version`** (string `"1"`): Indicates the EIP-712 schema version. Changing the canonical `types` or `primaryType` requires bumping this version.
-> - **Payload `version`** (integer `1`): Indicates the offer/receipt semantic version. This field is part of the signed payload and travels with the artifact for use outside x402.
+> - **Domain `version`** MUST be `"1"` for offers and v1 receipts, and `"2"` for v2 receipts. Changing the canonical `types` or `primaryType` requires bumping this version.
+> - **Payload `version`** (integer `1` or `2`): Indicates the offer/receipt semantic version. This field is part of the signed payload and travels with the artifact for use outside x402.
 
 **3.2.1 EIP-712 Schema Is Normative and Not Transmitted**
 
@@ -101,12 +97,14 @@ For `format = "eip712"`, the signing digest is computed using the EIP-712 domain
 
 **3.3 JWS Header Requirements**
 
-For JWS format, the header MUST include:
+For JWS format, the header MUST include `alg` and `kid`, and MAY include `jwk`:
 
-| Field | Type   | Required | Description                                 |
-| ----- | ------ | -------- | ------------------------------------------- |
-| `alg` | string | Yes      | Signing algorithm (e.g., `ES256K`, `EdDSA`) |
-| `kid` | string | Yes      | Key identifier (DID URL) for key lookup     |
+| Field | Type   | Required | Description                                                                                   |
+| ----- | ------ | -------- | --------------------------------------------------------------------------------------------- |
+| `alg` | string | Yes      | Signing algorithm (e.g., `ES256K`, `EdDSA`)                                                   |
+| `kid` | string | Yes      | Key identifier (DID URL) for key lookup                                                       |
+| `jwk` | object | No       | Public key matching `kid`, per [RFC 7515 §4.1.3](https://www.rfc-editor.org/rfc/rfc7515#section-4.1.3). Key material only; see §4.5.1 |
+
 
 **4. Signed Offer**
 
@@ -131,7 +129,6 @@ Servers SHOULD include `acceptIndex` as an unsigned convenience field to help cl
 **Within the x402 session (clients):**
 
 When `acceptIndex` is present, clients SHOULD:
-
 - Check that `acceptIndex` is in-range for the `accepts[]` array
 - Validate that `accepts[acceptIndex]` terms match the signed payload fields (`network`, `asset`, `payTo`, `amount`, etc.)
 
@@ -222,7 +219,6 @@ For the optional `validUntil` field, implementations MUST set unused fields to `
 **4.5 Offer Verification**
 
 **For EIP-712:**
-
 1. Extract `offer.payload` and `offer.signature`
 2. Check `payload.version` to select the appropriate EIP-712 types (currently only version `1` is defined; see §4.3)
 3. Construct the EIP-712 typed data hash using the domain (`name: "x402 offer"`, `version: "1"`, `chainId: 1`) and the types for the payload version. The `offer.payload` object MUST be used exactly as transmitted; verifiers MUST NOT reconstruct or infer payload fields from surrounding x402 context.
@@ -230,11 +226,10 @@ For the optional `validUntil` field, implementations MUST set unused fields to `
 5. Confirm the signer is authorized to sign for the service identified by `payload.resourceUrl` (see §4.5.1)
 
 **For JWS:**
-
 1. Parse the JWS compact string from `offer.signature`
 2. Extract `kid` from the JWS header; extract the payload by base64url-decoding the JWS payload component
 3. Check the payload's `version` to determine how to interpret the remaining fields (currently only version `1` is defined)
-4. Resolve `kid` to a public key
+4. Obtain the public key: if `jwk` is present in the header, the verifier MAY use it instead of resolving `kid`; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ. Two keys match when, after the resolved key is expressed as a JWK, both have the same JWK thumbprint per [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
 5. Verify the JWS signature over the complete payload
 6. Confirm the key is authorized to sign for the service identified by the payload's `resourceUrl` (see §4.5.1)
 
@@ -251,6 +246,8 @@ Verifiers MUST confirm that the signing key is authorized to act on behalf of th
 - **DNS TXT records**: The service publishes a TXT record at `_controllers.<domain>` binding the signing key to the service domain. The TXT value begins with a version prefix followed by one or more controller identifiers in DID format, separated by semicolons: `v=1;controller=did:pkh:eip155:1:<address>;controller=did:jwk:<base64url-encoded-public-jwk>`. Multiple `controller` values indicate co-controllers. The domain holder SHOULD enable DNSSEC, and verifiers SHOULD validate DNSSEC when available.
 - **External key registry**: An external system (e.g., on-chain attestations, transparency logs, or other key binding mechanisms) maps the signing key or `kid` to the service identity. See the [x402 Offer & Receipt documentation](https://x402.org/extensions/offer-receipt#signer-authorization-approaches) for a comparison of approaches.
 
+A `jwk` in the header supplies key material and nothing else: it is carried by the artifact it verifies, so it demonstrates possession of the signing key and never that the key was authorized to sign for `resourceUrl`. Authorization is established only by a source outside the artifact, as above. When the verification key was taken from `jwk` and `kid` was not resolved, the lookup MUST be made for the key itself (for example by its [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) thumbprint), never for the `kid` value alone.
+
 Mutable authorization sources (DID documents, DNS records) reflect current state only. Applications that verify offers or receipts after key rotation SHOULD preserve or reference temporally immutable authorization evidence (e.g., on-chain attestations, transparency logs) to confirm the key was authorized at issuance time.
 
 **4.6 Offer Expiration**
@@ -263,9 +260,10 @@ now > validUntil
 
 This allows servers to limit how long they commit to specific pricing or terms. Clients SHOULD check expiration before paying to avoid rejected payments, but the enforcement decision rests with the resource server.
 
+
 **5. Receipt**
 
-A receipt is a signed statement returned by the resource server **only on success**, confirming that payment was received and service was delivered.
+A receipt is a signed statement returned by the resource server **only on success**, attesting to the issuer's view of payment and service delivery.
 
 **5.1 Placement**
 
@@ -277,7 +275,7 @@ extensions["offer-receipt"].info.receipt
 
 This placement is the same for both x402 v1 and v2.
 
-See §6.2 and §6.3 for complete examples.
+See §§6.5–6.8 for complete examples.
 
 **5.2 Receipt Payload Fields**
 
@@ -285,7 +283,7 @@ The canonical receipt payload contains the following fields:
 
 | Field         | Type   | Required | Description                                                        |
 | ------------- | ------ | -------- | ------------------------------------------------------------------ |
-| `version`     | number | Yes      | Receipt payload schema version (currently `1`)                     |
+| `version`     | number | Yes      | Receipt payload schema version (`1` or `2`)                        |
 | `network`     | string | Yes      | Blockchain network identifier (CAIP-2 format, e.g., "eip155:8453") |
 | `resourceUrl` | string | Yes      | The paid resource URL                                              |
 | `payer`       | string | Yes      | Payer identifier (commonly a wallet address)                       |
@@ -296,19 +294,21 @@ The receipt is **privacy-minimal** by default and intentionally omits transactio
 
 **Note**: Servers MUST convert v1 network identifiers (e.g., "base-sepolia") to CAIP-2 format (e.g., "eip155:84532") in the receipt payload.
 
-**5.2.1 Version 2: Delivery-Binding Fields**
+**5.2.1 Optional content binding**
 
-A `version 1` receipt records the issuer's payment attestation for a `resourceUrl`; it does not bind response content. A `version 2` receipt adds an optional hash of the response body (see §5.6). Servers signal a version-2 receipt by setting `version` to `2` and populating the fields below.
+Servers MAY issue a v2 receipt to bind their statement to a specific response. A v1 receipt MUST NOT carry any of these fields. A v2 receipt MUST include the first three together. The two optional fields are independent.
 
-| Field                  | Type   | Required | Description                                                                                 |
-| ---------------------- | ------ | -------- | ------------------------------------------------------------------------------------------- |
-| `responseHash`         | string | v2 only  | `0x`-prefixed hash of the delivered response body                                           |
-| `responseHashAlg`      | string | v2 only  | Hash algorithm for `responseHash` (currently `"sha256"`)                                    |
-| `responseHashEncoding` | string | v2 only  | What the hash was computed over: `"raw"` (exact bytes) or `"jcs"` (RFC 8785 canonical form) |
+| Field                 | Type   | Required | Meaning |
+| --------------------- | ------ | -------- | ------- |
+| `contentHash`         | string | Yes      | Digest of the response defined in §5.6 |
+| `contentHashAlg`      | string | Yes      | `"sha256"` for both digests |
+| `contentHashEncoding` | string | Yes      | `"raw"` or `"jcs"` (§5.6) |
+| `requestHash`         | string | No       | Digest of the original request body (§5.6) |
+| `amount`              | string | No       | Actual settled amount in atomic units as an unsigned decimal integer without leading zeros, except `"0"` |
 
-Version-1 receipts are unchanged. Version-2 EIP-712 receipts require the version-2 schema; ignoring the added fields does not verify their signature. Empty string in any of the three fields means "not bound".
+Digests MUST be `0x` followed by 64 lowercase hexadecimal digits. JWS issuers MUST omit unused optional fields. EIP-712 issuers MUST encode them as `""`. Issuers SHOULD omit request and amount bindings by default. Digests of predictable inputs can disclose information through guessing.
 
-**5.3 EIP-712 Types for Receipt (Normative Schema)**
+**5.3 EIP-712 Types for Receipt Version 1 (Normative Schema)**
 
 The following `types` and `primaryType` are the canonical EIP-712 schema for receipts. Per §3.2.1, these definitions are used for signing and verification but MUST NOT be transmitted on the wire.
 
@@ -335,35 +335,19 @@ The following `types` and `primaryType` are the canonical EIP-712 schema for rec
 
 For the optional `transaction` field, implementations MUST set unused fields to empty string `""`. This rule applies only to EIP-712 signing, where fixed schemas require all fields to be present. Verifiers MUST treat empty-string optional fields as equivalent to absence.
 
-**5.3.1 EIP-712 Types for Receipt Version 2 (Normative Schema)**
+**5.3.1 EIP-712 Types for Receipt Version 2**
 
-When `payload.version` is `2`, verifiers MUST use the following types (the version-1 fields followed by the three delivery-binding fields). Per §5.5, the types are selected by `payload.version`; the EIP-712 domain is unchanged (`name: "x402 receipt"`, `version: "1"`, `chainId: 1`).
+For payload version `2`, signers and verifiers MUST use domain `{ name: "x402 receipt", version: "2", chainId: 1 }` and primary type `Receipt`. Append the following fields in order to the `Receipt` array in §5.3, retaining every v1 field including `transaction`:
 
-```javascript
-{
-  "primaryType": "Receipt",
-  "types": {
-    "EIP712Domain": [
-      { "name": "name", "type": "string" },
-      { "name": "version", "type": "string" },
-      { "name": "chainId", "type": "uint256" }
-    ],
-    "Receipt": [
-      { "name": "version", "type": "uint256" },
-      { "name": "network", "type": "string" },
-      { "name": "resourceUrl", "type": "string" },
-      { "name": "payer", "type": "string" },
-      { "name": "issuedAt", "type": "uint256" },
-      { "name": "transaction", "type": "string" },
-      { "name": "responseHash", "type": "string" },
-      { "name": "responseHashAlg", "type": "string" },
-      { "name": "responseHashEncoding", "type": "string" }
-    ]
-  }
-}
+```json
+[
+  { "name": "contentHash", "type": "string" },
+  { "name": "contentHashAlg", "type": "string" },
+  { "name": "contentHashEncoding", "type": "string" },
+  { "name": "requestHash", "type": "string" },
+  { "name": "amount", "type": "string" }
+]
 ```
-
-As with `transaction`, any unused delivery-binding field MUST be set to empty string `""` for EIP-712 signing, and verifiers MUST treat empty-string fields as absence.
 
 **5.4 Receipt Examples**
 
@@ -412,52 +396,46 @@ As with `transaction`, any unused delivery-binding field MUST be set to empty st
 
 **5.5 Receipt Verification**
 
+Verifiers MUST reject unsupported versions, malformed bindings and v2 fields on a v1 receipt. A verifier requiring a specific binding MUST reject a receipt missing it. The content, request and amount checks in §5.6 apply to both signature formats.
+
 **For EIP-712:**
 
 1. Extract `receipt.payload` and `receipt.signature`
-2. Check `payload.version` to select the appropriate EIP-712 types (version `1` in §5.3, version `2` in §5.3.1)
-3. Construct the EIP-712 typed data hash using the domain (`name: "x402 receipt"`, `version: "1"`, `chainId: 1`) and the types for the payload version. The `receipt.payload` object MUST be used exactly as transmitted; verifiers MUST NOT reconstruct or infer payload fields from surrounding x402 context.
+2. Select the domain and types by `payload.version` (§3.2 and §§5.3–5.3.1)
+3. Compute the typed data hash using that domain and schema. Verifiers MUST use the transmitted payload and MUST NOT infer fields from surrounding payment context.
 4. Verify the signature and recover the signer address
 5. Confirm the signer is authorized to sign for the service identified by `payload.resourceUrl` (see §4.5.1)
 6. Confirm `issuedAt` is within acceptable verifier policy
 7. If `transaction` is present and non-empty, verifiers MAY check the blockchain to confirm the transaction exists and matches expected parameters
-8. If `payload.version` is `2` and `responseHash` is non-empty, verifiers MAY confirm content binding by recomputing the hash over the response body according to `responseHashEncoding` and checking equality with `responseHash` (see §5.6)
 
 **For JWS:**
-
 1. Parse the JWS compact string from `receipt.signature`
 2. Extract `kid` from the JWS header; extract the payload by base64url-decoding the JWS payload component
 3. Check the payload's `version` to determine how to interpret the remaining fields (versions `1` and `2` are defined)
-4. Resolve `kid` to a public key
+4. Obtain the public key: if `jwk` is present in the header, the verifier MAY use it instead of resolving `kid`; otherwise resolve `kid`. If `jwk` is present and `kid` resolution succeeds, the two keys MUST match, and the verifier MUST reject the artifact if they differ. Two keys match when, after the resolved key is expressed as a JWK, both have the same JWK thumbprint per [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
 5. Verify the JWS signature over the complete payload
 6. Confirm the key is authorized to sign for the service identified by the payload's `resourceUrl` (see §4.5.1)
 7. Confirm `issuedAt` (from the payload) is within acceptable verifier policy
 8. If `transaction` is present, verifiers MAY check the blockchain to confirm the transaction exists
-9. If `payload.version` is `2` and `responseHash` is non-empty, verifiers MAY confirm content binding by recomputing the hash over the response body according to `responseHashEncoding` and checking equality with `responseHash` (see §5.6)
 
 When verifying a receipt outside the immediate x402 payment session (e.g., for reputation, auditing, or dispute resolution), verifiers SHOULD evaluate signer authorization as of the receipt's `issuedAt` time, not merely at the time of verification. Revocation or removal of a signing key from a mutable authorization source SHOULD be treated as prospective — it prevents future reliance on that key but does not by itself prove the key was unauthorized at `issuedAt`.
 
-**5.6 Delivery Binding (Proof-of-Delivery)**
 
-A version-2 receipt binds the issuer's signed statement to specific response content. It supports content-integrity checks and evidence for application-level disputes. The signature and matching digest alone do not prove that the buyer received the bytes, that their contents are true, or that payment settled.
+**5.6 Content, request and amount verification**
 
-**Encoding.** `responseHashEncoding` selects what the hash covers:
+To verify content, recompute SHA-256 using the signed `contentHashEncoding` and compare it with `contentHash`. A mismatch MUST fail the content check.
 
-- `"raw"` — SHA-256 of the response body bytes before HTTP `Content-Encoding` (identity-encoded bytes), excluding transport framing. Verifiers MUST remove content encodings such as gzip or br before hashing. They MUST NOT parse or re-serialize the body. An issuer MUST receive the original bytes, not reconstruct them from a parsed object.
-- `"jcs"` — SHA-256 of the [RFC 8785 (JCS)](https://www.rfc-editor.org/rfc/rfc8785) canonical form of the response, for JSON payloads. Reproducible from parsed data in any language, so the receipt stays verifiable even after the raw bytes are gone. Servers issuing I-JSON payloads that satisfy RFC 8785 §3.1 SHOULD prefer `"jcs"`. Other payloads MUST use `"raw"` or be represented as I-JSON before delivery. Integers or decimals requiring greater precision than IEEE-754 binary64 SHOULD be encoded as strings in the delivered JSON. Issuers and verifiers MUST NOT silently round a received number before hashing; use `"raw"` when lossless parsing cannot be established. Duplicate keys and invalid Unicode are not permitted.
+- **HTTP, `raw`** — Use the original response bytes before HTTP content coding, excluding transfer framing. Decode gzip, br or other content codings before checking. Never parse and re-serialize the body. An empty body has a digest. If the bytes are unavailable, the issuer MAY issue a v1 receipt.
+- **JSON, `jcs`** — Use the UTF-8 bytes of the [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonical form of an I-JSON value. Reject duplicate keys, invalid Unicode and non-finite numbers. Encode integers outside the safe integer range as strings. If parsing would lose precision, use `raw` for HTTP or omit content binding.
+- **MCP tool results** — Use `jcs` over an object containing exactly `content`, plus `structuredContent` and `isError` whenever present. Preserve array order and explicit `isError: false`. Exclude top-level `_meta` (which can carry the receipt itself), the JSON-RPC envelope and all other top-level fields.
 
-The HTTP settlement hook binds available identity-encoded `responseBody` bytes. If only a content-encoded body is available, it omits the optional delivery binding and issues a v1 payment receipt.
+For example, the canonical bytes for a successful MCP result with an explicit false flag and empty content are the UTF-8 encoding of `{"content":[],"isError":false}`. Omitting the flag gives `{"content":[]}`.
 
-The TypeScript response helper accepts parsed JSON for `"jcs"` and conservatively rejects integer-valued numbers outside the safe-integer range; encode those values as strings or retain the original bytes for `"raw"`. It cannot recover precision or duplicate keys already lost by a caller’s parser. A string passed with `"jcs"` is a JSON string value, not serialized JSON text; a byte array is not a parsed JSON value.
+**Request.** When present, `requestHash` covers the HTTP request body bytes as received after transfer framing is removed and before content decoding or parsing. It excludes headers and the URL. Issuers MUST omit it if the original bytes are unavailable. A verifier checking the input MUST hash those same bytes and compare the result. A parsed tool argument object cannot substitute for original HTTP bytes.
 
-**Verification claims.** Verifiers can evaluate content binding and reproducibility separately:
+**Amount.** Issuers MAY use the settled amount from the settlement response, or the accepted amount for an exact payment. They MUST NOT substitute an authorized maximum for an unknown settled amount. A verifier checking the price MUST compare the amount with the expected settlement in the correct asset and apply the accepted scheme's terms. An amount alone does not identify the asset, payee or complete offer.
 
-1. **Content binding** — the verifier checks the signature and signer authorization, then recomputes the body hash and compares it with `responseHash`. A match establishes that the authorized issuer signed this content digest.
-2. **Reproducibility** — for deterministic services, a third party with the same inputs and algorithm version can re-execute the computation and compare its result with `responseHash`. This establishes reproducibility under those inputs and implementation assumptions, not the truth of external inputs or buyer acceptance. The receipt does not bind a request digest or algorithm version; applications must establish those separately.
-
-**Authority boundary.** A delivery binding grants no resolver authority, refund entitlement, or permission to change application state. Verifiers MUST NOT infer those permissions from signature validity, a matching body hash, batch inclusion, or an existence anchor. Applications requiring such decisions must establish their authorization policy and authenticated lifecycle context separately. The issuer-supplied `issuedAt` is not independent proof of historical ordering. This extension defines neither a resolver-selection rule nor an authority/ordering mechanism.
-
-Delivery binding is optional and off by default. It composes with the existing `transaction` field: a receipt MAY carry both a settlement reference and a content hash.
+A matching digest links an authorized issuer's statement to specific content. It does not establish buyer receipt, acceptance, factual accuracy, independent settlement, reproducibility or refund authority. A payer MAY separately attest to what it received by citing the body digest and the SHA-256 digest of the compact JWS or the canonical JSON of `{format, payload, signature}` for EIP-712. Such an attestation is outside this extension.
 
 **6. Protocol Integration Examples**
 
@@ -529,15 +507,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
                     "amount": { "type": "string" },
                     "validUntil": { "type": "integer" }
                   },
-                  "required": [
-                    "version",
-                    "resourceUrl",
-                    "scheme",
-                    "network",
-                    "asset",
-                    "payTo",
-                    "amount"
-                  ]
+                  "required": ["version", "resourceUrl", "scheme", "network", "asset", "payTo", "amount"]
                 },
                 "signature": { "type": "string" }
               },
@@ -614,15 +584,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
                     "amount": { "type": "string" },
                     "validUntil": { "type": "integer" }
                   },
-                  "required": [
-                    "version",
-                    "resourceUrl",
-                    "scheme",
-                    "network",
-                    "asset",
-                    "payTo",
-                    "amount"
-                  ]
+                  "required": ["version", "resourceUrl", "scheme", "network", "asset", "payTo", "amount"]
                 },
                 "signature": { "type": "string" }
               },
@@ -679,10 +641,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
               "properties": {
                 "format": { "type": "string", "const": "jws" },
                 "acceptIndex": { "type": "integer" },
-                "signature": {
-                  "type": "string",
-                  "description": "JWS compact serialization containing the offer payload"
-                }
+                "signature": { "type": "string", "description": "JWS compact serialization containing the offer payload" }
               },
               "required": ["format", "signature"]
             }
@@ -735,10 +694,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
               "properties": {
                 "format": { "type": "string", "const": "jws" },
                 "acceptIndex": { "type": "integer" },
-                "signature": {
-                  "type": "string",
-                  "description": "JWS compact serialization containing the offer payload"
-                }
+                "signature": { "type": "string", "description": "JWS compact serialization containing the offer payload" }
               },
               "required": ["format", "signature"]
             }
@@ -793,13 +749,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
                   "issuedAt": { "type": "integer" },
                   "transaction": { "type": "string" }
                 },
-                "required": [
-                  "version",
-                  "network",
-                  "resourceUrl",
-                  "payer",
-                  "issuedAt"
-                ]
+                "required": ["version", "network", "resourceUrl", "payer", "issuedAt"]
               },
               "signature": { "type": "string" }
             },
@@ -855,13 +805,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
                   "issuedAt": { "type": "integer" },
                   "transaction": { "type": "string" }
                 },
-                "required": [
-                  "version",
-                  "network",
-                  "resourceUrl",
-                  "payer",
-                  "issuedAt"
-                ]
+                "required": ["version", "network", "resourceUrl", "payer", "issuedAt"]
               },
               "signature": { "type": "string" }
             },
@@ -899,10 +843,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
             "type": "object",
             "properties": {
               "format": { "type": "string", "const": "jws" },
-              "signature": {
-                "type": "string",
-                "description": "JWS compact serialization containing the receipt payload"
-              }
+              "signature": { "type": "string", "description": "JWS compact serialization containing the receipt payload" }
             },
             "required": ["format", "signature"]
           }
@@ -938,10 +879,7 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
             "type": "object",
             "properties": {
               "format": { "type": "string", "const": "jws" },
-              "signature": {
-                "type": "string",
-                "description": "JWS compact serialization containing the receipt payload"
-              }
+              "signature": { "type": "string", "description": "JWS compact serialization containing the receipt payload" }
             },
             "required": ["format", "signature"]
           }
@@ -967,11 +905,11 @@ This extension defines signed offers and signed receipts that can be carried alo
 
 - **Attestation-backed discovery and trust for paid endpoints**: Signed offers and receipts can be embedded as evidence in attestations (e.g., user reviews). Those attestations can support discovery, filtering, and reputation scoring for paid API/service endpoints — an area that typically lacks the trust provided by user reviews in app stores and ecommerce sites.
 
-- **Auditability and dispute/feedback evidence**: Signed artifacts provide verifiable evidence of what terms were presented and, when applicable, that service was delivered. This supports auditing, customer support, and dispute workflows, including scenarios involving automated purchasers (agents) and enterprise procurement.
+- **Auditability and dispute/feedback evidence**: Signed artifacts provide verifiable evidence of the terms presented and any response digest signed by the issuer. This supports auditing, customer support, and dispute workflows, including scenarios involving automated purchasers (agents) and enterprise procurement.
 
-- **Agent-to-agent commerce**: Autonomous agents making purchasing decisions need machine-verifiable proof of terms and delivery. Signed offers let an agent's principal (human or system) audit what deals the agent accepted; receipts prove the agent received the promised service.
+- **Agent-to-agent commerce**: Autonomous agents making purchasing decisions need machine-verifiable proof of terms and delivery. Signed offers let a principal audit the proposed terms. The agent can check retained results against v2 receipts.
 
-- **Why offers matter even without receipts**: A signed offer can be used as evidence even when no receipt is available (e.g., the user did not complete payment, the service did not return a receipt, or the user wants to provide feedback about pricing/terms). Offers prove the server's stated terms at a point in time; receipts prove successful service delivery.
+- **Why offers matter even without receipts**: A signed offer can be used as evidence even when no receipt is available (e.g., the user did not complete payment, the service did not return a receipt, or the user wants to provide feedback about pricing/terms). Offers record the server's stated terms at a point in time.
 
 **9. Integration with Proof Systems**
 
@@ -982,7 +920,7 @@ The `offer` and `receipt` objects defined in this extension are designed to be u
 - Implementations MUST ensure canonicalization rules are applied consistently (JCS for JWS payloads, EIP-712 rules for EIP-712).
 - Servers MUST NOT include the `signature` field in the payload being signed to avoid circularity.
 - Servers should consider replay implications of long-lived signed offers; including `validUntil` can reduce risk.
-- Receipts and offers are transferable artifacts; possession of a valid server signature is sufficient for verification. Transport-layer security (HTTPS) is essential.
+- Receipts and offers are transferable artifacts; verifiers MUST check signer authorization (§4.5.1) before relying on them. Transport-layer security (HTTPS) is essential.
 
 **11. Privacy Considerations**
 
@@ -994,11 +932,11 @@ The `offer` and `receipt` objects defined in this extension are designed to be u
 
 **12. Version History**
 
-| Version | Date       | Changes                                                       | Author     |
-| ------- | ---------- | ------------------------------------------------------------- | ---------- |
-| 0.6     | 2026-02-04 | Make EIP-712 chain-agnostic: chainId=1, payTo type=string.    | Alfred Tom |
-| 0.5     | 2026-01-29 | First approved release.                                       | Alfred Tom |
-| 0.4     | 2026-01-26 | Add acceptIndex as unsigned envelope field.                   | Alfred Tom |
-| 0.3     | 2026-01-22 | Add validUntil for offer expiration. Move version to payload. | Alfred Tom |
-| 0.2     | 2026-01-20 | Move offers/receipt to extensions. Add network to receipt.    | Alfred Tom |
-| 0.1     | 2025-12-22 | Initial extension draft.                                      | Alfred Tom |
+| Version | Date       | Changes                                                        | Author     |
+| ------- | ---------- | -------------------------------------------------------------- | ---------- |
+| 0.6     | 2026-02-04 | Make EIP-712 chain-agnostic: chainId=1, payTo type=string.     | Alfred Tom |
+| 0.5     | 2026-01-29 | First approved release.                                        | Alfred Tom |
+| 0.4     | 2026-01-26 | Add acceptIndex as unsigned envelope field.                    | Alfred Tom |
+| 0.3     | 2026-01-22 | Add validUntil for offer expiration. Move version to payload.  | Alfred Tom |
+| 0.2     | 2026-01-20 | Move offers/receipt to extensions. Add network to receipt.     | Alfred Tom |
+| 0.1     | 2025-12-22 | Initial extension draft.                                       | Alfred Tom |
