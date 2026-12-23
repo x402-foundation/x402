@@ -921,7 +921,7 @@ export class SettlementConfirmationTimeoutError extends Error {
  * @param signature - The transaction signature
  * @param timeoutMs - Total time budget (default 30s)
  * @throws {SettlementConfirmationTimeoutError} If the timeout elapses with the outcome still unknown
- * @throws If the transaction failed onchain
+ * @throws {TransactionOnchainFailureError} If the transaction failed onchain, once it is confirmed
  */
 export async function confirmSignature(
   rpc: ChannelRpc,
@@ -933,14 +933,16 @@ export async function confirmSignature(
     const { value } = await rpc.getSignatureStatuses([signature]).send();
     const status = value[0];
     if (status) {
-      if (status.err) {
-        const errorStr = JSON.stringify(status.err, (_, v) =>
-          typeof v === "bigint" ? v.toString() : v,
-        );
-        throw new Error(`tx ${signature} failed onchain: ${errorStr}`);
-      }
+      // status.err is already set at processed, where the block can still be dropped,
+      // so a failure is only final once the transaction is confirmed.
       const level = status.confirmationStatus;
       if (level === undefined || level === null || level === "confirmed" || level === "finalized") {
+        if (status.err) {
+          const errorStr = JSON.stringify(status.err, (_, v) =>
+            typeof v === "bigint" ? v.toString() : v,
+          );
+          throw new TransactionOnchainFailureError(`tx ${signature} failed onchain: ${errorStr}`);
+        }
         return;
       }
     }

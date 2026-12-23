@@ -6,7 +6,7 @@ import {
   getTransactionDecoder,
   type Signature,
 } from "@solana/kit";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { USDC_DEVNET_ADDRESS, USDC_MAINNET_ADDRESS } from "../../src/defaultAssets";
 import type { Channel } from "../../src/payment-channels/generated/accounts/channel";
@@ -51,7 +51,7 @@ import {
   MEMO_PROGRAM_ADDRESS,
   SOLANA_DEVNET_CAIP2,
 } from "../../src/constants";
-import { peekWireTransactionVersion } from "../../src/utils";
+import { peekWireTransactionVersion, TransactionOnchainFailureError } from "../../src/utils";
 
 const CHANNEL_ID = USDC_MAINNET_ADDRESS;
 const rpc = {} as ChannelRpc;
@@ -499,6 +499,60 @@ describe("payment-channel transaction submission", () => {
     await expect(confirmSignature(pendingRpc, signature, 0)).rejects.toBeInstanceOf(
       SettlementConfirmationTimeoutError,
     );
+  });
+
+  describe("confirmSignature with an execution error", () => {
+    const err = { InstructionError: [0, { Custom: 1 }] };
+    const statusRpc = (...statuses: unknown[]) => {
+      const send = vi.fn();
+      statuses.forEach(status => send.mockResolvedValueOnce({ value: [status] }));
+      send.mockResolvedValue({ value: [statuses.at(-1)] });
+      return { rpc: { getSignatureStatuses: vi.fn(() => ({ send })) } as never, send };
+    };
+
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("keeps polling when the failure was only processed and then dropped", async () => {
+      const { rpc, send } = statusRpc(
+        { confirmationStatus: "processed", err },
+        { confirmationStatus: "confirmed", err: null },
+      );
+      const result = expect(confirmSignature(rpc, signature)).resolves.toBeUndefined();
+      await vi.runAllTimersAsync();
+      await result;
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports the failure once it is confirmed", async () => {
+      const { rpc, send } = statusRpc(
+        { confirmationStatus: "processed", err },
+        { confirmationStatus: "confirmed", err },
+      );
+      const result = expect(confirmSignature(rpc, signature)).rejects.toBeInstanceOf(
+        TransactionOnchainFailureError,
+      );
+      await vi.runAllTimersAsync();
+      await result;
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it("times out when the failure never gets past processed", async () => {
+      const { rpc } = statusRpc({ confirmationStatus: "processed", err });
+      const result = expect(confirmSignature(rpc, signature, 3_000)).rejects.toBeInstanceOf(
+        SettlementConfirmationTimeoutError,
+      );
+      await vi.runAllTimersAsync();
+      await result;
+    });
+
+    it.each(["confirmed", "finalized"])("is terminal at %s on the first poll", async level => {
+      const { rpc, send } = statusRpc({ confirmationStatus: level, err });
+      await expect(confirmSignature(rpc, signature)).rejects.toBeInstanceOf(
+        TransactionOnchainFailureError,
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("sizes reclaim batches within the transaction ceiling", () => {
