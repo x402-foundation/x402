@@ -619,7 +619,7 @@ export function assertComputeUnitPriceWithinCap(
   }
 }
 
-/** Options for {@link submitSettle}. */
+/** Options for {@link submitChannelTransactionWithSigner}. */
 export interface SubmitSettleOptions {
   /**
    * Message version (0 or 1) of the transaction the facilitator builds;
@@ -721,44 +721,6 @@ export function facilitatorV1TransactionFits(
   } catch {
     return false;
   }
-}
-
-/**
- * Compile the settle+distribute instructions into a transaction signed by the
- * fee payer, broadcast it, and confirm. Other signers, such as the channel
- * payee on `settle_and_seal`, are carried by the instruction list.
- *
- * Version 0 remains the default for backward compatibility. Callers that own
- * the complete transaction may explicitly opt into v1, whose message carries
- * a statically sized inline transaction config. Static sizing keeps the
- * time-critical claim free of extra RPC round-trips and failure modes; the
- * limit is operator-overridable for deployments outside the documented
- * assumptions.
- *
- * @param feePayer - The fee-payer signer
- * @param rpc - The RPC client
- * @param instructions - settle_and_seal (+ optional Ed25519 precompile) then distribute
- * @param options - Compute-budget options
- * @returns The broadcast signature
- */
-export async function submitSettle(
-  feePayer: PaymentChannelSvmSigner,
-  rpc: ChannelRpc,
-  instructions: readonly ServerInstruction[],
-  options: SubmitSettleOptions = {},
-): Promise<Signature> {
-  const { value: fetched } = await rpc
-    .getLatestBlockhash({ commitment: BLOCKHASH_COMMITMENT })
-    .send();
-  const wire = await buildChannelTransaction(
-    feePayer,
-    { blockhash: fetched.blockhash, lastValidBlockHeight: fetched.lastValidBlockHeight },
-    instructions,
-    options,
-  );
-  const signature = await rpc.sendTransaction(wire, { encoding: "base64" }).send();
-  await confirmSignature(rpc, signature);
-  return signature;
 }
 
 /** The subset of a facilitator signer a channel submission needs. */
@@ -896,8 +858,8 @@ async function buildChannelTransaction(
 }
 
 /**
- * Thrown by {@link confirmSignature} when the polling budget elapses before
- * the transaction reaches `confirmed`. Distinct from an onchain rejection:
+ * Thrown when the confirmation wait ends before the transaction reaches
+ * `confirmed`. Distinct from an onchain rejection:
  * the transaction's fate is unknown, not failed — it may still land. Callers
  * must not treat this the same as a definite failure (e.g. must not assume
  * it is safe to retry the same settlement).
@@ -911,45 +873,6 @@ export class SettlementConfirmationTimeoutError extends Error {
   constructor(readonly signature: Signature) {
     super(`timed out waiting for tx ${signature} confirmation`);
     this.name = "SettlementConfirmationTimeoutError";
-  }
-}
-
-/**
- * Poll `getSignatureStatuses` until the signature reaches at least 'confirmed'.
- *
- * @param rpc - The RPC client
- * @param signature - The transaction signature
- * @param timeoutMs - Total time budget (default 30s)
- * @throws {SettlementConfirmationTimeoutError} If the timeout elapses with the outcome still unknown
- * @throws {TransactionOnchainFailureError} If the transaction failed onchain, once it is confirmed
- */
-export async function confirmSignature(
-  rpc: ChannelRpc,
-  signature: Signature,
-  timeoutMs = 30_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const { value } = await rpc.getSignatureStatuses([signature]).send();
-    const status = value[0];
-    if (status) {
-      // status.err is already set at processed, where the block can still be dropped,
-      // so a failure is only final once the transaction is confirmed.
-      const level = status.confirmationStatus;
-      if (level === undefined || level === null || level === "confirmed" || level === "finalized") {
-        if (status.err) {
-          const errorStr = JSON.stringify(status.err, (_, v) =>
-            typeof v === "bigint" ? v.toString() : v,
-          );
-          throw new TransactionOnchainFailureError(`tx ${signature} failed onchain: ${errorStr}`);
-        }
-        return;
-      }
-    }
-    if (Date.now() >= deadline) {
-      throw new SettlementConfirmationTimeoutError(signature);
-    }
-    await new Promise(resolve => setTimeout(resolve, 1_000));
   }
 }
 
