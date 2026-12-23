@@ -6,6 +6,7 @@ export type {
   BatchSettlementRequestContext,
   VoucherStoreMode,
 } from "./scheme";
+export type { CancelPlan } from "./verify";
 export type { AuthorizerSigner } from "../types";
 export { ErrDepositBelowMinDeposit } from "../errors";
 export { InMemoryChannelStorage } from "./storage";

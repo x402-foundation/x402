@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ const (
 )
 
 // CommitVoucherChargeResult is the CAS outcome of CommitVoucherCharge.
+// Current is the committed row on CommitCommitted, and the row whose watermark
+// did not match on CommitWatermarkMismatch.
 type CommitVoucherChargeResult[T ChannelRecord[T]] struct {
 	Status   CommitVoucherChargeStatus
 	Charged  string
@@ -205,6 +208,17 @@ func PaymentResponseExtra(
 	return out
 }
 
+// NextRequestTimestamp returns the LastRequestTimestamp for a write after prev: now, or
+// prev+1 when the clock has not advanced past prev. A managed upfront commit returns the
+// stamp as extra.commitStamp and the cancel rollback is bound to it, so a stamp must
+// never repeat on a channel.
+func NextRequestTimestamp(prev, now int64) int64 {
+	if now > prev {
+		return now
+	}
+	return prev + 1
+}
+
 // CommitVoucherCharge atomically increments chargedCumulativeAmount under the
 // storage CAS.
 //
@@ -244,7 +258,7 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 			return current
 		}
 		if input.ExpectedCharged != nil && charged.Cmp(input.ExpectedCharged) != 0 {
-			outcome = &CommitVoucherChargeResult[T]{Status: CommitWatermarkMismatch, Charged: charged.String()}
+			outcome = &CommitVoucherChargeResult[T]{Status: CommitWatermarkMismatch, Charged: charged.String(), Current: base.Clone()}
 			return current
 		}
 		increment := input.Increment
@@ -298,7 +312,7 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 		ub.ChargedCumulativeAmount = newCharged.String()
 		ub.SignedMaxClaimable = input.Voucher.MaxClaimableAmount
 		ub.Signature = input.Voucher.Signature
-		ub.LastRequestTimestamp = now
+		ub.LastRequestTimestamp = NextRequestTimestamp(base.Base().LastRequestTimestamp, now)
 		if input.Map != nil {
 			updated = input.Map(updated)
 		}
@@ -315,6 +329,142 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 		return &CommitVoucherChargeResult[T]{Status: CommitConflict}, nil
 	}
 	return outcome, nil
+}
+
+// RevertVoucherChargeInput is the tail charge RevertVoucherCharge rolls back.
+type RevertVoucherChargeInput[T ChannelRecord[T]] struct {
+	// ExpectedCommitted is the committed cumulative (voucher maxClaimableAmount)
+	// that must still be the stored watermark.
+	ExpectedCommitted *big.Int
+	// PreChargeWatermark is the watermark to restore: ExpectedCommitted minus the charge.
+	PreChargeWatermark *big.Int
+	// Signature must still match the stored voucher signature.
+	Signature string
+	Now       int64
+	// Guard, when non-nil, rejects the revert with the returned reason (non-empty)
+	// before any mutation occurs (e.g. an in-flight onchain claim on the channel).
+	Guard func(T) RevertNotRevertibleReason
+	// Map is applied after the charge fields are reverted (e.g. decrementing a charge count).
+	Map func(T) T
+}
+
+// RevertNotRevertibleReason says why RevertVoucherCharge left an existing row unchanged.
+type RevertNotRevertibleReason string
+
+const (
+	RevertReasonWatermarkMismatch RevertNotRevertibleReason = "watermark_mismatch"
+	RevertReasonSignatureMismatch RevertNotRevertibleReason = "signature_mismatch"
+	RevertReasonAlreadyClaimed    RevertNotRevertibleReason = "already_claimed"
+	// RevertReasonCommitStampMismatch: the row was written after the commit the
+	// rollback names.
+	RevertReasonCommitStampMismatch RevertNotRevertibleReason = "commit_stamp_mismatch"
+)
+
+// RevertVoucherChargeResult is the CAS outcome of RevertVoucherCharge:
+// RevertReverted, RevertMissing, RevertNotRevertible, or RevertConflict. Only
+// RevertReverted changed storage.
+type RevertVoucherChargeResult[T ChannelRecord[T]] interface {
+	isRevertVoucherChargeResult()
+}
+
+// RevertReverted rolled the charge back. Previous is the row before the revert.
+type RevertReverted[T ChannelRecord[T]] struct {
+	Previous T
+	Current  T
+}
+
+// RevertMissing means no channel row existed for the channelId.
+type RevertMissing[T ChannelRecord[T]] struct{}
+
+// RevertNotRevertible left an existing row unchanged. Current is a clone of the stored row.
+type RevertNotRevertible[T ChannelRecord[T]] struct {
+	Reason  RevertNotRevertibleReason
+	Current T
+}
+
+// RevertConflict means the storage compare-and-write did not apply the revert.
+type RevertConflict[T ChannelRecord[T]] struct{}
+
+func (RevertReverted[T]) isRevertVoucherChargeResult()      {}
+func (RevertMissing[T]) isRevertVoucherChargeResult()       {}
+func (RevertNotRevertible[T]) isRevertVoucherChargeResult() {}
+func (RevertConflict[T]) isRevertVoucherChargeResult()      {}
+
+// RevertVoucherCharge atomically rolls back the tail voucher charge under the
+// storage CAS.
+//
+// Tail-only and at-most-once: the stored watermark must still equal
+// ExpectedCommitted, the stored signature must still be this voucher's, and
+// onchain claims must not have passed PreChargeWatermark. Any guard failure
+// leaves the row unchanged.
+func RevertVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelStorage[T], channelId string, input RevertVoucherChargeInput[T]) (RevertVoucherChargeResult[T], error) {
+	now := input.Now
+	if now == 0 {
+		now = time.Now().UnixMilli()
+	}
+	var outcome RevertVoucherChargeResult[T]
+
+	updateResult, err := store.UpdateChannel(ctx, channelId, func(current T) T {
+		if isZeroRecord(current) {
+			outcome = RevertMissing[T]{}
+			return current
+		}
+		stored := current.Base()
+		if input.ExpectedCommitted == nil ||
+			input.PreChargeWatermark == nil ||
+			input.PreChargeWatermark.Sign() < 0 ||
+			input.PreChargeWatermark.Cmp(input.ExpectedCommitted) >= 0 {
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch, Current: current.Clone()}
+			return current
+		}
+		charged, ok := new(big.Int).SetString(stored.ChargedCumulativeAmount, 10)
+		if !ok || charged.Cmp(input.ExpectedCommitted) != 0 {
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonWatermarkMismatch, Current: current.Clone()}
+			return current
+		}
+		if stored.Signature != input.Signature {
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonSignatureMismatch, Current: current.Clone()}
+			return current
+		}
+		claimed, ok := new(big.Int).SetString(stored.TotalClaimed, 10)
+		if !ok || claimed.Cmp(input.PreChargeWatermark) > 0 {
+			outcome = RevertNotRevertible[T]{Reason: RevertReasonAlreadyClaimed, Current: current.Clone()}
+			return current
+		}
+		if input.Guard != nil {
+			if reason := input.Guard(current); reason != "" {
+				outcome = RevertNotRevertible[T]{Reason: reason, Current: current.Clone()}
+				return current
+			}
+		}
+
+		updated := current.Clone()
+		ub := updated.Base()
+		ub.ChargedCumulativeAmount = input.PreChargeWatermark.String()
+		ub.LastRequestTimestamp = NextRequestTimestamp(stored.LastRequestTimestamp, now)
+		if input.Map != nil {
+			updated = input.Map(updated)
+		}
+		outcome = RevertReverted[T]{Previous: current.Clone(), Current: updated}
+		return updated
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	switch o := outcome.(type) {
+	case RevertMissing[T], RevertNotRevertible[T]:
+		return o, nil
+	case RevertReverted[T]:
+		if updateResult.Status != ChannelUpdated {
+			return RevertConflict[T]{}, nil
+		}
+		return o, nil
+	case nil:
+		return RevertConflict[T]{}, nil
+	default:
+		panic(fmt.Sprintf("unhandled revert outcome: %T", outcome))
+	}
 }
 
 func snapshotStale(snapshot, stored *Channel) bool {

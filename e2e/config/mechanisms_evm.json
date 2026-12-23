@@ -119,6 +119,21 @@
         "bazaar"
       ]
     },
+    "/batch-settlement/evm/eip3009/upfront": {
+      "scheme": "batch-settlement",
+      "assetTransferMethod": "eip3009",
+      "sdks": [
+        "typescript",
+        "go"
+      ],
+      "paymentFlow": "upfront",
+      "price": {
+        "usd": "$0.001"
+      },
+      "extensions": [
+        "bazaar"
+      ]
+    },
     "/batch-settlement/evm/permit2-eip2612GasSponsoring": {
       "scheme": "batch-settlement",
       "assetTransferMethod": "permit2",
@@ -199,6 +214,27 @@
         "amount": "1000",
         "assetRef": "permit2",
         "permit2Domain": true
+      },
+      "extensions": [
+        "bazaar"
+      ]
+    },
+    "/batch-settlement-managed/evm/eip3009/upfront": {
+      "scheme": "batch-settlement",
+      "assetTransferMethod": "eip3009",
+      "sdks": [
+        "typescript",
+        "go"
+      ],
+      "facilitatorSdks": [
+        "go"
+      ],
+      "paymentFlow": "upfront",
+      "schemeOptions": {
+        "facilitatorManaged": true
+      },
+      "price": {
+        "usd": "$0.001"
       },
       "extensions": [
         "bazaar"

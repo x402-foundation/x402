@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -698,6 +699,83 @@ func TestOnPaymentResponse_DoesNotProcessFailedSettle(t *testing.T) {
 	got, _ := storage.Get(channelId)
 	if got != nil {
 		t.Fatalf("expected no session, got %+v", got)
+	}
+}
+
+func TestOnPaymentResponse_CorrectiveSettleFailure(t *testing.T) {
+	key, err := crypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forger, err := crypto.HexToECDSA("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := crypto.PubkeyToAddress(key.PublicKey).Hex()
+	req := defaultRequirements()
+	channelId := localChannelId(t, NewBatchSettlementEvmScheme(&mockSigner{address: addr}, nil), req)
+	signed := signRecoveryVoucher(t, key, channelId, "2000", testNetwork)
+	forged := signRecoveryVoucher(t, forger, channelId, "2000", testNetwork)
+	correctiveExtra := func(sig string) map[string]interface{} {
+		return map[string]interface{}{
+			"channelState": map[string]interface{}{"chargedCumulativeAmount": "1000"},
+			"voucherState": map[string]interface{}{"signedMaxClaimable": "2000", "signature": sig},
+		}
+	}
+	signedSession := &BatchSettlementClientContext{
+		ChargedCumulativeAmount: "1000",
+		SignedMaxClaimable:      "2000",
+		Signature:               signed,
+		Balance:                 "10000",
+		TotalClaimed:            "500",
+	}
+
+	cases := []struct {
+		name          string
+		reason        string
+		extra         map[string]interface{}
+		wantSession   *BatchSettlementClientContext
+		wantRecovered bool
+	}{
+		{name: "cumulative mismatch with signed state", reason: batchsettlement.ErrCumulativeAmountMismatch, extra: correctiveExtra(signed), wantSession: signedSession, wantRecovered: true},
+		{name: "below claimed with signed state", reason: batchsettlement.ErrCumulativeBelowClaimed, extra: correctiveExtra(signed), wantSession: signedSession, wantRecovered: true},
+		{name: "no corrective state falls back to onchain", reason: batchsettlement.ErrCumulativeAmountMismatch, wantSession: &BatchSettlementClientContext{
+			ChargedCumulativeAmount: "500",
+			Balance:                 "10000",
+			TotalClaimed:            "500",
+		}, wantRecovered: true},
+		{name: "charge not revertible resyncs without retry", reason: batchsettlement.ErrChargeNotRevertible, extra: correctiveExtra(signed), wantSession: signedSession, wantRecovered: false},
+		{name: "unrelated reason", reason: "settlement_failed", extra: correctiveExtra(signed)},
+		{name: "forged signature", reason: batchsettlement.ErrCumulativeAmountMismatch, extra: correctiveExtra(forged)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := NewInMemoryClientChannelStorage()
+			scheme := NewBatchSettlementEvmScheme(&readSigner{
+				mockSigner: &mockSigner{address: addr},
+				readResult: []interface{}{big.NewInt(10000), big.NewInt(500)},
+			}, &BatchSettlementEvmSchemeOptions{Storage: storage})
+
+			result, err := scheme.OnPaymentResponse(context.Background(), x402.PaymentResponseContext{
+				Requirements: req,
+				SettleResponse: &x402.SettleResponse{
+					Success:     false,
+					ErrorReason: tc.reason,
+					Network:     testNetwork,
+					Extra:       tc.extra,
+				},
+			})
+			if err != nil {
+				t.Fatalf("OnPaymentResponse: %v", err)
+			}
+			if result.Recovered != tc.wantRecovered {
+				t.Fatalf("Recovered = %v, want %v", result.Recovered, tc.wantRecovered)
+			}
+			got, _ := storage.Get(channelId)
+			if !reflect.DeepEqual(got, tc.wantSession) {
+				t.Fatalf("session = %+v, want %+v", got, tc.wantSession)
+			}
+		})
 	}
 }
 

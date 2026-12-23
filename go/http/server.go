@@ -838,13 +838,8 @@ func (s *x402HTTPResourceServer) ProcessHTTPRequest(ctx context.Context, reqCtx 
 			}
 		}
 		result.BeforeHandlerSettlement = beforeHandlerSettlement
-
-		var settledPhases []x402.SettlePhase
-		if beforeHandlerSettlement != nil {
-			settledPhases = []x402.SettlePhase{x402.SettlePhaseBeforeHandler}
-		}
-		result.CancellationDispatcher = s.CreatePaymentCancellationDispatcherWithExtensions(
-			ctx, *typedPayload, *matchingReqs, extensions, settledPhases,
+		result.CancellationDispatcher = s.CreatePaymentCancellationDispatcherForSettlement(
+			ctx, *typedPayload, *matchingReqs, extensions, beforeHandlerSettlement,
 		)
 	}
 	return result
@@ -939,7 +934,8 @@ func MarshalSettlementOverrides(overrides *x402.SettlementOverrides) string {
 //
 // beforeHandlerSettlement is the before-handler settle from ProcessHTTPRequest
 // (for PAYMENT-RESPONSE echo when the flow does not settle after the handler).
-// Empty phase derives from the payment flow (after-handler settle path).
+// Empty phase derives from the payment flow (after-handler settle path). For a
+// SkipHandler directive, pass SkipHandlerSettlePhase.
 func (s *x402HTTPResourceServer) ProcessSettlement(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -1057,6 +1053,23 @@ func (s *x402HTTPResourceServer) ProcessSettlement(
 	}
 }
 
+// SkipHandlerSettlePhase returns the phase for the inline settle of a SkipHandler
+// directive. Flows that do not settle after the handler (upfront) settle it
+// before-handler; otherwise ProcessSettlement would treat it as an echo and
+// skip the settle. A flow resolution error falls back to after-handler so
+// ProcessSettlement reports it.
+func (s *x402HTTPResourceServer) SkipHandlerSettlePhase(requirements types.PaymentRequirements) x402.SettlePhase {
+	flow, err := s.GetPaymentFlow(requirements)
+	if err != nil {
+		return x402.SettlePhaseAfterHandler
+	}
+	phases, err := x402.ResolvePaymentFlowPhases(flow)
+	if err != nil || phases.SettleAfterHandler {
+		return x402.SettlePhaseAfterHandler
+	}
+	return x402.SettlePhaseBeforeHandler
+}
+
 // CreateCompletedSettlementHeaders returns headers for echoing a completed
 // before-handler settle onto a response. Merges private into Cache-Control so
 // shared caches do not store settlement metadata.
@@ -1140,6 +1153,7 @@ func (s *x402HTTPResourceServer) buildSettlementFailureResultFromError(err error
 			Transaction:  sanitizedFailureTransaction(se.ErrorReason, se.Transaction),
 			Network:      network,
 			Payer:        se.Payer,
+			Extra:        se.Extra,
 		})
 	}
 	return s.buildSettlementFailureResult(err.Error(), fallbackNetwork, "", nil)

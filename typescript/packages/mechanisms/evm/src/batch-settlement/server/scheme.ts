@@ -46,11 +46,13 @@ import {
   type Channel,
 } from "./storage";
 import {
+  type CancelPlan,
   handleAfterVerify,
   handleBeforeVerify,
   handleEnrichPaymentRequiredResponse,
   handleVerifyFailure,
   handleVerifiedPaymentCanceled,
+  planCancel,
 } from "./verify";
 import {
   handleAfterSettle,
@@ -123,6 +125,10 @@ export interface BatchSettlementRequestContext {
   reservationCommitted?: boolean;
   correctiveChannelState?: BatchSettlementChannelStateExtra;
   correctiveVoucherState?: BatchSettlementVoucherStateExtra;
+  /** Set by `settleOnCancel` so the cancel settle payload is built from an explicit plan. */
+  cancelPlan?: CancelPlan;
+  /** Set with a `rollback` plan: the before-handler commit the cancel rolls back. */
+  cancelCommitStamp?: string;
 }
 
 type VoucherStoreHandlers = {
@@ -177,8 +183,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
   readonly scheme = BATCH_SETTLEMENT_SCHEME;
   readonly defaultAssetTransferMethod: BatchSettlementAssetTransferMethod = "eip3009";
   readonly paymentFlows = {
-    eip3009: { supported: ["authorization"], default: "authorization" },
-    permit2: { supported: ["authorization"], default: "authorization" },
+    eip3009: { supported: ["authorization", "upfront"], default: "authorization" },
+    permit2: { supported: ["authorization", "upfront"], default: "authorization" },
   } as const satisfies Record<BatchSettlementAssetTransferMethod, PaymentFlowConfig>;
   readonly schemeHooks: SchemeServerHooks;
 
@@ -260,19 +266,32 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     this.requireHandlers(ctx.requirements).enrichSettlementPayload(this, ctx);
 
   /**
-   * Managed cancel: settle so the facilitator can drop the admission lock.
-   * Enrichment stamps `cancel: true`; the facilitator must not charge, deposit,
-   * or refund. Self-managed cleanup stays on `onVerifiedPaymentCanceled`.
+   * Cancel settle. Managed: the facilitator drops the admission lock or, after an
+   * `upfront` before-handler settle, rolls back the committed charge. Self-managed:
+   * only an `upfront` charge rollback settles (locally, in `beforeSettle`); other
+   * cleanup stays on `onVerifiedPaymentCanceled`.
    *
    * @param ctx - Cancellation context from the resource server.
-   * @returns Zero-amount requirements for managed cancels; void otherwise.
+   * @returns Zero-amount requirements when a cancel settle is needed; void otherwise.
    */
   settleOnCancel(ctx: VerifiedPaymentCanceledContext): PaymentRequirements | void {
     switch (this.configuredMode) {
       case "facilitator":
         return handleManagedSettleOnCancel(this, ctx);
-      case "self":
-        return;
+      case "self": {
+        const plan = planCancel(ctx);
+        switch (plan.kind) {
+          case "rollback":
+            return { ...ctx.requirements, amount: "0" };
+          case "none":
+          case "release":
+            return undefined;
+          default: {
+            const _exhaustivePlan: never = plan;
+            return _exhaustivePlan;
+          }
+        }
+      }
       default: {
         const _exhaustive: never = this.configuredMode;
         return _exhaustive;
@@ -894,11 +913,11 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
    * @param onMismatch - Fallback for a mode mismatch.
    * @returns The hook result.
    */
-  private runHook<T>(
+  private runHook<T, M = T>(
     requirements: PaymentRequirements,
     run: (handlers: VoucherStoreHandlers) => T | Promise<T>,
-    onMismatch: T,
-  ): Promise<T> {
+    onMismatch: M,
+  ): Promise<T | M> {
     const handlers = this.handlersFor(requirements);
     return Promise.resolve(handlers ? run(handlers) : onMismatch);
   }

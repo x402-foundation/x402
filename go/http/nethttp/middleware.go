@@ -375,6 +375,10 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		return
 	}
 
+	var settlePhase x402.SettlePhase
+	if result.SkipHandler != nil {
+		settlePhase = server.SkipHandlerSettlePhase(*result.PaymentRequirements)
+	}
 	settleResult := server.ProcessSettlement(
 		ctx,
 		*result.PaymentPayload,
@@ -387,7 +391,7 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		},
 		result.DeclaredExtensions,
 		result.BeforeHandlerSettlement,
-		"",
+		settlePhase,
 	)
 
 	if !settleResult.Success {

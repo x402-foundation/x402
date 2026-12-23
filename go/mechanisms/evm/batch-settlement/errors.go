@@ -67,6 +67,11 @@ const (
 	// voucher-commit path; clients must re-sign with a larger cap.
 	ErrChargeExceedsSignedCumulative = "invalid_batch_settlement_evm_charge_exceeds_signed_cumulative"
 
+	// ErrChargeNotRevertible signals that a cancel settle could not roll back an
+	// upfront charge: it is no longer the channel's tail charge, or onchain claims
+	// already passed the pre-charge watermark.
+	ErrChargeNotRevertible = "invalid_batch_settlement_evm_charge_not_revertible"
+
 	// ErrRefundNoBalance signals that a cooperative refund request hit a
 	// channel with no remaining refundable balance (post-claim). Non-
 	// recoverable — the client must abandon the refund. Emitted by

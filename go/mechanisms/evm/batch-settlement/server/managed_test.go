@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,19 +102,23 @@ func TestManagedBeforeVerify_RejectsClientPendingId(t *testing.T) {
 }
 
 func TestManagedBeforeVerify_RejectsClientCancel(t *testing.T) {
-	s := buildManagedServer(t, nil, false)
-	id := testChannelId(t)
-	raw := voucherPayload(id, "1000", "0xdeadbeef")
-	raw["cancel"] = true
-	res, err := handleManagedBeforeVerify(s, x402.VerifyContext{
-		Payload:      managedPayload(raw),
-		Requirements: managedReqs(),
-	})
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrUnexpectedCancel {
-		t.Fatalf("got %+v", res)
+	for _, field := range []string{"cancel", "cancelAction", "cancelAuthorizerSignature"} {
+		t.Run(field, func(t *testing.T) {
+			s := buildManagedServer(t, nil, false)
+			id := testChannelId(t)
+			raw := voucherPayload(id, "1000", "0xdeadbeef")
+			raw[field] = true
+			res, err := handleManagedBeforeVerify(s, x402.VerifyContext{
+				Payload:      managedPayload(raw),
+				Requirements: managedReqs(),
+			})
+			if err != nil {
+				t.Fatalf("err: %v", err)
+			}
+			if res == nil || !res.Abort || res.Reason != batchsettlement.ErrUnexpectedCancel {
+				t.Fatalf("got %+v", res)
+			}
+		})
 	}
 }
 
@@ -478,7 +484,7 @@ func TestManagedEnrichSettlementPayload_CancelStampsPendingId(t *testing.T) {
 	s := buildManagedServer(t, nil, false)
 	id := testChannelId(t)
 	pp := managedPayload(voucherPayload(id, "1000", "0xdeadbeef"))
-	s.MergeRequestContext(pp, BatchSettlementRequestContext{PendingId: "0xabc123"})
+	s.MergeRequestContext(pp, BatchSettlementRequestContext{PendingId: "0xabc123", CancelPlan: CancelPlanRelease{}})
 	fields, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
 		Payload:      pp,
 		Requirements: managedReqs(),
@@ -487,7 +493,7 @@ func TestManagedEnrichSettlementPayload_CancelStampsPendingId(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if fields["pendingId"] != "0xabc123" || fields["cancel"] != true {
+	if fields["pendingId"] != "0xabc123" || fields["cancel"] != true || fields["cancelAction"] != batchsettlement.CancelActionRelease {
 		t.Fatalf("got %+v", fields)
 	}
 }
@@ -499,8 +505,10 @@ func TestManagedEnrichSettlementPayload_CancelWithoutRefundFields(t *testing.T) 
 		depositPayloadFor(id, "1000", "0xdeadbeef"),
 		refundPayload(id, "1000", "0xdeadbeef"),
 	} {
+		pp := managedPayload(raw)
+		s.MergeRequestContext(pp, BatchSettlementRequestContext{PendingId: "0xpending", CancelPlan: CancelPlanRelease{}})
 		fields, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
-			Payload:      managedPayload(raw),
+			Payload:      pp,
 			Requirements: managedReqs(),
 			Phase:        x402.SettlePhaseCancel,
 		})
@@ -510,6 +518,168 @@ func TestManagedEnrichSettlementPayload_CancelWithoutRefundFields(t *testing.T) 
 		if fields["cancel"] != true || fields["refundNonce"] != nil {
 			t.Fatalf("got %+v", fields)
 		}
+	}
+}
+
+func TestManagedEnrichSettlementPayload_CancelNeedsPlan(t *testing.T) {
+	s := buildManagedServer(t, nil, false)
+	id := testChannelId(t)
+	cases := map[string]*BatchSettlementRequestContext{
+		"no request context":    nil,
+		"none plan":             {CancelPlan: CancelPlanNone{}},
+		"release without lock":  {CancelPlan: CancelPlanRelease{}},
+		"plan field left unset": {PendingId: "0xpending"},
+	}
+	for name, rc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pp := managedPayload(voucherPayload(id, "1000", "0x"+name))
+			if rc != nil {
+				s.MergeRequestContext(pp, *rc)
+			}
+			if _, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
+				Payload: pp, Requirements: managedReqs(), Phase: x402.SettlePhaseCancel,
+			}); err == nil {
+				t.Fatal("expected an error without a usable cancel plan")
+			}
+		})
+	}
+}
+
+const testCommitStamp = "1700000000000"
+
+// committedSettlement is the before-handler receipt of an upfront commit stamped commitStamp.
+func committedSettlement(commitStamp string) *x402.SettleResponse {
+	return &x402.SettleResponse{Success: true, Extra: map[string]interface{}{"commitStamp": commitStamp}}
+}
+
+func rollbackCancelContext(payload x402.PaymentPayloadView) x402.VerifiedPaymentCanceledContext {
+	ctx := managedCancelContext(payload, x402.CancellationReasonHandlerFailed)
+	ctx.SettledPhases = []x402.SettlePhase{x402.SettlePhaseBeforeHandler}
+	ctx.BeforeHandlerSettlement = committedSettlement(testCommitStamp)
+	return ctx
+}
+
+func TestManagedCancelRollback_StampsActionAndConsentSignature(t *testing.T) {
+	id := testChannelId(t)
+	reqs := managedReqs()
+	reqs.extra = map[string]interface{}{
+		"receiverAuthorizer": testConfig().ReceiverAuthorizer,
+		"withdrawDelay":      testConfig().WithdrawDelay,
+		"voucherManager":     "facilitator",
+		"paymentFlow":        "upfront",
+	}
+	newScheme := func(signer AuthorizerSigner) *BatchSettlementEvmScheme {
+		return NewBatchSettlementEvmScheme(testConfig().Receiver, &BatchSettlementEvmSchemeServerConfig{
+			VoucherStoreMode:       VoucherStoreModeFacilitator,
+			RefundAuthorizerSigner: signer,
+		})
+	}
+
+	t.Run("with a refund authorizer signs CancelCharge", func(t *testing.T) {
+		signer := &mockAuthorizerSigner{address: "0xrefundauth", sig: []byte{0x01, 0x02}}
+		s := newScheme(signer)
+		pp := managedPayload(voucherPayload(id, "1100", "0xdeadbeef"))
+		pp.Accepted.Amount = "100"
+		got, err := handleManagedSettleOnCancel(s, rollbackCancelContext(pp))
+		if err != nil || got == nil || got.Amount != "0" {
+			t.Fatalf("settle on cancel: %+v err=%v", got, err)
+		}
+		fields, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
+			Payload: pp, Requirements: reqs, Phase: x402.SettlePhaseCancel,
+		})
+		if err != nil {
+			t.Fatalf("enrich: %v", err)
+		}
+		if fields["cancel"] != true || fields["cancelAction"] != batchsettlement.CancelActionRollback || fields["pendingId"] != nil {
+			t.Fatalf("got %+v", fields)
+		}
+		if fields["cancelAuthorizerSignature"] != "0x0102" || signer.calls != 1 {
+			t.Fatalf("signature = %v calls = %d", fields["cancelAuthorizerSignature"], signer.calls)
+		}
+		if fields["cancelCommitStamp"] != testCommitStamp {
+			t.Fatalf("cancelCommitStamp = %v, want %s", fields["cancelCommitStamp"], testCommitStamp)
+		}
+		if stamp, _ := signer.message["commitStamp"].(*big.Int); stamp == nil || stamp.String() != testCommitStamp {
+			t.Fatalf("signed commitStamp = %v, want %s", signer.message["commitStamp"], testCommitStamp)
+		}
+	})
+
+	t.Run("without a usable before-handler commitStamp fails closed", func(t *testing.T) {
+		for name, settlement := range map[string]*x402.SettleResponse{
+			"no before-handler receipt": nil,
+			"receipt without a stamp":   {Success: true},
+			"non-canonical stamp":       committedSettlement("0" + testCommitStamp),
+			"zero stamp":                committedSettlement("0"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				signer := &mockAuthorizerSigner{address: "0xrefundauth", sig: []byte{0x01}}
+				s := newScheme(signer)
+				pp := managedPayload(voucherPayload(id, "1100", "0xdeadbeef"))
+				ctx := rollbackCancelContext(pp)
+				ctx.BeforeHandlerSettlement = settlement
+				if got, err := handleManagedSettleOnCancel(s, ctx); err == nil || got != nil {
+					t.Fatalf("got %+v err=%v, want an error", got, err)
+				}
+				if _, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
+					Payload: pp, Requirements: reqs, Phase: x402.SettlePhaseCancel,
+				}); err == nil || signer.calls != 0 {
+					t.Fatalf("enrich err=%v calls=%d, want no cancel fields and no signature", err, signer.calls)
+				}
+			})
+		}
+	})
+
+	t.Run("without a refund authorizer sends no signature", func(t *testing.T) {
+		s := newScheme(nil)
+		pp := managedPayload(voucherPayload(id, "1100", "0xdeadbeef"))
+		if got, err := handleManagedSettleOnCancel(s, rollbackCancelContext(pp)); err != nil || got == nil {
+			t.Fatalf("settle on cancel: %+v err=%v", got, err)
+		}
+		fields, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
+			Payload: pp, Requirements: reqs, Phase: x402.SettlePhaseCancel,
+		})
+		if err != nil {
+			t.Fatalf("enrich: %v", err)
+		}
+		if fields["cancelAction"] != batchsettlement.CancelActionRollback {
+			t.Fatalf("got %+v", fields)
+		}
+		if _, ok := fields["cancelAuthorizerSignature"]; ok {
+			t.Fatalf("no refund authorizer: signature must be absent, got %+v", fields)
+		}
+	})
+}
+
+func TestPlanCancel(t *testing.T) {
+	id := testChannelId(t)
+	beforeHandler := []x402.SettlePhase{x402.SettlePhaseBeforeHandler}
+	cases := []struct {
+		name    string
+		payload x402.PaymentPayloadView
+		reason  x402.VerifiedPaymentCancellationReason
+		phases  []x402.SettlePhase
+		want    CancelPlan
+	}{
+		{"handler failed after upfront voucher", managedPayload(voucherPayload(id, "1", "0x")), x402.CancellationReasonHandlerFailed, beforeHandler, CancelPlanRollback{}},
+		{"handler threw after upfront deposit", managedPayload(depositPayloadFor(id, "1", "0x")), x402.CancellationReasonHandlerThrew, beforeHandler, CancelPlanRollback{}},
+		{"handler failed after upfront refund", managedPayload(refundPayload(id, "1", "0x")), x402.CancellationReasonHandlerFailed, beforeHandler, CancelPlanRelease{}},
+		{"handler failed in authorization flow", managedPayload(voucherPayload(id, "1", "0x")), x402.CancellationReasonHandlerFailed, nil, CancelPlanRelease{}},
+		{"after verify aborted", managedPayload(voucherPayload(id, "1", "0x")), x402.CancellationReasonAfterVerifyAborted, nil, CancelPlanRelease{}},
+		{"after verify aborted after upfront voucher", managedPayload(voucherPayload(id, "1", "0x")), x402.CancellationReasonAfterVerifyAborted, beforeHandler, CancelPlanRollback{}},
+		{"after verify aborted after upfront refund", managedPayload(refundPayload(id, "1", "0x")), x402.CancellationReasonAfterVerifyAborted, beforeHandler, CancelPlanRelease{}},
+		{"preflight failed", managedPayload(voucherPayload(id, "1", "0x")), x402.CancellationReasonSettlementPreflightFailed, beforeHandler, CancelPlanRelease{}},
+		{"unknown reason", managedPayload(voucherPayload(id, "1", "0x")), x402.VerifiedPaymentCancellationReason("other"), beforeHandler, CancelPlanNone{}},
+		{"not a batched payload", managedPayload(map[string]interface{}{"x": 1}), x402.CancellationReasonHandlerFailed, beforeHandler, CancelPlanNone{}},
+		{"nil payload", nil, x402.CancellationReasonHandlerFailed, beforeHandler, CancelPlanNone{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := managedCancelContext(tc.payload, tc.reason)
+			ctx.SettledPhases = tc.phases
+			if got := planCancel(ctx); got != tc.want {
+				t.Fatalf("planCancel = %T, want %T", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1663,5 +1833,157 @@ func TestManagedRefundAuthorizerSigner(t *testing.T) {
 	s := buildManagedServer(t, nil, false)
 	if s.GetRefundAuthorizerSigner() == nil || s.GetReceiverAuthorizerSigner() != nil {
 		t.Fatal("managed mode should expose refund signer only")
+	}
+}
+
+func upfrontManagedReqs() stubRequirements {
+	reqs := managedReqs()
+	reqs.extra["paymentFlow"] = string(x402.PaymentFlowUpfront)
+	return reqs
+}
+
+func upfrontManagedCancelContext(payload x402.PaymentPayloadView, settledPhases []x402.SettlePhase) x402.VerifiedPaymentCanceledContext {
+	ctx := x402.VerifiedPaymentCanceledContext{
+		SettleContext: x402.SettleContext{
+			Payload:      payload,
+			Requirements: upfrontManagedReqs(),
+			Phase:        x402.SettlePhaseCancel,
+		},
+		Reason:        x402.CancellationReasonHandlerFailed,
+		SettledPhases: settledPhases,
+	}
+	if slices.Contains(settledPhases, x402.SettlePhaseBeforeHandler) {
+		ctx.BeforeHandlerSettlement = committedSettlement(testCommitStamp)
+	}
+	return ctx
+}
+
+func TestManagedBeforeVerify_UpfrontRequiresVerifyOnlyForRefund(t *testing.T) {
+	s := buildManagedServer(t, nil, false)
+	id := testChannelId(t)
+	cases := []struct {
+		name string
+		raw  map[string]interface{}
+		reqs stubRequirements
+		want bool
+	}{
+		{name: "upfront refund", raw: refundPayload(id, "1000", "0xdeadbeef"), reqs: upfrontManagedReqs(), want: true},
+		{name: "upfront voucher", raw: voucherPayload(id, "2000", "0xdeadbeef"), reqs: upfrontManagedReqs(), want: false},
+		{name: "upfront deposit", raw: depositPayloadFor(id, "2000", "0xdeadbeef"), reqs: upfrontManagedReqs(), want: false},
+		{name: "authorization refund", raw: refundPayload(id, "1000", "0xdeadbeef"), reqs: managedReqs(), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := handleManagedBeforeVerify(s, x402.VerifyContext{Payload: managedPayload(tc.raw), Requirements: tc.reqs})
+			if err != nil || (res != nil && (res.Abort || res.Skip)) {
+				t.Fatalf("got %+v err=%v", res, err)
+			}
+			if got := res != nil && res.RequireVerify; got != tc.want {
+				t.Fatalf("RequireVerify = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestManagedSettleOnCancel_UpfrontSettlesWithoutPendingId(t *testing.T) {
+	s := buildManagedServer(t, nil, false)
+	id := testChannelId(t)
+	payload := managedPayload(voucherPayload(id, "2000", "0xdeadbeef"))
+	payload.Accepted.Amount = "100"
+
+	req, err := s.SettleOnCancel(upfrontManagedCancelContext(payload, []x402.SettlePhase{x402.SettlePhaseBeforeHandler}))
+	if err != nil || req == nil || req.Amount != "0" || req.Extra["paymentFlow"] != string(x402.PaymentFlowUpfront) {
+		t.Fatalf("got %+v err=%v, want zero-amount upfront requirements", req, err)
+	}
+	enrichment, err := handleManagedEnrichSettlementPayload(s, x402.SettleContext{
+		Payload: payload, Requirements: upfrontManagedReqs(), Phase: x402.SettlePhaseCancel,
+	})
+	if err != nil || enrichment["cancel"] != true || enrichment["cancelAction"] != batchsettlement.CancelActionRollback ||
+		enrichment["pendingId"] != nil || enrichment["cancelCommitStamp"] != testCommitStamp {
+		t.Fatalf("enrichment = %+v err=%v, want a rollback cancel without pendingId", enrichment, err)
+	}
+
+	if req, err := s.SettleOnCancel(upfrontManagedCancelContext(payload, nil)); err != nil || req != nil {
+		t.Fatalf("without a before-handler settle got %+v err=%v, want nothing to settle", req, err)
+	}
+}
+
+func TestManagedAfterSettle_UpfrontCancelMovesReplicaWatermarkDown(t *testing.T) {
+	store := NewInMemoryChannelStorage()
+	s := buildManagedServer(t, store, false)
+	id := testChannelId(t)
+	seedStore(t, store, id, &ChannelSession{
+		ChannelId: id, ChannelConfig: testConfig(), ChargedCumulativeAmount: "2000",
+		SignedMaxClaimable: "2000", Signature: "0xdeadbeef", Balance: "10000", Network: "eip155:8453",
+	})
+	if err := handleManagedAfterSettle(s, x402.SettleResultContext{
+		SettleContext: x402.SettleContext{
+			Payload:      managedPayload(voucherPayload(id, "2000", "0xdeadbeef")),
+			Requirements: upfrontManagedReqs(),
+			Phase:        x402.SettlePhaseCancel,
+		},
+		Result: &x402.SettleResponse{
+			Success: true,
+			Extra: map[string]interface{}{
+				"chargedAmount": "0",
+				"channelState": map[string]interface{}{
+					"channelId": id, "balance": "10000", "totalClaimed": "0", "chargedCumulativeAmount": "1000",
+					"withdrawRequestedAt": 0, "refundNonce": "0",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	got, _ := store.Get(context.Background(), id)
+	if got == nil || got.ChargedCumulativeAmount != "1000" || got.SignedMaxClaimable != "2000" ||
+		got.Signature != "0xdeadbeef" || got.Balance != "10000" || got.Network != "eip155:8453" {
+		t.Fatalf("got %+v, want the replica watermark rolled back to 1000", got)
+	}
+}
+
+func TestManagedAfterSettle_UpfrontCancelDoesNotClobberNewerReplica(t *testing.T) {
+	cases := []struct {
+		name      string
+		charged   string
+		maxClaim  string
+		signature string
+	}{
+		{name: "newer charge with different signature at same watermark", charged: "2000", maxClaim: "2000", signature: "0xnewer"},
+		{name: "newer charge at higher watermark", charged: "3000", maxClaim: "3000", signature: "0xdeadbeef"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryChannelStorage()
+			s := buildManagedServer(t, store, false)
+			id := testChannelId(t)
+			seedStore(t, store, id, &ChannelSession{
+				ChannelId: id, ChannelConfig: testConfig(), ChargedCumulativeAmount: tc.charged,
+				SignedMaxClaimable: tc.maxClaim, Signature: tc.signature, Balance: "10000", Network: "eip155:8453",
+			})
+			if err := handleManagedAfterSettle(s, x402.SettleResultContext{
+				SettleContext: x402.SettleContext{
+					Payload:      managedPayload(voucherPayload(id, "2000", "0xdeadbeef")),
+					Requirements: upfrontManagedReqs(),
+					Phase:        x402.SettlePhaseCancel,
+				},
+				Result: &x402.SettleResponse{
+					Success: true,
+					Extra: map[string]interface{}{
+						"chargedAmount": "0",
+						"channelState": map[string]interface{}{
+							"channelId": id, "balance": "10000", "totalClaimed": "0", "chargedCumulativeAmount": "1000",
+							"withdrawRequestedAt": 0, "refundNonce": "0",
+						},
+					},
+				},
+			}); err != nil {
+				t.Fatalf("err: %v", err)
+			}
+			got, _ := store.Get(context.Background(), id)
+			if got == nil || got.ChargedCumulativeAmount != tc.charged || got.Signature != tc.signature {
+				t.Fatalf("got %+v, want newer replica preserved", got)
+			}
+		})
 	}
 }

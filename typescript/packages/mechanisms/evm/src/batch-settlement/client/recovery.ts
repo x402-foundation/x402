@@ -1,4 +1,4 @@
-import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequired, PaymentRequirements, SettleResponse } from "@x402/core/types";
 import { getAddress, recoverTypedDataAddress } from "viem";
 import { BATCH_SETTLEMENT_SCHEME, voucherTypes } from "../constants";
 import type { BatchSettlementClientContext } from "./storage";
@@ -32,10 +32,7 @@ export async function processCorrectivePaymentRequired(
   deps: BatchSettlementClientDeps,
   paymentRequired: PaymentRequired,
 ): Promise<boolean> {
-  if (
-    paymentRequired.error !== Errors.ErrCumulativeAmountMismatch &&
-    paymentRequired.error !== Errors.ErrCumulativeAmountBelowClaimed
-  ) {
+  if (!isCorrectiveMismatchReason(paymentRequired.error)) {
     return false;
   }
 
@@ -44,8 +41,97 @@ export async function processCorrectivePaymentRequired(
     return false;
   }
 
-  const channelState = accept.extra.channelState as BatchSettlementChannelStateExtra | undefined;
-  const voucherState = accept.extra.voucherState as BatchSettlementVoucherStateExtra | undefined;
+  return recoverFromCorrectiveExtras(deps, accept, accept.extra);
+}
+
+/**
+ * Outcome of handling a failed settle response on the client.
+ *
+ * - `retry`: pre-handler cumulative mismatch was resynced; transport may retry once with a fresh payment.
+ * - `resynced`: post-handler non-revertible cancel was resynced locally; transport MUST NOT retry.
+ * - `unhandled`: failure was not resyncable or resync did not apply.
+ */
+export type SettleFailureOutcome = { kind: "retry" } | { kind: "resynced" } | { kind: "unhandled" };
+
+/**
+ * Handles a failed settle response: resyncs and signals retry for pre-handler cumulative
+ * mismatches, or resyncs local state without retry for a non-revertible `upfront` cancel.
+ *
+ * @param deps - Signer + storage + identity inputs.
+ * @param requirements - Payment requirements the failed payment was built against.
+ * @param settleResponse - The failed settle response.
+ * @returns Discriminated {@link SettleFailureOutcome}.
+ */
+export async function handleFailedSettleResponse(
+  deps: BatchSettlementClientDeps,
+  requirements: PaymentRequirements,
+  settleResponse: SettleResponse,
+): Promise<SettleFailureOutcome> {
+  if (settleResponse.success) {
+    return { kind: "unhandled" };
+  }
+  if (isCorrectiveMismatchReason(settleResponse.errorReason)) {
+    const recovered = await recoverFromCorrectiveExtras(deps, requirements, settleResponse.extra);
+    return recovered ? { kind: "retry" } : { kind: "unhandled" };
+  }
+  if (settleResponse.errorReason === Errors.ErrChargeNotRevertible) {
+    const resynced = await recoverFromCorrectiveExtras(deps, requirements, settleResponse.extra);
+    return resynced ? { kind: "resynced" } : { kind: "unhandled" };
+  }
+  return { kind: "unhandled" };
+}
+
+/**
+ * Handles a failed settle whose reason is a cumulative-base mismatch, as an `upfront`
+ * before-handler `/settle` reports it. Corrective `channelState` / `voucherState` ride on
+ * the settle response `extra`, in the same shape as a corrective 402.
+ *
+ * @param deps - Signer + storage + identity inputs.
+ * @param requirements - Payment requirements the failed payment was built against.
+ * @param settleResponse - The failed settle response.
+ * @returns `true` if the channel state was resynced and the request can be retried.
+ */
+export async function processCorrectiveSettleFailure(
+  deps: BatchSettlementClientDeps,
+  requirements: PaymentRequirements,
+  settleResponse: SettleResponse,
+): Promise<boolean> {
+  if (settleResponse.success || !isCorrectiveMismatchReason(settleResponse.errorReason)) {
+    return false;
+  }
+
+  return recoverFromCorrectiveExtras(deps, requirements, settleResponse.extra);
+}
+
+/**
+ * Whether a server rejection carries a resyncable cumulative baseline.
+ *
+ * @param reason - 402 `error` or settle `errorReason`, when present.
+ * @returns True for a cumulative mismatch or below-claimed rejection.
+ */
+function isCorrectiveMismatchReason(reason: string | undefined): boolean {
+  return (
+    reason === Errors.ErrCumulativeAmountMismatch ||
+    reason === Errors.ErrCumulativeAmountBelowClaimed
+  );
+}
+
+/**
+ * Resyncs from corrective extras: verified against the server's voucher signature when
+ * present, otherwise from onchain state.
+ *
+ * @param deps - Signer + storage + identity inputs.
+ * @param accept - Batch settlement payment requirements identifying the channel.
+ * @param extra - Record that may carry `channelState` and `voucherState`.
+ * @returns `true` when local channel state was updated.
+ */
+async function recoverFromCorrectiveExtras(
+  deps: BatchSettlementClientDeps,
+  accept: PaymentRequirements,
+  extra: Record<string, unknown> | undefined,
+): Promise<boolean> {
+  const channelState = extra?.channelState as BatchSettlementChannelStateExtra | undefined;
+  const voucherState = extra?.voucherState as BatchSettlementVoucherStateExtra | undefined;
   const hasSig =
     channelState?.chargedCumulativeAmount !== undefined &&
     voucherState?.signedMaxClaimable !== undefined &&

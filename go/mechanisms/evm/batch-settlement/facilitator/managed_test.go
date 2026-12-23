@@ -751,6 +751,14 @@ func extraString(m map[string]interface{}, key string) string {
 	return s
 }
 
+func extraMap(resp *x402.SettleResponse, key string) map[string]interface{} {
+	if resp == nil {
+		return nil
+	}
+	m, _ := resp.Extra[key].(map[string]interface{})
+	return m
+}
+
 func signRefundConsent(t *testing.T, channelId, amount, nonce, network string) (authorizer string, signature string) {
 	t.Helper()
 	return signRefundWithKey(t, managedAuthKeyHex, channelId, amount, nonce, network)

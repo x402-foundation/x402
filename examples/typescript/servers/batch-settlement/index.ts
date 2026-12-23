@@ -75,6 +75,9 @@ const app = express();
 // Authorize up to this amount per request; optional usage-based override below bills actual usage (EVM only).
 const maxPrice = "$0.01";
 
+// Fixed price charged per request on the EVM-only `upfront` route (no usage-based override).
+const upfrontPrice = "$0.001";
+
 /**
  * Initializes facilitator capability checks and starts the batch-settlement server.
  */
@@ -212,6 +215,24 @@ async function main() {
       description: "Weather data",
       mimeType: "application/json",
     },
+    // EVM only: `upfront` commits the charge before the handler runs and is fixed-price,
+    // so the handler cannot bill less than `upfrontPrice`. The charge is rolled back if the
+    // handler fails.
+    ...(evmAddress
+      ? {
+          "GET /weather-upfront": {
+            accepts: {
+              scheme: "batch-settlement",
+              price: upfrontPrice,
+              network: EVM_NETWORK,
+              payTo: evmAddress,
+              extra: { paymentFlow: "upfront" },
+            },
+            description: "Weather data (fixed price, charged upfront)",
+            mimeType: "application/json",
+          },
+        }
+      : {}),
   });
 
   // Fail fast on misconfiguration: this throws the capability error (and any
@@ -242,6 +263,15 @@ async function main() {
     });
   });
 
+  app.get("/weather-upfront", (_req, res) => {
+    res.send({
+      report: {
+        weather: "sunny",
+        temperature: 70,
+      },
+    });
+  });
+
   const enabledNetworks = [
     evmAddress ? "EVM (Base Sepolia)" : null,
     svmAddress ? "Solana (devnet)" : null,
@@ -253,6 +283,7 @@ async function main() {
     console.log("Batch-settlement server listening at http://localhost:4021");
     console.log(`  GET /weather (${enabledNetworks})`);
     if (evmAddress) {
+      console.log(`  GET /weather-upfront (EVM, fixed ${upfrontPrice}, upfront flow)`);
       if (voucherStoreMode === "facilitator") {
         console.log("  EVM voucher custody: facilitator-managed (pass-through verify/settle)");
         if (refundAuthorizerSigner) {

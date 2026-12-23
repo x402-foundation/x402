@@ -772,6 +772,7 @@ export class x402HTTPResourceServer {
         extensions,
         transportContext,
         beforeHandlerSettlement ? ["before-handler"] : [],
+        beforeHandlerSettlement?.result,
       );
 
       return {
@@ -924,6 +925,7 @@ export class x402HTTPResourceServer {
           payer: error.payer,
           network: error.network,
           transaction: error.transaction,
+          ...(error.extra ? { extra: error.extra } : {}),
         };
         const failure = {
           ...settleResponse,
@@ -1047,6 +1049,9 @@ export class x402HTTPResourceServer {
     transportContext: HTTPTransportContext,
     skipHandlerResponse: SkipHandlerDirective | undefined,
   ): Promise<HTTPProcessResult> {
+    const { settleAfterHandler } = resolvePaymentFlowPhases(
+      this.ResourceServer.getPaymentFlow(paymentPayload, requirements),
+    );
     const settleResult = await this.processSettlement(
       paymentPayload,
       requirements,
@@ -1054,7 +1059,7 @@ export class x402HTTPResourceServer {
       transportContext,
       undefined,
       undefined,
-      "after-handler",
+      settleAfterHandler ? "after-handler" : "before-handler",
     );
 
     if (!settleResult.success) {

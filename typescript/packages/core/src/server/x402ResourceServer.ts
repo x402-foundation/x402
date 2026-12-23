@@ -171,6 +171,8 @@ export interface VerifiedPaymentCanceledContext extends SettleContext {
   responseStatus?: number;
   readonly verifyResult?: DeepReadonly<VerifyResponse>;
   readonly settledPhases: readonly SettlePhase[];
+  /** Receipt of the before-handler settle, when one completed for this payment. */
+  readonly beforeHandlerSettlement?: DeepReadonly<SettleResponse>;
 }
 
 export interface VerifiedPaymentCancelOptions {
@@ -197,10 +199,18 @@ export interface PaymentCancellationDispatcher {
   cancel(options: VerifiedPaymentCancelOptions): Promise<SettleResponse | void>;
 }
 
+/**
+ * Runs before facilitator `/verify`. Return `{ requireVerify: true }` to call `/verify`
+ * (and `afterVerify`) even when the payment flow skips it; later hooks still run and
+ * may `abort` or `skip`.
+ */
 export type BeforeVerifyHook = (
   context: VerifyContext,
 ) => Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: VerifyResponse }
+  | void
+  | { abort: true; reason: string; message?: string }
+  | { skip: true; result: VerifyResponse }
+  | { requireVerify: true }
 >;
 
 export type AfterVerifyHook = (
@@ -218,7 +228,9 @@ export type OnVerifyFailureHook = (
 export type BeforeSettleHook = (
   context: SettleContext,
 ) => Promise<
-  void | { abort: true; reason: string; message?: string } | { skip: true; result: SettleResponse }
+  | void
+  | { abort: true; reason: string; message?: string; extra?: Record<string, unknown> }
+  | { skip: true; result: SettleResponse }
 >;
 
 /**
@@ -1057,8 +1069,9 @@ export class x402ResourceServer {
    * Verifies a payment against requirements, running manual and in-use extension hooks.
    *
    * Resource-server `beforeVerify` hooks always run. Facilitator `/verify` runs only when
-   * the scheme's payment flow has `verifyBeforeHandler` (the `authorization` flow). For
-   * `upfront` / `escrow`, payment validity is established by settle; `afterVerify` /
+   * the scheme's payment flow has `verifyBeforeHandler` (the `authorization` flow) or a
+   * `beforeVerify` hook returns `{ requireVerify: true }`. Otherwise, for `upfront` /
+   * `escrow`, payment validity is established by settle; `afterVerify` /
    * `onVerifyFailure` still run when a `VerifyResponse` exists (facilitator result or a
    * beforeVerify skip).
    *
@@ -1089,6 +1102,7 @@ export class x402ResourceServer {
       transportContext,
     };
 
+    let requireVerify = false;
     for (const { label, hook } of this.getLabeledHooks(
       "beforeVerify",
       extensionKeysInUse,
@@ -1096,6 +1110,10 @@ export class x402ResourceServer {
     )) {
       try {
         const result = await hook(context);
+        if (result && "requireVerify" in result && result.requireVerify) {
+          requireVerify = true;
+          continue;
+        }
         if (result && "abort" in result && result.abort) {
           return {
             isValid: false,
@@ -1129,7 +1147,7 @@ export class x402ResourceServer {
     const { verifyBeforeHandler } = resolvePaymentFlowPhases(
       this.getPaymentFlow(paymentPayload, requirements),
     );
-    if (!verifyBeforeHandler) {
+    if (!verifyBeforeHandler && !requireVerify) {
       return { isValid: true };
     }
 
@@ -1204,6 +1222,7 @@ export class x402ResourceServer {
    * @param declaredExtensions - Optional per-extension declarations for the request
    * @param transportContext - Optional transport-specific context
    * @param settledPhases - Settle phases that already completed for this payment
+   * @param beforeHandlerSettlement - Receipt of the before-handler settle, when one completed
    * @returns Dispatcher with cancel only
    */
   createPaymentCancellationDispatcher(
@@ -1212,6 +1231,7 @@ export class x402ResourceServer {
     declaredExtensions?: Record<string, unknown>,
     transportContext?: unknown,
     settledPhases: readonly SettlePhase[] = [],
+    beforeHandlerSettlement?: SettleResponse,
   ): PaymentCancellationDispatcher {
     const resolvedDeclaredExtensions = declaredExtensions ?? {};
     const resolvedSettledPhases = settledPhases;
@@ -1227,6 +1247,7 @@ export class x402ResourceServer {
             options,
             transportContext,
             resolvedSettledPhases,
+            beforeHandlerSettlement,
           );
         }
         return cancelPromise;
@@ -1461,6 +1482,7 @@ export class x402ResourceServer {
             errorMessage: result.message,
             transaction: "",
             network: requirements.network,
+            ...(result.extra ? { extra: result.extra } : {}),
           });
         }
         if (result && "skip" in result && result.skip) {
@@ -1893,6 +1915,7 @@ export class x402ResourceServer {
    * @param options - Cancellation reason and optional diagnostics
    * @param fallbackTransportContext - Optional transport-specific context
    * @param settledPhases - Settle phases that already completed for this payment
+   * @param beforeHandlerSettlement - Receipt of the before-handler settle, when one completed
    * @returns Cancel settle response when the scheme provides settleOnCancel requirements, otherwise undefined
    */
   private async dispatchVerifiedPaymentCanceled(
@@ -1902,6 +1925,7 @@ export class x402ResourceServer {
     options: VerifiedPaymentCancelOptions,
     fallbackTransportContext?: unknown,
     settledPhases: readonly SettlePhase[] = [],
+    beforeHandlerSettlement?: DeepReadonly<SettleResponse>,
   ): Promise<SettleResponse | void> {
     const extensionKeysInUse = Object.keys(declaredExtensions);
     const matchedScheme = {
@@ -1919,6 +1943,7 @@ export class x402ResourceServer {
       responseStatus: options.responseStatus,
       verifyResult: options.verifyResult,
       settledPhases,
+      beforeHandlerSettlement,
     };
 
     for (const { label, hook } of this.getLabeledHooks(
@@ -1964,8 +1989,10 @@ export class x402ResourceServer {
         errorReason:
           error instanceof SettleError ? (error.errorReason ?? errorMessage) : errorMessage,
         errorMessage: error instanceof SettleError ? error.errorMessage : undefined,
+        ...(error instanceof SettleError && error.payer ? { payer: error.payer } : {}),
         transaction: "",
         network: requirements.network as Network,
+        ...(error instanceof SettleError && error.extra ? { extra: error.extra } : {}),
       };
     }
   }

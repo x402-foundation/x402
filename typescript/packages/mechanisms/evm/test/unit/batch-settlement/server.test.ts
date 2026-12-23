@@ -9,6 +9,7 @@ import {
   type ChannelStorage,
 } from "../../../src/batch-settlement/server/storage";
 import { computeChannelId as computeChannelIdForNetwork } from "../../../src/batch-settlement/utils";
+import { planCancel, type CancelPlan } from "../../../src/batch-settlement/server/verify";
 import { signVoucher } from "../../../src/batch-settlement/client/voucher";
 import type {
   ChannelConfig,
@@ -29,7 +30,9 @@ import {
   x402ResourceServer,
   AfterSettleAbortError,
   isAfterSettleAborted,
+  resolveFailurePathSettlement,
   type FacilitatorClient,
+  type VerifiedPaymentCanceledContext,
 } from "@x402/core/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { MIN_WITHDRAW_DELAY } from "../../../src/batch-settlement/constants";
@@ -760,24 +763,32 @@ describe("BatchSettlementEvmScheme — onBeforeVerify", () => {
     expect(acquireSpy).not.toHaveBeenCalled();
   });
 
-  it("rejects a client-supplied cancel flag before taking the admission lock", async () => {
-    const config = buildChannelConfig();
-    const channelId = computeChannelId(config);
-    const paymentPayload = buildVoucherPayload(channelId, "2000", config);
-    (paymentPayload.payload as { cancel?: boolean }).cancel = true;
-    const acquireSpy = vi.spyOn(lockStorage(server), "acquire");
+  it.each([
+    { field: "cancel", value: true },
+    { field: "cancelAction", value: "rollback" },
+    { field: "cancelAuthorizerSignature", value: "0xdeadbeef" },
+    { field: "cancelCommitStamp", value: "1" },
+  ])(
+    "rejects a client-supplied $field before taking the admission lock",
+    async ({ field, value }) => {
+      const config = buildChannelConfig();
+      const channelId = computeChannelId(config);
+      const paymentPayload = buildVoucherPayload(channelId, "2000", config);
+      (paymentPayload.payload as Record<string, unknown>)[field] = value;
+      const acquireSpy = vi.spyOn(lockStorage(server), "acquire");
 
-    const result = await server.schemeHooks.onBeforeVerify!({
-      paymentPayload,
-      requirements: makeRequirements({ amount: "1000" }),
-    } as never);
+      const result = await server.schemeHooks.onBeforeVerify!({
+        paymentPayload,
+        requirements: makeRequirements({ amount: "1000" }),
+      } as never);
 
-    expect(result).toMatchObject({
-      abort: true,
-      reason: Errors.ErrUnexpectedCancel,
-    });
-    expect(acquireSpy).not.toHaveBeenCalled();
-  });
+      expect(result).toMatchObject({
+        abort: true,
+        reason: Errors.ErrUnexpectedCancel,
+      });
+      expect(acquireSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("does nothing when payload is not a batch-settlement cumulative payload", async () => {
     const result = await server.schemeHooks.onBeforeVerify!({
@@ -2682,6 +2693,444 @@ describe("BatchSettlementEvmScheme — fail-closed through x402ResourceServer", 
   });
 });
 
+describe("BatchSettlementEvmScheme — upfront flow through x402ResourceServer", () => {
+  let storage: InMemoryChannelStorage;
+  let scheme: BatchSettlementEvmScheme;
+  const config = buildChannelConfig();
+  const channelId = computeChannelId(config);
+  const requirements = makeRequirements({
+    amount: "1000",
+    extra: { receiverAuthorizer: RECEIVER_AUTHORIZER, paymentFlow: "upfront" },
+  });
+
+  const verifyResult = {
+    isValid: true,
+    payer: PAYER,
+    extra: { balance: "10000", totalClaimed: "0", withdrawRequestedAt: 0, refundNonce: "0" },
+  } as VerifyResponse;
+
+  const depositSettleResult = {
+    success: true,
+    transaction: "0xdeposittx",
+    network: NETWORK,
+    payer: PAYER,
+    extra: {
+      channelState: {
+        channelId,
+        balance: "10000",
+        totalClaimed: "0",
+        withdrawRequestedAt: 0,
+        refundNonce: "0",
+      },
+    },
+  } as SettleResponse;
+
+  function mockFacilitator(): FacilitatorClient {
+    return {
+      verify: vi.fn().mockResolvedValue(verifyResult),
+      settle: vi.fn().mockResolvedValue(depositSettleResult),
+      getSupported: vi.fn(),
+    } as unknown as FacilitatorClient;
+  }
+
+  function upfront(payload: PaymentPayload): PaymentPayload {
+    return { ...payload, accepted: requirements };
+  }
+
+  async function seedChannel(overrides: Partial<Channel> = {}): Promise<void> {
+    await storeChannel(storage, channelId, {
+      channelId,
+      channelConfig: config,
+      chargedCumulativeAmount: "1000",
+      signedMaxClaimable: "1000",
+      signature: "0xprior",
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      onchainSyncedAt: Date.now(),
+      lastRequestTimestamp: 0,
+      ...overrides,
+    });
+  }
+
+  async function payBeforeHandler(
+    resourceServer: x402ResourceServer,
+    payload: PaymentPayload,
+  ): Promise<SettleResponse> {
+    const verified = await resourceServer.verifyPayment(payload, requirements);
+    expect(verified.isValid).toBe(true);
+    return resourceServer.settlePayment(
+      payload,
+      requirements,
+      undefined,
+      undefined,
+      undefined,
+      "before-handler",
+    );
+  }
+
+  function cancelAfterHandler(
+    resourceServer: x402ResourceServer,
+    payload: PaymentPayload,
+    reason: "handler_failed" | "handler_threw" = "handler_failed",
+  ): Promise<SettleResponse | void> {
+    return resourceServer
+      .createPaymentCancellationDispatcher(payload, requirements, undefined, undefined, [
+        "before-handler",
+      ])
+      .cancel({ reason });
+  }
+
+  beforeEach(() => {
+    storage = new InMemoryChannelStorage();
+    scheme = new BatchSettlementEvmScheme(RECEIVER, { storage });
+  });
+
+  it("commits a locally verified voucher before the handler without facilitator calls", async () => {
+    await seedChannel();
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+    const payload = upfront(await buildSignedVoucherPayload(channelId, "2000", config));
+
+    const result = await payBeforeHandler(resourceServer, payload);
+
+    expect(result).toMatchObject({
+      success: true,
+      extra: { channelState: { chargedCumulativeAmount: "2000" }, chargedAmount: "1000" },
+    });
+    expect(facilitator.verify).not.toHaveBeenCalled();
+    expect(facilitator.settle).not.toHaveBeenCalled();
+    expect(await storage.get(channelId)).toMatchObject({ chargedCumulativeAmount: "2000" });
+    expect(await storage.isHeld(channelId)).toBe(false);
+  });
+
+  it("forces facilitator /verify for a voucher it cannot verify locally", async () => {
+    await seedChannel({ onchainSyncedAt: undefined });
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+    const payload = upfront(await buildSignedVoucherPayload(channelId, "2000", config));
+
+    const result = await payBeforeHandler(resourceServer, payload);
+
+    expect(facilitator.verify).toHaveBeenCalledTimes(1);
+    expect(facilitator.settle).not.toHaveBeenCalled();
+    expect(result.success).toBe(true);
+    expect(await storage.get(channelId)).toMatchObject({ chargedCumulativeAmount: "2000" });
+  });
+
+  it("forces facilitator /verify for a refund", async () => {
+    await seedChannel();
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+
+    const verified = await resourceServer.verifyPayment(
+      upfront(buildRefundPayload(channelId, "1000", config)),
+      requirements,
+    );
+
+    expect(facilitator.verify).toHaveBeenCalledTimes(1);
+    expect(verified).toMatchObject({ isValid: true, skipHandler: expect.anything() });
+  });
+
+  it.each(["handler_failed", "handler_threw"] as const)(
+    "rolls back the voucher charge on %s and returns a zero-charge receipt",
+    async reason => {
+      await seedChannel();
+      const facilitator = mockFacilitator();
+      const resourceServer = new x402ResourceServer(facilitator);
+      resourceServer.register(NETWORK as Network, scheme);
+      const payload = upfront(await buildSignedVoucherPayload(channelId, "2000", config));
+      await payBeforeHandler(resourceServer, payload);
+
+      const receipt = await cancelAfterHandler(resourceServer, payload, reason);
+
+      expect(receipt).toEqual({
+        success: true,
+        payer: PAYER.toLowerCase(),
+        transaction: "",
+        network: NETWORK,
+        amount: "",
+        extra: {
+          channelState: {
+            channelId,
+            balance: "10000",
+            totalClaimed: "0",
+            withdrawRequestedAt: 0,
+            refundNonce: "0",
+            chargedCumulativeAmount: "1000",
+          },
+          chargedAmount: "0",
+        },
+      });
+      expect(facilitator.settle).not.toHaveBeenCalled();
+      expect(await storage.get(channelId)).toMatchObject({
+        chargedCumulativeAmount: "1000",
+        signedMaxClaimable: "2000",
+        signature: (payload.payload as { voucher: { signature: string } }).voucher.signature,
+      });
+    },
+  );
+
+  it("rejects a replayed cancel and leaves the reverted row unchanged", async () => {
+    await seedChannel();
+    const resourceServer = new x402ResourceServer(mockFacilitator());
+    resourceServer.register(NETWORK as Network, scheme);
+    const payload = upfront(await buildSignedVoucherPayload(channelId, "2000", config));
+    await payBeforeHandler(resourceServer, payload);
+    await cancelAfterHandler(resourceServer, payload);
+    const afterFirstCancel = await storage.get(channelId);
+
+    const replay = await cancelAfterHandler(resourceServer, payload);
+
+    expect(replay).toMatchObject({ success: false, errorReason: Errors.ErrChargeNotRevertible });
+    expect(await storage.get(channelId)).toEqual(afterFirstCancel);
+  });
+
+  it.each([
+    {
+      name: "a later voucher advanced the channel",
+      concurrent: {
+        chargedCumulativeAmount: "3000",
+        signedMaxClaimable: "3000",
+        signature: "0xnext",
+      },
+    },
+    {
+      name: "onchain claims passed the pre-charge watermark",
+      concurrent: { totalClaimed: "2000" },
+    },
+  ])("refuses to roll back once $name", async ({ concurrent }) => {
+    await seedChannel();
+    const resourceServer = new x402ResourceServer(mockFacilitator());
+    resourceServer.register(NETWORK as Network, scheme);
+    const payload = upfront(await buildSignedVoucherPayload(channelId, "2000", config));
+    await payBeforeHandler(resourceServer, payload);
+    await storage.updateChannel(channelId, current => ({ ...current!, ...concurrent }));
+    const beforeCancel = await storage.get(channelId);
+
+    const receipt = await cancelAfterHandler(resourceServer, payload);
+
+    expect(receipt).toMatchObject({
+      success: false,
+      errorReason: Errors.ErrChargeNotRevertible,
+      extra: {
+        channelState: {
+          channelId,
+          chargedCumulativeAmount: beforeCancel!.chargedCumulativeAmount,
+          totalClaimed: beforeCancel!.totalClaimed,
+        },
+        voucherState: {
+          signedMaxClaimable: beforeCancel!.signedMaxClaimable,
+          signature: beforeCancel!.signature,
+        },
+      },
+    });
+    expect(await storage.get(channelId)).toEqual(beforeCancel);
+  });
+
+  it("initializes a first deposit from the settled state and rolls its charge back on cancel", async () => {
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+    const payload = upfront(buildDepositPayload(channelId, config, "10000", "1000"));
+
+    const settled = await payBeforeHandler(resourceServer, payload);
+
+    expect(facilitator.verify).not.toHaveBeenCalled();
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+    expect(settled).toMatchObject({
+      success: true,
+      transaction: "0xdeposittx",
+      extra: { channelState: { chargedCumulativeAmount: "1000" }, chargedAmount: "1000" },
+    });
+    expect(await storage.get(channelId)).toMatchObject({
+      chargedCumulativeAmount: "1000",
+      totalClaimed: "0",
+      balance: "10000",
+    });
+    expect(await storage.isHeld(channelId)).toBe(false);
+
+    const receipt = await cancelAfterHandler(resourceServer, payload);
+
+    // The scheme receipt leaves the deposit funds empty; core fills them from the before-handler settle.
+    expect(receipt).toMatchObject({
+      success: true,
+      transaction: "",
+      amount: "",
+      extra: {
+        channelState: { chargedCumulativeAmount: "0", balance: "10000" },
+        chargedAmount: "0",
+      },
+    });
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+    expect(await storage.get(channelId)).toMatchObject({
+      chargedCumulativeAmount: "0",
+      balance: "10000",
+    });
+    expect(resolveFailurePathSettlement(receipt, { result: settled })).toMatchObject({
+      success: true,
+      transaction: "0xdeposittx",
+      amount: settled.amount,
+      extra: { chargedAmount: "0" },
+    });
+  });
+
+  it("aborts afterSettle when a cold upfront deposit has a mismatched maxClaimableAmount", async () => {
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+    // totalClaimed is 0 and requirements.amount is 1000, but maxClaimableAmount is 5000.
+    const payload = upfront(buildDepositPayload(channelId, config, "10000", "5000"));
+
+    const verify = await resourceServer.verifyPayment(payload, requirements);
+    expect(verify.isValid).toBe(true);
+    const settled = await resourceServer.settlePayment(
+      payload,
+      requirements,
+      undefined,
+      undefined,
+      undefined,
+      "before-handler",
+    );
+    expect(settled.success).toBe(false);
+    expect(settled.errorReason).toBe(Errors.ErrCumulativeAmountMismatch);
+    expect(await storage.get(channelId)).toBeUndefined();
+  });
+
+  it("keeps cancel as lock cleanup only when nothing settled before the handler", async () => {
+    await seedChannel();
+    const facilitator = mockFacilitator();
+    const resourceServer = new x402ResourceServer(facilitator);
+    resourceServer.register(NETWORK as Network, scheme);
+    const payload = upfront(await buildSignedVoucherPayload(channelId, "2000", config));
+    await resourceServer.verifyPayment(payload, requirements);
+    expect(await storage.isHeld(channelId)).toBe(true);
+
+    const receipt = await resourceServer
+      .createPaymentCancellationDispatcher(payload, requirements)
+      .cancel({ reason: "settlement_preflight_failed" });
+
+    expect(receipt).toBeUndefined();
+    expect(await storage.isHeld(channelId)).toBe(false);
+    expect(await storage.get(channelId)).toMatchObject({ chargedCumulativeAmount: "1000" });
+  });
+
+  it("does not settle a refund cancel after the handler", () => {
+    const payload = upfront(buildRefundPayload(channelId, "1000", config));
+
+    expect(
+      scheme.settleOnCancel({
+        paymentPayload: payload,
+        requirements,
+        declaredExtensions: {},
+        phase: "cancel",
+        reason: "handler_failed",
+        settledPhases: ["before-handler"],
+      }),
+    ).toBeUndefined();
+  });
+});
+
+const CANCEL_PLAN_CHANNEL = {
+  channelConfig: {
+    payer: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+    payerAuthorizer: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+    receiver: "0x9876543210987654321098765432109876543210",
+    receiverAuthorizer: "0x1111111111111111111111111111111111111111",
+    token: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    withdrawDelay: 900,
+    salt: "0x0000000000000000000000000000000000000000000000000000000000000000",
+  },
+  voucher: {
+    channelId: "0x1234",
+    maxClaimableAmount: "1000",
+    signature: "0xdeadbeef",
+  },
+};
+
+const CANCEL_PLAN_PAYLOADS = {
+  voucher: { type: "voucher", ...CANCEL_PLAN_CHANNEL },
+  deposit: {
+    type: "deposit",
+    ...CANCEL_PLAN_CHANNEL,
+    deposit: { amount: "10000", authorization: {} },
+  },
+  refund: { type: "refund", ...CANCEL_PLAN_CHANNEL },
+  foreign: { type: "other" },
+} as const;
+
+type CancelPlanPayloadKind = keyof typeof CANCEL_PLAN_PAYLOADS;
+type CancelReason = VerifiedPaymentCanceledContext["reason"];
+
+function cancelContext(
+  kind: CancelPlanPayloadKind,
+  reason: CancelReason,
+  settledPhases: VerifiedPaymentCanceledContext["settledPhases"],
+): VerifiedPaymentCanceledContext {
+  return {
+    paymentPayload: {
+      x402Version: 2,
+      accepted: { scheme: "batch-settlement", network: NETWORK },
+      payload: CANCEL_PLAN_PAYLOADS[kind],
+    } as unknown as PaymentPayload,
+    requirements: { scheme: "batch-settlement", network: NETWORK },
+    phase: "cancel",
+    reason,
+    settledPhases,
+  } as unknown as VerifiedPaymentCanceledContext;
+}
+
+describe("planCancel", () => {
+  const none: CancelPlan = { kind: "none" };
+  const release: CancelPlan = { kind: "release" };
+  const rollback: CancelPlan = { kind: "rollback" };
+
+  const cases: Array<{
+    kind: CancelPlanPayloadKind;
+    reason: CancelReason;
+    phases: VerifiedPaymentCanceledContext["settledPhases"];
+    expected: CancelPlan;
+  }> = [];
+  for (const reason of ["handler_failed", "handler_threw", "after_verify_aborted"] as const) {
+    cases.push(
+      { kind: "voucher", reason, phases: ["before-handler"], expected: rollback },
+      { kind: "deposit", reason, phases: ["before-handler"], expected: rollback },
+      { kind: "refund", reason, phases: ["before-handler"], expected: release },
+      { kind: "voucher", reason, phases: [], expected: release },
+      { kind: "deposit", reason, phases: [], expected: release },
+      { kind: "refund", reason, phases: [], expected: release },
+      { kind: "foreign", reason, phases: ["before-handler"], expected: none },
+    );
+  }
+  for (const kind of ["voucher", "deposit", "refund"] as const) {
+    cases.push({ kind, reason: "settlement_preflight_failed", phases: [], expected: release });
+    // A preflight failure can follow a delivered handler, so it never rolls the charge back.
+    cases.push({
+      kind,
+      reason: "settlement_preflight_failed",
+      phases: ["before-handler"],
+      expected: release,
+    });
+  }
+  cases.push({
+    kind: "foreign",
+    reason: "settlement_preflight_failed",
+    phases: [],
+    expected: none,
+  });
+
+  it.each(cases)(
+    "$kind payload, reason $reason, phases $phases -> $expected.kind",
+    ({ kind, reason, phases, expected }) => {
+      expect(planCancel(cancelContext(kind, reason, phases))).toEqual(expected);
+    },
+  );
+});
+
 describe("BatchSettlementEvmScheme — pending cleanup hooks", () => {
   let server: BatchSettlementEvmScheme;
   let storage: InMemoryChannelStorage;
@@ -2752,8 +3201,10 @@ describe("BatchSettlementEvmScheme — pending cleanup hooks", () => {
       paymentPayload: payload,
       requirements: makeRequirements({ amount: "1000" }),
       declaredExtensions: {},
+      phase: "cancel",
       reason: "handler_failed",
       responseStatus: 500,
+      settledPhases: [],
     } as never);
 
     expect(await storage.isHeld(channelId, "newer")).toBe(true);
@@ -2773,8 +3224,10 @@ describe("BatchSettlementEvmScheme — pending cleanup hooks", () => {
       paymentPayload: payload,
       requirements: makeRequirements({ amount: "1000" }),
       declaredExtensions: {},
+      phase: "cancel",
       reason: "settlement_preflight_failed",
       error: new Error("enrichment failed"),
+      settledPhases: [],
     } as never);
 
     expect(await storage.isHeld(channelId, pendingId)).toBe(false);

@@ -4,6 +4,8 @@ Demo resource server using the batch-settlement scheme on Base Sepolia and/or So
 
 The route demonstrates **dynamic pricing on EVM**: the client authorizes up to `$0.01` per request, and the handler bills a random fraction via `Settlement-Overrides`. SVM batch-settlement is fixed-price by default; set `SVM_OPERATOR_PRIVATE_KEY` to also offer the route **server-signed** (metered charge signed by the operator, with a client-signed accept at the ceiling for untrusted clients).
 
+The server also exposes an EVM-only **fixed-price `upfront`** route, `GET /weather-upfront` (`$0.001`, declared with `Extra: {"paymentFlow": "upfront"}`). Under `upfront` the charge commits before the handler runs and is rolled back if the handler fails, so the price cannot be overridden. `GET /weather` keeps the default `authorization` flow. Point an example client at it with `ENDPOINT_PATH=/weather-upfront`.
+
 ## Run
 
 ```bash
@@ -13,7 +15,7 @@ cp .env-example .env
 go run .
 ```
 
-The server listens on `http://localhost:4021` and exposes `GET /weather`. Pair with `examples/go/clients/batch-settlement` and `examples/go/facilitator/batch-settlement`. Env keys match `examples/typescript/servers/batch-settlement/.env-local`.
+The server listens on `http://localhost:4021` and exposes `GET /weather` (plus `GET /weather-upfront` when `EVM_ADDRESS` is set). Pair with `examples/go/clients/batch-settlement` and `examples/go/facilitator/batch-settlement`. Env keys match `examples/typescript/servers/batch-settlement/.env-local`.
 
 ## Facilitator-managed custody (optional)
 

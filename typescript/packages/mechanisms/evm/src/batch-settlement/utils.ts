@@ -193,6 +193,29 @@ export function unpackRefundAuthorizer(salt: `0x${string}`): `0x${string}` {
 }
 
 /**
+ * Whether payment requirements select the fixed-price `upfront` payment flow.
+ *
+ * @param extra - `requirements.extra`
+ * @returns True when `extra.paymentFlow` is `"upfront"`
+ */
+export function isUpfrontPaymentFlow(extra: Record<string, unknown> | undefined): boolean {
+  return extra?.paymentFlow === "upfront";
+}
+
+const MAX_COMMIT_STAMP = 2n ** 63n - 1n;
+
+/**
+ * Whether a value is a commit stamp a facilitator accepts: a canonical positive decimal
+ * that fits a signed 64-bit integer.
+ *
+ * @param value - Candidate `commitStamp`
+ * @returns True when the value is a canonical commit stamp
+ */
+export function isCanonicalCommitStamp(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9]\d*$/.test(value) && BigInt(value) <= MAX_COMMIT_STAMP;
+}
+
+/**
  * x402BatchSettlement recovers only a 65-byte low-s signature with `v` of 27 or 28.
  *
  * @param signature - r || s || v bytes to inspect
