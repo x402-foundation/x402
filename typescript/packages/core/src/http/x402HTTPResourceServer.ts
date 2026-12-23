@@ -1274,7 +1274,7 @@ export class x402HTTPResourceServer {
    * @param path - Request path
    * @param method - HTTP method
    * @param decodedPath - Framework decoded routing view, if distinct from path
-   * @returns Route configuration, pattern and the matched route's verb, or undefined if no match
+   * @returns Route configuration, pattern and verb, or undefined if no match
    */
   private getRouteConfig(
     path: string,
