@@ -1495,7 +1495,7 @@ func TestHeadRouteMatching(t *testing.T) {
 			},
 		})
 
-		config, _ := server.getRouteConfig("/api/premium", "HEAD", "")
+		config, _, _ := server.getRouteConfig("/api/premium", "HEAD", "")
 		if config == nil || config.Description != "HEAD route" {
 			t.Errorf("expected explicit HEAD route, got %#v", config)
 		}

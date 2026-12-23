@@ -1,0 +1,3 @@
+kind: added
+body: Warn once per route when the encoded PAYMENT-REQUIRED header exceeds 8,190 bytes, and again past 16 KB. The warning names the route, the encoded size and the largest fields.
+time: 2026-12-23T08:31:00Z
