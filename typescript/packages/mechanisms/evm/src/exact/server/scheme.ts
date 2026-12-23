@@ -9,7 +9,43 @@ import {
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { findDefaultAsset, getDefaultAsset, type ExactDefaultAssetInfo } from "../../defaultAssets";
-import type { AssetTransferMethod } from "../../types";
+import { isUint256DecimalString, type AssetTransferMethod } from "../../types";
+
+/**
+ * Reject an amount that is not a uint256 decimal string.
+ *
+ * @param amount - Candidate atomic amount
+ */
+function requireUint256Amount(amount: string): void {
+  if (isUint256DecimalString(amount)) {
+    return;
+  }
+  throw new Error(`amount must be a uint256 decimal string, got ${JSON.stringify(amount)}`);
+}
+
+/**
+ * `extra` fields a client needs to pay with a known default asset.
+ *
+ * EIP-3009 tokens always need name/version for their transferWithAuthorization domain.
+ * Permit2 tokens only need them if the token supports EIP-2612 (for gasless permit signing).
+ * Omitting name/version for permit2 tokens signals the client to skip EIP-2612 and use
+ * ERC-20 approval gas sponsoring instead.
+ *
+ * @param assetInfo - Default asset entry
+ * @returns EIP-712 domain and transfer method fields for `extra`
+ */
+function defaultAssetExtra(assetInfo: ExactDefaultAssetInfo): Record<string, unknown> {
+  const includeEip712Domain = !assetInfo.assetTransferMethod || assetInfo.supportsEip2612;
+  return {
+    ...(includeEip712Domain && {
+      name: assetInfo.name,
+      version: assetInfo.version,
+    }),
+    ...(assetInfo.assetTransferMethod && {
+      assetTransferMethod: assetInfo.assetTransferMethod,
+    }),
+  };
+}
 
 /**
  * EVM server implementation for the Exact payment scheme.
@@ -18,8 +54,8 @@ export class ExactEvmScheme implements SchemeNetworkServer {
   readonly scheme = "exact";
   readonly defaultAssetTransferMethod: AssetTransferMethod = "eip3009";
   readonly paymentFlows = {
-    eip3009: { supported: ["authorization"], default: "authorization" },
-    permit2: { supported: ["authorization"], default: "authorization" },
+    eip3009: { supported: ["authorization", "upfront"], default: "authorization" },
+    permit2: { supported: ["authorization", "upfront"], default: "authorization" },
   } as const satisfies Record<AssetTransferMethod, PaymentFlowConfig>;
   private moneyParsers: MoneyParser[] = [];
 
@@ -61,7 +97,7 @@ export class ExactEvmScheme implements SchemeNetworkServer {
 
   /**
    * Parses a price into an asset amount.
-   * If price is already an AssetAmount, returns it directly.
+   * A dotted AssetAmount is returned unchanged. Any other amount must be a uint256 decimal string.
    * If price is Money (string | number), parses to decimal and tries custom parsers.
    * Falls back to default conversion if all custom parsers return null.
    *
@@ -70,10 +106,12 @@ export class ExactEvmScheme implements SchemeNetworkServer {
    * @returns Promise that resolves to the parsed asset amount
    */
   async parsePrice(price: Price, network: Network): Promise<AssetAmount> {
-    // If already an AssetAmount, return it directly
     if (typeof price === "object" && price !== null && "amount" in price) {
       if (!price.asset) {
         throw new Error(`Asset address must be specified for AssetAmount on network ${network}`);
+      }
+      if (!price.amount.includes(".")) {
+        requireUint256Amount(price.amount);
       }
       return {
         amount: price.amount,
@@ -88,16 +126,25 @@ export class ExactEvmScheme implements SchemeNetworkServer {
     for (const parser of this.moneyParsers) {
       const result = await parser(amount, network);
       if (result !== null) {
+        if (!result.amount.includes(".")) {
+          requireUint256Amount(result.amount);
+        }
         return result;
       }
     }
 
-    // All custom parsers returned null, use default conversion
-    return this.defaultMoneyConversion(amount, network, symbol);
+    const parsed = this.defaultMoneyConversion(amount, network, symbol);
+    if (!parsed.amount.includes(".")) {
+      requireUint256Amount(parsed.amount);
+    }
+    return parsed;
   }
 
   /**
-   * Build payment requirements for this scheme/network combination
+   * Build payment requirements for this scheme/network combination.
+   * For a known default asset, converts a dotted amount to atomic units and fills
+   * missing `extra.name`, `extra.version` and `extra.assetTransferMethod`; values already
+   * in `extra` are kept.
    *
    * @param paymentRequirements - The base payment requirements
    * @param supportedKind - The supported kind from facilitator (unused)
@@ -108,7 +155,7 @@ export class ExactEvmScheme implements SchemeNetworkServer {
    * @param extensionKeys - Extension keys supported by the facilitator (unused)
    * @returns Payment requirements ready to be sent to clients
    */
-  enhancePaymentRequirements(
+  async enhancePaymentRequirements(
     paymentRequirements: PaymentRequirements,
     supportedKind: {
       x402Version: number;
@@ -118,10 +165,27 @@ export class ExactEvmScheme implements SchemeNetworkServer {
     },
     extensionKeys: string[],
   ): Promise<PaymentRequirements> {
-    // Mark unused parameters to satisfy linter
     void supportedKind;
     void extensionKeys;
-    return Promise.resolve(paymentRequirements);
+    const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
+    let amount = paymentRequirements.amount;
+    if (amount.includes(".")) {
+      if (!asset) {
+        throw new Error(
+          `Token ${paymentRequirements.asset} is not a registered asset for network ${paymentRequirements.network}; provide amount in atomic units`,
+        );
+      }
+      amount = convertToTokenAmount(amount, asset.decimals);
+    }
+    requireUint256Amount(amount);
+    if (!asset) {
+      return paymentRequirements;
+    }
+    return {
+      ...paymentRequirements,
+      amount,
+      extra: { ...defaultAssetExtra(asset), ...paymentRequirements.extra },
+    };
   }
 
   /**
@@ -136,24 +200,10 @@ export class ExactEvmScheme implements SchemeNetworkServer {
     const assetInfo: ExactDefaultAssetInfo = getDefaultAsset(network, symbol);
     const tokenAmount = convertToTokenAmount(amount, assetInfo.decimals);
 
-    // EIP-3009 tokens always need name/version for their transferWithAuthorization domain.
-    // Permit2 tokens only need them if the token supports EIP-2612 (for gasless permit signing).
-    // Omitting name/version for permit2 tokens signals the client to skip EIP-2612 and use
-    // ERC-20 approval gas sponsoring instead.
-    const includeEip712Domain = !assetInfo.assetTransferMethod || assetInfo.supportsEip2612;
-
     return {
       amount: tokenAmount,
       asset: assetInfo.asset,
-      extra: {
-        ...(includeEip712Domain && {
-          name: assetInfo.name,
-          version: assetInfo.version,
-        }),
-        ...(assetInfo.assetTransferMethod && {
-          assetTransferMethod: assetInfo.assetTransferMethod,
-        }),
-      },
+      extra: defaultAssetExtra(assetInfo),
     };
   }
 }

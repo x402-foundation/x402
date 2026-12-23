@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@scure/base": "^1.2.6",
-    "@solana/kit": "^6.1.0",
+    "@solana/kit": "^8.5.0",
     "@x402/core": "workspace:*",
     "@x402/evm": "workspace:*",
     "@x402/svm": "workspace:*",
@@ -29,7 +29,7 @@
     "eslint-plugin-jsdoc": "^50.6.9",
     "eslint-plugin-prettier": "^5.2.6",
     "prettier": "3.5.2",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3"
   }
 }

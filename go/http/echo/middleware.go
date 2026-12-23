@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,7 +14,6 @@ import (
 	"github.com/labstack/echo/v4"
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/extensions/bazaar"
-	extypes "github.com/x402-foundation/x402/go/v2/extensions/types"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 )
 
@@ -189,19 +189,16 @@ func PaymentMiddleware(routes x402http.RoutesConfig, server *x402.X402ResourceSe
 	httpServer := x402http.Wrappedx402HTTPResourceServer(routes, server)
 
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
-	validateBazaarExtensions(routes)
+	bazaar.ValidateBazaarRouteExtensions(routes)
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			fmt.Printf("Warning: failed to initialize x402 server: %v\n", err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	// Create middleware handler using shared logic
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromHTTPServer creates Echo middleware using a pre-configured HTTPServer.
@@ -229,19 +226,16 @@ func PaymentMiddlewareFromHTTPServer(httpServer *x402http.HTTPServer, opts ...Mi
 	}
 
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
-	validateBazaarExtensionsFromServer(httpServer)
+	bazaar.ValidateBazaarRouteExtensionsFromServer(httpServer)
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			fmt.Printf("Warning: failed to initialize x402 server: %v\n", err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	// Create middleware handler using shared logic
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromConfig creates Echo middleware for x402 payment handling.
@@ -268,7 +262,7 @@ func PaymentMiddlewareFromConfig(routes x402http.RoutesConfig, opts ...Middlewar
 	httpServer := x402http.Newx402HTTPResourceServer(config.Routes, serverOpts...)
 
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
-	validateBazaarExtensions(config.Routes)
+	bazaar.ValidateBazaarRouteExtensions(config.Routes)
 
 	// Register schemes
 	for _, scheme := range config.Schemes {
@@ -276,31 +270,28 @@ func PaymentMiddlewareFromConfig(routes x402http.RoutesConfig, opts ...Middlewar
 	}
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			fmt.Printf("Warning: failed to initialize x402 server: %v\n", err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	// Create middleware handler
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // createMiddlewareHandler creates the actual Echo middleware function.
-func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig) echo.MiddlewareFunc {
+func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig, startup *x402http.StartupInitializer) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			// Create adapter and request context
 			adapter := NewEchoAdapter(c)
 			reqCtx := x402http.HTTPRequestContext{
 				Adapter: adapter,
-				// EscapedPath, not Path: routers dispatch on the escaped path, so
-				// matching on the decoded one lets "%2F" split a segment here but
-				// not in the router, bypassing the payment gate.
-				Path:   c.Request().URL.EscapedPath(),
-				Method: c.Request().Method,
+				// Match both EscapedPath and URL.Path (the decoded routing view)
+				// so a route can't be bypassed via either representation.
+				Path:        c.Request().URL.EscapedPath(),
+				DecodedPath: c.Request().URL.Path,
+				Method:      c.Request().Method,
 			}
 
 			// Check if route requires payment before waiting for initialization
@@ -311,6 +302,11 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 			// Create context with timeout
 			ctx, cancel := context.WithTimeout(c.Request().Context(), config.Timeout)
 			defer cancel()
+
+			if err := startup.Ensure(ctx); err != nil {
+				log.Printf("[x402] facilitator initialization failed: %v", err)
+				return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Internal Server Error"})
+			}
 
 			result := server.ProcessHTTPRequest(ctx, reqCtx, config.PaywallConfig)
 
@@ -343,8 +339,17 @@ func handlePaymentError(c echo.Context, response *x402http.HTTPResponseInstructi
 	}
 
 	// Send response body
+	contentType := response.Headers["Content-Type"]
+	if contentType == "" {
+		contentType = response.Headers["content-type"]
+	}
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
 	if response.IsHTML {
 		return c.HTMLBlob(response.Status, []byte(response.Body.(string)))
+	}
+	if text, ok := response.Body.(string); ok && mediaType == "text/plain" {
+		return c.Blob(response.Status, contentType, []byte(text))
 	}
 	return c.JSON(response.Status, response.Body)
 }
@@ -358,6 +363,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		body:           &bytes.Buffer{},
 		statusCode:     http.StatusOK,
 	}
+	preHandlerHeaders := origWriter.Header().Clone()
 	c.Response().Writer = capture
 
 	// Set payment data in context for downstream handlers
@@ -389,26 +395,22 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		func() {
 			defer func() {
 				if rec := recover(); rec != nil {
-					var cancelSettlement *x402.SettleResponse
-					if result.CancellationDispatcher != nil {
-						perr, ok := rec.(error)
-						if !ok {
-							perr = fmt.Errorf("%v", rec)
-						}
-						cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+					perr, ok := rec.(error)
+					if !ok {
+						perr = fmt.Errorf("%v", rec)
+					}
+					headers := server.ResolveCancelledSettlement(
+						result.CancellationDispatcher,
+						x402.VerifiedPaymentCancelOptions{
 							Reason: x402.CancellationReasonHandlerThrew,
 							Err:    perr,
-						})
-					}
-					if headers := server.CreateFailurePathSettlementHeaders(
-						cancelSettlement,
+						},
 						result.BeforeHandlerSettlement,
 						result.PaymentPayload,
-						origWriter.Header().Get("Cache-Control"),
-					); headers != nil {
-						for key, value := range headers {
-							origWriter.Header().Set(key, value)
-						}
+						origWriter.Header(),
+					)
+					for key, value := range headers {
+						origWriter.Header().Set(key, value)
 					}
 					panic(rec)
 				}
@@ -423,44 +425,36 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 
 	// If handler returned error, propagate it
 	if err != nil {
-		var cancelSettlement *x402.SettleResponse
-		if result.CancellationDispatcher != nil {
-			cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+		headers := server.ResolveCancelledSettlement(
+			result.CancellationDispatcher,
+			x402.VerifiedPaymentCancelOptions{
 				Reason: x402.CancellationReasonHandlerThrew,
 				Err:    err,
-			})
-		}
-		if headers := server.CreateFailurePathSettlementHeaders(
-			cancelSettlement,
+			},
 			result.BeforeHandlerSettlement,
 			result.PaymentPayload,
-			origWriter.Header().Get("Cache-Control"),
-		); headers != nil {
-			for key, value := range headers {
-				origWriter.Header().Set(key, value)
-			}
+			origWriter.Header(),
+		)
+		for key, value := range headers {
+			origWriter.Header().Set(key, value)
 		}
 		return err
 	}
 
 	// Don't settle if response failed
 	if capture.statusCode >= 400 {
-		var cancelSettlement *x402.SettleResponse
-		if result.CancellationDispatcher != nil {
-			cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+		headers := server.ResolveCancelledSettlement(
+			result.CancellationDispatcher,
+			x402.VerifiedPaymentCancelOptions{
 				Reason:         x402.CancellationReasonHandlerFailed,
 				ResponseStatus: capture.statusCode,
-			})
-		}
-		if headers := server.CreateFailurePathSettlementHeaders(
-			cancelSettlement,
+			},
 			result.BeforeHandlerSettlement,
 			result.PaymentPayload,
-			capture.Header().Get("Cache-Control"),
-		); headers != nil {
-			for key, value := range headers {
-				origWriter.Header().Set(key, value)
-			}
+			capture.Header(),
+		)
+		for key, value := range headers {
+			origWriter.Header().Set(key, value)
 		}
 		// Write captured error response
 		origWriter.WriteHeader(capture.statusCode)
@@ -485,6 +479,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 
 	// Check settlement success
 	if !settleResult.Success {
+		x402http.RestoreHeaders(origWriter.Header(), preHandlerHeaders)
 		// Always set PAYMENT-RESPONSE header on settlement failure
 		for key, value := range settleResult.Headers {
 			origWriter.Header().Set(key, value)
@@ -499,7 +494,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		case settleResult.Response != nil:
 			return handlePaymentError(c, settleResult.Response)
 		default:
-			return c.JSON(http.StatusPaymentRequired, map[string]interface{}{})
+			return c.JSON(http.StatusPaymentRequired, map[string]string{"error": x402.ErrCodeSettlementFailed})
 		}
 		return nil
 	}
@@ -574,51 +569,3 @@ func (w *responseCapture) WriteString(s string) (int, error) {
 
 // Flush is a no-op to prevent premature flushing to the wire before settlement.
 func (w *responseCapture) Flush() {}
-
-// validateBazaarExtensions validates all bazaar extensions declared on routes using
-// the bazaar package's JSON-schema validator. Emits warnings but does not block startup.
-func validateBazaarExtensions(routes x402http.RoutesConfig) {
-	for pattern, config := range routes {
-		validateSingleBazaarExtension(pattern, config.Extensions)
-	}
-}
-
-// validateBazaarExtensionsFromServer validates bazaar extensions from pre-compiled routes.
-func validateBazaarExtensionsFromServer(server *x402http.HTTPServer) {
-	for _, route := range server.GetCompiledRoutes() {
-		pattern := route.Verb + " " + route.Regex.String()
-		validateSingleBazaarExtension(pattern, route.Config.Extensions)
-	}
-}
-
-func validateSingleBazaarExtension(pattern string, extensions map[string]interface{}) {
-	extVal, ok := extensions[extypes.BAZAAR.Key()]
-	if !ok || extVal == nil {
-		return
-	}
-	extMap, isMap := extVal.(map[string]interface{})
-	if !isMap || extMap["info"] == nil || extMap["schema"] == nil {
-		fmt.Printf("x402 Warning: Route %q declares a bazaar extension but it is malformed "+
-			"(expected an object with \"info\" and \"schema\" fields)\n", pattern)
-		return
-	}
-	extJSON, err := json.Marshal(extVal)
-	if err != nil {
-		return
-	}
-	var ext extypes.DiscoveryExtension
-	if err := json.Unmarshal(extJSON, &ext); err != nil {
-		return
-	}
-	specResult := bazaar.ValidateDiscoveryExtensionSpec(ext)
-	if !specResult.Valid {
-		fmt.Printf("x402 Warning: Route %q has invalid bazaar extension: %s\n",
-			pattern, strings.Join(specResult.Errors, ", "))
-		return
-	}
-	result := bazaar.ValidateDiscoveryExtension(ext)
-	if !result.Valid {
-		fmt.Printf("x402 Warning: Route %q has invalid bazaar extension: %s\n",
-			pattern, strings.Join(result.Errors, ", "))
-	}
-}

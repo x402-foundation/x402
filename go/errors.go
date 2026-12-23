@@ -1,6 +1,9 @@
 package x402
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // PaymentError represents a payment-specific error
 type PaymentError struct {
@@ -43,6 +46,16 @@ const (
 	ErrFailedToMarshalPayload      = "failed_to_marshal_payload"
 	ErrFailedToMarshalRequirements = "failed_to_marshal_requirements"
 )
+
+// ErrSettlementPending is the generic (scheme/network-agnostic) settle error
+// reason meaning a transaction broadcast successfully but its receipt/
+// confirmation wait failed — non-terminal, and always carries the broadcast
+// transaction hash so a caller can reconcile onchain. Mirrors
+// evm.ErrSettlementPending (go/mechanisms/evm/errors.go); duplicated here as a
+// plain string constant so core does not depend on the mechanisms package.
+// x402ResourceServer.SettlePaymentWithExtensions uses this to drive its
+// single automatic settle retry (see settleWithPendingRetry in server.go).
+const ErrSettlementPending = "settlement_pending"
 
 // NewPaymentError creates a new payment error
 func NewPaymentError(code, message string, details map[string]interface{}) *PaymentError {
@@ -92,11 +105,12 @@ func NewVerifyError(reason string, payer string, message string) *VerifyError {
 // SettleError represents a payment settlement failure
 // All settlement failures (business logic and system errors) are returned as errors
 type SettleError struct {
-	ErrorReason  string  // Error reason/code (e.g., "transaction_failed", "insufficient_balance")
-	Payer        string  // Payer address (if known)
-	Network      Network // Network identifier
-	Transaction  string  // Transaction hash (if settlement was attempted)
-	ErrorMessage string  // Optional error message details
+	ErrorReason  string                 // Error reason/code (e.g., "transaction_failed", "insufficient_balance")
+	Payer        string                 // Payer address (if known)
+	Network      Network                // Network identifier
+	Transaction  string                 // Transaction hash (if settlement was attempted)
+	ErrorMessage string                 // Optional error message details
+	Extra        map[string]interface{} // Optional scheme-specific extra data from structured settle response
 }
 
 // Error implements the error interface
@@ -128,4 +142,27 @@ func NewSettleError(reason string, payer string, network Network, transaction st
 		Transaction:  transaction,
 		ErrorMessage: message,
 	}
+}
+
+// FacilitatorCapabilityError is thrown when a registered scheme's configuration
+// is incompatible with the capabilities the facilitator advertised for that
+// scheme and network.
+type FacilitatorCapabilityError struct {
+	// Problems are human-readable lines, one per scheme/network mismatch.
+	Problems []string
+}
+
+// Error implements the error interface.
+func (e *FacilitatorCapabilityError) Error() string {
+	lines := make([]string, 0, len(e.Problems)+1)
+	lines = append(lines, "x402 facilitator capability errors:")
+	for _, problem := range e.Problems {
+		lines = append(lines, "  - "+problem)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// NewFacilitatorCapabilityError lists every capability problem.
+func NewFacilitatorCapabilityError(problems []string) *FacilitatorCapabilityError {
+	return &FacilitatorCapabilityError{Problems: problems}
 }

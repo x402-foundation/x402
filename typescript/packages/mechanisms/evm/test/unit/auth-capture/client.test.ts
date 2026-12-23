@@ -123,6 +123,71 @@ describe("AuthCaptureEvmScheme", () => {
       );
     });
 
+    it("should throw when captureDeadline is missing", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const bad = {
+        ...mockRequirements,
+        extra: { ...mockRequirements.extra, captureDeadline: undefined as unknown as number },
+      };
+      await expect(scheme.createPaymentPayload(2, bad)).rejects.toThrow(
+        "'captureDeadline' is required",
+      );
+    });
+
+    it("should throw when refundDeadline is missing", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const bad = {
+        ...mockRequirements,
+        extra: { ...mockRequirements.extra, refundDeadline: undefined as unknown as number },
+      };
+      await expect(scheme.createPaymentPayload(2, bad)).rejects.toThrow(
+        "'refundDeadline' is required",
+      );
+    });
+
+    it("should throw when minFeeBps is missing", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const bad = {
+        ...mockRequirements,
+        extra: { ...mockRequirements.extra, minFeeBps: undefined as unknown as number },
+      };
+      await expect(scheme.createPaymentPayload(2, bad)).rejects.toThrow("'minFeeBps' is required");
+    });
+
+    it("should throw when maxFeeBps is missing", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const bad = {
+        ...mockRequirements,
+        extra: { ...mockRequirements.extra, maxFeeBps: undefined as unknown as number },
+      };
+      await expect(scheme.createPaymentPayload(2, bad)).rejects.toThrow("'maxFeeBps' is required");
+    });
+
+    it("should throw when maxTimeoutSeconds is missing", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const bad = {
+        ...mockRequirements,
+        maxTimeoutSeconds: undefined as unknown as number,
+      };
+      await expect(scheme.createPaymentPayload(2, bad)).rejects.toThrow(
+        "'maxTimeoutSeconds' is required",
+      );
+    });
+
+    it("should throw when authCaptureEscrow is an unknown address", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const bad = {
+        ...mockRequirements,
+        extra: {
+          ...mockRequirements.extra,
+          authCaptureEscrow: "0x0000000000000000000000000000000000000001" as `0x${string}`,
+        },
+      };
+      await expect(scheme.createPaymentPayload(2, bad)).rejects.toThrow(
+        "Invalid authCaptureEscrow",
+      );
+    });
+
     it("should set authorization.from to signer address", async () => {
       const scheme = new AuthCaptureEvmScheme(mockSigner);
       const result = await scheme.createPaymentPayload(2, mockRequirements);
@@ -151,6 +216,11 @@ describe("AuthCaptureEvmScheme", () => {
       const result = await scheme.createPaymentPayload(2, {
         ...mockRequirements,
         maxTimeoutSeconds: 600,
+        extra: {
+          ...mockRequirements.extra,
+          captureDeadline: 1700000000 + 86400,
+          refundDeadline: 1700000000 + 2 * 86400,
+        },
       });
       const payload = result.payload as unknown as Eip3009Payload;
       expect(payload.authorization.validBefore).toBe("1700000600");
@@ -163,13 +233,29 @@ describe("AuthCaptureEvmScheme", () => {
       const b = (await scheme.createPaymentPayload(2, mockRequirements))
         .payload as unknown as Eip3009Payload;
       expect(a.salt).not.toBe(b.salt);
+      expect(a.saltNonce).toBeUndefined();
+    });
+
+    it("should emit saltNonce and a bound salt when receiverAuthorizer is set", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const result = await scheme.createPaymentPayload(2, {
+        ...mockRequirements,
+        extra: {
+          ...mockRequirements.extra,
+          receiverAuthorizer: "0x1111111111111111111111111111111111111111" as `0x${string}`,
+        },
+      });
+      const payload = result.payload as unknown as Eip3009Payload;
+      expect(payload.saltNonce).toMatch(/^0x[a-fA-F0-9]{64}$/);
+      expect(payload.salt).toMatch(/^0x[a-fA-F0-9]{64}$/);
+      expect(payload.salt).not.toBe(payload.saltNonce);
     });
 
     it("should throw for invalid network format", async () => {
       const scheme = new AuthCaptureEvmScheme(mockSigner);
       const badNetworkRequirements = { ...mockRequirements, network: "solana:mainnet" };
       await expect(scheme.createPaymentPayload(2, badNetworkRequirements)).rejects.toThrow(
-        "Invalid network format",
+        "Unsupported network format: solana:mainnet (expected eip155:CHAIN_ID)",
       );
     });
 
@@ -192,6 +278,75 @@ describe("AuthCaptureEvmScheme", () => {
         mockRequirements.asset.toLowerCase(),
       );
     });
+  });
+
+  describe("maxCaptureWindowSeconds", () => {
+    const fakeNowSeconds = 1700000000;
+    const sevenDays = 7 * 24 * 60 * 60;
+
+    const withDeadline = (captureDeadline: number, extra: Record<string, unknown> = {}) => ({
+      ...mockRequirements,
+      extra: {
+        ...mockRequirements.extra,
+        captureDeadline,
+        refundDeadline: captureDeadline + 86400,
+        ...extra,
+      },
+    });
+
+    beforeEach(() => {
+      vi.spyOn(Date, "now").mockReturnValue(fakeNowSeconds * 1000);
+    });
+
+    it.each([
+      { name: "accepts exactly 7 days", deadline: fakeNowSeconds + sevenDays },
+      {
+        name: "accepts 30 days when raised",
+        options: { maxCaptureWindowSeconds: 30 * 86400 },
+        deadline: fakeNowSeconds + 30 * 86400,
+      },
+      {
+        name: "rejects 7 days plus one second",
+        deadline: fakeNowSeconds + sevenDays + 1,
+        error: "maximum capture window of 604800s",
+      },
+      { name: "rejects the uint48 max", deadline: 2 ** 48 - 1, error: "maximum capture window" },
+      {
+        name: "rejects the uint48 max on Permit2",
+        deadline: 2 ** 48 - 1,
+        extra: { assetTransferMethod: "permit2" },
+        error: "maximum capture window",
+      },
+      {
+        name: "rejects sooner when lowered",
+        options: { maxCaptureWindowSeconds: 3600 },
+        deadline: fakeNowSeconds + 3601,
+        error: "maximum capture window of 3600s",
+      },
+      {
+        name: "rejects a NaN deadline",
+        deadline: Number.NaN,
+        error: "'captureDeadline' is required",
+      },
+    ])("$name", async ({ options, deadline, extra, error }) => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner, options);
+      const result = scheme.createPaymentPayload(2, withDeadline(deadline, extra));
+      if (error === undefined) {
+        await expect(result).resolves.toBeDefined();
+        return;
+      }
+      await expect(result).rejects.toThrow(error);
+      expect(mockSigner.signTypedData).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+      "throws in the constructor for invalid maxCaptureWindowSeconds %s",
+      value => {
+        expect(
+          () => new AuthCaptureEvmScheme(mockSigner, { maxCaptureWindowSeconds: value }),
+        ).toThrow("maxCaptureWindowSeconds must be a positive integer");
+      },
+    );
   });
 
   describe("createPaymentPayload — Permit2", () => {
@@ -221,6 +376,21 @@ describe("AuthCaptureEvmScheme", () => {
       // uint256 stringified — should parse as a valid bigint
       expect(() => BigInt(payload.permit2Authorization.nonce)).not.toThrow();
       expect(payload.permit2Authorization.nonce.length).toBeGreaterThan(0);
+    });
+
+    it("should emit saltNonce on a Permit2 payload when salt binding is on", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const result = await scheme.createPaymentPayload(2, {
+        ...mockRequirements,
+        extra: {
+          ...mockRequirements.extra,
+          assetTransferMethod: "permit2" as const,
+          receiverAuthorizer: "0x1111111111111111111111111111111111111111" as `0x${string}`,
+        },
+      });
+      const payload = result.payload as unknown as Permit2Payload;
+      expect(payload.saltNonce).toMatch(/^0x[a-fA-F0-9]{64}$/);
+      expect(payload.salt).not.toBe(payload.saltNonce);
     });
 
     it("should sign with EIP-712 domain bound to canonical Permit2 (NOT the token)", async () => {

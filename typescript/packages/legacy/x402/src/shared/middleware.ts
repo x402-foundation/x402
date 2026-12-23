@@ -110,15 +110,24 @@ export function findMatchingRoute(
     .replace(/\/+/g, "/") // collapse slashes
     .replace(/(.+?)\/+$/, "$1"); // trim trailing slashes
 
-  // Find matching route pattern
-  const matchingRoutes = routePatterns.filter(({ pattern, verb }) => {
-    const matchesPath = pattern.test(normalizedPath);
-    const upperMethod = method.toUpperCase();
-    const matchesVerb = verb === "*" || upperMethod === verb;
+  // Routers match on the raw path, so an encoded "/" or "\" stays inside its
+  // segment. Match on that view too, so it can't skip a parameterised route.
+  const rawPath = pathWithoutQuery.replace(/\/+/g, "/").replace(/(.+?)\/+$/, "$1");
 
-    const result = matchesPath && matchesVerb;
-    return result;
-  });
+  const upperMethod = method.toUpperCase();
+  const findMatchingRoutes = (candidateMethod: string): RoutePattern[] =>
+    routePatterns.filter(
+      ({ pattern, verb }) =>
+        (pattern.test(normalizedPath) || pattern.test(rawPath)) &&
+        (verb === "*" || candidateMethod === verb),
+    );
+
+  // HTTP routers commonly dispatch HEAD through GET. Preserve an explicit
+  // HEAD or wildcard route, and only use GET when neither directly matched.
+  let matchingRoutes = findMatchingRoutes(upperMethod);
+  if (matchingRoutes.length === 0 && upperMethod === "HEAD") {
+    matchingRoutes = findMatchingRoutes("GET");
+  }
 
   if (matchingRoutes.length === 0) {
     return undefined;
@@ -176,7 +185,7 @@ export function processPriceToAtomicAmount(
     const parsedAmount = moneySchema.safeParse(price);
     if (!parsedAmount.success) {
       return {
-        error: `Invalid price (price: ${price}). Must be in the form "$3.10", 0.10, "0.001", ${parsedAmount.error}`,
+        error: `Invalid price (price: ${price}). Must be in the form "$3.10", 0.10, "0.001", ${parsedAmount.error.issues.map(issue => issue.message).join("; ")}`,
       };
     }
     const parsedUsdAmount = parsedAmount.data;

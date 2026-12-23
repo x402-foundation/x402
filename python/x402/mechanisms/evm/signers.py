@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 logger = logging.getLogger("x402.signers")
@@ -36,6 +38,22 @@ _DEFAULT_TX_GAS_LIMIT = 500_000
 # Seconds to wait for a settlement receipt before raising. Unchanged from the previous
 # hardcoded bound; override it below a platform request deadline.
 _DEFAULT_CONFIRMATION_TIMEOUT_SECONDS = 120
+
+
+def _hex_with_0x_prefix(value: Any) -> str:
+    """Return value.hex() guaranteed to carry the 0x prefix.
+
+    Newer major versions of hexbytes/web3 changed HexBytes.hex() to match plain
+    bytes.hex() semantics (no 0x prefix), whereas the rest of this module (and every
+    other EVM mechanism module) always manually prefixes hex-encoded byte strings with
+    "0x". Broadcast tx hashes returned bare would fail is_valid_tx_hash's "0x" + 64 hex
+    check downstream and be misreported as a terminal invalid-hash failure instead of a
+    real broadcast — this defends against that regardless of the installed
+    hexbytes/web3 version.
+    """
+    raw = str(value.hex())
+    return raw if raw.startswith("0x") else "0x" + raw
+
 
 # ERC20 ABI for balance checks
 _ERC20_BALANCE_ABI = [
@@ -275,6 +293,7 @@ class FacilitatorWeb3Signer:
         private_key: str,
         rpc_url: str,
         confirmation_timeout_seconds: float = _DEFAULT_CONFIRMATION_TIMEOUT_SECONDS,
+        gas_limit: int = _DEFAULT_TX_GAS_LIMIT,
     ) -> None:
         """Initialize signer with private key and RPC connection.
 
@@ -284,6 +303,7 @@ class FacilitatorWeb3Signer:
             confirmation_timeout_seconds: Seconds to wait for a settlement receipt before
                 raising. Set below your platform's request deadline so settle returns
                 `settlement_pending` instead of the process being killed mid-wait.
+            gas_limit: Gas limit for transactions sent by the facilitator.
 
         """
         # Normalize private key format
@@ -293,6 +313,7 @@ class FacilitatorWeb3Signer:
         self._account = Account.from_key(private_key)
         self._w3 = Web3(Web3.HTTPProvider(rpc_url))
         self._confirmation_timeout_seconds = confirmation_timeout_seconds
+        self._gas_limit = gas_limit
 
         # Add PoA middleware for testnets (Base, Polygon, etc.)
         self._w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
@@ -301,11 +322,23 @@ class FacilitatorWeb3Signer:
         self._chain_id: int | None = None
         self._nonce_lock = threading.Lock()
         self._next_nonce: int | None = None
+        self._nonce_inflight = 0
+        self._nonce_stale = False
+
+    @property
+    def gas_limit(self) -> int:
+        """The fixed gas limit this signer sends facilitator transactions with."""
+        return self._gas_limit
 
     @property
     def address(self) -> str:
         """The signer's Ethereum address (checksummed)."""
         return self._account.address
+
+    @property
+    def web3(self):
+        """web3.py instance used for RPC and receipt-log decoding."""
+        return self._w3
 
     def get_addresses(self) -> list[str]:
         """Get all addresses this facilitator can use.
@@ -326,7 +359,7 @@ class FacilitatorWeb3Signer:
         return self._chain_id
 
     def _reserve_nonce(self) -> int:
-        """Reserve the next pending nonce for this process."""
+        """Reserve the next pending nonce. Pair this call with `_release_nonce`."""
         with self._nonce_lock:
             pending = self._w3.eth.get_transaction_count(
                 self._account.address,
@@ -336,7 +369,32 @@ class FacilitatorWeb3Signer:
                 self._next_nonce = pending
             nonce = self._next_nonce
             self._next_nonce = nonce + 1
+            self._nonce_inflight += 1
             return nonce
+
+    def _release_nonce(self, *, failed: bool) -> None:
+        """On failure, clear the local nonce only when nothing is still reserved.
+
+        Clearing earlier reuses an unsent nonce. Leaving a gap stalls later transactions.
+        """
+        with self._nonce_lock:
+            self._nonce_inflight -= 1
+            if failed:
+                self._nonce_stale = True
+            if self._nonce_inflight == 0 and self._nonce_stale:
+                self._next_nonce = None
+                self._nonce_stale = False
+
+    @contextmanager
+    def _reserved_nonce(self) -> Iterator[int]:
+        """Reserve a nonce and finish that reservation when the block exits."""
+        nonce = self._reserve_nonce()
+        try:
+            yield nonce
+        except BaseException:
+            self._release_nonce(failed=True)
+            raise
+        self._release_nonce(failed=False)
 
     def read_contract(
         self,
@@ -505,27 +563,28 @@ class FacilitatorWeb3Signer:
         )
         func = getattr(contract.functions, function_name)
 
-        # Build transaction
-        tx = func(*args).build_transaction(
-            {
-                "from": self._account.address,
-                "nonce": self._reserve_nonce(),
-                "gas": _DEFAULT_TX_GAS_LIMIT,
-                "gasPrice": self._w3.eth.gas_price,
-            }
-        )
+        with self._reserved_nonce() as nonce:
+            # Build transaction
+            tx = func(*args).build_transaction(
+                {
+                    "from": self._account.address,
+                    "nonce": nonce,
+                    "gas": self._gas_limit,
+                    "gasPrice": self._w3.eth.gas_price,
+                }
+            )
 
-        if data_suffix:
-            calldata = tx["data"]
-            if isinstance(calldata, (bytes, bytearray)):
-                calldata = "0x" + bytes(calldata).hex()
-            tx["data"] = append_data_suffix(calldata, data_suffix)
+            if data_suffix:
+                calldata = tx["data"]
+                if isinstance(calldata, (bytes, bytearray)):
+                    calldata = "0x" + bytes(calldata).hex()
+                tx["data"] = append_data_suffix(calldata, data_suffix)
 
-        # Sign and send
-        signed_tx = self._account.sign_transaction(tx)
-        tx_hash = self._w3.eth.send_raw_transaction(signed_tx.raw_transaction)
+            # Sign and send
+            signed_tx = self._account.sign_transaction(tx)
+            tx_hash = self._w3.eth.send_raw_transaction(signed_tx.raw_transaction)
 
-        return tx_hash.hex()
+        return _hex_with_0x_prefix(tx_hash)
 
     def send_transaction(self, to: str, data: bytes) -> str:
         """Send a raw transaction.
@@ -537,19 +596,20 @@ class FacilitatorWeb3Signer:
         Returns:
             Transaction hash.
         """
-        tx = {
-            "from": self._account.address,
-            "to": Web3.to_checksum_address(to),
-            "data": data,
-            "nonce": self._reserve_nonce(),
-            "gas": _DEFAULT_TX_GAS_LIMIT,
-            "gasPrice": self._w3.eth.gas_price,
-        }
+        with self._reserved_nonce() as nonce:
+            tx = {
+                "from": self._account.address,
+                "to": Web3.to_checksum_address(to),
+                "data": data,
+                "nonce": nonce,
+                "gas": self._gas_limit,
+                "gasPrice": self._w3.eth.gas_price,
+            }
 
-        signed_tx = self._account.sign_transaction(tx)
-        tx_hash = self._w3.eth.send_raw_transaction(signed_tx.raw_transaction)
+            signed_tx = self._account.sign_transaction(tx)
+            tx_hash = self._w3.eth.send_raw_transaction(signed_tx.raw_transaction)
 
-        return tx_hash.hex()
+        return _hex_with_0x_prefix(tx_hash)
 
     def wait_for_transaction_receipt(self, tx_hash: str) -> TransactionReceipt:
         """Wait for a transaction to be mined.
@@ -599,6 +659,57 @@ class FacilitatorWeb3Signer:
             abi=_ERC20_BALANCE_ABI,
         )
         return contract.functions.balanceOf(Web3.to_checksum_address(address)).call()
+
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run ``eth_estimateGas`` with no gas price and no fee cap.
+
+        The request goes to the provider directly and carries only ``from``,
+        ``to`` and ``data``, so no middleware or gas price strategy can add a
+        fee field. With a fee, the node limits the gas it tries to what the
+        sender's balance pays for.
+
+        Args:
+            from_address: Sender of the call.
+            to: Contract address.
+            data: Encoded calldata.
+
+        Returns:
+            Estimated gas.
+
+        Raises:
+            ValueError: The node rejected the estimate, for example with a revert.
+        """
+        response = self._w3.provider.make_request(
+            "eth_estimateGas",  # type: ignore[arg-type]
+            [
+                {
+                    "from": Web3.to_checksum_address(from_address),
+                    "to": Web3.to_checksum_address(to),
+                    "data": "0x" + bytes(data).hex(),
+                }
+            ],
+        )
+        error = response.get("error")
+        if error is not None:
+            message = error.get("message") if isinstance(error, dict) else None
+            raise ValueError(message or str(error))
+        return int(response["result"], 16)
+
+    def get_native_balance(self, address: str) -> int:
+        """Get the native balance of an address, in wei."""
+        return self._w3.eth.get_balance(Web3.to_checksum_address(address))
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Get the fees this signer attaches to its transactions.
+
+        This signer sends legacy transactions priced with the node's gas
+        price, so both values are that price.
+
+        Returns:
+            Tuple of (maxFeePerGas, maxPriorityFeePerGas) in wei.
+        """
+        gas_price = self._w3.eth.gas_price
+        return (gas_price, gas_price)
 
     def get_code(self, address: str) -> bytes:
         """Get bytecode at address.

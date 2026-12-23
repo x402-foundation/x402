@@ -211,17 +211,18 @@ func TestSolanaIsValidNetwork(t *testing.T) {
 	}
 }
 
-// TestSolanaGetNetworkConfig tests network config retrieval
+// TestSolanaGetNetworkConfig tests transport endpoint lookup
 func TestSolanaGetNetworkConfig(t *testing.T) {
 	tests := []struct {
-		input        string
-		expectedCAIP string
-		shouldError  bool
+		input       string
+		expectedRPC string
+		expectedWS  string
+		shouldError bool
 	}{
-		{svm.SolanaMainnetV1, svm.SolanaMainnetCAIP2, false},
-		{svm.SolanaMainnetCAIP2, svm.SolanaMainnetCAIP2, false},
-		{svm.SolanaDevnetV1, svm.SolanaDevnetCAIP2, false},
-		{"invalid", "", true},
+		{svm.SolanaMainnetV1, svm.MainnetRPCURL, svm.MainnetWSURL, false},
+		{svm.SolanaMainnetCAIP2, svm.MainnetRPCURL, svm.MainnetWSURL, false},
+		{svm.SolanaDevnetV1, svm.DevnetRPCURL, svm.DevnetWSURL, false},
+		{"invalid", "", "", true},
 	}
 
 	for _, tt := range tests {
@@ -233,8 +234,11 @@ func TestSolanaGetNetworkConfig(t *testing.T) {
 			t.Errorf("Unexpected error for %s: %v", tt.input, err)
 		}
 		if !tt.shouldError {
-			if config.CAIP2 != tt.expectedCAIP {
-				t.Errorf("Expected CAIP2 %s, got %s", tt.expectedCAIP, config.CAIP2)
+			if config.RPCURL != tt.expectedRPC {
+				t.Errorf("Expected RPC URL %s, got %s", tt.expectedRPC, config.RPCURL)
+			}
+			if config.WSURL != tt.expectedWS {
+				t.Errorf("Expected WS URL %s, got %s", tt.expectedWS, config.WSURL)
 			}
 		}
 	}
@@ -302,11 +306,12 @@ func TestSolanaGetAssetInfo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Unexpected error: %v", err)
 		}
-		if info.Address != svm.USDCDevnetAddress {
-			t.Errorf("Expected address %s, got %s", svm.USDCDevnetAddress, info.Address)
+		configured := svm.DefaultAssets[svm.SolanaDevnetCAIP2][0]
+		if info.Address != configured.Asset {
+			t.Errorf("Expected address %s, got %s", configured.Asset, info.Address)
 		}
-		if info.Decimals != 6 {
-			t.Errorf("Expected decimals 6, got %d", info.Decimals)
+		if info.Decimals != configured.Decimals {
+			t.Errorf("Expected decimals %d, got %d", configured.Decimals, info.Decimals)
 		}
 	})
 

@@ -3,6 +3,19 @@ import type { PaymentRequirements } from "@x402/core/types";
 import { ExactHederaScheme } from "../../src/exact/server/scheme";
 
 describe("ExactHedera server scheme", () => {
+  describe("paymentFlows", () => {
+    it("declares cryptoTransfer as the default method, and authorization and upfront for both methods", () => {
+      const scheme = new ExactHederaScheme();
+      const flows = { supported: ["authorization", "upfront"], default: "authorization" };
+      expect(scheme.defaultAssetTransferMethod).toBe("cryptoTransfer");
+      expect(scheme.paymentFlows).toEqual({
+        default: flows,
+        cryptoTransfer: flows,
+        transferExecutor: flows,
+      });
+    });
+  });
+
   it("passes through explicit AssetAmount", async () => {
     const scheme = new ExactHederaScheme();
     const parsed = await scheme.parsePrice(

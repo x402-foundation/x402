@@ -149,7 +149,22 @@ export const findByNetworkAndScheme = <T>(
   scheme: string,
   network: Network,
 ): T | undefined => {
-  return findSchemesByNetwork(map, network)?.get(scheme);
+  const exact = map.get(network)?.get(scheme);
+  if (exact !== undefined) {
+    return exact;
+  }
+
+  // An exact-network entry without this scheme must not hide a pattern that has it
+  for (const [registeredNetworkPattern, implementations] of map.entries()) {
+    const implementation = implementations.get(scheme);
+    if (
+      implementation !== undefined &&
+      networkMatchesPattern(registeredNetworkPattern as Network, network)
+    ) {
+      return implementation;
+    }
+  }
+  return undefined;
 };
 
 /**
@@ -294,6 +309,16 @@ export function toComparableArray(value: unknown): unknown[] | undefined {
  */
 export const ADDITIVE_ARRAY_INFO_FIELDS: Record<string, ReadonlySet<string>> = {
   "builder-code": new Set(["s"]),
+};
+
+/**
+ * Extension info fields, keyed by extension key, that only the resource server
+ * may declare. Clients MUST NOT invent these on echo; core cannot import
+ * `@x402/extensions`, so the key/field list is duplicated here (same as
+ * {@link ADDITIVE_ARRAY_INFO_FIELDS}).
+ */
+export const SERVER_OWNED_INFO_FIELDS: Record<string, ReadonlySet<string>> = {
+  "builder-code": new Set(["a"]),
 };
 
 /**

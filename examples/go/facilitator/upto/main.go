@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -50,7 +51,6 @@ func main() {
 	// one in production so cleanup survives restarts and works across replicas.
 	maxChannelLifetimeSecs := envInt("MAX_CHANNEL_LIFETIME_SECS", uptosvm.DefaultMaxChannelLifetimeSecs)
 	scheme := uptosvm.NewUptoSvmScheme(signer, &uptosvm.Config{
-		RPCURL:                 rpcURL,
 		MaxChannelLifetimeSecs: &maxChannelLifetimeSecs,
 	})
 
@@ -104,6 +104,16 @@ func main() {
 		}
 		result, err := facilitator.Verify(ctx, payload, requirements)
 		if err != nil {
+			var verifyErr *x402.VerifyError
+			if errors.As(err, &verifyErr) {
+				c.JSON(http.StatusOK, x402.VerifyResponse{
+					IsValid:        false,
+					InvalidReason:  verifyErr.InvalidReason,
+					InvalidMessage: verifyErr.InvalidMessage,
+					Payer:          verifyErr.Payer,
+				})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HTTPFacilitatorClient, computeRetryDelay } from "../../../src/http/httpFacilitatorClient";
+import { ResponseBodyTooLargeError } from "../../../src/http/responseBody";
 import {
   FacilitatorResponseError,
   FacilitatorTimeoutError,
@@ -8,6 +9,7 @@ import {
   getFacilitatorResponseError,
 } from "../../../src/types";
 import { PaymentPayload, PaymentRequirements } from "../../../src/types/payments";
+import { safeBase64Encode } from "../../../src/utils";
 
 const paymentRequirements: PaymentRequirements = {
   scheme: "exact",
@@ -97,6 +99,7 @@ describe("HTTPFacilitatorClient", () => {
   });
 
   it("preserves SettleError semantics for valid non-200 settle responses", async () => {
+    const channelState = { balance: "110000", totalClaimed: "110000" };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
@@ -106,6 +109,7 @@ describe("HTTPFacilitatorClient", () => {
             errorReason: "insufficient_allowance",
             transaction: "",
             network: "eip155:8453",
+            extra: { channelState },
           }),
           { status: 400 },
         ),
@@ -114,7 +118,9 @@ describe("HTTPFacilitatorClient", () => {
 
     const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
 
-    await expect(client.settle(paymentPayload, paymentRequirements)).rejects.toThrow(SettleError);
+    const error = await client.settle(paymentPayload, paymentRequirements).catch(caught => caught);
+    expect(error).toBeInstanceOf(SettleError);
+    expect((error as SettleError).extra).toEqual({ channelState });
   });
 
   it("parses verify 200 when optional string fields are JSON null", async () => {
@@ -171,6 +177,116 @@ describe("HTTPFacilitatorClient", () => {
     expect(result.payer).toBeUndefined();
   });
 
+  describe("EXTENSION-RESPONSES header", () => {
+    const extensionPayload = {
+      bazaar: { status: "accepted", catalogId: "cat-1" },
+    };
+
+    it("sets extensionResponses from header on settle without touching extensions", async () => {
+      const header = safeBase64Encode(JSON.stringify(extensionPayload));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              success: true,
+              transaction: "0xabc",
+              network: "eip155:8453",
+            }),
+            {
+              status: 200,
+              headers: { "EXTENSION-RESPONSES": header },
+            },
+          ),
+        ),
+      );
+
+      const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
+      const result = await client.settle(paymentPayload, paymentRequirements);
+
+      expect(result.extensionResponses).toEqual(extensionPayload);
+      expect(result.extensions).toBeUndefined();
+    });
+
+    it("sets extensionResponses from header on verify without touching extensions", async () => {
+      const header = safeBase64Encode(JSON.stringify(extensionPayload));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              isValid: true,
+            }),
+            {
+              status: 200,
+              headers: { "EXTENSION-RESPONSES": header },
+            },
+          ),
+        ),
+      );
+
+      const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
+      const result = await client.verify(paymentPayload, paymentRequirements);
+
+      expect(result.extensionResponses).toEqual(extensionPayload);
+      expect(result.extensions).toBeUndefined();
+    });
+
+    it("keeps body extensions independent from header extensionResponses", async () => {
+      const bodyExtensions = { bazaar: { status: "from-body" } };
+      const header = safeBase64Encode(JSON.stringify(extensionPayload));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              success: true,
+              transaction: "0xabc",
+              network: "eip155:8453",
+              extensions: bodyExtensions,
+            }),
+            {
+              status: 200,
+              headers: { "EXTENSION-RESPONSES": header },
+            },
+          ),
+        ),
+      );
+
+      const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
+      const result = await client.settle(paymentPayload, paymentRequirements);
+
+      expect(result.extensions).toEqual(bodyExtensions);
+      expect(result.extensionResponses).toEqual(extensionPayload);
+    });
+
+    it("ignores malformed EXTENSION-RESPONSES without throwing", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              success: true,
+              transaction: "0xabc",
+              network: "eip155:8453",
+            }),
+            {
+              status: 200,
+              headers: { "EXTENSION-RESPONSES": "not-valid-base64!!!" },
+            },
+          ),
+        ),
+      );
+
+      const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
+      const result = await client.settle(paymentPayload, paymentRequirements);
+
+      expect(result.success).toBe(true);
+      expect(result.extensions).toBeUndefined();
+      expect(result.extensionResponses).toBeUndefined();
+    });
+  });
+
   describe("URL normalization", () => {
     it("strips trailing slashes from the configured URL", () => {
       const client = new HTTPFacilitatorClient({ url: "https://x402.org/facilitator/" });
@@ -211,6 +327,26 @@ describe("HTTPFacilitatorClient", () => {
       expect(mockFetch).toHaveBeenCalledWith(
         "https://facilitator.test/supported",
         expect.objectContaining({ redirect: "follow" }),
+      );
+    });
+
+    it("rejects a verify success body over the control-plane limit", async () => {
+      const oversized = JSON.stringify({ isValid: true, pad: "a".repeat(1024 * 1024) });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(oversized, { status: 200 })));
+
+      const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
+      await expect(client.verify(paymentPayload, paymentRequirements)).rejects.toThrow(
+        ResponseBodyTooLargeError,
+      );
+    });
+
+    it("rejects a verify error body over the control-plane limit", async () => {
+      const oversized = JSON.stringify({ isValid: false, pad: "a".repeat(1024 * 1024) });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(oversized, { status: 400 })));
+
+      const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
+      await expect(client.verify(paymentPayload, paymentRequirements)).rejects.toThrow(
+        ResponseBodyTooLargeError,
       );
     });
 
@@ -373,8 +509,8 @@ describe("request timeout", () => {
     vi.unstubAllGlobals();
   });
 
-  it("defaults timeoutMs to 30 seconds", () => {
-    expect(new HTTPFacilitatorClient().timeoutMs).toBe(30_000);
+  it("defaults timeoutMs to 90 seconds", () => {
+    expect(new HTTPFacilitatorClient().timeoutMs).toBe(90_000);
     expect(new HTTPFacilitatorClient({ timeoutMs: 5_000 }).timeoutMs).toBe(5_000);
   });
 
@@ -586,6 +722,14 @@ describe("request timeout", () => {
     expect(
       getFacilitatorResponseError(new Error("initialization failed", { cause: timeoutError })),
     ).toBe(timeoutError);
+  });
+
+  it("returns null from getFacilitatorResponseError when no facilitator error is present", () => {
+    expect(getFacilitatorResponseError("not an error")).toBeNull();
+    expect(getFacilitatorResponseError(new Error("plain error"))).toBeNull();
+    expect(
+      getFacilitatorResponseError(new Error("wrapped", { cause: new Error("inner") })),
+    ).toBeNull();
   });
 });
 

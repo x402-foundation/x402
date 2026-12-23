@@ -5,11 +5,24 @@ from decimal import Decimal
 import pytest
 
 from x402.mechanisms.evm import (
-    get_network_config,
+    get_default_asset,
 )
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 from x402.schemas import AssetAmount, PaymentRequirements, SupportedKind
 from x402.schemas.helpers import convert_to_token_amount
+
+
+class TestPaymentFlows:
+    """Test payment_flows configuration."""
+
+    def test_declares_authorization_and_upfront_with_authorization_as_default(self):
+        server = ExactEvmServerScheme()
+
+        assert server.default_asset_transfer_method == "eip3009"
+        assert server.payment_flows == {
+            "eip3009": {"supported": ("authorization", "upfront"), "default": "authorization"},
+            "permit2": {"supported": ("authorization", "upfront"), "default": "authorization"},
+        }
 
 
 class TestParsePrice:
@@ -24,10 +37,11 @@ class TestParsePrice:
             network = "eip155:8453"
 
             result = server.parse_price("$0.10", network)
+            asset = get_default_asset(network)
 
             assert result.amount == "100000"  # 0.10 USDC = 100000 smallest units
-            assert result.asset == get_network_config(network)["default_asset"]["address"]
-            assert result.extra == {"name": "USD Coin", "version": "2"}
+            assert result.asset == asset["asset"]
+            assert result.extra == {"name": asset["name"], "version": asset["version"]}
 
         def test_should_parse_simple_number_string_prices(self):
             """Should parse simple number string prices."""
@@ -37,7 +51,7 @@ class TestParsePrice:
             result = server.parse_price("0.10", network)
 
             assert result.amount == "100000"
-            assert result.asset == get_network_config(network)["default_asset"]["address"]
+            assert result.asset == get_default_asset(network)["asset"]
 
         def test_should_parse_number_prices(self):
             """Should parse number prices."""
@@ -47,7 +61,7 @@ class TestParsePrice:
             result = server.parse_price(0.1, network)
 
             assert result.amount == "100000"
-            assert result.asset == get_network_config(network)["default_asset"]["address"]
+            assert result.asset == get_default_asset(network)["asset"]
 
         def test_should_handle_larger_amounts(self):
             """Should handle larger amounts."""
@@ -70,10 +84,23 @@ class TestParsePrice:
     class TestEthereumMainnetNetwork:
         """Test Ethereum Mainnet network."""
 
+        def test_should_use_ethereum_usdc_address(self):
+            """Should use Ethereum mainnet USDC address."""
+            server = ExactEvmServerScheme()
+            network = "eip155:1"
+
+            result = server.parse_price("1.00", network)
+
+            assert result.asset == get_default_asset(network)["asset"]
+            assert result.amount == "1000000"
+
+    class TestUnknownNetwork:
+        """Test networks without a configured default stablecoin."""
+
         def test_should_raise_for_network_without_default_stablecoin(self):
             """Should raise ValueError when network has no default stablecoin configured."""
             server = ExactEvmServerScheme()
-            network = "eip155:1"
+            network = "eip155:999999"
 
             with pytest.raises(ValueError, match="No default asset configured"):
                 server.parse_price("1.00", network)
@@ -88,7 +115,7 @@ class TestParsePrice:
 
             result = server.parse_price("1.00", network)
 
-            assert result.asset == get_network_config(network)["default_asset"]["address"]
+            assert result.asset == get_default_asset(network)["asset"]
             assert result.amount == "1000000"
 
     class TestHighPrecisionConversion:
@@ -159,6 +186,39 @@ class TestParsePrice:
             with pytest.raises(ValueError):
                 server.parse_price("abc", network)
 
+        @pytest.mark.parametrize("amount", ["1e4", "0x2710", "1_000", "+1000", " 1000 "])
+        def test_rejects_non_canonical_atomic_amount(self, amount: str):
+            server = ExactEvmServerScheme()
+            network = "eip155:8453"
+            asset = "0x1234567890123456789012345678901234567890"
+            price = {"amount": amount, "asset": asset}
+
+            with pytest.raises(ValueError) as caught:
+                server.parse_price(price, network)
+
+            message = str(caught.value)
+            assert "amount" in message
+            assert amount in message
+
+            with pytest.raises(ValueError) as caught_object:
+                server.parse_price(AssetAmount(amount=amount, asset=asset, extra={}), network)
+
+            object_message = str(caught_object.value)
+            assert "amount" in object_message
+            assert amount in object_message
+
+        def test_leaves_dotted_amount_for_enhance(self):
+            server = ExactEvmServerScheme()
+            result = server.parse_price(
+                {
+                    "amount": "0.01",
+                    "asset": "0x1234567890123456789012345678901234567890",
+                },
+                "eip155:8453",
+            )
+
+            assert result.amount == "0.01"
+
 
 class TestEnhancePaymentRequirements:
     """Test enhancePaymentRequirements method."""
@@ -171,7 +231,7 @@ class TestEnhancePaymentRequirements:
         requirements = PaymentRequirements(
             scheme="exact",
             network=network,
-            asset=get_network_config(network)["default_asset"]["address"],
+            asset=get_default_asset(network)["asset"],
             amount="100000",
             pay_to="0x1234567890123456789012345678901234567890",
             max_timeout_seconds=3600,
@@ -187,11 +247,10 @@ class TestEnhancePaymentRequirements:
 
         result = server.enhance_payment_requirements(requirements, supported_kind, [])
 
+        default_asset = get_default_asset(network)
         assert result.extra is not None
-        assert "name" in result.extra
-        assert "version" in result.extra
-        assert result.extra["name"] == "USD Coin"
-        assert result.extra["version"] == "2"
+        assert result.extra["name"] == default_asset["name"]
+        assert result.extra["version"] == default_asset["version"]
 
     def test_should_preserve_existing_extra_fields(self):
         """Should preserve existing extra fields."""
@@ -201,7 +260,7 @@ class TestEnhancePaymentRequirements:
         requirements = PaymentRequirements(
             scheme="exact",
             network=network,
-            asset=get_network_config(network)["default_asset"]["address"],
+            asset=get_default_asset(network)["asset"],
             amount="100000",
             pay_to="0x1234567890123456789012345678901234567890",
             max_timeout_seconds=3600,
@@ -219,7 +278,7 @@ class TestEnhancePaymentRequirements:
 
         assert result.extra is not None
         assert result.extra.get("custom") == "value"
-        assert result.extra.get("name") == "USD Coin"
+        assert result.extra.get("name") == get_default_asset(network)["name"]
 
     def test_should_convert_decimal_amounts_to_smallest_unit(self):
         """Should convert decimal amounts to smallest unit."""
@@ -229,7 +288,7 @@ class TestEnhancePaymentRequirements:
         requirements = PaymentRequirements(
             scheme="exact",
             network=network,
-            asset=get_network_config(network)["default_asset"]["address"],
+            asset=get_default_asset(network)["asset"],
             amount="1.5",  # Decimal amount
             pay_to="0x1234567890123456789012345678901234567890",
             max_timeout_seconds=3600,
@@ -271,8 +330,57 @@ class TestEnhancePaymentRequirements:
 
         result = server.enhance_payment_requirements(requirements, supported_kind, [])
 
-        config = get_network_config(network)
-        assert result.asset == config["default_asset"]["address"]
+        assert result.asset == get_default_asset(network)["asset"]
+
+    def test_converts_dotted_base_usdc_amount_before_checking_canonical_form(self):
+        server = ExactEvmServerScheme()
+        network = "eip155:8453"
+        requirements = PaymentRequirements(
+            scheme="exact",
+            network=network,
+            asset=get_default_asset(network)["asset"],
+            amount="0.01",
+            pay_to="0x1234567890123456789012345678901234567890",
+            max_timeout_seconds=3600,
+            extra={},
+        )
+        supported_kind = SupportedKind(
+            x402_version=2,
+            scheme="exact",
+            network=network,
+            extra={},
+        )
+
+        result = server.enhance_payment_requirements(requirements, supported_kind, [])
+
+        assert result.amount == "10000"
+
+    @pytest.mark.parametrize("amount", ["1e4", "0x2710", "1_000", "+1000", " 1000 "])
+    def test_rejects_non_canonical_atomic_amount(self, amount: str):
+        server = ExactEvmServerScheme()
+        network = "eip155:8453"
+        requirements = PaymentRequirements(
+            scheme="exact",
+            network=network,
+            asset=get_default_asset(network)["asset"],
+            amount=amount,
+            pay_to="0x1234567890123456789012345678901234567890",
+            max_timeout_seconds=3600,
+            extra={},
+        )
+        supported_kind = SupportedKind(
+            x402_version=2,
+            scheme="exact",
+            network=network,
+            extra={},
+        )
+
+        with pytest.raises(ValueError) as caught:
+            server.enhance_payment_requirements(requirements, supported_kind, [])
+
+        message = str(caught.value)
+        assert "amount" in message
+        assert amount in message
 
 
 class TestRegisterMoneyParser:
@@ -306,7 +414,7 @@ class TestRegisterMoneyParser:
 
             # Small amount should fall back to default (USDC)
             result2 = server.parse_price(50, network)
-            assert result2.asset == get_network_config(network)["default_asset"]["address"]
+            assert result2.asset == get_default_asset(network)["asset"]
             assert result2.amount == "50000000"  # 50 * 1e6
 
         def test_should_receive_decimal_string_not_raw_input(self):
@@ -371,7 +479,7 @@ class TestRegisterMoneyParser:
             result = server.parse_price(1, network)
 
             # Should use default USDC
-            assert result.asset == get_network_config(network)["default_asset"]["address"]
+            assert result.asset == get_default_asset(network)["asset"]
             assert result.amount == "1000000"
 
     class TestMultipleParsersChainOfResponsibility:
@@ -419,7 +527,7 @@ class TestRegisterMoneyParser:
 
             def parser2(amount: str | int | float, network: str) -> AssetAmount | None:
                 execution_order.append(2)
-                return AssetAmount(amount="winner", asset="0xWinnerToken", extra={})
+                return AssetAmount(amount="2", asset="0xWinnerToken", extra={})
 
             def parser3(amount: str | int | float, network: str) -> AssetAmount | None:
                 execution_order.append(3)  # Should not execute
@@ -446,7 +554,7 @@ class TestRegisterMoneyParser:
             result = server.parse_price(1, network)
 
             # Should use default USDC
-            assert result.asset == get_network_config(network)["default_asset"]["address"]
+            assert result.asset == get_default_asset(network)["asset"]
             assert result.amount == "1000000"
 
     class TestErrorHandling:
@@ -574,10 +682,7 @@ class TestRegisterMoneyParser:
             assert sepolia_result.asset == "0xTestToken123456789012345678901234567890"
 
             mainnet_result = server.parse_price(10, "eip155:8453")
-            assert (
-                mainnet_result.asset
-                == get_network_config("eip155:8453")["default_asset"]["address"]
-            )
+            assert mainnet_result.asset == get_default_asset("eip155:8453")["asset"]
 
         def test_should_support_tiered_pricing(self):
             """Should support tiered pricing."""
@@ -613,7 +718,7 @@ class TestRegisterMoneyParser:
             assert standard.extra.get("tier") == "standard"
 
             basic = server.parse_price(50, network)
-            assert basic.asset == get_network_config(network)["default_asset"]["address"]
+            assert basic.asset == get_default_asset(network)["asset"]
 
     class TestIntegrationWithParsePriceFlow:
         """Test integration with parsePrice flow."""
