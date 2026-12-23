@@ -43,7 +43,9 @@
     "axios": "^1.20.0",
     "viem": "^2.48.11",
     "ws": "^8.18.0",
-    "xrpl": "^4.6.0"
+    "xrpl": "^4.6.0",
+    "@x402/tron": "workspace:*",
+    "tronweb": "^6.5.2"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",

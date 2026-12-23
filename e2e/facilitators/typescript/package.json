@@ -35,7 +35,9 @@
     "@x402/xrpl": "workspace:*",
     "dotenv": "^16.4.5",
     "express": "^4.22.3",
-    "viem": "^2.48.11"
+    "viem": "^2.48.11",
+    "@x402/tron": "workspace:*",
+    "tronweb": "^6.5.2"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

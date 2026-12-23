@@ -1,3 +1,6 @@
+import { TronWeb } from "tronweb";
+import { createClientTronSigner, TRON_NILE } from "@x402/tron";
+import { ExactTronScheme } from "@x402/tron/exact/client";
 /**
  * All Networks Client Example
  *
@@ -58,6 +61,8 @@ import * as KeetaNet from "@keetanetwork/keetanet-client";
 config();
 
 // Configuration - optional per network
+const tronPrivateKey = process.env.TRON_PRIVATE_KEY;
+const tronNetwork = process.env.TRON_NETWORK || TRON_NILE;
 const avmPrivateKey = process.env.AVM_PRIVATE_KEY as string | undefined;
 const cardanoMnemonic = process.env.CARDANO_MNEMONIC as string | undefined;
 const cardanoNetwork = process.env.CARDANO_NETWORK || "cardano:preprod";
@@ -145,6 +150,7 @@ async function main(): Promise<void> {
     !(ccdPrivateKey && ccdAddress) &&
     !evmPrivateKey &&
     !keetaMnemonic &&
+    !tronPrivateKey &&
     !(nearAccountId && nearPrivateKey) &&
     !svmPrivateKey &&
     !stellarPrivateKey &&
@@ -153,7 +159,7 @@ async function main(): Promise<void> {
     !xrplSeed
   ) {
     console.error(
-      "❌ At least one of AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CCD_PRIVATE_KEY + CCD_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_ACCOUNT_ID + NEAR_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY, TVM_PRIVATE_KEY, or XRPL_SEED is required",
+      "❌ At least one of TRON_PRIVATE_KEY, AVM_PRIVATE_KEY, APTOS_PRIVATE_KEY, CARDANO_MNEMONIC, CASPER_PRIVATE_KEY, CCD_PRIVATE_KEY + CCD_ADDRESS, EVM_PRIVATE_KEY, KEETA_MNEMONIC, NEAR_ACCOUNT_ID + NEAR_PRIVATE_KEY, SVM_PRIVATE_KEY, STELLAR_PRIVATE_KEY, HEDERA_ACCOUNT_ID + HEDERA_PRIVATE_KEY, TVM_PRIVATE_KEY, or XRPL_SEED is required",
     );
     process.exit(1);
   }
@@ -265,6 +271,10 @@ async function main(): Promise<void> {
   }
 
   // Register NEAR scheme if account and private key are provided
+  if (tronPrivateKey) {
+    const wallet = new TronWeb({ fullHost: process.env.TRON_RPC_URL!, privateKey: tronPrivateKey });
+    client.register("tron:*", new ExactTronScheme(createClientTronSigner(wallet, tronNetwork)));
+  }
   if (nearAccountId && nearPrivateKey) {
     const nearSigner = createClientNearSigner({
       accountId: nearAccountId,

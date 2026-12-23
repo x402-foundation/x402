@@ -1,3 +1,6 @@
+import { TronWeb } from "tronweb";
+import { MemoryDeliveryStore } from "@x402/tron";
+import { ExactTronScheme } from "@x402/tron/exact/server";
 import { ExactAvmScheme } from "@x402/avm/exact/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { UptoEvmScheme } from "@x402/evm/upto/server";
@@ -60,7 +63,7 @@ export { loadServerEnv } from "../../src/server-env";
  * Builds facilitator clients from FACILITATOR_URL (+ optional MOCK_FACILITATOR_URL).
  */
 export function createFacilitatorClients(facilitatorUrl: string): HTTPFacilitatorClient[] {
-  const facilitatorClients = [new HTTPFacilitatorClient({ url: facilitatorUrl })];
+  const facilitatorClients = [new HTTPFacilitatorClient({ url: facilitatorUrl, ...(process.env.SERVER_TRON_ADDRESS ? { timeoutMs: 180000 } : {}) })];
   const mockFacilitatorUrl = process.env.MOCK_FACILITATOR_URL;
   if (mockFacilitatorUrl) {
     facilitatorClients.push(new HTTPFacilitatorClient({ url: mockFacilitatorUrl }));
@@ -220,6 +223,18 @@ async function registerFamilySchemes(
     case "tvm":
       server.register(pattern, new ExactTvmScheme());
       return;
+    case "tron": {
+      const node = new TronWeb({ fullHost: process.env.TRON_RPC_URL! });
+      server.register(pattern, new ExactTronScheme({
+        deliveryStore: new MemoryDeliveryStore(), // Single-process e2e fixture only.
+        resourceProcessingSeconds: 120, clockSkewSeconds: 10,
+        getChainTime: async () => {
+          const block = await node.trx.getCurrentBlock();
+          return { timestamp: block.block_header.raw_data.timestamp / 1000, observedAt: Date.now() };
+        },
+      }));
+      return;
+    }
     case "near":
       server.register(pattern, new ExactNearScheme());
       return;
