@@ -105,7 +105,11 @@ class TestNonJson402Body:
         client.on_payment_required(
             lambda ctx: PaymentRequiredHeadersResult(headers={"X-Hook": "retry"})
         )
-        challenge = PaymentRequired(resource=ResourceInfo(url="https://example.com/resource"), x402_version=2, accepts=[make_payment_requirements()])
+        challenge = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
+            x402_version=2,
+            accepts=[make_payment_requirements()],
+        )
 
         headers, payload = await client.handle_402_response(
             {PAYMENT_REQUIRED_HEADER: encode_payment_required_header(challenge)},
@@ -122,7 +126,11 @@ class TestNonJson402Body:
         client.on_payment_required(
             lambda ctx: PaymentRequiredHeadersResult(headers={"X-Hook": "retry"})
         )
-        challenge = PaymentRequired(resource=ResourceInfo(url="https://example.com/resource"), x402_version=2, accepts=[make_payment_requirements()])
+        challenge = PaymentRequired(
+            resource=ResourceInfo(url="https://example.com/resource"),
+            x402_version=2,
+            accepts=[make_payment_requirements()],
+        )
 
         headers, payload = client.handle_402_response(
             {PAYMENT_REQUIRED_HEADER: encode_payment_required_header(challenge)},
