@@ -1,0 +1,1 @@
+Fixed exact EIP-3009 verify and batch-settlement EIP-3009 and Permit2 deposits so a reverted, JSON-RPC code 3, or empty or undecodable `isValidSignature` return is an invalid signature, while a timeout or other transport failure on that read is a retryable failed check.

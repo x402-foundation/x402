@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from json import JSONDecodeError
+
 try:
     from eth_utils import to_checksum_address
 except ImportError as e:
@@ -14,7 +16,7 @@ from ...erc6492 import has_deployment_info, parse_erc6492_signature
 from ...signer import FacilitatorEvmSigner
 from ...types import ERC6492SignatureData
 from ...utils import bytes_to_hex
-from ...verify import verify_typed_data_strict
+from ...verify import check_typed_data_strict, rpc_read_failure_message
 from ..constants import (
     ERC3009_DEPOSIT_COLLECTOR_ADDRESS,
     RECEIVE_AUTHORIZATION_TYPES,
@@ -25,6 +27,7 @@ from ..errors import (
     ERR_FACTORY_NOT_ALLOWED,
     ERR_INVALID_RECEIVE_AUTHORIZATION_SIGNATURE,
     ERR_MISSING_EIP712_DOMAIN,
+    ERR_RPC_READ_FAILED,
 )
 from ..types import DepositPayload
 from ..utils import coerce_bytes32
@@ -102,7 +105,15 @@ def verify_eip3009_deposit_authorization(
     # Counterfactual detection: only fetch code when there is deployment info so the common
     # (already-deployed / plain EOA) path keeps a single RPC round-trip.
     if has_deployment_info(sig_data):
-        code = signer.get_code(to_checksum_address(payer))
+        try:
+            code = signer.get_code(to_checksum_address(payer))
+        except Exception as error:
+            return None, VerifyResponse(
+                is_valid=False,
+                invalid_reason=ERR_RPC_READ_FAILED,
+                invalid_message=rpc_read_failure_message(error),
+                payer=payer,
+            )
         if len(code) == 0:
             allowed = [f.strip().lower() for f in (allowed_factories or [])]
             if bytes_to_hex(sig_data.factory).lower() not in allowed:
@@ -116,20 +127,41 @@ def verify_eip3009_deposit_authorization(
         # signature against its EIP-1271 validator like any other deployed wallet.
 
     erc3009_nonce = build_erc3009_deposit_nonce(voucher.channel_id, auth.salt)
-    ok = _verify_receive_auth(
-        signer,
-        payer=payer,
-        asset=requirements.asset,
-        name=name,
-        version=version,
-        chain_id=chain_id,
-        amount=deposit.amount,
-        valid_after=int(auth.valid_after),
-        valid_before=int(auth.valid_before),
-        nonce=erc3009_nonce,
-        signature="0x" + sig_data.inner_signature.hex(),
-    )
-    if not ok:
+    try:
+        status = _verify_receive_auth(
+            signer,
+            payer=payer,
+            asset=requirements.asset,
+            name=name,
+            version=version,
+            chain_id=chain_id,
+            amount=deposit.amount,
+            valid_after=int(auth.valid_after),
+            valid_before=int(auth.valid_before),
+            nonce=erc3009_nonce,
+            signature="0x" + sig_data.inner_signature.hex(),
+        )
+    except JSONDecodeError as error:
+        return None, VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_RPC_READ_FAILED,
+            invalid_message=rpc_read_failure_message(error),
+            payer=payer,
+        )
+    except ValueError:
+        return None, VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_INVALID_RECEIVE_AUTHORIZATION_SIGNATURE,
+            payer=payer,
+        )
+    except Exception as error:
+        return None, VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_RPC_READ_FAILED,
+            invalid_message=rpc_read_failure_message(error),
+            payer=payer,
+        )
+    if status != "valid":
         return None, VerifyResponse(
             is_valid=False,
             invalid_reason=ERR_INVALID_RECEIVE_AUTHORIZATION_SIGNATURE,
@@ -152,35 +184,32 @@ def _verify_receive_auth(
     valid_before: int,
     nonce: str,
     signature: str,
-) -> bool:
-    try:
-        sig_bytes = bytes.fromhex(signature.removeprefix("0x"))
-        domain = {
-            "name": name,
-            "version": version,
-            "chainId": chain_id,
-            "verifyingContract": to_checksum_address(asset),
-        }
-        message = {
-            "from": to_checksum_address(payer),
-            "to": to_checksum_address(ERC3009_DEPOSIT_COLLECTOR_ADDRESS),
-            "value": int(amount),
-            "validAfter": valid_after,
-            "validBefore": valid_before,
-            "nonce": coerce_bytes32(nonce),
-        }
-        # Uses the strict primitive that mirrors on-chain SignatureChecker (code-routed, no ECDSA fallback).
-        return verify_typed_data_strict(
-            signer,
-            address=to_checksum_address(payer),
-            domain=domain,
-            types=RECEIVE_AUTHORIZATION_TYPES,
-            primary_type="ReceiveWithAuthorization",
-            message=message,
-            signature=sig_bytes,
-        )
-    except Exception:
-        return False
+) -> str:
+    sig_bytes = bytes.fromhex(signature.removeprefix("0x"))
+    domain = {
+        "name": name,
+        "version": version,
+        "chainId": chain_id,
+        "verifyingContract": to_checksum_address(asset),
+    }
+    message = {
+        "from": to_checksum_address(payer),
+        "to": to_checksum_address(ERC3009_DEPOSIT_COLLECTOR_ADDRESS),
+        "value": int(amount),
+        "validAfter": valid_after,
+        "validBefore": valid_before,
+        "nonce": coerce_bytes32(nonce),
+    }
+    # Uses the strict primitive that mirrors on-chain SignatureChecker (code-routed, no ECDSA fallback).
+    return check_typed_data_strict(
+        signer,
+        address=to_checksum_address(payer),
+        domain=domain,
+        types=RECEIVE_AUTHORIZATION_TYPES,
+        primary_type="ReceiveWithAuthorization",
+        message=message,
+        signature=sig_bytes,
+    )
 
 
 __all__ = [

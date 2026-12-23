@@ -7,6 +7,8 @@ that can be exercised without an onchain signer.
 
 from __future__ import annotations
 
+from json import JSONDecodeError
+
 import pytest
 
 try:
@@ -19,12 +21,15 @@ try:
     from x402.mechanisms.evm.batch_settlement.errors import (
         ERR_ERC3009_AUTHORIZATION_REQUIRED,
         ERR_PERMIT2_AUTHORIZATION_REQUIRED,
+        ERR_PERMIT2_INVALID_SIGNATURE,
+        ERR_RPC_READ_FAILED,
     )
     from x402.mechanisms.evm.batch_settlement.facilitator.deposit_eip3009 import (
         build_eip3009_deposit_collector_data,
         get_eip3009_deposit_collector_address,
     )
     from x402.mechanisms.evm.batch_settlement.facilitator.deposit_permit2 import (
+        _verify_permit2_typed_data,
         build_permit2_deposit_collector_data,
         get_permit2_deposit_collector_address,
     )
@@ -39,6 +44,7 @@ try:
         Permit2TokenPermissions,
         VoucherFields,
     )
+    from x402.schemas import PaymentRequirements
 except ImportError:
     pytest.skip("batch_settlement requires evm extras", allow_module_level=True)
 
@@ -157,3 +163,91 @@ class TestBuildPermit2DepositCollectorData:
         p.deposit = DepositFields(amount="1000", authorization=DepositAuthorization())
         with pytest.raises(ValueError, match=ERR_PERMIT2_AUTHORIZATION_REQUIRED):
             build_permit2_deposit_collector_data(p)
+
+
+class _Permit2Signer:
+    def __init__(self, *, error=None, result=None):
+        self._error = error
+        self._result = result
+
+    def get_code(self, address: str) -> bytes:
+        return b"\x01"
+
+    def read_contract(self, address, abi, function_name, *args):
+        if function_name == "isValidSignature":
+            if self._error is not None:
+                raise self._error
+            if self._result is not None:
+                return self._result
+            return bytes.fromhex("1626ba7e")
+        raise AssertionError(function_name)
+
+
+def _permit2_requirements() -> PaymentRequirements:
+    return PaymentRequirements(
+        scheme="batch-settlement",
+        network="eip155:8453",
+        asset=TOKEN,
+        amount="1000",
+        pay_to="0x3333333333333333333333333333333333333333",
+        max_timeout_seconds=60,
+        extra={"name": "USD Coin", "version": "2"},
+    )
+
+
+def _permit2_auth_payload() -> DepositPayload:
+    payload = _permit2_payload()
+    payload.deposit.authorization.permit2_authorization.spender = (
+        get_permit2_deposit_collector_address()
+    )
+    return payload
+
+
+class TestPermit2IsValidSignatureReads:
+    def test_revert_is_invalid_signature(self):
+        resp = _verify_permit2_typed_data(
+            _Permit2Signer(error=RuntimeError("execution reverted")),
+            _permit2_auth_payload(),
+            _permit2_requirements(),
+            8453,
+        )
+        assert resp is not None
+        assert resp.invalid_reason == ERR_PERMIT2_INVALID_SIGNATURE
+
+    def test_empty_return_is_invalid_signature(self):
+        resp = _verify_permit2_typed_data(
+            _Permit2Signer(result=b""),
+            _permit2_auth_payload(),
+            _permit2_requirements(),
+            8453,
+        )
+        assert resp is not None
+        assert resp.invalid_reason == ERR_PERMIT2_INVALID_SIGNATURE
+
+    def test_timeout_is_rpc_read_failed(self):
+        resp = _verify_permit2_typed_data(
+            _Permit2Signer(error=TimeoutError('Post "https://rpc.example/secret": timed out')),
+            _permit2_auth_payload(),
+            _permit2_requirements(),
+            8453,
+        )
+        assert resp is not None
+        assert resp.invalid_reason == ERR_RPC_READ_FAILED
+        assert resp.invalid_message is not None
+        assert "https://" not in resp.invalid_message
+
+    def test_json_decode_error_is_rpc_read_failed(self):
+        decode_error = JSONDecodeError(
+            "Could not decode 'not-json' because of Expecting value: line 1 column 1 (char 0).",
+            "not-json",
+            0,
+        )
+        assert str(decode_error).startswith("Could not decode")
+        resp = _verify_permit2_typed_data(
+            _Permit2Signer(error=decode_error),
+            _permit2_auth_payload(),
+            _permit2_requirements(),
+            8453,
+        )
+        assert resp is not None
+        assert resp.invalid_reason == ERR_RPC_READ_FAILED

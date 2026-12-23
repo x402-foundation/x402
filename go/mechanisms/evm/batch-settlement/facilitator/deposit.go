@@ -989,8 +989,7 @@ func verifyErc3009DepositAuthorization(
 	if evm.HasEIP6492Deployment(sigData) {
 		code, codeErr := signer.GetCode(ctx, config.Payer)
 		if codeErr != nil {
-			return nil, "", x402.NewVerifyError(ErrChannelStateReadFailed, config.Payer,
-				fmt.Sprintf("failed to read payer code: %s", codeErr))
+			return nil, "", x402.NewVerifyError(ErrRpcReadFailed, config.Payer, evm.RPCReadFailureMessage(codeErr))
 		}
 		if len(code) == 0 {
 			// Undeployed ERC-6492 wallet. Gate the factory before deferring signature
@@ -1031,8 +1030,10 @@ func verifyErc3009DepositAuthorization(
 		sigData.InnerSignature,
 	)
 	if err != nil {
-		return nil, "", x402.NewVerifyError(ErrErc3009SignatureInvalid, config.Payer,
-			fmt.Sprintf("ERC-3009 signature verification failed: %s", err))
+		if evm.IsEIP1271SignatureRejection(err) {
+			return nil, ErrErc3009SignatureInvalid, nil
+		}
+		return nil, "", x402.NewVerifyError(ErrRpcReadFailed, config.Payer, evm.RPCReadFailureMessage(err))
 	}
 	if !valid {
 		return nil, ErrErc3009SignatureInvalid, nil
@@ -1227,8 +1228,10 @@ func verifyPermit2DepositAuthorization(
 		sigBytes,
 	)
 	if err != nil {
-		return "", x402.NewVerifyError(ErrPermit2InvalidSignature, config.Payer,
-			fmt.Sprintf("permit2 signature verification failed: %s", err))
+		if evm.IsEIP1271SignatureRejection(err) {
+			return ErrPermit2InvalidSignature, nil
+		}
+		return "", x402.NewVerifyError(ErrRpcReadFailed, config.Payer, evm.RPCReadFailureMessage(err))
 	}
 	if !valid {
 		return ErrPermit2InvalidSignature, nil
