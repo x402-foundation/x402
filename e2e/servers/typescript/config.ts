@@ -20,6 +20,7 @@ import { ExactConcordiumScheme } from "@x402/concordium/exact/server";
 import { ExactCardanoScheme } from "@x402/cardano/exact/server";
 import { toMasumiSellerSigner } from "@x402/cardano";
 import { ExactCantonScheme } from "@x402/canton/exact/server";
+import { ExactAttoScheme } from "@x402/atto/exact/server";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import {
   declareEip2612GasSponsoringExtension,
@@ -225,6 +226,9 @@ async function registerFamilySchemes(
       return;
     case "xrpl":
       server.register(pattern, new ExactXrplScheme());
+      return;
+    case "atto":
+      server.register(pattern, new ExactAttoScheme());
       return;
   }
 }

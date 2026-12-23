@@ -378,6 +378,10 @@ function getScenarioResourceKeys(
   if (scenario.protocolFamily === 'cardano') {
     return ['cardano:client-wallet'];
   }
+  // Concurrent Atto sends from the same account compete for the same frontier.
+  if (scenario.protocolFamily === 'atto') {
+    return ['atto:client-wallet'];
+  }
   if (scenario.protocolFamily !== 'evm') {
     return [];
   }
