@@ -1,0 +1,64 @@
+{
+  "summary": "Synthetic draft-2 conformance case: unspecified-response-location",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-2/unspecified-response-location.json",
+    "sha256": "0651e39ec2c7afe23cb9eca605468348e665b4603bf63b249cb96acf3c436531"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-2",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-2/population.json",
+        "sha256": "fd09e724e0164684fdd8c89c3435ce381e5fd563ea35f6ff55e585cb1078ced3",
+        "size": 3
+      },
+      "as_of": "2026-12-06T00:00:00Z",
+      "terms_source": "payment_required",
+      "method": {
+        "uri": "https://publisher.example/fixtures/draft-2/method.json",
+        "sha256": "bbf80168476d275e71f8a7c2774235a4e84bc2896c19161b8951913a9e4a64cc"
+      },
+      "observations": {
+        "uri": "https://publisher.example/fixtures/draft-2/observations.json",
+        "sha256": "0f7c35a9d73266bb34af828faff008518163426167d083aeae8b3b9ffeb657b5"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "checked": 3,
+        "failed": 1
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "checked": 2,
+        "failed": 1
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:CQY6bVaf3TlJPmfMaLzkh22rRlG1BE7cYCPKCBaYw1cCSU3Lz4OVSG6/DKlzevL9hcnrMEwblA0rSd88Ok1VDQ=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "malformed"
+  }
+}

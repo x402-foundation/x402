@@ -1,0 +1,55 @@
+{
+  "summary": "Out-of-domain stress fixture. The population is the frozen MCP registry census (T22, 6,423 unique hosts, listing-derived) — a different domain than the x402 payment checks. Every x402 check is unmeasured: checks is empty and all six known checks are listed under not_measured. No denominator is invented; population.size - 0 stays visible. NOT an x402 conformance result.",
+  "credit": "DSHCorrectover (Guigui Wang), census provenance: DSHCorrectover/mcp-registry-census @ 49c42fd9f4f363e6a472b64622eea2e76487a18c",
+  "signed_with": "did:web:correctover.com#x402-census-stress-2026",
+  "pointer": {
+    "uri": "https://registry.correctover.com/records/census-stress-2026-12-04.json",
+    "sha256": "857150a274c94372718bc1f8fd035a1243099e52e917620d7acef0ff83d475e4"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-2",
+    "kid": "did:web:correctover.com#x402-census-stress-2026",
+    "definition": {
+      "probe_level": "listing",
+      "unit": "host",
+      "population": {
+        "uri": "specs/extensions/measurement-profile/fixtures/census-stress/population.json",
+        "sha256": "c70d4a92d61f01052190350d5ffd0602d27262d43191b30b7d568af64b6d5241",
+        "size": 6423
+      },
+      "as_of": "2026-12-04T00:00:00Z",
+      "terms_source": "unobserved"
+    },
+    "checks": [],
+    "not_measured": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive"
+      },
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.availability",
+        "level": "passive"
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive"
+      }
+    ],
+    "signature": "ed25519:ibij60ehRvlfjHokzGZkaGo9dbcGIGqPNH2HR7nXHSiP1OuH/THfLjPvrOCCbC8w+Iv85EjSgfWwHktUzoKbDA=="
+  },
+  "expect": {
+    "verdict": "valid"
+  }
+}

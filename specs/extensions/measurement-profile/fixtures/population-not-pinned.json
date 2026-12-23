@@ -1,0 +1,50 @@
+{
+  "summary": "Edit: definition.population.sha256 is removed, so the population is named by URI only.",
+  "credit": "romeoreynolds, finding 2: https://github.com/x402-foundation/x402/issues/4127#issuecomment-7330641340",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/2026-12-01.json",
+    "sha256": "95919b1ef1b3cb75fbcf9e9deafc5ec15c64c9ba93c7f51f7528d1fc00ae888a"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-1",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/populations/2026-12-01.json",
+        "size": 3
+      },
+      "as_of": "2026-12-01T00:00:00Z",
+      "terms_source": "payment_required"
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:ZWr5Av1DUcqhqBuLuGas34iLRQKts3WVfatsuX6lK8/fD7+SALYhsTYLUvkXXcY3yLXOoLD91haxj+KEirtXAQ=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "not_pinned"
+  }
+}

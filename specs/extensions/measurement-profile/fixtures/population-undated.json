@@ -1,0 +1,50 @@
+{
+  "summary": "Edit: definition.as_of is removed, so the figures have no date.",
+  "credit": "meloliva14: https://github.com/x402-foundation/x402/issues/4127#issuecomment-6937683810",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/2026-12-01.json",
+    "sha256": "51a28c4ad7662387e15d3b958aadbea290808264221828532ee673d710bf095e"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-1",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/populations/2026-12-01.json",
+        "sha256": "dacf3eac782c9b6075d7c24624506c7c8d4176fbcd4ea5873adf5e68c1fc1f85",
+        "size": 3
+      },
+      "terms_source": "payment_required"
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:IjUNS1ax3AlR3Rwldm98BbD7uan8c15pP529mrar2rjdZsUG6uYwVRrx6IFxJUac7SX+KKtRwVkE4qL+f/fDBg=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "definition_incomplete"
+  }
+}

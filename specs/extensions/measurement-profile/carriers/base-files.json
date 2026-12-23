@@ -1,0 +1,258 @@
+{
+  "base_revision": "3ce1d7ee9d74d5713e1d501cf893c335c63617e0",
+  "files_unchanged": true,
+  "files": [
+    {
+      "path": "specs/extensions/measurement-profile.md",
+      "git_blob_sha1": "96ad9d95b69abceaed845778570b193aaec385a7",
+      "bytes": 14155,
+      "sha256": "fddba0b569529c88a670188a2e755be6a78e9becfbf07e4b17b294d99524e01d"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/check-fixtures.mjs",
+      "git_blob_sha1": "10e4fade225dc81b460be3401d76576fc667977e",
+      "bytes": 11329,
+      "sha256": "8b1c2a224fb19edc12205f1b280bbc799d012b590a98a5043dea0180cbcd21c6"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2.md",
+      "git_blob_sha1": "bfafda6bb3b04cbbeb865ec49288228aadb2c67e",
+      "bytes": 12053,
+      "sha256": "e1d92a4d7a21675fc91e373849decde3d5d8b28ff721972a6166be1c4fdbd925"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/UNICODE-ERRATUM.md",
+      "git_blob_sha1": "0fb8a9f88461489ad3930a5550611303f96938ae",
+      "bytes": 3819,
+      "sha256": "e22a75d7cd4829ae7e413b1be90f318160331e2496a688d5cabcbb0b8aaf93c4"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/build-fixtures.mjs",
+      "git_blob_sha1": "cc8e53e439391835702b2ffda3b61739e1d03273",
+      "bytes": 6705,
+      "sha256": "cafd92a08e7b07a6c588c87948a825fe4114583fc883b3cef9a676567d1b26ef"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/cases.json",
+      "git_blob_sha1": "8cc82ecf3a133b2b3eb4fcff9af5e21305d5ad0e",
+      "bytes": 14691,
+      "sha256": "73fd6b93496e893bf9b6e5b05bb5ef6747968d07d522bfe255c556bd985f400e"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/check-python.py",
+      "git_blob_sha1": "66cc93b74c4b7a18b071a3984516c73492d1eadc",
+      "bytes": 18858,
+      "sha256": "5e146217875c8e4973200c0c3226cf0e0b17772434fe335800916510d13cd99e"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/cross-check.mjs",
+      "git_blob_sha1": "7e0f9a8c91bb60f5693cee1f88e185dc2d8c9ed2",
+      "bytes": 1885,
+      "sha256": "0dd16bf7e17afa5a1b75f78acd4f2bfd9b25b21edf65d22b35bf4213ef6c2ea9"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/listing-cannot-observe-http.json",
+      "git_blob_sha1": "cd54ab8cb47e1e6b65b810ffe87579acaef65b3d",
+      "bytes": 1972,
+      "sha256": "4ab246656175ebea43e67268da2d898a4097c6884217c0cf6454166c96fa128d"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/method-missing.json",
+      "git_blob_sha1": "3356f58c66b64ac38e66c89b468ca48e545060b7",
+      "bytes": 1765,
+      "sha256": "e6f6cc89a358322106e69a2b23ad66e2699e15c8b6e36745627e2f9cb54083c7"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/observations-unpinned.json",
+      "git_blob_sha1": "56f012b0541072cfcd8c6f86216ff231ec4910a9",
+      "bytes": 1867,
+      "sha256": "686f9c57bebbdc43a3aeae043126651a993a27632fe05c1d7a35a12de8e88888"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/pass-http-partial.json",
+      "git_blob_sha1": "47950526b69c78bfdf755291d354ec6e61fc2bb1",
+      "bytes": 1915,
+      "sha256": "eb46a1865b21a635e8024054fe643abc375c838b36e785cac8c696cc0f458c79"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/undefined-check.json",
+      "git_blob_sha1": "7867d6278f62910b570bedc7437587bc4fec2fd3",
+      "bytes": 1947,
+      "sha256": "262515318be77b8f0f238e5eac72597ba9135a38e509f63e78d91164b1f8ad96"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/unpaid-cannot-report-replay.json",
+      "git_blob_sha1": "79a043d5ca4d50a04fe03033d7e0b0793a65350a",
+      "bytes": 2022,
+      "sha256": "b1ef3c0dfb6aacac099f549e483e24850e282ec0b4d69d851e8ee47d0f164126"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/unspecified-response-location.json",
+      "git_blob_sha1": "1b1648c2d89ed5a4fab5fad0586a70d6f9775f23",
+      "bytes": 1979,
+      "sha256": "1d3b18594ac0efca69a6503833b2022548d1dd3bea80bc1a3d7660f2249cdd3b"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/wrong-unit.json",
+      "git_blob_sha1": "ec72fee3f6303f5aaacf8aef4febc8220bad5117",
+      "bytes": 1936,
+      "sha256": "957c4a251fdc21a661145798b7c7f810f3f69e9907f976a5657e93770ecdfa64"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/history.json",
+      "git_blob_sha1": "741f52cd6a5af4bfeaf2ce338746e09ec81a1581",
+      "bytes": 3113,
+      "sha256": "23e7cc43d574e45366b182170122d0a78dbf56d3dcdd42a8aa0eff881e52bb8f"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/method.json",
+      "git_blob_sha1": "027763e29f2bf7a347bedabe5872a4189ad28b13",
+      "bytes": 160,
+      "sha256": "bbf80168476d275e71f8a7c2774235a4e84bc2896c19161b8951913a9e4a64cc"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/observations.json",
+      "git_blob_sha1": "3da67e97d4555ae0683b05f1c9d2f1c4d7fc3229",
+      "bytes": 980,
+      "sha256": "0f7c35a9d73266bb34af828faff008518163426167d083aeae8b3b9ffeb657b5"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/observe-http.mjs",
+      "git_blob_sha1": "422c31091be1071e1610c87f9625524218ef7d17",
+      "bytes": 7953,
+      "sha256": "cd0b143c02e19d5e1da3379b5102a6d51f57358eaea1c79f01f99cc9147d3ed5"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/observe-http.test.mjs",
+      "git_blob_sha1": "7d83d57fd3219b4be09ef179f7874168725d99ed",
+      "bytes": 4694,
+      "sha256": "ca47f99306adabb393d357c2f4b6ee37bfdaa1c0578d4d01d6976bc74c6ef180"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/population.json",
+      "git_blob_sha1": "ba04ad10ab680e03accee4b2babab859e40ff3f6",
+      "bytes": 107,
+      "sha256": "fd09e724e0164684fdd8c89c3435ce381e5fd563ea35f6ff55e585cb1078ced3"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/replay.mjs",
+      "git_blob_sha1": "7b7c1424e35da3946e3418ad418bbae46dc25af5",
+      "bytes": 3629,
+      "sha256": "2745f87295a80d872c4c25f952c173a2a961a3ed339d34913235cb59a31f98a9"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/unicode-check.py",
+      "git_blob_sha1": "3e9776180c62c4b44e1c5d51ac65dc743367199c",
+      "bytes": 882,
+      "sha256": "76cb434cc71b4b0402a27eeabbe044f247b9f5ece69158f217d69f196c99f388"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/unicode-cross-check.mjs",
+      "git_blob_sha1": "732f5b35f00e8498dc4309d5f1f8a6de274880a1",
+      "bytes": 4441,
+      "sha256": "54cb10720f2a1a9af220169e7c4a9efd2d8799a794ce2f6ae8a386427eb83e0a"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/census-stress/README.md",
+      "git_blob_sha1": "e567e1c70774ad7e8079fc415447a81c548e814c",
+      "bytes": 4892,
+      "sha256": "caee81d6a501bc83971c563a84b224ea32b1abbcf22ce60ccc1eaf85eeec3221"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/census-stress/method-pinning-example.md",
+      "git_blob_sha1": "ab535047c567c6bb966bedaa19dfa8522b497ca0",
+      "bytes": 2242,
+      "sha256": "7d0d2a1d6f18e8e621d531723f62dbed44bb78b5bcef49a0b925d63e0acb18ad"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/census-stress/population.json",
+      "git_blob_sha1": "da64e2990b1ae062202abcd76ff7ea278b55bfa1",
+      "bytes": 235620,
+      "sha256": "c70d4a92d61f01052190350d5ffd0602d27262d43191b30b7d568af64b6d5241"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/census-stress/record.json",
+      "git_blob_sha1": "7bd95342be1656d152b9b24cb9bc830a57b38260",
+      "bytes": 2027,
+      "sha256": "97fe8312ae8eee2fbdb98be5229246480db1f31014686031c4da2452604db509"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/census-stress/run-census-stress.mjs",
+      "git_blob_sha1": "b94b17659d72e5a6174ebfce6c02c183eae94656",
+      "bytes": 1770,
+      "sha256": "99f60762f2a2931b273f94f7a454f99dd1cbb434c563000508f642dd4824d9df"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/census-stress/run-census-stress.py",
+      "git_blob_sha1": "0c9cb43f50558263cb79c3243873bbc9b3b1d3fd",
+      "bytes": 1919,
+      "sha256": "be9148bdbc5ff4f93b74918be9b9eb59e4610dbeecb89225b2670018b55eb14d"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/digest-not-canonical.json",
+      "git_blob_sha1": "4d366d66648e4da304cbb2f0533dfc328ee55e50",
+      "bytes": 1764,
+      "sha256": "92e05d1b42e44fc45e452272b388d7eac1f2744914b49618488f4e70490fb5b4"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-not-in-set.json",
+      "git_blob_sha1": "225e465ac697f9078ecec2fe82cc8423b1250c6a",
+      "bytes": 1555,
+      "sha256": "aa5442a733c8ca8c90409581b6b839a106efd20f0c9afa8a5ec6b1827f234fbb"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-not-named.json",
+      "git_blob_sha1": "a8dea804aa641f03734387c23b85d4daa4ba987f",
+      "bytes": 1555,
+      "sha256": "2df888fbf478690bcdca7267716ce476f751ca90337a382dc7ab669ff2e3c641"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-set.json",
+      "git_blob_sha1": "63fed951008f9c9a2aeb1caadf4c6c4e2fd17a4d",
+      "bytes": 531,
+      "sha256": "10e4a09b82334dc22faa65240a89cad8b038f351d7610c877ede87fb589289f3"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/mislabelled-check.json",
+      "git_blob_sha1": "120a3f75441dc1e1dc2ac4c499e0d1abc32f3634",
+      "bytes": 1575,
+      "sha256": "bd398d2ea04b6e9c8ef14b19b94751e35bc33d0832227c36a978faf03b9cd4e6"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/overclaiming-record.json",
+      "git_blob_sha1": "58341ca6b95233272b313d74796e18e7e427fb46",
+      "bytes": 1650,
+      "sha256": "16aa2d14d8bb6a8beb5095c60d20f48844504f458ba2a3f7204d9d7e78cfba73"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/pass-not-measured.json",
+      "git_blob_sha1": "82ef7e1d6dc56425580463f752d139ac9ddf0ecb",
+      "bytes": 1678,
+      "sha256": "03c3f1c0ee22501f7bdfe915ec5ac1d35d252ef52ae99a91c5b640b1a2db31bd"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/population-not-pinned.json",
+      "git_blob_sha1": "0e330eefc82603f853688b243c6fa479fff4397a",
+      "bytes": 1488,
+      "sha256": "5ec82db416669bf5797942ff7a7fee51e2c44493a3dc97c7cd201adeef4289bc"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/population-undated.json",
+      "git_blob_sha1": "969e9681bc2f18685c83741a7c50d566cf7c6cfc",
+      "bytes": 1509,
+      "sha256": "d495925068366a0b5c86b264f2bfeb4ea678740d3cbba6a800ebccd56ca6fe38"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/undefined-check.json",
+      "git_blob_sha1": "be6c02997a6d7d959952d985a5947dc5eb0a15dd",
+      "bytes": 1620,
+      "sha256": "c96b8989008a1bc8cfe4c5ca10c4ff5694adbd1b38d5c24eec8db48fac8bba23"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/wrong-key-named.json",
+      "git_blob_sha1": "60085256bbba2a3689a942bf779875b7730cea6a",
+      "bytes": 1645,
+      "sha256": "b29e49029985f60af97d53185859b5fd97c8089365c31a3f22880521f15905b6"
+    }
+  ]
+}

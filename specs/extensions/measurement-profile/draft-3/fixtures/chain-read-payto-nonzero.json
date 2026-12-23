@@ -1,0 +1,68 @@
+{
+  "summary": "Synthetic draft-3 conformance case: chain-read-payto-nonzero (romeoreynolds #3: chain_read record cannot report x402.payto-nonzero)",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-3/chain-read-payto-nonzero.json",
+    "sha256": "f2f94666a695f08dca21c9fd41ab964387814a20c9ffd6e0d3ea610fdbdced99"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-3",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "chain_read",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-2/population.json",
+        "sha256": "fd09e724e0164684fdd8c89c3435ce381e5fd563ea35f6ff55e585cb1078ced3",
+        "size": 3
+      },
+      "as_of": "2026-12-07T00:00:00Z",
+      "terms_source": "listing"
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 2,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.client-intent-nonce",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.seller-retry-idempotency",
+        "level": "permissioned",
+        "reason": "no_permission"
+      },
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned",
+        "reason": "no_permission"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned",
+        "reason": "not_defined"
+      }
+    ],
+    "signature": "ed25519:vC1xr63VTLlK7aozNTD2uvAE9NUwy74vVPqlzoV44hazdXPo/2OgnesI4XOUuV/gXttlfUK3mxsRLik47G0RAQ=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "result_above_probe_level"
+  }
+}

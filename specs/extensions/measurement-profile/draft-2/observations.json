@@ -1,0 +1,42 @@
+[
+  {
+    "url": "https://seller.example/news",
+    "outcome": "response",
+    "status": 402,
+    "header": {
+      "observed": true,
+      "value": "eyJ4NDAyVmVyc2lvbiI6MiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zZWxsZXIuZXhhbXBsZS9uZXdzIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzMiIsImFtb3VudCI6IjEwMDAwIiwiYXNzZXQiOiJVU0QiLCJwYXlUbyI6Im1lcmNoYW50IiwibWF4VGltZW91dFNlY29uZHMiOjYwfV19"
+    },
+    "body": {
+      "observed": true,
+      "value": null
+    }
+  },
+  {
+    "url": "https://seller.example/quotes",
+    "outcome": "response",
+    "status": 404,
+    "header": {
+      "observed": true,
+      "value": null
+    },
+    "body": {
+      "observed": true,
+      "value": null
+    }
+  },
+  {
+    "url": "https://seller.example/weather",
+    "outcome": "no_response",
+    "status": null,
+    "header": {
+      "observed": false,
+      "value": null
+    },
+    "body": {
+      "observed": false,
+      "value": null
+    },
+    "error": "timeout"
+  }
+]
