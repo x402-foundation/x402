@@ -16,6 +16,7 @@ import {
   registerBazaar,
   withPrivateCacheControl,
   HTTPResponseInstructions,
+  applyPaymentResponseHeaders,
 } from "@x402/core/server";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
 import { Context, MiddlewareHandler } from "hono";
@@ -151,6 +152,20 @@ function decodedRoutePath(c: Context): string {
  * app.use(paymentMiddlewareFromHTTPServer(httpServer));
  * ```
  */
+/**
+ * Apply payment response headers onto a Fetch Response, merging Access-Control-Expose-Headers.
+ *
+ * @param res - The Fetch Response to mutate
+ * @param headers - Payment headers to apply
+ */
+function applyHeadersToResponse(res: Response, headers: Record<string, string>): void {
+  applyPaymentResponseHeaders(
+    headers,
+    name => res.headers.get(name),
+    (name, value) => res.headers.set(name, value),
+  );
+}
+
 export function paymentMiddlewareFromHTTPServer(
   httpServer: x402HTTPResourceServer,
   paywallConfig?: PaywallConfig,
@@ -223,9 +238,11 @@ export function paymentMiddlewareFromHTTPServer(
       case "payment-error":
         // Payment required but not provided or invalid
         const { response } = result;
-        Object.entries(response.headers).forEach(([key, value]) => {
-          c.header(key, value);
-        });
+        applyPaymentResponseHeaders(
+          response.headers,
+          name => c.res.headers.get(name),
+          (name, value) => c.header(name, value),
+        );
         if (response.isHtml) {
           return c.html(response.body as string, response.status as 402, response.headers);
         } else if (isRawStringResponse(response)) {
@@ -265,9 +282,7 @@ export function paymentMiddlewareFromHTTPServer(
             res.headers.get("Cache-Control"),
           );
           if (failureHeaders) {
-            Object.entries(failureHeaders).forEach(([key, value]) => {
-              res.headers.set(key, value);
-            });
+            applyHeadersToResponse(res, failureHeaders);
           }
           c.res = res;
           return;
@@ -290,9 +305,7 @@ export function paymentMiddlewareFromHTTPServer(
             res.headers.get("Cache-Control"),
           );
           if (failureHeaders) {
-            Object.entries(failureHeaders).forEach(([key, value]) => {
-              res.headers.set(key, value);
-            });
+            applyHeadersToResponse(res, failureHeaders);
           }
           return;
         }
@@ -336,9 +349,7 @@ export function paymentMiddlewareFromHTTPServer(
             });
             res.headers.delete("transfer-encoding");
             // Settlement succeeded - add headers to response
-            Object.entries(settleResult.headers).forEach(([key, value]) => {
-              res.headers.set(key, value);
-            });
+            applyHeadersToResponse(res, settleResult.headers);
             res.headers.set(
               "Cache-Control",
               withPrivateCacheControl(res.headers.get("Cache-Control")),
