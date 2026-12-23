@@ -261,6 +261,7 @@ class TestCacheControl:
         )
         response = http_server._create_http_response(
             payment_required,
+            "*",
             is_web_browser=False,
         )
         assert response.headers["Cache-Control"] == "no-store"

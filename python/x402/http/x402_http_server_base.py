@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import html
+import json
 import logging
 import re
 from collections.abc import Generator, Mapping
@@ -65,6 +66,7 @@ from .utils import (
     encode_payment_required_header,
     encode_payment_response_header,
     htmlsafe_json_dumps,
+    safe_base64_encode,
 )
 
 if TYPE_CHECKING:
@@ -73,6 +75,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger("x402")
 
 PAYMENT_REQUIRED_CACHE_CONTROL = "no-store"
+
+# Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects a
+# single header value over 8,190 bytes. Node.js fetch (undici) fails once the names and
+# values of all response headers together reach 16 KB. Only this one header is visible
+# here, so the second threshold is a proxy: cookies, CORS and caching headers can push a
+# response with a smaller PAYMENT-REQUIRED header over that limit too.
+PAYMENT_REQUIRED_HEADER_WARN_BYTES = 8190
+PAYMENT_REQUIRED_HEADER_MAX_BYTES = 16 * 1024
 
 
 def with_private_cache_control(value: str | None) -> str:
@@ -175,6 +185,7 @@ class x402HTTPServerBase:
         self._paywall_provider: PaywallProvider | None = None
         self._protected_request_hooks: list[ProtectedRequestHook] = []
         self._warned_missing_before_handler_settlement = False
+        self._payment_required_header_warnings: dict[str, int] = {}
 
         # Compile routes
         self._compile_routes(routes)
@@ -352,14 +363,14 @@ class x402HTTPServerBase:
             True if route requires payment.
         """
         method = context.method or context.adapter.get_method()
-        # _get_route_config returns tuple[RouteConfig, str] | None; 'is not None' is the
+        # _get_route_config returns tuple[RouteConfig, str, str] | None; 'is not None' is the
         # correct check for a union-with-None return type and does not rely on tuple truthiness.
         return self._get_route_config(context.path, method, context.decoded_path) is not None
 
     def _get_route_config(
         self, path: str, method: str, decoded_path: str | None = None
-    ) -> tuple[RouteConfig, str] | None:
-        """Find matching route configuration, returning (config, pattern) or None.
+    ) -> tuple[RouteConfig, str, str] | None:
+        """Find matching route configuration, returning (config, pattern, verb) or None.
 
         Checks the escaped ``path`` first, then the framework's ``decoded_path``
         (if distinct), so a route can't be bypassed via either representation.
@@ -372,14 +383,14 @@ class x402HTTPServerBase:
             # An explicit "OPTIONS /path" route still matches.
             return verb == upper_method or (verb == "*" and upper_method != "OPTIONS")
 
-        def find_match(candidate: str) -> tuple[RouteConfig, str] | None:
+        def find_match(candidate: str) -> tuple[RouteConfig, str, str] | None:
             for route in self._compiled_routes:
                 if route.regex.match(candidate) and verb_matches(route.verb):
-                    return route.config, route.pattern
+                    return route.config, route.pattern, route.verb
             if upper_method == "HEAD":
                 for route in self._compiled_routes:
                     if route.regex.match(candidate) and route.verb == "GET":
-                        return route.config, route.pattern
+                        return route.config, route.pattern, route.verb
             return None
 
         match = find_match(self._normalize_path(path))
@@ -415,8 +426,9 @@ class x402HTTPServerBase:
         route_match = self._get_route_config(context.path, context.method, context.decoded_path)
         if route_match is None:
             return HTTPProcessResult(type=RESULT_NO_PAYMENT_REQUIRED)
-        route_config, route_pattern = route_match
+        route_config, route_pattern, route_verb = route_match
         context = dataclasses.replace(context, route_pattern=route_pattern)
+        route_key = route_pattern if route_verb == "*" else f"{route_verb} {route_pattern}"
         transport_context = HTTPTransportContext(request=context)
 
         for hook in self._collect_protected_request_hooks(route_config):
@@ -500,6 +512,7 @@ class x402HTTPServerBase:
                 type=RESULT_PAYMENT_ERROR,
                 response=self._create_http_response(
                     payment_required,
+                    route_key,
                     is_web_browser=self._is_web_browser(context.adapter),
                     paywall_config=paywall_config,
                     custom_html=route_config.custom_paywall_html,
@@ -529,6 +542,7 @@ class x402HTTPServerBase:
                 type=RESULT_PAYMENT_ERROR,
                 response=self._create_http_response(
                     mismatch_required,
+                    route_key,
                     is_web_browser=False,
                     paywall_config=paywall_config,
                 ),
@@ -554,6 +568,7 @@ class x402HTTPServerBase:
                 type=RESULT_PAYMENT_ERROR,
                 response=self._create_http_response(
                     mismatch_required,
+                    route_key,
                     is_web_browser=False,
                     paywall_config=paywall_config,
                 ),
@@ -587,6 +602,7 @@ class x402HTTPServerBase:
                     type=RESULT_PAYMENT_ERROR,
                     response=self._create_http_response(
                         invalid_required,
+                        route_key,
                         is_web_browser=False,
                         paywall_config=paywall_config,
                     ),
@@ -668,6 +684,7 @@ class x402HTTPServerBase:
                 type=RESULT_PAYMENT_ERROR,
                 response=self._create_http_response(
                     error_required,
+                    route_key,
                     is_web_browser=False,
                     paywall_config=paywall_config,
                 ),
@@ -944,6 +961,7 @@ class x402HTTPServerBase:
     def _create_http_response(
         self,
         payment_required: PaymentRequired,
+        route_key: str,
         is_web_browser: bool,
         paywall_config: PaywallConfig | None = None,
         custom_html: str | None = None,
@@ -952,6 +970,8 @@ class x402HTTPServerBase:
         """Create HTTP response instructions."""
         # 412 tells the client to approve Permit2 before retrying.
         status = 412 if payment_required.error == "permit2_allowance_required" else 402
+        header = encode_payment_required_header(payment_required)
+        self._warn_if_payment_required_header_too_large(route_key, header, payment_required)
 
         if is_web_browser:
             html_content = self._generate_paywall_html(
@@ -963,7 +983,7 @@ class x402HTTPServerBase:
                 status=status,
                 headers={
                     "Content-Type": "text/html",
-                    PAYMENT_REQUIRED_HEADER: encode_payment_required_header(payment_required),
+                    PAYMENT_REQUIRED_HEADER: header,
                     "Cache-Control": PAYMENT_REQUIRED_CACHE_CONTROL,
                 },
                 body=html_content,
@@ -984,10 +1004,63 @@ class x402HTTPServerBase:
             status=status,
             headers={
                 "Content-Type": content_type,
-                PAYMENT_REQUIRED_HEADER: encode_payment_required_header(payment_required),
+                PAYMENT_REQUIRED_HEADER: header,
                 "Cache-Control": PAYMENT_REQUIRED_CACHE_CONTROL,
             },
             body=body,
+        )
+
+    def _warn_if_payment_required_header_too_large(
+        self,
+        route_key: str,
+        header: str,
+        payment_required: PaymentRequired,
+    ) -> None:
+        """Warn once per route and size threshold when PAYMENT-REQUIRED is too large."""
+        if len(header) > PAYMENT_REQUIRED_HEADER_MAX_BYTES:
+            threshold = PAYMENT_REQUIRED_HEADER_MAX_BYTES
+        elif len(header) > PAYMENT_REQUIRED_HEADER_WARN_BYTES:
+            threshold = PAYMENT_REQUIRED_HEADER_WARN_BYTES
+        else:
+            threshold = 0
+        if threshold <= self._payment_required_header_warnings.get(route_key, 0):
+            return
+        self._payment_required_header_warnings[route_key] = threshold
+
+        # A guide to which field to shorten, not exact shares: each value is encoded on its
+        # own here, while the header encodes the whole object once.
+        dumped = payment_required.model_dump(by_alias=True, exclude_none=True)
+        extensions = dumped.pop("extensions", None) or {}
+        sized_fields = [
+            (name, len(safe_base64_encode(json.dumps(value))))
+            for name, value in [
+                *dumped.items(),
+                *((f"extensions.{key}", value) for key, value in extensions.items()),
+            ]
+            if value is not None
+        ]
+        sized_fields.sort(key=lambda item: item[1], reverse=True)
+        largest_fields = ", ".join(f"{name} ({size} bytes)" for name, size in sized_fields[:3])
+        if threshold == PAYMENT_REQUIRED_HEADER_MAX_BYTES:
+            impact = (
+                "Node.js fetch (undici) fails with UND_ERR_HEADERS_OVERFLOW once all response "
+                "headers together reach 16384 bytes, and never sees the 402"
+            )
+        else:
+            impact = (
+                "Python aiohttp clients reject a header value over 8190 bytes, and Node.js fetch "
+                "fails once all response headers together reach 16384 bytes"
+            )
+
+        logger.warning(
+            '[x402] Route "%s": PAYMENT-REQUIRED header is %s bytes encoded, over %s. %s. '
+            "Largest fields: %s. Keep Bazaar examples to one representative item, not a full "
+            "response.",
+            route_key,
+            len(header),
+            threshold,
+            impact,
+            largest_fields,
         )
 
     def _create_settlement_headers(
