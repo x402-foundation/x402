@@ -46,7 +46,7 @@ func main() {
 		Routes:                 routes,
 		Facilitators:           e2eserver.NewFacilitatorClients(cfg),
 		Schemes:                schemes,
-		SyncFacilitatorOnStart: true,
+		SyncFacilitatorOnStart: echomw.BoolPtr(true),
 		Timeout:                30 * time.Second,
 		ErrorHandler: func(c echo.Context, err error) {
 			fmt.Printf("❌ [E2E SERVER ERROR] Payment error occurred\n")
