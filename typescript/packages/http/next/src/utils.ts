@@ -13,6 +13,7 @@ import {
   CompletedSettlement,
   SETTLEMENT_OVERRIDES_HEADER,
   withPrivateCacheControl,
+  applyPaymentResponseHeaders,
 } from "@x402/core/server";
 import type { PreparedHttpServer } from "@x402/core/server";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
@@ -175,9 +176,7 @@ export async function handleSettlement(
       response.headers.get("Cache-Control"),
     );
     if (failureHeaders) {
-      Object.entries(failureHeaders).forEach(([key, value]) => {
-        response.headers.set(key, value);
-      });
+      applyHeadersToWebHeaders(response.headers, failureHeaders);
     }
     return response;
   }
@@ -216,9 +215,7 @@ export async function handleSettlement(
       headers: response.headers,
     });
     settled.headers.delete("transfer-encoding");
-    Object.entries(result.headers).forEach(([key, value]) => {
-      settled.headers.set(key, value);
-    });
+    applyHeadersToWebHeaders(settled.headers, result.headers);
     settled.headers.set(
       "Cache-Control",
       withPrivateCacheControl(settled.headers.get("Cache-Control")),
@@ -239,4 +236,18 @@ export async function handleSettlement(
       headers: { "Content-Type": "application/json" },
     });
   }
+}
+
+/**
+ * Apply payment response headers onto a Fetch Headers object, merging Access-Control-Expose-Headers.
+ *
+ * @param target - Target Headers instance to mutate
+ * @param headers - Payment headers to apply
+ */
+export function applyHeadersToWebHeaders(target: Headers, headers: Record<string, string>): void {
+  applyPaymentResponseHeaders(
+    headers,
+    name => target.get(name),
+    (name, value) => target.set(name, value),
+  );
 }

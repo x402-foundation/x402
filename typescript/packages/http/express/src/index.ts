@@ -15,6 +15,7 @@ import {
   checkIfBazaarNeeded,
   registerBazaar,
   withPrivateCacheControl,
+  applyPaymentResponseHeaders,
 } from "@x402/core/server";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
 import type { OutgoingHttpHeaders } from "node:http";
@@ -234,9 +235,11 @@ export function paymentMiddlewareFromHTTPServer(
         // Payment required but not provided or invalid
         const { response } = result;
         res.status(response.status);
-        Object.entries(response.headers).forEach(([key, value]) => {
-          res.setHeader(key, value);
-        });
+        applyPaymentResponseHeaders(
+          response.headers,
+          name => res.getHeader(name),
+          (name, value) => res.setHeader(name, value),
+        );
         sendPaymentErrorBody(res, response);
         return;
 
@@ -336,9 +339,11 @@ export function paymentMiddlewareFromHTTPServer(
             existingCacheControl,
           );
           if (failureHeaders) {
-            Object.entries(failureHeaders).forEach(([key, value]) => {
-              res.setHeader(key, String(value));
-            });
+            applyPaymentResponseHeaders(
+              failureHeaders,
+              name => res.getHeader(name),
+              (name, value) => res.setHeader(name, value),
+            );
           }
           bufferedCalls = [];
           restoreResponseMethods();
@@ -364,9 +369,11 @@ export function paymentMiddlewareFromHTTPServer(
             existingCacheControl,
           );
           if (failureHeaders) {
-            Object.entries(failureHeaders).forEach(([key, value]) => {
-              res.setHeader(key, String(value));
-            });
+            applyPaymentResponseHeaders(
+              failureHeaders,
+              name => res.getHeader(name),
+              (name, value) => res.setHeader(name, value),
+            );
           }
           restoreResponseMethods();
           // Replay all buffered calls in order
@@ -411,18 +418,22 @@ export function paymentMiddlewareFromHTTPServer(
             bufferedCalls = [];
             resetHeaders(res, preHandlerHeaders);
             const { response } = settleResult;
-            Object.entries(response.headers).forEach(([key, value]) => {
-              res.setHeader(key, value);
-            });
+            applyPaymentResponseHeaders(
+              response.headers,
+              name => res.getHeader(name),
+              (name, value) => res.setHeader(name, value),
+            );
             res.status(response.status);
             sendPaymentErrorBody(res, response);
             return;
           }
 
           // Settlement succeeded - add headers to response
-          Object.entries(settleResult.headers).forEach(([key, value]) => {
-            res.setHeader(key, value);
-          });
+          applyPaymentResponseHeaders(
+            settleResult.headers,
+            name => res.getHeader(name),
+            (name, value) => res.setHeader(name, value),
+          );
           res.setHeader(
             "Cache-Control",
             withPrivateCacheControl(

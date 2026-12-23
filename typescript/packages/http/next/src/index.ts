@@ -17,6 +17,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   createRequestContext,
   handlePaymentError,
+  applyHeadersToWebHeaders,
   handleSettlement,
   createFacilitatorErrorResponse,
   createInternalErrorResponse,
@@ -393,9 +394,7 @@ export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>
             response.headers.get("Cache-Control"),
           );
           if (failureHeaders) {
-            Object.entries(failureHeaders).forEach(([key, value]) => {
-              response.headers.set(key, value);
-            });
+            applyHeadersToWebHeaders(response.headers, failureHeaders);
           }
           return response as NextResponse<T>;
         }
