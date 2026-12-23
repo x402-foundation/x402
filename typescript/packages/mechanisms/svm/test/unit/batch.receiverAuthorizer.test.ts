@@ -1,4 +1,5 @@
 import { address, generateKeyPairSigner, getBase64Codec, type Signature } from "@solana/kit";
+import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 import type { PaymentRequirements } from "@x402/core/types";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { settlementAtaReader } from "./helpers/tokenAccount";
@@ -235,7 +236,6 @@ describe("batch-settlement receiver-authorizer binding", () => {
     api.readChannel = vi.fn().mockResolvedValue(undefined);
     api.fetchChannel = vi.fn().mockResolvedValue(channel());
     api.broadcastDurably = vi.fn().mockResolvedValue({ ok: true, signature: SIGNATURE });
-    api.completeOrPending = vi.fn().mockResolvedValue(undefined);
     await expect(
       scheme.settle(
         { accepted: requirements(payer.address), payload: attack.payload, x402Version: 2 },
@@ -282,6 +282,55 @@ describe("batch-settlement receiver-authorizer binding", () => {
       invalidReason: BatchError.RECEIVER_AUTHORIZER_MISMATCH,
       isValid: false,
     });
+  });
+
+  it("recovers an already landed open once and only for its original delegated caller", async () => {
+    const opened = await openedDeposit();
+    const key = `batch:deposit:${NETWORK}:${opened.channelId}`;
+    const pending = new InMemoryPendingSettlementStore();
+    await pending.set(key, SIGNATURE);
+    const storage = new InMemoryPaymentChannelStorage();
+    const transport = signer();
+    let identity = "original";
+    const scheme = new BatchSvmScheme(transport as never, {
+      channelStorage: storage,
+      pendingSettlementStore: pending,
+      delegatedReceiverAuth: {
+        receiverAuthorizer: address(payer.address),
+        resolveCallerIdentity: () => identity,
+      },
+    });
+    const api = scheme as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    api.readChannel = vi.fn().mockResolvedValue(channel());
+    const settle = () => scheme.settle(opened.payment, opened.requirements);
+    await expect(settle()).resolves.toMatchObject({
+      success: false,
+      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
+    });
+    await storage.recordOpen({
+      callerIdentity: identity,
+      channelId: opened.channelId,
+      expiresAt: 0,
+      lastActivityAt: Date.now(),
+      network: NETWORK,
+      payTo: RECEIVER,
+      receiverAuthorizer: payer.address,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    identity = "other";
+    await expect(settle()).resolves.toMatchObject({
+      success: false,
+      errorReason: BatchError.DELEGATED_UNAUTHENTICATED,
+    });
+    expect(await pending.get(key)).toBe(SIGNATURE);
+    expect(transport.confirmTransaction).not.toHaveBeenCalled();
+    identity = "original";
+    await expect(settle()).resolves.toMatchObject({ success: true, transaction: SIGNATURE });
+    expect(await pending.get(key)).toBeUndefined();
+    await expect(settle()).resolves.toMatchObject({ success: false });
+    expect(transport.confirmTransaction).toHaveBeenCalledOnce();
+    expect(transport.sendTransaction).not.toHaveBeenCalled();
+    expect(transport.simulateTransaction).not.toHaveBeenCalled();
   });
 
   it("broadcasts an open only after the channel row is recorded", async () => {
@@ -370,6 +419,5 @@ async function facilitatorFor(
   api.readChannel = vi.fn().mockResolvedValue(undefined);
   api.fetchChannel = vi.fn().mockResolvedValue(channel());
   api.broadcastDurably = broadcast;
-  api.completeOrPending = vi.fn().mockResolvedValue(undefined);
   return { broadcast, scheme };
 }

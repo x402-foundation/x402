@@ -5,7 +5,10 @@ import {
   getCompiledTransactionMessageDecoder,
   getTransactionDecoder,
 } from "@solana/kit";
-import type { PendingSettlementStore } from "@x402/core/facilitator";
+import {
+  InMemoryPendingSettlementStore,
+  type PendingSettlementStore,
+} from "@x402/core/facilitator";
 import type { Network, PaymentRequirements, SettleResponse } from "@x402/core/types";
 
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
@@ -17,10 +20,20 @@ import { OPEN_SLOT_WINDOW, parseU64 } from "../../payment-channels/open";
 import type { BatchFacilitatorSigner } from "../../payment-channels/signer";
 import type { FacilitatorConfirmedTransaction, FacilitatorTokenBalance } from "../../signer";
 import type { BatchChannelConfig } from "../types";
-import { ALL_CHANNEL_STATUSES, closedFailure } from "./responses";
+import {
+  ALL_CHANNEL_STATUSES,
+  CHANNEL_BUSY,
+  closedFailure,
+  settleFailure,
+  settlementPending,
+} from "./responses";
+import { SETTLEMENT_TTL_MS } from "../../constants";
+import { ErrSettlementPending } from "../../exact/facilitator/errors";
+import { recordPendingOrTerminal } from "../../utils";
+import type { BatchSvmFacilitatorConfig } from "./bindingSource";
 import type { BatchTerms } from "./types";
 
-/** Batch recovery records must outlive an unresolved transaction. */
+/** @deprecated Use PendingSettlementStore and a separate DuplicateSettlementStore. */
 export interface BatchPendingSettlementStore extends PendingSettlementStore {
   /** Atomically reserve an operation before sending. Required across processes. */
   setIfAbsent?(key: string, value: string): Promise<boolean>;
@@ -28,7 +41,7 @@ export interface BatchPendingSettlementStore extends PendingSettlementStore {
   deleteIfEquals?(key: string, value: string): Promise<boolean>;
 }
 
-/** Reference store: process-local recovery, with no eviction of unresolved work. */
+/** @deprecated Use InMemoryPendingSettlementStore from @x402/core/facilitator. */
 export class InMemoryBatchPendingSettlementStore implements BatchPendingSettlementStore {
   private readonly records = new Map<string, string>();
 
@@ -57,49 +70,243 @@ export class InMemoryBatchPendingSettlementStore implements BatchPendingSettleme
   }
 }
 
-const distributionPasses = new WeakMap<
-  PendingSettlementStore,
-  Map<string, Promise<SettleResponse>>
->();
-
-export function distributionsForStore(store: PendingSettlementStore) {
-  let passes = distributionPasses.get(store);
-  if (!passes) distributionPasses.set(store, (passes = new Map()));
-  return passes;
+/** Atomic reservations shared by every worker settling the same operation. */
+export interface DuplicateSettlementStore {
+  /** Insert only if absent or expired. The TTL is in milliseconds. */
+  reserve(key: string, token: string, ttlMs: number): Promise<boolean>;
+  /** Delete only when the value still equals this owner's token. */
+  release(key: string, token: string): Promise<void>;
 }
 
-// Coalesce before any awaits, including when two schemes share a local store.
-const reservations = new WeakMap<PendingSettlementStore, Map<string, Promise<boolean>>>();
+/** Single-process reservations. A successful broadcast holds its key through blockhash expiry. */
+export class InMemoryDuplicateSettlementStore implements DuplicateSettlementStore {
+  private readonly entries = new Map<string, { token: string; expires: number }>();
 
-/**
- * Reserve through the store, or serialize legacy stores within this process.
- *
- * @param store - Replaceable recovery storage
- * @param key - Operation being reserved
- * @param signature - Locally derived transaction identity
- * @returns Whether this caller owns the first broadcast
- */
-export async function reserveBroadcast(
-  store: BatchPendingSettlementStore,
-  key: string,
-  signature: string,
-): Promise<boolean> {
-  if (store.setIfAbsent) return store.setIfAbsent(key, signature);
-  let pending = reservations.get(store);
-  if (!pending) reservations.set(store, (pending = new Map()));
-  const previous = pending.get(key) ?? Promise.resolve(false);
-  const next = previous
-    .catch(() => false)
-    .then(async () => {
-      if (await store.get(key)) return false;
-      await store.set(key, signature);
-      return true;
-    });
-  pending.set(key, next);
-  try {
-    return await next;
-  } finally {
-    if (pending.get(key) === next) pending.delete(key);
+  async reserve(key: string, token: string, ttlMs: number): Promise<boolean> {
+    const now = Date.now();
+    for (const [name, entry] of this.entries) {
+      if (entry.expires <= now) this.entries.delete(name);
+    }
+    if (this.entries.has(key)) return false;
+    this.entries.set(key, { token, expires: now + ttlMs });
+    return true;
+  }
+
+  async release(key: string, token: string): Promise<void> {
+    if (this.entries.get(key)?.token === token) this.entries.delete(key);
+  }
+}
+
+export const RESERVATION_TTL_MS = SETTLEMENT_TTL_MS + 60_000;
+
+/** New pending records keep the signature and its signed bytes in a single write. */
+export type PendingBroadcast = {
+  signature: string;
+  wire?: string;
+  reservation?: string;
+  token?: string;
+};
+
+export function parseBroadcast(record: string): PendingBroadcast {
+  // Previously the signature was stored alone, with an optional separate wire key.
+  return record.startsWith("{") ? JSON.parse(record) : { signature: record };
+}
+
+/** Storage boundaries for pending chain observations and undelivered payouts. */
+export class BatchRecovery {
+  readonly pending: PendingSettlementStore;
+  readonly duplicates: DuplicateSettlementStore;
+  private readonly payouts: PendingSettlementStore;
+  private readonly notify: BatchSvmFacilitatorConfig["onDistributionConfirmed"];
+
+  constructor(config: BatchSvmFacilitatorConfig) {
+    this.pending = config.pendingSettlementStore ?? new InMemoryPendingSettlementStore();
+    this.duplicates = config.duplicateSettlementStore ?? new InMemoryDuplicateSettlementStore();
+    this.payouts = config.payoutStore ?? new InMemoryBatchPendingSettlementStore();
+    this.notify = config.onDistributionConfirmed;
+  }
+
+  async release(key: string, token: string): Promise<void> {
+    try {
+      await this.duplicates.release(key, token);
+    } catch {
+      // Bounded by the reservation TTL.
+    }
+  }
+
+  async record(
+    key: string,
+    broadcast: PendingBroadcast,
+    network: Network,
+    payer: string,
+    error: unknown,
+  ): Promise<SettleResponse> {
+    const record = broadcast.wire ? JSON.stringify(broadcast) : broadcast.signature;
+    const response = await recordPendingOrTerminal(
+      this.pending,
+      key,
+      record,
+      payer,
+      network,
+      ErrSettlementPending,
+      "transaction_failed",
+      error,
+    );
+    // The signed wire and reservation token never leave storage.
+    return { ...response, transaction: broadcast.signature };
+  }
+
+  async forget(key: string, signature: string, network: string): Promise<void> {
+    const current = await this.pending.get(key);
+    if (!current || parseBroadcast(current).signature !== signature) return;
+    const legacy: BatchPendingSettlementStore = this.pending;
+    if (legacy.deleteIfEquals) await legacy.deleteIfEquals(key, current);
+    else await this.pending.delete(key);
+    if (current === signature) await discardWire(this.pending, network, signature);
+  }
+
+  /**
+   * Only one retry may consume a pending signature, even after a worker restart.
+   *
+   * @param key - Operation being resumed
+   * @param network - Network for duplicate responses
+   * @param payer - Payer for duplicate responses
+   * @param resume - Finish the pending transaction under a reservation
+   * @returns The resumed result, duplicate rejection or undefined for fresh work
+   */
+  async recover<T>(
+    key: string,
+    network: Network,
+    payer: string,
+    resume: (record: string) => Promise<T>,
+  ): Promise<T | SettleResponse | undefined> {
+    const record = await this.pending.get(key);
+    if (!record) return;
+    const lock = `${key}:recover`;
+    const token = crypto.randomUUID();
+    if (!(await this.duplicates.reserve(lock, token, RESERVATION_TTL_MS))) {
+      return settleFailure(network, CHANNEL_BUSY, payer);
+    }
+    try {
+      if ((await this.pending.get(key)) !== record)
+        return settleFailure(network, CHANNEL_BUSY, payer);
+      // Older workers wrote completion first, then removed the pending signature.
+      // A crash between writes must not turn a completed operation back into a success.
+      if (!record.startsWith("{") && (await this.pending.get(`${key}:completed`)) === record) {
+        await this.forget(key, record, network);
+        return;
+      }
+      return await resume(record);
+    } finally {
+      await this.release(lock, token);
+    }
+  }
+
+  // The sweep's pending key covers all watermarks of the batch. While this
+  // worker accounts for one sweep, a later claim must not overwrite that key.
+  async distribution(
+    key: string,
+    network: Network,
+    run: () => Promise<SettleResponse>,
+  ): Promise<SettleResponse> {
+    const lock = `${key}:run`;
+    const token = crypto.randomUUID();
+    if (!(await this.duplicates.reserve(lock, token, RESERVATION_TTL_MS)))
+      return settleFailure(network, CHANNEL_BUSY, "");
+    try {
+      return await run();
+    } finally {
+      await this.release(lock, token);
+    }
+  }
+
+  /**
+   * Resume only the unacknowledged hook, never an already delivered result.
+   *
+   * @param key - Operation whose payout may need delivery
+   * @param requirements - Payout terms
+   * @param refresh - Refresh optional channel states at or past the confirmation slot
+   * @returns The result of delivery, if a payout is waiting
+   */
+  async retryPayout(
+    key: string,
+    requirements: PaymentRequirements,
+    refresh?: (response: SettleResponse, slot: string | undefined) => Promise<SettleResponse>,
+  ): Promise<SettleResponse | undefined> {
+    if (!this.notify) return;
+    const stored = await this.payouts.get(`${key}:payout`);
+    if (!stored) return;
+    const { response, slot } = JSON.parse(stored) as { response: SettleResponse; slot?: string };
+    const current = refresh ? await refresh(response, slot) : response;
+    return this.deliver(key, requirements, current, { recovered: true, stored });
+  }
+
+  /**
+   * Record before calling the hook, and remove the payout only after it succeeds.
+   *
+   * @param key - Stable operation key
+   * @param requirements - Payout terms
+   * @param response - Confirmed receiver payout or cooperative close
+   * @param options - Recovery context
+   * @param options.recovered - Whether a pending record may need removing
+   * @param options.stored - Existing payout to acknowledge on retry
+   * @param options.slot - Slot floor for subsequent distribution reads
+   * @returns Confirmed payout, duplicate rejection or pending delivery response
+   */
+  async deliver(
+    key: string,
+    requirements: PaymentRequirements,
+    response: SettleResponse,
+    options: { recovered: boolean; stored?: string; slot?: string },
+  ): Promise<SettleResponse> {
+    const { recovered, stored, slot } = options;
+    const { network, payer = "", transaction } = response;
+    if (!this.notify) {
+      try {
+        if (recovered) await this.forget(key, transaction, network);
+        return response;
+      } catch (error) {
+        return settlementPending(network, payer, transaction, String(error));
+      }
+    }
+    const token = crypto.randomUUID();
+    const lock = `${key}:deliver`;
+    const resultKey = `${key}:payout`;
+    try {
+      if (!(await this.duplicates.reserve(lock, token, RESERVATION_TTL_MS)))
+        return settleFailure(network, CHANNEL_BUSY, payer);
+    } catch (error) {
+      return stored || recovered
+        ? settlementPending(network, payer, transaction, String(error))
+        : this.record(key, { signature: transaction }, network, payer, error);
+    }
+    try {
+      if (stored) {
+        if ((await this.payouts.get(resultKey)) !== stored)
+          return settleFailure(network, CHANNEL_BUSY, payer);
+      } else {
+        try {
+          await this.payouts.set(resultKey, JSON.stringify({ response, slot }));
+        } catch (error) {
+          return recovered
+            ? settlementPending(network, payer, transaction, String(error))
+            : this.record(key, { signature: transaction }, network, payer, error);
+        }
+      }
+      if (recovered) await this.forget(key, transaction, network);
+      // A cooperative refund returns the payer's refund as amount; the hook records the receiver leg.
+      const paid = response.extra?.paidToReceiver;
+      await this.notify(
+        typeof paid === "string" ? { ...response, amount: paid } : response,
+        requirements,
+      );
+      await this.payouts.delete(resultKey);
+      return response;
+    } catch (error) {
+      return settlementPending(network, payer, transaction, String(error));
+    } finally {
+      await this.release(lock, token);
+    }
   }
 }
 

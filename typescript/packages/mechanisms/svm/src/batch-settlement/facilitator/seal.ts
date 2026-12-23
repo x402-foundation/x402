@@ -31,7 +31,6 @@ import {
 } from "../../payment-channels/onchain";
 import { parseU64 } from "../../payment-channels/open";
 import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment-channels/voucher";
-import type { SettlementCache } from "../../settlement-cache";
 import { verifyCloseAuthorization } from "../closeAuthorization";
 import { CLIENT_VOUCHER_EXPIRES_AT } from "../constants";
 import { BatchError } from "../errors";
@@ -42,26 +41,15 @@ import {
   type BatchSealPayload,
   type BatchVoucher,
 } from "../types";
-import {
-  requireReceiverAuthorizer,
-  type BatchSvmFacilitatorConfig,
-  type ChannelBinding,
-} from "./bindingSource";
-import {
-  distributionsForStore,
-  PayoutAttributionAmbiguousError,
-  type BatchPendingSettlementStore,
-} from "./recovery";
+import { requireReceiverAuthorizer, type ChannelBinding } from "./bindingSource";
+import { PayoutAttributionAmbiguousError, type BatchRecovery } from "./recovery";
 import {
   ALL_CHANNEL_STATUSES,
-  CHANNEL_BUSY,
   closedFailure,
   completeStates,
   redemptionSnapshot,
-  refundResponse,
   resyncFailure,
   sealResponse,
-  settleFailure,
   settlementPending,
 } from "./responses";
 import type { BatchDelegatedSettleContext, BatchTerms, DurableBroadcastResult } from "./types";
@@ -82,6 +70,7 @@ export interface RefundLimits {
 
 /** A validated refund; `requestClose` is set only on the sponsored fallback path. */
 export interface PreparedRefund {
+  cumulative: bigint;
   channelId: string;
   terms: SealTerms;
   requestClose?: string | undefined;
@@ -95,9 +84,7 @@ export interface CloseAttribution {
 
 /** Scheme internals the seal path borrows, so it can live outside the scheme file. */
 export interface SealDependencies {
-  onDistributionConfirmed?: BatchSvmFacilitatorConfig["onDistributionConfirmed"];
-  pendingStore: BatchPendingSettlementStore;
-  settlementCache: SettlementCache;
+  recovery: BatchRecovery;
   resolveTerms(
     config: BatchChannelConfig,
     requirements: PaymentRequirements,
@@ -120,7 +107,6 @@ export interface SealDependencies {
     channelId: string,
     openSlot: number,
   ): Promise<{ channel: Channel; closed: false } | { channel: undefined; closed: true }>;
-  readChannel(network: string, channelId: string): Promise<Channel | undefined>;
   assertClaimChannel(
     channel: Channel,
     config: BatchChannelConfig,
@@ -140,9 +126,8 @@ export interface SealDependencies {
     instructions: readonly ServerInstruction[],
     key: string,
     payer: string,
-  ): Promise<
-    { ok: true; replayed: boolean; signature: string } | { ok: false; response: SettleResponse }
-  >;
+    reservation: string,
+  ): Promise<DurableBroadcastResult>;
   /** Await the confirmation of a close broadcast already recorded under `key`. */
   reconcileBroadcast(
     key: string,
@@ -157,86 +142,7 @@ export interface SealDependencies {
     terms: SealTerms,
     payer: string,
   ): Promise<CloseAttribution>;
-  completeOrPending(
-    key: string,
-    signature: string,
-    network: Network,
-    payer: string,
-  ): Promise<SettleResponse | undefined>;
   nowSeconds(): number;
-}
-
-/**
- * Notify the operator unless the durable close result is already recorded.
- *
- * @param deps - Scheme internals containing the optional payout callback
- * @param key - Durable close operation key
- * @param response - Confirmed close response containing the receiver payout
- * @param requirements - Payment requirements identifying the payout recipient and asset
- * @param intent - Close operation kind, used to safely read older seal results
- */
-async function notifySealDistribution(
-  deps: SealDependencies,
-  key: string,
-  response: SettleResponse,
-  requirements: PaymentRequirements,
-  intent: CloseIntent,
-): Promise<void> {
-  if (!deps.onDistributionConfirmed) return;
-  const recordedKey = `${key}:recorded`;
-  if (await deps.pendingStore.get(recordedKey)) return;
-  const storedPaidToReceiver = response.extra?.paidToReceiver;
-  const paidToReceiver =
-    typeof storedPaidToReceiver === "string"
-      ? storedPaidToReceiver
-      : intent === "seal"
-        ? response.amount
-        : undefined;
-  if (paidToReceiver === undefined) {
-    throw new Error("durable refund response is missing extra.paidToReceiver");
-  }
-  await deps.onDistributionConfirmed({ ...response, amount: paidToReceiver }, requirements);
-  await deps.pendingStore.set(recordedKey, "1");
-}
-
-/**
- * Finish accounting for a close that is already confirmed onchain.
- *
- * @param deps - Scheme internals containing payout persistence
- * @param key - Durable close operation key
- * @param response - Confirmed close response returned to the payer
- * @param requirements - Payment requirements identifying the receiver
- * @param intent - Close operation kind
- * @returns The confirmed result, or a retryable pending result if recording failed
- */
-async function completeSealDistribution(
-  deps: SealDependencies,
-  key: string,
-  response: SettleResponse,
-  requirements: PaymentRequirements,
-  intent: CloseIntent,
-): Promise<SettleResponse> {
-  // Share in-flight accounting across schemes using this store, as for sweeps.
-  // Cross-process retries still require transaction-idempotent callbacks.
-  const passes = distributionsForStore(deps.pendingStore);
-  const active = passes.get(key);
-  if (active) return active;
-  const pass = notifySealDistribution(deps, key, response, requirements, intent).then(
-    () => response,
-    error =>
-      settlementPending(
-        response.network,
-        response.payer ?? "",
-        response.transaction,
-        String(error),
-      ),
-  );
-  passes.set(key, pass);
-  try {
-    return await pass;
-  } finally {
-    if (passes.get(key) === pass) passes.delete(key);
-  }
 }
 
 /**
@@ -276,7 +182,7 @@ export function assertRefundable(channel: Channel, channelId: string): void {
  * payer's grace period ends (`seal`), or to an `Open` one (`refund`).
  *
  * @param deps - Scheme internals
- * @param payment - The settle request envelope
+ * @param _payment - The settle request envelope
  * @param payload - The close to apply
  * @param requirements - The server's requirements for the channel
  * @param intent - Which close this is; decides the required channel status
@@ -285,7 +191,7 @@ export function assertRefundable(channel: Channel, channelId: string): void {
  */
 export async function settleSeal(
   deps: SealDependencies,
-  payment: PaymentPayload,
+  _payment: PaymentPayload,
   payload: BatchSealPayload,
   requirements: PaymentRequirements,
   intent: CloseIntent,
@@ -315,11 +221,8 @@ export async function settleSeal(
 
   // Namespace from spec Phase 5: ("close", channelId, maxClaimableAmount).
   const key = `batch:${intent}:${network}:${channelId}:${cumulative}`;
-  const previous = await deps.pendingStore.get(`${key}:result`);
-  if (previous) {
-    const response = JSON.parse(previous) as SettleResponse;
-    return completeSealDistribution(deps, key, response, requirements, intent);
-  }
+  const previous = await deps.recovery.retryPayout(key, requirements);
+  if (previous) return previous;
 
   const requiredStatus = intent === "seal" ? ChannelStatus.Closing : ChannelStatus.Open;
   const run: CloseRun = {
@@ -334,12 +237,12 @@ export async function settleSeal(
   };
   // A close broadcast by an earlier attempt may have landed: the channel no
   // longer shows what it paid, so its amounts are read from the transaction.
-  const recorded = await deps.pendingStore.get(key);
-  if (recorded) {
-    const recovered = await deps.reconcileBroadcast(key, recorded, network, payer);
+  const pending = await deps.recovery.recover(key, network, payer, async record => {
+    const recovered = await deps.reconcileBroadcast(key, record, network, payer);
     if (!recovered.ok) return recovered.response;
-    return finishClose(deps, run, recovered.signature);
-  }
+    return finishClose(deps, run, recovered.signature, true);
+  });
+  if (pending) return pending;
 
   let channel: Channel;
   if (intent === "seal" && deps.fetchChannelOrClosed) {
@@ -421,10 +324,15 @@ export async function settleSeal(
     }),
     await deps.distributeInstruction(channelId, channel, terms, requirements),
   ];
-  if (deps.settlementCache.isDuplicate(key)) {
-    return settleFailure(payment.accepted.network, CHANNEL_BUSY, payer);
-  }
-  const submitted = await deps.submitRedemption(terms.feePayer, network, instructions, key, payer);
+  const reservation = `batch:close:${network}:${channelId}:${cumulative}`;
+  const submitted = await deps.submitRedemption(
+    terms.feePayer,
+    network,
+    instructions,
+    key,
+    payer,
+    reservation,
+  );
   if (!submitted.ok) return submitted.response;
 
   return finishClose(deps, run, submitted.signature);
@@ -450,12 +358,14 @@ interface CloseRun {
  * @param deps - Scheme internals
  * @param run - The close being finished
  * @param signature - Confirmed close transaction signature
+ * @param recovered - Whether this signature was already pending
  * @returns The settle response
  */
 async function finishClose(
   deps: SealDependencies,
   run: CloseRun,
   signature: string,
+  recovered = false,
 ): Promise<SettleResponse> {
   const { channelId, cumulative, intent, key, network, payer, requirements } = run;
   let attribution: CloseAttribution;
@@ -464,11 +374,12 @@ async function finishClose(
   } catch (error) {
     // A payout that cannot be read yet stays pending under its key for a retry.
     if (!(error instanceof PayoutAttributionAmbiguousError)) {
-      return settlementPending(network, payer, signature, String(error));
+      return recovered
+        ? settlementPending(network, payer, signature, String(error))
+        : deps.recovery.record(key, { signature }, network, payer, error);
     }
     // Nothing can attribute this close, so the record is not kept for a retry.
-    const incomplete = await deps.completeOrPending(key, signature, network, payer);
-    if (incomplete) return incomplete;
+    if (recovered) await deps.recovery.forget(key, signature, network).catch(() => undefined);
     return {
       errorMessage: error.message,
       errorReason: BatchError.PAYOUT_ATTRIBUTION_AMBIGUOUS,
@@ -478,9 +389,6 @@ async function finishClose(
       transaction: signature,
     };
   }
-
-  const incomplete = await deps.completeOrPending(key, signature, network, payer);
-  if (incomplete) return incomplete;
 
   const sealed = sealResponse({
     channelId,
@@ -493,10 +401,7 @@ async function finishClose(
   });
   const response =
     intent === "refund" ? { ...sealed, amount: attribution.refundedToPayer.toString() } : sealed;
-  // Persist the confirmed response first so a callback failure can retry the
-  // same payout without reading a channel the seal may have deallocated.
-  await deps.pendingStore.set(`${key}:result`, JSON.stringify(response));
-  return completeSealDistribution(deps, key, response, requirements, intent);
+  return deps.recovery.deliver(key, requirements, response, { recovered });
 }
 
 /**
@@ -537,18 +442,13 @@ export async function prepareRefund(
     );
   }
   const cumulative = await verifyCloseVoucher(voucher, payload.channelConfig, channelId);
-  const channel = await deps.readChannel(requirements.network, channelId);
-  if (channel && (cumulative < channel.settlement.settled || cumulative > channel.deposit)) {
-    throw new Error(
-      `${BatchError.CLOSE_STATE}: refund voucher must lie within settled and deposit`,
-    );
-  }
-
+  // A previous close may have deallocated the account. Only fresh closes and
+  // verification check the voucher against live balances.
   void context;
   const binding = await deps.readBinding(requirements.network, channelId);
   if (binding.receiverAuthorizer !== undefined) {
     requireReceiverAuthorizer(binding.receiverAuthorizer, terms.receiverAuthorizer, channelId);
-    return { channelId, terms };
+    return { channelId, terms, cumulative };
   }
   if (payload.transaction === undefined) {
     throw new Error(
@@ -571,7 +471,21 @@ export async function prepareRefund(
     if (detail.startsWith(ErrUnsupportedTransactionVersion)) throw new Error(detail);
     throw new Error(`${BatchError.REFUND_TRANSACTION}: ${detail}`);
   }
-  return { channelId, requestClose: payload.transaction, terms };
+  return { channelId, requestClose: payload.transaction, terms, cumulative };
+}
+
+/**
+ * Validate a refund voucher before a new close, after pending recovery has been ruled out.
+ *
+ * @param channel - The current channel account
+ * @param cumulative - Maximum amount authorized by the payer
+ */
+export function assertRefundVoucher(channel: Channel, cumulative: bigint): void {
+  if (cumulative < channel.settlement.settled || cumulative > channel.deposit) {
+    throw new Error(
+      `${BatchError.CLOSE_STATE}: refund voucher must lie within settled and deposit`,
+    );
+  }
 }
 
 /**
@@ -591,19 +505,26 @@ export async function validateRefund(
   limits: RefundLimits,
   context?: FacilitatorContext,
 ): Promise<{ channel: Channel; channelId: string; terms: SealTerms }> {
-  const { channelId, terms } = await prepareRefund(deps, payload, requirements, limits, context);
+  const { channelId, terms, cumulative } = await prepareRefund(
+    deps,
+    payload,
+    requirements,
+    limits,
+    context,
+  );
   const channel = await deps.fetchChannel(requirements.network, channelId);
   assertRefundable(channel, channelId);
   deps.assertClaimChannel(channel, payload.channelConfig, terms, requirements, [
     ChannelStatus.Open,
     ChannelStatus.Closing,
   ]);
+  assertRefundVoucher(channel, cumulative);
   return { channel, channelId, terms };
 }
 
 /**
  * Close an `Open` channel cooperatively for a refund. A channel whose payer
- * already started a sponsored close reports that close instead.
+ * already started a sponsored close cannot be closed again.
  *
  * @param deps - Scheme internals
  * @param payment - The settle request envelope
@@ -621,14 +542,7 @@ export async function settleCooperativeRefund(
   prepared: PreparedRefund,
   context?: FacilitatorContext,
 ): Promise<SettleResponse> {
-  const { channelId, terms } = prepared;
-  const current = await deps.readChannel(requirements.network, channelId);
-  if (current?.status === ChannelStatus.Closing) {
-    deps.assertClaimChannel(current, payload.channelConfig, terms, requirements, [
-      ChannelStatus.Closing,
-    ]);
-    return refundResponse(channelId, current, requirements.network, "");
-  }
+  const { channelId } = prepared;
   if (!isBatchVoucher(payload.voucher)) {
     throw new Error(`${BatchError.VOUCHER_SIGNATURE}: refund missing voucher`);
   }

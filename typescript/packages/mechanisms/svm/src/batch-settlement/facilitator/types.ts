@@ -28,6 +28,10 @@ export type ValidatedDeposit = {
   deposit: bigint;
   expectedDeposit: bigint;
   isTopUp: boolean;
+  /** A previously broadcast open already observed onchain. */
+  existingOpen?: boolean;
+  /** A top-up with exhausted funds may only reconcile its known signature. */
+  reconcileOnly?: boolean;
   proof: BatchProof;
   /** Client: signed cumulative. Server: metered charge (`requirements.amount`). */
   proofAmount: bigint;
@@ -35,7 +39,7 @@ export type ValidatedDeposit = {
 
 /** Outcome of a durable broadcast: landed bytes, or a terminal settle response. */
 export type DurableBroadcastResult =
-  | { ok: true; replayed: boolean; signature: string }
+  | { ok: true; signature: string }
   | { ok: false; response: SettleResponse };
 
 /** One claim whose channel, voucher, and fee payer are ready to redeem. */
