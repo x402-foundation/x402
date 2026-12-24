@@ -43,6 +43,15 @@ const DEFAULT_MAX_TRANSACTION_FEE_STROOPS = 50_000;
 const SIGNATURE_EXPIRATION_LEDGER_TOLERANCE = 2;
 
 /**
+ * A pending settlement record: the hash that was broadcast and, when known, the
+ * `maxTime` after which the transaction can no longer be included.
+ */
+interface PendingSettlement {
+  txHash: string;
+  maxTime?: number;
+}
+
+/**
  * Returns a round-robin selector for choosing which signer to use.
  * Each invocation returns a new selector with its own counter.
  *
@@ -243,13 +252,13 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       // Reconcile against an already-broadcast transaction instead of re-verifying and
       // sending a second one.
       if (pendingKey && requirements.network === payload.accepted.network) {
-        const cachedTxHash = await this.pendingStore.get(pendingKey);
-        if (cachedTxHash) {
+        const cached = await this.pendingStore.get(pendingKey);
+        if (cached) {
           // Delete first so a concurrent retry misses here instead of also reconciling.
           await this.pendingStore.delete(pendingKey);
           return await this.reconcilePendingSettlement(
             pendingKey,
-            cachedTxHash,
+            this.decodePendingSettlement(cached),
             payload,
             requirements,
           );
@@ -374,6 +383,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
         txToSubmit = TransactionBuilder.fromXdr(signedTxXdr, networkPassphrase) as Transaction;
       }
 
+      const submittedMaxTime = this.maxTimeOf(txToSubmit);
+
       // Step 7: Submit transaction to network
       const sendResult = await server.sendTransaction(txToSubmit);
 
@@ -406,9 +417,16 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       // Step 8: Poll for transaction confirmation
       txHash = sendResult.hash;
       const maxPollAttempts = requirements.maxTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
-      const confirmResult = await this.pollForTransaction(server, txHash, maxPollAttempts);
+      const confirmResult = await this.pollForTransaction(
+        server,
+        txHash,
+        maxPollAttempts,
+        submittedMaxTime,
+      );
 
       if (confirmResult.status === "failed") {
+        // Failed or expired: no record of it can ever be reconciled.
+        if (pendingKey) await this.pendingStore.delete(pendingKey).catch(() => undefined);
         return {
           success: false,
           network: payload.accepted.network,
@@ -433,6 +451,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
           txHash,
           payer,
           payload.accepted.network,
+          submittedMaxTime,
         );
       }
 
@@ -663,6 +682,48 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
   }
 
   /**
+   * Encodes a pending record as `txHash:maxTime`, or the bare hash when the
+   * transaction has no `maxTime`.
+   *
+   * @param txHash - The broadcast transaction hash
+   * @param maxTime - The transaction's `maxTime`, if any
+   * @returns The value to store
+   */
+  private encodePendingSettlement(txHash: string, maxTime: number | undefined): string {
+    return maxTime === undefined ? txHash : `${txHash}:${maxTime}`;
+  }
+
+  /**
+   * Decodes a pending record, accepting the bare-hash form written by earlier versions.
+   *
+   * @param value - The stored value
+   * @returns The hash and, when present, its `maxTime`
+   */
+  private decodePendingSettlement(value: string): PendingSettlement {
+    const separator = value.lastIndexOf(":");
+    if (separator === -1) {
+      return { txHash: value };
+    }
+    const maxTime = Number(value.slice(separator + 1));
+    return Number.isFinite(maxTime)
+      ? { txHash: value.slice(0, separator), maxTime }
+      : { txHash: value };
+  }
+
+  /**
+   * `maxTime` of the transaction that is submitted, which is the inner
+   * transaction when it is fee bumped.
+   *
+   * @param tx - The transaction about to be submitted
+   * @returns The `maxTime` in seconds, or undefined when the transaction has none
+   */
+  private maxTimeOf(tx: Transaction | FeeBumpTransaction): number | undefined {
+    const inner = tx instanceof FeeBumpTransaction ? tx.innerTransaction : tx;
+    const maxTime = inner.timeBounds?.maxTime;
+    return maxTime && maxTime !== "0" ? Number(maxTime) : undefined;
+  }
+
+  /**
    * Best-effort payer address for a reconciled settle response; a decode failure
    * here must not block reconciliation of a transaction that already broadcast.
    *
@@ -698,6 +759,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @param txHash - The broadcast transaction hash to persist and report
    * @param payer - The payer address
    * @param network - Network the transaction was broadcast to
+   * @param maxTime - The transaction's `maxTime`, kept so an expired retry is not left pending
    * @returns The settlement_pending or terminal SettleResponse
    */
   private async recordPendingOrTerminal(
@@ -705,9 +767,10 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     txHash: string,
     payer: string | undefined,
     network: PaymentRequirements["network"],
+    maxTime?: number,
   ): Promise<SettleResponse> {
     try {
-      await this.pendingStore.set(key, txHash);
+      await this.pendingStore.set(key, this.encodePendingSettlement(txHash, maxTime));
     } catch (storeError) {
       return {
         success: false,
@@ -734,14 +797,14 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * broadcast: polls the cached hash only, without re-verifying or broadcasting.
    *
    * @param key - Pending-settlement key for this payload
-   * @param cachedTxHash - The transaction hash the prior attempt broadcast
+   * @param cached - The record the prior attempt stored
    * @param payload - The payment payload
    * @param requirements - The payment requirements
    * @returns The reconciled settlement response
    */
   private async reconcilePendingSettlement(
     key: string,
-    cachedTxHash: string,
+    cached: PendingSettlement,
     payload: PaymentPayload,
     requirements: PaymentRequirements,
   ): Promise<SettleResponse> {
@@ -749,8 +812,14 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     const server = getRpcClient(network, this.rpcConfig);
     const payer = this.payerOfPayload(payload, getNetworkPassphrase(network));
     const maxPollAttempts = requirements.maxTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+    const cachedTxHash = cached.txHash;
 
-    const confirmResult = await this.pollForTransaction(server, cachedTxHash, maxPollAttempts);
+    const confirmResult = await this.pollForTransaction(
+      server,
+      cachedTxHash,
+      maxPollAttempts,
+      cached.maxTime,
+    );
 
     if (confirmResult.status === "failed") {
       return {
@@ -763,7 +832,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     }
 
     if (confirmResult.status === "pending") {
-      return await this.recordPendingOrTerminal(key, cachedTxHash, payer, network);
+      return await this.recordPendingOrTerminal(key, cachedTxHash, payer, network, cached.maxTime);
     }
 
     try {
@@ -788,14 +857,16 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @param server - Soroban RPC server
    * @param txHash - Transaction hash to poll for
    * @param maxPollAttempts - Maximum number of polling attempts (default: 15)
+   * @param maxTime - The transaction's `maxTime`; once the ledger passes it a NOT_FOUND is final
    * @param delayMs - Delay between attempts in milliseconds (default: 1000)
-   * @returns Confirmation status: "success", "failed" when the ledger reports FAILED, or
-   *   "pending" when the poll budget ran out before a final status was observed
+   * @returns Confirmation status: "success", "failed" when the ledger reports FAILED or the
+   *   transaction can no longer be included, or "pending" when the poll budget ran out
    */
   private async pollForTransaction(
     server: rpc.Server,
     txHash: string,
     maxPollAttempts = 15,
+    maxTime?: number,
     delayMs = 1000,
   ): Promise<{ status: "success" | "failed" | "pending" }> {
     for (let i = 0; i < maxPollAttempts; i++) {
@@ -805,6 +876,13 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
         if (txResult.status === "SUCCESS") {
           return { status: "success" };
         } else if (txResult.status === "FAILED") {
+          return { status: "failed" };
+        } else if (
+          maxTime !== undefined &&
+          txResult.latestLedgerCloseTime !== undefined &&
+          txResult.latestLedgerCloseTime > maxTime
+        ) {
+          // NOT_FOUND past maxTime: the transaction can never be included.
           return { status: "failed" };
         }
 

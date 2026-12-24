@@ -86,6 +86,10 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
   const { tx: mockTransactionXDR } = JSON.parse(
     Buffer.from(signedTxJson, "base64").toString("utf8"),
   );
+  // The signed XDR every mocked signer returns carries this maxTime.
+  const MOCK_TX_MAX_TIME = Number(
+    TransactionBuilder.fromXdr(mockTransactionXDR, StellarNetworks.TESTNET).timeBounds?.maxTime,
+  );
 
   beforeAll(async () => {
     vi.mocked(stellarUtils.getNetworkPassphrase).mockReturnValue(StellarNetworks.TESTNET);
@@ -319,6 +323,60 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         network: STELLAR_TESTNET_CAIP2,
         transaction: "test-tx-hash-456",
       });
+    });
+
+    it("should report a terminal failure when NOT_FOUND outlives the transaction's maxTime", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: typeof scheme.verify },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-123",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedgerCloseTime: MOCK_TX_MAX_TIME + 1,
+      } as Api.GetTransactionResponse);
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 5,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "test-tx-hash-123",
+      });
+      // Expiry is conclusive: no further polls, and nothing kept for a retry.
+      expect(mockServer.getTransaction).toHaveBeenCalledTimes(1);
+      expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should keep polling while the ledger close time is still within maxTime", async () => {
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-123",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedgerCloseTime: MOCK_TX_MAX_TIME,
+      } as Api.GetTransactionResponse);
+
+      const result = await facilitator.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result.errorReason).toBe("settlement_pending");
     });
 
     it("should handle unexpected errors during account fetch", async () => {
@@ -557,7 +615,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       ).mockImplementation(async () => mockVerifySuccess());
 
       await settlePending(scheme);
-      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
       const accountsAfterFirst = vi.mocked(mockServer.getAccount).mock.calls.length;
 
       const result = await scheme.settle(validPayload, {
@@ -572,7 +630,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         network: STELLAR_TESTNET_CAIP2,
         transaction: "first-tx-hash",
       });
-      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
       expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
       expect(vi.mocked(mockServer.getAccount).mock.calls.length).toBe(accountsAfterFirst);
     });
@@ -610,7 +668,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       verifySpy.mockImplementation(async () => mockVerifySuccess());
 
       await settlePending(scheme);
-      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
       verifySpy.mockRestore();
 
       const result = await scheme.settle(validPayload, {
@@ -621,7 +679,41 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       expect(result.errorReason).toBe("network_mismatch");
       expect(result.network).toBe(validPayload.accepted.network);
       expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
-      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+    });
+
+    it("should fail a reconciled settle when NOT_FOUND outlives the recorded maxTime", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: typeof scheme.verify },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedgerCloseTime: MOCK_TX_MAX_TIME + 1,
+      } as Api.GetTransactionResponse);
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 5,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "first-tx-hash",
+      });
+      expect(mockServer.getTransaction).toHaveBeenCalledTimes(2);
+      expect(store.entriesSnapshot()).toEqual({});
     });
 
     it("should verify and broadcast normally when no pending record exists", async () => {
