@@ -1025,11 +1025,10 @@ class x402HTTPServerBase:
             threshold = 0
         if threshold <= self._payment_required_header_warnings.get(route_key, 0):
             return
-        self._payment_required_header_warnings[route_key] = threshold
 
         # A guide to which field to shorten, not exact shares: each value is encoded on its
         # own here, while the header encodes the whole object once.
-        dumped = payment_required.model_dump(by_alias=True, exclude_none=True)
+        dumped = payment_required.model_dump(mode="json", by_alias=True, exclude_none=True)
         extensions = dumped.pop("extensions", None) or {}
         sized_fields = [
             (name, len(safe_base64_encode(json.dumps(value))))
@@ -1062,6 +1061,7 @@ class x402HTTPServerBase:
             impact,
             largest_fields,
         )
+        self._payment_required_header_warnings[route_key] = threshold
 
     def _create_settlement_headers(
         self,

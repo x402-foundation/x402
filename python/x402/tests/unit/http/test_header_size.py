@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import pytest
@@ -104,6 +105,24 @@ def _route(example_length: int) -> RouteConfig:
     )
 
 
+def _route_with_datetime(example_length: int) -> RouteConfig:
+    return RouteConfig(
+        accepts=PaymentOption(scheme="exact", pay_to="0xabc", price="$1.00", network=NETWORK),
+        extensions={
+            "bazaar": {
+                "info": {
+                    "output": {
+                        "example": {
+                            "created_at": datetime(2026, 12, 24, tzinfo=timezone.utc),
+                            "pad": "x" * example_length,
+                        }
+                    }
+                }
+            }
+        },
+    )
+
+
 def _http_server(mode: str, routes: dict[str, RouteConfig]):
     if mode == "async":
         server = x402ResourceServer(_FacilitatorClient())
@@ -189,6 +208,23 @@ def test_warns_once_over_8190_bytes_with_route_size_and_largest_fields(
     assert f"PAYMENT-REQUIRED header is {len(header)} bytes encoded, over 8190" in messages[0]
     assert "Largest fields: extensions.bazaar (" in messages[0]
     assert " bytes), accepts (" in messages[0]
+
+
+@pytest.mark.parametrize("mode", ["async", "sync"])
+def test_warns_when_oversized_header_has_datetime_in_extensions(
+    mode: str, caplog: pytest.LogCaptureFixture
+):
+    http_server = _http_server(mode, {"GET /api/data": _route_with_datetime(7000)})
+
+    header = _request(http_server, "/api/data")
+    _request(http_server, "/api/data")
+
+    assert len(header) > 8190
+    messages = _warnings(caplog)
+    assert len(messages) == 1
+    assert 'Route "GET /api/data"' in messages[0]
+    assert f"PAYMENT-REQUIRED header is {len(header)} bytes encoded" in messages[0]
+    assert "Largest fields:" in messages[0]
 
 
 @pytest.mark.parametrize("mode", ["async", "sync"])
