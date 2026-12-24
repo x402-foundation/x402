@@ -114,6 +114,10 @@ func (s *BatchSvmScheme) createRefundPayload(
 	if existing == nil {
 		return types.PaymentPayload{}, ErrNoBatchChannelToRefund
 	}
+	transactionVersion, err := s.transactionVersion(requirements)
+	if err != nil {
+		return types.PaymentPayload{}, err
+	}
 	var blockhash *solana.Hash
 	if options.WithTransaction {
 		rpcClient, err := s.rpcClient(lookup.Network)
@@ -141,14 +145,15 @@ func (s *BatchSvmScheme) createRefundPayload(
 		return types.PaymentPayload{}, err
 	}
 	payload, err := BuildRefundPayload(ctx, BuildRefundArgs{
-		Payer:         s.signer,
-		FeePayer:      terms.feePayer,
-		ChannelID:     existing.tracker.ChannelID,
-		ChannelConfig: existing.tracker.ChannelConfig,
-		Voucher:       credential.voucher,
-		Authorization: credential.authorization,
-		Blockhash:     blockhash,
-		Memo:          terms.memo,
+		Payer:              s.signer,
+		FeePayer:           terms.feePayer,
+		ChannelID:          existing.tracker.ChannelID,
+		ChannelConfig:      existing.tracker.ChannelConfig,
+		Voucher:            credential.voucher,
+		Authorization:      credential.authorization,
+		Blockhash:          blockhash,
+		Memo:               terms.memo,
+		TransactionVersion: transactionVersion,
 	})
 	if err != nil {
 		return types.PaymentPayload{}, err
@@ -335,6 +340,15 @@ func (s *BatchSvmScheme) discoverChannel(
 	if err != nil {
 		return nil, err
 	}
+	// A facilitator can sponsor channels for many payees, so only a channel
+	// that pays this route's payTo is reusable.
+	distributionHash, err := paymentchannels.GetChannelDistributionHash([]paymentchannels.Split{{
+		Recipient: requirements.PayTo,
+		BPS:       batchsettlement.FullSplitBPS,
+	}})
+	if err != nil {
+		return nil, err
+	}
 	authorized := s.signer.Address().String()
 	if terms.operator != "" {
 		authorized = terms.operator
@@ -351,7 +365,7 @@ func (s *BatchSvmScheme) discoverChannel(
 		if channel.AuthorizedSigner.String() != authorized || int(channel.GracePeriod) != terms.withdrawDelay {
 			continue
 		}
-		if channel.Salt != salt {
+		if channel.Salt != salt || channel.DistributionHash != distributionHash {
 			continue
 		}
 		usable = append(usable, candidate)
@@ -880,6 +894,12 @@ func (s *BatchSvmScheme) resolveTerms(ctx context.Context, requirements types.Pa
 	feePayer, ok := extra[batchsettlement.ExtraFeePayer].(string)
 	if !ok || feePayer == "" {
 		return resolvedTerms{}, fmt.Errorf("extra.feePayer must be a non-empty string")
+	}
+	// The client's key is the channel payer and its voucher signer, and neither
+	// may be the sponsor: a sponsor that is also the payer could co-sign away
+	// the payer's own escrow.
+	if feePayer == s.signer.Address().String() {
+		return resolvedTerms{}, fmt.Errorf("%s: extra.feePayer must not equal the channel payer or payerAuthorizer", batchsettlement.ErrFeePayerMismatch)
 	}
 	withdrawDelay, ok := extraInt(extra[batchsettlement.ExtraWithdrawDelay])
 	if !ok || withdrawDelay < batchsettlement.MinWithdrawDelay || withdrawDelay > batchsettlement.MaxWithdrawDelay || withdrawDelay < requirements.MaxTimeoutSeconds {

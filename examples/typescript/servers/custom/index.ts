@@ -1,5 +1,6 @@
 import { config } from "dotenv";
 import express, { Request, Response, NextFunction } from "express";
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { x402ResourceServer, HTTPFacilitatorClient, ResourceConfig } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import type { PaymentRequirements } from "@x402/core/types";
@@ -115,16 +116,14 @@ async function customPaymentMiddleware(
     console.log("💳 No payment provided, returning 402 Payment Required");
 
     // Step 2: Return 402 with payment requirements
-    const paymentRequired = resourceServer.createPaymentRequiredResponse([requirements], {
+    const paymentRequired = await resourceServer.createPaymentRequiredResponse([requirements], {
       url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
       description: routeConfig.description,
       mimeType: routeConfig.mimeType,
     });
-    // Use base64 encoding for the PAYMENT-REQUIRED header (v2 protocol)
-    const requirementsHeader = Buffer.from(JSON.stringify(paymentRequired)).toString("base64");
 
     res.status(402);
-    res.set("PAYMENT-REQUIRED", requirementsHeader);
+    res.set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired));
     res.json({
       error: "Payment Required",
       message: "This endpoint requires payment",
@@ -167,8 +166,7 @@ async function customPaymentMiddleware(
         console.log(`✅ Payment settled: ${settleResult.transaction}`);
 
         // Step 5: Add settlement headers (v2 protocol uses PAYMENT-RESPONSE)
-        const settlementHeader = Buffer.from(JSON.stringify(settleResult)).toString("base64");
-        res.set("PAYMENT-RESPONSE", settlementHeader);
+        res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
       } catch (error) {
         console.error(`❌ Settlement failed: ${error}`);
         // Continue with response even if settlement fails

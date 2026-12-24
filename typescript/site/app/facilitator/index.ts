@@ -109,6 +109,26 @@ async function createFacilitator(): Promise<x402Facilitator> {
     waitForTransactionReceipt: (args: { hash: `0x${string}` }) =>
       viemClient.waitForTransactionReceipt(args),
     getCode: (args: { address: `0x${string}` }) => viemClient.getCode(args),
+    // viem fills maxFeePerGas before eth_estimateGas unless prepare is false. That fee
+    // cap makes the node limit gas to balance / maxFeePerGas.
+    estimateCallGas: (args: { to: `0x${string}`; data: `0x${string}`; account: `0x${string}` }) =>
+      viemClient.estimateGas({
+        account: args.account,
+        to: args.to,
+        data: args.data,
+        prepare: false,
+      }),
+    getBalance: (args: { address: `0x${string}` }) => viemClient.getBalance(args),
+    estimateFeesPerGas: async () => {
+      const fees = await viemClient.estimateFeesPerGas();
+      if (!("maxFeePerGas" in fees) || !("maxPriorityFeePerGas" in fees)) {
+        throw new Error("EIP-1559 fee estimate is required to price settlement gas");
+      }
+      return {
+        maxFeePerGas: fees.maxFeePerGas,
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+      };
+    },
   });
 
   // Initialize the SVM account from private key
@@ -121,7 +141,6 @@ async function createFacilitator(): Promise<x402Facilitator> {
 
   // Create and configure the facilitator with all networks
   // EIP6492 allowed factory addresses for x402.org testnet facilitator.
-  // Ported from the CDP Facilitator's allowlist to keep trusted factories in parity.
   // To extend support for new factories, add more factory addresses to the array.
   const eip6492AllowedFactories = [
     // Coinbase Smart Wallet (CoinbaseSmartWalletFactory)

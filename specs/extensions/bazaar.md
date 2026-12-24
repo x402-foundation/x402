@@ -242,6 +242,12 @@ The `info.input` object uses a discriminated union type, distinguished by the `t
 
 ---
 
+### Header Size
+
+Over HTTP, this extension travels base64-encoded in the `PAYMENT-REQUIRED` header of every 402 response, with its examples and its schema. It is often the largest part of that header. Keep the input and output examples to one representative item, not a full response, so that the response stays within the [header size limits](../transports-v2/http.md#header-size) of common HTTP clients.
+
+---
+
 ## Discovery Info Structure
 
 ### Input Types

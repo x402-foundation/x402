@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { hashTypedData } from "viem";
+import { hashTypedData, HttpRequestError } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   verifyTypedDataSignature,
   verifyHashSignature,
   verifyECDSA,
   verifyERC1271,
+  isCanonicalEcdsaSignature,
+  isPlainNonCanonicalEcdsaSignature,
+  checkERC1271,
+  checkHashSignature,
+  checkTypedDataSignature,
 } from "../../../src/shared/verifySignature";
 import { isContractRevert } from "../../../src/shared/revert";
 import type { FacilitatorEvmSigner } from "../../../src/signer";
@@ -231,6 +236,48 @@ describe("verifyHashSignature", () => {
   });
 });
 
+const N_HALF = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+
+function sigWithS(s: bigint): `0x${string}` {
+  return `0x${"11".repeat(32)}${s.toString(16).padStart(64, "0")}1b`;
+}
+
+describe("isCanonicalEcdsaSignature", () => {
+  it("accepts a low-s signature (s < n/2)", () => {
+    expect(isCanonicalEcdsaSignature(sigWithS(N_HALF - 1n))).toBe(true);
+  });
+
+  it("accepts the boundary s == n/2 (canonical per EIP-2)", () => {
+    expect(isCanonicalEcdsaSignature(sigWithS(N_HALF))).toBe(true);
+  });
+
+  it("rejects a high-s signature (s > n/2, malleable)", () => {
+    expect(isCanonicalEcdsaSignature(sigWithS(N_HALF + 1n))).toBe(false);
+  });
+
+  it("returns false for non-65-byte signatures", () => {
+    expect(isCanonicalEcdsaSignature("0x010203")).toBe(false);
+  });
+});
+
+describe("isPlainNonCanonicalEcdsaSignature", () => {
+  it("rejects a high-s EOA signature", () => {
+    expect(isPlainNonCanonicalEcdsaSignature(sigWithS(N_HALF + 1n), false)).toBe(true);
+  });
+
+  it("allows a low-s EOA signature", () => {
+    expect(isPlainNonCanonicalEcdsaSignature(sigWithS(N_HALF), false)).toBe(false);
+  });
+
+  it("allows a high-s deployed wallet signature", () => {
+    expect(isPlainNonCanonicalEcdsaSignature(sigWithS(N_HALF + 1n), true)).toBe(false);
+  });
+
+  it("ignores non-65-byte signatures (ERC-1271 / ERC-6492 wrappers)", () => {
+    expect(isPlainNonCanonicalEcdsaSignature("0x010203", false)).toBe(false);
+  });
+});
+
 describe("isContractRevert", () => {
   it("treats revert-shaped errors as contract reverts and RPC/transport failures as not", () => {
     expect(isContractRevert(new Error("execution reverted: InvalidSignature"))).toBe(true);
@@ -241,5 +288,129 @@ describe("isContractRevert", () => {
     expect(isContractRevert(new Error("fetch failed"))).toBe(false);
     expect(isContractRevert(new Error("HTTP request failed"))).toBe(false);
     expect(isContractRevert(42)).toBe(false);
+  });
+});
+
+describe("check* helpers: a failed read is not an invalid signature", () => {
+  const CONTRACT = "0x1234567890123456789012345678901234567890" as const;
+  const DIGEST = ("0x" + "0".repeat(64)) as `0x${string}`;
+  const SIG = ("0x" + "f".repeat(130)) as `0x${string}`;
+  const transportFailure = () =>
+    new HttpRequestError({ url: "https://rpc.example/v1?token=secret", status: 503 });
+
+  function signerWith(opts: {
+    getCode?: FacilitatorEvmSigner["getCode"];
+    readContract?: FacilitatorEvmSigner["readContract"];
+  }): FacilitatorEvmSigner {
+    return {
+      getAddresses: () => [],
+      readContract: opts.readContract ?? vi.fn(async () => ERC1271_MAGIC),
+      verifyTypedData: vi.fn(),
+      writeContract: vi.fn(),
+      sendTransaction: vi.fn(),
+      waitForTransactionReceipt: vi.fn(),
+      getCode: opts.getCode ?? vi.fn(async () => "0x6080604052" as `0x${string}`),
+    };
+  }
+
+  it("checkERC1271 reports a transport failure as unverifiable and carries the error", async () => {
+    const failure = transportFailure();
+    const signer = signerWith({ readContract: vi.fn().mockRejectedValue(failure) });
+    expect(await checkERC1271(signer, CONTRACT, DIGEST, SIG)).toEqual({
+      status: "unverifiable",
+      error: failure,
+    });
+    // The exported boolean helper is unchanged: false, never a throw.
+    expect(await verifyERC1271(signer, CONTRACT, DIGEST, SIG)).toBe(false);
+  });
+
+  it("checkERC1271 finds a transport failure nested in the cause chain", async () => {
+    const wrapped = Object.assign(new Error("contract call failed"), { cause: transportFailure() });
+    const signer = signerWith({ readContract: vi.fn().mockRejectedValue(wrapped) });
+    expect(await checkERC1271(signer, CONTRACT, DIGEST, SIG)).toMatchObject({
+      status: "unverifiable",
+    });
+  });
+
+  it("checkERC1271 treats a revert, JSON-RPC code 3 and an empty return as invalid", async () => {
+    const cases: unknown[] = [
+      new Error("execution reverted: InvalidSignature"),
+      Object.assign(new Error("contract call failed"), {
+        cause: new Error('The contract function "isValidSignature" reverted.'),
+      }),
+      Object.assign(new Error("call failed"), { code: 3 }),
+      Object.assign(
+        new Error('The contract function "isValidSignature" returned no data ("0x").'),
+        {
+          name: "ContractFunctionZeroDataError",
+        },
+      ),
+    ];
+    for (const error of cases) {
+      const signer = signerWith({ readContract: vi.fn().mockRejectedValue(error) });
+      expect(await checkERC1271(signer, CONTRACT, DIGEST, SIG)).toEqual({ status: "invalid" });
+    }
+  });
+
+  it("checkERC1271 keeps a transport failure retryable when its text reads like a rejection", async () => {
+    const cases: unknown[] = [
+      new HttpRequestError({
+        url: "https://rpc.example/v1",
+        status: 502,
+        details: "upstream returned no data",
+      }),
+      Object.assign(
+        new Error('The contract function "isValidSignature" returned no data ("0x").'),
+        {
+          name: "ContractFunctionExecutionError",
+          cause: new HttpRequestError({
+            url: "https://rpc.example/v1",
+            status: 504,
+            details: "proxy reverted to a cached response",
+          }),
+        },
+      ),
+    ];
+    for (const error of cases) {
+      const signer = signerWith({ readContract: vi.fn().mockRejectedValue(error) });
+      expect(await checkERC1271(signer, CONTRACT, DIGEST, SIG)).toMatchObject({
+        status: "unverifiable",
+      });
+    }
+  });
+
+  it("checkERC1271 returns valid on the magic value and invalid on anything else", async () => {
+    expect(await checkERC1271(signerWith({}), CONTRACT, DIGEST, SIG)).toEqual({ status: "valid" });
+    const failing = signerWith({ readContract: vi.fn(async () => ERC1271_FAIL) });
+    expect(await checkERC1271(failing, CONTRACT, DIGEST, SIG)).toEqual({ status: "invalid" });
+  });
+
+  it("checkHashSignature reports a failed payer eth_getCode as unverifiable", async () => {
+    const signer = signerWith({ getCode: vi.fn().mockRejectedValue(transportFailure()) });
+    expect(await checkHashSignature(signer, CONTRACT, DIGEST, SIG)).toMatchObject({
+      status: "unverifiable",
+    });
+    expect(await verifyHashSignature(signer, CONTRACT, DIGEST, SIG)).toBe(false);
+  });
+
+  it("checkTypedDataSignature returns valid for a correct EOA signature", async () => {
+    const account = privateKeyToAccount(ECDSA_KEY);
+    const signature = await account.signTypedData({
+      domain: SAMPLE_DOMAIN,
+      types: SAMPLE_TYPES,
+      primaryType: "TransferWithAuthorization",
+      message: SAMPLE_MESSAGE,
+    });
+    const signer = signerWith({ getCode: vi.fn(async () => "0x" as `0x${string}`) });
+    expect(
+      await checkTypedDataSignature(signer, {
+        address: ECDSA_ADDR,
+        domain: SAMPLE_DOMAIN,
+        types: SAMPLE_TYPES,
+        primaryType: "TransferWithAuthorization",
+        message: SAMPLE_MESSAGE,
+        signature,
+      }),
+    ).toEqual({ status: "valid" });
   });
 });

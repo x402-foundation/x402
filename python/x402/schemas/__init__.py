@@ -33,6 +33,7 @@ from .config import (
 
 # Error types
 from .errors import (
+    AfterSettleAbortError,
     FacilitatorCapabilityError,
     NoMatchingRequirementsError,
     PaymentAbortedError,
@@ -70,6 +71,7 @@ from .hooks import (
     GrantAccessResult,
     PaymentCancellationDispatcher,
     PaymentCreatedContext,
+    PaymentCreationCall,
     PaymentCreationContext,
     PaymentCreationFailureContext,
     PaymentRequiredContext,
@@ -202,6 +204,7 @@ __all__ = [
     "SettleContext",
     "SettleResultContext",
     "SettleFailureContext",
+    "PaymentCreationCall",
     "PaymentCreationContext",
     "PaymentCreatedContext",
     "PaymentCreationFailureContext",
@@ -216,6 +219,7 @@ __all__ = [
     "SettleError",
     "SchemeNotFoundError",
     "NoMatchingRequirementsError",
+    "AfterSettleAbortError",
     "PaymentAbortedError",
     "FacilitatorCapabilityError",
 ]

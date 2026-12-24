@@ -32,7 +32,7 @@ import {
   type JWSSignedReceipt,
   type EIP712SignedReceipt,
 } from "./types";
-import { extractPublicKeyFromKid } from "./did";
+import { extractPublicKeyFromKid, importAsymmetricJWK } from "./did";
 
 // ============================================================================
 // JCS Canonicalization (RFC 8785)
@@ -41,36 +41,59 @@ import { extractPublicKeyFromKid } from "./did";
 /**
  * Canonicalize a JSON object using JCS (RFC 8785)
  *
- * Rules:
- * 1. Object keys are sorted lexicographically by UTF-16 code units
+ * Produces the same text as ECMAScript `JSON.stringify` with object keys
+ * sorted, which is what RFC 8785 specifies:
+ * 1. Object keys are sorted by UTF-16 code units
  * 2. No whitespace between tokens
- * 3. Numbers use shortest representation (no trailing zeros)
- * 4. Strings use minimal escaping
+ * 3. Numbers use ECMAScript Number-to-String (e.g. `1e+21`, `-0` → `0`); NaN/Infinity are rejected
+ * 4. Strings use `JSON.stringify` escaping (`\b \t \n \f \r \" \\`, other controls as `\u00xx`);
+ *    lone surrogates are rejected
  * 5. null, true, false are lowercase literals
+ *
+ * Like `JSON.stringify`, `toJSON` is honored, boxed primitives are unwrapped,
+ * undefined object members are omitted, and undefined or missing array
+ * elements become `null`. Values with no JSON representation (top-level
+ * undefined, functions, symbols, BigInt) are rejected.
  *
  * @param value - The object to canonicalize
  * @returns The canonicalized JSON string
  */
 export function canonicalize(value: unknown): string {
-  return serializeValue(value);
+  const result = serializeValue(value, "");
+  if (result === undefined) throw new Error("Cannot canonicalize undefined");
+  return result;
 }
 
 /**
  * Serialize a value to canonical JSON
  *
  * @param value - The value to serialize
- * @returns The serialized string
+ * @param key - The property key or array index holding the value (passed to `toJSON`)
+ * @returns The serialized string, or undefined when the value is undefined
  */
-function serializeValue(value: unknown): string {
+function serializeValue(value: unknown, key: string): string | undefined {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { toJSON?: unknown }).toJSON === "function"
+  ) {
+    value = (value as { toJSON: (key: string) => unknown }).toJSON(key);
+  }
+  if (value instanceof Number || value instanceof String || value instanceof Boolean) {
+    value = value.valueOf();
+  }
+
+  if (value === undefined) return undefined;
   if (value === null) return "null";
-  if (value === undefined) return "null";
 
   const type = typeof value;
   if (type === "boolean") return value ? "true" : "false";
   if (type === "number") return serializeNumber(value as number);
   if (type === "string") return serializeString(value as string);
   if (Array.isArray(value)) return serializeArray(value);
-  if (type === "object") return serializeObject(value as Record<string, unknown>);
+  if (type === "object" && !(value instanceof BigInt)) {
+    return serializeObject(value as Record<string, unknown>);
+  }
 
   throw new Error(`Cannot canonicalize value of type ${type}`);
 }
@@ -94,21 +117,21 @@ function serializeNumber(num: number): string {
  * @returns The serialized string with proper escaping
  */
 function serializeString(str: string): string {
-  let result = '"';
   for (let i = 0; i < str.length; i++) {
-    const char = str[i];
     const code = str.charCodeAt(i);
-    if (code < 0x20) {
-      result += "\\u" + code.toString(16).padStart(4, "0");
-    } else if (char === '"') {
-      result += '\\"';
-    } else if (char === "\\") {
-      result += "\\\\";
-    } else {
-      result += char;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      throw new Error(`Cannot canonicalize lone surrogate at index ${i}`);
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new Error(`Cannot canonicalize lone surrogate at index ${i}`);
     }
   }
-  return result + '"';
+  return JSON.stringify(str);
 }
 
 /**
@@ -118,7 +141,11 @@ function serializeString(str: string): string {
  * @returns The serialized string
  */
 function serializeArray(arr: unknown[]): string {
-  return "[" + arr.map(serializeValue).join(",") + "]";
+  const items: string[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    items.push(serializeValue(arr[i], String(i)) ?? "null");
+  }
+  return "[" + items.join(",") + "]";
 }
 
 /**
@@ -131,9 +158,9 @@ function serializeObject(obj: Record<string, unknown>): string {
   const keys = Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const pairs: string[] = [];
   for (const key of keys) {
-    const value = obj[key];
+    const value = serializeValue(obj[key], key);
     if (value !== undefined) {
-      pairs.push(serializeString(key) + ":" + serializeValue(value));
+      pairs.push(serializeString(key) + ":" + value);
     }
   }
   return "{" + pairs.join(",") + "}";
@@ -178,7 +205,10 @@ export function getCanonicalBytes(obj: unknown): Uint8Array {
  * @returns The JWS compact serialization string
  */
 export async function createJWS<T extends object>(payload: T, signer: JWSSigner): Promise<string> {
-  const headerObj = { alg: signer.algorithm, kid: signer.kid };
+  if (signer.jwk) assertPublicJWK(signer.jwk);
+  const headerObj = signer.jwk
+    ? { alg: signer.algorithm, kid: signer.kid, jwk: signer.jwk }
+    : { alg: signer.algorithm, kid: signer.kid };
   const headerB64 = jose.base64url.encode(new TextEncoder().encode(JSON.stringify(headerObj)));
   const canonical = canonicalize(payload);
   const payloadB64 = jose.base64url.encode(new TextEncoder().encode(canonical));
@@ -193,7 +223,7 @@ export async function createJWS<T extends object>(payload: T, signer: JWSSigner)
  * @param jws - The JWS compact serialization string
  * @returns The decoded header object
  */
-export function extractJWSHeader(jws: string): { alg: string; kid?: string } {
+export function extractJWSHeader(jws: string): { alg: string; kid?: string; jwk?: jose.JWK } {
   const parts = jws.split(".");
   if (parts.length !== 3) throw new Error("Invalid JWS format");
   const headerJson = jose.base64url.decode(parts[0]);
@@ -835,12 +865,26 @@ export async function verifyReceiptSignatureEIP712(
 }
 
 /**
+ * Result of JWS verification that may use the header `jwk`
+ */
+export interface JWSVerificationResult<T> {
+  payload: T;
+  /**
+   * RFC 7638 thumbprint (SHA-256, base64url) of the key that verified the signature.
+   * Establish signer authorization (§4.5.1) for this key, never for the `kid` string.
+   */
+  keyThumbprint: string;
+}
+
+/**
  * Verify a JWS signed offer.
  * Does NOT verify signer authorization for the resourceUrl - see spec §4.5.1.
  * If no publicKey provided, extracts from kid (supports did:key, did:jwk, did:web).
+ * A header `jwk` must match the key used, by RFC 7638 thumbprint (§4.5 step 4).
  *
  * @param offer - The JWS signed offer
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
+ *   A CryptoKey must be extractable when the header has a `jwk`, to compute its thumbprint.
  * @returns The verified payload
  */
 export async function verifyOfferSignatureJWS(
@@ -850,20 +894,20 @@ export async function verifyOfferSignatureJWS(
   if (offer.format !== "jws") {
     throw new Error(`Expected jws format, got ${offer.format}`);
   }
-  const key = await resolveVerificationKey(offer.signature, publicKey);
-  const { payload } = await jose.compactVerify(offer.signature, key);
-  const decoded = JSON.parse(new TextDecoder().decode(payload)) as OfferPayload;
-  assertSupportedVersion(decoded, "offer");
-  return decoded;
+  const { payload } = await verifyJWS<OfferPayload>(offer.signature, publicKey, false);
+  assertSupportedVersion(payload, "offer");
+  return payload;
 }
 
 /**
  * Verify a JWS signed receipt.
  * Does NOT verify signer authorization for the resourceUrl - see spec §4.5.1.
  * If no publicKey provided, extracts from kid (supports did:key, did:jwk, did:web).
+ * A header `jwk` must match the key used, by RFC 7638 thumbprint (§5.5 step 4).
  *
  * @param receipt - The JWS signed receipt
  * @param publicKey - Optional public key (JWK or KeyLike). If not provided, extracted from kid.
+ *   A CryptoKey must be extractable when the header has a `jwk`, to compute its thumbprint.
  * @returns The verified payload
  */
 export async function verifyReceiptSignatureJWS(
@@ -873,39 +917,111 @@ export async function verifyReceiptSignatureJWS(
   if (receipt.format !== "jws") {
     throw new Error(`Expected jws format, got ${receipt.format}`);
   }
-  const key = await resolveVerificationKey(receipt.signature, publicKey);
-  const { payload } = await jose.compactVerify(receipt.signature, key);
-  const decoded = JSON.parse(new TextDecoder().decode(payload)) as ReceiptPayload;
-  assertSupportedVersion(decoded, "receipt");
-  return decoded;
+  const { payload } = await verifyJWS<ReceiptPayload>(receipt.signature, publicKey, false);
+  assertSupportedVersion(payload, "receipt");
+  return payload;
 }
 
 /**
- * Resolve the verification key for JWS verification
+ * Verify a JWS signed offer with the header `jwk` when present, without resolving `kid`
+ * (§4.5 step 4). Without a header `jwk`, the key is extracted from kid.
+ * Does NOT verify signer authorization: `kid` may not have been resolved, so establish
+ * authorization for the returned keyThumbprint, never for the `kid` string - see spec §4.5.1.
+ *
+ * @param offer - The JWS signed offer
+ * @returns The verified payload and the thumbprint of the key that verified it
+ */
+export async function verifyOfferSignatureJWSWithHeaderJwk(
+  offer: JWSSignedOffer,
+): Promise<JWSVerificationResult<OfferPayload>> {
+  if (offer.format !== "jws") {
+    throw new Error(`Expected jws format, got ${offer.format}`);
+  }
+  const result = await verifyJWS<OfferPayload>(offer.signature, undefined, true);
+  assertSupportedVersion(result.payload, "offer");
+  return result;
+}
+
+/**
+ * Verify a JWS signed receipt with the header `jwk` when present, without resolving `kid`
+ * (§5.5 step 4). Without a header `jwk`, the key is extracted from kid.
+ * Does NOT verify signer authorization: `kid` may not have been resolved, so establish
+ * authorization for the returned keyThumbprint, never for the `kid` string - see spec §4.5.1.
+ *
+ * @param receipt - The JWS signed receipt
+ * @returns The verified payload and the thumbprint of the key that verified it
+ */
+export async function verifyReceiptSignatureJWSWithHeaderJwk(
+  receipt: JWSSignedReceipt,
+): Promise<JWSVerificationResult<ReceiptPayload>> {
+  if (receipt.format !== "jws") {
+    throw new Error(`Expected jws format, got ${receipt.format}`);
+  }
+  const result = await verifyJWS<ReceiptPayload>(receipt.signature, undefined, true);
+  assertSupportedVersion(result.payload, "receipt");
+  return result;
+}
+
+/**
+ * Verify a JWS and report the thumbprint of the key that verified it
+ *
+ * Key selection: a provided key, else the header `jwk` when useHeaderJwk is set, else the key
+ * extracted from kid. A header `jwk` is rejected if it carries private key material, and must
+ * match a provided or kid-extracted key by RFC 7638 thumbprint.
  *
  * @param jws - The JWS compact serialization string
  * @param providedKey - Optional explicit public key
- * @returns The resolved public key
+ * @param useHeaderJwk - Use the header `jwk` instead of resolving kid
+ * @returns The verified payload and key thumbprint
  */
-async function resolveVerificationKey(
+async function verifyJWS<T>(
   jws: string,
-  providedKey?: jose.KeyLike | jose.JWK,
-): Promise<jose.KeyLike> {
-  if (providedKey) {
-    if ("kty" in providedKey) {
-      const key = await jose.importJWK(providedKey);
-      if (key instanceof Uint8Array) {
-        throw new Error("Symmetric keys are not supported for JWS verification");
-      }
-      return key;
-    }
-    return providedKey;
-  }
-
+  providedKey: jose.KeyLike | jose.JWK | undefined,
+  useHeaderJwk: boolean,
+): Promise<JWSVerificationResult<T>> {
   const header = extractJWSHeader(jws);
-  if (!header.kid) {
-    throw new Error("No public key provided and JWS header missing kid");
+  if (header.jwk !== undefined) assertPublicJWK(header.jwk);
+
+  const headerThumbprint = header.jwk ? await jose.calculateJwkThumbprint(header.jwk) : undefined;
+
+  let key: jose.KeyLike;
+  let keyThumbprint = "";
+  if (!providedKey && useHeaderJwk && header.jwk && headerThumbprint) {
+    key = await importAsymmetricJWK(header.jwk, header.alg);
+    keyThumbprint = headerThumbprint;
+  } else {
+    if (providedKey) {
+      key = "kty" in providedKey ? await importAsymmetricJWK(providedKey) : providedKey;
+    } else if (header.kid) {
+      key = await extractPublicKeyFromKid(header.kid);
+    } else {
+      throw new Error("No public key provided and JWS header missing kid");
+    }
+    if (headerThumbprint || useHeaderJwk) {
+      if ("extractable" in key && !key.extractable) {
+        throw new Error("publicKey must be extractable to compare it with the JWS header jwk");
+      }
+      keyThumbprint = await jose.calculateJwkThumbprint(await jose.exportJWK(key));
+    }
+    if (headerThumbprint && headerThumbprint !== keyThumbprint) {
+      throw new Error("JWS header jwk does not match the verification key");
+    }
   }
 
-  return extractPublicKeyFromKid(header.kid);
+  const { payload } = await jose.compactVerify(jws, key);
+  return { payload: JSON.parse(new TextDecoder().decode(payload)) as T, keyThumbprint };
+}
+
+/**
+ * Reject a JWK that carries private (`d`) or symmetric (`k`) key material
+ *
+ * @param jwk - The JWK to check
+ */
+function assertPublicJWK(jwk: jose.JWK): void {
+  if (typeof jwk !== "object" || jwk === null || Array.isArray(jwk)) {
+    throw new Error("jwk must be a JSON object");
+  }
+  if ("d" in jwk || "k" in jwk) {
+    throw new Error("jwk must not contain private or symmetric key material");
+  }
 }

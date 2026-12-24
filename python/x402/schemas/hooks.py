@@ -6,7 +6,7 @@ Shared hook types used by x402Client, x402ResourceServer, and x402Facilitator.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -109,7 +109,7 @@ class SkipHandlerResult:
 
 
 VerifiedPaymentCancellationReason = Literal[
-    "handler_threw", "handler_failed", "after_verify_aborted"
+    "handler_threw", "handler_failed", "after_verify_aborted", "settlement_preflight_failed"
 ]
 
 SettlePhase = Literal["before-handler", "after-handler", "cancel"]
@@ -122,6 +122,7 @@ class VerifiedPaymentCancelOptions:
     reason: VerifiedPaymentCancellationReason
     error: Any = None
     response_status: int | None = None
+    verify_result: VerifyResponse | None = None
 
 
 @dataclass
@@ -334,9 +335,11 @@ class SettleFailureContext(SettleContext):
 
     Attributes:
         error: The exception that caused the failure.
+        result: Structured failed SettleResponse when the facilitator returned ``success=False``.
     """
 
     error: Exception = None  # type: ignore[assignment]
+    result: SettleResponse | None = None
 
     def __post_init__(self) -> None:
         if self.error is None:
@@ -350,6 +353,7 @@ class VerifiedPaymentCanceledContext(SettleContext):
     reason: VerifiedPaymentCancellationReason = "handler_failed"  # type: ignore[assignment]
     error: Any = None
     response_status: int | None = None
+    verify_result: VerifyResponse | None = None
     settled_phases: tuple[SettlePhase, ...] = ()
 
     def __post_init__(self) -> None:
@@ -375,6 +379,14 @@ class CompletedSettlement:
 # ============================================================================
 
 
+class PaymentCreationCall:
+    """Identifies one ``create_payment_payload`` call.
+    Hooks of that call share this instance as ``context.call``.
+    """
+
+    __slots__ = ("__weakref__",)
+
+
 @dataclass
 class PaymentCreationContext:
     """Context for payment creation hooks.
@@ -382,10 +394,15 @@ class PaymentCreationContext:
     Attributes:
         payment_required: The 402 response from the server.
         selected_requirements: The selected payment requirements.
+        call: Identity of this ``create_payment_payload`` call, shared by its hooks.
+            Keyword-only; excluded from equality and ``repr``.
     """
 
     payment_required: PaymentRequired | PaymentRequiredV1
     selected_requirements: PaymentRequirements | PaymentRequirementsV1
+    call: PaymentCreationCall = field(
+        default_factory=PaymentCreationCall, kw_only=True, compare=False, repr=False
+    )
 
 
 @dataclass
@@ -409,9 +426,12 @@ class PaymentCreationFailureContext(PaymentCreationContext):
 
     Attributes:
         error: The exception that caused the failure.
+        payment_payload: The payment payload, set once scheme payload creation succeeded
+            and a later step (such as an after-payment-creation hook) failed.
     """
 
     error: Exception = None  # type: ignore[assignment]
+    payment_payload: PaymentPayload | None = None
 
     def __post_init__(self) -> None:
         if self.error is None:
@@ -432,6 +452,8 @@ class PaymentResponseContext:
     settle_response: SettleResponse | None = None
     payment_required: PaymentRequired | PaymentRequiredV1 | None = None
     error: Any = None
+    # Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP not ``is_error``).
+    delivered: bool | None = None
 
 
 @dataclass

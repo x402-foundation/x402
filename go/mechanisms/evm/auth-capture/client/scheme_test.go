@@ -60,13 +60,6 @@ func mockRequirements(extra map[string]interface{}) types.PaymentRequirements {
 	}
 }
 
-func TestAuthCaptureEvmScheme_Scheme(t *testing.T) {
-	scheme := NewAuthCaptureEvmScheme(&mockSigner{address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
-	if scheme.Scheme() != authcapture.SchemeAuthCapture {
-		t.Fatalf("scheme = %q", scheme.Scheme())
-	}
-}
-
 func TestCreatePaymentPayload_InvalidAuthCaptureEscrow(t *testing.T) {
 	scheme := NewAuthCaptureEvmScheme(&mockSigner{address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 	req := mockRequirements(map[string]interface{}{
@@ -87,6 +80,8 @@ func TestCreatePaymentPayload_V1_0EscrowPin(t *testing.T) {
 
 	result, err := scheme.CreatePaymentPayload(context.Background(), mockRequirements(map[string]interface{}{
 		"authCaptureEscrow": authcapture.AuthCaptureEscrowV1_0Address,
+		"captureDeadline":   float64(1700000000 + 86400),
+		"refundDeadline":    float64(1700000000 + 2*86400),
 	}), x402.PaymentPayloadContext{})
 	if err != nil {
 		t.Fatalf("err: %v", err)
@@ -105,7 +100,10 @@ func TestCreatePaymentPayload_EIP3009(t *testing.T) {
 	scheme := NewAuthCaptureEvmScheme(signer)
 	scheme.now = func() time.Time { return time.Unix(1700000000, 0) }
 
-	result, err := scheme.CreatePaymentPayload(context.Background(), mockRequirements(nil), x402.PaymentPayloadContext{})
+	result, err := scheme.CreatePaymentPayload(context.Background(), mockRequirements(map[string]interface{}{
+		"captureDeadline": float64(1700000000 + 86400),
+		"refundDeadline":  float64(1700000000 + 2*86400),
+	}), x402.PaymentPayloadContext{})
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -254,5 +252,65 @@ func TestCreatePaymentPayload_Permit2(t *testing.T) {
 	}
 	if signer.lastDomain.VerifyingContract != evm.PERMIT2Address {
 		t.Fatalf("verifyingContract = %q", signer.lastDomain.VerifyingContract)
+	}
+}
+
+func TestCreatePaymentPayload_MaxCaptureWindow(t *testing.T) {
+	const fakeNow = int64(1700000000)
+	const sevenDays = int64(7 * 24 * 60 * 60)
+	const uint48Max = float64(1<<48 - 1)
+
+	newScheme := func(config *AuthCaptureEvmSchemeConfig) (*AuthCaptureEvmScheme, *mockSigner) {
+		signer := &mockSigner{
+			address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			sig:     []byte{0xde, 0xad, 0xbe, 0xef},
+		}
+		scheme := NewAuthCaptureEvmSchemeWithConfig(signer, config)
+		scheme.now = func() time.Time { return time.Unix(fakeNow, 0) }
+		return scheme, signer
+	}
+	reqWithDeadline := func(deadline float64, extra map[string]interface{}) types.PaymentRequirements {
+		merged := map[string]interface{}{
+			"captureDeadline": deadline,
+			"refundDeadline":  deadline + 86400,
+		}
+		for k, v := range extra {
+			merged[k] = v
+		}
+		return mockRequirements(merged)
+	}
+
+	tests := []struct {
+		name      string
+		config    *AuthCaptureEvmSchemeConfig
+		deadline  float64
+		extra     map[string]interface{}
+		wantError string
+	}{
+		{name: "default accepts exactly 7 days", deadline: float64(fakeNow + sevenDays)},
+		{name: "default rejects 7 days plus one second", deadline: float64(fakeNow + sevenDays + 1), wantError: "maximum capture window of 604800s"},
+		{name: "default rejects uint48 max", deadline: uint48Max, wantError: "maximum capture window"},
+		{name: "default rejects uint48 max on permit2", deadline: uint48Max, extra: map[string]interface{}{"assetTransferMethod": "permit2"}, wantError: "maximum capture window"},
+		{name: "raised window accepts 30 days", config: &AuthCaptureEvmSchemeConfig{MaxCaptureWindowSeconds: 30 * 86400}, deadline: float64(fakeNow + 30*86400)},
+		{name: "lowered window rejects sooner", config: &AuthCaptureEvmSchemeConfig{MaxCaptureWindowSeconds: 3600}, deadline: float64(fakeNow + 3601), wantError: "maximum capture window of 3600s"},
+		{name: "zero config field selects default", config: &AuthCaptureEvmSchemeConfig{}, deadline: float64(fakeNow + sevenDays)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme, signer := newScheme(tc.config)
+			_, err := scheme.CreatePaymentPayload(context.Background(), reqWithDeadline(tc.deadline, tc.extra), x402.PaymentPayloadContext{})
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected %q error, got %v", tc.wantError, err)
+			}
+			if signer.lastPrimaryType != "" {
+				t.Fatalf("signer was invoked (%q) despite rejected capture window", signer.lastPrimaryType)
+			}
+		})
 	}
 }

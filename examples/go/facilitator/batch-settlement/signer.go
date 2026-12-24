@@ -101,11 +101,13 @@ func (s *facilitatorSvmSigner) ConfirmTransaction(
 		statuses, err := s.rpcClient.GetSignatureStatuses(ctx, true, signature)
 		if err == nil && statuses != nil && statuses.Value != nil && len(statuses.Value) > 0 {
 			if status := statuses.Value[0]; status != nil {
-				if status.Err != nil {
-					return fmt.Errorf("transaction %s failed onchain", signature)
-				}
+				// status.Err is already set at processed, where the block can still be dropped,
+				// so a failure is only final once the transaction is confirmed.
 				if status.ConfirmationStatus == rpc.ConfirmationStatusConfirmed ||
 					status.ConfirmationStatus == rpc.ConfirmationStatusFinalized {
+					if status.Err != nil {
+						return &svmmech.TransactionOnchainFailureError{Message: fmt.Sprintf("transaction %s failed onchain: %v", signature, status.Err)}
+					}
 					return nil
 				}
 			}
@@ -155,6 +157,10 @@ func (s *facilitatorSvmSigner) SimulateTransactionWithInnerInstructions(ctx cont
 
 func (s *facilitatorSvmSigner) GetConfirmedTransactionInnerInstructions(ctx context.Context, signature solana.Signature, _ string) ([]rpc.InnerInstruction, solana.PublicKeySlice, error) {
 	return svmmech.ConfirmedTransactionInnerInstructions(ctx, s.rpcClient, signature)
+}
+
+func (s *facilitatorSvmSigner) GetConfirmedTransaction(ctx context.Context, signature solana.Signature, _ string) (*svmmech.FacilitatorConfirmedTransaction, error) {
+	return svmmech.ConfirmedTransactionEvidence(ctx, s.rpcClient, signature)
 }
 
 func (s *facilitatorSvmSigner) GetTokenAccountBalance(ctx context.Context, tokenAccount solana.PublicKey, _ string) (uint64, bool, error) {

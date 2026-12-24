@@ -156,6 +156,44 @@ func TestSubmitChannelTransactionWrapsSimulationFailure(t *testing.T) {
 	assert.Equal(t, 0, signer.sends)
 }
 
+func TestSubmitChannelTransactionBuildsTheConfiguredFacilitatorVersion(t *testing.T) {
+	tests := []struct {
+		name    string
+		version int
+		want    solana.MessageVersion
+	}{
+		{"zero value is v0", 0, solana.MessageVersionV0},
+		{"explicit v0", FacilitatorTransactionVersion0, solana.MessageVersionV0},
+		{"explicit v1", FacilitatorTransactionVersion1, solana.MessageVersionV1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			feePayer := testKeypair(t).PublicKey()
+			signer := &recordingChannelSigner{sent: solana.Signature{4}}
+			_, err := SubmitChannelTransactionWithSigner(
+				t.Context(), signer, signer, feePayer, svm.SolanaDevnetCAIP2,
+				[]solana.Instruction{memoInstruction("settle")},
+				SubmitSettleOptions{FacilitatorTransactionVersion: test.version},
+			)
+			require.NoError(t, err)
+			require.Len(t, signer.sentTxs, 1)
+			assert.Equal(t, test.want, signer.sentTxs[0].Message.GetVersion())
+		})
+	}
+}
+
+func TestSubmitChannelTransactionRejectsAnUnsupportedFacilitatorVersion(t *testing.T) {
+	feePayer := testKeypair(t).PublicKey()
+	signer := &recordingChannelSigner{}
+	_, err := SubmitChannelTransactionWithSigner(
+		t.Context(), signer, signer, feePayer, svm.SolanaDevnetCAIP2,
+		[]solana.Instruction{memoInstruction("settle")},
+		SubmitSettleOptions{FacilitatorTransactionVersion: 2},
+	)
+	require.ErrorContains(t, err, "unsupported facilitator transaction version 2")
+	assert.Equal(t, 0, signer.sends)
+}
+
 type staticChannelRPC struct {
 	data  []byte
 	calls int
@@ -173,6 +211,7 @@ func (s *staticChannelRPC) GetAccountInfo(
 
 type recordingChannelSigner struct {
 	sent        solana.Signature
+	sentTxs     []*solana.Transaction
 	simErr      error
 	confirmErr  error
 	simulations int
@@ -193,8 +232,9 @@ func (s *recordingChannelSigner) SimulateTransaction(context.Context, *solana.Tr
 	return s.simErr
 }
 
-func (s *recordingChannelSigner) SendTransaction(context.Context, *solana.Transaction, string) (solana.Signature, error) {
+func (s *recordingChannelSigner) SendTransaction(_ context.Context, tx *solana.Transaction, _ string) (solana.Signature, error) {
 	s.sends++
+	s.sentTxs = append(s.sentTxs, tx)
 	return s.sent, nil
 }
 
@@ -218,4 +258,34 @@ func unsignedMemoTransaction(t *testing.T, feePayer solana.PublicKey) string {
 	tx.Message.SetVersion(solana.MessageVersionV0)
 	tx.Signatures = make([]solana.Signature, tx.Message.Header.NumRequiredSignatures)
 	return encodeTransaction(t, tx)
+}
+
+func TestAssertComputeUnitPriceWithinCap(t *testing.T) {
+	u := func(v uint64) *uint64 { return &v }
+	tests := []struct {
+		name    string
+		price   *uint64
+		cap     *uint64
+		wantErr bool
+	}{
+		{name: "unset price under the default", cap: u(svm.DefaultComputeUnitPriceMicrolamports)},
+		{name: "unset price with no cap"},
+		{name: "unset price is checked as the default", cap: u(0), wantErr: true},
+		{name: "price at the cap", price: u(2_000), cap: u(2_000)},
+		{name: "price above the cap", price: u(2_001), cap: u(2_000), wantErr: true},
+		{name: "zero price under any cap", price: u(0), cap: u(0)},
+		{name: "price at the spec ceiling with no cap", price: u(MaxComputeUnitPriceMicroLamports)},
+		{name: "price above the spec ceiling with no cap", price: u(MaxComputeUnitPriceMicroLamports + 1), wantErr: true},
+		{name: "a cap above the spec ceiling is clamped", price: u(MaxComputeUnitPriceMicroLamports + 1), cap: u(MaxComputeUnitPriceMicroLamports * 2), wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := AssertComputeUnitPriceWithinCap(test.price, test.cap)
+			if test.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }

@@ -7,6 +7,7 @@ import type {
   FacilitatorClient,
 } from "@x402/core/server";
 import {
+  checkIfBazaarNeeded,
   FacilitatorResponseError,
   x402ResourceServer,
   x402HTTPResourceServer,
@@ -19,10 +20,29 @@ import {
   setSettlementOverrides,
   withX402,
   withX402FromHTTPServer,
+  getVerifiedPayment,
   type SchemeRegistration,
+  type VerifiedPayment,
 } from "./index";
 
 import { createHttpServer } from "./utils";
+
+const bazaarValidation = vi.hoisted(() => ({
+  validate: vi.fn(),
+}));
+
+vi.mock("@x402/extensions/bazaar", async importOriginal => {
+  const actual = await importOriginal<typeof import("@x402/extensions/bazaar")>();
+  return {
+    bazaarResourceServerExtension: actual.bazaarResourceServerExtension,
+    validateBazaarRouteExtensions: (
+      ...args: Parameters<typeof actual.validateBazaarRouteExtensions>
+    ) => {
+      bazaarValidation.validate(...args);
+      actual.validateBazaarRouteExtensions(...args);
+    },
+  };
+});
 
 // Mock utils
 vi.mock("./utils", async () => {
@@ -88,28 +108,32 @@ vi.mock("@x402/core/server", async importOriginal => {
       return null;
     },
     SETTLEMENT_OVERRIDES_HEADER: "Settlement-Overrides",
-    x402ResourceServer: vi.fn().mockImplementation(() => ({
-      initialize: vi.fn().mockResolvedValue(undefined),
-      registerExtension: vi.fn(),
-      register: vi.fn(),
-      hasExtension: vi.fn().mockReturnValue(false),
-    })),
-    x402HTTPResourceServer: vi.fn().mockImplementation((server, routes) => ({
-      initialize: vi.fn().mockResolvedValue(undefined),
-      registerPaywallProvider: vi.fn(),
-      processHTTPRequest: (...args: unknown[]) => mockFunctions.processHTTPRequest(...args),
-      processSettlement: (...args: unknown[]) => mockFunctions.processSettlement(...args),
-      createCompletedSettlementHeaders: (...args: unknown[]) =>
-        mockFunctions.createCompletedSettlementHeaders(...args),
-      createFailurePathSettlementHeaders: (...args: unknown[]) =>
-        mockFunctions.createFailurePathSettlementHeaders(...args),
-      requiresPayment: (...args: unknown[]) => mockFunctions.requiresPayment(...args),
-      routes: routes || {},
-      server: server || {
-        hasExtension: vi.fn().mockReturnValue(false),
+    x402ResourceServer: vi.fn().mockImplementation(function () {
+      return {
+        initialize: vi.fn().mockResolvedValue(undefined),
         registerExtension: vi.fn(),
-      },
-    })),
+        register: vi.fn(),
+        hasExtension: vi.fn().mockReturnValue(false),
+      };
+    }),
+    x402HTTPResourceServer: vi.fn().mockImplementation(function (server, routes) {
+      return {
+        initialize: vi.fn().mockResolvedValue(undefined),
+        registerPaywallProvider: vi.fn(),
+        processHTTPRequest: (...args: unknown[]) => mockFunctions.processHTTPRequest(...args),
+        processSettlement: (...args: unknown[]) => mockFunctions.processSettlement(...args),
+        createCompletedSettlementHeaders: (...args: unknown[]) =>
+          mockFunctions.createCompletedSettlementHeaders(...args),
+        createFailurePathSettlementHeaders: (...args: unknown[]) =>
+          mockFunctions.createFailurePathSettlementHeaders(...args),
+        requiresPayment: (...args: unknown[]) => mockFunctions.requiresPayment(...args),
+        routes: routes || {},
+        server: server || {
+          hasExtension: vi.fn().mockReturnValue(false),
+          registerExtension: vi.fn(),
+        },
+      };
+    }),
     checkIfBazaarNeeded: vi.fn().mockReturnValue(false),
   };
 });
@@ -586,6 +610,31 @@ describe("paymentProxy", () => {
     expect(mockServer.registerPaywallProvider).toHaveBeenCalledWith(paywall);
     expect(response.status).toBe(200);
   });
+
+  it("paymentProxyFromHTTPServer registers the bazaar extension when it is missing", async () => {
+    vi.mocked(checkIfBazaarNeeded).mockReturnValueOnce(true);
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+
+    const proxy = paymentProxyFromHTTPServer(mockServer, undefined, undefined, false);
+    const response = await proxy(createMockRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockServer.processHTTPRequest).toHaveBeenCalled();
+    expect(mockServer.server.hasExtension).toHaveBeenCalledWith("bazaar");
+    expect(mockServer.server.registerExtension).toHaveBeenCalled();
+  });
+
+  it("paymentProxyFromHTTPServer does not re-register an existing bazaar extension", async () => {
+    vi.mocked(checkIfBazaarNeeded).mockReturnValueOnce(true);
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+    vi.mocked(mockServer.server.hasExtension).mockReturnValue(true);
+
+    const proxy = paymentProxyFromHTTPServer(mockServer, undefined, undefined, false);
+    const response = await proxy(createMockRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockServer.server.registerExtension).not.toHaveBeenCalled();
+  });
 });
 
 describe("withX402", () => {
@@ -645,6 +694,102 @@ describe("withX402", () => {
     expect(response.headers.get("X-Settlement")).toBe("complete");
   });
 
+  it.each([
+    { type: "no-payment-required" as const },
+    {
+      type: "payment-verified" as const,
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+    },
+  ])("passes the route context to the handler ($type)", async processResult => {
+    const mockServer = createMockHttpServer(processResult, { success: true, headers: {} });
+    setupMockCreateHttpServer(mockServer);
+    const handler = vi.fn<
+      (request: NextRequest, context: { params: Promise<{ id: string }> }) => Promise<NextResponse>
+    >(async () => NextResponse.json({}));
+    const request = createMockRequest();
+    const context = { params: Promise.resolve({ id: "42" }) };
+
+    const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
+    const routeExport: (
+      request: NextRequest,
+      context: { params: Promise<{ id: string }> },
+    ) => Promise<NextResponse> = wrappedHandler;
+    await routeExport(request, context);
+
+    expect(handler).toHaveBeenCalledWith(request, context);
+  });
+
+  it("accepts route context when the response type is explicit", async () => {
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+    setupMockCreateHttpServer(mockServer);
+    const handler = vi.fn<
+      (
+        request: NextRequest,
+        context: { params: Promise<{ id: string }> },
+      ) => Promise<NextResponse<{ id: string }>>
+    >(async (_request, { params }) => NextResponse.json({ id: (await params).id }));
+    const request = createMockRequest();
+    const context = { params: Promise.resolve({ id: "42" }) };
+    const wrappedHandler = withX402<{ id: string }>(
+      handler,
+      mockRouteConfig,
+      {} as unknown as x402ResourceServer,
+    );
+    const routeExport: (
+      request: NextRequest,
+      context: { params: Promise<{ id: string }> },
+    ) => Promise<NextResponse<{ id: string }>> = wrappedHandler;
+
+    const response = await routeExport(request, context);
+
+    expect(handler).toHaveBeenCalledWith(request, context);
+    expect(await response.json()).toEqual({ id: "42" });
+  });
+
+  it("exposes the verified payment to the wrapped handler", async () => {
+    const mockServer = createMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+        payer: "0xpayer",
+      },
+      { success: true, headers: {} },
+    );
+    setupMockCreateHttpServer(mockServer);
+    let seen: VerifiedPayment | undefined;
+    const handler = vi.fn(async (request: NextRequest) => {
+      seen = getVerifiedPayment(request);
+      return NextResponse.json({ data: "protected" });
+    });
+
+    const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
+    await wrappedHandler(createMockRequest());
+
+    expect(seen).toEqual({
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+      payer: "0xpayer",
+    });
+  });
+
+  it("does not expose a payment when none is required", async () => {
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+    setupMockCreateHttpServer(mockServer);
+    let seen: VerifiedPayment | undefined;
+    const handler = vi.fn(async (request: NextRequest) => {
+      seen = getVerifiedPayment(request);
+      return NextResponse.json({ data: "free" });
+    });
+
+    const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
+    await wrappedHandler(createMockRequest());
+
+    expect(handler).toHaveBeenCalled();
+    expect(seen).toBeUndefined();
+  });
+
   it("skips settlement when handler returns >= 400", async () => {
     const mockServer = createMockHttpServer({
       type: "payment-verified",
@@ -673,6 +818,40 @@ describe("withX402", () => {
         responseStatus: 400,
       }),
     );
+  });
+
+  it.each([204, 205, 304])("preserves a settled null-body %i response", async status => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const mockServer = createMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+        cancellationDispatcher: { cancel } as PaymentVerifiedResult["cancellationDispatcher"],
+      },
+      { success: true, headers: { "PAYMENT-RESPONSE": "settled" } },
+    );
+    const original = new NextResponse(null, {
+      status,
+      headers: { "X-Handler": "preserved", "Cache-Control": "max-age=60" },
+    });
+    setSettlementOverrides(original, { amount: "500" });
+    const handler = vi.fn().mockResolvedValue(original);
+    const wrappedHandler = withX402FromHTTPServer(handler, mockServer, undefined, undefined, false);
+
+    const response = await wrappedHandler(createMockRequest());
+
+    expect(response.status).toBe(status);
+    expect(response.body).toBeNull();
+    expect(response.headers.get("PAYMENT-RESPONSE")).toBe("settled");
+    expect(response.headers.get("X-Handler")).toBe("preserved");
+    expect(response.headers.get("Cache-Control")).toBe("max-age=60, private");
+    expect(response.headers.has("Settlement-Overrides")).toBe(false);
+    expect(mockServer.processSettlement).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockServer.processSettlement).mock.calls[0][3]?.responseBody).toEqual(
+      Buffer.alloc(0),
+    );
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it("echoes before-handler PAYMENT-RESPONSE when handler throws", async () => {
@@ -1035,6 +1214,34 @@ describe("withX402", () => {
     expect(handler).toHaveBeenCalled();
     expect(response.status).toBe(200);
   });
+
+  it("withX402FromHTTPServer accepts route context when the response type is explicit", async () => {
+    const mockServer = createMockHttpServer({ type: "no-payment-required" });
+    const handler = vi.fn<
+      (
+        request: NextRequest,
+        context: { params: Promise<{ id: string }> },
+      ) => Promise<NextResponse<{ id: string }>>
+    >(async (_request, { params }) => NextResponse.json({ id: (await params).id }));
+    const wrappedHandler = withX402FromHTTPServer<{ id: string }>(
+      handler,
+      mockServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const routeExport: (
+      request: NextRequest,
+      context: { params: Promise<{ id: string }> },
+    ) => Promise<NextResponse<{ id: string }>> = wrappedHandler;
+    const request = createMockRequest();
+    const context = { params: Promise.resolve({ id: "42" }) };
+
+    const response = await routeExport(request, context);
+
+    expect(handler).toHaveBeenCalledWith(request, context);
+    expect(await response.json()).toEqual({ id: "42" });
+  });
 });
 
 describe("paymentProxyFromConfig", () => {
@@ -1086,5 +1293,48 @@ describe("paymentProxyFromConfig", () => {
     paymentProxyFromConfig(mockRoutes, undefined, undefined, paywallConfig, paywall, false);
 
     expect(x402HTTPResourceServer).toHaveBeenCalledWith(expect.anything(), mockRoutes);
+  });
+});
+
+describe("bazaar startup validation", () => {
+  const malformedWarning = 'Route "GET /paid" declares a bazaar extension but it is malformed';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(checkIfBazaarNeeded).mockReturnValue(false);
+  });
+
+  it("always validates bazaar routes", async () => {
+    vi.mocked(checkIfBazaarNeeded).mockReturnValue(true);
+    const httpServer = createMockHttpServer({ type: "no-payment-required" });
+    vi.mocked(httpServer.server.hasExtension).mockReturnValue(true);
+    const proxy = paymentProxyFromHTTPServer(httpServer, undefined, undefined, false);
+
+    await proxy(createMockRequest());
+
+    expect(bazaarValidation.validate).toHaveBeenCalledWith(httpServer.routes);
+  });
+
+  it("warns when a bazaar route is malformed", async () => {
+    vi.mocked(checkIfBazaarNeeded).mockReturnValue(true);
+    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const httpServer = createMockHttpServer({ type: "no-payment-required" });
+    httpServer.routes = {
+      "GET /paid": {
+        accepts: { scheme: "exact", payTo: "0x123", price: "$0.01", network: "eip155:84532" },
+        extensions: { bazaar: "not-an-object" },
+      },
+    } as unknown as typeof httpServer.routes;
+    vi.mocked(httpServer.server.hasExtension).mockReturnValue(true);
+    const proxy = paymentProxyFromHTTPServer(httpServer, undefined, undefined, false);
+
+    try {
+      await proxy(createMockRequest());
+      expect(consoleWarn).toHaveBeenCalledWith(
+        `x402: ${malformedWarning} (expected an object with "info" and "schema" fields)`,
+      );
+    } finally {
+      consoleWarn.mockRestore();
+    }
   });
 });
