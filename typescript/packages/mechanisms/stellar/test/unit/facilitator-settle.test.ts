@@ -276,7 +276,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       });
     });
 
-    it("should return error when transaction confirmation times out", async () => {
+    it("should report settlement_pending when confirmation polling times out", async () => {
       vi.mocked(mockServer.sendTransaction).mockResolvedValue({
         status: "PENDING",
         hash: "test-tx-hash-123",
@@ -292,10 +292,31 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
 
       expect(result).toEqual({
         success: false,
-        errorReason: "settle_exact_stellar_transaction_failed",
+        errorReason: "settlement_pending",
         payer: CLIENT_PUBLIC,
         network: STELLAR_TESTNET_CAIP2,
         transaction: "test-tx-hash-123",
+      });
+    });
+
+    it("should report settlement_pending when every poll attempt errors until the budget runs out", async () => {
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-456",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockRejectedValue(new Error("RPC unavailable"));
+
+      const result = await facilitator.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settlement_pending",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "test-tx-hash-456",
       });
     });
 

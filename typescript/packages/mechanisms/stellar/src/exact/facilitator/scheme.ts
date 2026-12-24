@@ -12,6 +12,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { Api } from "@stellar/stellar-sdk/rpc";
 import { STELLAR_WILDCARD_CAIP2 } from "../../constants";
+import { ErrSettlementPending } from "../../errors";
 import { gatherAuthEntrySignatureStatus, getAddressCredentials } from "../../shared";
 import { ExactStellarPayloadV2 } from "../../types";
 import {
@@ -376,12 +377,22 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       const maxPollAttempts = requirements.maxTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
       const confirmResult = await this.pollForTransaction(server, txHash, maxPollAttempts);
 
-      if (!confirmResult.success) {
+      if (confirmResult.status === "failed") {
         return {
           success: false,
           network: payload.accepted.network,
           transaction: txHash,
           errorReason: "settle_exact_stellar_transaction_failed",
+          payer,
+        };
+      }
+
+      if (confirmResult.status === "pending") {
+        return {
+          success: false,
+          network: payload.accepted.network,
+          transaction: txHash,
+          errorReason: ErrSettlementPending,
           payer,
         };
       }
@@ -598,22 +609,23 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @param txHash - Transaction hash to poll for
    * @param maxPollAttempts - Maximum number of polling attempts (default: 15)
    * @param delayMs - Delay between attempts in milliseconds (default: 1000)
-   * @returns Result with success status
+   * @returns Confirmation status: "success", "failed" when the ledger reports FAILED, or
+   *   "pending" when the poll budget ran out before a final status was observed
    */
   private async pollForTransaction(
     server: rpc.Server,
     txHash: string,
     maxPollAttempts = 15,
     delayMs = 1000,
-  ): Promise<{ success: boolean }> {
+  ): Promise<{ status: "success" | "failed" | "pending" }> {
     for (let i = 0; i < maxPollAttempts; i++) {
       try {
         const txResult = await server.getTransaction(txHash);
 
         if (txResult.status === "SUCCESS") {
-          return { success: true };
+          return { status: "success" };
         } else if (txResult.status === "FAILED") {
-          return { success: false };
+          return { status: "failed" };
         }
 
         // Transaction still pending, wait and retry
@@ -626,8 +638,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       }
     }
 
-    // Timeout
-    return { success: false };
+    // Timeout: the transaction may still be included in a later ledger
+    return { status: "pending" };
   }
 
   /**
