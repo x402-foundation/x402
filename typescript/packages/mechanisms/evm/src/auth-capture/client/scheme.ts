@@ -101,16 +101,20 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
 
     const extra = requirements.extra as unknown as AuthCaptureExtra;
 
-    // Validate required EIP-712 token-domain parameters
-    if (!extra.name) {
-      throw new Error(
-        `EIP-712 domain parameter 'name' is required in payment requirements for asset ${requirements.asset}`,
-      );
-    }
-    if (!extra.version) {
-      throw new Error(
-        `EIP-712 domain parameter 'version' is required in payment requirements for asset ${requirements.asset}`,
-      );
+    const assetTransferMethod = extra.assetTransferMethod ?? "eip3009";
+
+    // Only the EIP-3009 signature is bound to the token's EIP-712 domain.
+    if (assetTransferMethod !== "permit2") {
+      if (!extra.name) {
+        throw new Error(
+          `EIP-712 domain parameter 'name' is required in payment requirements for asset ${requirements.asset}`,
+        );
+      }
+      if (!extra.version) {
+        throw new Error(
+          `EIP-712 domain parameter 'version' is required in payment requirements for asset ${requirements.asset}`,
+        );
+      }
     }
     if (!extra.captureAuthorizer) {
       throw new Error(`'captureAuthorizer' is required in payment requirements extra`);
@@ -152,7 +156,6 @@ export class AuthCaptureEvmScheme implements SchemeNetworkClient {
     }
     const maxAmount = requirements.amount;
     const preApprovalExpiry = nowSeconds + requirements.maxTimeoutSeconds;
-    const assetTransferMethod = extra.assetTransferMethod ?? "eip3009";
 
     const bindOn = isSaltBindingOn(extra);
     const saltNonce = generateSalt();

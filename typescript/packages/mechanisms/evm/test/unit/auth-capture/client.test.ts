@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { recoverTypedDataAddress } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { AuthCaptureEvmScheme } from "../../../src/auth-capture/client/index";
 import {
   EIP3009_TOKEN_COLLECTOR_ADDRESS,
   PERMIT2_TOKEN_COLLECTOR_ADDRESS,
+  PERMIT2_TRANSFER_FROM_TYPES,
 } from "../../../src/auth-capture/constants";
 import { PERMIT2_ADDRESS } from "../../../src/constants";
 import { isEip3009Payload, isPermit2Payload } from "../../../src/auth-capture/types";
@@ -405,6 +408,37 @@ describe("AuthCaptureEvmScheme", () => {
       expect(args.domain.chainId).toBe(84532);
       // Critical: verifyingContract is the canonical Permit2, NOT the token, NOT the collector
       expect(args.domain.verifyingContract).toBe(PERMIT2_ADDRESS);
+    });
+
+    it("should sign without the token's EIP-712 name and version", async () => {
+      const account = privateKeyToAccount(generatePrivateKey());
+      const result = await new AuthCaptureEvmScheme(account).createPaymentPayload(2, {
+        ...mockRequirements,
+        extra: {
+          ...mockRequirements.extra,
+          assetTransferMethod: "permit2" as const,
+          name: undefined,
+          version: undefined,
+        },
+      });
+
+      const { permit2Authorization, signature } = result.payload as unknown as Permit2Payload;
+      const signer = await recoverTypedDataAddress({
+        domain: { name: "Permit2", chainId: 84532, verifyingContract: PERMIT2_ADDRESS },
+        types: PERMIT2_TRANSFER_FROM_TYPES,
+        primaryType: "PermitTransferFrom",
+        message: {
+          permitted: {
+            token: mockRequirements.asset as `0x${string}`,
+            amount: BigInt(mockRequirements.amount),
+          },
+          spender: PERMIT2_TOKEN_COLLECTOR_ADDRESS,
+          nonce: BigInt(permit2Authorization.nonce),
+          deadline: BigInt(permit2Authorization.deadline),
+        },
+        signature,
+      });
+      expect(signer).toBe(account.address);
     });
   });
 });

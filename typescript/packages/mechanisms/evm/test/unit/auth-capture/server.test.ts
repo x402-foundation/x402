@@ -1272,6 +1272,21 @@ describe("AuthCaptureEvmScheme", () => {
       await expect(lifecycle.capture(hash)).rejects.toThrow(/no authorized payment/);
     });
 
+    it("should capture a stored Permit2 payment that has no token name and version", async () => {
+      const storage = new InMemoryAuthorizedPaymentStorage();
+      const record = sampleRecord({
+        assetTransferMethod: "permit2",
+        name: undefined,
+        version: undefined,
+      });
+      await storage.update(hash, () => record);
+      const { lifecycle, settle } = lifecycleScheme(storage);
+
+      await lifecycle.capture(hash, { amount: "500000" });
+
+      expect(settle).toHaveBeenCalledOnce();
+    });
+
     it("should send unsigned lifecycle payloads when the authorizer is delegated to the facilitator", async () => {
       const storage = new InMemoryAuthorizedPaymentStorage();
       await storage.update(hash, () => sampleRecord());

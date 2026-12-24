@@ -1023,6 +1023,17 @@ describe("AuthCaptureEvmScheme", () => {
       expect(result.invalidReason).toBe("invalid_auth_capture_evm_payload_method_mismatch");
     });
 
+    it("should accept Permit2 requirements without the token's EIP-712 name and version", async () => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+      const payload = buildPermit2Payload();
+      const accepted = {
+        ...payload.accepted,
+        extra: { ...payload.accepted.extra, name: undefined, version: undefined },
+      };
+      const result = await scheme.verify({ ...payload, accepted }, accepted);
+      expect(result).toMatchObject({ isValid: true, payer: PAYER });
+    });
+
     it("should reject when EIP-3009 payload.to is not the canonical collector", async () => {
       const scheme = new AuthCaptureEvmScheme(mockSigner);
       const payload = buildEip3009Payload();

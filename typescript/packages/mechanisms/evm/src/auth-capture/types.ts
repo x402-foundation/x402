@@ -112,8 +112,9 @@ export interface AuthCaptureExtra {
   feeRecipient: `0x${string}`;
   minFeeBps: number;
   maxFeeBps: number;
-  name: string;
-  version: string;
+  /** EIP-712 token domain; required unless `assetTransferMethod` is `"permit2"`. */
+  name?: string;
+  version?: string;
   authCaptureEscrow?: `0x${string}`;
   paymentFlow?: AuthCapturePaymentFlow;
   captureMode?: AuthCaptureCaptureMode;
@@ -244,8 +245,9 @@ export function isAuthCaptureExtra(value: unknown): value is AuthCaptureExtra {
     typeof v.feeRecipient === "string" &&
     typeof v.minFeeBps === "number" &&
     typeof v.maxFeeBps === "number" &&
-    typeof v.name === "string" &&
-    typeof v.version === "string"
+    // Only the EIP-3009 signature is bound to the token's EIP-712 domain.
+    (v.assetTransferMethod === "permit2" ||
+      (typeof v.name === "string" && typeof v.version === "string"))
   );
 }
 

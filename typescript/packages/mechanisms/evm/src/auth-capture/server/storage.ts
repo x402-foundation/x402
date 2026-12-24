@@ -48,8 +48,8 @@ export interface AuthorizedPayment {
   refundableAmount: string;
   collectTransaction: string;
   createdAt: number;
-  name: string;
-  version: string;
+  name?: string;
+  version?: string;
   paymentFlow: AuthCapturePaymentFlow;
   operatorType: Exclude<AuthCaptureOperatorType, "policy">;
   assetTransferMethod: AssetTransferMethod;
