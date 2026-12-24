@@ -193,9 +193,9 @@ Across all top-level instructions and the full CPI trace, **exactly one** transf
 
 Path 2 verifies this using the CPI trace. Path 1 enforces the top-level transfer shape statically; when an operator configures extension tuples (§3.1.1), ensuring their CPI effects preserve this invariant is delegated to that operator's vetting, not checked by Path 1 simulation.
 
-A matching transfer MAY exceed `PaymentRequirements.amount` (overpayment is tolerated to accommodate smart wallets with internal fee rounding); it MUST NOT be less.
+A matching transfer MUST NOT be less than `PaymentRequirements.amount`. On Path 2 (§3.2) it MAY exceed that amount (overpayment is tolerated to accommodate smart wallets with internal fee rounding); on Path 1 (§3.1) it MUST equal it.
 
-When `extra.splits` is present, this rule applies **per payment leg**: exactly one matching transfer per leg, matched to a distinct instruction (§5.3). Only the primary leg tolerates overpayment; split legs MUST match their declared amount exactly.
+When `extra.splits` is present, this rule applies **per payment leg**: exactly one matching transfer per leg, matched to a distinct instruction (§5.3). Only the primary leg tolerates overpayment, and only on Path 2; split legs MUST match their declared amount exactly.
 
 ---
 
