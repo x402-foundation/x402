@@ -7,6 +7,14 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
+from web3.exceptions import (
+    BadFunctionCallOutput,
+    ContractCustomError,
+    ContractLogicError,
+    ContractPanicError,
+    Web3RPCError,
+)
 
 from x402.extensions.eip2612_gas_sponsoring import EIP2612_GAS_SPONSORING_KEY
 from x402.mechanisms.evm.asset_cache import reset_asset_contract_cache
@@ -19,6 +27,7 @@ from x402.mechanisms.evm.constants import (
     ERR_PERMIT2_ALLOWANCE_REQUIRED,
     ERR_PERMIT2_AMOUNT_MISMATCH,
     ERR_PERMIT2_DEADLINE_EXPIRED,
+    ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
     ERR_PERMIT2_INVALID_SIGNATURE,
     ERR_PERMIT2_INVALID_SPENDER,
     ERR_PERMIT2_NOT_YET_VALID,
@@ -237,6 +246,38 @@ class _CountingAssetCodeSigner(MockFacilitatorSigner):
     def get_code(self, address: str) -> bytes:
         if address.lower() == TOKEN_ADDRESS.lower():
             self.asset_get_code_calls += 1
+        return super().get_code(address)
+
+
+class _PayerCodeFailingSigner(MockFacilitatorSigner):
+    """Fails get_code for the payer, the way an overloaded RPC node fails a single call."""
+
+    def get_code(self, address: str) -> bytes:
+        if address.lower() == PAYER.lower():
+            raise ConnectionError("HTTP request failed. Status: 503")
+        return super().get_code(address)
+
+
+class _ContractPayerSigner(MockFacilitatorSigner):
+    """Payer is a deployed contract whose isValidSignature call raises ``is_valid_signature_error``.
+
+    Also counts get_code calls for the payer.
+    """
+
+    def __init__(self, *args, is_valid_signature_error: Exception | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._is_valid_signature_error = is_valid_signature_error
+        self.payer_get_code_calls = 0
+
+    def read_contract(self, address: str, abi: list[dict], function_name: str, *args) -> Any:
+        if function_name == "isValidSignature" and self._is_valid_signature_error:
+            raise self._is_valid_signature_error
+        return super().read_contract(address, abi, function_name, *args)
+
+    def get_code(self, address: str) -> bytes:
+        if address.lower() == PAYER.lower():
+            self.payer_get_code_calls += 1
+            return b"\x60"
         return super().get_code(address)
 
 
@@ -464,6 +505,55 @@ class TestVerifyPermit2:
             result = self._verify(facilitator)
         assert result.is_valid is False
         assert result.invalid_reason == ERR_INSUFFICIENT_BALANCE
+
+    def test_verify_reports_failed_payer_code_lookup(self):
+        # A failed payer code lookup decided nothing about the signature
+        facilitator = ExactEvmFacilitatorScheme(_PayerCodeFailingSigner())
+        result = self._verify(facilitator)
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
+        assert result.invalid_message == "payer signature lookup failed"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionError("HTTP request failed. Status: 503"),
+            requests.exceptions.HTTPError("429 Client Error: Too Many Requests"),
+            requests.exceptions.HTTPError("502 Server Error: upstream said execution reverted"),
+            Web3RPCError("{'code': -32005, 'message': 'rate limit exceeded'}"),
+        ],
+    )
+    def test_verify_reports_unavailable_is_valid_signature_call(self, error):
+        # An isValidSignature call that gets no contract answer is an RPC failure, whatever its text
+        signer = _ContractPayerSigner(is_valid_signature_error=error)
+        result = self._verify(ExactEvmFacilitatorScheme(signer))
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
+        assert result.invalid_message == "payer signature lookup failed"
+        assert signer.payer_get_code_calls == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            Exception("execution reverted"),
+            # The exceptions web3 raises when the wallet answers; only the first mentions a revert
+            ContractLogicError("execution reverted: bad signature", data="0x08c379a0"),
+            ContractCustomError("0x8baa579f", data="0x8baa579f"),
+            ContractPanicError(
+                "Panic error 0x01: Assert evaluates to false.",
+                data="0x4e487b71" + "00" * 31 + "01",
+            ),
+            BadFunctionCallOutput(
+                "Could not transact with/call contract function, is contract deployed "
+                "correctly and chain synced?"
+            ),
+        ],
+    )
+    def test_verify_rejects_contract_answer_from_is_valid_signature(self, error):
+        signer = _ContractPayerSigner(is_valid_signature_error=error)
+        result = self._verify(ExactEvmFacilitatorScheme(signer))
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_INVALID_SIGNATURE
 
     def test_verify_rejects_eoa_asset(self):
         # Asset address with no bytecode must be rejected after signature work.

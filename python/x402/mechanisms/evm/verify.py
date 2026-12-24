@@ -4,6 +4,7 @@ try:
     from eth_account.messages import encode_typed_data as _encode_typed_data
     from eth_keys import keys
     from eth_utils import keccak
+    from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 except ImportError as e:
     raise ImportError(
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
@@ -15,6 +16,32 @@ from .constants import EIP1271_MAGIC_VALUE, IS_VALID_SIGNATURE_ABI
 from .erc6492 import has_deployment_info, parse_erc6492_signature
 from .signer import FacilitatorEvmSigner
 from .types import ERC6492SignatureData, TypedDataDomain, TypedDataField
+from .utils import is_contract_revert
+
+
+class SignatureCheckUnavailableError(Exception):
+    """An RPC call a signature check needed failed, so nothing was decided about the signature."""
+
+
+def _is_contract_rejection(error: Exception) -> bool:
+    """Report whether a failed ``isValidSignature`` call is the wallet answering, not a failed read.
+
+    web3 raises ``ContractLogicError`` for a revert, including its ``ContractCustomError`` and
+    ``ContractPanicError`` subclasses, whose text carries no "revert", and
+    ``BadFunctionCallOutput`` for an empty return. Any other web3 error and any transport error
+    is a failed read. For a signer that raises plain exceptions, the revert text decides.
+
+    Args:
+        error: The exception raised by the ``isValidSignature`` call.
+
+    Returns:
+        True if the wallet rejected the signature, False if the call did not get an answer.
+    """
+    if isinstance(error, ContractLogicError | BadFunctionCallOutput):
+        return True
+    if isinstance(error, Web3Exception | OSError):
+        return False
+    return is_contract_revert(error)
 
 
 def verify_eoa_signature(
@@ -72,6 +99,7 @@ def verify_eip1271_signature(
     wallet: str,
     hash: bytes,
     signature: bytes,
+    raise_unavailable: bool = False,
 ) -> bool:
     """Verify EIP-1271 smart contract wallet signature.
 
@@ -82,6 +110,8 @@ def verify_eip1271_signature(
         wallet: Smart wallet address.
         hash: 32-byte message hash.
         signature: Signature bytes (format is wallet-specific).
+        raise_unavailable: Raise SignatureCheckUnavailableError when the call fails without a
+            contract answer (transport, timeout) instead of returning False.
 
     Returns:
         True if contract returns magic value 0x1626ba7e.
@@ -103,7 +133,9 @@ def verify_eip1271_signature(
             return result_bytes[:4] == EIP1271_MAGIC_VALUE
 
         return False
-    except Exception:
+    except Exception as e:
+        if raise_unavailable and not _is_contract_rejection(e):
+            raise SignatureCheckUnavailableError(str(e)) from e
         return False
 
 
@@ -252,6 +284,8 @@ def verify_typed_data_strict(
     primary_type: str,
     message: dict[str, Any],
     signature: bytes,
+    code: bytes | None = None,
+    raise_unavailable: bool = False,
     *,
     eoa_signature_check: Callable[[bytes], bool] | None = None,
 ) -> bool:
@@ -271,6 +305,9 @@ def verify_typed_data_strict(
         primary_type: Primary type name.
         message: Message data.
         signature: Signature bytes.
+        code: Bytecode already fetched for ``address``; when given, no ``eth_getCode`` is issued.
+        raise_unavailable: Raise SignatureCheckUnavailableError when an EIP-1271 call fails
+            without a contract answer, instead of returning False.
         eoa_signature_check: Optional signature-form check for the ECDSA branch.
 
     Returns:
@@ -281,7 +318,8 @@ def verify_typed_data_strict(
     except Exception:
         return False
 
-    code = signer.get_code(address)
+    if code is None:
+        code = signer.get_code(address)
     if not code:
         if eoa_signature_check is not None and not eoa_signature_check(signature):
             return False
@@ -293,4 +331,6 @@ def verify_typed_data_strict(
         except ValueError:
             return False
     # Has code (contract or ERC-7702 delegation): strict EIP-1271, no ECDSA fallback
-    return verify_eip1271_signature(signer, address, digest, signature)
+    return verify_eip1271_signature(
+        signer, address, digest, signature, raise_unavailable=raise_unavailable
+    )
