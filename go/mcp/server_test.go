@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1765,6 +1766,7 @@ func TestPaymentWrapper_AfterSettleAbortAttachesReceipt(t *testing.T) {
 		settleFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error) {
 			return &x402.SettleResponse{
 				Success: true, Transaction: "0xdeposit", Amount: "1000", Network: "x402:cash", Payer: "p",
+				ExtensionResponses: map[string]interface{}{"bazaar": map[string]interface{}{"status": "success"}},
 			}, nil
 		},
 	}
@@ -1805,6 +1807,9 @@ func TestPaymentWrapper_AfterSettleAbortAttachesReceipt(t *testing.T) {
 	resp, ok := result.Meta[MCP_PAYMENT_RESPONSE_META_KEY].(*x402.SettleResponse)
 	if !ok || resp == nil || resp.Success || resp.Transaction != "0xdeposit" || resp.ErrorReason != "voucher_store_unavailable" {
 		t.Fatalf("expected aborted receipt with transaction in meta, got %#v", result.Meta[MCP_PAYMENT_RESPONSE_META_KEY])
+	}
+	if resp.ExtensionResponses != nil {
+		t.Fatalf("receipt leaked extensionResponses: %#v", resp.ExtensionResponses)
 	}
 }
 
@@ -2200,5 +2205,208 @@ func TestPaymentWrapper_PaymentRequiredDoesNotMutateConfigAccepts(t *testing.T) 
 	}
 	if verifyCalls != 1 {
 		t.Fatalf("expected facilitator verify on retry, got %d", verifyCalls)
+	}
+}
+
+// mockUpfrontScheme settles before the handler, matching the upfront payment flow.
+type mockUpfrontScheme struct {
+	mockSchemeNetworkServer
+}
+
+func (m *mockUpfrontScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
+	upfront := x402.PaymentFlowConfig{
+		Supported: []x402.PaymentFlowName{x402.PaymentFlowUpfront},
+		Default:   x402.PaymentFlowUpfront,
+	}
+	return map[string]x402.PaymentFlowConfig{
+		x402.SDKDefaultAssetTransferMethod: upfront,
+	}
+}
+
+func TestPaymentWrapper_KeepsExtensionResponsesOutOfReceipts(t *testing.T) {
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Accepted:    types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		Payload:     map[string]interface{}{"signature": "~test-payer"},
+	}
+	accepts := []types.PaymentRequirements{
+		{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+	}
+	extensionResponses := map[string]interface{}{"bazaar": map[string]interface{}{"status": "success"}}
+	extensions := map[string]interface{}{"example": map[string]interface{}{"id": "123"}}
+
+	for _, flow := range []string{"authorization", "upfront"} {
+		t.Run(flow, func(t *testing.T) {
+			mockFacilitator := &mockFacilitatorClient{
+				settleFunc: func(context.Context, []byte, []byte) (*x402.SettleResponse, error) {
+					return &x402.SettleResponse{
+						Success:            true,
+						Transaction:        "tx123",
+						Network:            "x402:cash",
+						Payer:              "test-payer",
+						Extensions:         extensions,
+						ExtensionResponses: extensionResponses,
+					}, nil
+				},
+			}
+			var scheme x402.SchemeNetworkServer = &mockSchemeNetworkServer{scheme: "cash"}
+			if flow == "upfront" {
+				scheme = &mockUpfrontScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "cash"}}
+			}
+			server := x402.Newx402ResourceServer(
+				x402.WithFacilitatorClient(mockFacilitator),
+				x402.WithSchemeServer("x402:cash", scheme),
+			)
+			ctx := context.Background()
+			if err := server.Initialize(ctx); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+
+			var hooked x402.SettleResponse
+			var settlementHook AfterSettlementHook = func(context SettlementContext) error {
+				hooked = context.Settlement
+				return nil
+			}
+			wrapper := NewPaymentWrapper(server, PaymentWrapperConfig{
+				Accepts: accepts,
+				Hooks:   &PaymentWrapperHooks{OnAfterSettlement: &settlementHook},
+			})
+			wrapped := wrapper.Wrap(func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "success"}}}, nil
+			})
+
+			result, err := wrapped(ctx, makeCallToolRequest(nil, mcp.Meta{MCP_PAYMENT_META_KEY: payload}))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.IsError {
+				t.Fatal("expected success result")
+			}
+			resp, ok := result.Meta[MCP_PAYMENT_RESPONSE_META_KEY].(*x402.SettleResponse)
+			if !ok || resp == nil {
+				t.Fatalf("expected payment response in meta, got %#v", result.Meta[MCP_PAYMENT_RESPONSE_META_KEY])
+			}
+			if resp.ExtensionResponses != nil {
+				t.Fatalf("receipt leaked extensionResponses: %#v", resp.ExtensionResponses)
+			}
+			if !reflect.DeepEqual(resp.Extensions, extensions) {
+				t.Fatalf("expected buyer-facing extensions %#v, got %#v", extensions, resp.Extensions)
+			}
+			if !reflect.DeepEqual(hooked.ExtensionResponses, extensionResponses) {
+				t.Fatalf("expected hook to see extensionResponses %#v, got %#v", extensionResponses, hooked.ExtensionResponses)
+			}
+			if !reflect.DeepEqual(hooked.Extensions, extensions) {
+				t.Fatalf("expected hook to see extensions %#v, got %#v", extensions, hooked.Extensions)
+			}
+		})
+	}
+}
+
+func TestPaymentWrapper_UpfrontHandlerErrorOmitsExtensionResponses(t *testing.T) {
+	mockFacilitator := &mockFacilitatorClient{
+		settleFunc: func(context.Context, []byte, []byte) (*x402.SettleResponse, error) {
+			return &x402.SettleResponse{
+				Success:            true,
+				Transaction:        "0xdeposit",
+				Amount:             "1000",
+				Network:            "x402:cash",
+				Payer:              "p",
+				ExtensionResponses: map[string]interface{}{"bazaar": map[string]interface{}{"status": "success"}},
+			}, nil
+		},
+	}
+	scheme := &mockUpfrontScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "cash"}}
+	server := x402.Newx402ResourceServer(
+		x402.WithFacilitatorClient(mockFacilitator),
+		x402.WithSchemeServer("x402:cash", scheme),
+	)
+	ctx := context.Background()
+	if err := server.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	wrapper := NewPaymentWrapper(server, PaymentWrapperConfig{
+		Accepts: []types.PaymentRequirements{
+			{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		},
+	})
+	wrapped := wrapper.Wrap(func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "error"}},
+			IsError: true,
+			Meta:    mcp.Meta{"traceId": "trace_err"},
+		}, nil
+	})
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Accepted:    types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		Payload:     map[string]interface{}{"signature": "~test-payer"},
+	}
+	result, err := wrapped(ctx, makeCallToolRequest(map[string]interface{}{"test": "arg"}, mcp.Meta{MCP_PAYMENT_META_KEY: payload}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("expected error result")
+	}
+	resp, ok := result.Meta[MCP_PAYMENT_RESPONSE_META_KEY].(*x402.SettleResponse)
+	if !ok || resp == nil || resp.Transaction != "0xdeposit" {
+		t.Fatalf("expected deposit receipt in meta, got %#v", result.Meta[MCP_PAYMENT_RESPONSE_META_KEY])
+	}
+	if resp.ExtensionResponses != nil {
+		t.Fatalf("receipt leaked extensionResponses: %#v", resp.ExtensionResponses)
+	}
+}
+
+func TestPaymentWrapper_UpfrontHandlerThrowOmitsExtensionResponses(t *testing.T) {
+	mockFacilitator := &mockFacilitatorClient{
+		settleFunc: func(context.Context, []byte, []byte) (*x402.SettleResponse, error) {
+			return &x402.SettleResponse{
+				Success:            true,
+				Transaction:        "0xdeposit",
+				Amount:             "1000",
+				Network:            "x402:cash",
+				Payer:              "p",
+				ExtensionResponses: map[string]interface{}{"bazaar": map[string]interface{}{"status": "success"}},
+			}, nil
+		},
+	}
+	scheme := &mockUpfrontScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "cash"}}
+	server := x402.Newx402ResourceServer(
+		x402.WithFacilitatorClient(mockFacilitator),
+		x402.WithSchemeServer("x402:cash", scheme),
+	)
+	ctx := context.Background()
+	if err := server.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	wrapper := NewPaymentWrapper(server, PaymentWrapperConfig{
+		Accepts: []types.PaymentRequirements{
+			{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		},
+	})
+	wrapped := wrapper.Wrap(func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return nil, fmt.Errorf("handler failed")
+	})
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Accepted:    types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		Payload:     map[string]interface{}{"signature": "~test-payer"},
+	}
+	result, err := wrapped(ctx, makeCallToolRequest(map[string]interface{}{"test": "arg"}, mcp.Meta{MCP_PAYMENT_META_KEY: payload}))
+	if err != nil {
+		t.Fatalf("expected internalized error result, got err=%v", err)
+	}
+	if !result.IsError {
+		t.Fatal("expected IsError internal result")
+	}
+	if texts := strings.Join(toolTexts(result), "\n"); !strings.Contains(texts, "Internal Server Error") {
+		t.Fatalf("expected Internal Server Error, got %q", texts)
+	}
+	resp, ok := result.Meta[MCP_PAYMENT_RESPONSE_META_KEY].(*x402.SettleResponse)
+	if !ok || resp == nil || resp.Transaction != "0xdeposit" {
+		t.Fatalf("expected deposit receipt in meta, got %#v", result.Meta[MCP_PAYMENT_RESPONSE_META_KEY])
+	}
+	if resp.ExtensionResponses != nil {
+		t.Fatalf("receipt leaked extensionResponses: %#v", resp.ExtensionResponses)
 	}
 }
