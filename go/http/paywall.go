@@ -24,8 +24,7 @@ type PaywallNetworkHandler interface {
 	Supports(requirement types.PaymentRequirements) bool
 
 	// GenerateHTML generates the paywall HTML for the given requirement.
-	// When called by a PaywallBuilder provider, paymentRequired.Accepts[0] is requirement,
-	// followed by the other options in their original order.
+	// PaywallBuilder puts that requirement in Accepts[0], then the other options in their original order.
 	GenerateHTML(requirement types.PaymentRequirements, paymentRequired types.PaymentRequired, config *PaywallConfig) string
 }
 

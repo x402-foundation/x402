@@ -1380,12 +1380,10 @@ func (s *x402HTTPResourceServer) CreateSettlementHeaders(response *x402.SettleRe
 // generatePaywallHTMLV2 generates HTML paywall for V2 PaymentRequired.
 // Fallback chain: 1) customHTML, 2) registered PaywallProvider, 3) built-in templates.
 func (s *x402HTTPResourceServer) generatePaywallHTMLV2(paymentRequired types.PaymentRequired, config *PaywallConfig, customHTML string) string {
-	// Tier 1: Per-route custom HTML (highest priority)
 	if customHTML != "" {
 		return customHTML
 	}
 
-	// Tier 2: Registered PaywallProvider
 	if s.paywallProvider != nil {
 		return s.paywallProvider.GenerateHTML(paymentRequired, config)
 	}
