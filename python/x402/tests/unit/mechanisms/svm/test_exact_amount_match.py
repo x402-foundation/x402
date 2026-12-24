@@ -1,8 +1,9 @@
 """Path 1 (static transfer) requires the transfer amount to equal the price exactly.
 
-scheme_exact_svm.md: "exact amount match [is] enforced on both layouts". TypeScript and Go
-reject a TransferChecked whose amount differs from the price with
-invalid_exact_svm_payload_amount_mismatch.
+scheme_exact_svm.md: "exact amount match [is] enforced on both layouts". TypeScript rejects
+a TransferChecked whose amount differs from the price with
+invalid_exact_svm_payload_amount_mismatch, Go with
+invalid_exact_solana_payload_amount_mismatch.
 """
 
 import pytest
