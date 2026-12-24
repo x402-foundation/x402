@@ -40,10 +40,7 @@ import { UptoPermit2Payload } from "../../types";
 import { startAssetContractCheck } from "../../assetCache";
 import { finalHashFromTwoRequestSend, getEvmChainId, isValidTxHash } from "../../utils";
 import { validateErc20ApprovalForPayment } from "../../shared/erc20approval";
-import {
-  checkTypedDataSignature,
-  payerCodeLookupFailureMessage,
-} from "../../shared/verifySignature";
+import { checkTypedDataSignature } from "../../shared/verifySignature";
 import {
   buildUptoPermit2SettleArgs,
   mapSettleError,
@@ -245,10 +242,7 @@ export async function verifyUptoPermit2(
     return {
       isValid: false,
       invalidReason: ErrPermit2FailedToVerifySignature,
-      invalidMessage: payerCodeLookupFailureMessage(
-        signatureCheck.error,
-        "payer signature lookup failed",
-      ),
+      invalidMessage: "payer signature lookup failed",
       payer,
     };
   }

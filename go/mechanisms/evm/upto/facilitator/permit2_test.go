@@ -363,8 +363,8 @@ func TestVerifyUptoPermit2_PayerCodeLookupFailure_IsFailedToVerify(t *testing.T)
 	assertVerifyError(t, err, ErrPermit2FailedToVerifySignature)
 
 	ve := &x402.VerifyError{}
-	if errors.As(err, &ve) && !strings.Contains(ve.InvalidMessage, "503") {
-		t.Errorf("expected the RPC error in InvalidMessage, got %q", ve.InvalidMessage)
+	if errors.As(err, &ve) && ve.InvalidMessage != "payer signature lookup failed" {
+		t.Errorf("expected the fixed message in InvalidMessage, got %q", ve.InvalidMessage)
 	}
 }
 

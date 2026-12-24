@@ -129,7 +129,7 @@ func VerifyUptoPermit2(
 	}
 
 	if payerCodeErr != nil {
-		return nil, x402.NewVerifyError(ErrPermit2FailedToVerifySignature, payer, evm.TruncateErrorMessage(payerCodeErr.Error()))
+		return nil, x402.NewVerifyError(ErrPermit2FailedToVerifySignature, payer, "payer signature lookup failed")
 	}
 
 	if sigErr != nil || !sigValid {

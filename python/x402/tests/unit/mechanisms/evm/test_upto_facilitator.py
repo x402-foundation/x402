@@ -626,7 +626,7 @@ class TestVerify:
         result = facilitator.verify(make_payment_payload(), make_requirements())
         assert result.is_valid is False
         assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
-        assert "503" in (result.invalid_message or "")
+        assert result.invalid_message == "payer signature lookup failed"
 
 
 class TestSettle:

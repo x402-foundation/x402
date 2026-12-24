@@ -600,7 +600,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
         expect(result.isValid).toBe(false);
         expect(result.invalidReason).toBe(Errors.ErrPermit2FailedToVerifySignature);
-        expect(result.invalidMessage).toContain("503");
+        expect(result.invalidMessage).toBe("payer signature lookup failed");
         expect(result.payer).toBe(mockClientSigner.address);
       });
 
@@ -618,8 +618,7 @@ describe("ExactEvmScheme (Facilitator)", () => {
 
         expect(result.isValid).toBe(false);
         expect(result.invalidReason).toBe(Errors.ErrPermit2FailedToVerifySignature);
-        expect(result.invalidMessage).toContain("503");
-        expect(result.invalidMessage).not.toContain("secret-key");
+        expect(result.invalidMessage).toBe("payer signature lookup failed");
       });
 
       it("still rejects as an invalid signature when isValidSignature reverts", async () => {

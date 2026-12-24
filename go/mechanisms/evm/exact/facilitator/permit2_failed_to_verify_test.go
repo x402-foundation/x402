@@ -46,8 +46,8 @@ func TestVerifyPermit2_PayerCodeLookupFailure_IsFailedToVerify(t *testing.T) {
 	if ve.InvalidReason != ErrPermit2FailedToVerifySignature {
 		t.Fatalf("expected %q, got %q", ErrPermit2FailedToVerifySignature, ve.InvalidReason)
 	}
-	if !strings.Contains(ve.InvalidMessage, "503") {
-		t.Fatalf("expected the RPC error in InvalidMessage, got %q", ve.InvalidMessage)
+	if ve.InvalidMessage != "payer signature lookup failed" {
+		t.Fatalf("expected the fixed message in InvalidMessage, got %q", ve.InvalidMessage)
 	}
 }
 

@@ -512,7 +512,7 @@ class TestVerifyPermit2:
         result = self._verify(facilitator)
         assert result.is_valid is False
         assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
-        assert "503" in (result.invalid_message or "")
+        assert result.invalid_message == "payer signature lookup failed"
 
     @pytest.mark.parametrize(
         "error",
@@ -529,6 +529,7 @@ class TestVerifyPermit2:
         result = self._verify(ExactEvmFacilitatorScheme(signer))
         assert result.is_valid is False
         assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
+        assert result.invalid_message == "payer signature lookup failed"
         assert signer.payer_get_code_calls == 1
 
     @pytest.mark.parametrize(

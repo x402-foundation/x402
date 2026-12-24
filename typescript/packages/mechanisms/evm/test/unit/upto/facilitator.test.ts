@@ -783,7 +783,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
 
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(ErrPermit2FailedToVerifySignature);
-      expect(result.invalidMessage).toContain("503");
+      expect(result.invalidMessage).toBe("payer signature lookup failed");
     });
 
     it("reports an isValidSignature read that fails without a revert as failed-to-verify", async () => {
@@ -800,8 +800,7 @@ describe("UptoEvmScheme (Facilitator)", () => {
 
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(ErrPermit2FailedToVerifySignature);
-      expect(result.invalidMessage).toContain("503");
-      expect(result.invalidMessage).not.toContain("secret-key");
+      expect(result.invalidMessage).toBe("payer signature lookup failed");
     });
 
     it("still rejects as an invalid signature when isValidSignature reverts", async () => {

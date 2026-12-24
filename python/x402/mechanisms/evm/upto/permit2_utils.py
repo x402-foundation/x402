@@ -257,10 +257,11 @@ def verify_upto_permit2(
     try:
         payer_code = signer.get_code(payer)
     except Exception as e:
+        logger.warning("Upto Permit2 verify: payer code lookup failed: %s", e)
         return VerifyResponse(
             is_valid=False,
             invalid_reason=ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
-            invalid_message=truncate_error_message(str(e)),
+            invalid_message="payer signature lookup failed",
             payer=payer,
         )
 

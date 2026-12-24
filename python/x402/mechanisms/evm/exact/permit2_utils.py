@@ -294,7 +294,7 @@ def verify_permit2(
         return VerifyResponse(
             is_valid=False,
             invalid_reason=ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
-            invalid_message=truncate_error_message(str(e)),
+            invalid_message="payer signature lookup failed",
             payer=payer,
         )
 
@@ -325,7 +325,7 @@ def verify_permit2(
         return VerifyResponse(
             is_valid=False,
             invalid_reason=ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
-            invalid_message=truncate_error_message(str(e)),
+            invalid_message="payer signature lookup failed",
             payer=payer,
         )
     except Exception as e:

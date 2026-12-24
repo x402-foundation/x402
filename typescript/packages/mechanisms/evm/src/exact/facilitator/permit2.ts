@@ -30,10 +30,7 @@ import { ExactPermit2Payload, isUint256DecimalString } from "../../types";
 import { startAssetContractCheck } from "../../assetCache";
 import { finalHashFromTwoRequestSend, getEvmChainId, isValidTxHash } from "../../utils";
 import { validateErc20ApprovalForPayment } from "./erc20approval";
-import {
-  checkTypedDataSignature,
-  payerCodeLookupFailureMessage,
-} from "../../shared/verifySignature";
+import { checkTypedDataSignature } from "../../shared/verifySignature";
 import {
   simulatePermit2Settle,
   simulatePermit2SettleWithPermit,
@@ -227,10 +224,7 @@ export async function verifyPermit2(
     return {
       isValid: false,
       invalidReason: Errors.ErrPermit2FailedToVerifySignature,
-      invalidMessage: payerCodeLookupFailureMessage(
-        signatureCheck.error,
-        "payer signature lookup failed",
-      ),
+      invalidMessage: "payer signature lookup failed",
       payer,
     };
   }
