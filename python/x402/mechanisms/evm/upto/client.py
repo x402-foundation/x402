@@ -12,9 +12,7 @@ from ..constants import (
 )
 from ..default_assets import find_default_asset
 from ..gas_sponsoring import try_sign_gas_sponsoring_extensions
-from ..signer import (
-    ClientEvmSigner,
-)
+from ..signer import ClientEvmSigner
 from ..types import (
     ExactPermit2TokenPermissions,
     TypedDataField,

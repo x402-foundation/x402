@@ -10,9 +10,7 @@ from ..constants import SCHEME_EXACT
 from ..default_assets import find_default_asset
 from ..eip712 import build_typed_data_for_signing
 from ..gas_sponsoring import try_sign_gas_sponsoring_extensions
-from ..signer import (
-    ClientEvmSigner,
-)
+from ..signer import ClientEvmSigner
 from ..types import ExactEIP3009Authorization, ExactEIP3009Payload, TypedDataField
 from ..utils import (
     create_nonce,

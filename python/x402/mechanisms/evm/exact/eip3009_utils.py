@@ -212,39 +212,13 @@ def simulate_eip3009_transfer_result(
         transfer_error = results[1].error if len(results) >= 2 else None
         return (False, transfer_error)
 
-    if len(sig_data.inner_signature) == 65:
-        v, r, s = _split_signature_parts(sig_data.inner_signature)
-        try:
-            signer.read_contract(
-                token_address,
-                TRANSFER_WITH_AUTHORIZATION_VRS_ABI,
-                FUNCTION_TRANSFER_WITH_AUTHORIZATION,
-                parsed.from_address,
-                parsed.to,
-                parsed.value,
-                parsed.valid_after,
-                parsed.valid_before,
-                parsed.nonce,
-                v,
-                r,
-                s,
-            )
-        except Exception as e:
-            return (False, e)
-        return (True, None)
-
+    abi, args = _transfer_with_authorization_call(parsed, sig_data)
     try:
         signer.read_contract(
             token_address,
-            TRANSFER_WITH_AUTHORIZATION_BYTES_ABI,
+            abi,
             FUNCTION_TRANSFER_WITH_AUTHORIZATION,
-            parsed.from_address,
-            parsed.to,
-            parsed.value,
-            parsed.valid_after,
-            parsed.valid_before,
-            parsed.nonce,
-            sig_data.inner_signature,
+            *args,
         )
     except Exception as e:
         return (False, e)
@@ -511,7 +485,7 @@ def facilitator_cannot_cover_transfer_gas(
             gas = max(gas, gas_limit)
         max_fee_per_gas, _ = estimate_fees_per_gas()
         balance = get_native_balance(relayer)
-        return bool(balance < gas * max_fee_per_gas)
+        return balance < gas * max_fee_per_gas
     except Exception:
         # The uncapped call reverted, or the balance or fee read failed.
         return False

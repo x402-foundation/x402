@@ -697,7 +697,7 @@ class FacilitatorWeb3Signer:
 
     def get_native_balance(self, address: str) -> int:
         """Get the native balance of an address, in wei."""
-        return self._w3.eth.get_balance(Web3.to_checksum_address(address))
+        return self.get_balance(address, "")
 
     def estimate_fees_per_gas(self) -> tuple[int, int]:
         """Get the fees this signer attaches to its transactions.
