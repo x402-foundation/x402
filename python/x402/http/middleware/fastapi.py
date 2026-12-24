@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 try:
     from fastapi import Request, Response
@@ -282,7 +283,15 @@ def payment_middleware(
         adapter = FastAPIAdapter(request)
         # Starlette dispatches literal routes on the decoded path but
         # wildcard/param routes on the escaped one, so match both.
-        raw_path = request.scope["raw_path"].decode("ascii").split("?")[0]
+        # raw_path is optional in ASGI (Mangum sends None). Without it, escape
+        # the decoded path Starlette routes on: request.url.path would cut it
+        # at a decoded "?" or "#", and the paid route would no longer match.
+        scope_raw_path = request.scope.get("raw_path")
+        raw_path = (
+            scope_raw_path.decode("ascii").split("?")[0]
+            if scope_raw_path
+            else quote(request.scope["path"])
+        )
         context = HTTPRequestContext(
             adapter=adapter,
             path=raw_path,

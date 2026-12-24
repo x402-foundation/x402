@@ -1628,3 +1628,116 @@ class TestLiteralRouteRootPathBypass:
     )
     def test_mounted_percent_encoded_separator_still_returns_402(self, client, path: str) -> None:
         assert client.get(path).status_code == 402
+
+
+_NO_RAW_PATH = object()
+
+
+class TestMissingRawPath:
+    """raw_path is optional in ASGI (Mangum on AWS Lambda sends None), so the
+    middleware must fall back to the decoded path, which Starlette routes on.
+    """
+
+    @staticmethod
+    def _routes() -> dict[str, RouteConfig]:
+        option = PaymentOption(
+            scheme="cash",
+            pay_to="Alice",
+            price="$0.01",
+            network="x402:cash",
+        )
+        return {
+            "GET /api/premium": RouteConfig(accepts=option),
+            "GET /report/:topic/full": RouteConfig(accepts=option),
+        }
+
+    @staticmethod
+    def _cash_server() -> x402ResourceServer:
+        facilitator = x402Facilitator().register(
+            ["x402:cash"],
+            CashSchemeNetworkFacilitator(),
+        )
+        server = x402ResourceServer(CashFacilitatorClient(facilitator))
+        server.register("x402:cash", CashSchemeNetworkServer())
+        server.initialize()
+        return server
+
+    @pytest.fixture()
+    def app(self) -> FastAPI:
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def x402_middleware(request: Request, call_next):
+            return await payment_middleware(
+                self._routes(),
+                self._cash_server(),
+                sync_facilitator_on_start=False,
+            )(request, call_next)
+
+        @app.get("/api/premium")
+        async def premium() -> dict[str, str]:
+            return {"secret": "paid content"}
+
+        @app.get("/report/{topic}/full")
+        async def full_report(topic: str) -> dict[str, str]:
+            return {"report": f"full report on {topic}"}
+
+        @app.get("/public")
+        async def public() -> dict[str, str]:
+            return {"status": "ok"}
+
+        return app
+
+    @staticmethod
+    async def _get_status(app: FastAPI, path: str, raw_path: object) -> int:
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "https",
+            "path": path,
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"host", b"example.com")],
+            "server": ("example.com", 443),
+            "client": ("127.0.0.1", 50000),
+        }
+        if raw_path is not _NO_RAW_PATH:
+            scope["raw_path"] = raw_path
+        statuses: list[int] = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+
+        await app(scope, receive, send)
+        return statuses[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw_path", [None, _NO_RAW_PATH], ids=["none", "missing"])
+    async def test_unprotected_route_passes_through(self, app, raw_path) -> None:
+        assert await self._get_status(app, "/public", raw_path) == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw_path", [None, _NO_RAW_PATH], ids=["none", "missing"])
+    async def test_protected_route_still_returns_402(self, app, raw_path) -> None:
+        assert await self._get_status(app, "/api/premium", raw_path) == 402
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw_path", [None, _NO_RAW_PATH], ids=["none", "missing"])
+    @pytest.mark.parametrize(
+        "path",
+        ["/report/rain?/full", "/report/rain#/full"],
+        ids=["escaped-question-mark", "escaped-hash"],
+    )
+    async def test_decoded_question_mark_or_hash_does_not_skip_payment(
+        self, app, raw_path, path
+    ) -> None:
+        # The client sent /report/rain%3F/full (or %23). The ASGI path holds the
+        # decoded "?" (or "#"), and Starlette still routes the request to the
+        # paid /report/{topic}/full handler, so it must be gated.
+        assert await self._get_status(app, path, raw_path) == 402
