@@ -108,7 +108,7 @@ func (s *facilitatorSvmSigner) ConfirmTransaction(
 		}
 
 		statuses, err := s.rpcClient.GetSignatureStatuses(ctx, true, signature)
-		if err == nil && statuses != nil && statuses.Value != nil && len(statuses.Value) > 0 {
+		if err == nil && len(statuses.Value) > 0 {
 			if status := statuses.Value[0]; status != nil {
 				// status.Err is already set at processed, where the block can still be dropped,
 				// so a failure is only final once the transaction is confirmed.

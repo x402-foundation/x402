@@ -543,7 +543,7 @@ func ConfirmSignature(ctx context.Context, client *rpc.Client, signature solana.
 		if err != nil {
 			return err
 		}
-		if statuses != nil && len(statuses.Value) > 0 && statuses.Value[0] != nil {
+		if len(statuses.Value) > 0 && statuses.Value[0] != nil {
 			// status.Err is already set at processed, where the block can still be dropped,
 			// so a failure is only final once the transaction is confirmed.
 			status := statuses.Value[0]
