@@ -1646,7 +1646,10 @@ class TestMissingRawPath:
             price="$0.01",
             network="x402:cash",
         )
-        return {"GET /api/premium": RouteConfig(accepts=option)}
+        return {
+            "GET /api/premium": RouteConfig(accepts=option),
+            "GET /report/:topic/full": RouteConfig(accepts=option),
+        }
 
     @staticmethod
     def _cash_server() -> x402ResourceServer:
@@ -1674,6 +1677,10 @@ class TestMissingRawPath:
         @app.get("/api/premium")
         async def premium() -> dict[str, str]:
             return {"secret": "paid content"}
+
+        @app.get("/report/{topic}/full")
+        async def full_report(topic: str) -> dict[str, str]:
+            return {"report": f"full report on {topic}"}
 
         @app.get("/public")
         async def public() -> dict[str, str]:
@@ -1719,3 +1726,18 @@ class TestMissingRawPath:
     @pytest.mark.parametrize("raw_path", [None, _NO_RAW_PATH], ids=["none", "missing"])
     async def test_protected_route_still_returns_402(self, app, raw_path) -> None:
         assert await self._get_status(app, "/api/premium", raw_path) == 402
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw_path", [None, _NO_RAW_PATH], ids=["none", "missing"])
+    @pytest.mark.parametrize(
+        "path",
+        ["/report/rain?/full", "/report/rain#/full"],
+        ids=["escaped-question-mark", "escaped-hash"],
+    )
+    async def test_decoded_question_mark_or_hash_does_not_skip_payment(
+        self, app, raw_path, path
+    ) -> None:
+        # The client sent /report/rain%3F/full (or %23). The ASGI path holds the
+        # decoded "?" (or "#"), and Starlette still routes the request to the
+        # paid /report/{topic}/full handler, so it must be gated.
+        assert await self._get_status(app, path, raw_path) == 402
