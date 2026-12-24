@@ -184,8 +184,9 @@ export interface SpendControlAsset {
  *
  * By default only assets `findDefaultAsset` recognizes are allowed, capped at
  * {@link DEFAULT_MAX_AMOUNT_PER_PAYMENT}, and requirements whose `maxTimeoutSeconds`
- * is missing, null, negative, non-numeric, or exceeds {@link DEFAULT_MAX_TIMEOUT_SECONDS}
- * are rejected. Pass `spendControls: false` to disable all spend controls (any asset, no caps).
+ * is missing, null, zero, negative, fractional, non-numeric, or exceeds
+ * {@link DEFAULT_MAX_TIMEOUT_SECONDS} are rejected. Pass `spendControls: false` to
+ * disable all spend controls (any asset, no caps).
  */
 export interface SpendControls {
   /**
@@ -206,8 +207,8 @@ export interface SpendControls {
    * Upper bound, in seconds, on a requirement's `maxTimeoutSeconds`. That value comes from
    * the server's 402 and sets how long the signed authorization stays valid (e.g. EIP-3009
    * `validBefore`), so without a cap the server alone decides how long it can settle.
-   * Requirements above the cap, or with a missing, null, negative, or non-numeric
-   * `maxTimeoutSeconds`, are filtered out. `0` is within the cap. `false` disables.
+   * Requirements above the cap, or with a missing, null, zero, negative, fractional,
+   * or non-numeric `maxTimeoutSeconds`, are filtered out. `false` disables.
    *
    * @default 3600
    */
@@ -1018,22 +1019,49 @@ export class x402Client {
         ? false
         : (controls.maxTimeoutSeconds ?? DEFAULT_MAX_TIMEOUT_SECONDS);
     if (timeoutCap !== false) {
+      let rejectedOverCap = false;
+      const invalidTimeouts: string[] = [];
       filtered = filtered.filter(requirement => {
         const timeout: unknown = requirement.maxTimeoutSeconds;
-        // Missing, null, non-numeric, and negative values are rejected: schemes compute
-        // `now + maxTimeoutSeconds`, and anything but a finite non-negative number can
-        // become an unbounded or invalid deadline. Zero is within the cap.
-        return (
+        // Wire schemas require a positive integer. Schemes compute `now + maxTimeoutSeconds`
+        // for EIP-3009/Permit2 deadlines, so zero, fractional, and non-integer values are
+        // already expired or fail later as a generic signing error.
+        if (
           typeof timeout === "number" &&
-          Number.isFinite(timeout) &&
-          timeout >= 0 &&
+          Number.isSafeInteger(timeout) &&
+          timeout > 0 &&
           timeout <= timeoutCap
-        );
+        ) {
+          return true;
+        }
+        if (typeof timeout === "number" && Number.isSafeInteger(timeout) && timeout > timeoutCap) {
+          rejectedOverCap = true;
+        } else {
+          let echoed: string;
+          if (timeout === undefined) {
+            echoed = "undefined";
+          } else if (typeof timeout === "number") {
+            echoed = String(timeout);
+          } else {
+            echoed = JSON.stringify(timeout);
+          }
+          if (!invalidTimeouts.includes(echoed)) {
+            invalidTimeouts.push(echoed);
+          }
+        }
+        return false;
       });
       if (filtered.length === 0) {
+        const reasons: string[] = [];
+        if (rejectedOverCap) {
+          reasons.push("the server asked for a longer authorization validity window");
+        }
+        if (invalidTimeouts.length > 0) {
+          reasons.push(`invalid or missing maxTimeoutSeconds (${invalidTimeouts.join(", ")})`);
+        }
         throw new Error(
           `All payment requirements were rejected by spendControls.maxTimeoutSeconds ` +
-            `(${timeoutCap}s): the server asked for a longer authorization validity window. ` +
+            `(${timeoutCap}s): ${reasons.join("; ")}. ` +
             `Raise maxTimeoutSeconds, set it to false to disable, ` +
             `or set spendControls: false to disable all spend controls.`,
         );

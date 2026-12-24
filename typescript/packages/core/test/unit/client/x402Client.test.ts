@@ -2300,7 +2300,9 @@ describe("x402Client", () => {
           client.createPaymentPayload(
             buildPaymentRequired({ accepts: [req({ maxTimeoutSeconds: TEN_YEARS })] }),
           ),
-        ).rejects.toThrow(/spendControls\.maxTimeoutSeconds \(3600s\)/);
+        ).rejects.toThrow(
+          /spendControls\.maxTimeoutSeconds \(3600s\): the server asked for a longer authorization validity window/,
+        );
         expect(mockClient.createPaymentPayloadCalls).toHaveLength(0);
       });
 
@@ -2310,7 +2312,9 @@ describe("x402Client", () => {
           client.createPaymentPayload(
             buildPaymentRequired({ accepts: [req({ maxTimeoutSeconds: 3601 })] }),
           ),
-        ).rejects.toThrow(/maxTimeoutSeconds/);
+        ).rejects.toThrow(
+          /spendControls\.maxTimeoutSeconds \(3600s\): the server asked for a longer authorization validity window/,
+        );
       });
 
       it("accepts windows within the default cap, including exactly one hour", async () => {
@@ -2434,30 +2438,69 @@ describe("x402Client", () => {
               accepts: [req({ maxTimeoutSeconds: "300" as unknown as number })],
             }),
           ),
-        ).rejects.toThrow(/maxTimeoutSeconds/);
+        ).rejects.toThrow(
+          /spendControls\.maxTimeoutSeconds \(3600s\): invalid or missing maxTimeoutSeconds \("300"\)/,
+        );
       });
 
       it("rejects a missing, null, or negative maxTimeoutSeconds while the cap is on", async () => {
         const { client, mockClient } = clientWithDefaultAsset();
-        for (const maxTimeoutSeconds of [undefined, null, -1]) {
+        const cases: Array<[unknown, string]> = [
+          [undefined, "undefined"],
+          [null, "null"],
+          [-1, "-1"],
+        ];
+        for (const [maxTimeoutSeconds, echoed] of cases) {
           await expect(
             client.createPaymentPayload(
               buildPaymentRequired({
                 accepts: [req({ maxTimeoutSeconds: maxTimeoutSeconds as unknown as number })],
               }),
             ),
-          ).rejects.toThrow(/spendControls\.maxTimeoutSeconds/);
+          ).rejects.toThrow(
+            new RegExp(
+              `spendControls\\.maxTimeoutSeconds \\(3600s\\): invalid or missing maxTimeoutSeconds \\(${echoed}\\)`,
+            ),
+          );
         }
         expect(mockClient.createPaymentPayloadCalls).toHaveLength(0);
       });
 
-      it("accepts a zero maxTimeoutSeconds under the default cap", async () => {
+      it("rejects a zero maxTimeoutSeconds under the default cap", async () => {
         const { client, mockClient } = clientWithDefaultAsset();
-        await client.createPaymentPayload(
-          buildPaymentRequired({ accepts: [req({ maxTimeoutSeconds: 0 })] }),
+        await expect(
+          client.createPaymentPayload(
+            buildPaymentRequired({ accepts: [req({ maxTimeoutSeconds: 0 })] }),
+          ),
+        ).rejects.toThrow(
+          /spendControls\.maxTimeoutSeconds \(3600s\): invalid or missing maxTimeoutSeconds \(0\)/,
         );
-        expect(mockClient.createPaymentPayloadCalls).toHaveLength(1);
-        expect(mockClient.createPaymentPayloadCalls[0].requirements.maxTimeoutSeconds).toBe(0);
+        expect(mockClient.createPaymentPayloadCalls).toHaveLength(0);
+      });
+
+      it("rejects a fractional maxTimeoutSeconds under the default cap", async () => {
+        const { client, mockClient } = clientWithDefaultAsset();
+        await expect(
+          client.createPaymentPayload(
+            buildPaymentRequired({ accepts: [req({ maxTimeoutSeconds: 1.5 })] }),
+          ),
+        ).rejects.toThrow(
+          /spendControls\.maxTimeoutSeconds \(3600s\): invalid or missing maxTimeoutSeconds \(1\.5\)/,
+        );
+        expect(mockClient.createPaymentPayloadCalls).toHaveLength(0);
+      });
+
+      it("reports both over-cap and invalid maxTimeoutSeconds when mixed accepts are rejected", async () => {
+        const { client } = clientWithDefaultAsset();
+        await expect(
+          client.createPaymentPayload(
+            buildPaymentRequired({
+              accepts: [req({ maxTimeoutSeconds: 3601 }), req({ maxTimeoutSeconds: 0 })],
+            }),
+          ),
+        ).rejects.toThrow(
+          /spendControls\.maxTimeoutSeconds \(3600s\): the server asked for a longer authorization validity window; invalid or missing maxTimeoutSeconds \(0\)/,
+        );
       });
 
       it("maxTimeoutSeconds: false still allows missing, null, and negative windows", async () => {
