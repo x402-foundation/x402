@@ -9,8 +9,13 @@ import {
   TransactionBuilder,
   SignerKey,
   BASE_FEE,
+  hash,
 } from "@stellar/stellar-sdk";
 import { Api } from "@stellar/stellar-sdk/rpc";
+import {
+  InMemoryPendingSettlementStore,
+  type PendingSettlementStore,
+} from "@x402/core/facilitator";
 import { STELLAR_WILDCARD_CAIP2 } from "../../constants";
 import { ErrSettlementPending } from "../../errors";
 import { gatherAuthEntrySignatureStatus, getAddressCredentials } from "../../shared";
@@ -103,6 +108,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * would let round-robin selection pick an address `settle()` can't sign with.
    */
   private readonly facilitatorSafetyAddresses: ReadonlySet<string>;
+  private readonly pendingStore: PendingSettlementStore;
 
   /**
    * Creates a new ExactStellarScheme instance.
@@ -120,6 +126,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @param options.feeBumpSigner - Optional signer used as fee source in a fee bump transaction wrapper.
    *   When provided, settle() wraps the inner transaction (signed by the selected signer) in a
    *   FeeBumpTransaction where the feeBumpSigner pays the fees, decoupling fee payment from sequence number management.
+   * @param options.pendingSettlementStore - Store used to remember a broadcast-but-unconfirmed transaction so a retried settle reconciles against it instead of broadcasting a second one (default: a fresh in-memory store on this instance)
    * @returns ExactStellarScheme instance
    */
   constructor(
@@ -131,6 +138,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       inclusionFeeStroops = Number(BASE_FEE),
       selectSigner = roundRobinSelectSigner(),
       feeBumpSigner,
+      pendingSettlementStore,
     }: {
       /** Optional configuration with custom RPC and Horizon URLs */
       rpcConfig?: RpcConfig;
@@ -144,6 +152,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       selectSigner?: (addresses: readonly string[]) => string;
       /** Optional signer used as fee source in a fee bump transaction wrapper. Decouples fee payment from sequence number management. */
       feeBumpSigner?: FacilitatorStellarSigner;
+      /** Lets a retried settle for the same payload reconcile against an already-broadcast transaction instead of re-verifying and re-sending (see {@link PendingSettlementStore}). Defaults to a fresh in-memory store shared across all settle calls on this scheme instance. */
+      pendingSettlementStore?: PendingSettlementStore;
     } = {},
   ) {
     // Validate signers and store their data
@@ -160,6 +170,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     this.inclusionFeeStroops = inclusionFeeStroops ?? Number(BASE_FEE);
     this.selectSigner = selectSigner ?? roundRobinSelectSigner();
     this.feeBumpSigner = feeBumpSigner;
+    this.pendingStore = pendingSettlementStore ?? new InMemoryPendingSettlementStore();
     this.facilitatorSafetyAddresses = this.feeBumpSigner
       ? new Set([...this.signingAddresses, this.feeBumpSigner.address])
       : this.signingAddresses;
@@ -224,7 +235,32 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     let payer: string | undefined;
     let txHash: string | undefined;
 
+    // Keyed on a hash of the transaction the client signed: it covers the payer's
+    // auth entry and nonce, and is unaffected by how the facilitator rebuilds the tx.
+    const pendingKey = this.pendingKeyOf(payload, networkPassphrase);
+
     try {
+      // Pending-settlement fast path: a prior settle for this exact payload broadcast
+      // successfully but confirmation polling ran out of attempts. Reconcile against the
+      // already-broadcast transaction instead of re-verifying and broadcasting a second
+      // one: the second broadcast carries the same auth entry (same nonce), can only be
+      // rejected by the chain, and would report that rejection as a terminal failure for
+      // a payment that actually settled.
+      if (pendingKey) {
+        const cachedTxHash = await this.pendingStore.get(pendingKey);
+        if (cachedTxHash) {
+          // Remove before reconciling (rather than after) so a concurrent retry of the
+          // same payload misses here instead of reconciling the same transaction twice.
+          await this.pendingStore.delete(pendingKey);
+          return await this.reconcilePendingSettlement(
+            pendingKey,
+            cachedTxHash,
+            payload,
+            requirements,
+          );
+        }
+      }
+
       // Step 1: Verify payment before settlement
       const { response: verifyResult, simResponse } = await this._verify(payload, requirements);
 
@@ -388,13 +424,21 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       }
 
       if (confirmResult.status === "pending") {
-        return {
-          success: false,
-          network: payload.accepted.network,
-          transaction: txHash,
-          errorReason: ErrSettlementPending,
+        if (!pendingKey) {
+          return {
+            success: false,
+            network: payload.accepted.network,
+            transaction: txHash,
+            errorReason: ErrSettlementPending,
+            payer,
+          };
+        }
+        return await this.recordPendingOrTerminal(
+          pendingKey,
+          txHash,
           payer,
-        };
+          payload.accepted.network,
+        );
       }
 
       // Step 9: Return success
@@ -600,6 +644,159 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       console.error("Unexpected verification error:", error);
       return { response: invalidVerifyResponse("unexpected_verify_error", fromAddress) };
     }
+  }
+
+  /**
+   * Derives the pending-settlement key for a payload: the SHA-256 of the
+   * transaction XDR the client signed. That transaction carries the payer's auth
+   * entry (and its nonce), so the key identifies the payment independently of the
+   * transaction the facilitator rebuilds for settlement.
+   *
+   * @param payload - The payment payload to derive the key from
+   * @param networkPassphrase - The network passphrase the transaction is bound to
+   * @returns The key, or undefined when the payload transaction cannot be decoded
+   *   (which only disables the fast path; verify still reports the malformed payload)
+   */
+  private pendingKeyOf(payload: PaymentPayload, networkPassphrase: string): string | undefined {
+    try {
+      const stellarPayload = payload.payload as ExactStellarPayloadV2;
+      if (!stellarPayload || typeof stellarPayload.transaction !== "string") {
+        return undefined;
+      }
+      // Parsing validates the XDR before it is hashed.
+      new Transaction(stellarPayload.transaction, networkPassphrase);
+      return Buffer.from(hash(stellarPayload.transaction)).toString("hex");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Best-effort extraction of the payer address from the payload transaction, for
+   * the `payer` field of a reconciled settle response. The payload already
+   * broadcast successfully, so a decode failure here must not block reconciliation.
+   *
+   * @param payload - The payment payload
+   * @param networkPassphrase - The network passphrase the transaction is bound to
+   * @returns The payer address, or undefined when it cannot be extracted
+   */
+  private payerOfPayload(payload: PaymentPayload, networkPassphrase: string): string | undefined {
+    try {
+      const stellarPayload = payload.payload as ExactStellarPayloadV2;
+      const transaction = new Transaction(stellarPayload.transaction, networkPassphrase);
+      const invokeOp = transaction.operations[0] as Operation.InvokeHostFunction | undefined;
+      const func = invokeOp?.func;
+      if (!func || func.type !== "hostFunctionTypeInvokeContract") {
+        return undefined;
+      }
+      const args = func.invokeContract.args;
+      if (args.length !== 3) {
+        return undefined;
+      }
+      return scValToNative(args[0]) as string;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Persists `txHash` under `key` in the pending-settlement store so a subsequent
+   * settle attempt for the same payload reconciles against it instead of
+   * re-verifying and re-broadcasting, then returns the `settlement_pending`
+   * response carrying that hash.
+   *
+   * If the store write itself fails, a later retry has no record to reconcile
+   * against, so returning `settlement_pending` would let it blindly re-verify and
+   * broadcast a second transaction. In that case this returns a terminal failure
+   * (`settle_exact_stellar_transaction_failed`) that still carries `txHash` for
+   * manual reconciliation.
+   *
+   * @param key - Pending-settlement key for this payload
+   * @param txHash - The broadcast transaction hash to persist and report
+   * @param payer - The payer address
+   * @param network - Network the transaction was broadcast to
+   * @returns The settlement_pending or terminal SettleResponse
+   */
+  private async recordPendingOrTerminal(
+    key: string,
+    txHash: string,
+    payer: string | undefined,
+    network: PaymentRequirements["network"],
+  ): Promise<SettleResponse> {
+    try {
+      await this.pendingStore.set(key, txHash);
+    } catch (storeError) {
+      return {
+        success: false,
+        network,
+        transaction: txHash,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        errorMessage: `settlement_pending, but failed to persist for retry: ${
+          storeError instanceof Error ? storeError.message : String(storeError)
+        }`,
+        payer,
+      };
+    }
+    return {
+      success: false,
+      network,
+      transaction: txHash,
+      errorReason: ErrSettlementPending,
+      payer,
+    };
+  }
+
+  /**
+   * Reconciles a retried settle against a transaction a prior attempt already
+   * broadcast: polls the cached hash only, without re-verifying or broadcasting.
+   *
+   * @param key - Pending-settlement key for this payload
+   * @param cachedTxHash - The transaction hash the prior attempt broadcast
+   * @param payload - The payment payload
+   * @param requirements - The payment requirements
+   * @returns The reconciled settlement response
+   */
+  private async reconcilePendingSettlement(
+    key: string,
+    cachedTxHash: string,
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+  ): Promise<SettleResponse> {
+    const network = payload.accepted.network;
+    const server = getRpcClient(network, this.rpcConfig);
+    const payer = this.payerOfPayload(payload, getNetworkPassphrase(network));
+    const maxPollAttempts = requirements.maxTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+
+    const confirmResult = await this.pollForTransaction(server, cachedTxHash, maxPollAttempts);
+
+    if (confirmResult.status === "failed") {
+      return {
+        success: false,
+        network,
+        transaction: cachedTxHash,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        payer,
+      };
+    }
+
+    if (confirmResult.status === "pending") {
+      return await this.recordPendingOrTerminal(key, cachedTxHash, payer, network);
+    }
+
+    try {
+      await this.pendingStore.delete(key);
+    } catch {
+      // Best-effort cleanup; the confirmed settlement below is correct regardless
+      // and must not be masked by a storage hiccup. A stale entry merely lingers
+      // until TTL expiry.
+    }
+
+    return {
+      success: true,
+      transaction: cachedTxHash,
+      network,
+      payer,
+    };
   }
 
   /**
