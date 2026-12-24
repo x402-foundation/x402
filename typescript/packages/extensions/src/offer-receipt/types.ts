@@ -43,9 +43,8 @@ export interface JWSSigner extends Signer {
   /** JWS algorithm (e.g., ES256K, EdDSA) */
   algorithm: string;
   /**
-   * Public key to include as the optional `jwk` header (§3.3). Omitted when unset.
-   * Must be the public half of the key `sign` uses and match `kid`; `createJWS` cannot
-   * check either.
+   * Public key for the optional `jwk` header (§3.3). Must be the public half of the
+   * signing key and match `kid`; `createJWS` cannot check either.
    */
   jwk?: JWK;
 }

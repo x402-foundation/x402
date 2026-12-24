@@ -161,8 +161,7 @@ export async function verifyEIP3009(
     codeLookupError,
   } = classification;
 
-  // A failed eth_getCode is not an invalid signature. Go and Python report the same
-  // lookup failure as failed_to_verify_signature so callers can retry instead of re-signing.
+  // A failed eth_getCode is a retryable lookup failure, not an invalid signature.
   if (codeLookupError !== undefined) {
     const invalidMessage = payerCodeLookupFailureMessage(codeLookupError);
     return {
@@ -232,8 +231,7 @@ export async function verifyEIP3009(
     } catch {
       check = { status: "invalid" };
     }
-    // A contract payer's isValidSignature read failed (transport, timeout, rate limit):
-    // no signature check ran, so report it as retryable, like the payer code lookup above.
+    // A failed isValidSignature read is retryable; no signature check ran.
     if (check.status === "unverifiable") {
       return {
         response: {
