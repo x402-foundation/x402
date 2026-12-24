@@ -445,18 +445,10 @@ def facilitator_cannot_cover_transfer_gas(
     *,
     data_suffix: str | None = None,
 ) -> bool:
-    """Report whether the relayer's native balance is below an uncapped estimate of the transfer gas.
+    """Report whether the relayer cannot cover an uncapped estimate of the transfer gas.
 
-    False for a signer without the gas reads of `FacilitatorEvmSignerWithGasReads`, and when
-    the estimate reverts or a read fails: neither proves a shortfall. Also false unless the
-    signer reports exactly one address: `write_contract` does not say which address sent, so
-    with several the balance of one says nothing about the broadcast that failed. The fee is
-    sampled after the failed broadcast.
-
-    A signer that sends with a fixed gas limit, such as `FacilitatorWeb3Signer` (500,000 by
-    default), exposes it as an int `gas_limit`. The node then needs the balance to cover that
-    limit at `maxFeePerGas`, not just the gas the transfer uses, so the larger of the estimate
-    and the limit is compared. Without `gas_limit`, the estimate is compared.
+    False without `FacilitatorEvmSignerWithGasReads`, when a read fails, or unless the
+    signer reports exactly one address. An int `gas_limit` raises the compared gas.
     """
     estimate_call_gas = getattr(signer, "estimate_call_gas", None)
     get_native_balance = getattr(signer, "get_native_balance", None)

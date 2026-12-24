@@ -599,10 +599,8 @@ class ExactEvmScheme:
 
         except Exception as e:
             error_reason = parse_eip3009_transfer_error(e)
-            # A short relayer balance is reported on its own, whatever the broadcast error was:
-            # this checks the balance and does not classify the error, so a transport or nonce
-            # failure reports it too. Failures that already have a specific reason cause no
-            # extra reads.
+            # Invalid-signature and transaction-failed broadcasts also report a
+            # relayer shortfall when the gas-read check finds one.
             if (
                 sending_transfer
                 and error_reason in (ERR_INVALID_SIGNATURE, ERR_TRANSACTION_FAILED)
