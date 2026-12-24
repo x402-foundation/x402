@@ -153,6 +153,8 @@ export type BatchSettlementPaymentResponseExtra = {
   channelState?: BatchSettlementChannelStateExtra;
   chargedAmount?: string;
   chargeCount?: number;
+  /** `<channelId>:<maxClaimableAmount>` of the client voucher this response committed. */
+  commitmentId?: string;
   voucherState?: BatchSettlementVoucherStateExtra;
 };
 
