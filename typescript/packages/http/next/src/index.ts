@@ -7,6 +7,7 @@ import {
   FacilitatorClient,
   FacilitatorResponseError,
   checkIfBazaarNeeded,
+  registerBazaar,
   SETTLEMENT_OVERRIDES_HEADER,
   SettlementOverrides,
   VerifiedPayment,
@@ -46,23 +47,6 @@ const verifiedPayments = new WeakMap<NextRequest, VerifiedPayment>();
 export function getVerifiedPayment(request: NextRequest): VerifiedPayment | undefined {
   return verifiedPayments.get(request);
 }
-
-const prepareBazaar = (httpServer: x402HTTPResourceServer): Promise<void> | null => {
-  if (!checkIfBazaarNeeded(httpServer.routes)) {
-    return null;
-  }
-
-  return import("@x402/extensions/bazaar")
-    .then(({ bazaarResourceServerExtension, validateBazaarRouteExtensions }) => {
-      if (!httpServer.server.hasExtension("bazaar")) {
-        httpServer.server.registerExtension(bazaarResourceServerExtension);
-      }
-      validateBazaarRouteExtensions(httpServer.routes);
-    })
-    .catch((err: unknown) => {
-      console.error("Failed to load bazaar extension:", err);
-    });
-};
 
 /**
  * Configuration for registering a payment scheme with a specific network
@@ -110,7 +94,9 @@ export function paymentProxyFromHTTPServer(
   syncFacilitatorOnStart: boolean = true,
 ) {
   const { init } = prepareHttpServer(httpServer, paywall, syncFacilitatorOnStart);
-  let bazaarPromise = prepareBazaar(httpServer);
+  let bazaarPromise = checkIfBazaarNeeded(httpServer.routes)
+    ? registerBazaar(httpServer, () => import("@x402/extensions/bazaar"))
+    : null;
 
   return async (req: NextRequest) => {
     const context = createRequestContext(req);
@@ -312,7 +298,9 @@ export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>
   syncFacilitatorOnStart: boolean = true,
 ): (request: NextRequest, ...args: Args) => Promise<NextResponse<T>> {
   const { init } = prepareHttpServer(httpServer, paywall, syncFacilitatorOnStart);
-  let bazaarPromise = prepareBazaar(httpServer);
+  let bazaarPromise = checkIfBazaarNeeded(httpServer.routes)
+    ? registerBazaar(httpServer, () => import("@x402/extensions/bazaar"))
+    : null;
 
   let warnedNoMatch = false;
 
