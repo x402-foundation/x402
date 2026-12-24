@@ -1,0 +1,3 @@
+kind: fixed
+body: 'EVM `batch-settlement` voucher and deposit settle responses now include `extra.commitmentId` (`channelId:maxClaimableAmount`) in both server- and facilitator-managed modes, as the scheme spec requires a non-empty commitment identifier on success. Refund responses omit it.'
+time: 2026-12-24T00:00:00Z

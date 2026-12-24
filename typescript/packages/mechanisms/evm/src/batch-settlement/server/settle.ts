@@ -178,6 +178,7 @@ export async function handleBeforeSettle(
   const skipExtra = paymentResponseExtra({
     channelState: channelStateExtra(outcome.current, outcome.current.chargedCumulativeAmount),
     chargedAmount: requirements.amount,
+    commitmentId: `${outcome.current.channelId}:${outcome.current.signedMaxClaimable}`,
   });
 
   return {
@@ -588,6 +589,11 @@ export async function handleEnrichSettlementResponse(
     channelState: {
       chargedCumulativeAmount: channel.chargedCumulativeAmount,
     },
-    ...(isBatchSettlementDepositPayload(raw) ? { chargedAmount: ctx.requirements.amount } : {}),
+    ...(isBatchSettlementDepositPayload(raw)
+      ? {
+          chargedAmount: ctx.requirements.amount,
+          commitmentId: `${channel.channelId}:${channel.signedMaxClaimable}`,
+        }
+      : {}),
   };
 }
