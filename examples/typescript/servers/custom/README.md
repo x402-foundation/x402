@@ -3,6 +3,7 @@
 Demonstrates how to implement x402 payment handling manually without using pre-built middleware packages like `@x402/express` or `@x402/hono`.
 
 ```typescript
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 
@@ -12,8 +13,11 @@ const resourceServer = new x402ResourceServer(
 
 // In your request handler:
 if (!paymentHeader) {
-  const paymentRequired = resourceServer.createPaymentRequiredResponse([requirements], resource);
-  res.status(402).set("PAYMENT-REQUIRED", encode(paymentRequired)).json({});
+  const paymentRequired = await resourceServer.createPaymentRequiredResponse(
+    [requirements],
+    resource,
+  );
+  res.status(402).set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired)).json({});
   return;
 }
 
@@ -23,7 +27,7 @@ if (!verifyResult.isValid) return res.status(402).json({ error: verifyResult.inv
 
 // Execute handler, then settle
 const settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
-res.set("PAYMENT-RESPONSE", encode(settleResult));
+res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
 ```
 
 ## Prerequisites
@@ -231,15 +235,14 @@ const paymentHeader = (req.headers["payment-signature"] || req.headers["x-paymen
   | undefined;
 
 if (!paymentHeader) {
-  const paymentRequired = resourceServer.createPaymentRequiredResponse([requirements], {
+  const paymentRequired = await resourceServer.createPaymentRequiredResponse([requirements], {
     url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
     description: routeConfig.description,
     mimeType: routeConfig.mimeType,
   });
-  const requirementsHeader = Buffer.from(JSON.stringify(paymentRequired)).toString("base64");
 
   res.status(402);
-  res.set("PAYMENT-REQUIRED", requirementsHeader);
+  res.set("PAYMENT-REQUIRED", encodePaymentRequiredHeader(paymentRequired));
   res.json({
     error: "Payment Required",
     message: "This endpoint requires payment",
@@ -267,8 +270,7 @@ if (!verifyResult.isValid) {
 
 ```typescript
 const settleResult = await resourceServer.settlePayment(paymentPayload, requirements);
-const settlementHeader = Buffer.from(JSON.stringify(settleResult)).toString("base64");
-res.set("PAYMENT-RESPONSE", settlementHeader);
+res.set("PAYMENT-RESPONSE", encodePaymentResponseHeader(settleResult));
 ```
 
 ## Middleware vs Custom Comparison

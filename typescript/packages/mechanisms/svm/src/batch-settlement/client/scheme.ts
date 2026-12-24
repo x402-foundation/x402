@@ -14,11 +14,19 @@ import { buildTopUpPaymentChannelTransaction, parseU64 } from "../../payment-cha
 import { requireTokenProgramHint } from "../../payment-channels/requirements";
 import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment-channels/voucher";
 import { discoverChannelsByPayer, type ProgramAccountScan } from "../../payment-channels/discovery";
+import { getChannelDistributionHash } from "../../payment-channels/facilitator";
 import { ChannelStatus } from "../../payment-channels/generated/types/channelStatus";
 import type { ClientSvmConfig } from "../../signer";
-import { createRpcClient, resolveBlockhash, resolveOpenSlot } from "../../utils";
-import { MAX_WITHDRAW_DELAY, MIN_WITHDRAW_DELAY } from "../constants";
+import { clientComputeUnitPrice } from "../../transactionV1";
+import {
+  createRpcClient,
+  resolveBlockhash,
+  resolveOpenSlot,
+  resolveTransactionVersion,
+} from "../../utils";
+import { FULL_SPLIT_BPS, MAX_WITHDRAW_DELAY, MIN_WITHDRAW_DELAY } from "../constants";
 import { BatchError } from "../errors";
+import { checkCorrectiveState } from "./corrective";
 import {
   BATCH_SETTLEMENT_SCHEME,
   isBatchPayload,
@@ -26,7 +34,6 @@ import {
   type BatchChannelState,
   type BatchPayload,
   type BatchVoucher,
-  type BatchVoucherState,
 } from "../types";
 import {
   type BatchClientSigner,
@@ -126,6 +133,11 @@ export interface BatchSvmClientConfig extends ClientSvmConfig {
    * accept instead when one is offered. Omit to never enter server mode.
    */
   serverSignedChannelsPolicy?: BatchServerSignedChannelsPolicy | undefined;
+  /**
+   * Microlamports per compute unit on `open` and `top_up` transactions this client builds.
+   * Unset keeps the default of 1. `0` omits the price. `request_close` carries no price.
+   */
+  computeUnitPriceMicroLamports?: number;
 }
 
 export class BatchSvmScheme implements SchemeNetworkClient {
@@ -184,6 +196,12 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     context?: PaymentPayloadContext,
   ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
     if (context) this.creationContexts.set(requirements, context);
+    // Fail closed before any channel work when the facilitator accepts no
+    // transaction version this client can build (deposit, top-up, close).
+    const transactionVersion = resolveTransactionVersion(
+      requirements.extra,
+      this.config.transactionVersions,
+    );
     const terms = await this.resolveTerms(requirements);
     const charge = parseU64(requirements.amount, "amount");
     const authorizationExpiresAt =
@@ -261,9 +279,13 @@ export class BatchSvmScheme implements SchemeNetworkClient {
       const rpc = createRpcClient(requirements.network, this.config.rpcUrl);
       const blockhash = await resolveBlockhash(rpc, requirements);
       const topUp = await buildTopUpPaymentChannelTransaction({
+        transactionVersion,
         amount: topUpAmount,
         blockhash,
         channelId: existing.tracker.channelId,
+        computeUnitPriceMicroLamports: clientComputeUnitPrice(
+          this.config.computeUnitPriceMicroLamports,
+        ),
         feePayer: terms.feePayer,
         memo: terms.memo,
         mint: requirements.asset,
@@ -330,7 +352,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
       resolveOpenSlot(rpc, requirements),
     ]);
     const built = await buildDepositPayload({
+      transactionVersion,
       blockhash,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config.computeUnitPriceMicroLamports,
+      ),
       depositAmount: deposit,
       feePayer: terms.feePayer,
       firstCharge: charge,
@@ -398,6 +424,12 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     requirements: PaymentRequirements,
     options?: RefundPayloadOptions,
   ): Promise<Pick<PaymentPayload, "x402Version" | "payload">> {
+    // Fail closed before any channel work when the facilitator accepts no
+    // transaction version this client can build (deposit, top-up, close).
+    const transactionVersion = resolveTransactionVersion(
+      requirements.extra,
+      this.config.transactionVersions,
+    );
     const cached = this.findCachedChannelForRoute(requirements);
     const located = await this.locateRefundChannel(requirements, cached);
     if (!located) throw new NoBatchChannelToRefundError();
@@ -425,6 +457,7 @@ export class BatchSvmScheme implements SchemeNetworkClient {
         feePayer: terms.feePayer,
         memo: terms.memo,
         payer: this.signer,
+        transactionVersion,
         ...credential,
       }),
     };
@@ -565,6 +598,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
       return undefined;
     }
     const salt = this.salt();
+    // A facilitator can sponsor channels for many payees, so only a channel
+    // that pays this route's payTo is reusable.
+    const distributionHash = getChannelDistributionHash([
+      { bps: FULL_SPLIT_BPS, recipient: requirements.payTo },
+    ]);
     const usable = found.filter(
       candidate =>
         candidate.channel.status === ChannelStatus.Open &&
@@ -573,7 +611,11 @@ export class BatchSvmScheme implements SchemeNetworkClient {
         candidate.channel.mint === requirements.asset &&
         candidate.channel.authorizedSigner === (terms.operator ?? this.signer.address) &&
         candidate.channel.gracePeriod === terms.withdrawDelay &&
-        candidate.channel.salt === salt,
+        candidate.channel.salt === salt &&
+        candidate.channel.distributionHash.length === distributionHash.length &&
+        candidate.channel.distributionHash.every(
+          (value, index) => value === distributionHash[index],
+        ),
     );
     // Prefer the newest, so a channel opened after an earlier one was drained
     // wins.
@@ -853,20 +895,16 @@ export class BatchSvmScheme implements SchemeNetworkClient {
       if (charged > authorized) return false;
     }
 
-    const voucherState = accept?.extra?.voucherState as BatchVoucherState | undefined;
-    if (voucherState) {
-      const signed = parseU64(voucherState.signedMaxClaimable, "signedMaxClaimable");
-      if (charged > signed) return false;
-      const verified = await verifyVoucherSignature({
-        message: encodeVoucherMessageBytes({
+    if (accept?.extra?.voucherState !== undefined) {
+      try {
+        await checkCorrectiveState({
+          accept,
+          channelConfig: pending.tracker.channelConfig,
           channelId: pending.tracker.channelId,
-          cumulativeAmount: signed,
-          expiresAt: BigInt(voucherState.expiresAt),
-        }),
-        signatureBase58: voucherState.signature,
-        signerBase58: pending.tracker.channelConfig.payerAuthorizer,
-      });
-      if (!verified) return false;
+        });
+      } catch {
+        return false;
+      }
     } else if (charged !== claimed) {
       // No proof: the only base a client may adopt unproven is the one the
       // chain itself reports as settled.
@@ -1058,6 +1096,14 @@ export class BatchSvmScheme implements SchemeNetworkClient {
     const feePayer = extra.feePayer;
     if (typeof feePayer !== "string" || feePayer.length === 0) {
       throw new Error("extra.feePayer must be a non-empty string");
+    }
+    // The client's key is both the channel payer and its voucher signer, and
+    // neither may be the sponsor: a sponsor that is also the payer could
+    // co-sign away the payer's own escrow.
+    if (feePayer === this.signer.address) {
+      throw new Error(
+        `${BatchError.FEE_PAYER_MISMATCH}: extra.feePayer must not equal the channel payer or payerAuthorizer`,
+      );
     }
     const withdrawDelay = extra.withdrawDelay;
     if (

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 
 const mockTransactionApis = vi.hoisted(() => ({
   verifySignature: vi.fn(),
@@ -22,17 +23,16 @@ import { ExactConcordiumScheme as ExactConcordiumServerFromIndex } from "../../s
 import {
   CONCORDIUM_MAINNET_CAIP2,
   CONCORDIUM_TESTNET_CAIP2,
-  CONCORDIUM_ADDRESS_REGEX,
-  CCD_DECIMALS,
-  MAX_EXPIRY_OFFSET_SECONDS,
-  DEFAULT_FINALIZATION_TIMEOUT_MS,
+  DEFAULT_ASSETS,
   getConcordiumGrpcUrl,
   parseGrpcUrl,
   getExplorerTxUrl,
 } from "../../src";
 import type { PaymentRequirements } from "@x402/core/types";
-import type { FacilitatorConcordiumSigner } from "../../src";
+import { TransactionOnchainFailureError, type FacilitatorConcordiumSigner } from "../../src";
 import { convertToTokenAmount } from "@x402/core/utils";
+
+const testnetUsdr = DEFAULT_ASSETS[CONCORDIUM_TESTNET_CAIP2]![0]!;
 
 function createMockFacilitatorSigner(
   address = "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW",
@@ -57,15 +57,6 @@ describe("@x402/concordium", () => {
       expect(ExactConcordiumClientFromIndex).toBe(ExactConcordiumClient);
       expect(ExactConcordiumFacilitatorFromIndex).toBe(ExactConcordiumFacilitator);
       expect(ExactConcordiumServerFromIndex).toBe(ExactConcordiumServer);
-    });
-
-    it("should export constants", () => {
-      expect(CONCORDIUM_MAINNET_CAIP2).toBe("ccd:9dd9ca4d19e9393877d2c44b70f89acb");
-      expect(CONCORDIUM_TESTNET_CAIP2).toBe("ccd:4221332d34e1694168c2a0c0b3fd0f27");
-      expect(CONCORDIUM_ADDRESS_REGEX).toBeDefined();
-      expect(CCD_DECIMALS).toBe(6);
-      expect(MAX_EXPIRY_OFFSET_SECONDS).toBe(600);
-      expect(DEFAULT_FINALIZATION_TIMEOUT_MS).toBe(60_000);
     });
 
     it("should export utility functions", () => {
@@ -201,7 +192,7 @@ describe("@x402/concordium", () => {
       const result = await server.parsePrice("$0.001", CONCORDIUM_TESTNET_CAIP2);
 
       expect(result.amount).toBe("1000");
-      expect(result.asset).toBe("USDR");
+      expect(result.asset).toBe(testnetUsdr.asset);
     });
 
     it("should parse a raw number to USDR by default", async () => {
@@ -209,7 +200,7 @@ describe("@x402/concordium", () => {
       const result = await server.parsePrice("10", CONCORDIUM_TESTNET_CAIP2);
 
       expect(result.amount).toBe("10000000");
-      expect(result.asset).toBe("USDR");
+      expect(result.asset).toBe(testnetUsdr.asset);
     });
 
     it("should allow USD prices when a money parser is registered", async () => {
@@ -292,12 +283,14 @@ describe("@x402/concordium", () => {
 
       const result = await server.parsePrice("5", CONCORDIUM_TESTNET_CAIP2);
       expect(result.amount).toBe("5000000");
-      expect(result.asset).toBe("USDR");
+      expect(result.asset).toBe(testnetUsdr.asset);
     });
 
-    it("returns 6 decimals for USDR and undefined for CCD or EURR", () => {
+    it("returns configured decimals for USDR and undefined for CCD or EURR", () => {
       const server = new ExactConcordiumServer();
-      expect(server.getAssetDecimals("USDR", CONCORDIUM_TESTNET_CAIP2)).toBe(6);
+      expect(server.getAssetDecimals(testnetUsdr.symbol, CONCORDIUM_TESTNET_CAIP2)).toBe(
+        testnetUsdr.decimals,
+      );
       expect(server.getAssetDecimals("CCD", CONCORDIUM_TESTNET_CAIP2)).toBeUndefined();
       expect(server.getAssetDecimals("EURR", CONCORDIUM_TESTNET_CAIP2)).toBeUndefined();
     });
@@ -1616,6 +1609,443 @@ describe("@x402/concordium", () => {
       );
 
       expect(result).toBe("preflight_insufficient_token_funds");
+    });
+
+    describe("settle", () => {
+      const sponsorAddress = "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW";
+      const payerAddress = "3UrcxPQeYywasrPcYUcqhvFu3SB2vBBDjj7TsaRQ431vGiczYp";
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      function buildSettlePaymentPayload(signedTransaction?: Record<string, unknown>) {
+        return {
+          x402Version: 2,
+          accepted: { scheme: "exact", network: CONCORDIUM_TESTNET_CAIP2 } as any,
+          payload: {
+            signedTransaction: signedTransaction ?? {
+              version: 1,
+              header: {
+                sender: payerAddress,
+                expiry: Math.floor(Date.now() / 1000) + 300,
+                sponsor: { account: sponsorAddress, numSignatures: 1 },
+                numSignatures: 1,
+                nonce: 1,
+              },
+              payload: {
+                type: "transfer",
+                toAddress: sponsorAddress,
+                amount: "1000000",
+              },
+              signatures: { sender: { "0": { "0": "sig" } }, sponsor: {} },
+            },
+          } as any,
+        };
+      }
+
+      function buildSettleRequirements(
+        overrides: Partial<PaymentRequirements> = {},
+      ): PaymentRequirements {
+        return {
+          scheme: "exact",
+          network: CONCORDIUM_TESTNET_CAIP2,
+          amount: "1000000",
+          asset: "CCD",
+          payTo: sponsorAddress,
+          maxTimeoutSeconds: 600,
+          extra: { feePayer: sponsorAddress },
+          ...overrides,
+        };
+      }
+
+      it("should return verification failure when verify rejects the payload", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements({ extra: {} }),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("missing_fee_payer");
+      });
+
+      it("should reject when verify succeeds without a payer address", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({ isValid: true, payer: "" });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("missing_payer");
+      });
+
+      it("should reject invalid transaction format after verification", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          {
+            x402Version: 2,
+            accepted: { scheme: "exact", network: CONCORDIUM_TESTNET_CAIP2 } as any,
+            payload: {} as any,
+          },
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("invalid_transaction_format");
+      });
+
+      it("should reject missing fee payer during settlement", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements({ extra: {} }),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("missing_fee_payer");
+      });
+
+      it("should reject unmanaged fee payer during settlement", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements({
+            extra: { feePayer: "3UrcxPQeYywasrPcYUcqhvFu3SB2vBBDjj7TsaRQ431vGiczYp" },
+          }),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("fee_payer_not_managed_by_facilitator");
+      });
+
+      it("should surface sponsor signing failures", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockRejectedValue(new Error("signing broke"));
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("sponsor_signing_failed: signing broke");
+      });
+
+      it("should surface submission failures", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockRejectedValue(new Error("rpc down"));
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("submission_failed: rpc down");
+      });
+
+      it("returns settlement_pending when the finalization wait throws", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-123");
+        mockSigner.waitForFinalization.mockRejectedValue(new Error("timeout"));
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.transaction).toBe("tx-hash-123");
+        expect(result.errorReason).toBe("settlement_pending");
+        expect(result.errorMessage).toBe("timeout");
+      });
+
+      it("should return settlement_pending when finalization is required but status is not finalized", async () => {
+        const store = new InMemoryPendingSettlementStore();
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-456");
+        mockSigner.waitForFinalization.mockResolvedValue({
+          status: "committed",
+          sender: payerAddress,
+          recipient: sponsorAddress,
+        });
+        const facilitator = new ExactConcordiumFacilitator({
+          signer: mockSigner,
+          requireFinalization: true,
+          pendingSettlementStore: store,
+        });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.transaction).toBe("tx-hash-456");
+        expect(result.errorReason).toBe("settlement_pending");
+        expect(Object.values(store.entriesSnapshot())).toEqual(["tx-hash-456"]);
+      });
+
+      it("reconciles a stored hash without submitting again", async () => {
+        const store = new InMemoryPendingSettlementStore();
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-456");
+        mockSigner.waitForFinalization
+          .mockResolvedValueOnce({
+            status: "committed",
+            sender: payerAddress,
+            recipient: sponsorAddress,
+          })
+          .mockResolvedValueOnce({
+            status: "finalized",
+            sender: payerAddress,
+            recipient: sponsorAddress,
+          });
+        const facilitator = new ExactConcordiumFacilitator({
+          signer: mockSigner,
+          requireFinalization: true,
+          pendingSettlementStore: store,
+        });
+        const verify = vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+        const payload = buildSettlePaymentPayload();
+        const requirements = buildSettleRequirements();
+
+        const first = await facilitator.settle(payload, requirements);
+        expect(first.errorReason).toBe("settlement_pending");
+        expect(Object.values(store.entriesSnapshot())).toEqual(["tx-hash-456"]);
+
+        const second = await facilitator.settle(payload, requirements);
+
+        expect(second).toEqual({
+          success: true,
+          network: CONCORDIUM_TESTNET_CAIP2,
+          transaction: "tx-hash-456",
+          payer: payerAddress,
+        });
+        expect(mockSigner.submitTransaction).toHaveBeenCalledTimes(1);
+        expect(mockSigner.addSponsorSignature).toHaveBeenCalledTimes(1);
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(store.entriesSnapshot()).toEqual({});
+      });
+
+      it("returns a terminal failure when the pending hash cannot be stored", async () => {
+        const store = {
+          get: vi.fn().mockResolvedValue(undefined),
+          set: vi.fn().mockRejectedValue(new Error("store down")),
+          delete: vi.fn().mockResolvedValue(undefined),
+        };
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-123");
+        mockSigner.waitForFinalization.mockRejectedValue(new Error("timeout"));
+        const facilitator = new ExactConcordiumFacilitator({
+          signer: mockSigner,
+          pendingSettlementStore: store,
+        });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.transaction).toBe("tx-hash-123");
+        expect(result.errorReason).toBe("finalization_failed");
+        expect(result.errorMessage).toBe(
+          "settlement_pending, but failed to persist for retry: store down",
+        );
+      });
+
+      it("keeps an onchain failure terminal and clears a stored hash", async () => {
+        const store = new InMemoryPendingSettlementStore();
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-123");
+        mockSigner.waitForFinalization
+          .mockRejectedValueOnce(new Error("timeout"))
+          .mockRejectedValueOnce(new TransactionOnchainFailureError("tx-hash-123"));
+        const facilitator = new ExactConcordiumFacilitator({
+          signer: mockSigner,
+          pendingSettlementStore: store,
+        });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+        const payload = buildSettlePaymentPayload();
+        const requirements = buildSettleRequirements();
+
+        const first = await facilitator.settle(payload, requirements);
+        expect(first.errorReason).toBe("settlement_pending");
+
+        const second = await facilitator.settle(payload, requirements);
+
+        expect(second.success).toBe(false);
+        expect(second.transaction).toBe("tx-hash-123");
+        expect(second.errorReason).toBe(
+          "finalization_failed: Transaction tx-hash-123 failed on-chain",
+        );
+        expect(mockSigner.submitTransaction).toHaveBeenCalledTimes(1);
+        expect(store.entriesSnapshot()).toEqual({});
+      });
+
+      it("should reject on-chain sender mismatch", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-789");
+        mockSigner.waitForFinalization.mockResolvedValue({
+          status: "finalized",
+          sender: "wrong-sender",
+          recipient: sponsorAddress,
+        });
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("on_chain_sender_mismatch");
+      });
+
+      it("should reject on-chain recipient mismatch", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-abc");
+        mockSigner.waitForFinalization.mockResolvedValue({
+          status: "finalized",
+          sender: payerAddress,
+          recipient: "wrong-recipient",
+        });
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe("on_chain_recipient_mismatch");
+      });
+
+      it("should settle successfully when verification and chain steps succeed", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-success");
+        mockSigner.waitForFinalization.mockResolvedValue({
+          status: "finalized",
+          sender: payerAddress,
+          recipient: sponsorAddress,
+        });
+        const facilitator = new ExactConcordiumFacilitator({ signer: mockSigner });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result).toEqual({
+          success: true,
+          network: CONCORDIUM_TESTNET_CAIP2,
+          transaction: "tx-hash-success",
+          payer: payerAddress,
+        });
+      });
+
+      it("should accept committed status when finalization is not required", async () => {
+        const mockSigner = createMockFacilitatorSigner(sponsorAddress);
+        mockSigner.addSponsorSignature.mockResolvedValue({ sponsored: true } as any);
+        mockSigner.submitTransaction.mockResolvedValue("tx-hash-committed");
+        mockSigner.waitForFinalization.mockResolvedValue({
+          status: "committed",
+          sender: payerAddress,
+          recipient: sponsorAddress,
+        });
+        const facilitator = new ExactConcordiumFacilitator({
+          signer: mockSigner,
+          requireFinalization: false,
+        });
+        vi.spyOn(facilitator, "verify").mockResolvedValue({
+          isValid: true,
+          payer: payerAddress,
+        });
+
+        const result = await facilitator.settle(
+          buildSettlePaymentPayload(),
+          buildSettleRequirements(),
+        );
+
+        expect(result.success).toBe(true);
+        expect(result.transaction).toBe("tx-hash-committed");
+      });
     });
   });
 

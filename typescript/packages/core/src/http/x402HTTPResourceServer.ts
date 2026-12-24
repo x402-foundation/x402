@@ -25,10 +25,19 @@ import {
   PaymentRequirements,
 } from "../types";
 import { x402Version } from "..";
+import { safeBase64Encode } from "../utils";
 
 export const SETTLEMENT_OVERRIDES_HEADER = "Settlement-Overrides";
 
 export const PAYMENT_REQUIRED_CACHE_CONTROL = "no-store";
+
+// Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects a
+// single header value over 8,190 bytes. Node.js fetch (undici) fails once the names and
+// values of all response headers together reach 16 KB. Only this one header is visible
+// here, so the second threshold is a proxy: cookies, CORS and caching headers can push a
+// response with a smaller PAYMENT-REQUIRED header over that limit too.
+const PAYMENT_REQUIRED_HEADER_WARN_BYTES = 8190;
+const PAYMENT_REQUIRED_HEADER_MAX_BYTES = 16 * 1024;
 
 /**
  * Appends the `private` directive to an existing Cache-Control header value.
@@ -299,18 +308,29 @@ export interface HTTPResponseInstructions {
 }
 
 /**
+ * A payment the middleware has verified, as exposed to the protected route handler.
+ */
+export interface VerifiedPayment {
+  paymentPayload: PaymentPayload;
+  paymentRequirements: PaymentRequirements;
+  /**
+   * Payer reported by the facilitator: from the verify response, or from the
+   * before-handler settlement for flows that settle before the handler. Undefined if not reported.
+   */
+  payer?: string;
+}
+
+/**
  * Result of processing an HTTP request for payment
  */
 export type HTTPProcessResult =
   | { type: "no-payment-required" }
-  | {
+  | ({
       type: "payment-verified";
       cancellationDispatcher: PaymentCancellationDispatcher;
       beforeHandlerSettlement?: CompletedSettlement;
-      paymentPayload: PaymentPayload;
-      paymentRequirements: PaymentRequirements;
       declaredExtensions?: Record<string, unknown>;
-    }
+    } & VerifiedPayment)
   | { type: "payment-error"; response: HTTPResponseInstructions };
 
 /**
@@ -400,6 +420,22 @@ const FALLBACK_PAYWALL_HTML = `<!DOCTYPE html>
   </body>
 </html>`;
 
+// Optional package, imported by a non-literal specifier so TypeScript and
+// bundlers do not try to resolve it from core.
+const PAYWALL_PACKAGE = "@x402/paywall";
+
+/**
+ * Network handler exported by @x402/paywall (its PaywallNetworkHandler)
+ */
+interface PaywallNetworkHandler {
+  supports(requirement: PaymentRequirements): boolean;
+  generateHtml(
+    requirement: PaymentRequirements,
+    paymentRequired: PaymentRequired,
+    config: PaywallConfig,
+  ): string;
+}
+
 /**
  * HTTP-enhanced x402 resource server
  * Provides framework-agnostic HTTP protocol handling
@@ -409,8 +445,11 @@ export class x402HTTPResourceServer {
   private compiledRoutes: CompiledRoute[] = [];
   private routesConfig: RoutesConfig;
   private paywallProvider?: PaywallProvider;
+  private defaultPaywallHandlers?: PaywallNetworkHandler[];
+  private defaultPaywallLoad?: Promise<void>;
   private protectedRequestHooks: ProtectedRequestHook[] = [];
   private warnedMissingBeforeHandlerSettlement = false;
+  private paymentRequiredHeaderWarnings = new Map<string, number>();
 
   /**
    * Creates a new x402HTTPResourceServer instance.
@@ -538,8 +577,9 @@ export class x402HTTPResourceServer {
     if (!routeMatch) {
       return { type: "no-payment-required" }; // No payment required for this route
     }
-    const { config: routeConfig, pattern: routePattern } = routeMatch;
+    const { config: routeConfig, pattern: routePattern, verb: routeVerb } = routeMatch;
     const enrichedContext: HTTPRequestContext = { ...context, routePattern };
+    const routeKey = routeVerb === "*" ? routePattern : `${routeVerb} ${routePattern}`;
 
     // Execute request hooks before any payment processing
     for (const hook of this.getProtectedRequestHooks(routeConfig)) {
@@ -604,11 +644,17 @@ export class x402HTTPResourceServer {
         ? await routeConfig.unpaidResponseBody(enrichedContext)
         : undefined;
 
+      const isWebBrowser = this.isWebBrowser(adapter);
+      if (isWebBrowser && !this.paywallProvider && !routeConfig.customPaywallHtml) {
+        await this.loadDefaultPaywallHandlers();
+      }
+
       return {
         type: "payment-error",
         response: this.createHTTPResponse(
           paymentRequired,
-          this.isWebBrowser(adapter),
+          routeKey,
+          isWebBrowser,
           paywallConfig,
           routeConfig.customPaywallHtml,
           unpaidBody,
@@ -633,7 +679,7 @@ export class x402HTTPResourceServer {
         );
         return {
           type: "payment-error",
-          response: this.createHTTPResponse(errorResponse, false, paywallConfig),
+          response: this.createHTTPResponse(errorResponse, routeKey, false, paywallConfig),
         };
       }
 
@@ -652,7 +698,7 @@ export class x402HTTPResourceServer {
         );
         return {
           type: "payment-error",
-          response: this.createHTTPResponse(errorResponse, false, paywallConfig),
+          response: this.createHTTPResponse(errorResponse, routeKey, false, paywallConfig),
         };
       }
 
@@ -677,7 +723,7 @@ export class x402HTTPResourceServer {
         );
         return {
           type: "payment-error",
-          response: this.createHTTPResponse(errorResponse, false, paywallConfig),
+          response: this.createHTTPResponse(errorResponse, routeKey, false, paywallConfig),
         };
       }
 
@@ -734,6 +780,7 @@ export class x402HTTPResourceServer {
         beforeHandlerSettlement,
         paymentPayload,
         paymentRequirements: matchingRequirements,
+        payer: verifyResult.payer ?? beforeHandlerSettlement?.result.payer,
         declaredExtensions: extensions,
       };
     } catch (error) {
@@ -749,7 +796,7 @@ export class x402HTTPResourceServer {
       );
       return {
         type: "payment-error",
-        response: this.createHTTPResponse(errorResponse, false, paywallConfig),
+        response: this.createHTTPResponse(errorResponse, routeKey, false, paywallConfig),
       };
     }
   }
@@ -1236,18 +1283,25 @@ export class x402HTTPResourceServer {
    * @param path - Request path
    * @param method - HTTP method
    * @param decodedPath - Framework decoded routing view, if distinct from path
-   * @returns Route configuration and pattern, or undefined if no match
+   * @returns Route configuration, pattern and verb, or undefined if no match
    */
   private getRouteConfig(
     path: string,
     method: string,
     decodedPath?: string,
-  ): { config: RouteConfig; pattern: string } | undefined {
+  ): { config: RouteConfig; pattern: string; verb: string } | undefined {
     const upperMethod = method.toUpperCase();
+    // A method-less route must not gate the CORS preflight: the browser sends
+    // OPTIONS without a payment and only sends the paid request if it succeeds.
+    // An explicit "OPTIONS /path" route still matches.
+    const matchesVerb = (verb: string): boolean =>
+      verb === upperMethod || (verb === "*" && upperMethod !== "OPTIONS");
 
-    const findMatch = (candidate: string): { config: RouteConfig; pattern: string } | undefined => {
+    const findMatch = (
+      candidate: string,
+    ): { config: RouteConfig; pattern: string; verb: string } | undefined => {
       let matchingRoute = this.compiledRoutes.find(
-        route => route.regex.test(candidate) && (route.verb === "*" || route.verb === upperMethod),
+        route => route.regex.test(candidate) && matchesVerb(route.verb),
       );
       if (!matchingRoute && upperMethod === "HEAD") {
         matchingRoute = this.compiledRoutes.find(
@@ -1255,7 +1309,11 @@ export class x402HTTPResourceServer {
         );
       }
       if (!matchingRoute) return undefined;
-      return { config: matchingRoute.config, pattern: matchingRoute.pattern };
+      return {
+        config: matchingRoute.config,
+        pattern: matchingRoute.pattern,
+        verb: matchingRoute.verb,
+      };
     };
 
     const match = findMatch(this.normalizePath(path));
@@ -1307,6 +1365,7 @@ export class x402HTTPResourceServer {
    * Create HTTP response instructions from payment required
    *
    * @param paymentRequired - Payment requirements
+   * @param routeKey - Matched route, e.g. "GET /weather"
    * @param isWebBrowser - Whether request is from browser
    * @param paywallConfig - Paywall configuration
    * @param customHtml - Custom HTML template
@@ -1315,6 +1374,7 @@ export class x402HTTPResourceServer {
    */
   private createHTTPResponse(
     paymentRequired: PaymentRequired,
+    routeKey: string,
     isWebBrowser: boolean,
     paywallConfig?: PaywallConfig,
     customHtml?: string,
@@ -1323,7 +1383,7 @@ export class x402HTTPResourceServer {
     // Use 412 Precondition Failed for permit2_allowance_required error
     // This signals client needs to approve Permit2 before retrying
     const status = paymentRequired.error === "permit2_allowance_required" ? 412 : 402;
-    const response = this.createHTTPPaymentRequiredResponse(paymentRequired);
+    const response = this.createHTTPPaymentRequiredResponse(paymentRequired, routeKey);
 
     if (isWebBrowser) {
       const html = this.generatePaywallHTML(paymentRequired, paywallConfig, customHtml);
@@ -1338,9 +1398,15 @@ export class x402HTTPResourceServer {
       };
     }
 
-    // Use callback result if provided, otherwise default to JSON with empty object
+    // Use callback result if provided, otherwise include the error reason so
+    // non-browser clients can tell WHY a payment was rejected without decoding
+    // the PAYMENT-REQUIRED header (e.g. insufficient_funds vs. signature error).
     const contentType = unpaidResponse ? unpaidResponse.contentType : "application/json";
-    const body = unpaidResponse ? unpaidResponse.body : {};
+    const body = unpaidResponse
+      ? unpaidResponse.body
+      : paymentRequired.error
+        ? { error: paymentRequired.error }
+        : {};
 
     return {
       status,
@@ -1356,17 +1422,74 @@ export class x402HTTPResourceServer {
    * Create HTTP payment required response (v1 puts in body, v2 puts in header)
    *
    * @param paymentRequired - Payment required object
+   * @param routeKey - Matched route, e.g. "GET /weather"
    * @returns Headers and body for the HTTP response
    */
-  private createHTTPPaymentRequiredResponse(paymentRequired: PaymentRequired): {
+  private createHTTPPaymentRequiredResponse(
+    paymentRequired: PaymentRequired,
+    routeKey: string,
+  ): {
     headers: Record<string, string>;
   } {
+    const header = encodePaymentRequiredHeader(paymentRequired);
+    this.warnIfPaymentRequiredHeaderTooLarge(routeKey, header, paymentRequired);
     return {
       headers: {
-        "PAYMENT-REQUIRED": encodePaymentRequiredHeader(paymentRequired),
+        "PAYMENT-REQUIRED": header,
         "Cache-Control": PAYMENT_REQUIRED_CACHE_CONTROL,
       },
     };
+  }
+
+  /**
+   * Warns once per route and size threshold when the encoded PAYMENT-REQUIRED
+   * header is large enough for common HTTP clients to reject the 402 response.
+   *
+   * @param routeKey - Matched route, e.g. "GET /weather"
+   * @param header - Encoded PAYMENT-REQUIRED header value
+   * @param paymentRequired - Payment required object encoded in the header
+   */
+  private warnIfPaymentRequiredHeaderTooLarge(
+    routeKey: string,
+    header: string,
+    paymentRequired: PaymentRequired,
+  ): void {
+    const threshold =
+      header.length > PAYMENT_REQUIRED_HEADER_MAX_BYTES
+        ? PAYMENT_REQUIRED_HEADER_MAX_BYTES
+        : header.length > PAYMENT_REQUIRED_HEADER_WARN_BYTES
+          ? PAYMENT_REQUIRED_HEADER_WARN_BYTES
+          : 0;
+    if (threshold <= (this.paymentRequiredHeaderWarnings.get(routeKey) ?? 0)) {
+      return;
+    }
+    this.paymentRequiredHeaderWarnings.set(routeKey, threshold);
+
+    // A guide to which field to shorten, not exact shares: each value is encoded on its
+    // own here, while the header encodes the whole object once.
+    const { extensions, ...fields } = paymentRequired;
+    const largestFields = [
+      ...Object.entries(fields),
+      ...Object.entries(extensions ?? {}).map(([key, value]) => [`extensions.${key}`, value]),
+    ]
+      .filter(([, value]) => value !== undefined)
+      .map(([name, value]) => ({ name, size: safeBase64Encode(JSON.stringify(value)).length }))
+      .sort((a, b) => b.size - a.size)
+      .slice(0, 3)
+      .map(({ name, size }) => `${name} (${size} bytes)`)
+      .join(", ");
+    const impact =
+      threshold === PAYMENT_REQUIRED_HEADER_MAX_BYTES
+        ? "Node.js fetch (undici) fails with UND_ERR_HEADERS_OVERFLOW once all response headers " +
+          "together reach 16384 bytes, and never sees the 402"
+        : "Python aiohttp clients reject a header value over 8190 bytes, and Node.js fetch fails " +
+          "once all response headers together reach 16384 bytes";
+
+    console.warn(
+      `[x402] Route "${routeKey}": PAYMENT-REQUIRED header is ${header.length} bytes encoded, ` +
+        `over ${threshold}. ${impact}. Largest fields: ${largestFields}. ` +
+        `Keep Bazaar examples to one representative item, not a full response.`,
+    );
   }
 
   /**
@@ -1471,45 +1594,40 @@ export class x402HTTPResourceServer {
       return this.paywallProvider.generateHtml(paymentRequired, paywallConfig);
     }
 
-    // Try to use @x402/paywall if available (optional dependency)
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const paywall = require("@x402/paywall");
-      const displayAmount = this.getDisplayAmount(paymentRequired);
-      const resource = paymentRequired.resource;
-
-      return paywall.getPaywallHtml({
-        amount: displayAmount,
-        paymentRequired,
-        currentUrl: resource?.url || paywallConfig?.currentUrl || "",
-        testnet: paywallConfig?.testnet ?? true,
-        appName: paywallConfig?.appName,
-        appLogo: paywallConfig?.appLogo,
-        sessionTokenEndpoint: paywallConfig?.sessionTokenEndpoint,
-      });
-    } catch {
-      // @x402/paywall not installed, fall back to basic HTML
+    // Use @x402/paywall if installed (see loadDefaultPaywallHandlers). Only
+    // accepts[0] is inspected: createPaywall() iterates accepts, but the bundled
+    // UIs render accepts[0] (the EVM one derives its chain from it and throws
+    // for any other network), so a handler picked for a later option would
+    // serve a page for an option it cannot show. The UIs also only register
+    // the exact scheme clients. Anything else keeps the static page.
+    const [requirement] = paymentRequired.accepts;
+    const handler =
+      requirement?.scheme === "exact"
+        ? this.defaultPaywallHandlers?.find(h => h.supports(requirement))
+        : undefined;
+    if (handler) {
+      return handler.generateHtml(requirement, paymentRequired, paywallConfig ?? {});
     }
 
     return FALLBACK_PAYWALL_HTML;
   }
 
   /**
-   * Extract display amount from payment requirements.
-   * Uses the registered scheme's decimal precision for the asset, falling back to 6.
+   * Load the @x402/paywall network handlers, if the package is installed.
+   * Resolved at runtime so core neither depends on nor bundles it.
    *
-   * @param paymentRequired - The payment required object
-   * @returns The display amount in decimal format
+   * @returns Promise that resolves once loading has been attempted
    */
-  private getDisplayAmount(paymentRequired: PaymentRequired): number {
-    const accepts = paymentRequired.accepts;
-    if (accepts && accepts.length > 0) {
-      const firstReq = accepts[0];
-      if ("amount" in firstReq) {
-        const decimals = this.ResourceServer.getAssetDecimalsForRequirements(firstReq);
-        return parseFloat(firstReq.amount) / 10 ** decimals;
-      }
+  private loadDefaultPaywallHandlers(): Promise<void> {
+    if (!this.defaultPaywallLoad) {
+      this.defaultPaywallLoad = import(/* webpackIgnore: true */ PAYWALL_PACKAGE)
+        .then(({ evmPaywall, svmPaywall, avmPaywall }) => {
+          this.defaultPaywallHandlers = [evmPaywall, svmPaywall, avmPaywall];
+        })
+        .catch(() => {
+          // @x402/paywall not installed, fall back to basic HTML
+        });
     }
-    return 0;
+    return this.defaultPaywallLoad;
   }
 }

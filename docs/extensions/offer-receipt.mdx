@@ -41,7 +41,7 @@ Both formats produce equivalent proof artifacts. Clients and verifiers handle bo
 
 This example uses EIP-712 signing with a raw private key from an environment variable. This is the simplest way to get started.
 
-> **Key Security:** Storing private keys in environment variables works for production as long as you keep them secret and rotate them regularly. For higher security guarantees, use a key management service (KMS), hardware security module (HSM), or a managed wallet provider. See [Production Key Management](#production-key-management) below for options. When rotating keys, use a signer-authorization service (see [Ecosystem Trust Providers](#ecosystem-trust-providers)) to maintain verifiable continuity of authorization.
+> **Key Security:** Storing private keys in environment variables works for production as long as you keep them secret and rotate them regularly. For higher security guarantees, use a key management service (KMS), hardware security module (HSM), or a managed wallet provider. See [Production Key Management](#production-key-management) below for options. When rotating keys, use a signer-authorization service (see [Signer Authorization Approaches](#signer-authorization-approaches)) to maintain verifiable continuity of authorization.
 
 > **Signing Key ≠ Payment Address:** The signing key used for offers and receipts should be a dedicated signing key, not the wallet that receives payments (`payTo`). Separating signing from payment receipt limits exposure if the signing key is compromised.
 
@@ -289,7 +289,7 @@ Environment variables are not ideal for storing signing keys, but if you use the
 
 For higher security guarantees, use a signing backend that keeps keys in secure hardware or managed infrastructure. The extension's signer interface is pluggable — you only need to implement the `sign()` function (for JWS) or `signTypedData()` function (for EIP-712) using your provider's SDK. The `OfferReceiptIssuer` interface handles the rest.
 
-**Key rotation:** When you rotate signing keys (whether stored in environment variables or KMS), previously-issued offers and receipts remain valid as long as verifiers can confirm the old key was authorized at issuance time. Use a signer-authorization service (see [Ecosystem Trust Providers](#ecosystem-trust-providers)) to record key-binding attestations that survive rotation.
+**Key rotation:** When you rotate signing keys (whether stored in environment variables or KMS), previously-issued offers and receipts remain valid as long as verifiers can confirm the old key was authorized at issuance time. Use a signer-authorization service (see [Signer Authorization Approaches](#signer-authorization-approaches)) to record key-binding attestations that survive rotation.
 
 When using a managed wallet provider, you won't have access to the raw private key. Instead, you call the provider's signing API. Here's what the EIP-712 setup looks like with a server wallet (conceptual example):
 

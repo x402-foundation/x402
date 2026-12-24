@@ -15,7 +15,7 @@
     "@x402/core": "workspace:*",
     "@x402/evm": "workspace:*",
     "dotenv": "^16.4.7",
-    "express": "^4.19.2",
+    "express": "^4.22.3",
     "viem": "^2.48.11"
   },
   "devDependencies": {
@@ -29,7 +29,7 @@
     "eslint-plugin-jsdoc": "^50.6.9",
     "eslint-plugin-prettier": "^5.2.6",
     "prettier": "3.5.2",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3"
   }
 }

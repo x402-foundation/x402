@@ -1,6 +1,13 @@
 """Client-side public API for the batch-settlement EVM scheme."""
 
-from ..utils import compute_channel_id
+from ..attestation import ClaimAttestation, ClaimAttestationRow, decode_claim_attestation
+from ..charge_counts import (
+    CHARGE_COUNTS_METADATA_KEY,
+    ChargeCountsMetadata,
+    charge_counts_metadata,
+    parse_charge_counts_metadata,
+)
+from ..utils import ChannelSalt, compute_channel_id, normalize_channel_salt
 from .channel import (
     BatchSettlementClientDeps,
     ChannelSettleLocal,
@@ -47,6 +54,15 @@ from .voucher import sign_voucher
 
 __all__ = [
     "BatchSettlementEvmScheme",
+    "CHARGE_COUNTS_METADATA_KEY",
+    "ChargeCountsMetadata",
+    "ChannelSalt",
+    "ClaimAttestation",
+    "ClaimAttestationRow",
+    "charge_counts_metadata",
+    "decode_claim_attestation",
+    "normalize_channel_salt",
+    "parse_charge_counts_metadata",
     "BatchSettlementClientContext",
     "BatchSettlementClientDeps",
     "ChannelSettleLocal",

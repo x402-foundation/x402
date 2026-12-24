@@ -435,7 +435,8 @@ interface ExactConcordiumPayloadV2 {
 |------|-------------|
 | `sponsor_signing_failed` | Failed to add sponsor signature |
 | `submission_failed` | gRPC send failed |
-| `finalization_failed` / `finalization_timeout` | On-chain finalization issue |
+| `finalization_failed` | Finalized transaction failed onchain, or a pending result could not be stored |
+| `settlement_pending` | Broadcast transaction was not finalized before the timeout |
 | `on_chain_sender_mismatch` | Defense-in-depth: sender differs |
 | `on_chain_recipient_mismatch` | Defense-in-depth: recipient differs |
 

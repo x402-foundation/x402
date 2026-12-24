@@ -16,10 +16,14 @@ from ....schemas import (
 from ..asset_cache import start_asset_contract_check
 from ..constants import (
     ERR_AUTHORIZATION_VALUE_MISMATCH,
+    ERR_FACILITATOR_INSUFFICIENT_BALANCE,
     ERR_FACTORY_NOT_ALLOWED,
     ERR_FAILED_TO_GET_NETWORK_CONFIG,
     ERR_FAILED_TO_VERIFY_SIGNATURE,
+    ERR_INVALID_PAYLOAD,
+    ERR_INVALID_REQUIRED_AMOUNT,
     ERR_INVALID_SIGNATURE,
+    ERR_INVALID_SIGNATURE_S,
     ERR_MISSING_EIP712_DOMAIN,
     ERR_NETWORK_MISMATCH,
     ERR_RECIPIENT_MISMATCH,
@@ -42,6 +46,8 @@ from ..exact.eip3009_utils import (
     classify_eip3009_signature,
     diagnose_eip3009_simulation_failure,
     execute_transfer_with_authorization,
+    facilitator_cannot_cover_transfer_gas,
+    is_plain_non_canonical_ecdsa_signature,
     parse_eip3009_authorization,
     parse_eip3009_transfer_error,
     simulate_eip3009_transfer_result,
@@ -54,7 +60,10 @@ from ..types import (
     ERC6492SignatureData,
     ExactEIP3009Payload,
     TransactionReceipt,
+    _is_uint256_string,
+    get_payload_payer,
     is_permit2_payload,
+    validate_exact_evm_payload,
 )
 from ..utils import (
     bytes_to_hex,
@@ -148,6 +157,14 @@ class ExactEvmScheme:
         requirements: PaymentRequirements,
         context=None,
     ) -> VerifyResponse:
+        payload_error = validate_exact_evm_payload(payload.payload)
+        if payload_error:
+            return VerifyResponse(
+                is_valid=False,
+                invalid_reason=ERR_INVALID_PAYLOAD,
+                invalid_message=payload_error,
+                payer=get_payload_payer(payload.payload),
+            )
         if is_permit2_payload(payload.payload):
             return verify_permit2(self._signer, payload, requirements, context)
         verify_result, _ = self._verify(payload, requirements, simulate=True)
@@ -232,6 +249,15 @@ class ExactEvmScheme:
             )
 
         # Validate amount
+        if not _is_uint256_string(requirements.amount):
+            return (
+                VerifyResponse(
+                    is_valid=False,
+                    invalid_reason=ERR_INVALID_REQUIRED_AMOUNT,
+                    payer=payer,
+                ),
+                None,
+            )
         if int(evm_payload.authorization.value) != int(requirements.amount):
             return (
                 VerifyResponse(
@@ -270,6 +296,16 @@ class ExactEvmScheme:
 
         try:
             signature = hex_to_bytes(evm_payload.signature)
+            payer_code = self._signer.get_code(payer)
+            if is_plain_non_canonical_ecdsa_signature(signature, len(payer_code) > 0):
+                return (
+                    VerifyResponse(
+                        is_valid=False,
+                        invalid_reason=ERR_INVALID_SIGNATURE_S,
+                        payer=payer,
+                    ),
+                    None,
+                )
             classification = classify_eip3009_signature(
                 self._signer,
                 evm_payload.authorization,
@@ -278,6 +314,7 @@ class ExactEvmScheme:
                 token_address,
                 extra["name"],
                 extra["version"],
+                payer_code,
             )
             if not classification.valid and classification.is_undeployed:
                 if not has_deployment_info(classification.sig_data):
@@ -418,12 +455,23 @@ class ExactEvmScheme:
         Returns:
             SettleResponse with success, transaction, and payer.
         """
+        network = str(requirements.network)
+
+        payload_error = validate_exact_evm_payload(payload.payload)
+        if payload_error:
+            return SettleResponse(
+                success=False,
+                error_reason=ERR_INVALID_PAYLOAD,
+                error_message=payload_error,
+                network=network,
+                payer=get_payload_payer(payload.payload),
+                transaction="",
+            )
+
         if is_permit2_payload(payload.payload):
             return settle_permit2(
                 self._signer, payload, requirements, context, pending_store=self._pending_store
             )
-
-        network = str(requirements.network)
 
         # Fast path: a prior settle attempt for this exact payload already broadcast a
         # transaction whose receipt wait failed (settlement_pending). The resource server's
@@ -526,8 +574,11 @@ class ExactEvmScheme:
                 # genuinely unsupported inner signature reverts there and is classified by
                 # parse_eip3009_transfer_error.
 
+        # Set while the transfer is being sent, so the except below only re-checks that call's errors.
+        sending_transfer = False
         try:
             data_suffix = resolve_data_suffix(context, payload, requirements)
+            sending_transfer = True
             tx_hash = execute_transfer_with_authorization(
                 self._signer,
                 token_address,
@@ -535,6 +586,7 @@ class ExactEvmScheme:
                 sig_data,
                 data_suffix=data_suffix,
             )
+            sending_transfer = False
 
             return self._await_eip3009_settlement(
                 evm_payload.signature,
@@ -546,15 +598,49 @@ class ExactEvmScheme:
             )
 
         except Exception as e:
+            error_reason = parse_eip3009_transfer_error(e)
+            # A short relayer balance is reported on its own, whatever the broadcast error was:
+            # this checks the balance and does not classify the error, so a transport or nonce
+            # failure reports it too. Failures that already have a specific reason cause no
+            # extra reads.
+            if (
+                sending_transfer
+                and error_reason in (ERR_INVALID_SIGNATURE, ERR_TRANSACTION_FAILED)
+                and facilitator_cannot_cover_transfer_gas(
+                    self._signer,
+                    token_address,
+                    parsed_authorization,
+                    sig_data,
+                    data_suffix=data_suffix,
+                )
+            ):
+                error_reason = ERR_FACILITATOR_INSUFFICIENT_BALANCE
+            # The token reports an ERC-1271 isValidSignature call that ran out of gas as an
+            # invalid signature. Gas estimation for the broadcast can be capped below what the
+            # payer's check needs, while an eth_call is not. If the same transfer still
+            # simulates, the signature is valid and the failure belongs to the transaction.
+            elif sending_transfer and error_reason == ERR_INVALID_SIGNATURE:
+                simulated, _ = simulate_eip3009_transfer_result(
+                    self._signer,
+                    token_address,
+                    parsed_authorization,
+                    ERC6492SignatureData(
+                        factory=bytes(20),
+                        factory_calldata=b"",
+                        inner_signature=sig_data.inner_signature,
+                    ),
+                )
+                if simulated:
+                    error_reason = ERR_TRANSACTION_FAILED
             logger.warning(
                 "exact settle: transferWithAuthorization failed payer=%s reason=%s revert=%s",
                 payer,
-                parse_eip3009_transfer_error(e),
+                error_reason,
                 e,
             )
             return SettleResponse(
                 success=False,
-                error_reason=parse_eip3009_transfer_error(e),
+                error_reason=error_reason,
                 error_message=str(e),
                 network=network,
                 payer=payer,

@@ -57,7 +57,7 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		return nil, nil, x402.NewVerifyError(ErrInvalidPayload, evmPayload.Authorization.From, err.Error())
 	}
 
-	requiredValue, ok := new(big.Int).SetString(requirements.Amount, 10)
+	requiredValue, ok := evm.ParseUint256String(requirements.Amount)
 	if !ok {
 		return nil, nil, x402.NewVerifyError(ErrInvalidRequiredAmount, "", fmt.Sprintf("invalid required amount: %s", requirements.Amount))
 	}
@@ -104,7 +104,15 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		}
 	}
 
-	classification, err := ClassifyEIP3009Signature(
+	payerCode, err := f.signer.GetCode(ctx, evmPayload.Authorization.From)
+	if err != nil {
+		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, err.Error())
+	}
+	if evm.IsPlainNonCanonicalECDSASignature(signatureBytes, len(payerCode) > 0) {
+		return nil, nil, x402.NewVerifyError(ErrInvalidSignatureS, evmPayload.Authorization.From, "invalid signature s")
+	}
+
+	classification, err := ClassifyEIP3009SignatureWithCode(
 		ctx,
 		f.signer,
 		evmPayload.Authorization,
@@ -113,6 +121,7 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		tokenAddress,
 		tokenName,
 		tokenVersion,
+		payerCode,
 	)
 	if err != nil {
 		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, err.Error())
@@ -144,23 +153,34 @@ func (f *ExactEvmScheme) verifyEIP3009(
 	}
 
 	if simulate {
-		simulationSucceeded, err := awaitSimulation(simulationCh, func() (bool, error) {
+		simulationSucceeded, simErr := awaitSimulation(simulationCh, func() (bool, error) {
 			return SimulateEIP3009Transfer(ctx, f.signer, tokenAddress, parsedAuthorization, classification.SigData)
 		})
-		if err != nil {
-			return nil, nil, x402.NewVerifyError(ErrEip3009SimulationFailed, evmPayload.Authorization.From, err.Error())
-		}
-		if !simulationSucceeded {
-			reason := DiagnoseEIP3009SimulationFailure(
-				ctx,
-				f.signer,
-				tokenAddress,
-				evmPayload.Authorization,
-				requiredValue,
-				tokenName,
-				tokenVersion,
-			)
-			return nil, nil, x402.NewVerifyError(reason, evmPayload.Authorization.From, "")
+		if simErr != nil || !simulationSucceeded {
+			reason := ErrEip3009SimulationFailed
+			reverted := evm.IsContractRevert(simErr)
+			if reverted {
+				if mapped := parseEIP3009TransferError(simErr); mapped != ErrFailedToExecuteTransfer {
+					reason = mapped
+				}
+			}
+			// Probe unclassified failures only when the node answered, not after transport errors.
+			if reason == ErrEip3009SimulationFailed && (reverted || simErr == nil) {
+				reason = DiagnoseEIP3009SimulationFailure(
+					ctx,
+					f.signer,
+					tokenAddress,
+					evmPayload.Authorization,
+					requiredValue,
+					tokenName,
+					tokenVersion,
+				)
+			}
+			message := ""
+			if simErr != nil {
+				message = simErr.Error()
+			}
+			return nil, nil, x402.NewVerifyError(reason, evmPayload.Authorization.From, message)
 		}
 	}
 
@@ -253,7 +273,23 @@ func (f *ExactEvmScheme) settleEIP3009(
 
 	txHash, err := ExecuteTransferWithAuthorization(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix)
 	if err != nil {
-		return nil, x402.NewSettleError(parseEIP3009TransferError(err), verifyResp.Payer, network, "", err.Error())
+		reason := parseEIP3009TransferError(err)
+		switch {
+		// Ambiguous broadcast failures also report a short relayer native balance.
+		// Failures that already have a specific reason skip the extra reads.
+		case (reason == ErrInvalidSignature || reason == ErrFailedToExecuteTransfer) &&
+			facilitatorCannotCoverTransferGas(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix):
+			reason = ErrFacilitatorInsufficientBalance
+		// The token reports an ERC-1271 isValidSignature call that ran out of gas as an invalid
+		// signature. Gas estimation for the broadcast can be capped below what the payer's check
+		// needs, while an eth_call is not. If the same transfer still simulates, the signature is
+		// valid and the failure belongs to the transaction.
+		case reason == ErrInvalidSignature:
+			if simulated, _ := SimulateEIP3009Transfer(ctx, f.signer, tokenAddress, parsedAuthorization, sigData); simulated {
+				reason = ErrTransactionFailed
+			}
+		}
+		return nil, x402.NewSettleError(reason, verifyResp.Payer, network, "", err.Error())
 	}
 
 	return f.awaitEIP3009Settlement(ctx, evmPayload.Signature, tokenAddress, parsedAuthorization, network, verifyResp.Payer, txHash)

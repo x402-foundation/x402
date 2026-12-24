@@ -1,4 +1,5 @@
-import type { TypedData } from "viem";
+import type { Log, TypedData } from "viem";
+import type { FacilitatorEvmSigner } from "../signer";
 
 export interface AuthorizerSigner {
   address: `0x${string}`;
@@ -9,6 +10,20 @@ export interface AuthorizerSigner {
     message: Record<string, unknown>;
   }): Promise<`0x${string}`>;
 }
+
+/**
+ * Facilitator signer for the batch-settlement scheme. Receipts must carry their logs: deposit
+ * and refund settle responses derive `channelState` from the `Deposited` / `Claimed` /
+ * `Refunded` events. Signers built with `toFacilitatorEvmSigner` over a viem client conform.
+ */
+export type BatchSettlementFacilitatorEvmSigner = Omit<
+  FacilitatorEvmSigner,
+  "waitForTransactionReceipt"
+> & {
+  waitForTransactionReceipt(
+    args: Parameters<FacilitatorEvmSigner["waitForTransactionReceipt"]>[0],
+  ): Promise<{ status: string; logs: readonly Log[] }>;
+};
 
 export type ChannelState = {
   balance: bigint;
@@ -50,6 +65,9 @@ export type BatchSettlementPermit2Authorization = {
 };
 
 export type BatchSettlementAssetTransferMethod = "eip3009" | "permit2";
+
+/** Voucher-management mode named on the wire (`extra.voucherManager`). */
+export type BatchSettlementVoucherManager = "server" | "facilitator";
 
 export type BatchSettlementDepositAuthorization =
   | {
@@ -119,18 +137,22 @@ export type BatchSettlementPaymentRequirementsExtra = {
   name: string;
   version: string;
   assetTransferMethod?: BatchSettlementAssetTransferMethod;
+  /** Who manages vouchers for this 402. Omitted means `"server"`. */
+  voucherManager?: BatchSettlementVoucherManager;
+  /** Address that consents to cooperative refunds. See spec "Refund authorizer". */
+  refundAuthorizer?: `0x${string}`;
   channelState?: BatchSettlementChannelStateExtra;
   voucherState?: BatchSettlementVoucherStateExtra;
 };
 
 export type FileChannelStorageOptions = {
-  /** Root directory; channels are stored under `{directory}/{client|server}/{channelId}.json`. */
   directory: string;
 };
 
 export type BatchSettlementPaymentResponseExtra = {
-  chargedAmount?: string;
   channelState?: BatchSettlementChannelStateExtra;
+  chargedAmount?: string;
+  chargeCount?: number;
   voucherState?: BatchSettlementVoucherStateExtra;
 };
 
@@ -146,12 +168,24 @@ export type BatchSettlementSettlePayload = {
   token: `0x${string}`;
 };
 
+export type BatchSettlementEnrichedDepositPayload = BatchSettlementDepositPayload & {
+  pendingId?: string;
+  cancel?: boolean;
+};
+
+export type BatchSettlementEnrichedVoucherPayload = BatchSettlementVoucherPayload & {
+  pendingId?: string;
+  cancel?: boolean;
+};
+
 export type BatchSettlementEnrichedRefundPayload = BatchSettlementRefundPayload & {
   amount: string;
   refundNonce: string;
   claims: BatchSettlementVoucherClaim[];
   refundAuthorizerSignature?: `0x${string}`;
   claimAuthorizerSignature?: `0x${string}`;
+  pendingId?: string;
+  cancel?: boolean;
 };
 
 export type BatchSettlementPayload =
@@ -160,7 +194,7 @@ export type BatchSettlementPayload =
   | BatchSettlementRefundPayload;
 
 export type BatchSettlementFacilitatorSettlePayload =
-  | BatchSettlementDepositPayload
+  | BatchSettlementEnrichedDepositPayload
   | BatchSettlementClaimPayload
   | BatchSettlementSettlePayload
   | BatchSettlementEnrichedRefundPayload;
@@ -241,6 +275,20 @@ export function isBatchSettlementRefundPayload(
     payload.type === "refund" &&
     "channelConfig" in payload &&
     isVoucherFields(payload.voucher)
+  );
+}
+
+/**
+ * Returns whether a value is a batch-settlement payment payload.
+ *
+ * @param payload - Unknown value to inspect.
+ * @returns Whether the value is a batch-settlement payload.
+ */
+export function isBatchSettlementPayload(payload: unknown): payload is BatchSettlementPayload {
+  return (
+    isBatchSettlementDepositPayload(payload) ||
+    isBatchSettlementVoucherPayload(payload) ||
+    isBatchSettlementRefundPayload(payload)
   );
 }
 
