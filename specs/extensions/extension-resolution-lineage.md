@@ -213,7 +213,7 @@ A later record MAY become `FAILED` or `UNRESOLVED` after an earlier `SURVIVED` o
 
 ## Example lineage
 
-Given a subject `S` and a native verifier artifact that passes its own verification rules:
+Given a subject `S`, an original target `T`, and a native verifier artifact that passes its own verification rules:
 
 ```text
 required checks all PASS; target unchanged
@@ -228,14 +228,16 @@ required conflict check: UNRESOLVED
   -> UNRESOLVED
 ```
 
-If later evidence supports only a narrower target `S'`:
+If later evidence supports only a narrower target `T'`:
 
 ```text
 previous: hash(UNRESOLVED record)
 all required checks PASS
-effective_target = S'
+effective_target = T'
   -> NARROWED
 ```
+
+All three records keep `subject = S` and `original_target = T`. Only the last record changes `effective_target`. Changing the subject would break the lineage even if every required check passed.
 
 The earlier `SURVIVED` and `UNRESOLVED` records remain addressable and unmodified.
 
