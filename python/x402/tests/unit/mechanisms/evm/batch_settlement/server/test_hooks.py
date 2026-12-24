@@ -31,6 +31,7 @@ try:
     from x402.mechanisms.evm.batch_settlement.server.settle import (
         handle_after_settle,
         handle_before_settle,
+        handle_enrich_settlement_response,
         handle_settle_failure,
     )
     from x402.mechanisms.evm.batch_settlement.server.verify import (
@@ -1198,6 +1199,10 @@ class TestHandleBeforeSettle:
         )
         out = handle_before_settle(scheme, ctx)
         assert isinstance(out, SkipSettleResult)
+        extra = out.result.extra or {}
+        assert list(extra) == ["channelState", "chargedAmount", "commitmentId"]
+        assert extra["channelState"]["channelId"] == _channel_id()
+        assert extra["commitmentId"] == f"{_channel_id()}:10000"
         ch = scheme.get_storage().get(_channel_id())
         assert ch is not None
         assert ch.charged_cumulative_amount == "700"
@@ -1473,6 +1478,32 @@ def _refund_settled(scheme, payload, channel_state: dict | None) -> None:
             ),
         ),
     )
+
+
+class TestHandleEnrichSettlementResponse:
+    def test_deposit_carries_commitment_id(self):
+        scheme, payload = _reserved_deposit_scheme(InMemoryChannelStorage())
+        ctx = _deposit_after_settle_ctx(payload)
+        handle_after_settle(scheme, ctx)
+
+        assert handle_enrich_settlement_response(scheme, ctx) == {
+            "channelState": {"chargedCumulativeAmount": "1000"},
+            "chargedAmount": "1000",
+            "commitmentId": f"{_channel_id()}:1000",
+        }
+
+    def test_refund_omits_commitment_id(self):
+        scheme, payload = _reserved_refund()
+        scheme.remember_channel_snapshot(payload, scheme.get_storage().get(_channel_id()))
+        ctx = SettleResultContext(
+            payment_payload=payload,
+            requirements=_requirements(amount="0"),
+            result=SettleResponse(success=True, transaction="0xrefund", network=NETWORK),
+        )
+
+        assert handle_enrich_settlement_response(scheme, ctx) == {
+            "channelState": {"chargedCumulativeAmount": "100"}
+        }
 
 
 class TestHandleAfterSettleRefund:
