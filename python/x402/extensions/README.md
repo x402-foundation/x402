@@ -93,6 +93,12 @@ weather_wrapper = create_payment_wrapper(
 )
 ```
 
+### Keep Examples Short
+
+The discovery extension, including its examples and schema, is sent base64-encoded in the `PAYMENT-REQUIRED` header of every 402 response. Keep that header at or under 8,190 bytes: Python aiohttp rejects a single header value over 8,190 bytes, and Node.js `fetch` fails once all response headers together reach 16 KB, so those clients never see the 402.
+
+Use one representative item in `input` and `output.example`, not a full response. `x402HTTPResourceServer` and `x402HTTPResourceServerSync` log a warning, once per route, when the header goes over 8,190 bytes and again over 16 KB. They measure this header only, not the cookies or CORS headers your server adds.
+
 ### For Facilitators
 
 Extract discovery information from payment requests:
