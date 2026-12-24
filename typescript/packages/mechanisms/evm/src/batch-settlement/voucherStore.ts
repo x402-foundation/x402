@@ -149,23 +149,27 @@ export function channelStateExtra(
  * Builds payment-response `extra` with a stable key order.
  *
  * Self-managed paid responses are `channelState`, then `chargedAmount`.
- * Facilitator-managed adds `chargeCount` after that. Refunds omit `chargedAmount`.
+ * Facilitator-managed adds `chargeCount` after that. Voucher commits end with `commitmentId`.
+ * Refunds omit `chargedAmount` and `commitmentId`.
  *
  * @param extra - Channel snapshot and optional charge fields.
  * @param extra.channelState - On-chain channel snapshot included in the response.
  * @param extra.chargedAmount - Amount charged for this payment; omitted for refunds.
  * @param extra.chargeCount - Facilitator-managed charge index when applicable.
+ * @param extra.commitmentId - Identifier of the committed client voucher; omitted for refunds.
  * @returns Extra object with keys in declaration order.
  */
 export function paymentResponseExtra(extra: {
   channelState: NonNullable<BatchSettlementPaymentResponseExtra["channelState"]>;
   chargedAmount?: string;
   chargeCount?: number;
+  commitmentId?: string;
 }): BatchSettlementPaymentResponseExtra {
   return {
     channelState: extra.channelState,
     ...(extra.chargedAmount !== undefined ? { chargedAmount: extra.chargedAmount } : {}),
     ...(extra.chargeCount !== undefined ? { chargeCount: extra.chargeCount } : {}),
+    ...(extra.commitmentId !== undefined ? { commitmentId: extra.commitmentId } : {}),
   };
 }
 
