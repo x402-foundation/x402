@@ -309,9 +309,11 @@ Both modes produce this shape. In facilitator-managed mode the facilitator `/set
 
 Successful paid responses distinguish onchain transfers from offchain charges:
 
-- Voucher-only response: `transaction` is `""`, top-level `amount` is `""`, `extra.chargedAmount` is the request charge, and `extra.channelState` carries the channel snapshot.
-- Deposit response: `transaction` is the deposit transaction hash, top-level `amount` is the deposited amount, `extra.chargedAmount` is the request charge, and `extra.channelState` carries the channel snapshot.
-- Refund response: `transaction` is the refund transaction hash, top-level `amount` is the refunded amount, `extra.channelState` carries the post-refund channel snapshot and `extra.chargedAmount` is omitted.
+- Voucher-only response: `transaction` is `""`, top-level `amount` is `""`, `extra.chargedAmount` is the request charge, `extra.channelState` carries the channel snapshot, and `extra.commitmentId` identifies the accepted voucher.
+- Deposit response: `transaction` is the deposit transaction hash, top-level `amount` is the deposited amount, `extra.chargedAmount` is the request charge, `extra.channelState` carries the channel snapshot, and `extra.commitmentId` identifies the accepted voucher.
+- Refund response: `transaction` is the refund transaction hash, top-level `amount` is the refunded amount, `extra.channelState` carries the post-refund channel snapshot, and `extra.chargedAmount` and `extra.commitmentId` are omitted.
+
+**Commitment identifier.** `extra.commitmentId` is the commitment identifier the [core scheme](./scheme_batch_settlement.md#commitment-identifier) requires: `<channelId>:<maxClaimableAmount>`, where `channelId` is `extra.channelState.channelId` and `maxClaimableAmount` is the decimal amount of the client-signed voucher the response accepted. It MUST be non-empty on voucher-only and deposit responses.
 
 ```jsonc
 {
@@ -331,7 +333,8 @@ Successful paid responses distinguish onchain transfers from offchain charges:
       "withdrawRequestedAt": 0,
       "refundNonce": "1",
       "chargedCumulativeAmount": "3900"
-    }
+    },
+    "commitmentId": "0xabc123...channelId:4000"
   }
 }
 ```
