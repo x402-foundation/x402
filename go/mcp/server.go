@@ -240,7 +240,7 @@ func (w *PaymentWrapper) Wrap(handler ToolHandler) ToolHandler {
 				if result.Meta == nil {
 					result.Meta = mcp.Meta{}
 				}
-				result.Meta[PaymentResponseMetaKey] = receipt
+				result.Meta[PaymentResponseMetaKey] = buyerFacingReceipt(receipt)
 			}
 			return result, nil
 		}
@@ -300,10 +300,17 @@ func (w *PaymentWrapper) settlePaymentResult(
 		if result.Meta == nil {
 			result.Meta = mcp.Meta{}
 		}
-		result.Meta[PaymentResponseMetaKey] = settleResp
+		result.Meta[PaymentResponseMetaKey] = buyerFacingReceipt(settleResp)
 	}
 
 	return result, nil
+}
+
+// buyerFacingReceipt keeps facilitator extension responses on the server (x402 §7.2.1).
+func buyerFacingReceipt(settlement *x402.SettleResponse) *x402.SettleResponse {
+	receipt := *settlement
+	receipt.ExtensionResponses = nil
+	return &receipt
 }
 
 // createSkipHandlerResult builds a tool result from the verifier's SkipHandler body.
@@ -436,7 +443,7 @@ func (w *PaymentWrapper) settlementFailedResult(toolName, errorMsg string) *mcp.
 func (w *PaymentWrapper) settlementFailedResultWithReceipt(toolName, errorMsg string, settleResp *x402.SettleResponse) *mcp.CallToolResult {
 	result := w.settlementFailedResult(toolName, errorMsg)
 	if settleResp.AfterSettleAborted {
-		result.Meta = mcp.Meta{PaymentResponseMetaKey: settleResp}
+		result.Meta = mcp.Meta{PaymentResponseMetaKey: buyerFacingReceipt(settleResp)}
 	}
 	return result
 }
@@ -451,7 +458,7 @@ func (w *PaymentWrapper) internalServerErrorResult(settleResp *x402.SettleRespon
 		IsError: true,
 	}
 	if settleResp != nil {
-		result.Meta = mcp.Meta{PaymentResponseMetaKey: settleResp}
+		result.Meta = mcp.Meta{PaymentResponseMetaKey: buyerFacingReceipt(settleResp)}
 	}
 	return result
 }
