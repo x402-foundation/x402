@@ -23,13 +23,26 @@ def try_sign_gas_sponsoring_extensions(
     extensions: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Sign an EIP-2612 permit extension, falling back to an ERC-20 approval extension."""
+    from ...extensions.eip2612_gas_sponsoring import EIP2612_GAS_SPONSORING_KEY
+    from ...extensions.erc20_approval_gas_sponsoring import ERC20_APPROVAL_GAS_SPONSORING_KEY
+
+    if (
+        EIP2612_GAS_SPONSORING_KEY not in extensions
+        and ERC20_APPROVAL_GAS_SPONSORING_KEY not in extensions
+    ):
+        return None
+
+    if not isinstance(signer, ClientEvmSignerWithReadContract):
+        warn_cannot_read_for_sponsoring(str(requirements.network))
+        return None
+
     return _try_sign_eip2612(signer, requirements, result, extensions) or _try_sign_erc20_approval(
         signer, requirements, extensions
     )
 
 
 def _try_sign_eip2612(
-    signer: ClientEvmSigner,
+    signer: ClientEvmSignerWithReadContract,
     requirements: PaymentRequirements,
     result: dict[str, Any],
     extensions: dict[str, Any],
@@ -38,10 +51,6 @@ def _try_sign_eip2612(
     from ...extensions.eip2612_gas_sponsoring.client import sign_eip2612_permit
 
     if EIP2612_GAS_SPONSORING_KEY not in extensions:
-        return None
-
-    if not isinstance(signer, ClientEvmSignerWithReadContract):
-        warn_cannot_read_for_sponsoring(str(requirements.network))
         return None
 
     extra = requirements.extra or {}
@@ -75,7 +84,7 @@ def _try_sign_eip2612(
 
 
 def _try_sign_erc20_approval(
-    signer: ClientEvmSigner,
+    signer: ClientEvmSignerWithReadContract,
     requirements: PaymentRequirements,
     extensions: dict[str, Any],
 ) -> dict[str, Any] | None:
@@ -87,10 +96,6 @@ def _try_sign_erc20_approval(
     )
 
     if ERC20_APPROVAL_GAS_SPONSORING_KEY not in extensions:
-        return None
-
-    if not isinstance(signer, ClientEvmSignerWithReadContract):
-        warn_cannot_read_for_sponsoring(str(requirements.network))
         return None
 
     if not isinstance(signer, ClientEvmSignerWithSignTransaction):

@@ -663,21 +663,8 @@ class FacilitatorWeb3Signer:
     def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
         """Run ``eth_estimateGas`` with no gas price and no fee cap.
 
-        The request goes to the provider directly and carries only ``from``,
-        ``to`` and ``data``, so no middleware or gas price strategy can add a
-        fee field. With a fee, the node limits the gas it tries to what the
-        sender's balance pays for.
-
-        Args:
-            from_address: Sender of the call.
-            to: Contract address.
-            data: Encoded calldata.
-
-        Returns:
-            Estimated gas.
-
-        Raises:
-            ValueError: The node rejected the estimate, for example with a revert.
+        The provider request carries only ``from``, ``to`` and ``data``.
+        A fee would cap the estimate at what the sender's balance pays for.
         """
         response = self._w3.provider.make_request(
             "eth_estimateGas",  # type: ignore[arg-type]
@@ -697,7 +684,7 @@ class FacilitatorWeb3Signer:
 
     def get_native_balance(self, address: str) -> int:
         """Get the native balance of an address, in wei."""
-        return self._w3.eth.get_balance(Web3.to_checksum_address(address))
+        return self.get_balance(address, "")
 
     def estimate_fees_per_gas(self) -> tuple[int, int]:
         """Get the fees this signer attaches to its transactions.

@@ -75,10 +75,7 @@ def payment_required_response() -> httpx.Response:
 
 
 class Server(httpx.BaseTransport):
-    """Records requests and returns the queued responses in order.
-
-    Unlike httpx.MockTransport, this does not buffer the request body first.
-    """
+    """Records requests and returns the queued responses in order."""
 
     def __init__(self, *responses: httpx.Response) -> None:
         self.responses = list(responses)
