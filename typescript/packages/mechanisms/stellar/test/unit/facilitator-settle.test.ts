@@ -13,7 +13,7 @@ import {
 import { Api } from "@stellar/stellar-sdk/rpc";
 import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { STELLAR_TESTNET_CAIP2 } from "../../src/constants";
+import { STELLAR_PUBNET_CAIP2, STELLAR_TESTNET_CAIP2 } from "../../src/constants";
 import { ExactStellarScheme } from "../../src/exact/facilitator/scheme";
 import { createEd25519Signer } from "../../src/signer";
 import * as stellarUtils from "../../src/utils";
@@ -599,6 +599,29 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         transaction: "first-tx-hash",
       });
       expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should not take the fast path when the requirements network differs from the payload", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      const verifySpy = vi.spyOn(scheme as unknown as { _verify: typeof scheme.verify }, "_verify");
+      verifySpy.mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      verifySpy.mockRestore();
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        network: STELLAR_PUBNET_CAIP2,
+      });
+
+      expect(result.errorReason).toBe("network_mismatch");
+      expect(result.network).toBe(validPayload.accepted.network);
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
     });
 
     it("should verify and broadcast normally when no pending record exists", async () => {
