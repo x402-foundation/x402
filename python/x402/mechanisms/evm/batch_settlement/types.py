@@ -613,6 +613,8 @@ class PaymentResponseExtra:
     voucher_state: VoucherStateExtra | None = None
     # Facilitator-managed charge index; absent for self-managed settles.
     charge_count: int | None = None
+    # `<channelId>:<maxClaimableAmount>` of the committed voucher; absent on refunds.
+    commitment_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -624,6 +626,8 @@ class PaymentResponseExtra:
             out["voucherState"] = self.voucher_state.to_dict()
         if self.charge_count is not None:
             out["chargeCount"] = self.charge_count
+        if self.commitment_id is not None:
+            out["commitmentId"] = self.commitment_id
         return out
 
     @classmethod
@@ -636,6 +640,7 @@ class PaymentResponseExtra:
             channel_state=ChannelStateExtra.from_dict(cs) if cs else None,
             voucher_state=VoucherStateExtra.from_dict(vs) if vs else None,
             charge_count=int(cc) if cc is not None else None,
+            commitment_id=data.get("commitmentId"),
         )
 
 
