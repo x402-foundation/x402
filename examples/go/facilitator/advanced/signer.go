@@ -573,7 +573,7 @@ func (s *facilitatorSvmSigner) ConfirmTransaction(ctx context.Context, signature
 
 		// Try getSignatureStatuses first (faster)
 		statuses, err := rpcClient.GetSignatureStatuses(ctx, true, signature)
-		if err == nil && statuses != nil && statuses.Value != nil && len(statuses.Value) > 0 {
+		if err == nil && len(statuses.Value) > 0 {
 			status := statuses.Value[0]
 			if status != nil {
 				// status.Err is already set at processed, where the block can still be dropped,
