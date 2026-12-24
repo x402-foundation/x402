@@ -134,6 +134,16 @@ func (p *PaymentRequired) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON requires a non-empty resource.url (spec 5.1.2 / TS PaymentRequiredV2Schema).
+func (p PaymentRequired) MarshalJSON() ([]byte, error) {
+	// v1 bodies reused this struct in tests/clients and do not require resource.
+	if p.X402Version != 1 && (p.Resource == nil || p.Resource.URL == "") {
+		return nil, fmt.Errorf("PaymentRequired.resource.url is required")
+	}
+	type alias PaymentRequired
+	return json.Marshal(alias(p))
+}
+
 // ResourceInfo describes the resource being accessed.
 //
 // ServiceName, Tags, and IconUrl are bazaar service metadata fields. See
