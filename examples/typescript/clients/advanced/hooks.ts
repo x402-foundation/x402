@@ -1,5 +1,7 @@
 import { privateKeyToAccount } from "viem/accounts";
-import { x402Client } from "@x402/fetch";
+import { createHash } from "node:crypto";
+import { x402Client, wrapFetchWithPayment, type PaymentRequirements } from "@x402/fetch";
+import type { ClientEvmSigner } from "@x402/evm";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { UptoEvmScheme } from "@x402/evm/upto/client";
 
@@ -54,7 +56,6 @@ export async function runHooksExample(evmPrivateKey: `0x${string}`, url: string)
       // return { recovered: true, payload: alternativePayload };
     });
 
-  const { wrapFetchWithPayment } = await import("@x402/fetch");
   const fetchWithPayment = wrapFetchWithPayment(fetch, client);
 
   console.log(`🌐 Making request to: ${url}\n`);
@@ -72,4 +73,78 @@ export async function runHooksExample(evmPrivateKey: `0x${string}`, url: string)
   if (paymentResponse) {
     console.log("\n💰 Payment Details:", paymentResponse);
   }
+}
+
+type ApprovedQuote = Pick<PaymentRequirements, "network" | "asset" | "amount" | "payTo"> & {
+  url: string;
+  method: string;
+  bodySha256: string;
+};
+
+/**
+ * Scope the hooks to one caller-approved exact payment.
+ *
+ * @param quote - Request and payment terms approved independently of the incoming 402
+ * @param signer - Signer for the exact EVM scheme
+ * @param transport - Fetch implementation for the two HTTP requests
+ * @returns A request function and the local status of this approval
+ */
+export function createApprovedFetch(
+  quote: ApprovedQuote,
+  signer: ClientEvmSigner,
+  transport = fetch,
+) {
+  const approved = { ...quote };
+  let status: "ready" | "claimed" | "pending" | "reported" = "ready";
+
+  const client = new x402Client()
+    .register("eip155:*", new ExactEvmScheme(signer))
+    .onBeforePaymentCreation(async ({ paymentRequired, selectedRequirements }) => {
+      if (
+        paymentRequired.resource?.url !== approved.url ||
+        selectedRequirements.network !== approved.network ||
+        selectedRequirements.asset !== approved.asset ||
+        selectedRequirements.amount !== approved.amount ||
+        selectedRequirements.payTo !== approved.payTo ||
+        // Permit2 can also sign a token approval that is not part of the quote.
+        (selectedRequirements.extra?.assetTransferMethod ?? "eip3009") !== "eip3009"
+      ) {
+        return { abort: true, reason: "Payment does not match the approved quote" };
+      }
+      // Claim the approval before signing, even if two requests reached the hook.
+      if (status !== "ready") {
+        return { abort: true, reason: "Approval already used" };
+      }
+      status = "claimed";
+    })
+    .onAfterPaymentCreation(async () => {
+      // The paid request can lose its response before onPaymentResponse runs.
+      status = "pending";
+    })
+    .onPaymentResponse(async ({ settleResponse }) => {
+      if (
+        settleResponse?.success &&
+        settleResponse.network === approved.network &&
+        settleResponse.transaction
+      ) {
+        status = "reported";
+      }
+    });
+
+  const fetchWithPayment = wrapFetchWithPayment(transport, client);
+  const send = async (request: Request) => {
+    if (status !== "ready") {
+      throw new Error("Approval already used");
+    }
+    const body = await request.clone().arrayBuffer();
+    if (
+      request.url !== approved.url ||
+      request.method !== approved.method ||
+      createHash("sha256").update(new Uint8Array(body)).digest("hex") !== approved.bodySha256
+    ) {
+      throw new Error("Request does not match the approved quote");
+    }
+    return fetchWithPayment(request, { redirect: "error" });
+  };
+  return { send, status: () => status };
 }

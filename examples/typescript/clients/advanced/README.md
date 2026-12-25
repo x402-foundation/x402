@@ -233,6 +233,24 @@ Available hooks:
 - Implement retry or recovery logic for failed payments
 - Metrics and analytics collection
 
+### Bind an exact payment to an approved quote
+
+[createApprovedFetch](./hooks.ts) takes terms the caller approved separately. Pass the exact URL, HTTP method, SHA-256 hex digest of the request body bytes (empty bytes for a bodyless request), network, asset, atomic amount and payee. The wrapper checks the request and disables redirects. The before hook checks the resource URL and selected terms again against the approval. It accepts only the default EIP-3009 transfer method, so a server cannot switch to Permit2 and obtain a token approval the caller never saw.
+
+```typescript
+const payment = createApprovedFetch(approvedQuote, signer);
+try {
+  const response = await payment.send(request);
+  console.log(response.status);
+} finally {
+  console.log(payment.status());
+}
+```
+
+Keep the same handle for one operation. The hook claims the approval before calling the signer, so a signing error also requires review. After signing, a lost response leaves it `pending` and it refuses a second payment. A successful settlement response with a transaction on the expected network moves it to `reported`. Check the transaction separately. If the server supports [payment identifiers](../payment-identifier/README.md), use one for correlation. Without a way to reconcile the payment, leave it for manual review.
+
+The example buffers a small request body and keeps state in memory. Restarting or creating a new handle loses that protection. Run the offline cases from this directory with `node --import tsx --test hooks.test.ts` (no wallet or server needed).
+
 ## Example: Preferred Network Selection
 
 Configure client-side network preferences with automatic fallback:
