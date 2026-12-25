@@ -9,7 +9,7 @@ import {
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { getAddress } from "viem";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import type { AssetTransferMethod } from "../../types";
 
 /**
@@ -100,19 +100,9 @@ export class UptoEvmScheme implements SchemeNetworkServer {
     extensionKeys: string[],
   ): Promise<PaymentRequirements> {
     void extensionKeys;
-    let amount = paymentRequirements.amount;
-    if (amount.includes(".")) {
-      const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
-      if (!asset) {
-        throw new Error(
-          `Token ${paymentRequirements.asset} is not a registered asset for network ${paymentRequirements.network}; provide amount in atomic units`,
-        );
-      }
-      amount = convertToTokenAmount(amount, asset.decimals);
-    }
     return Promise.resolve({
       ...paymentRequirements,
-      amount,
+      amount: toAtomicAmount(paymentRequirements),
       extra: {
         ...paymentRequirements.extra,
         assetTransferMethod: "permit2",

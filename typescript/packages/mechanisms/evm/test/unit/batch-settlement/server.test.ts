@@ -663,6 +663,50 @@ describe("BatchSettlementEvmScheme — enhancePaymentRequirements", () => {
       ),
     ).rejects.toThrow(/only supported for default assets/);
   });
+
+  it.each([
+    {
+      mode: "self-managed",
+      server: new BatchSettlementEvmScheme(RECEIVER),
+      extra: { receiverAuthorizer: RECEIVER_AUTHORIZER },
+    },
+    {
+      mode: "facilitator-managed",
+      server: new BatchSettlementEvmScheme(RECEIVER, { voucherStoreMode: "facilitator" }),
+      extra: {
+        receiverAuthorizer: RECEIVER_AUTHORIZER,
+        voucherManager: ["facilitator"],
+        withdrawDelay: 900,
+        delegatedRefund: true,
+      },
+    },
+  ])("converts a dotted amount for a default asset ($mode)", async ({ server, extra }) => {
+    const enhanced = await server.enhancePaymentRequirements(
+      makeRequirements({ amount: "0.01" }),
+      { x402Version: 2, scheme: "batch-settlement", network: NETWORK, extra },
+      [],
+    );
+
+    expect(enhanced.amount).toBe("10000");
+    expect(enhanced.extra?.minDeposit).toBe("100000");
+  });
+
+  it("rejects a dotted amount for a non-default asset", async () => {
+    const server = new BatchSettlementEvmScheme(RECEIVER);
+
+    await expect(
+      server.enhancePaymentRequirements(
+        makeRequirements({ amount: "0.01", asset: "0x00000000000000000000000000000000000000aa" }),
+        {
+          x402Version: 2,
+          scheme: "batch-settlement",
+          network: NETWORK,
+          extra: { receiverAuthorizer: RECEIVER_AUTHORIZER },
+        },
+        [],
+      ),
+    ).rejects.toThrow(/not a registered asset/);
+  });
 });
 
 describe("BatchSettlementEvmScheme — createChannelManager", () => {

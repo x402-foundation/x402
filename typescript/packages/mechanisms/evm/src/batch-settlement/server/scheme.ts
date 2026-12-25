@@ -20,7 +20,7 @@ import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import type { FacilitatorClient } from "@x402/core/server";
 import { getAddress, isAddress } from "viem";
 import { BatchSettlementChannelManager } from "./channelManager";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import type { AuthorizerSigner, BatchSettlementAssetTransferMethod } from "../types";
 import {
   BATCH_SETTLEMENT_SCHEME,
@@ -477,7 +477,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
 
   /**
    * Injects batched-specific fields into the payment requirements returned to
-   * the client (receiverAuthorizer, withdrawDelay). Asset metadata (name,
+   * the client (receiverAuthorizer, withdrawDelay) and converts a dotted
+   * default-asset amount to atomic units. Asset metadata (name,
    * version, assetTransferMethod) is left untouched — it is already set by
    * `parsePrice` or supplied explicitly by the caller, and is not re-derived
    * from the default-asset registry here so unlisted networks keep working.
@@ -502,6 +503,10 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
     _extensionKeys: string[],
   ): Promise<PaymentRequirements> {
     void _extensionKeys;
+    const requirements = {
+      ...paymentRequirements,
+      amount: toAtomicAmount(paymentRequirements),
+    };
 
     switch (this.configuredMode) {
       case "facilitator": {
@@ -527,11 +532,11 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
           throw new Error(REFUND_CONSENT_UNAVAILABLE);
         }
         const { refundAuthorizer: _ignoredRefundAuthorizer, ...baseExtra } =
-          paymentRequirements.extra ?? {};
+          requirements.extra ?? {};
         void _ignoredRefundAuthorizer;
 
         return {
-          ...paymentRequirements,
+          ...requirements,
           extra: {
             ...baseExtra,
             receiverAuthorizer: getAddress(advertisedAuthorizer),
@@ -540,7 +545,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
             ...(this.refundAuthorizerSigner
               ? { refundAuthorizer: getAddress(this.refundAuthorizerSigner.address) }
               : {}),
-            minDeposit: await this.resolveMinDepositHint(paymentRequirements),
+            minDeposit: await this.resolveMinDepositHint(requirements),
           },
         };
       }
@@ -561,12 +566,12 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
         }
 
         return {
-          ...paymentRequirements,
+          ...requirements,
           extra: {
-            ...paymentRequirements.extra,
+            ...requirements.extra,
             receiverAuthorizer: getAddress(receiverAuthorizer),
             withdrawDelay: this.withdrawDelay,
-            minDeposit: await this.resolveMinDepositHint(paymentRequirements),
+            minDeposit: await this.resolveMinDepositHint(requirements),
           },
         };
       }

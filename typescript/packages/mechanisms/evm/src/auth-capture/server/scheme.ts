@@ -17,7 +17,7 @@ import type {
 import type { FacilitatorClient, VerifiedPaymentCanceledContext } from "@x402/core/server";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { getAddress, isAddressEqual, zeroAddress } from "viem";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import type { AssetTransferMethod } from "../../types";
 import { AUTH_CAPTURE_SCHEME } from "../constants";
 import { canonicalAuthCaptureEscrow } from "../extra";
@@ -215,6 +215,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
    * requirements, resolve relative deadline offsets into absolute deadlines,
    * write the resolved `paymentFlow` / `captureMode`, and fail-fast on
    * misconfiguration.
+   * Converts a dotted default-asset amount to atomic units.
    *
    * @param requirements - The merchant-authored payment requirements.
    * @param supportedKind - The facilitator's advertised support entry.
@@ -343,7 +344,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
       typeof merged.authCaptureEscrow === "string" ? merged.authCaptureEscrow : undefined,
     );
 
-    return { ...requirements, extra: merged };
+    return { ...requirements, amount: toAtomicAmount(requirements), extra: merged };
   }
 
   /**
