@@ -86,9 +86,13 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
   const { tx: mockTransactionXDR } = JSON.parse(
     Buffer.from(signedTxJson, "base64").toString("utf8"),
   );
-  // The signed XDR every mocked signer returns carries this maxTime.
-  const MOCK_TX_MAX_TIME = Number(
-    TransactionBuilder.fromXdr(mockTransactionXDR, StellarNetworks.TESTNET).timeBounds?.maxTime,
+  // The payer auth entry in the signed XDR expires at this ledger.
+  const MOCK_AUTH_EXPIRATION_LEDGER = Number(
+    (
+      TransactionBuilder.fromXdr(mockTransactionXDR, StellarNetworks.TESTNET).operations[0] as {
+        auth?: { credentials: { address?: { signatureExpirationLedger: number } } }[];
+      }
+    ).auth?.[0].credentials.address?.signatureExpirationLedger,
   );
 
   beforeAll(async () => {
@@ -325,7 +329,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       });
     });
 
-    it("should report a terminal failure when NOT_FOUND outlives the transaction's maxTime", async () => {
+    it("should report a terminal failure when NOT_FOUND outlives the auth entry's expiration ledger", async () => {
       const store = new InMemoryPendingSettlementStore();
       const scheme = new ExactStellarScheme([facilitatorSigner1], {
         pendingSettlementStore: store,
@@ -341,7 +345,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       } as Api.SendTransactionResponse);
       vi.mocked(mockServer.getTransaction).mockResolvedValue({
         status: "NOT_FOUND",
-        latestLedgerCloseTime: MOCK_TX_MAX_TIME + 1,
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER + 1,
       } as Api.GetTransactionResponse);
 
       const result = await scheme.settle(validPayload, {
@@ -361,14 +365,14 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       expect(store.entriesSnapshot()).toEqual({});
     });
 
-    it("should keep polling while the ledger close time is still within maxTime", async () => {
+    it("should keep polling while the ledger is still within the auth entry's expiration", async () => {
       vi.mocked(mockServer.sendTransaction).mockResolvedValue({
         status: "PENDING",
         hash: "test-tx-hash-123",
       } as Api.SendTransactionResponse);
       vi.mocked(mockServer.getTransaction).mockResolvedValue({
         status: "NOT_FOUND",
-        latestLedgerCloseTime: MOCK_TX_MAX_TIME,
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER,
       } as Api.GetTransactionResponse);
 
       const result = await facilitator.settle(validPayload, {
@@ -615,7 +619,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       ).mockImplementation(async () => mockVerifySuccess());
 
       await settlePending(scheme);
-      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
       const accountsAfterFirst = vi.mocked(mockServer.getAccount).mock.calls.length;
 
       const result = await scheme.settle(validPayload, {
@@ -630,7 +634,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         network: STELLAR_TESTNET_CAIP2,
         transaction: "first-tx-hash",
       });
-      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
       expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
       expect(vi.mocked(mockServer.getAccount).mock.calls.length).toBe(accountsAfterFirst);
     });
@@ -668,7 +672,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       verifySpy.mockImplementation(async () => mockVerifySuccess());
 
       await settlePending(scheme);
-      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
       verifySpy.mockRestore();
 
       const result = await scheme.settle(validPayload, {
@@ -679,10 +683,10 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       expect(result.errorReason).toBe("network_mismatch");
       expect(result.network).toBe(validPayload.accepted.network);
       expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
-      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
     });
 
-    it("should fail a reconciled settle when NOT_FOUND outlives the recorded maxTime", async () => {
+    it("should fail a reconciled settle when NOT_FOUND outlives the auth entry's expiration", async () => {
       const store = new InMemoryPendingSettlementStore();
       const scheme = new ExactStellarScheme([facilitatorSigner1], {
         pendingSettlementStore: store,
@@ -693,11 +697,11 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       ).mockImplementation(async () => mockVerifySuccess());
 
       await settlePending(scheme);
-      expect(Object.values(store.entriesSnapshot())).toEqual([`first-tx-hash:${MOCK_TX_MAX_TIME}`]);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
 
       vi.mocked(mockServer.getTransaction).mockResolvedValue({
         status: "NOT_FOUND",
-        latestLedgerCloseTime: MOCK_TX_MAX_TIME + 1,
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER + 1,
       } as Api.GetTransactionResponse);
 
       const result = await scheme.settle(validPayload, {
