@@ -19,6 +19,7 @@ import {
 import { encodeInlinePaymentPayload } from "../../src/inline-payload.js";
 import { decodePrepared } from "../../src/prepared-transfer.js";
 import type { FacilitatorCantonSigner } from "../../src/signer.js";
+import { str } from "./prepared/prepared-fixture.js";
 
 const FIX = fileURLToPath(new URL("../../src/__fixtures__/", import.meta.url));
 const read = (f: string) => readFileSync(FIX + f, "utf8").trim();
@@ -200,7 +201,7 @@ describe("verifyInlineTransfer — USDCx (CIP-56 registry)", () => {
     "auth0_007c6643538f2eadd3e573dd05b9::12205bcc106efa0eaa7f18dc491e5c6f5fb9b0cc68dc110ae66f4ed6467475d7c78e";
   const BRIDGE =
     "Bridge-Operator::1220c8448890a70e65f6906bd48d797ee6551f094e9e6a53e329fd5b2b549334f13f";
-  const NOW_MS = 1787383310000;
+  const NOW_MS = nowFor(USDCX_RAW);
 
   const usdcxReqs = (): PaymentRequirements => ({
     scheme: "exact",
@@ -232,6 +233,32 @@ describe("verifyInlineTransfer — USDCx (CIP-56 registry)", () => {
     );
     if (!r.ok) throw new Error(r.reason);
     expect(r.transferKind).toBe("registry");
+  });
+
+  it("passes with a holding that has a label, whose event is on the transfer rule", async () => {
+    const raw = Buffer.from(USDCX_RAW, "base64");
+    const templateId = (packageId: string, moduleName: string, entity: string) =>
+      Buffer.concat([str(1, packageId), str(2, moduleName), str(3, entity)]);
+    const holding = templateId("", "Utility.Registry.Holding.V0.Holding", "Holding").subarray(2);
+    // Written over the event's template id: a shorter package id keeps its length.
+    const rule = templateId("0".repeat(61), "Utility.Registry.V0.Rule.Transfer", "TransferRule");
+    const end = raw.lastIndexOf(holding, raw.indexOf("EventLog_HoldingsChange")) + holding.length;
+    rule.copy(raw, end - rule.length);
+    const rewritten = raw.toString("base64");
+    expect(decodePrepared(rewritten).exercises).toContainEqual(
+      expect.objectContaining({
+        choiceId: "EventLog_HoldingsChange",
+        templateQualifiedName: "Utility.Registry.V0.Rule.Transfer:TransferRule",
+      }),
+    );
+    const r = await verifyInlineTransfer(
+      inlinePayload(rewritten),
+      usdcxReqs(),
+      stubSigner(),
+      config,
+      NOW_MS,
+    );
+    if (!r.ok) throw new Error(r.reason);
   });
 
   it("fails when the registry infra parties are NOT trusted (foreign-party backstop)", async () => {
