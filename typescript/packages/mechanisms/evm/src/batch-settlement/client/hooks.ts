@@ -63,7 +63,11 @@ export function createBatchSettlementClientHooks(
       }
 
       if (ctx.paymentRequired) {
-        const recovered = await processCorrectivePaymentRequired(deps, ctx.paymentRequired);
+        const recovered = await processCorrectivePaymentRequired(
+          deps,
+          ctx.paymentRequired,
+          ctx.requirements,
+        );
         return recovered ? { recovered: true } : undefined;
       }
     },
