@@ -10,6 +10,7 @@ For example:
 - The **exact** scheme on **EVM** networks uses EIP-3009 for USDC transfers
 - The **exact** scheme on **SVM** networks uses Solana token transfers
 - The **exact** scheme on **Casper** networks uses CEP-3009 `transfer_with_authorization`
+- The **exact** scheme on **Canton** networks uses a CIP-56 `TransferFactory_Transfer`
 
 ## Directory Structure
 
@@ -17,6 +18,12 @@ Mechanisms are organized by network type and scheme:
 
 ```
 mechanisms/
+├── canton/                 - Canton Network
+│   └── exact/              - Exact payment scheme for Canton
+│       ├── client/         - Client-side: create payments
+│       ├── server/         - Server-side: verify payments
+│       └── facilitator/    - Facilitator-side: settle payments
+│
 ├── casper/                 - Casper Network
 │   └── exact/              - Exact payment scheme for Casper
 │       ├── client/         - Client-side: create payments
@@ -84,6 +91,12 @@ Casper CEP-18 exact payments using CEP-3009 transfer with authorization.
 
 **See:** [casper/README.md](casper/README.md)
 
+### Canton - Exact
+
+Canton exact payments using a CIP-56 transfer factory relayed in one transaction.
+
+**See:** [canton/README.md](canton/README.md)
+
 ## Future Mechanisms
 
 As new payment schemes are developed, they will be added to this directory:
@@ -139,4 +152,5 @@ For questions about contributing mechanisms, please:
 - **[EVM Mechanisms](evm/README.md)** - Ethereum Virtual Machine payment schemes
 - **[SVM Mechanisms](svm/README.md)** - Solana Virtual Machine payment schemes
 - **[Casper Mechanisms](casper/README.md)** - Casper Network payment schemes
+- **[Canton Mechanisms](canton/README.md)** - Canton Network payment schemes
 
