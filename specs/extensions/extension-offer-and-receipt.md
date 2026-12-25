@@ -80,7 +80,7 @@ The `chainId` is hardcoded to `1` (Ethereum mainnet) for all EIP-712 signatures 
 
 > **Versioning note:** EIP-712 artifacts have two distinct version fields:
 > - **Domain `version`** (string `"1"`): Indicates the EIP-712 schema version. A change to the canonical `types` or `primaryType` is a breaking change and MUST be versioned (§3.2.1), either by bumping this version or by a new payload `version` whose types verifiers select by that value. Receipt payload version `2` (§5.3) takes the second route, so the domain `version` stays `"1"`.
-> - **Payload `version`** (integer `1`): Indicates the offer/receipt semantic version. This field is part of the signed payload and travels with the artifact for use outside x402.
+> - **Payload `version`** (integer; `1` for offers, `1` or `2` for receipts): Indicates the offer/receipt semantic version. This field is part of the signed payload and travels with the artifact for use outside x402.
 
 **3.2.1 EIP-712 Schema Is Normative and Not Transmitted**
 
@@ -830,6 +830,30 @@ Note: x402 v1 uses human-readable network identifiers (e.g., "base") in the prot
   }
 }
 ```
+
+With receipt payload version `2` (§5.6), the response has the same shape. The salt goes in `info`, beside `receipt` and not inside it (§5.6.3). Only the `info` object is shown; the values are those of the version 2 example in §5.4:
+
+```json
+{
+  "receipt": {
+    "format": "eip712",
+    "payload": {
+      "version": 2,
+      "network": "eip155:8453",
+      "resourceUrl": "https://api.example.com/premium-data",
+      "payer": "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+      "issuedAt": 1703123456,
+      "transaction": "",
+      "authorizationMethod": "eip3009",
+      "authorizationCommitment": "0x5d905bbf08a97e04ab551d276d8e94b1abaff7d0737324d360e983c2796af23b"
+    },
+    "signature": "0x1234567890abcdef..."
+  },
+  "authorizationSalt": "0x10d2ae5f0c8536e82d882bf3d2c31a663597e890ca6c3fede0d278fd2a78f655"
+}
+```
+
+The accompanying `schema` then also lists `authorizationMethod` and `authorizationCommitment` as string properties of `payload`, and `authorizationSalt` as a string property beside `receipt`.
 
 **6.6 Success Response with Receipt (EIP-712, x402 v1)**
 
