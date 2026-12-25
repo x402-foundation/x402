@@ -74,8 +74,10 @@ describe("Fetch response-header overflow diagnostics", () => {
       const wrapped = wrapFetchWithPayment(fetch, client);
       const error = await wrapped(url + path).catch((error: Error) => error);
 
-      expect(error).toBeInstanceOf(Error);
+      expect(error).toBeInstanceOf(TypeError);
       expect(error).toMatchObject({
+        name: "TypeError",
+        code: "UND_ERR_HEADERS_OVERFLOW",
         message: expect.stringContaining("Response headers exceed"),
         cause: { cause: { code: "UND_ERR_HEADERS_OVERFLOW" } },
       });
