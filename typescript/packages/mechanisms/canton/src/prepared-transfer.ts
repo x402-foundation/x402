@@ -2640,6 +2640,10 @@ const EVENT_LOG_HOLDINGS_CHANGE = {
   templates: [
     "Splice.ExternalPartyConfigState:ExternalPartyConfigState",
     "Splice.AmuletEventLog:AmuletEventLog",
+    // Registry tokens such as USDCx log on the holding itself, or on the
+    // transfer rule when the holding has a label.
+    "Utility.Registry.Holding.V0.Holding:Holding",
+    "Utility.Registry.V0.Rule.Transfer:TransferRule",
   ],
 } as const;
 
