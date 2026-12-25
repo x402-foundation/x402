@@ -287,7 +287,7 @@ func TestProveSettlementPathRegistryToken(t *testing.T) {
 		holding := *inputContract(d, &base.inputHoldingCids[0])
 		amount, ok := registryHoldingAmount(&holding, base)
 		require.True(t, ok)
-		require.Equal(t, "33000000000", amount.String())
+		require.Equal(t, "29916193850", amount.String())
 
 		other := "other::1220" + strings.Repeat("33", 32)
 		holding.Signatories = []string{other, base.payer}
@@ -373,5 +373,5 @@ func TestLedgerReads(t *testing.T) {
 	require.False(t, ok, "a numeric is no party")
 	v, ok := leafAt(holding, 6, "amount", prepared.LeafNumeric)
 	require.True(t, ok)
-	require.Equal(t, "3.3000000000", v)
+	require.Equal(t, "2.9916193850", v)
 }

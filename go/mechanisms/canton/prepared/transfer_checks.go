@@ -30,6 +30,8 @@ var transferConsequences = []consequence{
 	{choice: "EventLog_HoldingsChange", templates: []string{
 		"Splice.ExternalPartyConfigState:ExternalPartyConfigState",
 		"Splice.AmuletEventLog:AmuletEventLog",
+		registryHoldingTemplate,
+		"Utility.Registry.V0.Rule.Transfer:TransferRule",
 	}},
 	{choice: "TransferRule_DirectTransfer", templates: []string{"Utility.Registry.V0.Rule.Transfer:TransferRule"}},
 }

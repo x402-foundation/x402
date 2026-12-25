@@ -84,11 +84,25 @@ func TestAssertTransferUSDCxFixture(t *testing.T) {
 	d, err := DecodeStrict(raw)
 	require.NoError(t, err)
 	e := Expectation{Sender: d.ActAs[0], Receiver: fxUSDCxRecv, Amount: "0.0010000000", InstrumentID: "USDCx",
-		InstrumentAdmin: fxUSDCxAdmin, RequireInputHoldings: true, Now: time.UnixMilli(1787383310000)}
+		InstrumentAdmin: fxUSDCxAdmin, RequireInputHoldings: true, Now: time.UnixMilli(1797952595000)}
 	refused(t, raw, e, canton.ErrMalformedPayload, "unexpected part")
 	e.TrustedRegistryParties = []string{fxOperator, fxBridge}
 	tr := accepted(t, raw, e)
 	require.Equal(t, fxUSDCxAdmin, tr.InstrumentAdmin)
+
+	loggedOn := func(module, entity string) []byte {
+		p, err := Decode(raw)
+		require.NoError(t, err)
+		for _, n := range p.Transaction.Nodes {
+			if x := n.Exercise; x != nil && x.ChoiceID == "EventLog_HoldingsChange" {
+				x.TemplateID = &Identifier{PackageID: x.TemplateID.PackageID, ModuleName: module, EntityName: entity}
+			}
+		}
+		return encode(p)
+	}
+	// The registry logs a holding that has a label on its transfer rule.
+	accepted(t, loggedOn("Utility.Registry.V0.Rule.Transfer", "TransferRule"), e)
+	refused(t, loggedOn("Utility.Registry.Holding.V0.Holding", "Another"), e, canton.ErrMalformedPayload, "EventLog_HoldingsChange")
 }
 
 func TestAssertTransferProviderFixtures(t *testing.T) {

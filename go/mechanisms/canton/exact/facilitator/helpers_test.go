@@ -50,7 +50,7 @@ const (
 )
 
 // usdcxNowMs is a time inside the USDCx fixture's validity window.
-const usdcxNowMs = 1787383310000
+const usdcxNowMs = 1797952595000
 
 var stranger = "stranger::1220" + strings.Repeat("44", 32)
 

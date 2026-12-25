@@ -58,7 +58,7 @@ var (
 	fxUSDCx = fixture{
 		file: "mainnet-usdcx-transfer-preapproval.b64", sender: fxUSDCxSender, receiver: fxUSDCxReceiver,
 		amount: "10000000", asset: "USDCx", instrument: canton.InstrumentID{Admin: fxUSDCxAdmin, ID: "USDCx"},
-		nowMs: 1787383310000, hash: "15f2c1a75e8393cc6e3165b57c35614bb75a674dcff2ff40065fcf4128b3f896",
+		nowMs: 1797952595000, hash: "bbc6162813866f085649b140c41e47b35b3d957a66b8b75be05696c40c87292b",
 		trusted: []string{fxOperator, fxBridge},
 	}
 	fxDistinct = fixture{
