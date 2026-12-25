@@ -105,7 +105,9 @@ export function createApprovedFetch(
         selectedRequirements.network !== approved.network ||
         selectedRequirements.asset !== approved.asset ||
         selectedRequirements.amount !== approved.amount ||
-        selectedRequirements.payTo !== approved.payTo
+        selectedRequirements.payTo !== approved.payTo ||
+        // Permit2 can also sign a token approval that is not part of the quote.
+        (selectedRequirements.extra?.assetTransferMethod ?? "eip3009") !== "eip3009"
       ) {
         return { abort: true, reason: "Payment does not match the approved quote" };
       }

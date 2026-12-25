@@ -20,7 +20,7 @@ const quote = {
   payTo: "0x0000000000000000000000000000000000000001",
 };
 
-const challenge = (terms = quote, resource = url) => {
+const challenge = (terms = quote, resource = url, extra = {}, extensions = {}) => {
   const { network, asset, amount, payTo } = terms;
   const required = {
     x402Version: 2,
@@ -33,9 +33,10 @@ const challenge = (terms = quote, resource = url) => {
         amount,
         payTo,
         maxTimeoutSeconds: 60,
-        extra: { name, version },
+        extra: { name, version, ...extra },
       },
     ],
+    extensions,
   };
   return new Response(null, {
     status: 402,
@@ -60,6 +61,22 @@ test("a changed payee, amount or resource aborts before signing", async t => {
     await assert.rejects(payment.send(request()), /Payment creation aborted/);
   }
   assert.equal(sign.mock.callCount(), 0);
+});
+
+test("a transfer method outside the quote aborts before signing", async t => {
+  const signer = { ...mockSigner(), readContract: async () => 0n };
+  const sign = t.mock.method(signer, "signTypedData");
+  const read = t.mock.method(signer, "readContract");
+  const sponsoring = { eip2612GasSponsoring: { info: { version: "1" }, schema: {} } };
+  for (const assetTransferMethod of ["permit2", "unknown"]) {
+    const payment = createApprovedFetch(quote, signer, async () =>
+      challenge(quote, url, { assetTransferMethod }, sponsoring),
+    );
+    await assert.rejects(payment.send(request()), /does not match the approved quote/);
+    assert.equal(payment.status(), "ready");
+  }
+  assert.equal(sign.mock.callCount(), 0);
+  assert.equal(read.mock.callCount(), 0);
 });
 
 test("a different request body is rejected before fetching", async () => {

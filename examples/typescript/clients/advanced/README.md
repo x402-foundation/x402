@@ -235,7 +235,7 @@ Available hooks:
 
 ### Bind an exact payment to an approved quote
 
-[createApprovedFetch](./hooks.ts) takes terms the caller approved separately. Pass the exact URL, HTTP method, SHA-256 hex digest of the request body bytes (empty bytes for a bodyless request), network, asset, atomic amount and payee. The wrapper checks the request and disables redirects. The before hook checks the resource URL and selected terms again against the approval.
+[createApprovedFetch](./hooks.ts) takes terms the caller approved separately. Pass the exact URL, HTTP method, SHA-256 hex digest of the request body bytes (empty bytes for a bodyless request), network, asset, atomic amount and payee. The wrapper checks the request and disables redirects. The before hook checks the resource URL and selected terms again against the approval. It accepts only the default EIP-3009 transfer method, so a server cannot switch to Permit2 and obtain a token approval the caller never saw.
 
 ```typescript
 const payment = createApprovedFetch(approvedQuote, signer);
