@@ -37,6 +37,7 @@ python/
     ├── mechanisms/                  # Per-chain payment mechanisms
     │   ├── evm/
     │   ├── svm/
+    │   ├── canton/
     │   ├── cardano/
     │   └── tvm/
     ├── extensions/                  # Protocol extensions (for example bazaar, payment_identifier)

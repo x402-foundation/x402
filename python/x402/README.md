@@ -16,6 +16,7 @@ uv add x402[fastapi]    # FastAPI middleware
 uv add x402[flask]      # Flask middleware
 
 # Blockchain mechanisms (pick one or more)
+uv add x402[canton]     # Canton
 uv add x402[cardano]    # Cardano
 uv add x402[evm]        # EVM/Ethereum
 uv add x402[svm]        # Solana
@@ -356,6 +357,7 @@ client.register("eip155:8453", CustomScheme())
 ## Related Modules
 
 - `x402.http` - HTTP clients, middleware, and facilitator client
+- [`x402.mechanisms.canton`](mechanisms/canton/README.md) - Canton Coin and registry token payments
 - [`x402.mechanisms.cardano`](mechanisms/cardano/README.md) - Cardano payments, script locks, and Masumi escrow
 - `x402.mechanisms.evm` - EVM/Ethereum implementation
 - `x402.mechanisms.svm` - Solana implementation

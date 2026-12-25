@@ -4,7 +4,7 @@ Demonstrates how to create a facilitator that supports all available networks wi
 optional chain configuration via environment variables.
 
 New chain support should be added here in alphabetic order by network prefix
-(e.g., "cardano" before "eip155" before "solana" before "tvm").
+(e.g., "canton" before "cardano" before "eip155" before "solana" before "tvm").
 """
 
 import asyncio
@@ -17,6 +17,12 @@ from pydantic import BaseModel, ValidationError
 from solders.keypair import Keypair
 
 from x402 import x402Facilitator
+from x402.mechanisms.canton import (
+    CANTON_MAINNET_CAIP2,
+    FacilitatorLedgerSigner,
+    LedgerClient,
+)
+from x402.mechanisms.canton.exact import ExactCantonFacilitatorScheme
 from x402.mechanisms.cardano import (
     BlockfrostConfig,
     CardanoProviderConfig,
@@ -43,29 +49,44 @@ load_dotenv()
 PORT = int(os.environ.get("PORT", "4022"))
 
 # Configuration - optional per network
+canton_party = os.getenv("CANTON_FACILITATOR_PARTY")
 cardano_project_id = os.getenv("BLOCKFROST_PROJECT_ID")
 evm_private_key = os.environ.get("EVM_PRIVATE_KEY")
 svm_private_key = os.environ.get("SVM_PRIVATE_KEY")
 tvm_private_key = os.environ.get("TVM_PRIVATE_KEY")
 
-# Validate at least one private key is provided
-if not cardano_project_id and not evm_private_key and not svm_private_key and not tvm_private_key:
+# Validate at least one network is configured
+if not any((canton_party, cardano_project_id, evm_private_key, svm_private_key, tvm_private_key)):
     print(
-        "❌ Configure BLOCKFROST_PROJECT_ID, EVM_PRIVATE_KEY, SVM_PRIVATE_KEY, or TVM_PRIVATE_KEY"
+        "❌ Configure CANTON_FACILITATOR_PARTY, BLOCKFROST_PROJECT_ID, EVM_PRIVATE_KEY, SVM_PRIVATE_KEY, or TVM_PRIVATE_KEY"
     )
     sys.exit(1)
 
 # Network configuration
+CANTON_NETWORK = os.getenv("CANTON_NETWORK", CANTON_MAINNET_CAIP2)
 CARDANO_NETWORK = os.getenv("CARDANO_NETWORK", "cardano:preprod")
 EVM_NETWORK = os.environ.get("EVM_NETWORK", "eip155:84532")  # Base Sepolia
 SVM_NETWORK = os.environ.get("SVM_NETWORK", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1")
 TVM_NETWORK = os.environ.get("TVM_NETWORK", TVM_TESTNET)
 
 # Initialize signers based on available keys
+canton_signer = None
 cardano_signer = None
 evm_signer = None
 svm_signer = None
 tvm_signer = None
+
+if canton_party:
+    canton_signer = FacilitatorLedgerSigner(
+        [canton_party],
+        LedgerClient(
+            os.environ["CANTON_PARTICIPANT_URL"],
+            user_id=os.environ["CANTON_USER_ID"],
+            synchronizer_id=os.environ["CANTON_SYNCHRONIZER_ID"],
+            token=os.getenv("CANTON_TOKEN"),
+        ),
+    )
+    print(f"Canton Facilitator party: {canton_party}")
 
 if cardano_project_id:
     cardano_signer = to_facilitator_cardano_signer(
@@ -148,6 +169,16 @@ facilitator = (
 )
 
 # Register schemes based on available signers
+if canton_signer is not None:
+    facilitator.register(
+        [CANTON_NETWORK],
+        ExactCantonFacilitatorScheme(
+            canton_signer,
+            [CANTON_NETWORK],
+            synchronizer_id=os.environ["CANTON_SYNCHRONIZER_ID"],
+        ),
+    )
+
 if cardano_signer is not None:
     facilitator.register([CARDANO_NETWORK], ExactCardanoFacilitatorScheme(cardano_signer))
 
@@ -213,8 +244,8 @@ async def verify(request: VerifyRequest):
 
     try:
         # Verify payment (await async method)
-        if requirements.network.split(":", 1)[0] in ("cardano", "cip34"):
-            # Cardano's synchronous RPC calls must not block the request loop.
+        if requirements.network.split(":", 1)[0] in ("canton", "cardano", "cip34"):
+            # The synchronous ledger and RPC calls must not block the request loop.
             response = await asyncio.to_thread(
                 lambda: asyncio.run(facilitator.verify(payload, requirements))
             )
@@ -249,8 +280,8 @@ async def settle(request: SettleRequest):
 
     try:
         # Settle payment (await async method)
-        if requirements.network.split(":", 1)[0] in ("cardano", "cip34"):
-            # These hooks and the Cardano signer run entirely in the worker loop.
+        if requirements.network.split(":", 1)[0] in ("canton", "cardano", "cip34"):
+            # These hooks and the signer run entirely in the worker loop.
             response = await asyncio.to_thread(
                 lambda: asyncio.run(facilitator.settle(payload, requirements))
             )
