@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,10 +23,8 @@ import (
 
 // MainNet fixtures, shared with the prepared package.
 const (
-	fxCC       = "mainnet-transfer-preapproval-0.1.21.b64"
-	fxUSDCx    = "mainnet-usdcx-transfer-preapproval.b64"
-	fxDistinct = "mainnet-preapproval-distinct-provider.b64"
-	fxSelf     = "mainnet-preapproval-self-provider.b64"
+	fxCC    = "mainnet-transfer-preapproval-0.1.21.b64"
+	fxUSDCx = "mainnet-usdcx-transfer-preapproval.b64"
 )
 
 // Parties of the fixtures.
@@ -37,7 +34,6 @@ const (
 	cantex      = "Cantex::122090c527c437b93a66a7aa6d44fb641ff7a8386ef95430aed57e59e8e1bba45f53"
 	ccSender    = "agent::122028b084b415befd2fc4b82de4caed3dc71c588d861d4d79df8955e1f6964de00a"
 	provider    = "Cantex-validator-1::122038c015864f106cfed48bb9106b7c89982368d27956ffcdfda6c38328f0909b8c"
-	selfMerch   = "caf5e4e35cfd1669::12209e866b13a9428411eb9db7448726ec31cf0bcf027d0d642a0c38653ba72515a5"
 	usdcxAdmin  = "decentralized-usdc-interchain-rep::12208115f1e168dd7e792320be9c4ca720c751a02a3053c7606e1c1cd3dad9bf60ef"
 	usdcxSender = "usdcx-merchant::1220c065ad977ae4e480b6ea5bcd96d6d73025a91ad27fa60d1385010ca01cdd39f9"
 	usdcxRecv   = "devilXXX::1220c065ad977ae4e480b6ea5bcd96d6d73025a91ad27fa60d1385010ca01cdd39f9"
@@ -51,8 +47,6 @@ const (
 
 // usdcxNowMs is a time inside the USDCx fixture's validity window.
 const usdcxNowMs = 1797952595000
-
-var stranger = "stranger::1220" + strings.Repeat("44", 32)
 
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -361,37 +355,6 @@ func rootExercise(t *testing.T, raw []byte) []step {
 	}
 	t.Fatal("no root node")
 	return nil
-}
-
-// inputArgumentFields is the path to the record fields of input contract i.
-func inputArgumentFields(i int) []step {
-	return []step{{2, 0}, {7, i}, {1, 0}, {5, 0}, {14, 0}}
-}
-
-// inputIndex is the position of the input contract of template among the inputs.
-func inputIndex(t *testing.T, raw []byte, template string) int {
-	t.Helper()
-	for i, c := range decodeFixture(t, raw).InputContracts {
-		if c.TemplateQualifiedName == template {
-			return i
-		}
-	}
-	t.Fatalf("no input contract of %s", template)
-	return -1
-}
-
-// relabel renames the label of record field position, keeping its value.
-func relabel(t *testing.T, raw []byte, path []step, position int, label string) []byte {
-	t.Helper()
-	return edit(t, raw, append(slices.Clone(path), step{2, position}), func(fs []wireField) []wireField {
-		out := []wireField{{1, protowire.BytesType, []byte(label)}}
-		for _, f := range fs {
-			if f.num != 1 {
-				out = append(out, f)
-			}
-		}
-		return out
-	})
 }
 
 // stringField is a length-delimited field holding s.

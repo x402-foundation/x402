@@ -22,7 +22,7 @@ type Error struct {
 	Code string
 	// Mismatch reports a transaction that decodes but does not match the
 	// expectation; Code is then ClassifyMismatch of the message. Otherwise
-	// the bytes are malformed.
+	// the bytes are malformed or the settlement path is not proven.
 	Mismatch bool
 	msg      string
 }

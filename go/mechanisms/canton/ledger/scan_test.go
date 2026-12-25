@@ -365,8 +365,7 @@ func TestTransferFlow(t *testing.T) {
 	for _, scanToken := range []string{"", "SCAN-ONLY"} {
 		t.Run("scan token "+scanToken, func(t *testing.T) {
 			srv := newFakeServer(t, routes{
-				"GET /ledger/v2/state/ledger-end":                ok(`{"offset": 7}`),
-				"POST /ledger/v2/state/active-contracts":         ok(`[` + nested(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "5.0")) + `]`),
+				"POST /ledger/v2/state/active-contracts-page":    ok(`{"activeContracts":[` + activeContract(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "5.0")) + `]}`),
 				"POST /ledger/v2/interactive-submission/prepare": ok(`{"preparedTransaction":"AAEC","preparedTransactionHash":"aGFzaA=="}`),
 				"POST /scan" + transferFactoryPath:               ok(factoryAnswer),
 			}.serve)
@@ -409,7 +408,7 @@ func TestTransferFlow(t *testing.T) {
 
 			scanCalls, ledgerCalls := srv.to("/scan"), srv.to("/ledger")
 			require.NotEmpty(t, scanCalls)
-			require.Len(t, ledgerCalls, 3)
+			require.Len(t, ledgerCalls, 2)
 			for _, req := range scanCalls {
 				want := ""
 				if scanToken != "" {

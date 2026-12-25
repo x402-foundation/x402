@@ -69,18 +69,18 @@ The signer implements `canton.FacilitatorCantonSigner`:
 - `ExecuteSubmission(ctx, req)` - relays the payer-signed transaction and returns its committed `updateId`.
 - `LookupSubmission(ctx, req)` - finds the outcome of a relay whose result could not be read.
 
-By default the payer's signing keys are read from the participant's JOSE route for `Ledger.SynchronizerID`. A participant that does not serve that route needs a `FetchPayerSigningKeys` lookup in the config.
+By default the payer's signing keys are read from the participant's JOSE route for `Ledger.SynchronizerID`. A participant older than Canton 3.5.10 does not serve that route and needs a `FetchPayerSigningKeys` lookup in the config.
 
 ## Configuration
 
-Both signers take a `ledger.Config` for the participant JSON Ledger API:
+Both signers take a `ledger.Config` for the JSON Ledger API of a participant on Canton 3.5 or later:
 
 | Field | Purpose |
 |---|---|
 | `ParticipantURL` | JSON Ledger API base URL |
 | `Token` / `TokenProvider` | Bearer token, or a per-request provider |
 | `UserID` | Ledger user that prepares, executes, and reads completions |
-| `SynchronizerID` | Synchronizer to prepare on and read topology keys from |
+| `SynchronizerID` | Synchronizer to prepare and settle on and to read topology keys from |
 | `Timeout` | Per-request timeout; zero means 10s |
 | `HTTPClient` | Defaults to `http.DefaultClient` |
 

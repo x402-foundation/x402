@@ -1,6 +1,7 @@
 package facilitator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,10 +39,12 @@ func found(lookup canton.SubmissionLookup) func(canton.LookupSubmissionRequest) 
 	}
 }
 
-// faultyStore is an in-memory store whose operations can be made to fail.
+// faultyStore is an in-memory store whose operations can be made to fail. Its
+// writes fail once their context is done, as those of a shared store do.
 type faultyStore struct {
 	*x402.InMemoryPendingSettlementStore
 	getErr, setErr, deleteErr error
+	afterGet                  func() // runs before a read returns
 }
 
 func newFaultyStore() *faultyStore {
@@ -52,12 +55,16 @@ func (s *faultyStore) Get(ctx context.Context, key string) (string, bool, error)
 	if s.getErr != nil {
 		return "", false, s.getErr
 	}
-	return s.InMemoryPendingSettlementStore.Get(ctx, key)
+	value, ok, err := s.InMemoryPendingSettlementStore.Get(ctx, key)
+	if s.afterGet != nil {
+		s.afterGet()
+	}
+	return value, ok, err
 }
 
 func (s *faultyStore) Set(ctx context.Context, key, value string) error {
-	if s.setErr != nil {
-		return s.setErr
+	if err := cmp.Or(s.setErr, ctx.Err()); err != nil {
+		return err
 	}
 	return s.InMemoryPendingSettlementStore.Set(ctx, key, value)
 }
@@ -129,10 +136,15 @@ func TestSettle(t *testing.T) {
 		}
 	})
 
-	t.Run("a refusal on the facilitator's side is a ledger error", func(t *testing.T) {
-		for _, status := range []int{401, 403, 404, 429} {
+	t.Run("any other failure before the relay is a ledger error", func(t *testing.T) {
+		for _, err := range []error{
+			&ledger.Error{Code: ledger.CodeHTTPError, Status: http.StatusUnauthorized},
+			&ledger.Error{Code: ledger.CodeHTTPError, Status: http.StatusTooManyRequests},
+			fmt.Errorf("relay: %w", &ledger.Error{Code: ledger.CodeHTTPError, Status: http.StatusServiceUnavailable}),
+			&ledger.Error{Code: ledger.CodeTimeout},
+		} {
 			signer := newStub()
-			signer.execute = refusedWith(fmt.Errorf("relay: %w", &ledger.Error{Code: ledger.CodeHTTPError, Status: status}))
+			signer.execute = refusedWith(err)
 			require.Equal(t, failedOutcome(canton.ErrUnexpectedLedgerError), settle(t, newScheme(signer, Config{}, at(start)), payload, req))
 		}
 	})
@@ -157,7 +169,7 @@ func TestSettle(t *testing.T) {
 		require.Equal(t, pendingOutcome(ccSender), settle(t, s, payload, req))
 		record, ok := stored(t, store, hash)
 		require.True(t, ok)
-		require.Equal(t, fmt.Sprintf(`{"kind":"pending","submissionId":"x402-settle-%s","commandId":"tfpay-c15f20a9-7a6e-4bcc-b7be-9bb3fe3b6248",`+
+		require.Equal(t, fmt.Sprintf(`{"kind":"pending","submissionId":"x402-settle-%s",`+
 			`"beginOffset":77,"finalAfterMs":%d,"verifiedAtMs":%d,"duplicate":false}`,
 			hash, deadline.Add(tolerance).UnixMilli(), start.UnixMilli()), record)
 	})
@@ -182,6 +194,20 @@ func TestSettle(t *testing.T) {
 		require.Equal(t, deadline.Add(2*time.Minute).UnixMilli(), record.FinalAfterMs)
 	})
 
+	t.Run("remembers the relay even when the caller has gone", func(t *testing.T) {
+		store := newFaultyStore()
+		ctx, cancel := context.WithCancel(context.Background())
+		signer := newStub()
+		signer.execute = func(r canton.ExecuteSubmissionRequest) (canton.ExecuteResult, error) {
+			cancel()
+			return unknownOutcome(77, false)(r)
+		}
+		_, err := newScheme(signer, Config{PendingSettlementStore: store}, at(start)).Settle(ctx, payload, req, nil)
+		require.Error(t, err)
+		_, ok := stored(t, store, hash)
+		require.True(t, ok)
+	})
+
 	t.Run("stays pending when the relay cannot be remembered", func(t *testing.T) {
 		store := newFaultyStore()
 		store.setErr = errors.New("store down")
@@ -195,7 +221,8 @@ func TestSettleRetryAfterPending(t *testing.T) {
 	raw := readFixture(t, fxCC)
 	start := preparedAt(t, raw)
 	deadline := maxLedgerTime(t, raw)
-	afterFinal := deadline.Add(tolerance + time.Second)
+	finalAfter := deadline.Add(tolerance)
+	afterFinal := finalAfter.Add(time.Second)
 	payload := inlinePayload(t, raw, hash)
 	req := ccRequirements()
 
@@ -225,10 +252,10 @@ func TestSettleRetryAfterPending(t *testing.T) {
 		require.Equal(t, settleOutcome{success: true, transaction: "1220-c", payer: ccSender, network: network}, got)
 		require.Empty(t, second.executed)
 		require.Equal(t, []canton.LookupSubmissionRequest{{
-			Payer:        ccSender,
-			SubmissionID: "x402-settle-" + hash,
-			CommandID:    "tfpay-c15f20a9-7a6e-4bcc-b7be-9bb3fe3b6248",
-			BeginOffset:  77,
+			Payer:          ccSender,
+			SubmissionID:   "x402-settle-" + hash,
+			PreparedTxHash: hash,
+			BeginOffset:    77,
 		}}, second.lookups)
 		// Answered once, then forgotten: the commit is never served again.
 		_, ok := stored(t, store, hash)
@@ -248,25 +275,30 @@ func TestSettleRetryAfterPending(t *testing.T) {
 		require.False(t, ok)
 	})
 
-	t.Run("an absent relay before its deadline stays pending", func(t *testing.T) {
-		got, store, second := retry(t, canton.SubmissionLookup{Status: canton.SubmissionAbsent}, deadline.Add(tolerance-time.Second))
-		require.Equal(t, pendingOutcome(ccSender), got)
-		_, ok := stored(t, store, hash)
-		require.True(t, ok)
-		require.Empty(t, second.executed)
-	})
-
-	t.Run("an absent relay at its deadline stays pending", func(t *testing.T) {
-		got, _, _ := retry(t, canton.SubmissionLookup{Status: canton.SubmissionAbsent}, deadline.Add(tolerance))
-		require.Equal(t, pendingOutcome(ccSender), got)
-	})
-
-	t.Run("an absent relay past its deadline can never commit: final failure", func(t *testing.T) {
-		got, store, _ := retry(t, canton.SubmissionLookup{Status: canton.SubmissionAbsent}, afterFinal)
-		require.Equal(t, failedOutcome(canton.ErrExecuteFailed), got)
-		_, ok := stored(t, store, hash)
-		require.False(t, ok)
-	})
+	// What the participant has seen decides, not the facilitator's clock.
+	for name, tc := range map[string]struct {
+		seenUntil time.Time
+		retryAt   time.Time
+		final     bool
+	}{
+		"has not said how far it has seen": {time.UnixMilli(0), afterFinal, false},
+		"is behind the deadline":           {start, afterFinal, false},
+		"has seen just the deadline":       {finalAfter, afterFinal, false},
+		"has seen past the deadline":       {finalAfter.Add(time.Millisecond), start.Add(5 * time.Second), true},
+	} {
+		t.Run("an absent relay when the participant "+name, func(t *testing.T) {
+			got, store, second := retry(t, canton.SubmissionLookup{Status: canton.SubmissionAbsent, AbsentUntilMs: tc.seenUntil.UnixMilli()}, tc.retryAt)
+			_, ok := stored(t, store, hash)
+			require.Empty(t, second.executed)
+			if tc.final {
+				require.Equal(t, failedOutcome(canton.ErrExecuteFailed), got)
+				require.False(t, ok)
+				return
+			}
+			require.Equal(t, pendingOutcome(ccSender), got)
+			require.True(t, ok)
+		})
+	}
 
 	t.Run("an unreadable ledger stays pending, even past the deadline", func(t *testing.T) {
 		got, store, _ := retry(t, canton.SubmissionLookup{Status: canton.SubmissionUnknown}, afterFinal)
@@ -300,7 +332,9 @@ func TestSettleRetryAfterPending(t *testing.T) {
 		require.True(t, ok)
 		require.True(t, record.Duplicate)
 		clk.set(afterFinal)
-		require.Equal(t, pendingOutcome(ccSender), settle(t, newScheme(newStub(), cfg, clk), payload, req))
+		second := newStub()
+		second.lookup = found(canton.SubmissionLookup{Status: canton.SubmissionAbsent, AbsentUntilMs: afterFinal.UnixMilli()})
+		require.Equal(t, pendingOutcome(ccSender), settle(t, newScheme(second, cfg, clk), payload, req))
 	})
 
 	t.Run("a second settle of a committed payload relays again and is not a success", func(t *testing.T) {
@@ -331,47 +365,47 @@ func TestSettleRetryAfterPending(t *testing.T) {
 		require.Len(t, dup.executed, 1)
 	})
 
-	t.Run("a settled record left in a shared store by an older version is ignored", func(t *testing.T) {
-		store := x402.NewInMemoryPendingSettlementStore()
-		require.NoError(t, store.Set(context.Background(), hash, `{"kind":"settled","updateId":"1220-old","verifiedAtMs":1}`))
-		signer := newStub()
-		signer.execute = refusedWith(errors.New("INACTIVE_CONTRACTS"))
-		got := settle(t, newScheme(signer, Config{PendingSettlementStore: store}, at(start)), payload, req)
-		require.False(t, got.success)
-		require.NotEqual(t, "1220-old", got.transaction)
-		require.Len(t, signer.executed, 1)
-	})
+	for name, verify := range map[string]func(canton.VerifySignatureRequest) (canton.VerifySignatureResult, error){
+		"the payer's keys cannot be read": keysUnreadable,
+		"the payer has another key now":   signatureRefused,
+	} {
+		t.Run("stays pending when the retry does not verify: "+name, func(t *testing.T) {
+			store := x402.NewInMemoryPendingSettlementStore()
+			cfg, clk := pendingRelay(t, store, unknownOutcome(77, false))
+			second := newStub()
+			second.verify = verify
+			require.Equal(t, pendingOutcome(ccSender), settle(t, newScheme(second, cfg, clk), payload, req))
+			require.Empty(t, second.executed)
+			require.Empty(t, second.lookups)
+			_, ok := stored(t, store, hash)
+			require.True(t, ok)
+		})
+	}
 
-	t.Run("stays pending when the retry cannot re-verify for a ledger read failure", func(t *testing.T) {
+	for _, entry := range []string{"not json", `{"kind":"settled","updateId":"1220-old","verifiedAtMs":1}`} {
+		t.Run("stays pending on an entry that is not a pending record: "+entry, func(t *testing.T) {
+			store := x402.NewInMemoryPendingSettlementStore()
+			require.NoError(t, store.Set(context.Background(), hash, entry))
+			signer := newStub()
+			require.Equal(t, pendingOutcome(""), settle(t, newScheme(signer, Config{PendingSettlementStore: store}, at(start)), payload, req))
+			require.Empty(t, signer.executed)
+		})
+	}
+
+	t.Run("finds the relay of a hash written as a multihash", func(t *testing.T) {
 		store := x402.NewInMemoryPendingSettlementStore()
 		cfg, clk := pendingRelay(t, store, unknownOutcome(77, false))
+		clk.set(deadline.Add(time.Second))
 		second := newStub()
-		second.verify = keysUnreadable
-		require.Equal(t, pendingOutcome(ccSender), settle(t, newScheme(second, cfg, clk), payload, req))
-		require.Empty(t, second.executed)
-		require.Empty(t, second.lookups)
+		second.verify = func(canton.VerifySignatureRequest) (canton.VerifySignatureResult, error) {
+			return canton.VerifySignatureResult{Verified: true, PreparedTxHashHex: hash}, nil
+		}
+		second.lookup = found(canton.SubmissionLookup{Status: canton.SubmissionCommitted, UpdateID: "1220-c"})
+		got := settle(t, newScheme(second, cfg, clk), inlinePayload(t, raw, "1220"+hash), req)
+		require.Equal(t, settleOutcome{success: true, transaction: "1220-c", payer: ccSender, network: network}, got)
 	})
 
-	t.Run("a retry that fails re-verification for another reason is verified afresh", func(t *testing.T) {
-		store := x402.NewInMemoryPendingSettlementStore()
-		cfg, clk := pendingRelay(t, store, unknownOutcome(77, false))
-		second := newStub()
-		second.verify = signatureRefused
-		require.Equal(t, failedOutcome(canton.ErrSignatureInvalid), settle(t, newScheme(second, cfg, clk), payload, req))
-		_, ok := stored(t, store, hash)
-		require.True(t, ok)
-	})
-
-	t.Run("ignores a store entry that is not a pending record", func(t *testing.T) {
-		store := x402.NewInMemoryPendingSettlementStore()
-		require.NoError(t, store.Set(context.Background(), hash, "not json"))
-		signer := newStub()
-		got := settle(t, newScheme(signer, Config{PendingSettlementStore: store, LedgerTimeTolerance: tolerance}, at(start)), payload, req)
-		require.True(t, got.success)
-		require.Len(t, signer.executed, 1)
-	})
-
-	t.Run("finds the entry under an upper-case claimed hash, but the payload is refused", func(t *testing.T) {
+	t.Run("refuses an upper-case claimed hash, as verify does", func(t *testing.T) {
 		store := x402.NewInMemoryPendingSettlementStore()
 		cfg, clk := pendingRelay(t, store, unknownOutcome(77, false))
 		upper := inlinePayload(t, raw, hash)
@@ -380,6 +414,151 @@ func TestSettleRetryAfterPending(t *testing.T) {
 		got := settle(t, newScheme(second, cfg, clk), upper, req)
 		require.Equal(t, settleOutcome{reason: canton.ErrMalformedPayload, network: network}, got)
 		require.Empty(t, second.lookups)
+	})
+}
+
+// A resource server verifies again before it settles again, so verify accepts
+// a payment whose relay is still open, even past its deadline.
+func TestVerifyWhileARelayIsPending(t *testing.T) {
+	raw := readFixture(t, fxCC)
+	start := preparedAt(t, raw)
+	expired := maxLedgerTime(t, raw).Add(time.Second)
+	payload := inlinePayload(t, raw, hash)
+	req := ccRequirements()
+
+	store := newFaultyStore()
+	clk := at(start)
+	signer := newStub()
+	signer.execute = unknownOutcome(77, false)
+	scheme := newScheme(signer, Config{PendingSettlementStore: store}, clk)
+
+	clk.set(expired)
+	reason, _ := verifyReason(t, scheme, payload, req)
+	require.Equal(t, canton.ErrExpired, reason)
+
+	clk.set(start)
+	require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+	clk.set(expired)
+	reason, payer := verifyReason(t, scheme, payload, req)
+	require.Empty(t, reason)
+	require.Equal(t, ccSender, payer)
+
+	signer.verify = signatureRefused
+	reason, _ = verifyReason(t, scheme, payload, req)
+	require.Equal(t, canton.ErrSignatureInvalid, reason, "the rest of the proof still decides")
+
+	store.getErr = errors.New("store down")
+	reason, _ = verifyReason(t, scheme, payload, req)
+	require.Equal(t, canton.ErrUnexpectedLedgerError, reason)
+}
+
+// Settles of one payload that run at the same time.
+func TestSettleConcurrently(t *testing.T) {
+	raw := readFixture(t, fxCC)
+	start := preparedAt(t, raw)
+	payload := inlinePayload(t, raw, hash)
+	req := ccRequirements()
+
+	t.Run("a settle during another one is pending and relays nothing", func(t *testing.T) {
+		store := x402.NewInMemoryPendingSettlementStore()
+		signer := newStub()
+		scheme := newScheme(signer, Config{PendingSettlementStore: store}, at(start))
+		signer.execute = func(canton.ExecuteSubmissionRequest) (canton.ExecuteResult, error) {
+			require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+			return canton.ExecuteResult{UpdateID: "1220-settled"}, nil
+		}
+		require.True(t, settle(t, scheme, payload, req).success)
+		require.Len(t, signer.executed, 1)
+		_, ok := stored(t, store, hash)
+		require.False(t, ok)
+	})
+
+	t.Run("a relay keeps the payment valid and pending when its deadline passes", func(t *testing.T) {
+		signer, clk := newStub(), at(start)
+		scheme := newScheme(signer, Config{}, clk)
+		signer.execute = func(canton.ExecuteSubmissionRequest) (canton.ExecuteResult, error) {
+			clk.set(maxLedgerTime(t, raw).Add(time.Second))
+			reason, _ := verifyReason(t, scheme, payload, req)
+			require.Empty(t, reason)
+			require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+			return canton.ExecuteResult{UpdateID: "1220-settled"}, nil
+		}
+		require.True(t, settle(t, scheme, payload, req).success)
+	})
+
+	t.Run("a settle that fails to verify while another one relays is pending", func(t *testing.T) {
+		signer := newStub()
+		scheme := newScheme(signer, Config{}, at(start))
+		signer.execute = unknownOutcome(77, false)
+		signer.verify = func(r canton.VerifySignatureRequest) (canton.VerifySignatureResult, error) {
+			signer.verify = nil
+			require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+			return keysUnreadable(r)
+		}
+		require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+		require.Len(t, signer.executed, 1)
+	})
+
+	t.Run("a settle that fails to verify once another one has committed is pending", func(t *testing.T) {
+		signer := newStub()
+		scheme := newScheme(signer, Config{}, at(start))
+		committed, second := make(chan struct{}), make(chan settleOutcome)
+		signer.execute = func(canton.ExecuteSubmissionRequest) (canton.ExecuteResult, error) {
+			verifying := make(chan struct{})
+			signer.verify = func(r canton.VerifySignatureRequest) (canton.VerifySignatureResult, error) {
+				close(verifying)
+				<-committed
+				return keysUnreadable(r)
+			}
+			go func() { second <- settle(t, scheme, payload, req) }()
+			<-verifying
+			return canton.ExecuteResult{UpdateID: "1220-settled"}, nil
+		}
+		require.True(t, settle(t, scheme, payload, req).success)
+		close(committed)
+		require.Equal(t, pendingOutcome(ccSender), <-second)
+	})
+
+	t.Run("a settle that fails to verify while another one ends its relay is pending", func(t *testing.T) {
+		store, signer := newFaultyStore(), newStub()
+		scheme := newScheme(signer, Config{PendingSettlementStore: store}, at(start))
+		relaying, end, first := make(chan struct{}), make(chan struct{}), make(chan settleOutcome)
+		signer.execute = func(r canton.ExecuteSubmissionRequest) (canton.ExecuteResult, error) {
+			close(relaying)
+			<-end
+			return unknownOutcome(77, false)(r)
+		}
+		signer.verify = func(r canton.VerifySignatureRequest) (canton.VerifySignatureResult, error) {
+			signer.verify = nil
+			go func() { first <- settle(t, scheme, payload, req) }()
+			<-relaying
+			// The next read of the store comes just before the other settle writes to it.
+			store.afterGet = func() {
+				store.afterGet = nil
+				close(end)
+				require.Equal(t, pendingOutcome(ccSender), <-first)
+			}
+			return keysUnreadable(r)
+		}
+		require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+	})
+
+	t.Run("two retries that found the same relay", func(t *testing.T) {
+		signer := newStub()
+		scheme := newScheme(signer, Config{}, at(start))
+		signer.execute = unknownOutcome(77, false)
+		require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+
+		signer.execute = unknownOutcome(900, true)
+		signer.lookup = found(canton.SubmissionLookup{Status: canton.SubmissionCommitted, UpdateID: "1220-c"})
+		// The second retry runs in full while the first one verifies.
+		signer.verify = func(r canton.VerifySignatureRequest) (canton.VerifySignatureResult, error) {
+			signer.verify = nil
+			require.True(t, settle(t, scheme, payload, req).success)
+			return canton.VerifySignatureResult{Verified: true, PreparedTxHashHex: r.ClaimedPreparedTxHash}, nil
+		}
+		require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
+		require.Len(t, signer.lookups, 1)
 	})
 }
 
@@ -399,25 +578,52 @@ func TestSettleDependencyFailures(t *testing.T) {
 		return cfg
 	}
 
-	t.Run("a store that cannot be read holds nothing", func(t *testing.T) {
+	t.Run("a store that cannot be read keeps the relay pending", func(t *testing.T) {
 		store := newFaultyStore()
 		cfg := pendingIn(t, store)
 		store.getErr = errors.New("store down")
 		signer := newStub()
-		got := settle(t, newScheme(signer, cfg, at(start)), payload, req)
-		require.True(t, got.success)
-		require.Len(t, signer.executed, 1)
+		require.Equal(t, pendingOutcome(""), settle(t, newScheme(signer, cfg, at(start)), payload, req))
+		require.Empty(t, signer.executed)
 	})
 
-	t.Run("an entry that cannot be removed is not reconciled", func(t *testing.T) {
+	for _, verified := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a store that fails during the verification (%t) keeps it pending", verified), func(t *testing.T) {
+			store := newFaultyStore()
+			signer := newStub()
+			signer.verify = func(canton.VerifySignatureRequest) (canton.VerifySignatureResult, error) {
+				store.getErr = errors.New("store down")
+				return canton.VerifySignatureResult{Verified: verified, PreparedTxHashHex: hash}, nil
+			}
+			require.Equal(t, pendingOutcome(ccSender), settle(t, newScheme(signer, Config{PendingSettlementStore: store}, at(start)), payload, req))
+			require.Empty(t, signer.executed)
+		})
+	}
+
+	t.Run("an entry that cannot be removed stays pending", func(t *testing.T) {
 		store := newFaultyStore()
 		cfg := pendingIn(t, store)
 		store.deleteErr = errors.New("store down")
 		signer := newStub()
 		signer.lookup = found(canton.SubmissionLookup{Status: canton.SubmissionCommitted, UpdateID: "1220-c"})
-		require.Equal(t, pendingOutcome(ccSender), settle(t, newScheme(signer, cfg, at(start)), payload, req))
-		require.Empty(t, signer.lookups)
+		scheme := newScheme(signer, cfg, at(start))
+		require.Equal(t, pendingOutcome(ccSender), settle(t, scheme, payload, req))
 		require.Empty(t, signer.executed)
+
+		store.deleteErr = nil
+		require.True(t, settle(t, scheme, payload, req).success)
+	})
+
+	t.Run("the entry stays while the ledger is read", func(t *testing.T) {
+		store := newFaultyStore()
+		cfg := pendingIn(t, store)
+		signer := newStub()
+		signer.lookup = func(canton.LookupSubmissionRequest) (canton.SubmissionLookup, error) {
+			_, ok := stored(t, store, hash)
+			require.True(t, ok)
+			return canton.SubmissionLookup{Status: canton.SubmissionCommitted, UpdateID: "1220-c"}, nil
+		}
+		require.True(t, settle(t, newScheme(signer, cfg, at(start)), payload, req).success)
 	})
 
 	t.Run("a lookup that fails keeps the relay pending", func(t *testing.T) {
@@ -434,22 +640,22 @@ func TestSettleDependencyFailures(t *testing.T) {
 }
 
 func TestParsePendingRecord(t *testing.T) {
-	valid := `{"kind":"pending","submissionId":"s","commandId":"c","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`
+	valid := `{"kind":"pending","submissionId":"s","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`
 	record, ok := parsePendingRecord(valid)
 	require.True(t, ok)
-	require.Equal(t, pendingRecord{Kind: pendingKind, SubmissionID: "s", CommandID: "c", BeginOffset: 7, FinalAfterMs: 9, VerifiedAtMs: 8, Duplicate: true}, record)
+	require.Equal(t, pendingRecord{Kind: pendingKind, SubmissionID: "s", BeginOffset: 7, FinalAfterMs: 9, VerifiedAtMs: 8, Duplicate: true}, record)
 
 	for _, bad := range []string{
 		"", "not json", "null", "[]", "5", `"pending"`,
-		`{"kind":"settled","submissionId":"s","commandId":"c","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
-		`{"KIND":"pending","submissionId":"s","commandId":"c","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
-		`{"kind":"pending","commandId":"c","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
-		`{"kind":"pending","submissionId":"s","commandId":7,"beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
-		`{"kind":"pending","submissionId":"s","commandId":"c","beginOffset":"7","finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
-		`{"kind":"pending","submissionId":"s","commandId":"c","beginOffset":7,"finalAfterMs":null,"verifiedAtMs":8,"duplicate":true}`,
-		`{"kind":"pending","submissionId":"s","commandId":"c","beginOffset":7,"finalAfterMs":9,"duplicate":true}`,
-		`{"kind":"pending","submissionId":"s","commandId":"c","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":"true"}`,
-		`{"kind":"pending","submissionId":"s","commandId":"c","beginOffset":1e400,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
+		`{"kind":"settled","submissionId":"s","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
+		`{"KIND":"pending","submissionId":"s","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
+		`{"kind":"pending","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
+		`{"kind":"pending","submissionId":7,"beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
+		`{"kind":"pending","submissionId":"s","beginOffset":"7","finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
+		`{"kind":"pending","submissionId":"s","beginOffset":7,"finalAfterMs":null,"verifiedAtMs":8,"duplicate":true}`,
+		`{"kind":"pending","submissionId":"s","beginOffset":7,"finalAfterMs":9,"duplicate":true}`,
+		`{"kind":"pending","submissionId":"s","beginOffset":7,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":"true"}`,
+		`{"kind":"pending","submissionId":"s","beginOffset":1e400,"finalAfterMs":9,"verifiedAtMs":8,"duplicate":true}`,
 	} {
 		_, ok := parsePendingRecord(bad)
 		require.False(t, ok, bad)

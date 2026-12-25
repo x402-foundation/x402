@@ -63,7 +63,7 @@ func TestVerifySignatureRoundTrip(t *testing.T) {
 			s := NewFacilitatorSigner(FacilitatorSignerConfig{FetchPayerSigningKeys: lookup.fetch})
 			res, err := s.VerifySignature(context.Background(), signedFixture(t, key, f))
 			require.NoError(t, err)
-			assert.Equal(t, x402canton.VerifySignatureResult{Verified: true, PreparedTxHashHex: f.Hash, PublishedProtocolKeys: 1}, res)
+			assert.Equal(t, x402canton.VerifySignatureResult{Verified: true, PreparedTxHashHex: f.Hash, SigningKey: key.pub, PublishedProtocolKeys: 1}, res)
 			assert.Equal(t, []string{testPayer}, lookup.parties)
 		})
 	}
@@ -139,6 +139,7 @@ func TestVerifySignature(t *testing.T) {
 			assert.Equal(t, tc.keyCount, res.PublishedProtocolKeys)
 			if tc.verified {
 				assert.Equal(t, fixtures[0].Hash, res.PreparedTxHashHex)
+				assert.Equal(t, key.pub, res.SigningKey)
 			} else {
 				assert.Empty(t, res.PreparedTxHashHex)
 			}
@@ -242,9 +243,12 @@ func TestGetAddresses(t *testing.T) {
 
 func TestExecuteSubmission(t *testing.T) {
 	ctx := context.Background()
+	key, err := hex.DecodeString("a3f720fa38c341339af9d1e9da65374e50bb7ba5cc5c17b39445b0efe7cc076f")
+	require.NoError(t, err)
 	req := x402canton.ExecuteSubmissionRequest{
 		PreparedTransactionBytes: []byte{0, 1, 2},
 		SignatureB64:             "c2ln",
+		SigningKey:               key,
 		Payer:                    testPayer,
 		HashingSchemeVersion:     x402canton.HashingSchemeVersionV2,
 		SubmissionID:             "x402-settle-abc",
@@ -266,13 +270,14 @@ func TestExecuteSubmission(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, x402canton.ExecuteResult{UpdateID: "upd-1"}, res)
 		assert.JSONEq(t, `{
+			"userId": "`+testUser+`",
 			"preparedTransaction": "AAEC",
 			"hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2",
 			"partySignatures": {"signatures": [{"party": "`+testPayer+`", "signatures": [{
 				"format": "SIGNATURE_FORMAT_CONCAT",
 				"signature": "c2ln",
 				"signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519",
-				"signedBy": "`+strings.SplitN(testPayer, "::", 2)[1]+`"
+				"signedBy": "1220ee6e28beea64a00657dc7ccc47f8502d21a2c29a56375456b2c61907758ec45d"
 			}]}]},
 			"submissionId": "x402-settle-abc",
 			"deduplicationPeriod": {"Empty": {}}
@@ -305,7 +310,7 @@ func TestExecuteSubmission(t *testing.T) {
 }
 
 func TestLookupSubmission(t *testing.T) {
-	req := x402canton.LookupSubmissionRequest{Payer: testPayer, SubmissionID: "x402-settle-abc", CommandID: "x402-cmd", BeginOffset: 41}
+	req := x402canton.LookupSubmissionRequest{Payer: testPayer, SubmissionID: "x402-settle-abc", PreparedTxHash: "abc", BeginOffset: 41}
 	for _, tc := range []struct {
 		name string
 		rt   routes
@@ -314,10 +319,10 @@ func TestLookupSubmission(t *testing.T) {
 		{name: "a settled completion is committed", rt: routes{
 			"POST /v2/commands/completions": ok(`[{"completionResponse":{"Completion":{"value":{"submissionId":"x402-settle-abc","updateId":"upd-9","status":{"code":0}}}}}]`),
 		}, want: x402canton.SubmissionLookup{Status: x402canton.SubmissionCommitted, UpdateID: "upd-9"}},
-		{name: "nothing on a participant hosting the payer is absent", rt: routes{
-			"POST /v2/commands/completions":                                ok(`[]`),
-			"GET /v2/state/ledger-end":                                     ok(`{"offset":41}`),
-			"GET /v2/parties/" + strings.ReplaceAll(testPayer, ":", "%3A"): ok(`{"partyDetails":[{"party":"` + testPayer + `","isLocal":true}]}`),
+		{name: "nothing on a participant following the payer is absent", rt: routes{
+			"POST /v2/commands/completions":         ok(`[]`),
+			"GET /v2/state/ledger-end":              ok(`{"offset":41}`),
+			"GET /v2/state/connected-synchronizers": ok(`{"connectedSynchronizers":[{"synchronizerId":"` + testSync + `"}]}`),
 		}, want: x402canton.SubmissionLookup{Status: x402canton.SubmissionAbsent}},
 		{name: "a failed read is unknown, not an error", rt: routes{
 			"POST /v2/commands/completions": reply(http.StatusServiceUnavailable, `{}`),

@@ -54,7 +54,7 @@ func TestRecordEntries(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []RecordEntry{{"a", vText("1")}, {"", vText("2")}, {"", vText("3")}}, entries)
 
-	withID := ln(14, cat(ln(1, identifier("M:R")), ln(2, cat(st(1, "\ufeffb"), ln(2, vText("x"))))))
+	withID := ln(14, cat(ln(1, identifier("M:R")), ln(2, cat(st(1, "b"), ln(2, vText("x"))))))
 	entries, err = RecordEntries(withID)
 	require.NoError(t, err)
 	require.Equal(t, "b", entries[0].Label)

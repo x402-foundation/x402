@@ -2,9 +2,11 @@ package ledger
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net/http"
-	"strings"
 
 	"github.com/x402-foundation/x402/go/v2/mechanisms/canton"
 )
@@ -18,7 +20,7 @@ func (c *Client) ExecuteSubmission(ctx context.Context, req canton.ExecuteSubmis
 	if err != nil {
 		return canton.ExecuteResult{}, err
 	}
-	updateID, err := c.interactiveSubmissionExecute(ctx, newExecuteBody(req))
+	updateID, err := c.interactiveSubmissionExecute(ctx, newExecuteBody(c.cfg.UserID, req))
 	if err != nil {
 		// Only a definite refusal proves nothing was submitted; a timeout, a
 		// dropped connection, an unreadable body or a 5xx may have reached the ledger.
@@ -43,14 +45,9 @@ func (c *Client) ExecuteSubmission(ctx context.Context, req canton.ExecuteSubmis
 	return canton.ExecuteResult{UpdateID: updateID}, nil
 }
 
-// newExecuteBody signs for the payer with its namespace fingerprint (the part
-// after "::"), which for a single-key external party is its signing key's.
-func newExecuteBody(req canton.ExecuteSubmissionRequest) executeBody {
-	signedBy := ""
-	if parts := strings.Split(req.Payer, "::"); len(parts) > 1 {
-		signedBy = parts[1]
-	}
+func newExecuteBody(userID string, req canton.ExecuteSubmissionRequest) executeBody {
 	return executeBody{
+		UserID:               userID,
 		PreparedTransaction:  base64.StdEncoding.EncodeToString(req.PreparedTransactionBytes),
 		HashingSchemeVersion: req.HashingSchemeVersion,
 		PartySignatures: partySignatures{Signatures: []partySignature{{
@@ -59,19 +56,27 @@ func newExecuteBody(req canton.ExecuteSubmissionRequest) executeBody {
 				Format:               "SIGNATURE_FORMAT_CONCAT",
 				Signature:            req.SignatureB64,
 				SigningAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
-				SignedBy:             signedBy,
+				SignedBy:             fingerprint(req.SigningKey),
 			}},
 		}}},
 		SubmissionID: req.SubmissionID,
 	}
 }
 
+// fingerprint is the id of a public key in Canton: a multihash over a purpose,
+// 12 for keys, and the key.
+func fingerprint(key ed25519.PublicKey) string {
+	sum := sha256.Sum256(append([]byte{0, 0, 0, 12}, key...))
+	return "1220" + hex.EncodeToString(sum[:])
+}
+
 // LookupSubmission finds the outcome of a submission ExecuteSubmission could
-// not read: by its completion, else by its command id among the payer's
-// transactions after BeginOffset. That search proves absence only on a
-// participant hosting the payer. A failed read is SubmissionUnknown.
+// not read: by its completion, else by its hash among the payer's transactions
+// after BeginOffset. That search proves absence only on a participant that
+// follows the payer. A failed read is SubmissionUnknown.
 func (c *Client) LookupSubmission(ctx context.Context, req canton.LookupSubmissionRequest) canton.SubmissionLookup {
-	found := c.findCompletion(ctx, req.Payer, req.SubmissionID, req.BeginOffset)
+	read := c.readCompletions(ctx, req.Payer, req.BeginOffset)
+	found := read.find(req.SubmissionID)
 	switch found.kind {
 	case completionSettled:
 		return canton.SubmissionLookup{Status: canton.SubmissionCommitted, UpdateID: found.updateID}
@@ -80,7 +85,7 @@ func (c *Client) LookupSubmission(ctx context.Context, req canton.LookupSubmissi
 	case completionMalformed:
 		return canton.SubmissionLookup{Status: canton.SubmissionUnknown}
 	}
-	updateID, err := c.findCommandUpdateID(ctx, req.Payer, req.CommandID, req.BeginOffset)
+	updateID, err := c.findUpdateID(ctx, req.Payer, req.PreparedTxHash, req.BeginOffset)
 	if err != nil {
 		return canton.SubmissionLookup{Status: canton.SubmissionUnknown}
 	}
@@ -91,9 +96,8 @@ func (c *Client) LookupSubmission(ctx context.Context, req canton.LookupSubmissi
 	if found.kind == completionDuplicate {
 		return canton.SubmissionLookup{Status: canton.SubmissionUnknown}
 	}
-	local, err := c.isPartyLocal(ctx, req.Payer)
-	if err != nil || !local {
+	if follows, err := c.follows(ctx, req.Payer); err != nil || !follows {
 		return canton.SubmissionLookup{Status: canton.SubmissionUnknown}
 	}
-	return canton.SubmissionLookup{Status: canton.SubmissionAbsent}
+	return canton.SubmissionLookup{Status: canton.SubmissionAbsent, AbsentUntilMs: read.seenUntilMs}
 }

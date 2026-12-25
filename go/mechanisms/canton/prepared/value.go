@@ -138,7 +138,7 @@ func leafOf(f []wireField) (*Leaf, error) {
 		kind LeafKind
 	}{{valueParty, LeafParty}, {valueNumeric, LeafNumeric}, {valueText, LeafText}} {
 		if b, ok := firstOf(f, m.num, wireBytes); ok {
-			s, err := jsUTF8(b)
+			s, err := utf8String(b)
 			if err != nil {
 				return nil, err
 			}
@@ -206,7 +206,7 @@ func RecordEntries(value []byte) ([]RecordEntry, error) {
 		}
 		e := RecordEntry{Value: v}
 		if hasLabel {
-			if e.Label, err = jsUTF8(label); err != nil {
+			if e.Label, err = utf8String(label); err != nil {
 				return nil, err
 			}
 		}

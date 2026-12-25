@@ -29,6 +29,9 @@ type Error struct {
 	Message string
 	// Status is the HTTP status of a CodeHTTPError.
 	Status int
+	// LedgerCode is the id of the error that the participant refused with, if
+	// it named one.
+	LedgerCode string
 	// ResponseBody is the start of an error response, for diagnostics.
 	ResponseBody string
 	// Err is the underlying failure, if any.
@@ -62,7 +65,8 @@ func httpStatus(err error) (int, bool) {
 }
 
 // definiteExecuteRefusals are the /execute statuses proving the submission was
-// not accepted. 408, 409, 499 and any other status stay unknown.
+// not accepted. 408, 499 and any other status stay unknown, and so does a 409
+// that is not one of overloadRefusals.
 var definiteExecuteRefusals = map[int]bool{
 	http.StatusBadRequest:            true,
 	http.StatusUnauthorized:          true,
@@ -73,23 +77,40 @@ var definiteExecuteRefusals = map[int]bool{
 	http.StatusTooManyRequests:       true,
 }
 
-// facilitatorSideRefusals are refusals caused by the caller's own access
-// (credentials, a missing route, a rate limit) rather than the transaction.
-var facilitatorSideRefusals = map[int]bool{
-	http.StatusUnauthorized:    true,
-	http.StatusForbidden:       true,
-	http.StatusNotFound:        true,
-	http.StatusTooManyRequests: true,
+// overloadRefusals are the ids of the errors a participant refuses a
+// submission with before accepting it because it is overloaded. It sends them
+// with the status of a duplicate command, 409.
+var overloadRefusals = map[string]bool{
+	"HEAP_MEMORY_OVER_LIMIT":   true,
+	"PARTICIPANT_BACKPRESSURE": true,
+	"THREADPOOL_OVERLOADED":    true,
+}
+
+// transactionRefusals are the statuses of definiteExecuteRefusals that refuse
+// the transaction itself.
+var transactionRefusals = map[int]bool{
+	http.StatusBadRequest:            true,
+	http.StatusRequestEntityTooLarge: true,
+	http.StatusUnprocessableEntity:   true,
 }
 
 func isDefiniteExecuteRefusal(err error) bool {
-	status, ok := httpStatus(err)
-	return ok && definiteExecuteRefusals[status]
+	var e *Error
+	return errors.As(err, &e) && e.Code == CodeHTTPError &&
+		(definiteExecuteRefusals[e.Status] || overloadRefusals[e.LedgerCode])
 }
 
-// IsFacilitatorSideRefusal reports an HTTP 401, 403, 404 or 429 refusal: the
-// request was refused for the caller's access, not for the transaction.
-func IsFacilitatorSideRefusal(err error) bool {
-	status, ok := httpStatus(err)
-	return ok && facilitatorSideRefusals[status]
+// IsLedgerFailure reports that a relay which submitted nothing failed for a
+// reason other than the transaction: the participant could not be read, was
+// overloaded, or refused the caller (credentials, a missing route, a rate
+// limit).
+func IsLedgerFailure(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	if e.Code == CodeHTTPError {
+		return !transactionRefusals[e.Status]
+	}
+	return e.Code != CodeSubmissionFailed
 }

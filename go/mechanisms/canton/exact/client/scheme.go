@@ -20,8 +20,13 @@ const (
 	// defaultExecuteBeforeSeconds is the transfer deadline when the
 	// requirements carry no positive extra.executeBeforeSeconds.
 	defaultExecuteBeforeSeconds = 60
-	// amuletInstrumentID is Canton Coin's instrument id.
-	amuletInstrumentID = "Amulet"
+	// defaultMaxExecuteBeforeSeconds is the longest deadline the payer signs
+	// by default: until it passes, whoever holds the signed transfer can
+	// execute it.
+	defaultMaxExecuteBeforeSeconds = 600
+	// deadlineAllowanceMs is how much later than asked the deadline may be: the
+	// signer may prepare the transfer by another clock.
+	deadlineAllowanceMs = 60_000
 )
 
 var (
@@ -32,18 +37,23 @@ var (
 // ExactCantonScheme is the client side of the Canton exact scheme. Register
 // it for every Canton network with canton.CAIPFamily.
 type ExactCantonScheme struct {
-	signer                 canton.ClientCantonSigner
-	registryTrustedParties map[string][]string
-	now                    func() time.Time
+	signer                  canton.ClientCantonSigner
+	registryTrustedParties  map[string][]string
+	maxExecuteBeforeSeconds int64
+	now                     func() time.Time
 }
 
-// NewExactCantonScheme returns the client scheme for signer. config may be
-// nil; only its RegistryTrustedParties is used, so that a registry token's
-// transfer may name the registry parties trusted for its admin.
+// NewExactCantonScheme returns the client scheme for signer. config may be nil.
+// Two of its fields are used: RegistryTrustedParties, so that a registry token's
+// transfer may name the registry parties trusted for its admin, and
+// MaxExecuteBeforeSeconds, 600 when zero.
 func NewExactCantonScheme(signer canton.ClientCantonSigner, config *canton.SchemeConfig) *ExactCantonScheme {
-	s := &ExactCantonScheme{signer: signer, now: time.Now}
+	s := &ExactCantonScheme{signer: signer, maxExecuteBeforeSeconds: defaultMaxExecuteBeforeSeconds, now: time.Now}
 	if config != nil {
 		s.registryTrustedParties = config.RegistryTrustedParties
+		if config.MaxExecuteBeforeSeconds > 0 {
+			s.maxExecuteBeforeSeconds = config.MaxExecuteBeforeSeconds
+		}
 	}
 	return s
 }
@@ -53,17 +63,14 @@ func (s *ExactCantonScheme) Scheme() string {
 	return canton.SchemeExact
 }
 
-// FindDefaultAsset returns Canton Coin for "CC" and "canton-coin" on a Canton
-// network, and nil otherwise.
+// FindDefaultAsset returns Canton Coin for its symbol, alias or instrument on a
+// Canton network, and nil otherwise.
 func (s *ExactCantonScheme) FindDefaultAsset(asset string, network x402.Network) *x402.DefaultAsset {
 	return findDefaultAsset(asset, network)
 }
 
 func findDefaultAsset(asset string, network x402.Network) *x402.DefaultAsset {
-	if !canton.IsCantonNetwork(string(network)) {
-		return nil
-	}
-	if asset != canton.CantonCoinSymbol && asset != canton.CantonCoinAlias {
+	if !canton.IsCantonNetwork(string(network)) || !canton.IsCantonCoin(asset) {
 		return nil
 	}
 	return &x402.DefaultAsset{
@@ -74,7 +81,7 @@ func findDefaultAsset(asset string, network x402.Network) *x402.DefaultAsset {
 }
 
 // CreatePaymentPayload has the signer prepare the transfer the requirements
-// ask for, refuses prepared bytes that do not carry exactly that transfer,
+// ask for, refuses prepared bytes that do not make exactly that transfer,
 // then has the signer sign those bytes and returns them inline.
 func (s *ExactCantonScheme) CreatePaymentPayload(
 	ctx context.Context,
@@ -98,6 +105,7 @@ func (s *ExactCantonScheme) CreatePaymentPayload(
 	if extra.ExecuteBeforeSeconds > 0 {
 		executeBeforeSeconds = extra.ExecuteBeforeSeconds
 	}
+	executeBeforeSeconds = min(executeBeforeSeconds, float64(s.maxExecuteBeforeSeconds))
 
 	raw, err := s.signer.PrepareTransfer(ctx, canton.PrepareTransferRequest{
 		Receiver:             requirements.PayTo,
@@ -112,7 +120,12 @@ func (s *ExactCantonScheme) CreatePaymentPayload(
 
 	// The participant or a relay built these bytes: pin them to the intent
 	// before signing.
-	_, err = prepared.AssertTransferMatches(raw, prepared.Expectation{
+	d, err := prepared.DecodeStrict(raw)
+	if err != nil {
+		return types.PaymentPayload{}, err
+	}
+	now := s.now()
+	transfer, err := d.AssertTransfer(prepared.Expectation{
 		Sender:                 s.signer.Party(),
 		Receiver:               requirements.PayTo,
 		Amount:                 amount,
@@ -123,10 +136,18 @@ func (s *ExactCantonScheme) CreatePaymentPayload(
 		SynchronizerID:         extra.SynchronizerID,
 		HasSynchronizerID:      extra.HasSynchronizerID,
 		TrustedRegistryParties: s.registryTrustedParties[instrument.Admin],
-		Now:                    s.now(),
+		Now:                    now,
 	})
 	if err != nil {
 		return types.PaymentPayload{}, err
+	}
+	// The payer trusts the registrar whose token it agreed to pay in.
+	if _, err := d.ProveSettlementPath(transfer, true, now); err != nil {
+		return types.PaymentPayload{}, err
+	}
+	latestMs := float64(now.UnixMilli()) + executeBeforeSeconds*1000 + deadlineAllowanceMs
+	if transfer.ExecuteBeforeMs == nil || float64(*transfer.ExecuteBeforeMs) > latestMs {
+		return types.PaymentPayload{}, errors.New("the prepared transfer has a later deadline than the asked one")
 	}
 
 	// The signer hashes the bytes just checked, so a relay cannot substitute
@@ -155,7 +176,7 @@ func assertAssetNamesInstrument(requirements types.PaymentRequirements, instrume
 	case strings.Contains(asset, "::"):
 		matches = asset == structured
 	case findDefaultAsset(asset, x402.Network(requirements.Network)) != nil:
-		matches = instrument.ID == amuletInstrumentID
+		matches = instrument.ID == canton.CantonCoinInstrumentID
 	default:
 		matches = asset == instrument.ID
 	}

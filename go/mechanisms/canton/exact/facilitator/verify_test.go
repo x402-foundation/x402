@@ -27,7 +27,6 @@ func TestVerifyCantonCoin(t *testing.T) {
 
 		v, verr := s.verify(context.Background(), payload, ccRequirements(), now)
 		require.Nil(t, verr)
-		require.Equal(t, "tfpay-c15f20a9-7a6e-4bcc-b7be-9bb3fe3b6248", v.commandID)
 		require.Equal(t, hash, v.hash)
 		require.Equal(t, maxLedgerTime(t, raw).UnixMilli(), v.commitDeadlineMs)
 		require.Greater(t, v.commitDeadlineMs, now.UnixMilli())

@@ -33,7 +33,7 @@ type FacilitatorSignerConfig struct {
 	FacilitatorParties []string
 	// FetchPayerSigningKeys reads a payer's signing keys. When nil they are
 	// read from the participant's JOSE route for Ledger.SynchronizerID; a
-	// participant that does not serve that route needs a lookup here.
+	// participant older than Canton 3.5.10 needs a lookup here.
 	FetchPayerSigningKeys SigningKeyLookup
 }
 
@@ -114,6 +114,7 @@ func (s *FacilitatorSigner) VerifySignature(ctx context.Context, req x402canton.
 			return x402canton.VerifySignatureResult{
 				Verified:              true,
 				PreparedTxHashHex:     hex.EncodeToString(hash[:]),
+				SigningKey:            key,
 				PublishedProtocolKeys: len(keys),
 			}, nil
 		}

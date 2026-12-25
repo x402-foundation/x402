@@ -2,8 +2,10 @@ package canton
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // IsCantonNetwork reports whether network is one of the Canton CAIP-2 identifiers.
@@ -13,6 +15,16 @@ func IsCantonNetwork(network string) bool {
 		return true
 	}
 	return false
+}
+
+// IsCantonCoin reports whether asset names Canton Coin: by its symbol, its
+// alias or its instrument, "Amulet" or "<admin>::Amulet".
+func IsCantonCoin(asset string) bool {
+	switch asset {
+	case CantonCoinSymbol, CantonCoinAlias, CantonCoinInstrumentID:
+		return true
+	}
+	return strings.HasSuffix(asset, "::"+CantonCoinInstrumentID)
 }
 
 // InstrumentID names a CIP-56 instrument: Canton Coin is {DSO party, "Amulet"},
@@ -74,6 +86,8 @@ type VerifySignatureResult struct {
 	Verified bool
 	// PreparedTxHashHex is the recomputed hash the signature covers.
 	PreparedTxHashHex string
+	// SigningKey is the payer's key that the signature verifies with.
+	SigningKey ed25519.PublicKey
 	// PublishedProtocolKeys counts the payer's usable published keys; zero
 	// when not reported.
 	PublishedProtocolKeys int
@@ -83,8 +97,10 @@ type VerifySignatureResult struct {
 type ExecuteSubmissionRequest struct {
 	PreparedTransactionBytes []byte
 	SignatureB64             string
-	Payer                    string
-	HashingSchemeVersion     string
+	// SigningKey is the payer's key that signed, as VerifySignature returned it.
+	SigningKey           ed25519.PublicKey
+	Payer                string
+	HashingSchemeVersion string
 	// SubmissionID is derived from the transaction hash by settle.
 	SubmissionID string
 }
@@ -99,8 +115,9 @@ type ExecuteResult struct {
 type LookupSubmissionRequest struct {
 	Payer        string
 	SubmissionID string
-	CommandID    string
-	BeginOffset  int64
+	// PreparedTxHash is the lower-case hex hash the payer signed.
+	PreparedTxHash string
+	BeginOffset    int64
 }
 
 // SubmissionStatus is what the ledger says about a submission whose outcome
@@ -112,8 +129,9 @@ const (
 	SubmissionCommitted SubmissionStatus = "committed"
 	// SubmissionRejected means definitely rejected: nothing moved.
 	SubmissionRejected SubmissionStatus = "rejected"
-	// SubmissionAbsent means no completion and no transaction carrying the
-	// command id up to the ledger end of a participant hosting the payer.
+	// SubmissionAbsent means no completion and no transaction with the signed
+	// hash up to the ledger end of a participant hosting the payer. It may
+	// still commit after SubmissionLookup.AbsentUntilMs.
 	SubmissionAbsent SubmissionStatus = "absent"
 	// SubmissionUnknown means the ledger could not be read conclusively.
 	SubmissionUnknown SubmissionStatus = "unknown"
@@ -123,6 +141,9 @@ const (
 type SubmissionLookup struct {
 	Status   SubmissionStatus
 	UpdateID string
+	// AbsentUntilMs is the record time that the participant has seen of the
+	// synchronizer, in milliseconds since the epoch. Zero means unknown.
+	AbsentUntilMs int64
 }
 
 // FacilitatorCantonSigner is the facilitator's ledger access. Verify uses
@@ -139,8 +160,8 @@ type FacilitatorCantonSigner interface {
 	// error means it was not committed.
 	ExecuteSubmission(ctx context.Context, req ExecuteSubmissionRequest) (ExecuteResult, error)
 	// LookupSubmission finds the outcome of a submission ExecuteSubmission
-	// could not read: by its completion, else by its command id among the
-	// payer's transactions after BeginOffset.
+	// could not read: by its completion, else by its hash among the payer's
+	// transactions after BeginOffset.
 	LookupSubmission(ctx context.Context, req LookupSubmissionRequest) (SubmissionLookup, error)
 }
 
@@ -158,8 +179,9 @@ const (
 // SchemeConfig holds trust anchors and registry config supplied out of band,
 // never derived from a relay.
 type SchemeConfig struct {
-	// MaxExecuteBeforeSeconds caps how far ahead executeBefore may sit; zero
-	// means no cap.
+	// MaxExecuteBeforeSeconds caps how far ahead executeBefore may sit. The
+	// facilitator refuses a later one, with no cap when zero. The client signs
+	// no later one, whatever the requirements ask for; zero means 600.
 	MaxExecuteBeforeSeconds int64
 	// MerchantPolicy is open when empty.
 	MerchantPolicy    MerchantPolicy

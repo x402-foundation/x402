@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// variant returns an edited CC fixture from testdata/variants.json.
+// variant returns an edited fixture from testdata/variants.json.
 func variant(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "variants.json"))

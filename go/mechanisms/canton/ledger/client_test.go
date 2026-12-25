@@ -18,6 +18,17 @@ import (
 	"github.com/x402-foundation/x402/go/v2/mechanisms/canton"
 )
 
+func TestRequestsFollowNoRedirect(t *testing.T) {
+	target := newFakeServer(t, ok(`{"offset": 42}`))
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	})
+	c, _ := newTestClient(t, srv.URL)
+	_, err := c.getLedgerEnd(context.Background())
+	assert.Equal(t, http.StatusTemporaryRedirect, requireCode(t, err, CodeHTTPError).Status)
+	assert.Empty(t, target.recorded())
+}
+
 func TestGetLedgerEnd(t *testing.T) {
 	ctx := context.Background()
 
@@ -182,108 +193,103 @@ func holdingEvent(cid, owner, admin, id, amount string) string {
 		`{"owner":%q,"instrumentId":{"admin":%q,"id":%q},"amount":%q}}]}`, cid, owner, admin, id, amount)
 }
 
-func nested(event string) string {
+func activeContract(event string) string {
 	return `{"contractEntry":{"JsActiveContract":{"createdEvent":` + event + `}}}`
 }
 
 func TestReadHoldingsV1(t *testing.T) {
 	ctx := context.Background()
 	amulet := canton.InstrumentID{Admin: holdingAdmin, ID: "Amulet"}
-	read := func(t *testing.T, acs string) ([]Holding, *fakeServer, error) {
+	const route = "/v2/state/active-contracts-page"
+	read := func(t *testing.T, answer http.HandlerFunc) ([]Holding, *fakeServer, error) {
 		t.Helper()
-		srv := newFakeServer(t, routes{
-			"GET /v2/state/ledger-end":        ok(`{"offset": 9}`),
-			"POST /v2/state/active-contracts": ok(acs),
-		}.serve)
+		srv := newFakeServer(t, routes{"POST " + route: answer}.serve)
 		c, _ := newTestClient(t, srv.URL)
 		holdings, err := c.ReadHoldingsV1(ctx, testParty, amulet)
 		return holdings, srv, err
 	}
-
-	t.Run("queries the HoldingV1 interface at the ledger end", func(t *testing.T) {
-		_, srv, err := read(t, `[]`)
-		require.NoError(t, err)
-		acs := srv.to("/v2/state/active-contracts")
-		require.Len(t, acs, 1)
-		assert.JSONEq(t, `{"eventFormat":{"filtersByParty":{"`+testParty+`":{"cumulative":[{"identifierFilter":`+
-			`{"InterfaceFilter":{"value":{"interfaceId":"#splice-api-token-holding-v1:Splice.Api.Token.HoldingV1:Holding",`+
-			`"includeInterfaceView":true,"includeCreatedEventBlob":false}}}}]}},"verbose":false},"activeAtOffset":9}`,
-			string(acs[0].Body))
-	})
+	page := func(contracts string) http.HandlerFunc {
+		return ok(`{"activeContracts":[` + contracts + `],"activeAtOffset":9}`)
+	}
 
 	good := holdingEvent("h1", testParty, holdingAdmin, "Amulet", "5.0000000000")
 	h1 := []Holding{{ContractID: "h1", Amount: "5.0000000000"}}
+
+	t.Run("reads the HoldingV1 interface page by page", func(t *testing.T) {
+		second := `{"activeContracts":[` + activeContract(holdingEvent("h2", testParty, holdingAdmin, "Amulet", "0.5")) + `],"nextPageToken":null}`
+		holdings, srv, err := read(t, func(w http.ResponseWriter, r *http.Request) {
+			var query struct {
+				PageToken string `json:"pageToken"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&query))
+			answer := map[string]string{
+				"":   `{"activeContracts":[` + activeContract(good) + `],"nextPageToken":"t1"}`,
+				"t1": second,
+			}[query.PageToken]
+			ok(answer)(w, r)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []Holding{{"h1", "5.0000000000"}, {"h2", "0.5"}}, holdings)
+		eventFormat := `"eventFormat":{"filtersByParty":{"` + testParty + `":{"cumulative":[{"identifierFilter":` +
+			`{"InterfaceFilter":{"value":{"interfaceId":"#splice-api-token-holding-v1:Splice.Api.Token.HoldingV1:Holding",` +
+			`"includeInterfaceView":true,"includeCreatedEventBlob":false}}}}]}},"verbose":false}`
+		pages := srv.to(route)
+		require.Len(t, pages, 2)
+		assert.JSONEq(t, `{`+eventFormat+`}`, string(pages[0].Body))
+		assert.JSONEq(t, `{`+eventFormat+`,"pageToken":"t1"}`, string(pages[1].Body))
+	})
+
 	for name, tc := range map[string]struct {
-		acs  string
-		want []Holding
+		contracts string
+		want      []Holding
 	}{
-		"nested entries in a list":       {`[` + nested(good) + `]`, h1},
-		"flat entries":                   {`[{"createdEvent":` + good + `}]`, h1},
-		"an object with contractEntries": {`{"contractEntries":[` + nested(good) + `]}`, h1},
-		"several holdings in order": {`[` + nested(good) + `,` + nested(holdingEvent("h2", testParty, holdingAdmin, "Amulet", "0.5")) + `]`,
-			[]Holding{{"h1", "5.0000000000"}, {"h2", "0.5"}}},
-		"an object without contractEntries":  {`{}`, nil},
-		"contractEntries as a string":        {`{"contractEntries":"ab"}`, nil},
-		"a string answer":                    {`"x"`, nil},
-		"an entry without an event":          {`[{}]`, nil},
-		"a false event":                      {`[{"createdEvent":false}]`, nil},
-		"a locked holding":                   {`[` + nested(strings.Replace(good, `"amount"`, `"lock":{"holders":[]},"amount"`, 1)) + `]`, nil},
-		"a null lock is unlocked":            {`[` + nested(strings.Replace(good, `"amount"`, `"lock":null,"amount"`, 1)) + `]`, h1},
-		"a zero amount":                      {`[` + nested(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "0.0000000000")) + `]`, nil},
-		"an amount that is not a number":     {`[` + nested(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "five")) + `]`, nil},
-		"a hex amount, as Number() reads it": {`[` + nested(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "0x1A")) + `]`, []Holding{{"h1", "0x1A"}}},
-		"an amount that is not a string":     {`[` + nested(strings.Replace(good, `"5.0000000000"`, `5`, 1)) + `]`, nil},
-		"another owner":                      {`[` + nested(holdingEvent("h1", "other::1220", holdingAdmin, "Amulet", "5.0")) + `]`, nil},
-		"another admin":                      {`[` + nested(holdingEvent("h1", testParty, "other::1220", "Amulet", "5.0")) + `]`, nil},
-		"another instrument":                 {`[` + nested(holdingEvent("h1", testParty, holdingAdmin, "USDCx", "5.0")) + `]`, nil},
-		"no contract id":                     {`[` + nested(strings.Replace(good, `"contractId":"h1",`, ``, 1)) + `]`, nil},
-		"a contract id that is not a string": {`[` + nested(strings.Replace(good, `"contractId":"h1"`, `"contractId":7`, 1)) + `]`, nil},
-		"no interface views":                 {`[{"createdEvent":{"contractId":"h1"}}]`, nil},
-		"only other interface views":         {`[{"createdEvent":{"contractId":"h1","interfaceViews":[{"interfaceId":"0f:Splice.Api.Token.MetadataV1:AnyContract","viewValue":{}}]}}]`, nil},
-		"the view is found by its suffix": {`[` + nested(strings.Replace(good, `"interfaceViews":[`,
-			`"interfaceViews":[{"interfaceId":"0f:Splice.Api.Token.MetadataV1:AnyContract","viewValue":{}},`, 1)) + `]`, h1},
-		"views after the holding view are not read": {`[` + nested(strings.Replace(good, `}}]}`, `}},null]}`, 1)) + `]`, h1},
+		"a holding":                          {activeContract(good), h1},
+		"no contracts":                       {``, nil},
+		"an entry without an event":          {`{},null`, nil},
+		"a locked holding":                   {activeContract(strings.Replace(good, `"amount"`, `"lock":{"holders":[]},"amount"`, 1)), nil},
+		"a null lock is unlocked":            {activeContract(strings.Replace(good, `"amount"`, `"lock":null,"amount"`, 1)), h1},
+		"a zero amount":                      {activeContract(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "0.0000000000")), nil},
+		"an amount that is not a number":     {activeContract(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "five")), nil},
+		"a hex amount, as Number() reads it": {activeContract(holdingEvent("h1", testParty, holdingAdmin, "Amulet", "0x1A")), []Holding{{"h1", "0x1A"}}},
+		"an amount that is not a string":     {activeContract(strings.Replace(good, `"5.0000000000"`, `5`, 1)), nil},
+		"another owner":                      {activeContract(holdingEvent("h1", "other::1220", holdingAdmin, "Amulet", "5.0")), nil},
+		"another admin":                      {activeContract(holdingEvent("h1", testParty, "other::1220", "Amulet", "5.0")), nil},
+		"another instrument":                 {activeContract(holdingEvent("h1", testParty, holdingAdmin, "USDCx", "5.0")), nil},
+		"no contract id":                     {activeContract(strings.Replace(good, `"contractId":"h1",`, ``, 1)), nil},
+		"a contract id that is not a string": {activeContract(strings.Replace(good, `"contractId":"h1"`, `"contractId":7`, 1)), nil},
+		"no interface views":                 {activeContract(`{"contractId":"h1"}`), nil},
+		"only other interface views":         {activeContract(`{"contractId":"h1","interfaceViews":[{"interfaceId":"0f:Splice.Api.Token.MetadataV1:AnyContract","viewValue":{}}]}`), nil},
+		"the view is found by its suffix": {activeContract(strings.Replace(good, `"interfaceViews":[`,
+			`"interfaceViews":[{"interfaceId":"0f:Splice.Api.Token.MetadataV1:AnyContract","viewValue":{}},`, 1)), h1},
+		"views after the holding view are not read": {activeContract(strings.Replace(good, `}}]}`, `}},null]}`, 1)), h1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			holdings, _, err := read(t, tc.acs)
+			holdings, _, err := read(t, page(tc.contracts))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, holdings)
 		})
 	}
 
-	for name, acs := range map[string]string{
-		"a null answer":                    `null`,
-		"a null entry":                     `[null]`,
-		"contractEntries as an object":     `{"contractEntries":{}}`,
-		"interfaceViews as an object":      `[{"createdEvent":{"contractId":"h1","interfaceViews":{}}}]`,
-		"interfaceViews as a string":       `[{"createdEvent":{"contractId":"h1","interfaceViews":"v"}}]`,
-		"a view without an interface id":   `[{"createdEvent":{"contractId":"h1","interfaceViews":[{"viewValue":{}}]}}]`,
-		"a null view before the holding":   `[` + nested(strings.Replace(good, `"interfaceViews":[`, `"interfaceViews":[null,`, 1)) + `]`,
-		"a numeric interface id":           `[{"createdEvent":{"contractId":"h1","interfaceViews":[{"interfaceId":1}]}}]`,
-		"a bad event after a good holding": `[` + nested(good) + `,{"createdEvent":{"interfaceViews":{}}}]`,
+	for name, answer := range map[string]http.HandlerFunc{
+		"a null answer":                    ok(`null`),
+		"an answer without a list":         ok(`{}`),
+		"a list as the answer":             ok(`[]`),
+		"interfaceViews as an object":      page(activeContract(`{"contractId":"h1","interfaceViews":{}}`)),
+		"interfaceViews as a string":       page(activeContract(`{"contractId":"h1","interfaceViews":"v"}`)),
+		"a view without an interface id":   page(activeContract(`{"contractId":"h1","interfaceViews":[{"viewValue":{}}]}`)),
+		"a null view before the holding":   page(activeContract(strings.Replace(good, `"interfaceViews":[`, `"interfaceViews":[null,`, 1))),
+		"a numeric interface id":           page(activeContract(`{"contractId":"h1","interfaceViews":[{"interfaceId":1}]}`)),
+		"a bad event after a good holding": page(activeContract(good) + `,` + activeContract(`{"interfaceViews":{}}`)),
 	} {
 		t.Run(name+" is unreadable", func(t *testing.T) {
-			_, _, err := read(t, acs)
+			_, _, err := read(t, answer)
 			requireCode(t, err, CodeInvalidResponse)
 		})
 	}
 
-	t.Run("a failed active-contracts read is an error", func(t *testing.T) {
-		srv := newFakeServer(t, routes{
-			"GET /v2/state/ledger-end":        ok(`{"offset": 9}`),
-			"POST /v2/state/active-contracts": reply(http.StatusBadRequest, ""),
-		}.serve)
-		c, _ := newTestClient(t, srv.URL)
-		_, err := c.ReadHoldingsV1(ctx, testParty, amulet)
+	t.Run("a failed read is an error", func(t *testing.T) {
+		_, _, err := read(t, reply(http.StatusBadRequest, ""))
 		assert.Equal(t, http.StatusBadRequest, requireCode(t, err, CodeHTTPError).Status)
-	})
-
-	t.Run("a failed ledger end stops the read", func(t *testing.T) {
-		srv := newFakeServer(t, reply(http.StatusServiceUnavailable, ""))
-		c, _ := newTestClient(t, srv.URL)
-		_, err := c.ReadHoldingsV1(ctx, testParty, amulet)
-		requireCode(t, err, CodeHTTPError)
-		assert.Len(t, srv.recorded(), 1)
 	})
 }
 
@@ -386,61 +392,50 @@ func TestInteractiveSubmissionPrepare(t *testing.T) {
 	})
 }
 
-func TestIsPartyLocal(t *testing.T) {
+func TestFollows(t *testing.T) {
 	ctx := context.Background()
-	detail := func(party string, isLocal string) string {
-		return `{"party":"` + party + `","isLocal":` + isLocal + `}`
-	}
+	const connected = `{"synchronizerAlias":"global","synchronizerId":"` + testSync + `"}`
 	for name, tc := range map[string]struct {
 		body string
 		want bool
 		code string
 	}{
-		"hosted here":                   {`{"partyDetails":[` + detail(testParty, "true") + `]}`, true, ""},
-		"not hosted here":               {`{"partyDetails":[` + detail(testParty, "false") + `]}`, false, ""},
-		"isLocal not the boolean true":  {`{"partyDetails":[` + detail(testParty, `"true"`) + `]}`, false, ""},
-		"another party hosted here":     {`{"partyDetails":[` + detail("other::1220", "true") + `]}`, false, ""},
-		"the party among others":        {`{"partyDetails":[` + detail("other::1220", "true") + `,` + detail(testParty, "true") + `]}`, true, ""},
-		"no party details":              {`{}`, false, ""},
-		"null party details":            {`{"partyDetails":null}`, false, ""},
-		"a list answer":                 {`[]`, false, ""},
-		"a match before a null detail":  {`{"partyDetails":[` + detail(testParty, "true") + `,null]}`, true, ""},
-		"a null detail":                 {`{"partyDetails":[null]}`, false, CodeInvalidResponse},
-		"party details not a list":      {`{"partyDetails":{}}`, false, CodeInvalidResponse},
-		"party details as a string":     {`{"partyDetails":"p"}`, false, CodeInvalidResponse},
-		"a null answer":                 {`null`, false, CodeInvalidResponse},
-		"details that are not objects":  {`{"partyDetails":[1,"p",true]}`, false, ""},
-		"party id differing in case":    {`{"partyDetails":[` + detail(strings.ToUpper(testParty), "true") + `]}`, false, ""},
-		"isLocal key differing in case": {`{"partyDetails":[{"party":"` + testParty + `","IsLocal":true}]}`, false, ""},
+		"connected to the synchronizer":      {`{"connectedSynchronizers":[` + connected + `]}`, true, ""},
+		"connected to it among others":       {`{"connectedSynchronizers":[{"synchronizerId":"other::1220"},` + connected + `]}`, true, ""},
+		"connected to another one":           {`{"connectedSynchronizers":[{"synchronizerId":"other::1220"}]}`, false, ""},
+		"hosted elsewhere or not connected":  {`{"connectedSynchronizers":[]}`, false, ""},
+		"entries that are not synchronizers": {`{"connectedSynchronizers":[null,1,"` + testSync + `"]}`, false, ""},
+		"an answer without the list":         {`{}`, false, CodeInvalidResponse},
+		"a null answer":                      {`null`, false, CodeInvalidResponse},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := newFakeServer(t, ok(tc.body))
 			c, _ := newTestClient(t, srv.URL)
-			local, err := c.isPartyLocal(ctx, testParty)
+			follows, err := c.follows(ctx, testParty)
 			if tc.code != "" {
 				requireCode(t, err, tc.code)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, local)
-			assert.Equal(t, "/v2/parties/payer%3A%3A1220"+strings.Repeat("a", 64), srv.recorded()[0].URI)
+			assert.Equal(t, tc.want, follows)
+			assert.Equal(t, "/v2/state/connected-synchronizers?party=payer%3A%3A1220"+strings.Repeat("a", 64), srv.recorded()[0].URI)
 		})
 	}
 
 	t.Run("a refused read is HTTP_ERROR", func(t *testing.T) {
 		srv := newFakeServer(t, reply(http.StatusForbidden, ""))
 		c, _ := newTestClient(t, srv.URL)
-		_, err := c.isPartyLocal(ctx, testParty)
+		_, err := c.follows(ctx, testParty)
 		requireCode(t, err, CodeHTTPError)
 	})
 }
 
-// updateTx is an update carrying a transaction.
-func updateTx(commandID, updateID string) string {
-	return `{"update":{"Transaction":{"value":{"commandId":"` + commandID + `","updateId":"` + updateID + `"}}}}`
+// updateTx is an update carrying a signed transaction.
+func updateTx(hash, updateID string) string {
+	return `{"update":{"Transaction":{"value":{"transactionHash":"` + hash + `","updateId":"` + updateID + `"}}}}`
 }
 
-func TestFindCommandUpdateID(t *testing.T) {
+func TestFindUpdateID(t *testing.T) {
 	ctx := context.Background()
 	find := func(t *testing.T, end string, updates http.HandlerFunc) (string, *fakeServer, error) {
 		t.Helper()
@@ -449,12 +444,12 @@ func TestFindCommandUpdateID(t *testing.T) {
 			"POST /v2/updates":         updates,
 		}.serve)
 		c, _ := newTestClient(t, srv.URL)
-		id, err := c.findCommandUpdateID(ctx, testParty, "cmd", 10)
+		id, err := c.findUpdateID(ctx, testParty, "ab", 10)
 		return id, srv, err
 	}
 
-	t.Run("reads the range up to the ledger end and matches the command id", func(t *testing.T) {
-		id, srv, err := find(t, "30", ok(`[`+updateTx("other", "1220-a")+`,`+updateTx("cmd", "1220-b")+`]`))
+	t.Run("reads the range up to the ledger end and matches the signed hash", func(t *testing.T) {
+		id, srv, err := find(t, "30", ok(`[`+updateTx("cd", "1220-a")+`,`+updateTx("ab", "1220-b")+`]`))
 		require.NoError(t, err)
 		assert.Equal(t, "1220-b", id)
 		assert.JSONEq(t, `{"beginExclusive":10,"endInclusive":30,"updateFormat":{"includeTransactions":{"eventFormat":`+
@@ -467,12 +462,12 @@ func TestFindCommandUpdateID(t *testing.T) {
 		updates string
 		want    string
 	}{
-		"no transaction with the command id":     {`[` + updateTx("other", "1220-a") + `]`, ""},
+		"no transaction with the hash":           {`[` + updateTx("cd", "1220-a") + `]`, ""},
 		"an empty list":                          {`[]`, ""},
-		"a match without an updateId is skipped": {`[` + updateTx("cmd", "") + `,` + updateTx("cmd", "1220-c") + `]`, "1220-c"},
+		"a match without an updateId is skipped": {`[` + updateTx("ab", "") + `,` + updateTx("ab", "1220-c") + `]`, "1220-c"},
 		"updates other than transactions":        {`[{"update":{"Reassignment":{}}},1,"u",{}]`, ""},
-		"a numeric command id does not match":    {`[{"update":{"Transaction":{"value":{"commandId":5,"updateId":"1220-d"}}}}]`, ""},
-		"the first match wins":                   {`[` + updateTx("cmd", "1220-e") + `,` + updateTx("cmd", "1220-f") + `]`, "1220-e"},
+		"the hash under its older name":          {`[{"update":{"Transaction":{"value":{"externalTransactionHash":"ab","updateId":"1220-d"}}}}]`, "1220-d"},
+		"a transaction that nobody signed":       {`[{"update":{"Transaction":{"value":{"commandId":"ab","updateId":"1220-e"}}}}]`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			id, _, err := find(t, "30", ok(tc.updates))
@@ -482,7 +477,7 @@ func TestFindCommandUpdateID(t *testing.T) {
 	}
 
 	t.Run("nothing recorded since the offset reads no updates", func(t *testing.T) {
-		id, srv, err := find(t, "10", ok(`[`+updateTx("cmd", "1220-b")+`]`))
+		id, srv, err := find(t, "10", ok(`[`+updateTx("ab", "1220-b")+`]`))
 		require.NoError(t, err)
 		assert.Empty(t, id)
 		assert.Empty(t, srv.to("/v2/updates"))
@@ -500,14 +495,14 @@ func TestFindCommandUpdateID(t *testing.T) {
 	})
 
 	t.Run("a null update is an error even after a match", func(t *testing.T) {
-		_, _, err := find(t, "30", ok(`[`+updateTx("cmd", "1220-b")+`,null]`))
+		_, _, err := find(t, "30", ok(`[`+updateTx("ab", "1220-b")+`,null]`))
 		requireCode(t, err, CodeInvalidResponse)
 	})
 
 	t.Run("a failed ledger end is an error", func(t *testing.T) {
 		srv := newFakeServer(t, reply(http.StatusBadGateway, ""))
 		c, _ := newTestClient(t, srv.URL)
-		_, err := c.findCommandUpdateID(ctx, testParty, "cmd", 10)
+		_, err := c.findUpdateID(ctx, testParty, "ab", 10)
 		requireCode(t, err, CodeHTTPError)
 	})
 }
@@ -594,6 +589,14 @@ func TestGetPartySigningKeys(t *testing.T) {
 			requireCode(t, err, CodeInvalidResponse)
 		})
 	}
+
+	t.Run("a party without keys has none", func(t *testing.T) {
+		srv := newFakeServer(t, reply(http.StatusNotFound, `{"code":"PARTY_SIGNING_KEYS_NOT_FOUND","cause":"x"}`))
+		c, _ := newTestClient(t, srv.URL)
+		keys, err := c.GetPartySigningKeys(ctx, testParty)
+		require.NoError(t, err)
+		assert.Empty(t, keys)
+	})
 
 	t.Run("a failed read is an error, never no keys", func(t *testing.T) {
 		srv := newFakeServer(t, reply(http.StatusNotFound, ""))

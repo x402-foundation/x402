@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +20,8 @@ import (
 const (
 	holdingInterfaceID = "#splice-api-token-holding-v1:Splice.Api.Token.HoldingV1:Holding"
 	holdingViewSuffix  = ":Splice.Api.Token.HoldingV1:Holding"
+	// noSigningKeys is the id of the error that answers for a party without keys.
+	noSigningKeys = "PARTY_SIGNING_KEYS_NOT_FOUND"
 )
 
 // obj is a JSON object in a request body.
@@ -32,7 +36,8 @@ type Config struct {
 	TokenProvider TokenProvider
 	// UserID is the ledger user that prepares, executes and reads completions.
 	UserID string
-	// SynchronizerID is the synchronizer to prepare on and read topology keys from.
+	// SynchronizerID is the synchronizer to prepare and settle on and to read
+	// topology keys from.
 	SynchronizerID string
 	// Timeout bounds each request; zero means 10 s.
 	Timeout time.Duration
@@ -89,16 +94,11 @@ func (c *Client) getLedgerEnd(ctx context.Context) (int64, error) {
 	return int64(offset), nil
 }
 
-// ReadHoldingsV1 reads party's unlocked, positive holdings of one instrument
-// at the current ledger end. Holdings are queried by the HoldingV1 interface
-// and read from its view, so one read serves Canton Coin and registry tokens.
+// ReadHoldingsV1 reads party's unlocked, positive holdings of one instrument,
+// page by page. Holdings are queried by the HoldingV1 interface and read from
+// its view, so one read serves Canton Coin and registry tokens.
 func (c *Client) ReadHoldingsV1(ctx context.Context, party string, instrument canton.InstrumentID) ([]Holding, error) {
-	end, err := c.getLedgerEnd(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// eventFormat, not the top-level filter and verbose that Canton 3.6 rejects.
-	res, err := c.request(ctx, http.MethodPost, "/v2/state/active-contracts", obj{
+	query := obj{
 		"eventFormat": obj{
 			"filtersByParty": obj{party: obj{"cumulative": []obj{{
 				"identifierFilter": obj{"InterfaceFilter": obj{"value": obj{
@@ -109,70 +109,42 @@ func (c *Client) ReadHoldingsV1(ctx context.Context, party string, instrument ca
 			}}}},
 			"verbose": false,
 		},
-		"activeAtOffset": end,
-	})
-	if err != nil {
-		return nil, err
-	}
-	events, err := createdEvents(res)
-	if err != nil {
-		return nil, err
 	}
 	var holdings []Holding
-	for _, event := range events {
-		view, err := holdingView(event)
+	for {
+		page, err := c.request(ctx, http.MethodPost, "/v2/state/active-contracts-page", query)
 		if err != nil {
 			return nil, err
 		}
-		amount, ok := get(view, "amount").(string)
+		entries, ok := get(page, "activeContracts").([]any)
 		if !ok {
-			amount = "0"
+			return nil, invalidResponse("active-contracts-page returned no list")
 		}
-		cid, _ := get(event, "contractId").(string)
-		instrumentID := get(view, "instrumentId")
-		if cid != "" && get(view, "lock") == nil && jsPositive(amount) &&
-			get(view, "owner") == party &&
-			get(instrumentID, "admin") == instrument.Admin &&
-			get(instrumentID, "id") == instrument.ID {
-			holdings = append(holdings, Holding{ContractID: cid, Amount: amount})
+		for _, entry := range entries {
+			event := get(get(get(entry, "contractEntry"), "JsActiveContract"), "createdEvent")
+			view, err := holdingView(event)
+			if err != nil {
+				return nil, err
+			}
+			amount, ok := get(view, "amount").(string)
+			if !ok {
+				amount = "0"
+			}
+			cid, _ := get(event, "contractId").(string)
+			instrumentID := get(view, "instrumentId")
+			if cid != "" && get(view, "lock") == nil && jsPositive(amount) &&
+				get(view, "owner") == party &&
+				get(instrumentID, "admin") == instrument.Admin &&
+				get(instrumentID, "id") == instrument.ID {
+				holdings = append(holdings, Holding{ContractID: cid, Amount: amount})
+			}
 		}
+		next, _ := get(page, "nextPageToken").(string)
+		if next == "" {
+			return holdings, nil
+		}
+		query["pageToken"] = next
 	}
-	return holdings, nil
-}
-
-// createdEvents takes the created events of an active-contracts answer: a list,
-// or an object with contractEntries; each entry nested or flat.
-func createdEvents(res any) ([]any, error) {
-	var entries []any
-	switch res := res.(type) {
-	case nil:
-		return nil, invalidResponse("active-contracts returned null")
-	case []any:
-		entries = res
-	case map[string]any:
-		switch list := res["contractEntries"].(type) {
-		case nil, string:
-			// No entries; a string iterates as characters, none of them an entry.
-		case []any:
-			entries = list
-		default:
-			return nil, invalidResponse("active-contracts returned unreadable contractEntries")
-		}
-	}
-	var events []any
-	for _, entry := range entries {
-		if entry == nil {
-			return nil, invalidResponse("active-contracts returned a null entry")
-		}
-		created := get(get(get(entry, "contractEntry"), "JsActiveContract"), "createdEvent")
-		if created == nil {
-			created = get(entry, "createdEvent")
-		}
-		if truthy(created) {
-			events = append(events, created)
-		}
-	}
-	return events, nil
 }
 
 // holdingView is the HoldingV1 interface view of a created event, nil when it has none.
@@ -184,7 +156,7 @@ func holdingView(event any) (any, error) {
 		for _, v := range views {
 			id, ok := get(v, "interfaceId").(string)
 			if !ok {
-				return nil, invalidResponse("active-contracts returned an interface view without an interfaceId")
+				return nil, invalidResponse("active-contracts-page returned an interface view without an interfaceId")
 			}
 			if strings.HasSuffix(id, holdingViewSuffix) {
 				return get(v, "viewValue"), nil
@@ -192,7 +164,7 @@ func holdingView(event any) (any, error) {
 		}
 		return nil, nil
 	default:
-		return nil, invalidResponse("active-contracts returned unreadable interfaceViews")
+		return nil, invalidResponse("active-contracts-page returned unreadable interfaceViews")
 	}
 }
 
@@ -241,6 +213,7 @@ func (c *Client) InteractiveSubmissionPrepare(ctx context.Context, req PrepareRe
 }
 
 type executeBody struct {
+	UserID               string              `json:"userId"`
 	PreparedTransaction  string              `json:"preparedTransaction"`
 	HashingSchemeVersion string              `json:"hashingSchemeVersion"`
 	PartySignatures      partySignatures     `json:"partySignatures"`
@@ -290,38 +263,27 @@ func (c *Client) interactiveSubmissionExecute(ctx context.Context, body executeB
 	return s, nil
 }
 
-// isPartyLocal reports whether this participant hosts party. Only then does it
-// see every transaction of the party, so only then is an absence meaningful.
-func (c *Client) isPartyLocal(ctx context.Context, party string) (bool, error) {
-	res, err := c.request(ctx, http.MethodGet, "/v2/parties/"+encodeURIComponent(party), nil)
+// follows reports whether this participant hosts party and is connected to the
+// synchronizer. Only then does it see every transaction of the party, so only
+// then is an absence meaningful.
+func (c *Client) follows(ctx context.Context, party string) (bool, error) {
+	res, err := c.request(ctx, http.MethodGet, "/v2/state/connected-synchronizers?party="+encodeURIComponent(party), nil)
 	if err != nil {
 		return false, err
 	}
-	if res == nil {
-		return false, invalidResponse("parties returned null")
+	synchronizers, ok := get(res, "connectedSynchronizers").([]any)
+	if !ok {
+		return false, invalidResponse("connected-synchronizers returned no list")
 	}
-	switch details := get(res, "partyDetails").(type) {
-	case nil:
-		return false, nil
-	case []any:
-		for _, d := range details {
-			if d == nil {
-				return false, invalidResponse("parties returned a null party detail")
-			}
-			if get(d, "party") == party && get(d, "isLocal") == true {
-				return true, nil
-			}
-		}
-		return false, nil
-	default:
-		return false, invalidResponse("parties returned unreadable partyDetails")
-	}
+	return slices.ContainsFunc(synchronizers, func(s any) bool {
+		return get(s, "synchronizerId") == c.cfg.SynchronizerID
+	}), nil
 }
 
-// findCommandUpdateID is the updateId of the transaction party submitted with
-// commandID after beginExclusive, "" when there is none up to the current
-// ledger end. A command id is visible to its submitting party only.
-func (c *Client) findCommandUpdateID(ctx context.Context, party, commandID string, beginExclusive int64) (string, error) {
+// findUpdateID is the updateId of party's transaction with the signed hash
+// preparedTxHash after beginExclusive, "" when there is none up to the current
+// ledger end.
+func (c *Client) findUpdateID(ctx context.Context, party, preparedTxHash string, beginExclusive int64) (string, error) {
 	end, err := c.getLedgerEnd(ctx)
 	if err != nil {
 		return "", err
@@ -356,7 +318,12 @@ func (c *Client) findCommandUpdateID(ctx context.Context, party, commandID strin
 	}
 	for _, u := range updates {
 		tx := get(get(get(u, "update"), "Transaction"), "value")
-		if updateID, ok := get(tx, "updateId").(string); ok && updateID != "" && get(tx, "commandId") == commandID {
+		signedHash := get(tx, "transactionHash")
+		if signedHash == nil {
+			// The name that older participants use.
+			signedHash = get(tx, "externalTransactionHash")
+		}
+		if updateID, ok := get(tx, "updateId").(string); ok && updateID != "" && signedHash == preparedTxHash {
 			return updateID, nil
 		}
 	}
@@ -365,12 +332,16 @@ func (c *Client) findCommandUpdateID(ctx context.Context, party, commandID strin
 
 // GetPartySigningKeys reads party's Ed25519 signing keys from the topology of
 // the configured synchronizer; the participant need not host the party. No
-// keys (an unknown party, or a participant without the route) means the
-// signature cannot be verified, never that it may be accepted.
+// keys (an unknown party) means the signature cannot be verified, never that
+// it may be accepted.
 func (c *Client) GetPartySigningKeys(ctx context.Context, party string) ([]ed25519.PublicKey, error) {
 	path := "/v2/jose/jwks/synchronizer/" + encodeURIComponent(c.cfg.SynchronizerID) + "/party/" + encodeURIComponent(party)
 	res, err := c.request(ctx, http.MethodGet, path, nil)
 	if err != nil {
+		var refused *Error
+		if errors.As(err, &refused) && refused.LedgerCode == noSigningKeys {
+			return nil, nil
+		}
 		return nil, err
 	}
 	var entries []any

@@ -2,6 +2,7 @@ package facilitator
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"slices"
 	"time"
@@ -21,12 +22,15 @@ type verified struct {
 	payer   string
 	payload *canton.DecodedInlinePayload
 	// hash is the hash recomputed from the signed bytes, which the signature covers.
-	hash      string
-	commandID string
+	hash string
+	// signingKey is the payer's key that signed them.
+	signingKey ed25519.PublicKey
 	// commitDeadlineMs is the latest time the transaction may commit at, before
 	// the ledger-time tolerance: the earliest of its executeBefore, maximum
 	// ledger effective time and maximum record time.
 	commitDeadlineMs int64
+	// verifiedAtMs is the time the payload was proven for.
+	verifiedAtMs int64
 }
 
 // requirement is what verify reads from the payment requirements.
@@ -103,9 +107,8 @@ func (s *ExactCantonScheme) verify(
 	if s.config.SynchronizerID != "" {
 		expect.SynchronizerID, expect.HasSynchronizerID = s.config.SynchronizerID, true
 	}
-	if trusted, ok := s.config.RegistryTrustedParties[req.instrument.Admin]; ok {
-		expect.TrustedRegistryParties = trusted
-	}
+	trustedParties, trustedRegistrar := s.config.RegistryTrustedParties[req.instrument.Admin]
+	expect.TrustedRegistryParties = trustedParties
 	transfer, err := d.AssertTransfer(expect)
 	if err == nil && s.config.SynchronizerID != "" && req.hasSynchronizerID {
 		err = prepared.AssertSynchronizerMatches(d.SynchronizerID, req.synchronizerID)
@@ -114,23 +117,9 @@ func (s *ExactCantonScheme) verify(
 		return fail(prepared.ReasonCode(err), payer)
 	}
 
-	root := d.RootExercise()
-	if root == nil || root.ContractID == nil || *root.ContractID == "" {
-		return fail(canton.ErrMalformedPayload, payer)
-	}
-	nowMs := now.UnixMilli()
-	provider, reason := proveSettlementPath(d, settlementExpectation{
-		payer:             payer,
-		payTo:             requirements.PayTo,
-		instrument:        req.instrument,
-		amount:            req.amount,
-		inputHoldingCids:  transfer.InputHoldingCids,
-		rootContractID:    *root.ContractID,
-		trustedRegistrars: s.config.RegistryTrustedParties,
-		nowMs:             nowMs,
-	})
-	if reason != "" {
-		return fail(reason, payer)
+	provider, err := d.ProveSettlementPath(transfer, trustedRegistrar, now)
+	if err != nil {
+		return fail(prepared.ReasonCode(err), payer)
 	}
 	if !s.merchantServed(requirements.PayTo, provider, parties) {
 		return fail(canton.ErrMerchantNotRegistered, payer)
@@ -139,7 +128,7 @@ func (s *ExactCantonScheme) verify(
 	if transfer.ExecuteBeforeMs == nil {
 		return fail(canton.ErrExpired, payer)
 	}
-	if reason := s.executeBeforeReason(*transfer.ExecuteBeforeMs, nowMs); reason != "" {
+	if reason := s.executeBeforeReason(*transfer.ExecuteBeforeMs, now.UnixMilli()); reason != "" {
 		return fail(reason, payer)
 	}
 
@@ -158,7 +147,7 @@ func (s *ExactCantonScheme) verify(
 	if !proof.Verified || proof.PreparedTxHashHex == "" {
 		return fail(canton.ErrSignatureInvalid, payer)
 	}
-	// Settle finds the committed transaction by its command id.
+	// The ledger API requires a command id.
 	if d.CommandID == nil {
 		return fail(canton.ErrMalformedPayload, payer)
 	}
@@ -173,8 +162,9 @@ func (s *ExactCantonScheme) verify(
 		payer:            payer,
 		payload:          inline,
 		hash:             proof.PreparedTxHashHex,
-		commandID:        *d.CommandID,
+		signingKey:       proof.SigningKey,
 		commitDeadlineMs: deadline,
+		verifiedAtMs:     now.UnixMilli(),
 	}, nil
 }
 

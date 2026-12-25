@@ -31,9 +31,9 @@ var transferConsequences = []consequence{
 		"Splice.ExternalPartyConfigState:ExternalPartyConfigState",
 		"Splice.AmuletEventLog:AmuletEventLog",
 		registryHoldingTemplate,
-		"Utility.Registry.V0.Rule.Transfer:TransferRule",
+		registryTransferRuleTemplate,
 	}},
-	{choice: "TransferRule_DirectTransfer", templates: []string{"Utility.Registry.V0.Rule.Transfer:TransferRule"}},
+	{choice: registryDirectTransferChoice, templates: []string{registryTransferRuleTemplate}},
 }
 
 // selfTransferConsequences adds the registry's internal transfer, through
@@ -99,6 +99,11 @@ func (d *Strict) singleRootTransfer(rules []consequence) (*StrictExercise, strin
 		case n.Kind == NodeNone:
 			return nil, "", mismatchErrorf("relay-prepared transaction contains a node (id %s) with an "+
 				"unknown or ambiguous node type: refusing to sign", jsQuote(n.ID))
+		case n.Kind == NodeRollback:
+			// What is under it is undone, so it would prove nothing. No genuine
+			// transfer has one.
+			return nil, "", mismatchErrorf("relay-prepared transaction contains a rollback node (id %s): "+
+				"refusing to sign", jsQuote(n.ID))
 		case n.Kind == NodeExercise && n.Exercise == nil:
 			return nil, "", mismatchErrorf("relay-prepared transaction contains an exercise node (id %s) "+
 				"whose choice argument could not be decoded (missing choice_id/chosen_value): refusing "+
@@ -466,6 +471,21 @@ func (d *Strict) checkParties(rootID string, t *Transfer, expect Expectation) er
 	}
 	return mismatchErrorf("relay-prepared transaction references unexpected %s %s: refusing to sign "+
 		"(possible tampered/compromised relay redirecting funds)", noun, strings.Join(quoted, ", "))
+}
+
+// checkAuthority refuses to create or archive a contract that the sender signs
+// without the instrument admin.
+func (d *Strict) checkAuthority(t *Transfer) error {
+	for i := range d.Nodes {
+		n := &d.Nodes[i]
+		archives := n.Exercise != nil && n.Exercise.ChoiceID == "Archive"
+		if (n.Create != nil || archives) && slices.Contains(n.signatories, t.Sender) &&
+			!slices.Contains(n.signatories, t.InstrumentAdmin) {
+			return mismatchError("relay-prepared transaction creates or archives a contract that the sender signs " +
+				"without the token's admin: refusing to sign (use of the payer's authority beyond the transfer)")
+		}
+	}
+	return nil
 }
 
 // preapprovalProvider returns the provider of the preapproval this transfer

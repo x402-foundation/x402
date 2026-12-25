@@ -85,9 +85,10 @@ func AssertTransferMatches(raw []byte, expect Expectation) (*Transfer, error) {
 // is not a single TransferFactory_Transfer root with only its known
 // consequences, a transfer whose inputs, memo, sender, receiver, amount or
 // instrument differ from expect, a synchronizer or submitter other than
-// expected, a validity window already closed or implausibly far, and any
-// party other than the sender, the receiver, the instrument admin and the
-// parties trusted for it, outside the positions where they belong.
+// expected, a validity window already closed or implausibly far, any party
+// other than the sender, the receiver, the instrument admin and the parties
+// trusted for it, outside the positions where they belong, and a contract
+// created or archived under the sender's signature without the admin's.
 //
 // The checks run in a fixed order and the first refusal wins. Its Code is
 // ErrMalformedPayload for bytes the transfer cannot be read from, else the
@@ -145,6 +146,9 @@ func (d *Strict) AssertTransfer(expect Expectation) (*Transfer, error) {
 		return nil, err
 	}
 	if err := d.checkParties(rootID, t, expect); err != nil {
+		return nil, err
+	}
+	if err := d.checkAuthority(t); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -367,7 +371,7 @@ func readInputHoldingCids(value []byte) ([]string, error) {
 		if !ok {
 			return nil, decodeError("transfer.inputHoldingCids carries a non-contract-id element")
 		}
-		s, err := jsUTF8(cid)
+		s, err := utf8String(cid)
 		if err != nil {
 			return nil, err
 		}
@@ -412,7 +416,7 @@ func readMemo(value []byte) (*string, error) {
 		if !ok {
 			continue
 		}
-		k, err := jsUTF8(key)
+		k, err := utf8String(key)
 		if err != nil {
 			return nil, err
 		}

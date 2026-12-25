@@ -142,16 +142,16 @@ func TestAssertTransferProviderRole(t *testing.T) {
 		return vRecord(lv{"dso", vParty(d)}, lv{"receiver", vParty(r)}, lv{"provider", vParty(p)})
 	}
 	input := func(cid, template string, arg []byte, sigs ...string) []byte {
-		created := cat(st(1, "2.1"), st(2, cid), st(3, "splice-amulet"), st(4, template), ln(5, arg), strs(6, sigs...), strs(7, sigs...))
+		created := cat(st(1, "2.1"), st(2, cid), st(3, "splice-amulet"), ln(4, identifier(template)), ln(5, arg), strs(6, sigs...), strs(7, sigs...))
 		return cat(ln(1, created), vi(1000, 1))
 	}
 	exercise := func(id, choice, cid, template string, chosen []byte, children ...string) []byte {
-		ex := cat(st(1, "2.1"), st(2, cid), st(4, template), st(9, choice), ln(10, chosen), vi(11, 1), strs(12, children...))
+		ex := cat(st(1, "2.1"), st(2, cid), ln(4, identifier(template)), st(9, choice), ln(10, chosen), vi(11, 1), strs(12, children...))
 		return cat(st(1, id), ln(1000, ln(3, ex)))
 	}
 	// This "create" sits in the fetch member: its argument reads as a party.
 	created := func(id, template string, arg []byte) []byte {
-		cr := cat(st(1, "2.1"), st(2, "00created"), st(3, "splice-amulet"), st(4, template), ln(5, arg))
+		cr := cat(st(1, "2.1"), st(2, "00created"), st(3, "splice-amulet"), ln(4, identifier(template)), ln(5, arg))
 		return cat(st(1, id), ln(1000, ln(2, cr)))
 	}
 	build := func(rootArg []byte, extras [][]byte, inputs ...[]byte) []byte {

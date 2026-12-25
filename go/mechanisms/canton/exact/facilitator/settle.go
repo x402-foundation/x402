@@ -19,12 +19,14 @@ const pendingMessage = "the transfer was relayed but its outcome is not known ye
 // pendingKind marks a pending record among other values a shared store holds.
 const pendingKind = "pending"
 
+// rememberTimeout bounds the store write that outlives the caller's context.
+const rememberTimeout = 5 * time.Second
+
 // pendingRecord is what settle remembers, as JSON under the prepared
 // transaction hash, about a relay whose outcome it could not read.
 type pendingRecord struct {
 	Kind         string `json:"kind"`
 	SubmissionID string `json:"submissionId"`
-	CommandID    string `json:"commandId"`
 	// BeginOffset is the ledger offset read before submitting; the outcome,
 	// if any, lies after it.
 	BeginOffset int64 `json:"beginOffset"`
@@ -37,16 +39,6 @@ type pendingRecord struct {
 	// accepted: an earlier relay may have committed before BeginOffset, so
 	// its absence after it proves nothing.
 	Duplicate bool `json:"duplicate"`
-}
-
-// earlierRelay is a relay of the payload that ended settlement_pending.
-type earlierRelay struct {
-	key    string
-	payer  string
-	record pendingRecord
-	// reverified is false when the payload could not be re-verified because
-	// a ledger read failed.
-	reverified bool
 }
 
 // Settle verifies the payload, relays the signed transaction and succeeds once
@@ -62,23 +54,35 @@ func (s *ExactCantonScheme) Settle(
 	_ *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
 	network := x402.Network(requirements.Network)
-	if earlier := s.earlierRelay(ctx, payload, requirements); earlier != nil {
-		if !earlier.reverified {
-			return nil, pendingError(earlier.key, earlier.payer, network)
-		}
-		return s.reconcile(ctx, earlier, network)
+	v, err := s.verifyForSettle(ctx, payload, requirements)
+	if err != nil {
+		return nil, err
 	}
+	// One settle of a transaction at a time.
+	if _, running := s.settling.LoadOrStore(v.hash, v.verifiedAtMs); running {
+		return nil, pendingError(v.hash, v.payer, network)
+	}
+	defer s.settling.Delete(v.hash)
+	// Read under that guard, since another settle may have resolved the relay
+	// or left one while this payload was verified.
+	record, err := s.pendingRelay(ctx, v.hash)
+	if err != nil {
+		return nil, pendingError(v.hash, v.payer, network)
+	}
+	if record != nil {
+		return s.reconcile(ctx, v, *record, network)
+	}
+	return s.relay(ctx, v, network)
+}
 
-	now := s.now()
-	v, verr := s.verify(ctx, payload, requirements, now)
-	if verr != nil {
-		return nil, x402.NewSettleError(verr.InvalidReason, verr.Payer, network, "", "")
-	}
+// relay submits the signed transaction and waits for its commit.
+func (s *ExactCantonScheme) relay(ctx context.Context, v *verified, network x402.Network) (*x402.SettleResponse, error) {
 	// Derived from the signed transaction, so every relay of it uses one id.
 	submissionID := "x402-settle-" + v.hash
 	result, err := s.signer.ExecuteSubmission(ctx, canton.ExecuteSubmissionRequest{
 		PreparedTransactionBytes: v.payload.PreparedTransactionBytes,
 		SignatureB64:             v.payload.SignatureB64,
+		SigningKey:               v.signingKey,
 		Payer:                    v.payer,
 		HashingSchemeVersion:     v.payload.HashingSchemeVersion,
 		SubmissionID:             submissionID,
@@ -92,10 +96,9 @@ func (s *ExactCantonScheme) Settle(
 	}
 	var unknown *canton.SubmissionOutcomeUnknownError
 	if !errors.As(err, &unknown) {
-		// A refusal for the facilitator's own access (credentials, a missing
-		// route, a rate limit) is not the payment's fault.
 		reason := canton.ErrExecuteFailed
-		if ledger.IsFacilitatorSideRefusal(err) {
+		if ledger.IsLedgerFailure(err) {
+			// Not submitted, for a reason that says nothing about the payment.
 			reason = canton.ErrUnexpectedLedgerError
 		}
 		return nil, x402.NewSettleError(reason, v.payer, network, "", "")
@@ -103,92 +106,122 @@ func (s *ExactCantonScheme) Settle(
 	s.remember(ctx, v.hash, pendingRecord{
 		Kind:         pendingKind,
 		SubmissionID: submissionID,
-		CommandID:    v.commandID,
 		BeginOffset:  unknown.BeginOffset,
 		FinalAfterMs: v.commitDeadlineMs + s.config.LedgerTimeTolerance.Milliseconds(),
-		VerifiedAtMs: now.UnixMilli(),
+		VerifiedAtMs: v.verifiedAtMs,
 		Duplicate:    unknown.Duplicate,
 	})
 	return nil, pendingError(v.hash, v.payer, network)
 }
 
-// earlierRelay returns the pending relay of this payload, if settle remembers
-// one. The payload's claimed hash only finds the entry: the relay counts only
-// when the payload re-verifies against these requirements, as of its first
-// verification, to that same hash, so a different payload claiming the hash
-// cannot take over its outcome. A store that cannot be read is treated as
-// holding nothing: a second relay of the transaction is deduplicated by the
-// participant or refused for spent inputs.
-func (s *ExactCantonScheme) earlierRelay(
+// verifyForSettle verifies the payload, as of its first verification while a
+// relay of it is open. That relay may still commit, so until its outcome is
+// known no refusal is final.
+func (s *ExactCantonScheme) verifyForSettle(
 	ctx context.Context,
 	payload types.PaymentPayload,
 	requirements types.PaymentRequirements,
-) *earlierRelay {
-	claimed, _ := payload.Payload["preparedTxHash"].(string)
-	if claimed == "" {
-		return nil
+) (*verified, error) {
+	network := x402.Network(requirements.Network)
+	key := claimedHash(payload)
+	asOf, open, err := s.openRelay(ctx, key)
+	if err != nil {
+		return nil, pendingError(key, "", network)
 	}
-	key := strings.ToLower(claimed)
+	v, verr := s.verify(ctx, payload, requirements, asOf)
+	if verr == nil {
+		return v, nil
+	}
+	if !open {
+		// Another settle may have relayed it in the meantime.
+		_, open, err = s.openRelay(ctx, key)
+	}
+	if open || err != nil {
+		return nil, pendingError(key, verr.Payer, network)
+	}
+	return nil, x402.NewSettleError(verr.InvalidReason, verr.Payer, network, "", "")
+}
+
+// claimedHash is the transaction hash the payload claims, without the 1220
+// prefix of a multihash. It only finds a pending relay: verify proves it.
+func claimedHash(payload types.PaymentPayload) string {
+	claimed, _ := payload.Payload["preparedTxHash"].(string)
+	if len(claimed) == 68 {
+		return strings.TrimPrefix(claimed, "1220")
+	}
+	return claimed
+}
+
+// openRelay tells whether a relay of a transaction is open: running now, or
+// ended without a known outcome. asOf is the time to verify the payment at:
+// when it was verified for that relay, else now.
+func (s *ExactCantonScheme) openRelay(ctx context.Context, key string) (asOf time.Time, open bool, err error) {
+	// In this order: a settle leaves its record before it leaves settling.
+	verifiedAtMs, running := s.settling.Load(key)
+	record, err := s.pendingRelay(ctx, key)
+	switch {
+	case err != nil:
+		return time.Time{}, false, err
+	case record != nil:
+		return time.UnixMilli(record.VerifiedAtMs), true, nil
+	case running:
+		return time.UnixMilli(verifiedAtMs.(int64)), true, nil
+	}
+	return s.now(), false, nil
+}
+
+// pendingRelay returns the record of a relay whose outcome is open, nil when
+// there is none. An error means there may be one that cannot be read.
+func (s *ExactCantonScheme) pendingRelay(ctx context.Context, key string) (*pendingRecord, error) {
 	stored, ok, err := s.store.Get(ctx, key)
 	if err != nil || !ok {
-		return nil
+		return nil, err
 	}
 	record, ok := parsePendingRecord(stored)
 	if !ok {
-		return nil
+		return nil, errors.New("unreadable record of a pending relay")
 	}
-	v, verr := s.verify(ctx, payload, requirements, time.UnixMilli(record.VerifiedAtMs))
-	switch {
-	case verr == nil && v.hash == key:
-		return &earlierRelay{key: key, payer: v.payer, record: record, reverified: true}
-	case verr != nil && verr.InvalidReason == canton.ErrUnexpectedLedgerError:
-		return &earlierRelay{key: key, payer: verr.Payer}
-	}
-	return nil
+	return &record, nil
 }
 
-// reconcile resolves a relay that ended settlement_pending. The entry is
-// removed first, so a concurrent retry cannot reconcile it twice, and stored
-// again only while the outcome is open: a commit is answered as success once.
-func (s *ExactCantonScheme) reconcile(ctx context.Context, earlier *earlierRelay, network x402.Network) (*x402.SettleResponse, error) {
-	if err := s.store.Delete(ctx, earlier.key); err != nil {
-		// An entry that cannot be removed could answer a commit twice, so the
-		// outcome stays open.
-		return nil, pendingError(earlier.key, earlier.payer, network)
-	}
-	// Read the clock before the ledger: an absence seen after this instant
-	// covers every commit that could still have happened before it.
-	checkedAtMs := s.now().UnixMilli()
-	record := earlier.record
+// reconcile resolves a relay that ended settlement_pending. Its record is
+// removed right before the final answer.
+func (s *ExactCantonScheme) reconcile(ctx context.Context, v *verified, record pendingRecord, network x402.Network) (*x402.SettleResponse, error) {
 	found, err := s.signer.LookupSubmission(ctx, canton.LookupSubmissionRequest{
-		Payer:        earlier.payer,
-		SubmissionID: record.SubmissionID,
-		CommandID:    record.CommandID,
-		BeginOffset:  record.BeginOffset,
+		Payer:          v.payer,
+		SubmissionID:   record.SubmissionID,
+		PreparedTxHash: v.hash,
+		BeginOffset:    record.BeginOffset,
 	})
 	if err != nil {
-		// Nothing was read, so the outcome stays open and the entry is kept.
+		// Nothing was read, so the outcome stays open.
 		found = canton.SubmissionLookup{Status: canton.SubmissionUnknown}
 	}
-	switch {
-	case found.Status == canton.SubmissionCommitted:
-		// The entry stays removed, so this commit is never answered again.
-		return &x402.SettleResponse{Success: true, Payer: earlier.payer, Transaction: found.UpdateID, Network: network}, nil
-	case found.Status == canton.SubmissionRejected:
-		return nil, x402.NewSettleError(canton.ErrExecuteFailed, earlier.payer, network, "", "")
-	case found.Status == canton.SubmissionAbsent && !record.Duplicate && checkedAtMs > record.FinalAfterMs:
-		// Past its deadline and nowhere on the ledger, it can never commit,
-		// so the payer may safely pay again.
-		return nil, x402.NewSettleError(canton.ErrExecuteFailed, earlier.payer, network, "", "")
+	committed := found.Status == canton.SubmissionCommitted
+	// The participant has seen the deadline pass without the transaction, so
+	// it can never commit and the payer may safely pay again.
+	expired := found.Status == canton.SubmissionAbsent && !record.Duplicate && found.AbsentUntilMs > record.FinalAfterMs
+	if !committed && !expired && found.Status != canton.SubmissionRejected {
+		s.remember(ctx, v.hash, record)
+		return nil, pendingError(v.hash, v.payer, network)
 	}
-	s.remember(ctx, earlier.key, record)
-	return nil, pendingError(earlier.key, earlier.payer, network)
+	if err := s.store.Delete(ctx, v.hash); err != nil {
+		// The answer is final only without the record.
+		return nil, pendingError(v.hash, v.payer, network)
+	}
+	if !committed {
+		return nil, x402.NewSettleError(canton.ErrExecuteFailed, v.payer, network, "", "")
+	}
+	return &x402.SettleResponse{Success: true, Payer: v.payer, Transaction: found.UpdateID, Network: network}, nil
 }
 
-// remember stores a relay whose outcome is open. Best effort: without the
-// entry a retry relays the transaction again, which the participant
-// deduplicates or refuses for spent inputs.
+// remember stores a relay whose outcome is open, even when the caller has gone.
+// Best effort: without the record a retry relays the transaction again, which
+// the ledger refuses, until its deadline. From then on the retry is answered as
+// expired, even if the transaction committed.
 func (s *ExactCantonScheme) remember(ctx context.Context, key string, record pendingRecord) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rememberTimeout)
+	defer cancel()
 	b, _ := json.Marshal(record)
 	_ = s.store.Set(ctx, key, string(b))
 }
@@ -207,18 +240,16 @@ func parsePendingRecord(stored string) (pendingRecord, bool) {
 		return pendingRecord{}, false
 	}
 	submissionID, okSubmission := m["submissionId"].(string)
-	commandID, okCommand := m["commandId"].(string)
 	duplicate, okDuplicate := m["duplicate"].(bool)
 	beginOffset, okBegin := m["beginOffset"].(float64)
 	finalAfterMs, okFinal := m["finalAfterMs"].(float64)
 	verifiedAtMs, okVerified := m["verifiedAtMs"].(float64)
-	if !okSubmission || !okCommand || !okDuplicate || !okBegin || !okFinal || !okVerified {
+	if !okSubmission || !okDuplicate || !okBegin || !okFinal || !okVerified {
 		return pendingRecord{}, false
 	}
 	return pendingRecord{
 		Kind:         pendingKind,
 		SubmissionID: submissionID,
-		CommandID:    commandID,
 		BeginOffset:  int64(beginOffset),
 		FinalAfterMs: int64(finalAfterMs),
 		VerifiedAtMs: int64(verifiedAtMs),

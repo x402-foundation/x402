@@ -82,7 +82,35 @@ func TestParseCompletions(t *testing.T) {
 		"truthy non-objects are kept":              {"[" + completionEntry("1") + "," + completionEntry(`"x"`) + "]", 2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Len(t, parseCompletions([]byte(tc.stream)), tc.want)
+			assert.Len(t, parseCompletions([]byte(tc.stream), testSync).values, tc.want)
+		})
+	}
+}
+
+func checkpointEntry(synchronizerID, recordTime string) string {
+	return `{"completionResponse":{"OffsetCheckpoint":{"value":{"offset":7,"synchronizerTimes":[{"synchronizerId":"other::1220","recordTime":"2026-12-25T09:00:00Z"},` +
+		`{"synchronizerId":"` + synchronizerID + `","recordTime":"` + recordTime + `"}]}}}}`
+}
+
+func TestParseCompletionsReadsHowFarTheParticipantHasSeen(t *testing.T) {
+	const seen = 1798166751413
+	entry, checkpoint := completionEntry(`{"submissionId":"a"}`), checkpointEntry(testSync, "2026-12-25T02:45:51.413722Z")
+	for name, tc := range map[string]struct {
+		stream string
+		want   int64
+	}{
+		"the checkpoint of the synchronizer":    {"[" + entry + "," + checkpoint + "]", seen},
+		"a stream cut after it":                 {"[" + checkpoint + ",", seen},
+		"the last of several":                   {"[" + checkpointEntry(testSync, "2026-12-25T02:45:00Z") + "," + checkpoint + "]", seen},
+		"kept over a later unusable one":        {"[" + checkpoint + "," + checkpointEntry("other::1221", "2026-12-25T02:46:00Z") + "]", seen},
+		"none":                                  {"[" + entry + "]", 0},
+		"another synchronizer":                  {"[" + checkpointEntry("other::1221", "2026-12-25T02:45:51Z") + "]", 0},
+		"a time that does not parse":            {"[" + checkpointEntry(testSync, "yesterday") + "]", 0},
+		"a checkpoint without times":            {`[{"completionResponse":{"OffsetCheckpoint":{"value":{"offset":7,"synchronizerTimes":[]}}}}]`, 0},
+		"an unreadable stream has seen nothing": {"[" + checkpoint + ",null]", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, parseCompletions([]byte(tc.stream), testSync).seenUntilMs)
 		})
 	}
 }
@@ -110,14 +138,14 @@ func streamCutAt(t *testing.T, n int, value string) string {
 	return b.String()
 }
 
-func TestFindCompletion(t *testing.T) {
+func TestReadCompletions(t *testing.T) {
 	ctx := context.Background()
 	settledS := `{"submissionId":"s","updateId":"1220-u"}`
 	find := func(t *testing.T, handler http.HandlerFunc, submissionID string) (completion, *fakeServer) {
 		t.Helper()
 		srv := newFakeServer(t, handler)
 		c, _ := newTestClient(t, srv.URL)
-		return c.findCompletion(ctx, testParty, submissionID, 12), srv
+		return c.readCompletions(ctx, testParty, 12).find(submissionID), srv
 	}
 
 	t.Run("reads the party's completions after the offset", func(t *testing.T) {
@@ -157,7 +185,7 @@ func TestFindCompletion(t *testing.T) {
 		srv := newFakeServer(t, completionsReply(settledS))
 		c, _ := newTestClient(t, srv.URL)
 		c.cfg.TokenProvider = func(context.Context) (string, error) { return "", errors.New("oidc down") }
-		assert.Equal(t, completionAbsent, c.findCompletion(ctx, testParty, "s", 0).kind)
+		assert.Equal(t, completionAbsent, c.readCompletions(ctx, testParty, 0).find("s").kind)
 		assert.Empty(t, srv.recorded())
 	})
 

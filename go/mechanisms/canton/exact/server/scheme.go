@@ -64,13 +64,10 @@ func (s *ExactCantonScheme) DynamicExtraFields() []string {
 // GetAssetDecimals reports Canton Coin's 10 decimals. ok is false for any
 // other asset or a network that is not Canton.
 func (s *ExactCantonScheme) GetAssetDecimals(asset string, network x402.Network) (int, bool) {
-	if !canton.IsCantonNetwork(string(network)) {
+	if !canton.IsCantonNetwork(string(network)) || !canton.IsCantonCoin(asset) {
 		return 0, false
 	}
-	if asset == canton.CantonCoinSymbol || asset == canton.CantonCoinAlias {
-		return canton.CantonCoinDecimals, true
-	}
-	return 0, false
+	return canton.CantonCoinDecimals, true
 }
 
 // ParsePrice accepts only an explicit AssetAmount: an x402.AssetAmount or a

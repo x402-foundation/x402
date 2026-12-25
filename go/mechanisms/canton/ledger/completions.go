@@ -40,61 +40,86 @@ type completionsBody struct {
 	BeginExclusive int64    `json:"beginExclusive"`
 }
 
+// completions is one read of a party's completion stream.
+type completions struct {
+	values []any
+	// seenUntilMs is the record time that the participant had seen of the
+	// synchronizer, from the last checkpoint of the stream. Zero without one.
+	seenUntilMs int64
+}
+
 // readCompletions reads party's completions after beginExclusive. The stream
 // may stay open, so what arrived within the read window (at most 500 KB) is
 // parsed; any failure reads as no completions.
-func (c *Client) readCompletions(ctx context.Context, party string, beginExclusive int64) []any {
+func (c *Client) readCompletions(ctx context.Context, party string, beginExclusive int64) completions {
 	ctx, cancel := context.WithTimeout(ctx, c.readWindow)
 	defer cancel()
 	req, err := newRequest(ctx, http.MethodPost, c.cfg.ParticipantURL+"/v2/commands/completions",
 		completionsBody{UserID: c.cfg.UserID, Parties: []string{party}, BeginExclusive: beginExclusive}, c.headers)
 	if err != nil {
-		return nil
+		return completions{}
 	}
 	resp, err := c.transport.client.Do(req)
 	if err != nil {
-		return nil
+		return completions{}
 	}
 	defer resp.Body.Close()
 	if !isSuccess(resp.StatusCode) {
-		return nil
+		return completions{}
 	}
 	// A read cut short by the window keeps what arrived.
 	buf, _ := io.ReadAll(io.LimitReader(resp.Body, completionsMaxBytes+1))
-	return parseCompletions(buf)
+	return parseCompletions(buf, c.cfg.SynchronizerID)
 }
 
 // parseCompletions reads a completion array that may be cut short: a trailing
 // comma is dropped and the array closed. Anything unreadable is no completions.
-func parseCompletions(buf []byte) []any {
+func parseCompletions(buf []byte, synchronizerID string) completions {
 	s := jsTrim(string(buf))
 	if !strings.HasPrefix(s, "[") {
-		return nil
+		return completions{}
 	}
 	if !strings.HasSuffix(s, "]") {
 		s = strings.TrimSuffix(s, ",") + "]"
 	}
 	v, err := parseJSON([]byte(s))
 	if err != nil {
-		return nil
+		return completions{}
 	}
 	entries, _ := v.([]any)
-	var out []any
+	var out completions
 	for _, e := range entries {
 		if e == nil {
-			return nil
+			return completions{}
 		}
-		if value := get(get(get(e, "completionResponse"), "Completion"), "value"); truthy(value) {
-			out = append(out, value)
+		response := get(e, "completionResponse")
+		if value := get(get(response, "Completion"), "value"); truthy(value) {
+			out.values = append(out.values, value)
+		}
+		if seen := checkpointMs(get(get(response, "OffsetCheckpoint"), "value"), synchronizerID); seen != 0 {
+			out.seenUntilMs = seen
 		}
 	}
 	return out
 }
 
-// findCompletion is one pass over the completion stream for submissionID: the
-// first completion carrying it decides.
-func (c *Client) findCompletion(ctx context.Context, party, submissionID string, beginExclusive int64) completion {
-	for _, v := range c.readCompletions(ctx, party, beginExclusive) {
+// checkpointMs is the record time a checkpoint carries for synchronizerID,
+// zero when it carries none.
+func checkpointMs(checkpoint any, synchronizerID string) int64 {
+	times, _ := get(checkpoint, "synchronizerTimes").([]any)
+	for _, t := range times {
+		recordTime, _ := get(t, "recordTime").(string)
+		if seen, err := time.Parse(time.RFC3339, recordTime); err == nil && get(t, "synchronizerId") == synchronizerID {
+			return seen.UnixMilli()
+		}
+	}
+	return 0
+}
+
+// find returns the outcome of submissionID: the first completion carrying it
+// decides.
+func (r completions) find(submissionID string) completion {
+	for _, v := range r.values {
 		if get(v, "submissionId") == submissionID {
 			return classifyCompletion(v)
 		}
@@ -133,7 +158,7 @@ func classifyCompletion(v any) completion {
 // submission whose /execute answered without one.
 func (c *Client) pollCompletionUpdateID(ctx context.Context, party, submissionID string, beginExclusive int64) (string, error) {
 	for range completionPollAttempts {
-		found := c.findCompletion(ctx, party, submissionID, beginExclusive)
+		found := c.readCompletions(ctx, party, beginExclusive).find(submissionID)
 		switch found.kind {
 		case completionSettled:
 			return found.updateID, nil

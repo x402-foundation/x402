@@ -6,6 +6,7 @@ package facilitator
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -14,8 +15,7 @@ import (
 )
 
 // defaultLedgerTimeTolerance is the synchronizer's ledger-time/record-time
-// tolerance (60 s by default on Canton) plus room for the participant to
-// catch up.
+// tolerance (60 s by default on Canton) plus a margin.
 const defaultLedgerTimeTolerance = 120 * time.Second
 
 // Config configures the facilitator scheme.
@@ -30,7 +30,9 @@ type Config struct {
 	Networks []x402.Network
 	// PendingSettlementStore remembers relays whose outcome could not be
 	// read, so a retry reconciles instead of relaying again. Defaults to an
-	// in-memory store; a facilitator running replicas needs a shared one.
+	// in-memory store. Replicas need a shared one and one participant (a record
+	// holds an offset of its ledger), and every settle of a payment routed to
+	// the same replica.
 	PendingSettlementStore x402.PendingSettlementStore
 	// LedgerTimeTolerance is added to a transaction's deadline to know when it
 	// can no longer commit. Zero or less means 120 s.
@@ -43,6 +45,9 @@ type ExactCantonScheme struct {
 	config Config
 	store  x402.PendingSettlementStore
 	now    func() time.Time
+	// settling holds the transactions being settled now: each hash with when
+	// (Unix ms, int64) it was verified.
+	settling sync.Map
 }
 
 var _ x402.SchemeNetworkFacilitator = (*ExactCantonScheme)(nil)
@@ -103,8 +108,9 @@ func (s *ExactCantonScheme) GetSigners(_ x402.Network) []string {
 	return slices.Clone(s.signer.GetAddresses())
 }
 
-// Verify proves the payer-signed inline transfer against the requirements.
-// A refusal is a *x402.VerifyError carrying the reason and, once the payload
+// Verify proves the payer-signed inline transfer against the requirements. A
+// payment whose relay is open stays valid until settle learns the outcome. A
+// refusal is a *x402.VerifyError carrying the reason and, once the payload
 // names it, the payer.
 func (s *ExactCantonScheme) Verify(
 	ctx context.Context,
@@ -112,7 +118,11 @@ func (s *ExactCantonScheme) Verify(
 	requirements types.PaymentRequirements,
 	_ *x402.FacilitatorContext,
 ) (*x402.VerifyResponse, error) {
-	v, verr := s.verify(ctx, payload, requirements, s.now())
+	asOf, _, err := s.openRelay(ctx, claimedHash(payload))
+	if err != nil {
+		return nil, x402.NewVerifyError(canton.ErrUnexpectedLedgerError, "", "the pending payments could not be read")
+	}
+	v, verr := s.verify(ctx, payload, requirements, asOf)
 	if verr != nil {
 		return nil, verr
 	}

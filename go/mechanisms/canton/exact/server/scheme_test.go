@@ -103,7 +103,7 @@ func TestPaymentFlowResolvesThroughCore(t *testing.T) {
 func TestGetAssetDecimals(t *testing.T) {
 	s := NewExactCantonScheme()
 	for _, n := range []x402.Network{canton.CantonMainnetCAIP2, canton.CantonTestnetCAIP2, canton.CantonDevnetCAIP2} {
-		for _, asset := range []string{"CC", "canton-coin"} {
+		for _, asset := range []string{"CC", "canton-coin", "Amulet", dso + "::Amulet"} {
 			decimals, ok := s.GetAssetDecimals(asset, n)
 			assert.True(t, ok, "%s on %s", asset, n)
 			assert.Equal(t, 10, decimals, "%s on %s", asset, n)
@@ -115,7 +115,7 @@ func TestGetAssetDecimals(t *testing.T) {
 	}{
 		{"SOMETHING", network},
 		{"cc", network},
-		{dso + "::Amulet", network},
+		{dso + "::USDCx", network},
 		{"CC", "canton:*"},
 		{"CC", "eip155:1"},
 	} {

@@ -78,7 +78,6 @@ func TestAssertTransferSynthetic(t *testing.T) {
 			o.transferExtra = []lv{{"meta", vGenMap([2][]byte{vParty(merchant), vParty(sender)})}}
 		}),
 		"low-level":       wrapTx([][]byte{honestRoot(ok)}, []string{"0"}, metadata(mdOpts{})),
-		"rollback":        wrapTx([][]byte{honestRoot(ok, "1"), rollbackNode("1", "2"), exNode(exOpts{id: "2", choice: "Archive", chosen: vRecord(), cid: "00x"})}, []string{"0"}, metadata(mdOpts{})),
 		"any contract id": with(func(o *preparedOpts) { o.contractID = "00whatever-relay-cid" }),
 	} {
 		t.Run(name, func(t *testing.T) { accepted(t, raw, exp) })
@@ -121,6 +120,8 @@ func TestAssertTransferSynthetic(t *testing.T) {
 			exp, malformed, `duplicate field label "amount"`},
 		{"second leg party", with(func(o *preparedOpts) { o.transferExtra = []lv{{"secondLeg", vParty("att.acker::1220beef")}} }),
 			exp, malformed, `unexpected party "att\.acker::1220beef"`},
+		{"rollback", wrapTx([][]byte{honestRoot(ok, "1"), rollbackNode("1", "2"), exNode(exOpts{id: "2", choice: "Archive", chosen: vRecord(), cid: "00x"})}, []string{"0"}, metadata(mdOpts{})),
+			exp, malformed, "rollback node"},
 		{"second transfer", with(func(o *preparedOpts) {
 			o.secondChoice = transferChoice
 			r := ok
@@ -203,6 +204,12 @@ func TestAssertTransferSynthetic(t *testing.T) {
 		{"missing root", wrapTx([][]byte{honestRoot(ok)}, []string{"5"}, metadata(mdOpts{})), exp, malformed, `root id "5" does not match`},
 		{"duplicate node id", wrapTx([][]byte{honestRoot(ok, "1"), crNode(crOpts{id: "1", arg: vRecord()}), crNode(crOpts{id: "1", arg: vRecord()})},
 			[]string{"0"}, metadata(mdOpts{})), exp, malformed, `duplicate node id "1"`},
+		{"a contract created for the payer without the admin", wrapTx([][]byte{honestRoot(ok, "1"),
+			crNode(crOpts{id: "1", template: "Splice.Delegation:PowerOfAttorney", arg: vRecord(), signatories: []string{sender, merchant}})},
+			[]string{"0"}, metadata(mdOpts{})), pinned, malformed, "without the token's admin"},
+		{"a contract of the payer archived without the admin", wrapTx([][]byte{honestRoot(ok, "1"),
+			exNode(exOpts{id: "1", choice: "Archive", chosen: vRecord(), signatories: []string{sender}})},
+			[]string{"0"}, metadata(mdOpts{})), pinned, malformed, "without the token's admin"},
 		{"fetch signed by an unproven provider", wrapTx([][]byte{honestRoot(ok, "1"), fetchNode("1", provider)}, []string{"0"}, metadata(mdOpts{})),
 			exp, malformed, `unexpected party "validator-1::1220cccc"`},
 	}
@@ -261,10 +268,10 @@ func TestAssertTransferContractAndTemplatePins(t *testing.T) {
 	e = simpleExpect()
 	e.TemplateQualifiedName = "Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules"
 	accepted(t, raw("00x"), simpleExpect())
-	structured := wrapTx([][]byte{exNode(exOpts{choice: transferChoice, chosen: choiceArgument(okTransfer()), structured: true})}, []string{"0"}, metadata(mdOpts{}))
-	accepted(t, structured, e)
+	templated := wrapTx([][]byte{exNode(exOpts{choice: transferChoice, chosen: choiceArgument(okTransfer())})}, []string{"0"}, metadata(mdOpts{}))
+	accepted(t, templated, e)
 	e.TemplateQualifiedName = "Other:Factory"
-	refused(t, structured, e, canton.ErrMalformedPayload, `runs against template "Splice\.ExternalPartyAmuletRules:ExternalPartyAmuletRules"`)
+	refused(t, templated, e, canton.ErrMalformedPayload, `runs against template "Splice\.ExternalPartyAmuletRules:ExternalPartyAmuletRules"`)
 	untemplated := wrapTx([][]byte{exNode(exOpts{choice: transferChoice, chosen: choiceArgument(okTransfer()), noTemplate: true})}, []string{"0"}, metadata(mdOpts{}))
 	refused(t, untemplated, e, canton.ErrMalformedPayload, "no decodable template_id")
 }
@@ -370,8 +377,8 @@ func TestExtractTransferOptionalFields(t *testing.T) {
 			func(t *testing.T, tr *Transfer) { require.Nil(t, tr.Memo) }},
 		"entry without a key": {map[int][]byte{7: vRecord(lv{"values", ln(12, ln(1, ln(2, vText("x"))))})},
 			func(t *testing.T, tr *Transfer) { require.Nil(t, tr.Memo) }},
-		"memo with a byte order mark": {map[int][]byte{7: vRecord(lv{"values", vTextMap(lv{"\ufeffx402.memo", vText("m")})})},
-			func(t *testing.T, tr *Transfer) { require.Equal(t, "m", *tr.Memo) }},
+		"memo key with a byte order mark": {map[int][]byte{7: vRecord(lv{"values", vTextMap(lv{"\ufeffx402.memo", vText("m")})})},
+			func(t *testing.T, tr *Transfer) { require.Nil(t, tr.Memo) }},
 		"no inputs": {map[int][]byte{6: vList()}, func(t *testing.T, tr *Transfer) { require.Empty(t, tr.InputHoldingCids) }},
 	} {
 		t.Run(name, func(t *testing.T) {

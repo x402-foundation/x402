@@ -26,9 +26,10 @@ const (
 	DefaultHashingSchemeVersion = HashingSchemeVersionV2
 
 	// Canton Coin asset names and its ledger precision: 1 CC = 1e10 atomic units.
-	CantonCoinSymbol   = "CC"
-	CantonCoinAlias    = "canton-coin"
-	CantonCoinDecimals = 10
+	CantonCoinSymbol       = "CC"
+	CantonCoinAlias        = "canton-coin"
+	CantonCoinInstrumentID = "Amulet"
+	CantonCoinDecimals     = 10
 
 	// Inline payload limits. The two gzip caps are the scheme's recommended values.
 	DefaultMaxCompressedBytes   = 8 * 1024

@@ -22,7 +22,7 @@ github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/client
 ```
 
 **Exports:**
-- `NewExactCantonScheme(signer, config)` - Creates the client-side Canton exact mechanism. `config` may be `nil`; its only field, `RegistryTrustedParties`, lets a registry token's transfer name the registry parties trusted for its admin.
+- `NewExactCantonScheme(signer, config)` - Creates the client-side Canton exact mechanism. `config` may be `nil`. `RegistryTrustedParties` lets a registry token's transfer name the registry parties trusted for its admin. `MaxExecuteBeforeSeconds` (600 by default) limits the deadline that the payer signs, whatever the 402 asks for: until it passes, whoever holds the signed transfer can execute it.
 - Has the signer prepare the transfer, checks the prepared bytes against the requirements before the payer signs them, then carries the signed transaction inline.
 - Register it for every Canton network with the `canton:*` family.
 
@@ -56,7 +56,7 @@ github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/facilitator
 |---|---|
 | `Networks` | Canton networks this scheme settles on; requirements on any other network are refused with `invalid_network`. Required. |
 | `SynchronizerID` | The Global Synchronizer this facilitator settles on, advertised as `extra.synchronizerId`. When set, a transfer must be signed for it. |
-| `PendingSettlementStore` | Remembers relays whose outcome could not be read, so a retry reconciles instead of relaying again. Defaults to an in-memory store. |
+| `PendingSettlementStore` | Remembers relays whose outcome could not be read, so a retry reconciles instead of relaying again. The default lives in memory and keeps a relay for 5 minutes. In production, pass one that survives a restart and keeps each relay until `LedgerTimeTolerance` after the transfer's deadline. Replicas need a shared one and one participant, since a record holds an offset of its ledger, and every settle of a payment routed to the same replica. |
 | `LedgerTimeTolerance` | Added to a transaction's deadline to know when it can no longer commit. Zero means 120s. |
 | `SchemeConfig` | Embedded trust anchors supplied out of band: `MerchantPolicy`, `MerchantAllowlist`, `MaxExecuteBeforeSeconds`, `RegistryTrustedParties`. |
 
@@ -92,7 +92,9 @@ Reason codes are identical across SDKs: `invalid_exact_canton_*` for scheme-spec
 
 ## Money Safety
 
-Verify proves the payment from the signed bytes and treats anything it cannot prove as a refusal, not an internal error. A malformed payload, a forged proof, or a transient ledger read failure returns a structured `VerifyError` with a reason code, never a 5xx, so the resource server sees a clean invalid result. On settle, an unreadable submission outcome stays `settlement_pending` with the submission key rather than being reported as a success or a terminal failure, and a terminal failure keeps the transaction reference. The facilitator never relays a second transaction for a payment it has already submitted.
+Verify proves the payment from the signed bytes and treats anything it cannot prove as a refusal, not an internal error. A malformed payload, a forged proof, or a transient ledger read failure returns a structured `VerifyError` with a reason code, never a 5xx, so the resource server sees a clean invalid result.
+
+On settle, an unreadable submission outcome stays `settlement_pending` with the transaction hash rather than being reported as a success or a final failure. Settle the same payload again to look the outcome up: until it is known, verify accepts the payment even after its expiry and settle gives it no other failure. A pending transfer fails for good only once the participant has seen the time after which it can no longer commit, and has no trace of it.
 
 ## Related Documentation
 

@@ -5,7 +5,7 @@ import (
 )
 
 // Builders of synthetic prepared transactions in the participant's wire
-// layout. Identifiers are flat "module:entity" strings unless structured.
+// layout.
 
 const (
 	sender   = "agent::1220abcd"
@@ -185,7 +185,7 @@ type exOpts struct {
 	id, choice                                             string
 	chosen                                                 []byte
 	cid, template                                          string
-	noCID, noTemplate, structured                          bool
+	noCID, noTemplate                                      bool
 	signatories, stakeholders, acting, observers, children []string
 	result, key                                            []byte
 }
@@ -199,13 +199,6 @@ func identifier(qualified string) []byte {
 	return st(3, qualified)
 }
 
-func templateField(num protowire.Number, template string, structured bool) []byte {
-	if structured {
-		return ln(num, identifier(template))
-	}
-	return st(num, template)
-}
-
 func exNode(o exOpts) []byte {
 	ex := st(1, "2.1")
 	if !o.noCID {
@@ -213,7 +206,7 @@ func exNode(o exOpts) []byte {
 	}
 	ex = append(ex, st(3, "splice-amulet")...)
 	if !o.noTemplate {
-		ex = append(ex, templateField(4, or(o.template, "Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules"), o.structured)...)
+		ex = append(ex, ln(4, identifier(or(o.template, "Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules")))...)
 	}
 	acting := o.acting
 	if acting == nil {
@@ -238,7 +231,6 @@ func exNode(o exOpts) []byte {
 type crOpts struct {
 	id, cid, template         string
 	noCID, noTemplate         bool
-	structured                bool
 	arg                       []byte
 	signatories, stakeholders []string
 	key                       []byte
@@ -251,7 +243,7 @@ func createBody(o crOpts) []byte {
 	}
 	c = append(c, st(3, "splice-amulet")...)
 	if !o.noTemplate {
-		c = append(c, templateField(4, or(o.template, "Splice.Amulet:Amulet"), o.structured)...)
+		c = append(c, ln(4, identifier(or(o.template, "Splice.Amulet:Amulet")))...)
 	}
 	if o.arg != nil {
 		c = append(c, ln(5, o.arg)...)
@@ -276,7 +268,7 @@ func inputContract(o crOpts) []byte {
 }
 
 func fetchNode(id string, signatories ...string) []byte {
-	f := cat(st(1, "2.1"), st(2, "00fetched"), st(4, "Splice.Amulet:FeaturedAppRight"), strs(5, signatories...))
+	f := cat(st(1, "2.1"), st(2, "00fetched"), ln(4, identifier("Splice.Amulet:FeaturedAppRight")), strs(5, signatories...))
 	return cat(st(1, id), ln(1000, ln(2, f)))
 }
 

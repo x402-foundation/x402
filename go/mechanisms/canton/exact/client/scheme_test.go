@@ -47,10 +47,11 @@ func TestSchemeAndDefaultAsset(t *testing.T) {
 		{"canton-coin", "canton:mainnet", cc},
 		{"CC", "canton:testnet", cc},
 		{"canton-coin", "canton:devnet", cc},
+		{"Amulet", "canton:mainnet", cc},
+		{fxDSO + "::Amulet", "canton:mainnet", cc},
 		{"cc", "canton:mainnet", nil},
-		{"Amulet", "canton:mainnet", nil},
 		{"USDCx", "canton:mainnet", nil},
-		{fxDSO + "::Amulet", "canton:mainnet", nil},
+		{fxUSDCxAdmin + "::USDCx", "canton:mainnet", nil},
 		{"", "canton:mainnet", nil},
 		{"CC", "canton:localnet", nil},
 		{"CC", "canton:*", nil},
@@ -100,27 +101,46 @@ func TestCreatePaymentPayloadDefaultsTheDeadlineAndForwardsAMemo(t *testing.T) {
 }
 
 func TestCreatePaymentPayloadDeadline(t *testing.T) {
+	const executeBeforeMs = 1785664446708 // of fxCC
 	for _, tt := range []struct {
-		name  string
-		value interface{}
-		want  float64
+		name   string
+		value  interface{}
+		config *canton.SchemeConfig
+		want   float64
 	}{
-		{"fractional", 1.5, 1.5},
-		{"integer", 300, 300},
-		{"zero", float64(0), 60},
-		{"negative", float64(-5), 60},
-		{"string", "120", 60},
-		{"null", nil, 60},
+		{"fractional", 1.5, nil, 1.5},
+		{"integer", 300, nil, 300},
+		{"zero", float64(0), nil, 60},
+		{"negative", float64(-5), nil, 60},
+		{"string", "120", nil, 60},
+		{"null", nil, nil, 60},
+		{"beyond the limit", 86_400, &canton.SchemeConfig{}, 600},
+		{"beyond a configured limit", 86_400, &canton.SchemeConfig{MaxExecuteBeforeSeconds: 3600}, 3600},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			signer := signerFor(t, fxCC)
-			_, err := create(t, schemeAt(signer, nil, fxCC.nowMs), fxCC.requirements(func(extra map[string]interface{}) {
+			requirements := fxCC.requirements(func(extra map[string]interface{}) {
 				extra["executeBeforeSeconds"] = tt.value
-			}))
+			})
+			earliestMs := executeBeforeMs - int64(tt.want*1000) - deadlineAllowanceMs
+			signer := signerFor(t, fxCC)
+			_, err := create(t, schemeAt(signer, tt.config, earliestMs), requirements)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, signer.prepareReqs[0].ExecuteBeforeSeconds)
+
+			signer = signerFor(t, fxCC)
+			_, err = create(t, schemeAt(signer, tt.config, earliestMs-1), requirements)
+			require.ErrorContains(t, err, "later deadline")
+			assert.Empty(t, signer.signInputs)
 		})
 	}
+}
+
+func TestCreatePaymentPayloadRefusesATransferThatWouldNotSettle(t *testing.T) {
+	signer := signerFor(t, fxSelf)
+	signer.prepared = variant(t, "cc-no-preapproval")
+	_, err := create(t, schemeAt(signer, nil, fxSelf.nowMs), fxSelf.requirements(nil))
+	assert.Equal(t, canton.ErrPreapprovalMissing, reasonCode(t, err))
+	assert.Empty(t, signer.signInputs)
 }
 
 func TestCreatePaymentPayloadRefusesBytesPayingSomeoneElse(t *testing.T) {

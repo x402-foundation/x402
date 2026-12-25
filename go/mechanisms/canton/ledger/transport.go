@@ -12,9 +12,9 @@ import (
 
 const (
 	defaultTimeout = 10 * time.Second
-	// An error body is kept to 1024 UTF-16 code units; 4096 bytes always hold them.
+	// An error body is read up to 16 KiB and kept to 1024 UTF-16 code units.
 	errorBodyMaxUnits  = 1024
-	errorBodyReadLimit = 4096
+	errorBodyReadLimit = 16 << 10
 )
 
 // TokenProvider returns the bearer token for one request.
@@ -42,7 +42,10 @@ func newTransport(client *http.Client, timeout time.Duration) transport {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	return transport{client: client, timeout: timeout}
+	// A redirect would send the request, and maybe the token, to another host.
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return transport{client: &direct, timeout: timeout}
 }
 
 // do sends one request within the transport timeout and returns the parsed
@@ -67,11 +70,13 @@ func (t transport) do(ctx context.Context, method, base, path string, body any, 
 	}
 	defer resp.Body.Close()
 	if !isSuccess(resp.StatusCode) {
+		body := readErrorBody(resp.Body)
 		return nil, &Error{
 			Code:         CodeHTTPError,
 			Message:      fmt.Sprintf("%s %s returned HTTP %d", method, path, resp.StatusCode),
 			Status:       resp.StatusCode,
-			ResponseBody: readErrorBody(resp.Body),
+			LedgerCode:   ledgerCode(body),
+			ResponseBody: truncateUTF16(body, errorBodyMaxUnits),
 		}
 	}
 	const maxResponseBytes = 64 << 20 // defense in depth: a ledger or Scan JSON response is far smaller
@@ -119,13 +124,23 @@ func isSuccess(status int) bool {
 	return status >= 200 && status <= 299
 }
 
-// readErrorBody keeps the start of an error response; a failed read keeps nothing.
+// readErrorBody reads the start of an error response; a failed read keeps nothing.
 func readErrorBody(r io.Reader) string {
 	b, err := io.ReadAll(io.LimitReader(r, errorBodyReadLimit))
 	if err != nil {
 		return ""
 	}
-	return truncateUTF16(string(bytes.TrimPrefix(b, utf8BOM)), errorBodyMaxUnits)
+	return string(bytes.TrimPrefix(b, utf8BOM))
+}
+
+// ledgerCode is the error id in a participant's error body, "" when it names none.
+func ledgerCode(body string) string {
+	v, err := parseJSON([]byte(body))
+	if err != nil {
+		return ""
+	}
+	code, _ := get(v, "code").(string)
+	return code
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {

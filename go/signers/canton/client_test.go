@@ -156,7 +156,7 @@ func TestNewClientSigner(t *testing.T) {
 	}
 }
 
-// holdingEntry is an active-contracts entry with a HoldingV1 view.
+// holdingEntry is an active contract with a HoldingV1 view.
 func holdingEntry(cid, owner string, instrument x402canton.InstrumentID, amount string, locked bool) string {
 	view := map[string]any{"owner": owner, "instrumentId": instrument, "amount": amount, "lock": nil}
 	if locked {
@@ -180,17 +180,16 @@ var (
 // ledgerRoutes answer as the payer's participant under /ledger: h-cover is the
 // only unlocked holding of the payer that covers 1 CC alone.
 func ledgerRoutes(instrument x402canton.InstrumentID) routes {
-	acs := "[" + strings.Join([]string{
+	page := `{"activeContracts":[` + strings.Join([]string{
 		holdingEntry("h-small", testPayer, instrument, "0.5", false),
 		holdingEntry("h-locked", testPayer, instrument, "1.1", true),
 		holdingEntry("h-other-owner", testMerchant, instrument, "1.2", false),
 		holdingEntry("h-other-instrument", testPayer, x402canton.InstrumentID{Admin: testAdmin, ID: "Other"}, "1.3", false),
 		holdingEntry("h-cover", testPayer, instrument, "1.5", false),
 		holdingEntry("h-big", testPayer, instrument, "5.0", false),
-	}, ",") + "]"
+	}, ",") + `]}`
 	return routes{
-		"GET /ledger/v2/state/ledger-end":                ok(`{"offset":7}`),
-		"POST /ledger/v2/state/active-contracts":         ok(acs),
+		"POST /ledger/v2/state/active-contracts-page":    ok(page),
 		"POST /ledger/v2/interactive-submission/prepare": ok(prepareAnswer),
 		"POST /scan" + transferFactory:                   ok(factoryAnswer),
 	}
@@ -257,13 +256,12 @@ func TestPrepareTransfer(t *testing.T) {
 				order = append(order, r.Method+" "+r.Path)
 			}
 			assert.Equal(t, []string{
-				"GET /ledger/v2/state/ledger-end",
-				"POST /ledger/v2/state/active-contracts",
+				"POST /ledger/v2/state/active-contracts-page",
 				"POST /scan" + transferFactory,
 				"POST /ledger/v2/interactive-submission/prepare",
 			}, order)
 
-			assert.Contains(t, string(srv.to("/ledger/v2/state/active-contracts")[0].Body), `"filtersByParty":{"`+testPayer+`":`)
+			assert.Contains(t, string(srv.to("/ledger/v2/state/active-contracts-page")[0].Body), `"filtersByParty":{"`+testPayer+`":`)
 
 			var resolve struct {
 				ChoiceArguments struct {
@@ -342,7 +340,7 @@ func TestPrepareTransfer(t *testing.T) {
 			require.NoError(t, err)
 			scanCalls, ledgerCalls := srv.to("/scan"), srv.to("/ledger")
 			require.NotEmpty(t, scanCalls)
-			require.Len(t, ledgerCalls, 3)
+			require.Len(t, ledgerCalls, 2)
 			want := ""
 			if scanToken != "" {
 				want = "Bearer " + scanToken
@@ -381,11 +379,11 @@ func TestPrepareTransfer(t *testing.T) {
 		err    string
 		last   string
 	}{
-		{name: "a failed ledger end", route: "GET /ledger/v2/state/ledger-end", answer: reply(http.StatusServiceUnavailable, `{}`),
-			err: "returned HTTP 503", last: "/ledger/v2/state/ledger-end"},
-		{name: "an unreadable holding amount", route: "POST /ledger/v2/state/active-contracts",
-			answer: ok("[" + holdingEntry("h-exp", testPayer, amulet, "1e3", false) + "]"),
-			err:    `holding h-exp has amount "1e3", not a decimal`, last: "/ledger/v2/state/active-contracts"},
+		{name: "a failed read of the holdings", route: "POST /ledger/v2/state/active-contracts-page", answer: reply(http.StatusServiceUnavailable, `{}`),
+			err: "returned HTTP 503", last: "/ledger/v2/state/active-contracts-page"},
+		{name: "an unreadable holding amount", route: "POST /ledger/v2/state/active-contracts-page",
+			answer: ok(`{"activeContracts":[` + holdingEntry("h-exp", testPayer, amulet, "1e3", false) + `]}`),
+			err:    `holding h-exp has amount "1e3", not a decimal`, last: "/ledger/v2/state/active-contracts-page"},
 		{name: "a refused resolve", route: "POST /scan" + transferFactory, answer: reply(http.StatusBadRequest, `{}`),
 			err: "returned HTTP 400", last: "/scan"},
 		{name: "a deadline out of range", req: func(r *x402canton.PrepareTransferRequest) { r.ExecuteBeforeSeconds = math.Inf(1) },

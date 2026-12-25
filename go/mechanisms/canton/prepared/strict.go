@@ -2,7 +2,6 @@ package prepared
 
 import (
 	"math"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -62,6 +61,8 @@ type StrictNode struct {
 	Create   *StrictCreate
 	Children []string
 
+	// signatories are those of the created or exercised contract.
+	signatories []string
 	// values are the Daml values the node carries: the chosen value and the
 	// exercise result, or the create argument.
 	values [][]byte
@@ -259,7 +260,7 @@ func (d *Strict) readInputContract(b []byte) (StrictInputContract, error) {
 		}
 	}
 	if hasCid {
-		s, err := jsUTF8(cid)
+		s, err := utf8String(cid)
 		if err != nil {
 			return c, err
 		}
@@ -418,6 +419,9 @@ func (n *StrictNode) readExercise(b []byte) error {
 	if hasResult {
 		n.values = append(n.values, result)
 	}
+	if n.signatories, err = repeatedStrings(ef, 5); err != nil {
+		return err
+	}
 	if n.partyMeta, err = partyLists(ef, 5, 6, 7, 14); err != nil {
 		return err
 	}
@@ -428,11 +432,11 @@ func (n *StrictNode) readExercise(b []byte) error {
 		return nil
 	}
 	x := &StrictExercise{ChosenValue: chosen}
-	if x.ChoiceID, err = jsUTF8(choice); err != nil {
+	if x.ChoiceID, err = utf8String(choice); err != nil {
 		return err
 	}
 	if hasCid {
-		s, err := jsUTF8(cid)
+		s, err := utf8String(cid)
 		if err != nil {
 			return err
 		}
@@ -458,6 +462,9 @@ func (n *StrictNode) readCreate(b []byte) error {
 	}
 	tmpl, hasTmpl, err := uniqueBytes(cf, 4, "Create.template_id")
 	if err != nil {
+		return err
+	}
+	if n.signatories, err = repeatedStrings(cf, 6); err != nil {
 		return err
 	}
 	if n.partyMeta, err = partyLists(cf, 6, 7); err != nil {
@@ -533,49 +540,21 @@ func collectKeyParties(b []byte, out *[]string, depth int) error {
 }
 
 // qualifiedName reads an Identifier as "module:entity", dropping the package
-// id. A template id written as a flat "pkg:module:entity" or "module:entity"
-// string is read too. It returns "" when neither reading gives a name.
+// id. It returns "" when either name is missing.
 func qualifiedName(b []byte) (string, error) {
-	var module, entity []byte
-	var hasModule, hasEntity, hasPackage bool
-	if f, err := decodeFields(b); err == nil {
-		if module, hasModule, err = uniqueBytes(f, 2, "Identifier.module_name"); err == nil {
-			if entity, hasEntity, err = uniqueBytes(f, 3, "Identifier.entity_name"); err == nil {
-				for _, x := range f {
-					hasPackage = hasPackage || x.num == 1
-				}
-			}
-		}
+	f, err := decodeFields(b)
+	if err != nil {
+		return "", err
 	}
-	if hasModule && hasEntity {
-		m, err := jsUTF8(module)
-		if err != nil {
-			return "", err
-		}
-		e, err := jsUTF8(entity)
-		if err != nil {
-			return "", err
-		}
-		return m + ":" + e, nil
+	module, err := uniqueString(f, 2, "Identifier.module_name")
+	if err != nil {
+		return "", err
 	}
-	if hasPackage {
-		return "", nil
+	entity, err := uniqueString(f, 3, "Identifier.entity_name")
+	if err != nil || module == nil || entity == nil {
+		return "", err
 	}
-	if !utf8.Valid(b) {
-		return "", nil
-	}
-	flat := strings.TrimPrefix(string(b), "\ufeff")
-	if flat == "" || strings.Contains(flat, "\x00") {
-		return "", nil
-	}
-	parts := strings.Split(flat, ":")
-	switch {
-	case len(parts) >= 3:
-		return parts[len(parts)-2] + ":" + parts[len(parts)-1], nil
-	case len(parts) == 2:
-		return flat, nil
-	}
-	return "", nil
+	return *module + ":" + *entity, nil
 }
 
 // wireField is one field occurrence. b is the payload of a length-delimited
@@ -723,7 +702,7 @@ func uniqueString(f []wireField, num uint32, what string) (*string, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	s, err := jsUTF8(b)
+	s, err := utf8String(b)
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +713,7 @@ func uniqueString(f []wireField, num uint32, what string) (*string, error) {
 func repeatedStrings(f []wireField, num uint32) ([]string, error) {
 	var out []string
 	for _, b := range bytesFields(f, num) {
-		s, err := jsUTF8(b)
+		s, err := utf8String(b)
 		if err != nil {
 			return nil, err
 		}
@@ -743,11 +722,10 @@ func repeatedStrings(f []wireField, num uint32) ([]string, error) {
 	return out, nil
 }
 
-// jsUTF8 decodes strict UTF-8 as a JavaScript TextDecoder does, dropping one
-// leading byte order mark.
-func jsUTF8(b []byte) (string, error) {
+// utf8String decodes strict UTF-8.
+func utf8String(b []byte) (string, error) {
 	if !utf8.Valid(b) {
 		return "", decodeError("string field is not valid UTF-8")
 	}
-	return strings.TrimPrefix(string(b), "\ufeff"), nil
+	return string(b), nil
 }

@@ -114,18 +114,18 @@ func TestDecodeStrictModel(t *testing.T) {
 	md = append(md, 0x58, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f) // max record time past 2^64
 	raw := wrapTx([][]byte{
 		exNode(exOpts{choice: transferChoice, chosen: vRecord(), children: []string{"1", "2", "3", "4", "5", "6"}, signatories: []string{"sig"},
-			stakeholders: []string{"stk"}, acting: []string{"act"}, observers: []string{"obs"}, result: vText("r"), key: gkwm(nil, "exkey"), structured: true}),
+			stakeholders: []string{"stk"}, acting: []string{"act"}, observers: []string{"obs"}, result: vText("r"), key: gkwm(nil, "exkey")}),
 		crNode(crOpts{id: "1", template: "Splice.Amulet:Amulet", arg: vRecord(), signatories: []string{"csig"}, stakeholders: []string{"cstk"}, key: gkwm(vParty("ckey"))}),
 		fetchNode("2", "fsig"),
 		cat(st(1, "3"), ln(1000, ln(5, cat(st(1, "2"), ln(5, gkwm(vParty("qkey"), "qmaint")))))),
-		cat(st(1, "\ufeff4"), ln(1000, cat(ln(1, nil), ln(3, nil)))),
+		cat(st(1, "4"), ln(1000, cat(ln(1, nil), ln(3, nil)))),
 		cat(st(1, "5"), ln(1001, nil)),
 		cat(st(1, "6"), ln(1000, ln(3, cat(st(9, "Archive"))))),
 	}, []string{"0"}, md)
 	d, err := DecodeStrict(raw)
 	require.NoError(t, err)
 
-	require.Equal(t, "sync::1220", *d.SynchronizerID, "a leading byte order mark is dropped")
+	require.Equal(t, "\ufeffsync::1220", *d.SynchronizerID, "a leading byte order mark is kept, as the hash covers it")
 	require.Equal(t, uint64(1), *d.PreparationTime)
 	require.Equal(t, uint64(2), *d.MinLedgerEffectiveTime)
 	require.Equal(t, uint64(3), *d.MaxLedgerEffectiveTime)
@@ -167,25 +167,17 @@ func TestDecodeStrictModel(t *testing.T) {
 }
 
 func TestQualifiedName(t *testing.T) {
-	structured := func(fields ...[]byte) []byte { return cat(fields...) }
 	for _, tt := range []struct {
 		name string
 		in   []byte
 		want string
 	}{
-		{"structured", structured(st(1, "pkg"), st(2, "Splice.Amulet"), st(3, "Amulet")), "Splice.Amulet:Amulet"},
-		{"structured without package", structured(st(2, "M"), st(3, "E")), "M:E"},
-		{"package only", structured(st(1, "pkg")), ""},
-		{"package as a varint", structured(vi(1, 1), st(3, "E")), ""},
-		{"module twice reads as flat", structured(st(2, "a"), st(2, "b"), st(3, "E")), ""},
-		{"flat with package", []byte("pkg:Splice.Amulet:Amulet"), "Splice.Amulet:Amulet"},
-		{"flat qualified", []byte("Splice.AmuletRules:TransferPreapproval"), "Splice.AmuletRules:TransferPreapproval"},
-		{"flat many parts", []byte("a:b:c:d"), "c:d"},
-		{"flat one part", []byte("Archive"), ""},
-		{"flat with NUL", []byte("a\x00:b"), ""},
-		{"flat byte order mark only", []byte("\ufeff"), ""},
-		{"flat with byte order mark", []byte("\ufeffM:E"), "M:E"},
-		{"flat invalid UTF-8", []byte("M:\xff"), ""},
+		{"with package", cat(st(1, "pkg"), st(2, "Splice.Amulet"), st(3, "Amulet")), "Splice.Amulet:Amulet"},
+		{"without package", cat(st(2, "M"), st(3, "E")), "M:E"},
+		{"package only", st(1, "pkg"), ""},
+		{"entity only", st(3, "E"), ""},
+		{"byte order mark", cat(st(2, "\ufeffM"), st(3, "E")), "\ufeffM:E"},
+		{"a name in an unknown field", cat(st(3, "E"), st(5, "M:E")), ""},
 		{"empty", []byte{}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -194,8 +186,15 @@ func TestQualifiedName(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
-	_, err := qualifiedName(structured(st(2, "M"), st(3, "\xff")))
-	require.ErrorContains(t, err, "UTF-8")
+	for name, in := range map[string][]byte{
+		"invalid UTF-8": cat(st(2, "M"), st(3, "\xff")),
+		"module twice":  cat(st(2, "a"), st(2, "b"), st(3, "E")),
+		"entity twice":  cat(st(2, "M"), st(3, "a"), st(3, "b")),
+		"not a message": []byte("M:E"),
+	} {
+		_, err := qualifiedName(in)
+		require.Error(t, err, name)
+	}
 }
 
 func TestVarintReader(t *testing.T) {
