@@ -1672,6 +1672,69 @@ describe("processCorrectivePaymentRequired", () => {
     expect(ok).toBe(false);
   });
 
+  it.each([
+    ["another network", makeRequirements({ network: "eip155:11155111" })],
+    ["another asset", makeRequirements({ asset: "0x2222222222222222222222222222222222222222" })],
+  ] as const)("recovers the paid channel when %s comes first", async (_, other) => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const client = new BatchSettlementEvmScheme(signer, { storage });
+    const accepted = makeRequirements();
+    const channelId = computeChannelId(client.buildChannelConfig(accepted));
+    const otherId = computeChannelIdForNetwork(client.buildChannelConfig(other), other.network);
+    const cached = { balance: "7500", chargedCumulativeAmount: "2000" };
+    await storage.set(otherId, cached);
+
+    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+    const corrective = makeAccept(
+      { channelId, chargedCumulativeAmount: "3000" },
+      { signedMaxClaimable: signed.maxClaimableAmount, signature: signed.signature },
+    );
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements: accepted,
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://example.test/data" },
+        error: Errors.ErrCumulativeAmountMismatch,
+        accepts: [other, corrective],
+      },
+    });
+
+    expect(result).toEqual({ recovered: true });
+    expect(readContract).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ args: [channelId] }),
+    );
+    expect(await storage.get(otherId)).toEqual(cached);
+    const retry = await client.createPaymentPayload(2, accepted);
+    expect(retry.payload).toMatchObject({
+      type: "voucher",
+      voucher: { channelId, maxClaimableAmount: "4000" },
+    });
+  });
+
+  it("skips recovery when the corrective 402 omits the paid channel", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const client = new BatchSettlementEvmScheme(
+      buildSignerWithRead(PAYER_PRIVATE_KEY, readContract),
+    );
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements: makeRequirements(),
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://example.test/data" },
+        error: Errors.ErrCumulativeAmountMismatch,
+        accepts: [makeRequirements({ payTo: "0x2222222222222222222222222222222222222222" })],
+      },
+    });
+
+    expect(result).toBeUndefined();
+    expect(readContract).not.toHaveBeenCalled();
+  });
+
   it("schemeHooks.onPaymentResponse returns { recovered: true } on a successful corrective", async () => {
     const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
     const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);

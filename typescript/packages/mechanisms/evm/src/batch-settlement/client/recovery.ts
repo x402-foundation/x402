@@ -26,11 +26,13 @@ import type { BatchSettlementChannelStateExtra, BatchSettlementVoucherStateExtra
  *
  * @param deps - Signer + storage + identity inputs.
  * @param paymentRequired - The decoded 402 response body.
+ * @param accepted - Original payment requirements when recovering a specific channel.
  * @returns `true` if the channel state was successfully resynced and the request can be retried.
  */
 export async function processCorrectivePaymentRequired(
   deps: BatchSettlementClientDeps,
   paymentRequired: PaymentRequired,
+  accepted?: PaymentRequirements,
 ): Promise<boolean> {
   if (
     paymentRequired.error !== Errors.ErrCumulativeAmountMismatch &&
@@ -39,7 +41,16 @@ export async function processCorrectivePaymentRequired(
     return false;
   }
 
-  const accept = paymentRequired.accepts.find(a => a.scheme === BATCH_SETTLEMENT_SCHEME);
+  const channelId =
+    accepted && computeChannelId(buildChannelConfig(deps, accepted), accepted.network);
+  const accept = paymentRequired.accepts.find(candidate => {
+    if (candidate.scheme !== BATCH_SETTLEMENT_SCHEME) return false;
+    if (!accepted) return true;
+    return (
+      candidate.network === accepted.network &&
+      computeChannelId(buildChannelConfig(deps, candidate), candidate.network) === channelId
+    );
+  });
   if (!accept) {
     return false;
   }
