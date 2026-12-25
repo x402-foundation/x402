@@ -36,6 +36,7 @@
 | **Adithya Dinesh** | StarkWare | | [@RealAdii](https://github.com/RealAdii) |
 | **Akira Toyoshima** | | | [@rrrrayyyy](https://github.com/rrrrayyyy) |
 | **Tejaswi Naidu** | RankSaga Ltd | | [@frostyhand](https://github.com/frostyhand) |
+| **Gavin Shenker** | Visa | | |
 
 ## Abstract
 
@@ -178,9 +179,9 @@ The following example requests an authorization of 1.00 USD on the Visa network:
 For `encrypted-card`, the `extra` object also contains the following members:
 
 - `keyIds`: REQUIRED. A non-empty array of the identifiers of the facilitator encryption keys. The wallet uses one of these keys ([Section 5](#5-facilitator-encryption-keys)).
-- `proofTypes`: REQUIRED. A non-empty array of the card proofs that the facilitator accepts. Each value MUST be `"cryptogram"` or `"cvv"`.
+- `proofTypes`: REQUIRED. A non-empty array of the card proofs that the facilitator accepts. Each value MUST be `"cryptogram"`, `"cvv"`, or `"none"`.
 
-A facilitator that requires a cryptogram with each card advertises only `"cryptogram"`. A wallet MUST NOT send a proof of a type that `proofTypes` does not list.
+A facilitator that requires a cryptogram with each card advertises only `"cryptogram"`. A facilitator that accepts a network token without a proof also advertises `"none"`. A wallet MUST NOT send a proof of a type that `proofTypes` does not list.
 
 ### 4.4. `token-reference` Members
 
@@ -229,14 +230,33 @@ The client MUST generate a new, unpredictable `paymentId` for each payment. The 
 For `encrypted-card`, the `payload` object contains the following members:
 
 - `paymentId`: REQUIRED. The payment identifier ([Section 6.1](#61-payment-identifier)).
-- `encryptedCard`: REQUIRED. A JWE in compact serialization [[RFC7516]].
+- `encryptedPayload`: REQUIRED. A JWE in compact serialization [[RFC7516]].
+- `network`: OPTIONAL. The card network. The value MUST equal the `<card-network>` part of the identifier in `accepted.network`.
+- `panLastFour`: OPTIONAL. The last four digits of the card number, as the wallet displays them to the cardholder.
+- `panExpirationMonth`: OPTIONAL. The expiry month of the card, as a string of two digits from `01` to `12`.
+- `panExpirationYear`: OPTIONAL. The expiry year of the card, as a string of four digits.
+- `billingAddress`: OPTIONAL. An object that contains any of the members `line1`, `line2`, `city`, `state`, `zip`, and `countryCode`. The `countryCode` is an ISO 3166-1 alpha-2 code.
+- `cardholderFullName`: OPTIONAL. The full name of the cardholder.
+- `paymentAccountReference`: OPTIONAL. The reference that links the network tokens of a card to its card number.
+
+The JWE does not protect the optional members, and the agent and the resource server can read them. The resource server can use them for receipts, taxes, and customer support. The facilitator MAY pass `billingAddress` and `cardholderFullName` to the PSP for address verification. It MUST NOT use the optional members to identify the card.
 
 The following example shows the `payload` object:
 
 ```json
 {
   "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
-  "encryptedCard": "<compact JWE>"
+  "encryptedPayload": "<compact JWE>",
+  "network": "visa",
+  "panLastFour": "4242",
+  "panExpirationMonth": "06",
+  "panExpirationYear": "2028",
+  "billingAddress": {
+    "zip": "94102",
+    "countryCode": "US"
+  },
+  "cardholderFullName": "Jane Smith",
+  "paymentAccountReference": "PAR9876543210987654321012345"
 }
 ```
 
@@ -248,33 +268,58 @@ The wallet MUST create the JWE with the following protected header parameters:
 
 The wallet also includes any header parameter that the `alg` value requires. The wallet MUST NOT include the `zip` parameter. The facilitator MUST select its private key by `kid` alone. It MUST NOT use a key or a URL that a `jwk`, `jku`, `x5c`, or `x5u` header parameter supplies.
 
-The JWE plaintext is a JSON object with the following members:
+The JWE plaintext is a JSON object with the following members. The `token`, `dynamicData`, and `card` members follow the EMV Secure Remote Commerce specifications [[EMV-SRC-API]].
 
-- `pan`: REQUIRED. The card number or network token, as a string of 13 to 19 digits. The wallet does not indicate which of the two it sends.
-- `expiryMonth`: REQUIRED. The expiry month, as a string of two digits from `01` to `12`.
-- `expiryYear`: REQUIRED. The expiry year, as a string of four digits.
-- `proofType`: REQUIRED. The type of card proof. The value MUST appear in `extra.proofTypes`.
-- `cryptogram`: REQUIRED if `proofType` is `"cryptogram"`. The cryptogram that the card network issued for this transaction.
-- `eci`: OPTIONAL. The electronic commerce indicator that the card network returned with the cryptogram.
-- `cvv`: REQUIRED if `proofType` is `"cvv"`. The static or dynamic card verification code, as a string of three or four digits.
+- `token`: REQUIRED if `card` is absent. An object that contains a network token.
+- `dynamicData`: REQUIRED if `token` is present. An object that contains the proof for the network token.
+- `card`: REQUIRED if `token` is absent. An object that contains a card number.
 - `programReferences`: OPTIONAL. An object with the references that a card network program requires with its token. Visa Intelligent Commerce and Mastercard Agent Pay are examples of such programs. The program defines the members of this object.
 - `threeDS`: OPTIONAL. The result of a 3-D Secure authentication ([Section 6.4](#64-cardholder-authentication)).
 - `paymentId`: REQUIRED. The value MUST equal `payload.paymentId`.
 - `requirementsHash`: REQUIRED. The hash of the payment requirements that the client accepted.
 - `exp`: REQUIRED. The Unix time, in seconds, at which the credential expires.
 
-If `proofType` is `"cryptogram"`, the plaintext MUST NOT contain `cvv`. If `proofType` is `"cvv"`, the plaintext MUST NOT contain `cryptogram` or `eci`.
+The plaintext MUST NOT contain both `card` and `token`, or both `card` and `dynamicData`.
+
+The `token` object contains the following members:
+
+- `paymentToken`: REQUIRED. The network token, as a string of 13 to 19 digits.
+- `tokenExpirationMonth`: REQUIRED. The expiry month of the network token, as a string of two digits from `01` to `12`.
+- `tokenExpirationYear`: REQUIRED. The expiry year of the network token, as a string of four digits.
+- `eci`: REQUIRED if the card network returned one. The electronic commerce indicator.
+
+The `dynamicData` object contains the following members:
+
+- `dynamicDataType`: REQUIRED. The value MUST be `"CARD_APPLICATION_CRYPTOGRAM_SHORT_FORM"`, `"CARD_APPLICATION_CRYPTOGRAM_LONG_FORM"`, `"CARDHOLDER_AUTHENTICATION_CRYPTOGRAM"`, `"DYNAMIC_CARD_SECURITY_CODE"`, or `"NONE"`.
+- `dynamicDataValue`: REQUIRED unless `dynamicDataType` is `"NONE"`. The cryptogram or the dynamic card security code for this transaction.
+- `dynamicDataExpiration`: REQUIRED if the card network returned one. The Unix time, in seconds, at which `dynamicDataValue` expires.
+
+The `card` object contains the following members:
+
+- `primaryAccountNumber`: REQUIRED. The card number, as a string of 13 to 19 digits.
+- `panExpirationMonth`: REQUIRED. The expiry month of the card, as a string of two digits from `01` to `12`.
+- `panExpirationYear`: REQUIRED. The expiry year of the card, as a string of four digits.
+- `cardSecurityCode`: REQUIRED. The static or dynamic card security code, as a string of three or four digits.
+
+A wallet that does not know whether it holds a card number or a network token sends the number in `card`.
+
+The type of proof in the plaintext MUST appear in `extra.proofTypes`. The three cryptogram values of `dynamicDataType` identify a proof of type `"cryptogram"`. A `cardSecurityCode` and the `dynamicDataType` value `"DYNAMIC_CARD_SECURITY_CODE"` identify a proof of type `"cvv"`. The value `"NONE"` identifies the type `"none"`. If `dynamicDataType` is `"CARDHOLDER_AUTHENTICATION_CRYPTOGRAM"`, the plaintext MUST contain `threeDS`, and `dynamicDataValue` MUST equal `threeDS.authenticationValue`.
 
 The following example shows the plaintext for the payment requirements in [Section 4.2](#42-common-members):
 
 ```json
 {
-  "pan": "<card number or network token>",
-  "expiryMonth": "12",
-  "expiryYear": "2029",
-  "proofType": "cryptogram",
-  "cryptogram": "<cryptogram>",
-  "eci": "05",
+  "token": {
+    "paymentToken": "<network token>",
+    "tokenExpirationMonth": "12",
+    "tokenExpirationYear": "2029",
+    "eci": "05"
+  },
+  "dynamicData": {
+    "dynamicDataType": "CARD_APPLICATION_CRYPTOGRAM_SHORT_FORM",
+    "dynamicDataValue": "<cryptogram>",
+    "dynamicDataExpiration": 1796904300
+  },
   "paymentId": "pay_7d5d747be160e280504c099d984bcfe0",
   "requirementsHash": "Inpm0Gj1MbXwA9ZX7ipMJ71BE8ny-L1p2khNBAtP1m0",
   "exp": 1796904300
@@ -353,18 +398,18 @@ To process an authorization request, the facilitator MUST ensure the following, 
    - The `paymentId` in the plaintext equals `payload.paymentId`.
    - The `requirementsHash` equals the hash that the facilitator computes from the `paymentRequirements` object that the resource server sent.
    - The `exp` time is in the future and is no later than the current time plus `maxTimeoutSeconds`. To allow for clock skew, the facilitator MAY accept a time that is outside either limit by up to 60 seconds.
-   - No other payment has used the `cryptogram`.
+   - No other payment has used the cryptogram.
    - The PSP supports the program that `programReferences` describes.
 8. The card belongs to the card network in `network`. For `token-reference`, the facilitator performs this check only if the token provider reports the card network. Otherwise, the facilitator returns `card_network_mismatch`.
 9. The request does not exceed the rate limits of the facilitator for the card ([Section 10.4](#104-card-testing)). Otherwise, the facilitator returns `card_rate_limited`.
 
 If a check fails, the facilitator MUST NOT perform the remaining checks or contact the PSP.
 
-If all checks succeed, the facilitator MUST record the `paymentId` and any `cryptogram` as used in one atomic operation and then submit an authorization for `amount` to the PSP. If a concurrent request has already recorded the `paymentId`, the facilitator returns `card_payment_id_used`. If a concurrent request has already recorded the `cryptogram`, the facilitator returns `card_credential_invalid`.
+If all checks succeed, the facilitator MUST record the `paymentId` and any cryptogram as used in one atomic operation and then submit an authorization for `amount` to the PSP. If a concurrent request has already recorded the `paymentId`, the facilitator returns `card_payment_id_used`. If a concurrent request has already recorded the cryptogram, the facilitator returns `card_credential_invalid`.
 
 For `token-reference`, if the token provider rejects the token, the facilitator returns `card_credential_invalid`. The client can then start a new payment with a new token.
 
-The facilitator MUST pass `programReferences` to the PSP without modification. If `proofType` is `"cryptogram"`, the facilitator MUST submit the `pan` to the PSP as a network token.
+The facilitator MUST pass `programReferences` to the PSP without modification. If the plaintext contains a cryptogram, the facilitator MUST submit the `paymentToken` to the PSP as a network token.
 
 The facilitator MUST classify the transaction according to the rules of the card network. It MUST NOT infer from the use of x402, or from the presence of an agent, whether the cardholder or the merchant initiated the transaction. If the PSP supports an x402 indicator, the facilitator SHOULD set it.
 
@@ -436,7 +481,7 @@ If a capture or a void fails, the authorization remains in effect and the resour
 
 The facilitator MUST NOT authorize a `paymentId` more than once, even if the first authorization failed or the facilitator uses a different PSP. To retry after a decline, the client MUST start a new payment with a new `paymentId` and a new credential.
 
-The facilitator MUST retain each `paymentId`, and a keyed hash of each `cryptogram`, until both of the following conditions are true:
+The facilitator MUST retain each `paymentId`, and a keyed hash of each cryptogram, until both of the following conditions are true:
 
 - The authorization has failed or expired, or the resource server has captured or voided the payment.
 - The facilitator no longer accepts the credential, including during any clock skew that it allows.
@@ -517,11 +562,11 @@ The agent and the resource server handle an encrypted card or a restricted token
 
 ### 10.2. Protection of Card Data
 
-The wallet MUST NOT disclose plaintext card data to the agent or to the resource server. The facilitator MUST NOT disclose its private keys to the agent, to the wallet, or to the resource server.
+The wallet MUST NOT disclose plaintext card data to the agent or to the resource server, except for the optional members that [Section 6.2](#62-encrypted-card-payload) defines outside the JWE. These members are personal data. A wallet SHOULD include only the members that the payment needs, and an implementation SHOULD NOT write them to logs. The facilitator MUST NOT disclose its private keys to the agent, to the wallet, or to the resource server.
 
-HTTP servers and proxies often log header fields, and a header field can carry the payment payload. An implementation MUST NOT write the `encryptedCard` value or the `token` value to logs, traces, retry queues, or caches.
+HTTP servers and proxies often log header fields, and a header field can carry the payment payload. An implementation MUST NOT write the `encryptedPayload` value or the `token` value of a `token-reference` payload to logs, traces, retry queues, or caches.
 
-After the authorization, the facilitator MUST NOT retain the `cvv` or a JWE that contains it.
+After the authorization, the facilitator MUST NOT retain a card security code or a JWE that contains one.
 
 A payment does not convey consent to store a card. The facilitator MUST NOT use a card for another payment unless the cardholder has agreed to that use by other means.
 
@@ -573,6 +618,7 @@ This document specifies AES-256-GCM for content encryption and SHA-256 for `requ
 ### 11.2. Informative References
 
 - **\[CARD-CHARGE\]** Visa, ["Card Network Charge Intent for HTTP Payment Authentication"](https://paymentauth.org/draft-card-charge-00.html), Internet-Draft, draft-card-charge-00.
+- **\[EMV-SRC-API\]** EMVCo, ["EMV Secure Remote Commerce Specifications: API"](https://www.emvco.com/emv-technologies/secure-remote-commerce/), Version 1.6, October 2026.
 - **\[RFC7696\]** Housley, R., ["Guidelines for Cryptographic Algorithm Agility and Selecting Mandatory-to-Implement Algorithms"](https://www.rfc-editor.org/rfc/rfc7696), BCP 201, RFC 7696, November 2015.
 
 ## Appendix A. Use Cases
@@ -603,6 +649,7 @@ This appendix is informative.
 [CAIP-2]: https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-2.md
 [CARD-CHARGE]: https://paymentauth.org/draft-card-charge-00.html
 [EMV-3DS]: https://www.emvco.com/emv-technologies/3-d-secure/
+[EMV-SRC-API]: https://www.emvco.com/emv-technologies/secure-remote-commerce/
 [IANA-JOSE]: https://www.iana.org/assignments/jose/
 [ISO-4217]: https://www.iso.org/iso-4217-currency-codes.html
 [PAYMENT-ID]: ../../extensions/payment_identifier.md
