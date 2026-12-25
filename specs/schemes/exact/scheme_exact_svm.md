@@ -155,7 +155,7 @@ For a single-payee charge (no `extra.splits`), the transaction MUST result in:
 
 The payment MUST be:
 
-- **Sufficient** (at least the required amount; see §1.4 on overpayment)
+- **Sufficient** (at least the required amount; only Path 2 tolerates overpayment, see §1.4)
 - **Atomic** (no partial fulfillment)
 - **Unconditional** (not dependent on post-transaction behavior)
 
@@ -186,16 +186,16 @@ This ensures forward compatibility with wallet behavior, protocol evolution, and
 
 ### 1.4 Exactly One Matching Transfer (MUST)
 
-Across all top-level instructions and the full CPI trace, **exactly one** transfer MUST match the requirements (correct mint, correct destination ATA, amount `>=` required). A verifier:
+Across all top-level instructions and the full CPI trace, **exactly one** transfer MUST match the requirements (correct mint, correct destination ATA, and the amount rule below). A verifier:
 
 - MUST reject if zero matching transfers are found.
 - MUST reject if more than one matching transfer is found (ambiguous / potential double-payment).
 
 Path 2 verifies this using the CPI trace. Path 1 enforces the top-level transfer shape statically; when an operator configures extension tuples (§3.1.1), ensuring their CPI effects preserve this invariant is delegated to that operator's vetting, not checked by Path 1 simulation.
 
-A matching transfer MAY exceed `PaymentRequirements.amount` (overpayment is tolerated to accommodate smart wallets with internal fee rounding); it MUST NOT be less.
+A matching transfer MUST NOT be less than `PaymentRequirements.amount`. On Path 2 (§3.2) it MAY exceed that amount (overpayment is tolerated to accommodate smart wallets with internal fee rounding); on Path 1 (§3.1) it MUST equal it.
 
-When `extra.splits` is present, this rule applies **per payment leg**: exactly one matching transfer per leg, matched to a distinct instruction (§5.3). Only the primary leg tolerates overpayment; split legs MUST match their declared amount exactly.
+When `extra.splits` is present, this rule applies **per payment leg**: exactly one matching transfer per leg, matched to a distinct instruction (§5.3). Only the primary leg tolerates overpayment, and only on Path 2; split legs MUST match their declared amount exactly.
 
 ---
 
@@ -534,7 +534,7 @@ When `extra.splits` is present, the transaction MUST produce, atomically:
 
 Each required payment leg MUST be matched to a **distinct** transfer instruction. A single transfer MUST NOT satisfy more than one leg. This generalizes the exactly-one-matching-transfer rule (§1.4): the verifier requires exactly one matching transfer *per leg*, and MUST reject if any leg is unmatched (`split_leg_unmatched`) or if any `asset` transfer matches no declared leg (`split_unexpected_transfer`).
 
-Split legs MUST match their declared `amount` **exactly** (`==`). The primary leg retains the base overpayment tolerance (`≥ primary`, §1.4) to accommodate smart-wallet fee rounding; any excess accrues to `payTo` and never to a split recipient.
+Split legs MUST match their declared `amount` **exactly** (`==`). The primary leg follows §1.4: on Path 1 (§3.1) it MUST equal the primary remainder; on Path 2 (§3.2) it MAY exceed it (`≥ primary`) to accommodate smart-wallet fee rounding, and any excess accrues to `payTo` and never to a split recipient.
 
 ### 5.4 Recipient ATA Creation (MUST)
 
@@ -592,7 +592,7 @@ Malformed split schemas or field values without a more specific error code MUST 
 
 ### 5.6 Client Validation and Recipient Policy
 
-Clients MUST validate the split schema and amount semantics (§5.1–§5.2) before signing. Splits are carve-outs from the quoted top-level `amount`, not additional charges (§5.2). The existing primary-leg overpayment tolerance is unchanged (§5.3). The Sponsor funds transaction fees and authorized ATA creation (§5.4).
+Clients MUST validate the split schema and amount semantics (§5.1–§5.2) before signing. Splits are carve-outs from the quoted top-level `amount`, not additional charges (§5.2). Splits do not change the overpayment rule for the primary leg (§1.4, §5.3). The Sponsor funds transaction fees and authorized ATA creation (§5.4).
 
 Clients SHOULD accept valid split requirements without a separate split-specific approval step, as they do for the primary `payTo`. Applications MAY apply recipient, amount, or label policies to any payment, including split payments, through their existing before-payment hooks. Such a policy MUST be able to reject a payment before transaction construction and signing.
 
@@ -623,7 +623,7 @@ These extend the invariants of §4 when `extra.splits` is present.
 |---|---|---|
 | I8 | **No fund diversion** | Every `asset` transfer lands on an ATA derived from `payTo` or a declared split `payTo`; unexpected transfers rejected (§5.3, §5.5). |
 | I9 | **Authorized, per-transaction-bounded rent** | Fee payer funds ATA creation only when it advertises `ataCreationSponsored`, only for recipients explicitly marked `ataCreationRequired`, never for an existing ATA, and only in the account positions of §2.1.1; creation for owners outside the declared recipient set forbidden. Repeat creation after an owner closes its ATA is bounded by Sponsor policy (§5.4, §5.5). |
-| I10 | **Exact carve-outs** | Each split leg matches its declared amount exactly; only the primary leg tolerates overpayment (§5.3). |
+| I10 | **Exact carve-outs** | Each split leg matches its declared amount exactly; only the primary leg tolerates overpayment, and only on Path 2 (§5.3). |
 | I11 | **Policy visibility** | All split terms are available to application recipient policies before transaction construction and signing (§5.6). |
 | I12 | **Advertised capability** | Split count and ATA sponsorship are bounded by what the Sponsor advertises in `/supported`; absent advertisement means no support, and requirements exceeding it are rejected (§5.5). |
 
