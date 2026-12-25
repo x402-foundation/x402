@@ -11,8 +11,9 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { Api } from "@stellar/stellar-sdk/rpc";
+import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { STELLAR_TESTNET_CAIP2 } from "../../src/constants";
+import { STELLAR_PUBNET_CAIP2, STELLAR_TESTNET_CAIP2 } from "../../src/constants";
 import { ExactStellarScheme } from "../../src/exact/facilitator/scheme";
 import { createEd25519Signer } from "../../src/signer";
 import * as stellarUtils from "../../src/utils";
@@ -84,6 +85,14 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
     "eyJtZXRob2QiOiJ0cmFuc2ZlciIsInR4IjoiQUFBQUFnQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQURsM0lBQUFBQUFBQUFBUUFBQUFFQUFBQUFBQUFBQUFBQUFBQnBGcEdGQUFBQUFBQUFBQUVBQUFBQUFBQUFHQUFBQUFBQUFBQUJVRVhOWHNCeW1uYVAxYTBDVUZoUzMwOENqYzZERGxyRklnbTZTRWc3THdFQUFBQUlkSEpoYm5ObVpYSUFBQUFEQUFBQUVnQUFBQUFBQUFBQVF1NWtZOHprelNLS2hnSUpUMklwMnZMY2dqRUxNMXBnMVlpNDZDaXcxZDhBQUFBU0FBQUFBQUFBQUFDT1JISHdJVkxnYSt4dVl2ZzFacVJsNVFKVy82L2FaRlRLTGljbGFyNEZkd0FBQUFvQUFBQUFBQUFBQUFBQUFBQUFBQ2NRQUFBQUFRQUFBQUVBQUFBQUFBQUFBRUx1WkdQTTVNMGlpb1lDQ1U5aUtkcnkzSUl4Q3pOYVlOV0l1T2dvc05YZlh4amsrOHlZOGhnQUk4ck9BQUFBRUFBQUFBRUFBQUFCQUFBQUVRQUFBQUVBQUFBQ0FBQUFEd0FBQUFwd2RXSnNhV05mYTJWNUFBQUFBQUFOQUFBQUlFTHVaR1BNNU0waWlvWUNDVTlpS2RyeTNJSXhDek5hWU5XSXVPZ29zTlhmQUFBQUR3QUFBQWx6YVdkdVlYUjFjbVVBQUFBQUFBQU5BQUFBUUl2bjJjU3VLbFl5TU96T0pTWnkwc0VaN3dkN1QwYmdSQ0ZxZjg1M3VXQXFVcjE1ZUpycXNqVjROUVpTQW05WXNWbHZEcEUrSFRLc3pUQUVBaTJBRkFnQUFBQUFBQUFBQVZCRnpWN0FjcHAyajlXdEFsQllVdDlQQW8zT2d3NWF4U0lKdWtoSU95OEJBQUFBQ0hSeVlXNXpabVZ5QUFBQUF3QUFBQklBQUFBQUFBQUFBRUx1WkdQTTVNMGlpb1lDQ1U5aUtkcnkzSUl4Q3pOYVlOV0l1T2dvc05YZkFBQUFFZ0FBQUFBQUFBQUFqa1J4OENGUzRHdnNibUw0Tldha1plVUNWdit2Mm1SVXlpNG5KV3ErQlhjQUFBQUtBQUFBQUFBQUFBQUFBQUFBQUFBbkVBQUFBQUFBQUFBQkFBQUFBQUFBQUFJQUFBQUFBQUFBQUVMdVpHUE01TTBpaW9ZQ0NVOWlLZHJ5M0lJeEN6TmFZTldJdU9nb3NOWGZBQUFBQmdBQUFBRlFSYzFld0hLYWRvL1ZyUUpRV0ZMZlR3S056b01PV3NVaUNicElTRHN2QVFBQUFCUUFBQUFCQUFBQUF3QUFBQUVBQUFBQVF1NWtZOHprelNLS2hnSUpUMklwMnZMY2dqRUxNMXBnMVlpNDZDaXcxZDhBQUFBQlZWTkVRd0FBQUFCQ1BuMEY4dXl2dit3Wkt5RmFQeHZwYXUyNDJPY0NWS3ZqUVQ0Q0I5NVdzZ0FBQUFFQUFBQUFqa1J4OENGUzRHdnNibUw0Tldha1plVUNWdit2Mm1SVXlpNG5KV3ErQlhjQUFBQUJWVk5FUXdBQUFBQkNQbjBGOHV5dnYrd1pLeUZhUHh2cGF1MjQyT2NDVkt2alFUNENCOTVXc2dBQUFBWUFBQUFBQUFBQUFFTHVaR1BNNU0waWlvWUNDVTlpS2RyeTNJSXhDek5hWU5XSXVPZ29zTlhmQUFBQUZWOFk1UHZNbVBJWUFBQUFBQUFMNVRFQUFBRjRBQUFCTkFBQUFBQUFBNWNPQUFBQUFBPT0iLCJzaW11bGF0aW9uUmVzdWx0Ijp7ImF1dGgiOlsiQUFBQUFRQUFBQUFBQUFBQVF1NWtZOHprelNLS2hnSUpUMklwMnZMY2dqRUxNMXBnMVlpNDZDaXcxZDlmR09UN3pKanlHQUFBQUFBQUFBQUJBQUFBQUFBQUFBRlFSYzFld0hLYWRvL1ZyUUpRV0ZMZlR3S056b01PV3NVaUNicElTRHN2QVFBQUFBaDBjbUZ1YzJabGNnQUFBQU1BQUFBU0FBQUFBQUFBQUFCQzdtUmp6T1ROSW9xR0FnbFBZaW5hOHR5Q01Rc3pXbURWaUxqb0tMRFYzd0FBQUJJQUFBQUFBQUFBQUk1RWNmQWhVdUJyN0c1aStEVm1wR1hsQWxiL3I5cGtWTW91SnlWcXZnVjNBQUFBQ2dBQUFBQUFBQUFBQUFBQUFBQUFKeEFBQUFBQSJdLCJyZXR2YWwiOiJBQUFBQVE9PSJ9LCJzaW11bGF0aW9uVHJhbnNhY3Rpb25EYXRhIjoiQUFBQUFBQUFBQUlBQUFBQUFBQUFBRUx1WkdQTTVNMGlpb1lDQ1U5aUtkcnkzSUl4Q3pOYVlOV0l1T2dvc05YZkFBQUFCZ0FBQUFGUVJjMWV3SEthZG8vVnJRSlFXRkxmVHdLTnpvTU9Xc1VpQ2JwSVNEc3ZBUUFBQUJRQUFBQUJBQUFBQXdBQUFBRUFBQUFBUXU1a1k4emt6U0tLaGdJSlQySXAydkxjZ2pFTE0xcGcxWWk0NkNpdzFkOEFBQUFCVlZORVF3QUFBQUJDUG4wRjh1eXZ2K3daS3lGYVB4dnBhdTI0Mk9jQ1ZLdmpRVDRDQjk1V3NnQUFBQUVBQUFBQWprUng4Q0ZTNEd2c2JtTDROV2FrWmVVQ1Z2K3YybVJVeWk0bkpXcStCWGNBQUFBQlZWTkVRd0FBQUFCQ1BuMEY4dXl2dit3Wkt5RmFQeHZwYXUyNDJPY0NWS3ZqUVQ0Q0I5NVdzZ0FBQUFZQUFBQUFBQUFBQUVMdVpHUE01TTBpaW9ZQ0NVOWlLZHJ5M0lJeEN6TmFZTldJdU9nb3NOWGZBQUFBRlY4WTVQdk1tUElZQUFBQUFBQUw1VEVBQUFGNEFBQUJOQUFBQUFBQUE1Y08ifQ==";
   const { tx: mockTransactionXDR } = JSON.parse(
     Buffer.from(signedTxJson, "base64").toString("utf8"),
+  );
+  // The payer auth entry in the signed XDR expires at this ledger.
+  const MOCK_AUTH_EXPIRATION_LEDGER = Number(
+    (
+      TransactionBuilder.fromXdr(mockTransactionXDR, StellarNetworks.TESTNET).operations[0] as {
+        auth?: { credentials: { address?: { signatureExpirationLedger: number } } }[];
+      }
+    ).auth?.[0].credentials.address?.signatureExpirationLedger,
   );
 
   beforeAll(async () => {
@@ -276,7 +285,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       });
     });
 
-    it("should return error when transaction confirmation times out", async () => {
+    it("should report settlement_pending when confirmation polling times out", async () => {
       vi.mocked(mockServer.sendTransaction).mockResolvedValue({
         status: "PENDING",
         hash: "test-tx-hash-123",
@@ -292,11 +301,86 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
 
       expect(result).toEqual({
         success: false,
+        errorReason: "settlement_pending",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "test-tx-hash-123",
+      });
+    });
+
+    it("should report settlement_pending when every poll attempt errors until the budget runs out", async () => {
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-456",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockRejectedValue(new Error("RPC unavailable"));
+
+      const result = await facilitator.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settlement_pending",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "test-tx-hash-456",
+      });
+    });
+
+    it("should report a terminal failure when NOT_FOUND outlives the auth entry's expiration ledger", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: typeof scheme.verify },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-123",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER + 1,
+      } as Api.GetTransactionResponse);
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 5,
+      });
+
+      expect(result).toEqual({
+        success: false,
         errorReason: "settle_exact_stellar_transaction_failed",
         payer: CLIENT_PUBLIC,
         network: STELLAR_TESTNET_CAIP2,
         transaction: "test-tx-hash-123",
       });
+      // Expiry is conclusive: no further polls, and nothing kept for a retry.
+      expect(mockServer.getTransaction).toHaveBeenCalledTimes(1);
+      expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should keep polling while the ledger is still within the auth entry's expiration", async () => {
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-123",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER,
+      } as Api.GetTransactionResponse);
+
+      const result = await facilitator.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result.errorReason).toBe("settlement_pending");
     });
 
     it("should handle unexpected errors during account fetch", async () => {
@@ -449,6 +533,212 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         FACILITATOR_PUBLIC_1,
         FACILITATOR_PUBLIC_2,
       ]);
+    });
+  });
+  describe("pending settlement reconciliation", () => {
+    /**
+     * Runs a settle whose confirmation poll runs out of attempts, so the
+     * broadcast hash is recorded as pending.
+     *
+     * @param scheme - Facilitator under test
+     * @param hash - Hash the mocked sendTransaction reports
+     * @returns The pending settle response
+     */
+    async function settlePending(scheme: ExactStellarScheme, hash = "first-tx-hash") {
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash,
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+      } as Api.GetTransactionResponse);
+      return scheme.settle(validPayload, { ...validRequirements, maxTimeoutSeconds: 1 });
+    }
+
+    it("should broadcast once and reconcile to success when a retried settle finds a pending record", async () => {
+      const result1 = await settlePending(facilitator);
+      expect(result1.errorReason).toBe("settlement_pending");
+      expect(result1.transaction).toBe("first-tx-hash");
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      const accountsAfterFirst = vi.mocked(mockServer.getAccount).mock.calls.length;
+
+      // The retry: the transaction the first attempt broadcast has now succeeded.
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "SUCCESS",
+      } as Api.GetTransactionResponse);
+
+      const result2 = await facilitator.settle(validPayload, validRequirements);
+
+      expect(result2).toEqual({
+        success: true,
+        transaction: "first-tx-hash",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+      });
+      // No second broadcast and no second verification: the cached hash is polled.
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(mockServer.getAccount).mock.calls.length).toBe(accountsAfterFirst);
+      expect(mockServer.getTransaction).toHaveBeenLastCalledWith("first-tx-hash");
+
+      // The record is released once reconciled, so a later settle takes the normal path.
+      const result3 = await facilitator.settle(validPayload, validRequirements);
+      expect(result3.success).toBe(true);
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(mockServer.getAccount).mock.calls.length).toBe(accountsAfterFirst + 1);
+    });
+
+    it("should report a terminal failure for the cached hash when the ledger recorded it as FAILED", async () => {
+      await settlePending(facilitator);
+      const accountsAfterFirst = vi.mocked(mockServer.getAccount).mock.calls.length;
+
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "FAILED",
+      } as Api.GetTransactionResponse);
+
+      const result = await facilitator.settle(validPayload, validRequirements);
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "first-tx-hash",
+      });
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(mockServer.getAccount).mock.calls.length).toBe(accountsAfterFirst);
+    });
+
+    it("should stay pending and keep the record when the cached hash is still unconfirmed", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: typeof scheme.verify },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      const accountsAfterFirst = vi.mocked(mockServer.getAccount).mock.calls.length;
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settlement_pending",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "first-tx-hash",
+      });
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(mockServer.getAccount).mock.calls.length).toBe(accountsAfterFirst);
+    });
+
+    it("should report a terminal failure when the pending record cannot be persisted", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      vi.spyOn(store, "set").mockRejectedValue(new Error("store unavailable"));
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: typeof scheme.verify },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      const result = await settlePending(scheme);
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        errorMessage: "settlement_pending, but failed to persist for retry: store unavailable",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "first-tx-hash",
+      });
+      expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should not take the fast path when the requirements network differs from the payload", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      const verifySpy = vi.spyOn(scheme as unknown as { _verify: typeof scheme.verify }, "_verify");
+      verifySpy.mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+      verifySpy.mockRestore();
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        network: STELLAR_PUBNET_CAIP2,
+      });
+
+      expect(result.errorReason).toBe("network_mismatch");
+      expect(result.network).toBe(validPayload.accepted.network);
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+    });
+
+    it("should fail a reconciled settle when NOT_FOUND outlives the auth entry's expiration", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: typeof scheme.verify },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER + 1,
+      } as Api.GetTransactionResponse);
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 5,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "first-tx-hash",
+      });
+      expect(mockServer.getTransaction).toHaveBeenCalledTimes(2);
+      expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should verify and broadcast normally when no pending record exists", async () => {
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "fresh-tx-hash",
+      } as Api.SendTransactionResponse);
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "SUCCESS",
+      } as Api.GetTransactionResponse);
+
+      const result = await facilitator.settle(validPayload, validRequirements);
+
+      expect(result).toEqual({
+        success: true,
+        transaction: "fresh-tx-hash",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+      });
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockServer.getAccount).toHaveBeenCalledTimes(1);
     });
   });
 });
