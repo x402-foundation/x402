@@ -9,6 +9,7 @@ import {
   SETTLEMENT_TTL_MS,
   SettlementCache,
   XRPL_DEVNET,
+  XRPL_MAINNET,
   XRPL_TESTNET,
   compareDecimalStrings,
   createTickets,
@@ -17,7 +18,11 @@ import {
   resolveAssetTransferMethod,
   simulateSignedTransaction,
 } from "../../src";
-import { RLUSD_CURRENCY, RLUSD_TESTNET_ISSUER } from "../../src/defaultAssets";
+import {
+  RLUSD_CURRENCY,
+  RLUSD_MAINNET_ISSUER,
+  RLUSD_TESTNET_ISSUER,
+} from "../../src/defaultAssets";
 import { x402Client, type SpendControls } from "@x402/core/client";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import type { Client, Payment, Transaction } from "xrpl";
@@ -878,17 +883,117 @@ describe("ExactXrplScheme client", () => {
     expect(clientFactory).not.toHaveBeenCalled();
   });
 
-  it("rejects requirements without areFeesSponsored=false", async () => {
+  it.each([true, null, "false"])(
+    "rejects requirements with areFeesSponsored=%j",
+    async areFeesSponsored => {
+      const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
+        preparePaymentTransaction: preparePaymentForTest,
+      });
+
+      await expect(
+        client.createPaymentPayload(2, {
+          ...baseXrpRequirements,
+          extra: { invoiceId, areFeesSponsored },
+        }),
+      ).rejects.toThrow("areFeesSponsored");
+    },
+  );
+
+  it("pays requirements that omit areFeesSponsored and set invoiceId and sourceTag", async () => {
+    const client = new x402Client().register(
+      XRPL_MAINNET,
+      new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
+        preparePaymentTransaction: preparePaymentForTest,
+      }),
+    );
+    const requirements: PaymentRequirements = {
+      scheme: "exact",
+      network: XRPL_MAINNET,
+      asset: RLUSD_CURRENCY,
+      amount: "0.01",
+      payTo,
+      maxTimeoutSeconds: 300,
+      extra: { issuer: RLUSD_MAINNET_ISSUER, invoiceId, sourceTag: 804681468 },
+    };
+    const advertised = structuredClone(requirements);
+
+    const result = await client.createPaymentPayload({ x402Version: 2, accepts: [requirements] });
+    const decoded = decode(String(result.payload.signedTxBlob)) as Payment;
+
+    expect(result.accepted).toEqual(advertised);
+    expect(result.payload.invoiceId).toBe(invoiceId);
+    expect(decoded.InvoiceID).toBe(invoiceIdToInvoiceIdField(invoiceId));
+    expect(decoded.SourceTag).toBe(804681468);
+    expect(decoded.Destination).toBe(payTo);
+    expect(decoded.Amount).toEqual({
+      currency: RLUSD_CURRENCY,
+      issuer: RLUSD_MAINNET_ISSUER,
+      value: "0.01",
+    });
+  });
+
+  it("omits invoiceId and SourceTag when the requirements do not set them", async () => {
     const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
       preparePaymentTransaction: preparePaymentForTest,
+    });
+
+    const result = await client.createPaymentPayload(2, {
+      ...baseXrpRequirements,
+      extra: { areFeesSponsored: false },
+    });
+    const decoded = decode(String(result.payload.signedTxBlob)) as Payment;
+
+    expect(Object.keys(result.payload)).toEqual(["signedTxBlob"]);
+    expect(decoded).not.toHaveProperty("InvoiceID");
+    expect(decoded).not.toHaveProperty("SourceTag");
+  });
+
+  it.each([0, 4294967295])("signs the boundary source tag %s", async sourceTag => {
+    const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
+      preparePaymentTransaction: preparePaymentForTest,
+    });
+
+    const result = await client.createPaymentPayload(2, {
+      ...baseXrpRequirements,
+      extra: { ...baseXrpRequirements.extra, sourceTag },
+    });
+
+    expect(decode(String(result.payload.signedTxBlob)).SourceTag).toBe(sourceTag);
+  });
+
+  it.each([-1, 1.5, 4294967296, "12345"])(
+    "rejects malformed source tag requirements: %j",
+    async sourceTag => {
+      const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
+        preparePaymentTransaction: preparePaymentForTest,
+      });
+
+      await expect(
+        client.createPaymentPayload(2, {
+          ...baseXrpRequirements,
+          extra: { ...baseXrpRequirements.extra, sourceTag },
+        }),
+      ).rejects.toThrow("extra.sourceTag to be a 32-bit unsigned integer");
+    },
+  );
+
+  it.each([
+    ["remove", undefined],
+    ["replace", 54321],
+  ])("rejects custom preparers that %s the required SourceTag", async (_label, SourceTag) => {
+    const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
+      preparePaymentTransaction: async transaction => ({
+        ...(await preparePaymentForTest(transaction)),
+        SourceTag,
+      }),
     });
 
     await expect(
       client.createPaymentPayload(2, {
         ...baseXrpRequirements,
-        extra: { invoiceId },
+        extra: { ...baseXrpRequirements.extra, sourceTag: 12345 },
       }),
-    ).rejects.toThrow("areFeesSponsored");
+    ).rejects.toThrow("must keep the SourceTag");
   });
 
   it("rejects unsupported asset transfer methods", async () => {

@@ -25,6 +25,10 @@ export type ExactXrplPayload = {
    * Hex-encoded signed XRPL transaction blob.
    */
   signedTxBlob: string;
+  /**
+   * Verbatim `extra.invoiceId` from the requirements, when provided.
+   */
+  invoiceId?: string;
 };
 
 /**
@@ -48,6 +52,10 @@ export type XrplPaymentRequirementsExtra = {
    * Optional destination tag required by the receiver.
    */
   destinationTag?: number;
+  /**
+   * Optional source tag the signed transaction must carry.
+   */
+  sourceTag?: number;
   /**
    * Required IOU issuer address for issued-currency payments.
    */
