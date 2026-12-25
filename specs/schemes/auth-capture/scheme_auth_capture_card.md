@@ -398,7 +398,7 @@ To process a capture request or a void request, the facilitator MUST ensure the 
 4. For a capture, `amount` is greater than zero and does not exceed the authorized amount. Otherwise, the facilitator returns `card_invalid_capture_amount`.
 5. For a capture, the `captureDeadline` has not passed and the authorization has not expired. Otherwise, the facilitator returns `card_authorization_expired`.
 
-If all checks succeed, the facilitator MUST record the capture or the void in one atomic operation and then submit it to the PSP. If a concurrent request has already recorded a capture or a void, the facilitator returns `card_payment_closed`. If the PSP rejects the capture or the void, the facilitator removes the record. If the outcome is unknown, the facilitator keeps the record until it determines the outcome.
+If all checks succeed, the facilitator MUST record the capture or the void in one atomic operation and then submit it to the PSP. If a concurrent request has already recorded a capture or a void, the facilitator returns `card_payment_closed`. If the PSP rejects the capture or the void, or if the facilitator knows that the PSP has not received it, the facilitator removes the record. If the outcome is unknown, the facilitator keeps the record until it determines the outcome.
 
 If a void request refers to a pending authorization, the facilitator MUST ask the PSP for the outcome of that authorization before it records the void. If the authorization succeeded, the facilitator voids it. If the authorization failed, the facilitator returns `card_payment_not_found`. If the outcome is still unknown, the facilitator returns `settlement_pending`.
 
