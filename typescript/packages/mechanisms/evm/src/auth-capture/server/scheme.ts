@@ -215,6 +215,7 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
    * requirements, resolve relative deadline offsets into absolute deadlines,
    * write the resolved `paymentFlow` / `captureMode`, and fail-fast on
    * misconfiguration.
+   * Converts a dotted default-asset amount to atomic units.
    *
    * @param requirements - The merchant-authored payment requirements.
    * @param supportedKind - The facilitator's advertised support entry.

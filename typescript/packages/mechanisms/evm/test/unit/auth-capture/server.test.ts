@@ -385,7 +385,7 @@ describe("AuthCaptureEvmScheme", () => {
         network: "eip155:84532" as const,
       };
       const result = await scheme.enhancePaymentRequirements(
-        { ...baseRequirements, asset: BASE_SEPOLIA_USDC, amount: "0.01" },
+        { ...baseRequirements, amount: "0.01" },
         supportedKind,
         [],
       );

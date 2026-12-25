@@ -477,7 +477,8 @@ export class BatchSettlementEvmScheme implements SchemeNetworkServer {
 
   /**
    * Injects batched-specific fields into the payment requirements returned to
-   * the client (receiverAuthorizer, withdrawDelay). Asset metadata (name,
+   * the client (receiverAuthorizer, withdrawDelay) and converts a dotted
+   * default-asset amount to atomic units. Asset metadata (name,
    * version, assetTransferMethod) is left untouched — it is already set by
    * `parsePrice` or supplied explicitly by the caller, and is not re-derived
    * from the default-asset registry here so unlisted networks keep working.
