@@ -17,6 +17,7 @@ Packages that **read or write** the `extensions` property on x402 payloads (`Pay
 | [PEAC Protocol](https://x402.peacprotocol.org) | Verifiable receipts for x402 payments | TypeScript | [GitHub](https://github.com/peacprotocol/peac) · [npm](https://www.npmjs.com/package/@peac/adapter-x402) |
 | [x402aff](https://github.com/MiroShark/x402aff) | Affiliate builder-code revenue splits | Python, TypeScript | [GitHub](https://github.com/MiroShark/x402aff) · [PyPI](https://pypi.org/project/x402aff/) · [npm](https://www.npmjs.com/package/x402aff) |
 | [x402r](https://x402r.org) | Non-custodial refund and arbitration protocol | TypeScript | [GitHub](https://github.com/BackTrackCo/x402r-sdk) · [npm](https://www.npmjs.com/package/@x402r/sdk) |
+| [QEDFY](https://qedfy.com) | Pre-execution mathematical solvency verification (`ALLOW`/`BLOCK`) before autonomous treasury outflows, emitting `payment-identifier` on `x402 v2` payloads and offline-verifiable 332-byte Ed25519 receipts (`M4CALL01`) from Intel TDX | TypeScript, Python | [GitHub](https://github.com/qedfy/qedfy-guard) · [JSR](https://jsr.io/@qedfy/guard) · [PyPI](https://pypi.org/project/qedfy-mcp/) |
 
 ## Third-party utilities
 
