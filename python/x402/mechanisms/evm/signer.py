@@ -1,5 +1,6 @@
 """EVM signer protocol definitions."""
 
+import logging
 from typing import Any, Protocol, runtime_checkable
 
 from .types import TransactionReceipt, TypedDataDomain, TypedDataField
@@ -180,6 +181,55 @@ class FacilitatorEvmSigner(Protocol):
         ...
 
 
+class FacilitatorEvmSignerWithGasReads(Protocol):
+    """Optional reads that tell a relayer gas shortfall apart from other broadcast failures.
+
+    A facilitator signer that also has these three methods lets exact EIP-3009
+    settlement report the facilitator's insufficient native balance after an
+    ambiguous broadcast failure. Without them, only the node's explicit
+    "insufficient funds for gas" message is reported that way.
+
+    The check runs only when ``get_addresses()`` returns exactly one address.
+    With several, the address that sent the failed broadcast is unknown and
+    the check is skipped.
+
+    A signer that sends with a fixed gas limit can expose it as an int
+    ``gas_limit`` attribute, as ``FacilitatorWeb3Signer`` does. The check then
+    compares the balance with the larger of the estimate and that limit.
+    """
+
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run ``eth_estimateGas`` for ``data`` sent from one address to another.
+
+        Must set no gas price and no fee cap. With one, the node limits the gas
+        it tries to what the sender's balance pays for, which hides the
+        shortfall this estimate is meant to show.
+
+        Args:
+            from_address: Sender of the call.
+            to: Contract address.
+            data: Encoded calldata.
+
+        Returns:
+            Estimated gas.
+        """
+        ...
+
+    def get_native_balance(self, address: str) -> int:
+        """Get the native balance of an address, in wei."""
+        ...
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Get the fees the signer attaches to the next settlement transaction.
+
+        A gas shortfall is priced at ``maxFeePerGas``.
+
+        Returns:
+            Tuple of (maxFeePerGas, maxPriorityFeePerGas) in wei.
+        """
+        ...
+
+
 @runtime_checkable
 class ClientEvmSignerWithReadContract(Protocol):
     """Extension of ClientEvmSigner that adds on-chain read capability.
@@ -234,3 +284,24 @@ class ClientEvmSignerWithSignTransaction(Protocol):
     def get_transaction_count(self, address: str) -> int:
         """Get the pending nonce for an address."""
         ...
+
+
+_logger = logging.getLogger(__name__)
+_warned_sponsoring_networks: set[str] = set()
+
+
+def warn_cannot_read_for_sponsoring(network: str) -> None:
+    if network in _warned_sponsoring_networks:
+        return
+    _warned_sponsoring_networks.add(network)
+    _logger.warning(
+        "[x402] gas sponsoring is advertised for %s but the client cannot read the chain, "
+        "so the sponsored permit/approval will not be signed and a wallet with no Permit2 "
+        "allowance is rejected with permit2_allowance_required. Use a signer with "
+        "read_contract, for example EthAccountSignerWithRPC(account, rpc_url=...).",
+        network,
+    )
+
+
+def _reset_sponsoring_warnings() -> None:
+    _warned_sponsoring_networks.clear()

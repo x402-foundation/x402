@@ -9,9 +9,12 @@ import {
   FacilitatorClient,
   FacilitatorResponseError,
   getFacilitatorResponseError,
+  prepareHttpServer,
   SETTLEMENT_OVERRIDES_HEADER,
   SettlementOverrides,
+  VerifiedPayment,
   checkIfBazaarNeeded,
+  registerBazaar,
   PaymentCancellationDispatcher,
   CompletedSettlement,
   withPrivateCacheControl,
@@ -36,13 +39,17 @@ export function setSettlementOverrides(reply: FastifyReply, overrides: Settlemen
   reply.header(SETTLEMENT_OVERRIDES_HEADER, JSON.stringify(overrides));
 }
 
+type ReplyHeaderSnapshot = ReturnType<FastifyReply["getHeaders"]>;
+
 interface X402PaymentContext {
   cancellationDispatcher: PaymentCancellationDispatcher;
   beforeHandlerSettlement?: CompletedSettlement;
   paymentPayload: PaymentPayload;
   paymentRequirements: PaymentRequirements;
+  payer?: string;
   declaredExtensions?: Record<string, unknown>;
   requestContext: HTTPRequestContext;
+  preHandlerHeaders: ReplyHeaderSnapshot;
 }
 
 interface BufferedWriteHead {
@@ -190,6 +197,7 @@ function guardReplyRaw(reply: FastifyReply): RawGuard {
       const data =
         typeof args[0] === "function" ? undefined : (args[0] as string | Buffer | undefined);
       guard.buffer.push({ method: "end", data });
+      reply.send();
       return this;
     }
     return Reflect.apply(origEnd, this, args) as ServerResponse;
@@ -226,6 +234,52 @@ function sendFacilitatorError(reply: FastifyReply, error: FacilitatorResponseErr
 function sendInternalError(reply: FastifyReply, error: unknown): void {
   console.error(error);
   reply.status(500).send({ error: "Internal Server Error" });
+}
+
+/**
+ * Reset response headers to a snapshot, dropping headers the route handler set.
+ *
+ * @param reply - The Fastify reply to reset
+ * @param headers - Headers captured before the route handler ran
+ */
+function resetHeaders(reply: FastifyReply, headers: ReplyHeaderSnapshot): void {
+  for (const name of Object.keys(reply.getHeaders())) {
+    reply.removeHeader(name);
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (value !== undefined) {
+      reply.header(name, value);
+    }
+  }
+}
+
+/**
+ * Decode percent-escapes in a request path.
+ *
+ * @param path - Request path
+ * @returns Decoded path, or the original if decoding fails
+ */
+function decodedRoutePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Get the payment the middleware verified for this request.
+ *
+ * @param request - Fastify request passed to the route handler
+ * @returns The verified payment, or undefined if the request did not carry a verified payment
+ */
+export function getVerifiedPayment(request: FastifyRequest): VerifiedPayment | undefined {
+  const context = request.x402Context;
+  if (!context) {
+    return undefined;
+  }
+  const { paymentPayload, paymentRequirements, payer } = context;
+  return { paymentPayload, paymentRequirements, payer };
 }
 
 /**
@@ -274,67 +328,33 @@ export function paymentMiddlewareFromHTTPServer(
   paywall?: PaywallProvider,
   syncFacilitatorOnStart: boolean = true,
 ): void {
-  if (paywall) {
-    httpServer.registerPaywallProvider(paywall);
-  }
-
   app.decorateRequest("x402Context", undefined);
   app.decorateRequest("x402RawGuard", undefined);
 
-  let initPromise: Promise<void> | null = syncFacilitatorOnStart ? httpServer.initialize() : null;
-  // Attach a no-op rejection handler so an early failure (e.g. a facilitator
-  // request timeout) cannot become an unhandled rejection before the first
-  // protected request awaits initPromise. The original promise is kept, so that
-  // request still observes the failure and triggers the retry path.
-  void initPromise?.catch(() => {});
-  let isInitialized = false;
+  const { init: initializeHttpServer } = prepareHttpServer(
+    httpServer,
+    paywall,
+    syncFacilitatorOnStart,
+  );
 
-  /**
-   * Ensures facilitator initialization succeeds once, while allowing retries after failures.
-   */
-  async function initializeHttpServer(): Promise<void> {
-    if (!syncFacilitatorOnStart || isInitialized) {
-      return;
-    }
-
-    if (!initPromise) {
-      initPromise = httpServer.initialize();
-    }
-
-    try {
-      await initPromise;
-      isInitialized = true;
-    } catch (error) {
-      initPromise = null;
-      throw error;
-    }
-  }
-
-  let bazaarPromise: Promise<void> | null = null;
-  if (checkIfBazaarNeeded(httpServer.routes)) {
-    if (!httpServer.server.hasExtension("bazaar")) {
-      bazaarPromise = import("@x402/extensions/bazaar").then(
-        ({ bazaarResourceServerExtension }) => {
-          httpServer.server.registerExtension(bazaarResourceServerExtension);
-        },
-      );
-    }
-    bazaarPromise = (bazaarPromise ?? Promise.resolve())
-      .then(() => import("@x402/extensions/bazaar"))
-      .then(({ validateBazaarRouteExtensions }) => {
-        validateBazaarRouteExtensions(httpServer.routes);
-      })
-      .catch(err => {
-        console.error("Failed to load bazaar extension:", err);
-      });
-  }
+  let bazaarPromise = checkIfBazaarNeeded(httpServer.routes)
+    ? registerBazaar(httpServer, () => import("@x402/extensions/bazaar"))
+    : null;
 
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
+    // find-my-way 9.5-9.8 and 9.9+ (both allowed by fastify ^5) resolve absolute-form and other
+    // non-origin-form request-targets to different paths, so the gate cannot mirror the router.
+    // Reject them before route matching instead.
+    if (request.url.charCodeAt(0) !== 47 /* "/" */) {
+      return reply.status(400).send({ error: "Bad Request" });
+    }
+
     const path = request.url.split("?")[0];
     const adapter = new FastifyAdapter(request);
     const context: HTTPRequestContext = {
       adapter,
       path,
+      decodedPath: decodedRoutePath(path),
       method: request.method,
       paymentHeader:
         (request.headers["payment-signature"] as string | undefined) ||
@@ -345,7 +365,7 @@ export function paymentMiddlewareFromHTTPServer(
       return;
     }
 
-    if (syncFacilitatorOnStart && !isInitialized) {
+    if (syncFacilitatorOnStart) {
       try {
         await initializeHttpServer();
       } catch (error) {
@@ -389,13 +409,21 @@ export function paymentMiddlewareFromHTTPServer(
       }
 
       case "payment-verified": {
+        const preHandlerHeaders = { ...reply.getHeaders() };
+        for (const [name, value] of Object.entries(preHandlerHeaders)) {
+          if (Array.isArray(value)) {
+            preHandlerHeaders[name] = value.slice();
+          }
+        }
         request.x402Context = {
           cancellationDispatcher: result.cancellationDispatcher,
           beforeHandlerSettlement: result.beforeHandlerSettlement,
           paymentPayload: result.paymentPayload,
           paymentRequirements: result.paymentRequirements,
+          payer: result.payer,
           declaredExtensions: result.declaredExtensions,
           requestContext: context,
+          preHandlerHeaders,
         };
         request.x402RawGuard = guardReplyRaw(reply);
         return;
@@ -439,6 +467,8 @@ export function paymentMiddlewareFromHTTPServer(
       if (bodyChunks.length > 0) {
         effectivePayload = Buffer.concat(bodyChunks);
       }
+      // Error responses can re-enter onSend; do not replay the original response.
+      rawGuard.buffer.length = 0;
     }
 
     if (reply.statusCode >= 400) {
@@ -483,6 +513,7 @@ export function paymentMiddlewareFromHTTPServer(
       );
 
       if (!settleResult.success) {
+        resetHeaders(reply, x402Context.preHandlerHeaders);
         const { response } = settleResult;
         reply.removeHeader(SETTLEMENT_OVERRIDES_HEADER);
         for (const [key, value] of Object.entries(response.headers)) {
@@ -510,6 +541,7 @@ export function paymentMiddlewareFromHTTPServer(
       reply.removeHeader(SETTLEMENT_OVERRIDES_HEADER);
       return effectivePayload;
     } catch (error) {
+      resetHeaders(reply, x402Context.preHandlerHeaders);
       if (error instanceof FacilitatorResponseError) {
         reply.removeHeader(SETTLEMENT_OVERRIDES_HEADER);
         reply.status(502);
@@ -630,7 +662,7 @@ export type {
   SchemeNetworkServer,
 } from "@x402/core/types";
 
-export type { PaywallProvider, PaywallConfig } from "@x402/core/server";
+export type { PaywallProvider, PaywallConfig, VerifiedPayment } from "@x402/core/server";
 
 export { RouteConfigurationError, SETTLEMENT_OVERRIDES_HEADER } from "@x402/core/server";
 

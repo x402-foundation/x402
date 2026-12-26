@@ -62,12 +62,13 @@ func main() {
 			// return &x402.BeforeHookResult{Abort: true, Reason: "Custom validation failed"}, nil
 			return nil, nil
 		}).
-		// Hook 2: After Verify - Called after successful payment verification
-		OnAfterVerify(func(ctx x402.VerifyResultContext) error {
+		// Hook 2: After Verify - Called after verification returns a result (valid or not)
+		// Can abort by returning &AfterVerifyResult{Abort: true, Reason: "..."}
+		OnAfterVerify(func(ctx x402.VerifyResultContext) (*x402.AfterVerifyResult, error) {
 			fmt.Printf("🟢 After verify hook - IsValid: %v\n", ctx.Result.IsValid)
-			return nil
+			return nil, nil
 		}).
-		// Hook 3: Verify Failure - Called when payment verification fails
+		// Hook 3: Verify Failure - Called when payment verification returns an error
 		// Can recover from failure by returning &VerifyFailureHookResult{Recovered: true, Result: ...}
 		OnVerifyFailure(func(ctx x402.VerifyFailureContext) (*x402.VerifyFailureHookResult, error) {
 			fmt.Printf("🔴 Verify failure hook - Error: %v\n", ctx.Error)

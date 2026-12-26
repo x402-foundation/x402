@@ -178,6 +178,10 @@ func buildValidRequirements() types.PaymentRequirements {
 
 func TestVerifyUptoPermit2_AssetIsEOA(t *testing.T) {
 	// When GetCode for the asset returns empty bytes, verify must reject with asset_not_deployed_contract.
+	// Other tests share testTokenAddr but model it as deployed, and positive asset checks are cached
+	// process-wide, so drop those entries to force a real GetCode here.
+	evm.ResetAssetContractCache()
+
 	signer := newMockSigner()
 	signer.getCodeByAddress = map[string][]byte{
 		strings.ToLower(testTokenAddr): {}, // token = EOA
@@ -189,6 +193,8 @@ func TestVerifyUptoPermit2_AssetIsEOA(t *testing.T) {
 
 func TestVerifyUptoPermit2_AssetGetCodeRPCError(t *testing.T) {
 	// An RPC error on GetCode must propagate as an internal error, not a 400.
+	evm.ResetAssetContractCache()
+
 	signer := newMockSigner()
 	signer.getCodeError = fmt.Errorf("rpc: connection refused")
 	p := buildValidUptoPayload(testFacilitatorAddr)
@@ -947,6 +953,14 @@ func TestValidateEip2612PermitForPayment_ExpiredDeadline(t *testing.T) {
 	info.Deadline = "1000000000" // 2001
 	if got := validateEip2612PermitForPayment(info, testPayerAddr, testTokenAddr); got != "eip2612_deadline_expired" {
 		t.Errorf("expected eip2612_deadline_expired, got: %s", got)
+	}
+}
+
+func TestValidateEip2612PermitForPayment_MaxDeadline(t *testing.T) {
+	info := makeValidEip2612Info(testPayerAddr, testTokenAddr)
+	info.Deadline = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+	if got := validateEip2612PermitForPayment(info, testPayerAddr, testTokenAddr); got != "" {
+		t.Errorf("expected valid, got: %s", got)
 	}
 }
 

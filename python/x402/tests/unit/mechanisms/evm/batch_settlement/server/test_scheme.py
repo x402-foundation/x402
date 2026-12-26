@@ -25,6 +25,7 @@ except ImportError:
 
 
 RECEIVER = "0x3333333333333333333333333333333333333333"
+CANON_ID = "0x" + "ab" * 32
 USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 USDC_BASE_SEPOLIA = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 AUTHORIZER_ADDR = "0x4444444444444444444444444444444444444444"
@@ -81,6 +82,13 @@ class TestConstruction:
         assert s.get_receiver_authorizer_signer() is None
         assert isinstance(s.get_storage(), InMemoryChannelStorage)
         assert s.scheme == SCHEME_BATCH_SETTLEMENT
+        assert s.get_enforce_min_deposit() is False
+
+    def test_allows_enforce_min_deposit_to_be_enabled(self):
+        s = BatchSettlementEvmScheme(
+            RECEIVER, BatchSettlementEvmSchemeServerConfig(enforce_min_deposit=True)
+        )
+        assert s.get_enforce_min_deposit() is True
 
     def test_overrides_applied(self):
         storage = InMemoryChannelStorage()
@@ -194,6 +202,7 @@ class TestEnhancePaymentRequirements:
         out = s.enhance_payment_requirements(self._req(), self._kind(), [])
         assert out.extra["receiverAuthorizer"] == AUTHORIZER_ADDR
         assert out.extra["withdrawDelay"] == 1800
+        assert out.extra["minDeposit"] == "10000"
 
     def test_falls_back_to_facilitator_authorizer(self):
         s = BatchSettlementEvmScheme(RECEIVER)
@@ -245,15 +254,73 @@ class TestEnhancePaymentRequirements:
         with pytest.raises(ValueError, match="receiverAuthorizer"):
             s.enhance_payment_requirements(self._req(), kind, [])
 
+    def test_defaults_extra_min_deposit_to_10x_amount(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        enhanced = s.enhance_payment_requirements(
+            self._req(amount="2500"),
+            self._kind(extra={"receiverAuthorizer": AUTHORIZER_ADDR}),
+            [],
+        )
+        assert enhanced.extra["minDeposit"] == "25000"
+
+    def test_converts_route_extra_min_deposit_money_on_default_assets(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        enhanced = s.enhance_payment_requirements(
+            self._req(
+                amount="1000",
+                extra={"receiverAuthorizer": AUTHORIZER_ADDR, "minDeposit": "$1"},
+            ),
+            self._kind(extra={"receiverAuthorizer": AUTHORIZER_ADDR}),
+            [],
+        )
+        assert enhanced.extra["minDeposit"] == "1000000"
+
+    def test_uses_request_amount_when_it_exceeds_route_extra_min_deposit_money(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        enhanced = s.enhance_payment_requirements(
+            self._req(
+                amount="2000000",
+                extra={"receiverAuthorizer": AUTHORIZER_ADDR, "minDeposit": "$1"},
+            ),
+            self._kind(extra={"receiverAuthorizer": AUTHORIZER_ADDR}),
+            [],
+        )
+        assert enhanced.extra["minDeposit"] == "2000000"
+
+    def test_accepts_route_extra_min_deposit_atomic_strings_for_any_asset(self):
+        custom_asset = "0x00000000000000000000000000000000000000aa"
+        s = BatchSettlementEvmScheme(RECEIVER)
+        enhanced = s.enhance_payment_requirements(
+            self._req(
+                amount="1000",
+                asset=custom_asset,
+                extra={"receiverAuthorizer": AUTHORIZER_ADDR, "minDeposit": "5000000"},
+            ),
+            self._kind(extra={"receiverAuthorizer": AUTHORIZER_ADDR}),
+            [],
+        )
+        assert enhanced.extra["minDeposit"] == "5000000"
+
+    def test_rejects_route_extra_min_deposit_money_for_non_default_assets(self):
+        custom_asset = "0x00000000000000000000000000000000000000aa"
+        s = BatchSettlementEvmScheme(RECEIVER)
+        with pytest.raises(ValueError, match="only supported for default assets"):
+            s.enhance_payment_requirements(
+                self._req(
+                    amount="1000",
+                    asset=custom_asset,
+                    extra={"receiverAuthorizer": AUTHORIZER_ADDR, "minDeposit": "$1"},
+                ),
+                self._kind(extra={"receiverAuthorizer": AUTHORIZER_ADDR}),
+                [],
+            )
+
 
 class TestRequestContext:
     def test_merge_and_take_round_trip(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(
-            pp,
-            BatchSettlementRequestContext(channel_id="0xabc", pending_id="p1"),
-        )
+        s.merge_request_context(pp, channel_id="0xabc", pending_id="p1")
         got = s.take_request_context(pp)
         assert got is not None
         assert got.channel_id == "0xabc"
@@ -264,11 +331,11 @@ class TestRequestContext:
     def test_merge_combines_fields(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(pp, BatchSettlementRequestContext(channel_id="0xabc"))
-        s.merge_request_context(pp, BatchSettlementRequestContext(pending_id="p1"))
-        s.merge_request_context(pp, BatchSettlementRequestContext(local_verify=True))
+        s.merge_request_context(pp, channel_id="0xabc")
+        s.merge_request_context(pp, pending_id="p1")
+        s.merge_request_context(pp, local_verify=True)
         got = s.read_request_context(pp)
-        assert got is not None
+        assert isinstance(got, BatchSettlementRequestContext)
         assert got.channel_id == "0xabc"
         assert got.pending_id == "p1"
         assert got.local_verify is True
@@ -276,9 +343,26 @@ class TestRequestContext:
     def test_read_does_not_consume(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(pp, BatchSettlementRequestContext(channel_id="x"))
+        s.merge_request_context(pp, channel_id="x")
         assert s.read_request_context(pp) is not None
         assert s.read_request_context(pp) is not None
+
+    def test_unknown_field_raises(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        with pytest.raises((TypeError, ValueError)):
+            s.merge_request_context(_payment_payload(), not_a_field=1)
+
+    def test_expired_entry_is_not_returned(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        pp = _payment_payload()
+        s.merge_request_context(pp, ttl_ms=-1, channel_id="x")
+        assert s.read_request_context(pp) is None
+
+    def test_context_is_keyed_by_payload_identity(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        pp = _payment_payload()
+        s.merge_request_context(pp, channel_id="x")
+        assert s.read_request_context(_payment_payload()) is None
 
     def test_remember_and_take_channel_snapshot(self):
         s = BatchSettlementEvmScheme(RECEIVER)
@@ -300,8 +384,37 @@ class TestClearPendingRequest:
     def test_missing_channel_id_or_pending_is_noop(self):
         s = BatchSettlementEvmScheme(RECEIVER)
         pp = _payment_payload()
-        s.merge_request_context(pp, BatchSettlementRequestContext(channel_id="0xabc"))
+        s.merge_request_context(pp, channel_id="0xabc")
         s.clear_pending_request(pp)  # no pending_id → noop
+
+    def test_releases_own_lock_and_drops_context(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        lock = s.get_lock_storage()
+        assert lock is not None
+        pp = _payment_payload()
+        assert lock.acquire(CANON_ID, "p1", 60_000) is True
+        s.merge_request_context(
+            pp, channel_id=CANON_ID, pending_id="p1", reservation_committed=True
+        )
+
+        s.clear_pending_request(pp)
+
+        assert lock.is_held(CANON_ID) is False
+        assert s.read_request_context(pp) is None
+
+    def test_does_not_release_a_newer_holder(self):
+        s = BatchSettlementEvmScheme(RECEIVER)
+        lock = s.get_lock_storage()
+        assert lock is not None
+        pp = _payment_payload()
+        assert lock.acquire(CANON_ID, "p2", 60_000) is True
+        s.merge_request_context(
+            pp, channel_id=CANON_ID, pending_id="p1", reservation_committed=True
+        )
+
+        s.clear_pending_request(pp)
+
+        assert lock.is_held(CANON_ID, "p2") is True
 
 
 class TestCreateChannelManager:

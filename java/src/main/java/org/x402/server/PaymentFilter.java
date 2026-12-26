@@ -99,42 +99,38 @@ public class PaymentFilter implements Filter {
             return;
         }
 
-        VerificationResponse vr;
         PaymentPayload payload;
         try {
             payload = PaymentPayload.fromHeader(header);
-
-            // simple sanity: resource must match the URL path
-            if (!Objects.equals(payload.payload.get("resource"), path)) {
-                respond402(response, path, "resource mismatch");
-                return;
-            }
-
-            vr = facilitator.verify(header, buildRequirements(path));
-        } catch (IllegalArgumentException ex) {
-            // Malformed payment header - client error
+        } catch (IllegalArgumentException | IOException ex) {
+            // Not base64, not JSON, or JSON of the wrong shape - client error
             respond402(response, path, "malformed X-PAYMENT header");
             return;
+        }
+        if (payload == null || payload.payload == null) {
+            respond402(response, path, "malformed X-PAYMENT header");
+            return;
+        }
+
+        // Optional sanity check: the spec-defined exact-scheme payload ({signature, authorization})
+        // carries no resource, so only check a payload that names one. A present "resource" must be
+        // a string equal to the request path; an explicit null or non-string value is rejected.
+        if (payload.payload.containsKey("resource")
+                && !(payload.payload.get("resource") instanceof String claimed && claimed.equals(path))) {
+            respond402(response, path, "resource mismatch");
+            return;
+        }
+
+        VerificationResponse vr;
+        try {
+            vr = facilitator.verify(header, buildRequirements(path));
         } catch (IOException ex) {
             // Network/communication error with facilitator - server error
-            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            response.setContentType("application/json");
-            try {
-                response.getWriter().write("{\"error\":\"Payment verification failed: " + ex.getMessage() + "\"}");
-            } catch (IOException writeEx) {
-                // If we can't write the response, at least set the status
-                System.err.println("Failed to write error response: " + writeEx.getMessage());
-            }
+            writeJsonError(response, "Payment verification failed: " + ex.getMessage());
             return;
         } catch (Exception ex) {
             // Other unexpected errors - server error
-            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            response.setContentType("application/json");
-            try {
-                response.getWriter().write("{\"error\":\"Internal server error during payment verification\"}");
-            } catch (IOException writeEx) {
-                System.err.println("Failed to write error response: " + writeEx.getMessage());
-            }
+            writeJsonError(response, "Internal server error during payment verification");
             return;
         }
 
@@ -143,56 +139,87 @@ public class PaymentFilter implements Filter {
             return;
         }
 
-        /* -------- payment verified → continue business logic ----------- */
-        chain.doFilter(req, res);
+        /* -------- payment verified → continue business logic, buffered -----
+         * The response body is buffered rather than written straight to the client: if
+         * settlement fails below, the buffered body is discarded and a 402 is sent instead.
+         * Without this, a settlement failure (network error, RPC timeout, facilitator outage)
+         * after the handler has already run would leave premium content already delivered to
+         * the buyer with no payment settled - see the docs/express reference implementation,
+         * which buffers for the same reason. */
+        BufferingHttpServletResponseWrapper buffered = new BufferingHttpServletResponseWrapper(response);
+        chain.doFilter(req, buffered);
 
         /* -------- settlement (return errors to user) ------------- */
-        // Don't settle if response failed (4xx/5xx status codes)
+        // Don't settle if response failed (4xx/5xx status codes) - still flush the buffered body,
+        // it's just not eligible for settlement.
         if (response.getStatus() >= 400) {
+            flushBuffered(buffered, response);
             return;
         }
 
         try {
             SettlementResponse sr = facilitator.settle(header, buildRequirements(path));
             if (sr == null || !sr.success) {
-                // Settlement failed - return 402 if headers not sent yet
-                if (!response.isCommitted()) {
-                    String errorMsg = sr != null && sr.error != null ? sr.error : "settlement failed";
-                    respond402(response, path, errorMsg);
-                }
+                // Settlement failed - buffered body is discarded, send 402 instead.
+                // response is still uncommitted here: nothing was ever written to it directly.
+                String errorMsg = sr != null && sr.error != null ? sr.error : "settlement failed";
+                respond402(response, path, errorMsg);
                 return;
             }
-            
-            // Settlement succeeded - add settlement response header (base64-encoded JSON) 
+
+            // Settlement succeeded - add settlement response header (base64-encoded JSON)
             try {
                 // Extract payer from payment payload (wallet address of person making payment)
                 String payer = extractPayerFromPayload(payload);
-                
+
                 String base64Header = createPaymentResponseHeader(sr, payer);
                 response.setHeader("X-PAYMENT-RESPONSE", base64Header);
-                
+
                 // Set CORS header to expose X-PAYMENT-RESPONSE to browser clients
                 response.setHeader("Access-Control-Expose-Headers", "X-PAYMENT-RESPONSE");
+
+                // Only now, with settlement confirmed, does the buffered body reach the client.
+                flushBuffered(buffered, response);
             } catch (Exception ex) {
-                // If header creation fails, return 500
-                if (!response.isCommitted()) {
-                    response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-                    response.setContentType("application/json");
-                    try {
-                        response.getWriter().write("{\"error\":\"Failed to create settlement response header\"}");
-                    } catch (IOException writeEx) {
-                        System.err.println("Failed to write error response: " + writeEx.getMessage());
-                    }
+                // If header creation fails, return 500 - buffered body is discarded.
+                response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                response.setContentType("application/json");
+                try {
+                    response.getWriter().write("{\"error\":\"Failed to create settlement response header\"}");
+                } catch (IOException writeEx) {
+                    System.err.println("Failed to write error response: " + writeEx.getMessage());
                 }
                 return;
             }
         } catch (Exception ex) {
-            // Network/communication errors during settlement - return 402
-            if (!response.isCommitted()) {
-                respond402(response, path, "settlement error: " + ex.getMessage());
-            }
+            // Network/communication errors during settlement - buffered body is discarded,
+            // return 402 (response is still uncommitted, same as the settlement-failed case).
+            respond402(response, path, "settlement error: " + ex.getMessage());
             return;
         }
+    }
+
+    /** Sends a 500 whose body is a JSON object with the given (properly escaped) error message. */
+    private static void writeJsonError(HttpServletResponse response, String message) {
+        response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+        response.setContentType("application/json");
+        try {
+            response.getWriter().write(Json.MAPPER.writeValueAsString(Map.of("error", message)));
+        } catch (IOException writeEx) {
+            // If we can't write the response, at least the status is set
+            System.err.println("Failed to write error response: " + writeEx.getMessage());
+        }
+    }
+
+    /** Writes the buffered body to the real response and flushes it to the client. */
+    private static void flushBuffered(BufferingHttpServletResponseWrapper buffered,
+                                      HttpServletResponse             response)
+            throws IOException {
+        byte[] body = buffered.getBufferedBody();
+        if (body.length > 0) {
+            response.getOutputStream().write(body);
+        }
+        response.flushBuffer();
     }
 
     /* ------------------------------------------------ helpers ---------- */

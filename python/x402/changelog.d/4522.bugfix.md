@@ -1,0 +1,1 @@
+A paywall built with `PaywallBuilder` now moves the payment requirement it picked a handler for to the front of `accepts` before rendering. The built-in paywall templates read `accepts[0]`, so an EVM-only paywall on a route that listed a Solana option first showed the Solana option's amount and read the chain from the Solana network.

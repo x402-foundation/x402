@@ -87,6 +87,7 @@ export class SettleError extends Error {
   readonly transaction: string;
   readonly network: Network;
   readonly statusCode: number;
+  readonly extra?: Record<string, unknown>;
 
   /**
    * Creates a SettleError from a failed settlement response.
@@ -105,6 +106,7 @@ export class SettleError extends Error {
     this.payer = response.payer;
     this.transaction = response.transaction;
     this.network = response.network;
+    this.extra = response.extra;
   }
 }
 
@@ -151,6 +153,26 @@ export class FacilitatorTimeoutError extends FacilitatorResponseError {
     this.name = "FacilitatorTimeoutError";
     this.operation = operation;
     this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * Error thrown when a registered scheme's configuration is incompatible with
+ * the capabilities the facilitator advertised for that scheme and network.
+ */
+export class FacilitatorCapabilityError extends Error {
+  /** Human-readable problem lines, one per scheme/network mismatch. */
+  readonly problems: string[];
+
+  /**
+   * Creates a FacilitatorCapabilityError listing every capability problem.
+   *
+   * @param problems - Scheme/network problem lines to include in the message
+   */
+  constructor(problems: string[]) {
+    super(`x402 facilitator capability errors:\n${problems.map(e => `  - ${e}`).join("\n")}`);
+    this.name = "FacilitatorCapabilityError";
+    this.problems = problems;
   }
 }
 

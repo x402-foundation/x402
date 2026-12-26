@@ -72,6 +72,7 @@ from .interfaces import (
     PaymentFlowConfig,
     PaymentFlowName,
     PaymentFlowPhases,
+    PaymentPayloadContext,
     ResolvedPaymentFlow,
     SchemeNetworkClient,
     SchemeNetworkClientV1,
@@ -102,16 +103,19 @@ from .schemas import (
     X402_VERSION,
     # Hooks
     AbortResult,
+    AfterSettleAbortError,
     AssetAmount,
     CompletedSettlement,
+    # Errors
+    FacilitatorCapabilityError,
     # Config
     FacilitatorConfig,
     Money,
     Network,
-    # Errors
     NoMatchingRequirementsError,
     PaymentAbortedError,
     PaymentCreatedContext,
+    PaymentCreationCall,
     PaymentCreationContext,
     PaymentCreationFailureContext,
     PaymentError,
@@ -171,7 +175,7 @@ from .server import (
     x402ResourceServerSync,
 )
 
-__version__ = "2.21.0"
+__version__ = "2.32.0"
 
 __all__ = [
     # Version
@@ -208,6 +212,7 @@ __all__ = [
     "SchemeNetworkServer",
     "SchemeNetworkFacilitator",
     "SchemeNetworkFacilitatorV1",
+    "PaymentPayloadContext",
     "PaymentFlowName",
     "PaymentFlowPhases",
     "PaymentFlowConfig",
@@ -261,6 +266,7 @@ __all__ = [
     "SettleFailureContext",
     "SettlePhase",
     "CompletedSettlement",
+    "PaymentCreationCall",
     "PaymentCreationContext",
     "PaymentCreatedContext",
     "PaymentCreationFailureContext",
@@ -274,7 +280,9 @@ __all__ = [
     "SettleError",
     "SchemeNotFoundError",
     "NoMatchingRequirementsError",
+    "AfterSettleAbortError",
     "PaymentAbortedError",
+    "FacilitatorCapabilityError",
     # Types - Helpers
     "detect_version",
     "match_payload_to_requirements",
