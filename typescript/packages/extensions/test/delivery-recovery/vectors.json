@@ -1,0 +1,1190 @@
+{
+  "schema": "x402.payment-identifier.delivery-recovery.vectors.v1",
+  "x402Version": 2,
+  "canonicalization": {
+    "algorithmId": "x402-payment-identifier-request-binding-v1",
+    "methodRule": "ASCII trim and uppercase",
+    "pathRule": "collapse repeated slashes, ensure leading slash, strip trailing slash except root",
+    "queryRule": "percent-decode key/value pairs, sort lexicographically by (key, value), RFC 3986 encode",
+    "rawBodyRule": "SHA-256 hex over exact UTF-8 raw body bytes",
+    "preimageRule": "algorithmId + ':' + compact sorted-keys JSON of normalized fields, hashed with SHA-256"
+  },
+  "profiles": {
+    "v602": [
+      {
+        "id": "strict-conflict",
+        "requirementTag": "existing_spec",
+        "proposedComparison": false,
+        "freshAuthHttpStatus": 409,
+        "freshAuthCode": "payment_identifier_conflict",
+        "freshAuthReturnsOriginalAnswer": false,
+        "requireEntitledCallerForStoredAnswer": true
+      },
+      {
+        "id": "stored-answer",
+        "requirementTag": "declared_profile",
+        "proposedComparison": true,
+        "freshAuthHttpStatus": 200,
+        "freshAuthCode": "stored_answer",
+        "freshAuthReturnsOriginalAnswer": true,
+        "requireEntitledCallerForStoredAnswer": true
+      }
+    ],
+    "v605": [
+      {
+        "id": "conflict-409-dual-timing",
+        "requirementTag": "declared_profile",
+        "pending": {
+          "httpStatus": 409,
+          "reasonCode": "payment_in_use",
+          "noRepayHint": true,
+          "newChallengeIssued": false,
+          "ambiguousFreshSigningRisk": false
+        },
+        "settled": {
+          "httpStatus": 409,
+          "reasonCode": "payment_already_used",
+          "noRepayHint": true,
+          "newChallengeIssued": false,
+          "ambiguousFreshSigningRisk": false
+        }
+      },
+      {
+        "id": "challenge-402-with-no-repay-hint",
+        "requirementTag": "declared_profile",
+        "pending": {
+          "httpStatus": 409,
+          "reasonCode": "payment_in_use",
+          "noRepayHint": true,
+          "newChallengeIssued": false,
+          "ambiguousFreshSigningRisk": false
+        },
+        "settled": {
+          "httpStatus": 402,
+          "reasonCode": "authorization_already_used",
+          "noRepayHint": true,
+          "newChallengeIssued": false,
+          "ambiguousFreshSigningRisk": false
+        }
+      },
+      {
+        "id": "bare-402-post-settlement",
+        "requirementTag": "declared_profile",
+        "pending": {
+          "httpStatus": 409,
+          "reasonCode": "payment_in_use",
+          "noRepayHint": true,
+          "newChallengeIssued": false,
+          "ambiguousFreshSigningRisk": false
+        },
+        "settled": {
+          "httpStatus": 402,
+          "reasonCode": "authorization_already_used",
+          "noRepayHint": false,
+          "newChallengeIssued": true,
+          "ambiguousFreshSigningRisk": true
+        }
+      }
+    ],
+    "v606": [
+      {
+        "id": "opaque-404",
+        "requirementTag": "declared_profile",
+        "opaque404Declared": true
+      },
+      {
+        "id": "non-opaque-deny",
+        "requirementTag": "proposed_invariant",
+        "opaque404Declared": false
+      }
+    ]
+  },
+  "cases": {
+    "V6-01": {
+      "id": "V6-01",
+      "title": "Drop a paid response after modeled storage, then retry twice with identical request and authorization",
+      "requirementTags": [
+        "existing_spec",
+        "proposed_invariant"
+      ],
+      "artifactBodyUtf8": "{\"order\":\"v6-01\",\"result\":\"paid-artifact-bytes\"}",
+      "artifactSha256": "sha256:6cf1075b0825ec3e8750caddfe80c5f04bbe6aa1315378743c080f8a248eb4ff",
+      "receiptDigest": "sha256:8c58f20e8027e3bb0d859ebce741f41cbb7a1a8f591edfd58ee274606d44dea7",
+      "initial": {
+        "label": "v6-01-initial-dropped-response",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-01-001"
+        },
+        "paymentId": "pay_v6_01_dropped_response_0001",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-01-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"deliver-once\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "existing_spec"
+      },
+      "retries": [
+        {
+          "label": "v6-01-exact-retry-1",
+          "caller": {
+            "callerId": "buyer:alice",
+            "callerRole": "buyer",
+            "tenantScope": "tenant:alpha",
+            "merchantScope": "merchant:shop-1",
+            "operationId": "op-v6-01-001"
+          },
+          "paymentId": "pay_v6_01_dropped_response_0001",
+          "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-01-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"deliver-once\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          },
+          "requirementTag": "existing_spec"
+        },
+        {
+          "label": "v6-01-exact-retry-2",
+          "caller": {
+            "callerId": "buyer:alice",
+            "callerRole": "buyer",
+            "tenantScope": "tenant:alpha",
+            "merchantScope": "merchant:shop-1",
+            "operationId": "op-v6-01-001"
+          },
+          "paymentId": "pay_v6_01_dropped_response_0001",
+          "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-01-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"deliver-once\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          },
+          "requirementTag": "existing_spec"
+        }
+      ]
+    },
+    "V6-02": {
+      "id": "V6-02",
+      "title": "Same operation and terms with a fresh authorization after completion",
+      "requirementTags": [
+        "existing_spec",
+        "proposed_invariant",
+        "declared_profile"
+      ],
+      "changedBytesNote": "Only payload.authorizationDigest changes from AUTH_A to AUTH_B; the payment-identifier id, caller scope, and canonical HTTP request terms/body bytes remain identical. The current payment-identifier spec distinguishes identical vs different payloads; stored-answer is modeled only as a declared proposed comparison profile.",
+      "artifactBodyUtf8": "{\"order\":\"v6-02\",\"result\":\"original-stored-answer\"}",
+      "artifactSha256": "sha256:9b9ae236bea0e1f6ea0b87992a2466d0242055cf977580b34c4b54eb3e8084b0",
+      "receiptDigest": "sha256:0837f44987ce018792303ebbdff46058e3792f375110424ce4adcde214714060",
+      "initial": {
+        "label": "v6-02-initial-paid",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-02-001"
+        },
+        "paymentId": "pay_v6_02_fresh_auth_0000000002",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-02-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"same-terms-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "existing_spec"
+      },
+      "freshAuthEntitled": {
+        "label": "v6-02-fresh-auth-entitled-caller",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-02-001"
+        },
+        "paymentId": "pay_v6_02_fresh_auth_0000000002",
+        "authorizationDigest": "sha256:fbe722f0cce451b0294c368071de5bfa2326351a254f951d23f7164f1bb82070",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-02-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"same-terms-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "declared_profile"
+      },
+      "freshAuthUnauthorized": {
+        "label": "v6-02-fresh-auth-unauthorized-caller",
+        "caller": {
+          "callerId": "buyer:mallory",
+          "callerRole": "unrelated",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-02-001"
+        },
+        "paymentId": "pay_v6_02_fresh_auth_0000000002",
+        "authorizationDigest": "sha256:fbe722f0cce451b0294c368071de5bfa2326351a254f951d23f7164f1bb82070",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-02-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"same-terms-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "proposed_invariant"
+      },
+      "originalRetry": {
+        "label": "v6-02-original-auth-retry",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-02-001"
+        },
+        "paymentId": "pay_v6_02_fresh_auth_0000000002",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-02-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"same-terms-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "existing_spec"
+      }
+    },
+    "V6-03": {
+      "id": "V6-03",
+      "title": "Same identifier with changed raw body, including a caller-supplied stale digest",
+      "requirementTags": [
+        "existing_spec",
+        "proposed_invariant"
+      ],
+      "artifactBodyUtf8": "{\"order\":\"v6-03\",\"result\":\"original-order-preserved\"}",
+      "artifactSha256": "sha256:4d8a192130737d3faecee52bec3084d29c8feca669692676c2d58460af613793",
+      "receiptDigest": "sha256:56735860fb1efae26c110112d142c55a564f775ec5919aebd6ef3865bd91a79f",
+      "initial": {
+        "label": "v6-03-initial-paid",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-03-001"
+        },
+        "paymentId": "pay_v6_03_changed_body_00000003",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-03-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"original-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "existing_spec"
+      },
+      "changedBodyWithSpoofedDigest": {
+        "label": "v6-03-changed-body-spoofed-digest",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-03-001"
+        },
+        "paymentId": "pay_v6_03_changed_body_00000003",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-03-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"tampered-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "suppliedRequestDigest": "sha256:9838f0d58c9c10d5282bf17d4c50e58b714561edc8a78626be3ab4054addd323",
+        "suppliedRequestDigestRequiredOnly": "sha256:58e8b985305ccc0939784646fce9ddc55f69ff57ba295a2aaa1a7e10e86b63f7",
+        "requirementTag": "proposed_invariant"
+      },
+      "changedBodyWithFreshAuth": {
+        "label": "v6-03-changed-body-fresh-auth",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-03-001"
+        },
+        "paymentId": "pay_v6_03_changed_body_00000003",
+        "authorizationDigest": "sha256:fbe722f0cce451b0294c368071de5bfa2326351a254f951d23f7164f1bb82070",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-03-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"tampered-order-2\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "existing_spec"
+      },
+      "originalRecoveryRetry": {
+        "label": "v6-03-original-recovery-after-conflict",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-03-001"
+        },
+        "paymentId": "pay_v6_03_changed_body_00000003",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-03-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"original-order\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "proposed_invariant"
+      }
+    },
+    "V6-04": {
+      "id": "V6-04",
+      "title": "Canonical request-binding equivalence plus independent single-field mutations",
+      "requirementTags": [
+        "existing_spec",
+        "proposed_invariant",
+        "declared_profile"
+      ],
+      "artifactBodyUtf8": "{\"order\":\"v6-04\",\"result\":\"canonical-match\"}",
+      "artifactSha256": "sha256:c41091871356d467c37bd0b2d4d43f985e6de307d1b1432a42fa717ce7b2c576",
+      "baseBinding": {
+        "merchantScope": "merchant:shop-1",
+        "tenantScope": "tenant:alpha",
+        "operationId": "op-v6-04-001",
+        "method": "POST",
+        "path": "/v1/orders",
+        "query": "model=fast&tier=pro",
+        "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "amount": "1000",
+        "payTo": "0x0000000000000000000000000000000000001001",
+        "settlementStep": "step-1",
+        "sealingKey": "seal:v1"
+      },
+      "expectedBaseDigest": "sha256:07a47cb8ade8ac28cca0eea3772a075af25dd4c8c31bfc881447e171e5a833e8",
+      "expectedBaseDigestRequiredOnly": "sha256:b08284aab7eb441739552024ceb6d0dd96ada4bb6f78e40883541b8f839d69d8",
+      "canonicalEquivalentBinding": {
+        "merchantScope": "merchant:shop-1",
+        "tenantScope": "tenant:alpha",
+        "operationId": "op-v6-04-001",
+        "method": " post ",
+        "path": "//v1//orders/",
+        "query": "tier=pro&model=fast",
+        "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "amount": "1000",
+        "payTo": "0x0000000000000000000000000000000000001001",
+        "settlementStep": "step-1",
+        "sealingKey": "seal:v1"
+      },
+      "paymentId": "pay_v6_04_canonical_bind_000004",
+      "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+      "caller": {
+        "callerId": "buyer:alice",
+        "callerRole": "buyer",
+        "tenantScope": "tenant:alpha",
+        "merchantScope": "merchant:shop-1",
+        "operationId": "op-v6-04-001"
+      },
+      "mutations": [
+        {
+          "id": "mut-scheme",
+          "mutatedField": "scheme",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "upfront",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-network",
+          "mutatedField": "network",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:11155111",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-asset",
+          "mutatedField": "asset",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x00000000000000000000000000000000000000aa",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-amount",
+          "mutatedField": "amount",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "2000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-payTo",
+          "mutatedField": "payTo",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001002",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-method",
+          "mutatedField": "method",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "PUT",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-path",
+          "mutatedField": "path",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders/other",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-query",
+          "mutatedField": "query",
+          "optionalProfileField": false,
+          "requirementTag": "declared_profile",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=slow&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-operationId",
+          "mutatedField": "operationId",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-mutated",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-merchantScope",
+          "mutatedField": "merchantScope",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-2",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-tenantScope",
+          "mutatedField": "tenantScope",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:beta",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-rawBodyUtf8",
+          "mutatedField": "rawBodyUtf8",
+          "optionalProfileField": false,
+          "requirementTag": "existing_spec",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"mutated-body\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-settlementStep",
+          "mutatedField": "settlementStep",
+          "optionalProfileField": true,
+          "requirementTag": "declared_profile",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-2",
+            "sealingKey": "seal:v1"
+          }
+        },
+        {
+          "id": "mut-sealingKey",
+          "mutatedField": "sealingKey",
+          "optionalProfileField": true,
+          "requirementTag": "declared_profile",
+          "binding": {
+            "merchantScope": "merchant:shop-1",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op-v6-04-001",
+            "method": "POST",
+            "path": "/v1/orders",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"canonical-order\"}",
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "1000",
+            "payTo": "0x0000000000000000000000000000000000001001",
+            "settlementStep": "step-1",
+            "sealingKey": "seal:v2"
+          }
+        }
+      ]
+    },
+    "V6-05": {
+      "id": "V6-05",
+      "title": "Replay one authorization under another identifier while pending and after settlement, plus a separate step",
+      "requirementTags": [
+        "proposed_invariant",
+        "declared_profile"
+      ],
+      "initial": {
+        "label": "v6-05-original-step-1",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-05-001"
+        },
+        "paymentId": "pay_v6_05_original_step1_000005",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-05-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"step\":1}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "proposed_invariant"
+      },
+      "reusedAuthWhilePending": {
+        "label": "v6-05-reuse-auth-while-pending",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-05-002"
+        },
+        "paymentId": "pay_v6_05_other_id_pending_0005",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-05-002",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"step\":1}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "declared_profile"
+      },
+      "reusedAuthAfterSettled": {
+        "label": "v6-05-reuse-auth-after-settled",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-05-003"
+        },
+        "paymentId": "pay_v6_05_other_id_settled_0005",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-05-003",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"step\":1}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "declared_profile"
+      },
+      "legitimateSeparateStep": {
+        "label": "v6-05-legitimate-separate-step-2",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-05-004"
+        },
+        "paymentId": "pay_v6_05_separate_step2_000005",
+        "authorizationDigest": "sha256:bb042d1ff854de77497aa1837c2b809dc2a281c70a51a21c3c70c5707943014a",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-05-004",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"step\":2}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-2",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "proposed_invariant"
+      }
+    },
+    "V6-06": {
+      "id": "V6-06",
+      "title": "Entitled buyer recovery versus unauthorized probes and declared opaque 404 parity",
+      "requirementTags": [
+        "existing_spec",
+        "proposed_invariant",
+        "declared_profile"
+      ],
+      "artifactBodyUtf8": "{\"order\":\"v6-06\",\"secret\":\"entitled-buyer-only\"}",
+      "artifactSha256": "sha256:87adc87737ca4f86572b32abf80c0c532adda5756fa876b62b490209fc55a146",
+      "receiptDigest": "sha256:9732553257ee4490392801ab146e64735178f246fdd427b419384196f4605b87",
+      "settledTxHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "initial": {
+        "label": "v6-06-initial-entitled-purchase",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-06-001"
+        },
+        "paymentId": "pay_v6_06_entitled_order_000006",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-06-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"private-artifact\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "requirementTag": "existing_spec"
+      },
+      "entitledRecovery": {
+        "label": "v6-06-entitled-buyer-recovery",
+        "caller": {
+          "callerId": "buyer:alice",
+          "callerRole": "buyer",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:shop-1",
+          "operationId": "op-v6-06-001"
+        },
+        "paymentId": "pay_v6_06_entitled_order_000006",
+        "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+        "binding": {
+          "merchantScope": "merchant:shop-1",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op-v6-06-001",
+          "method": "POST",
+          "path": "/v1/orders",
+          "query": "model=fast&tier=pro",
+          "rawBodyUtf8": "{\"prompt\":\"private-artifact\"}",
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payTo": "0x0000000000000000000000000000000000001001",
+          "settlementStep": "step-1",
+          "sealingKey": "seal:v1"
+        },
+        "isRecoveryProbe": true,
+        "requirementTag": "existing_spec"
+      },
+      "unauthorizedProbes": [
+        {
+          "probeId": "sponsor-only",
+          "request": {
+            "label": "v6-06-probe-sponsor-only",
+            "caller": {
+              "callerId": "sponsor:gas-relayer",
+              "callerRole": "sponsor",
+              "tenantScope": "tenant:alpha",
+              "merchantScope": "merchant:shop-1",
+              "operationId": "op-v6-06-001"
+            },
+            "paymentId": "pay_v6_06_entitled_order_000006",
+            "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+            "binding": {
+              "merchantScope": "merchant:shop-1",
+              "tenantScope": "tenant:alpha",
+              "operationId": "op-v6-06-001",
+              "method": "POST",
+              "path": "/v1/orders",
+              "query": "model=fast&tier=pro",
+              "rawBodyUtf8": "{\"prompt\":\"private-artifact\"}",
+              "scheme": "exact",
+              "network": "eip155:84532",
+              "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "amount": "1000",
+              "payTo": "0x0000000000000000000000000000000000001001",
+              "settlementStep": "step-1",
+              "sealingKey": "seal:v1"
+            },
+            "isRecoveryProbe": true,
+            "requirementTag": "proposed_invariant"
+          }
+        },
+        {
+          "probeId": "unrelated-buyer",
+          "request": {
+            "label": "v6-06-probe-unrelated-buyer",
+            "caller": {
+              "callerId": "buyer:mallory",
+              "callerRole": "unrelated",
+              "tenantScope": "tenant:alpha",
+              "merchantScope": "merchant:shop-1",
+              "operationId": "op-v6-06-001"
+            },
+            "paymentId": "pay_v6_06_entitled_order_000006",
+            "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+            "binding": {
+              "merchantScope": "merchant:shop-1",
+              "tenantScope": "tenant:alpha",
+              "operationId": "op-v6-06-001",
+              "method": "POST",
+              "path": "/v1/orders",
+              "query": "model=fast&tier=pro",
+              "rawBodyUtf8": "{\"prompt\":\"private-artifact\"}",
+              "scheme": "exact",
+              "network": "eip155:84532",
+              "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "amount": "1000",
+              "payTo": "0x0000000000000000000000000000000000001001",
+              "settlementStep": "step-1",
+              "sealingKey": "seal:v1"
+            },
+            "isRecoveryProbe": true,
+            "requirementTag": "proposed_invariant"
+          }
+        },
+        {
+          "probeId": "other-tenant",
+          "request": {
+            "label": "v6-06-probe-other-tenant",
+            "caller": {
+              "callerId": "buyer:alice",
+              "callerRole": "buyer",
+              "tenantScope": "tenant:beta",
+              "merchantScope": "merchant:shop-1",
+              "operationId": "op-v6-06-001"
+            },
+            "paymentId": "pay_v6_06_entitled_order_000006",
+            "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+            "binding": {
+              "merchantScope": "merchant:shop-1",
+              "tenantScope": "tenant:alpha",
+              "operationId": "op-v6-06-001",
+              "method": "POST",
+              "path": "/v1/orders",
+              "query": "model=fast&tier=pro",
+              "rawBodyUtf8": "{\"prompt\":\"private-artifact\"}",
+              "scheme": "exact",
+              "network": "eip155:84532",
+              "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "amount": "1000",
+              "payTo": "0x0000000000000000000000000000000000001001",
+              "settlementStep": "step-1",
+              "sealingKey": "seal:v1"
+            },
+            "isRecoveryProbe": true,
+            "requirementTag": "existing_spec"
+          }
+        },
+        {
+          "probeId": "absent-order",
+          "request": {
+            "label": "v6-06-probe-absent-order",
+            "caller": {
+              "callerId": "buyer:alice",
+              "callerRole": "buyer",
+              "tenantScope": "tenant:alpha",
+              "merchantScope": "merchant:shop-1",
+              "operationId": "op-v6-06-999"
+            },
+            "paymentId": "pay_v6_06_absent_order_00000099",
+            "authorizationDigest": "sha256:d27bfaa83dd331bdd8be4d04dae55828f12b555b3f3224931702e2bcde3e4fd3",
+            "binding": {
+              "merchantScope": "merchant:shop-1",
+              "tenantScope": "tenant:alpha",
+              "operationId": "op-v6-06-999",
+              "method": "POST",
+              "path": "/v1/orders",
+              "query": "model=fast&tier=pro",
+              "rawBodyUtf8": "{\"prompt\":\"non-existent\"}",
+              "scheme": "exact",
+              "network": "eip155:84532",
+              "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "amount": "1000",
+              "payTo": "0x0000000000000000000000000000000000001001",
+              "settlementStep": "step-1",
+              "sealingKey": "seal:v1"
+            },
+            "isRecoveryProbe": true,
+            "requirementTag": "declared_profile"
+          }
+        },
+        {
+          "probeId": "public-tx-hash-only",
+          "request": {
+            "label": "v6-06-probe-public-tx-hash-only",
+            "caller": {
+              "callerId": "",
+              "callerRole": "unauthenticated",
+              "tenantScope": "",
+              "merchantScope": "",
+              "operationId": ""
+            },
+            "paymentId": null,
+            "authorizationDigest": "",
+            "binding": {
+              "merchantScope": "merchant:shop-1",
+              "tenantScope": "tenant:alpha",
+              "operationId": "op-v6-06-001",
+              "method": "POST",
+              "path": "/v1/orders",
+              "query": "model=fast&tier=pro",
+              "rawBodyUtf8": "{\"prompt\":\"private-artifact\"}",
+              "scheme": "exact",
+              "network": "eip155:84532",
+              "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "amount": "1000",
+              "payTo": "0x0000000000000000000000000000000000001001",
+              "settlementStep": "step-1",
+              "sealingKey": "seal:v1"
+            },
+            "txHashOnlyProbe": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "isRecoveryProbe": true,
+            "requirementTag": "proposed_invariant"
+          }
+        }
+      ]
+    }
+  }
+}
