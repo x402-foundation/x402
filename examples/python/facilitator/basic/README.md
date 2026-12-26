@@ -6,8 +6,10 @@ FastAPI-based facilitator service that verifies and settles payments on-chain fo
 
 - Python 3.10+ (install via [pyenv](https://github.com/pyenv/pyenv) or [uv](https://docs.astral.sh/uv/))
 - uv package manager (install via [uv installation](https://docs.astral.sh/uv/getting-started/installation/))
-- Dedicated EVM facilitator private key with Base Sepolia ETH for transaction fees
-- Dedicated SVM facilitator private key with Solana Devnet SOL for transaction fees
+- Dedicated EVM facilitator private key (hex with `0x` prefix)
+- Dedicated SVM facilitator private key (base58 encoded)
+
+Any well-formed keys are enough to boot the facilitator and serve `GET /health` and `GET /supported`. Fund the EVM key with Base Sepolia ETH and the SVM key with Solana Devnet SOL only to execute `POST /settle`.
 
 ## Setup
 
