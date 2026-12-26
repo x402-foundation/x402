@@ -1010,6 +1010,7 @@ describe("AuthCaptureEvmScheme", () => {
       ["collect saltNonce", charge({ saltNonce: `0x${"22".repeat(33)}` })],
       ["charge amount", charge({ amount: "abc" })],
       ["charge feeAmount", charge({ feeAmount: "abc" })],
+      ["charge feeReceiver", charge({ feeReceiver: "0x1234" })],
       ["paymentInfo.payer", captureInfo({ payer: "0x1234" })],
       ["paymentInfo.operator", captureInfo({ operator: "0x1234" })],
       ["paymentInfo.receiver", captureInfo({ receiver: "0x1234" })],

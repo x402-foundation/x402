@@ -548,13 +548,13 @@ function readChargeCompletion(v: Record<string, unknown>): ChargeCompletion | un
     isUint256DecimalString(v.amount) &&
     isUintNumber(v.feeBps, 16) &&
     v.feeAmount === undefined &&
-    typeof v.feeReceiver === "string" &&
+    isAnyCaseAddress(v.feeReceiver) &&
     isOptionalString(v.authorizerSignature)
   ) {
     return {
       amount: v.amount,
       feeBps: v.feeBps,
-      feeReceiver: v.feeReceiver as `0x${string}`,
+      feeReceiver: v.feeReceiver,
       authorizerSignature: v.authorizerSignature as `0x${string}` | undefined,
     };
   }
@@ -562,13 +562,13 @@ function readChargeCompletion(v: Record<string, unknown>): ChargeCompletion | un
     isUint256DecimalString(v.amount) &&
     isUint256DecimalString(v.feeAmount) &&
     v.feeBps === undefined &&
-    typeof v.feeReceiver === "string" &&
+    isAnyCaseAddress(v.feeReceiver) &&
     isOptionalString(v.authorizerSignature)
   ) {
     return {
       amount: v.amount,
       feeAmount: v.feeAmount,
-      feeReceiver: v.feeReceiver as `0x${string}`,
+      feeReceiver: v.feeReceiver,
       authorizerSignature: v.authorizerSignature as `0x${string}` | undefined,
     };
   }
