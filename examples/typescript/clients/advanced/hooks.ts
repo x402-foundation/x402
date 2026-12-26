@@ -97,18 +97,21 @@ export function createApprovedFetch(
   const approved = { ...quote };
   let status: "ready" | "claimed" | "pending" | "reported" = "ready";
 
-  const client = new x402Client()
+  const matchesQuote = (option: PaymentRequirements) =>
+    option.network === approved.network &&
+    option.asset === approved.asset &&
+    option.amount === approved.amount &&
+    option.payTo === approved.payTo &&
+    // Permit2 can also sign a token approval that is not part of the quote.
+    (option.extra?.assetTransferMethod ?? "eip3009") === "eip3009";
+
+  // Pick the approved option wherever the server lists it. Without one, the hook below aborts.
+  const client = new x402Client((_version, accepts) => accepts.find(matchesQuote) ?? accepts[0])
     .register("eip155:*", new ExactEvmScheme(signer))
+    // The hook requires the exact approved asset and amount, which can exceed the default cap.
+    .setSpendControls(false)
     .onBeforePaymentCreation(async ({ paymentRequired, selectedRequirements }) => {
-      if (
-        paymentRequired.resource?.url !== approved.url ||
-        selectedRequirements.network !== approved.network ||
-        selectedRequirements.asset !== approved.asset ||
-        selectedRequirements.amount !== approved.amount ||
-        selectedRequirements.payTo !== approved.payTo ||
-        // Permit2 can also sign a token approval that is not part of the quote.
-        (selectedRequirements.extra?.assetTransferMethod ?? "eip3009") !== "eip3009"
-      ) {
+      if (paymentRequired.resource?.url !== approved.url || !matchesQuote(selectedRequirements)) {
         return { abort: true, reason: "Payment does not match the approved quote" };
       }
       // Claim the approval before signing, even if two requests reached the hook.
