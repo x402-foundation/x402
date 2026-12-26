@@ -12,6 +12,21 @@ This FastAPI example uses `HTTPFacilitatorClient` with `create_channel_manager`.
 For Flask or other sync servers, use `HTTPFacilitatorClientSync` with
 `create_channel_manager_sync` (`BatchSettlementChannelManagerSync`).
 
+### Facilitator-managed custody
+
+Set `VOUCHER_STORE_MODE=facilitator` and point `FACILITATOR_URL` at a facilitator
+that advertises `voucherManager: ["server", "facilitator"]` in `/supported` (for
+example the Go facilitator with its voucher store enabled). The server becomes a
+pass-through: every voucher goes through facilitator `/verify` and `/settle`, and
+the facilitator owns claim/settle/refund scheduling, so no channel manager runs.
+
+```python
+BatchSettlementEvmSchemeServerConfig(
+    voucher_store_mode="facilitator",
+    refund_authorizer_signer=refund_signer,  # or rely on the facilitator's delegatedRefund: true
+)
+```
+
 ## Setup
 
 ```bash
@@ -24,9 +39,11 @@ uv sync --reinstall-package x402
 | --- | --- | --- |
 | `EVM_ADDRESS` | yes | Receiver/payee address (checksum hex). |
 | `FACILITATOR_URL` | yes | URL of a batch-settlement-aware facilitator. |
-| `EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY` | no | Local receiver-authorizer key. Defaults to the facilitator. |
+| `EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY` | no | Local receiver-authorizer key. Defaults to the facilitator. Incompatible with `VOUCHER_STORE_MODE=facilitator`. |
+| `VOUCHER_STORE_MODE` | no | `facilitator` for facilitator-managed custody; default is self-managed. |
+| `EVM_REFUND_AUTHORIZER_PRIVATE_KEY` | no | Managed mode only: signs cooperative refunds when the facilitator does not advertise `delegatedRefund: true`. |
 | `STORAGE_DIR` | no | Directory to persist channel state across restarts. |
-| `DEFERRED_WITHDRAW_DELAY_SECONDS` | no | Channel withdraw delay (default 86400). |
+| `DEFERRED_WITHDRAW_DELAY_SECONDS` | no | Self-managed channel withdraw delay (default 86400); ignored in managed mode (the facilitator advertises `withdrawDelay`). |
 | `PORT` | no | Listen port (default 4021). |
 
 ## Run

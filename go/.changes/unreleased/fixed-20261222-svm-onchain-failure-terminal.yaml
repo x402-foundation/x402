@@ -1,0 +1,3 @@
+kind: fixed
+body: 'SVM schemes report a transaction the chain confirmed with an execution error as a terminal settle failure, not settlement_pending. svm.RecordPendingOrTerminal now checks for svm.TransactionOnchainFailureError, keeps the signature on the error and clears the pending record instead of asking callers to keep reconciling. The example, e2e and integration-test signers return that error from ConfirmTransaction. Timeouts and RPC failures are still settlement_pending. ([#3644](https://github.com/x402-foundation/x402/issues/3644))'
+time: 2026-12-22T12:00:00.000000+00:00

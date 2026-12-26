@@ -47,6 +47,7 @@ import {
 import {
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
   DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
 } from "../constants";
 import { fetchMaybeChannel, type Channel } from "./generated/accounts/channel";
 import { AccountDiscriminator } from "./generated/types/accountDiscriminator";
@@ -585,6 +586,37 @@ export function resolveFacilitatorTransactionVersion(
     throw new Error(`facilitatorTransactionVersion must be 0 or 1, received ${String(version)}`);
   }
   return version;
+}
+
+/**
+ * Reject a price outside `[0, ceiling]`, where ceiling is the cap or the spec max.
+ * An unset price is not checked. A set cap must be a safe integer >= 0.
+ *
+ * @param price - Configured `computeUnitPriceMicroLamports`, if any
+ * @param maxPriorityFee - Configured `maxPriorityFeeMicroLamports`, if any
+ */
+export function assertComputeUnitPriceWithinCap(
+  price: number | undefined,
+  maxPriorityFee: number | undefined,
+): void {
+  if (
+    maxPriorityFee !== undefined &&
+    (!Number.isSafeInteger(maxPriorityFee) || maxPriorityFee < 0)
+  ) {
+    throw new Error(
+      `maxPriorityFeeMicroLamports must be a safe integer >= 0, received ${maxPriorityFee}`,
+    );
+  }
+  if (price === undefined) return;
+  const ceiling = Math.min(
+    maxPriorityFee ?? MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+    MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  );
+  if (!Number.isSafeInteger(price) || price < 0 || price > ceiling) {
+    throw new Error(
+      `computeUnitPriceMicroLamports must be an integer in [0, ${ceiling}], received ${price}`,
+    );
+  }
 }
 
 /** Options for {@link submitSettle}. */

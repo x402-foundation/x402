@@ -16,15 +16,17 @@ import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
 import {
-  verifyHashSignatureWithCode,
+  checkHashSignatureWithCode,
   classifyErc6492Payer,
   isPlainNonCanonicalEcdsaSignature,
   payerCodeLookupFailureMessage,
   Erc6492Classification,
+  SignatureCheckResult,
 } from "../../shared/verifySignature";
 import {
   diagnoseEip3009SimulationFailure,
   executeTransferWithAuthorization,
+  facilitatorCannotCoverTransferGas,
   parseEip3009TransferError,
   simulateEip3009TransferResult,
   verifyEip3009TransferEvent,
@@ -217,10 +219,10 @@ export async function verifyEIP3009(
     // Reuse the bytecode classifyErc6492Payer already fetched. A second eth_getCode here
     // can fail independently and get reported as an invalid signature, or succeed after
     // the first lookup failed and check a payment we already declined.
-    let isValid = false;
+    let check: SignatureCheckResult = { status: "invalid" };
     try {
       const digest = hashTypedData(permitTypedData);
-      isValid = await verifyHashSignatureWithCode(
+      check = await checkHashSignatureWithCode(
         signer,
         eip3009Payload.authorization.from,
         payerCode,
@@ -228,9 +230,25 @@ export async function verifyEIP3009(
         innerSignature,
       );
     } catch {
-      isValid = false;
+      check = { status: "invalid" };
     }
-    if (!isValid) {
+    // A contract payer's isValidSignature read failed (transport, timeout, rate limit):
+    // no signature check ran, so report it as retryable, like the payer code lookup above.
+    if (check.status === "unverifiable") {
+      return {
+        response: {
+          isValid: false,
+          invalidReason: Errors.ErrFailedToVerifySignature,
+          invalidMessage: payerCodeLookupFailureMessage(
+            check.error,
+            "payer isValidSignature call failed",
+          ),
+          payer,
+        },
+        classification,
+      };
+    }
+    if (check.status !== "valid") {
       return {
         response: {
           isValid: false,
@@ -506,6 +524,20 @@ export async function settleEIP3009(
     };
   }
 
+  // When the original signature was ERC-6492 wrapped (deployed wallet), use the
+  // extracted inner signature for the on-chain transferWithAuthorization call.
+  // FiatTokenV2_2's isValidSignature on the deployed contract expects the compact inner signature
+  const settlePayload =
+    classification.innerSignature && classification.innerSignature !== signature
+      ? { ...eip3009Payload, signature: classification.innerSignature }
+      : eip3009Payload;
+
+  const asset = getAddress(requirements.asset);
+  // Set while the transfer is being sent, so the catch below only re-checks that call's errors.
+  let sendingTransfer = false;
+  // Hoisted so the catch below can price the exact calldata that was broadcast.
+  let dataSuffix: Hex | undefined;
+
   try {
     const deployment = classification.eip6492Deployment;
     if (deployment) {
@@ -560,21 +592,14 @@ export async function settleEIP3009(
       }
     }
 
-    const dataSuffix = await resolveDataSuffix(context, {
+    dataSuffix = await resolveDataSuffix(context, {
       paymentPayload: payload,
       paymentRequirements: requirements,
     });
 
-    // When the original signature was ERC-6492 wrapped (deployed wallet), use the
-    // extracted inner signature for the on-chain transferWithAuthorization call.
-    // FiatTokenV2_2's isValidSignature on the deployed contract expects the compact inner signature
-    const settlePayload =
-      classification.innerSignature && classification.innerSignature !== signature
-        ? { ...eip3009Payload, signature: classification.innerSignature }
-        : eip3009Payload;
-
-    const asset = getAddress(requirements.asset);
+    sendingTransfer = true;
     const tx = await executeTransferWithAuthorization(signer, asset, settlePayload, dataSuffix);
+    sendingTransfer = false;
 
     // Receipt status only proves the tx did not revert.
     // When logs are present, require the expected ERC-20 Transfer event.
@@ -613,12 +638,27 @@ export async function settleEIP3009(
       },
     });
   } catch (error) {
-    // Preserve the raw revert text alongside the mapped code. The mapper collapses many
-    // distinct on-chain reverts into a single reason (e.g. ErrInvalidSignature), so without
-    // the original message the true cause is invisible to callers/operators.
+    let errorReason = parseEip3009TransferError(error);
+    // A short relayer balance is reported on its own, whatever the broadcast error was: this checks
+    // the balance and does not classify the error, so a transport or nonce failure reports it too.
+    // Simulation runs only when that check is false and the token still says the signature is
+    // invalid, which is how an ERC-1271 gas cap shows up.
+    const relayerShortOfGas =
+      sendingTransfer &&
+      (errorReason === Errors.ErrInvalidSignature || errorReason === Errors.ErrTransactionFailed) &&
+      (await facilitatorCannotCoverTransferGas(signer, asset, settlePayload, dataSuffix));
+    if (relayerShortOfGas) {
+      errorReason = Errors.ErrFacilitatorInsufficientBalance;
+    } else if (sendingTransfer && errorReason === Errors.ErrInvalidSignature) {
+      const { ok } = await simulateEip3009TransferResult(signer, asset, settlePayload);
+      if (ok) {
+        errorReason = Errors.ErrTransactionFailed;
+      }
+    }
+    // Keep the raw revert in `errorMessage`. The mapped reason collapses many reverts.
     return {
       success: false,
-      errorReason: parseEip3009TransferError(error),
+      errorReason,
       errorMessage: error instanceof Error ? error.message : String(error),
       transaction: "",
       network: payload.accepted.network,

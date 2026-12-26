@@ -340,6 +340,8 @@ ERR_FAILED_TO_GET_NETWORK_CONFIG = "invalid_exact_evm_failed_to_get_network_conf
 ERR_FAILED_TO_GET_ASSET_INFO = "invalid_exact_evm_failed_to_get_asset_info"
 ERR_FAILED_TO_VERIFY_SIGNATURE = "invalid_exact_evm_failed_to_verify_signature"
 ERR_TRANSACTION_FAILED = "transaction_failed"
+# The facilitator's native balance cannot pay the gas for the settlement transaction.
+ERR_FACILITATOR_INSUFFICIENT_BALANCE = "invalid_exact_evm_facilitator_insufficient_balance"
 # Broadcast succeeded; receipt wait failed (RPC/timeout). Non-terminal — return with tx hash.
 ERR_SETTLEMENT_PENDING = "settlement_pending"
 ERR_TOKEN_NAME_MISMATCH = "invalid_exact_evm_token_name_mismatch"

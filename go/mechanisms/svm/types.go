@@ -274,8 +274,11 @@ type FacilitatorSvmSigner interface {
 	// Returns transaction signature or error if send fails
 	SendTransaction(ctx context.Context, tx *solana.Transaction, network string) (solana.Signature, error)
 
-	// ConfirmTransaction waits for transaction confirmation
-	// Returns error if confirmation fails or times out
+	// ConfirmTransaction waits for transaction confirmation.
+	// Returns an error if confirmation fails or times out. Return a
+	// *TransactionOnchainFailureError when the chain confirmed the transaction
+	// with an execution error; schemes treat that as terminal and any other error
+	// as settlement_pending.
 	ConfirmTransaction(ctx context.Context, signature solana.Signature, network string) error
 }
 
@@ -451,6 +454,18 @@ type ClientConfig struct {
 	// builds (entries 0 and/or 1), for a signer that cannot sign version 1.
 	// Nil means ClientSupportedTransactionVersions.
 	TransactionVersions []int
+	// ComputeUnitPriceMicroLamports prices exact payments and upto opens.
+	// Nil uses DefaultComputeUnitPriceMicrolamports. Exact version 0 still emits SetComputeUnitPrice(0).
+	ComputeUnitPriceMicroLamports *uint64
+}
+
+// ClientComputeUnitPrice returns the configured compute-unit price, or
+// DefaultComputeUnitPriceMicrolamports when unset.
+func (c *ClientConfig) ClientComputeUnitPrice() uint64 {
+	if c == nil || c.ComputeUnitPriceMicroLamports == nil {
+		return DefaultComputeUnitPriceMicrolamports
+	}
+	return *c.ComputeUnitPriceMicroLamports
 }
 
 // ClientTransactionVersions returns the configured client version set, or nil

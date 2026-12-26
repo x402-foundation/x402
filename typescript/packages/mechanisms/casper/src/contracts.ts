@@ -1,13 +1,15 @@
 import {
+  byteHash,
   Contract,
   Key,
   ParamDictionaryIdentifier,
   ParamDictionaryIdentifierContractNamedKey,
   RpcClient,
   StateGetDictionaryResult,
+  toBytesU32,
 } from "casper-js-sdk";
 
-import { hexToBytes } from "./utils";
+import { bytesToHex, hexToBytes } from "./utils";
 
 type CasperContractHash = {
   hash?: { toHex(): string };
@@ -36,8 +38,13 @@ type CasperEntryPoint = {
   name?: string;
 };
 
+type CasperNamedKey = {
+  name?: string;
+};
+
 type CasperContract = {
   entryPoints?: CasperEntryPoint[];
+  namedKeys?: CasperNamedKey[];
 };
 
 export class UnsupportedCasperAssetError extends Error {
@@ -143,12 +150,26 @@ async function readDictionaryItem(
   );
 }
 
-function hasSourceErr(error: unknown): error is { sourceErr: { data?: unknown } } {
+function hasSourceErr(error: unknown): error is { sourceErr: { code?: unknown; data?: unknown } } {
   return typeof error === "object" && error !== null && "sourceErr" in error;
 }
 
+/** JSON-RPC error code a Casper node returns when a global state query finds no value. */
+const QUERY_FAILED_CODE = -32003;
+
+/**
+ * True when the item is absent. A missing dictionary is not a miss.
+ *
+ * @param error - The error thrown by the dictionary read.
+ * @returns True when the item is absent from an existing dictionary.
+ */
 export function isMissingDictionaryItem(error: unknown): boolean {
-  return hasSourceErr(error) && /dictionary URef not found/i.test(String(error.sourceErr?.data));
+  if (!hasSourceErr(error) || error.sourceErr?.code !== QUERY_FAILED_CODE) {
+    return false;
+  }
+  const data = String(error.sourceErr.data);
+  // Casper 2.x nodes report the message; 1.x nodes report the debug form of the error.
+  return data === "value was not found in the global state" || data.startsWith("ValueNotFound(");
 }
 
 export function dictionaryKeyForAddress(address: string): string {
@@ -156,10 +177,18 @@ export function dictionaryKeyForAddress(address: string): string {
   return Buffer.from(key.bytes()).toString("base64");
 }
 
+/**
+ * CEP-3009 `used_nonces` key: hex(blake2b256(payer Key bytes || length-prefixed nonce)).
+ *
+ * @param payer - Serialized payer Key, hex.
+ * @param nonce - Authorization nonce, hex.
+ * @returns The dictionary item key.
+ */
 export function dictionaryKeyForUsedNonces(payer: string, nonce: string): string {
   const payerKey = Key.fromBytes(hexToBytes(payer)).result;
-  return Buffer.concat([Buffer.from(payerKey.bytes()), Buffer.from(hexToBytes(nonce))]).toString(
-    "base64",
+  const nonceBytes = hexToBytes(nonce);
+  return bytesToHex(
+    byteHash(Buffer.concat([payerKey.bytes(), toBytesU32(nonceBytes.length), nonceBytes])),
   );
 }
 

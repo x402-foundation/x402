@@ -75,7 +75,7 @@ import (
 signer, _ := evmsigners.NewClientSignerFromPrivateKey(os.Getenv("EVM_PRIVATE_KEY"))
 
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(signer))
+    Register("eip155:*", evm.NewExactEvmScheme(signer, nil))
 
 // OnBeforePaymentCreation: validation before payment
 client.OnBeforePaymentCreation(func(ctx x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
@@ -118,11 +118,11 @@ Configure network-specific signers with wildcard fallback:
 ```go
 client := x402.Newx402Client().
     // Specific networks (highest priority)
-    Register("eip155:1", evm.NewExactEvmScheme(mainnetSigner)).
-    Register("eip155:8453", evm.NewExactEvmScheme(baseSigner)).
-    Register("eip155:84532", evm.NewExactEvmScheme(testnetSigner)).
+    Register("eip155:1", evm.NewExactEvmScheme(mainnetSigner, nil)).
+    Register("eip155:8453", evm.NewExactEvmScheme(baseSigner, nil)).
+    Register("eip155:84532", evm.NewExactEvmScheme(testnetSigner, nil)).
     // Wildcard fallback (lowest priority)
-    Register("eip155:*", evm.NewExactEvmScheme(defaultSigner))
+    Register("eip155:*", evm.NewExactEvmScheme(defaultSigner, nil))
 ```
 
 More specific registrations always override wildcards.

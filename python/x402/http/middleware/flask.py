@@ -426,7 +426,13 @@ class PaymentMiddleware:
                 plain_text = _declared_plain_text_body(response)
 
                 if response.is_html:
-                    headers.append(("Content-Type", "text/html; charset=utf-8"))
+                    content_type = "text/html; charset=utf-8"
+                    for index, (key, _value) in enumerate(headers):
+                        if key.lower() == "content-type":
+                            headers[index] = (key, content_type)
+                            break
+                    else:
+                        headers.append(("Content-Type", content_type))
                     body = (
                         response.body.encode("utf-8")
                         if isinstance(response.body, str)
@@ -435,7 +441,8 @@ class PaymentMiddleware:
                 elif plain_text is not None:
                     body = plain_text.encode("utf-8")
                 else:
-                    headers.append(("Content-Type", "application/json"))
+                    if not any(key.lower() == "content-type" for key, _value in headers):
+                        headers.append(("Content-Type", "application/json"))
                     body = json.dumps(response.body or {}).encode("utf-8")
 
                 start_response(status, headers)

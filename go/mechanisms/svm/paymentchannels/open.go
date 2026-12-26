@@ -322,10 +322,8 @@ func clientTransactionVersion(version solana.MessageVersion) solana.MessageVersi
 	return version
 }
 
-// resolveOpenComputeBudget validates the compute budget of a client open or
-// top_up transaction: the SetComputeUnitLimit units (0 omits it on version 0)
-// and the SetComputeUnitPrice microlamports (0 omits it). Version 1 carries
-// the same values in its message config.
+// resolveOpenComputeBudget returns the open or top_up limit and price. 0 omits each on version 0.
+// The limit is checked here; svm.BuildClientTransaction checks the price.
 func resolveOpenComputeBudget(computeUnitLimit *uint32, computeUnitPriceMicroLamports *uint64) (uint32, uint64, error) {
 	limit := OpenDefaultComputeUnitLimit
 	if computeUnitLimit != nil {
@@ -340,12 +338,6 @@ func resolveOpenComputeBudget(computeUnitLimit *uint32, computeUnitPriceMicroLam
 	price := uint64(svm.DefaultComputeUnitPriceMicrolamports)
 	if computeUnitPriceMicroLamports != nil {
 		price = *computeUnitPriceMicroLamports
-	}
-	if price > svm.MaxComputeUnitPriceMicrolamports {
-		return 0, 0, fmt.Errorf(
-			"computeUnitPriceMicroLamports must be in [0, %d], received %d",
-			svm.MaxComputeUnitPriceMicrolamports, price,
-		)
 	}
 	return limit, price, nil
 }

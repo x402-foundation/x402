@@ -729,6 +729,99 @@ class TestFlaskMiddlewareIntegration:
                 assert response.headers.getlist("Content-Type") == ["text/plain; charset=utf-8"]
                 assert response.data == expected.encode("utf-8")
 
+    def test_unpaid_json_402_sends_one_content_type_from_core_headers(self):
+        """An unpaid JSON 402 keeps the Content-Type core already set."""
+        app = Flask(__name__)
+
+        @app.route("/api/protected")
+        def protected_route():
+            return "Protected content"
+
+        mock_server = MagicMock()
+        routes = {
+            "GET /api/protected": RouteConfig(
+                accepts=PaymentOption(
+                    scheme="exact",
+                    pay_to="0x1234567890123456789012345678901234567890",
+                    price="$0.01",
+                    network="eip155:8453",
+                ),
+            )
+        }
+
+        with patch("x402.http.middleware.flask.x402HTTPResourceServerSync") as mock_http_server:
+            mock_http_server_instance = MagicMock()
+            mock_http_server_instance.requires_payment.return_value = True
+            mock_http_server_instance.process_http_request.return_value = HTTPProcessResult(
+                type="payment-error",
+                response=HTTPResponseInstructions(
+                    status=402,
+                    headers={
+                        "Content-Type": "application/json",
+                        "PAYMENT-REQUIRED": "encoded_header",
+                    },
+                    body={"error": "Payment required"},
+                    is_html=False,
+                ),
+            )
+            mock_http_server.return_value = mock_http_server_instance
+
+            PaymentMiddleware(app, routes, mock_server, sync_facilitator_on_start=False)
+
+            with app.test_client() as client:
+                response = client.get("/api/protected")
+                assert response.status_code == 402
+                assert response.headers.getlist("Content-Type") == ["application/json"]
+                assert response.headers["PAYMENT-REQUIRED"] == "encoded_header"
+                assert response.get_json() == {"error": "Payment required"}
+
+    def test_unpaid_paywall_402_replaces_content_type_with_one_html_value(self):
+        """An unpaid paywall 402 replaces core text/html with one charset value."""
+        html = "<!DOCTYPE html><html><body>pay</body></html>"
+        app = Flask(__name__)
+
+        @app.route("/api/protected")
+        def protected_route():
+            return "Protected content"
+
+        mock_server = MagicMock()
+        routes = {
+            "GET /api/protected": RouteConfig(
+                accepts=PaymentOption(
+                    scheme="exact",
+                    pay_to="0x1234567890123456789012345678901234567890",
+                    price="$0.01",
+                    network="eip155:8453",
+                ),
+            )
+        }
+
+        with patch("x402.http.middleware.flask.x402HTTPResourceServerSync") as mock_http_server:
+            mock_http_server_instance = MagicMock()
+            mock_http_server_instance.requires_payment.return_value = True
+            mock_http_server_instance.process_http_request.return_value = HTTPProcessResult(
+                type="payment-error",
+                response=HTTPResponseInstructions(
+                    status=402,
+                    headers={
+                        "Content-Type": "text/html",
+                        "PAYMENT-REQUIRED": "encoded_header",
+                    },
+                    body=html,
+                    is_html=True,
+                ),
+            )
+            mock_http_server.return_value = mock_http_server_instance
+
+            PaymentMiddleware(app, routes, mock_server, sync_facilitator_on_start=False)
+
+            with app.test_client() as client:
+                response = client.get("/api/protected")
+                assert response.status_code == 402
+                assert response.headers.getlist("Content-Type") == ["text/html; charset=utf-8"]
+                assert response.headers["PAYMENT-REQUIRED"] == "encoded_header"
+                assert response.data == html.encode("utf-8")
+
     def test_verified_payment_proceeds_to_route(self):
         """Test that verified payment allows route access."""
         app = Flask(__name__)

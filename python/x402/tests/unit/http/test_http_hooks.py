@@ -545,3 +545,50 @@ class TestPermit2AllowanceRequired:
         assert result.response.body == {"error": "permit2_allowance_required"}
         assert "PAYMENT-REQUIRED" in result.response.headers
         assert result.response.headers["Cache-Control"] == "no-store"
+
+
+class TestInvalidVerifyEnrichment:
+    @pytest.mark.asyncio
+    async def test_scheme_enrich_receives_payment_payload(self, protected_routes):
+        class InvalidFacilitator(MockFacilitatorClient):
+            async def verify(self, payload, requirements) -> VerifyResponse:
+                return VerifyResponse(is_valid=False, invalid_reason="mismatch", payer="0xpayer")
+
+        seen: list = []
+
+        class EnrichingScheme:
+            scheme = "exact"
+            default_asset_transfer_method = "default"
+            payment_flows = {
+                "default": {"supported": ("authorization",), "default": "authorization"},
+            }
+
+            def enrich_payment_required_response(self, context):
+                seen.append((context.error, context.payment_payload))
+                return None
+
+        server = x402ResourceServer(InvalidFacilitator())
+        server.register("eip155:8453", EnrichingScheme())
+        server.initialize()
+        http_server = x402HTTPResourceServer(server, protected_routes)
+
+        requirements = make_requirements()
+        payload = PaymentPayload(payload={}, accepted=requirements)
+        context = HTTPRequestContext(
+            adapter=PaymentHeaderAdapter(encode_payment_signature_header(payload)),
+            path="/api/protected",
+            method="GET",
+        )
+
+        with patch.object(
+            x402HTTPResourceServer,
+            "_build_payment_requirements_from_options",
+            new=AsyncMock(return_value=[requirements]),
+        ):
+            result = await http_server.process_http_request(context)
+
+        assert result.response.status == 402
+        invalid_calls = [p for error, p in seen if error == "mismatch"]
+        assert len(invalid_calls) == 1
+        assert invalid_calls[0] is not None
+        assert invalid_calls[0].accepted == requirements

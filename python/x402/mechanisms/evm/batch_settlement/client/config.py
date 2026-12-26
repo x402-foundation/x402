@@ -9,6 +9,7 @@ from typing import Any
 
 from ....evm.signer import ClientEvmSigner
 from ..types import ChannelConfig
+from ..utils import ChannelSalt, normalize_channel_salt
 from .storage import (
     BatchSettlementClientContext,
     ClientChannelStorage,
@@ -60,7 +61,7 @@ class BatchSettlementEvmSchemeOptions:
     deposit_policy: BatchSettlementDepositPolicy | None = None
     deposit_strategy: BatchSettlementDepositStrategy | None = None
     storage: ClientChannelStorage | None = None
-    salt: str | None = None
+    salt: ChannelSalt | None = None
     payer_authorizer: str | None = None
     rpc_url: str | None = None
     voucher_signer: ClientEvmSigner | None = None
@@ -97,7 +98,7 @@ def resolve_client_options(
     if isinstance(second, BatchSettlementEvmSchemeOptions):
         return ResolvedClientOptions(
             storage=second.storage or InMemoryClientChannelStorage(),
-            salt=second.salt or DEFAULT_SALT,
+            salt=normalize_channel_salt(second.salt) if second.salt is not None else DEFAULT_SALT,
             deposit_policy=second.deposit_policy,
             deposit_strategy=second.deposit_strategy,
             payer_authorizer=second.payer_authorizer,

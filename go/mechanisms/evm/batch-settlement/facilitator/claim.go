@@ -127,6 +127,28 @@ func SubmitClaim(ctx context.Context, input SubmitClaimInput, submitCtx SubmitCo
 	return ExecuteClaim(ctx, submitCtx.AuthorizerSubmitter, payload, input.Network, input.DataSuffix, input.OnClaimed)
 }
 
+func (f *BatchSettlementEvmScheme) withFailedClaimState(
+	ctx context.Context,
+	resp *x402.SettleResponse,
+	claims []batchsettlement.BatchSettlementVoucherClaim,
+	network string,
+) *x402.SettleResponse {
+	if resp == nil || resp.ErrorReason != ErrClaimSimulationFailed || len(claims) != 1 {
+		return resp
+	}
+	channelId, err := batchsettlement.ComputeChannelId(claims[0].Voucher.Channel, network)
+	if err != nil {
+		return resp
+	}
+	state, err := ReadChannelState(ctx, f.signer, channelId)
+	if err != nil {
+		return resp
+	}
+	out := *resp
+	out.Extra = BuildSettleExtra(channelId, state)
+	return &out
+}
+
 func submitClaimTransaction(
 	ctx context.Context,
 	signer evm.FacilitatorEvmSigner,

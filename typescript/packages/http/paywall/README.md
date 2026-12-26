@@ -119,7 +119,7 @@ When multiple networks are registered, the paywall uses **first-match selection*
 
 1. Iterates through `paymentRequired.accepts` array
 2. Finds the first payment requirement that has a registered handler
-3. Uses that handler to generate the HTML
+3. Uses that handler to generate the HTML, with that requirement moved to the front of `accepts`
 
 **Example:**
 ```typescript

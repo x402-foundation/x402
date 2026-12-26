@@ -1032,6 +1032,8 @@ class TestSettleFactoryAllowlist:
             typed_data_valid=True,
             code=b"",
             write_should_revert=True,
+            # A simulation of the same transfer against the deployed wallet rejects it too.
+            transfer_simulation_should_revert=True,
         )
         facilitator = ExactEvmFacilitatorScheme(
             signer,

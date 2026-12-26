@@ -418,6 +418,23 @@ type SubmitSettleOptions struct {
 	OnBroadcast     func(signature string) error
 }
 
+// AssertComputeUnitPriceWithinCap rejects a facilitator price above MaxPriorityFeeMicroLamports,
+// or the spec ceiling when that is unset. Nil is checked as the default, so a cap of 0 rejects it.
+func AssertComputeUnitPriceWithinCap(price, maxPriorityFee *uint64) error {
+	effective := uint64(svm.DefaultComputeUnitPriceMicrolamports)
+	if price != nil {
+		effective = *price
+	}
+	ceiling := MaxComputeUnitPriceMicroLamports
+	if maxPriorityFee != nil && *maxPriorityFee < ceiling {
+		ceiling = *maxPriorityFee
+	}
+	if effective > ceiling {
+		return fmt.Errorf("computeUnitPriceMicroLamports must be at most %d, received %d", ceiling, effective)
+	}
+	return nil
+}
+
 // ChannelSubmitSigner is the subset of a facilitator signer a channel submission needs.
 type ChannelSubmitSigner interface {
 	GetLatestBlockhash(ctx context.Context, network string) (solana.Hash, uint64, error)
@@ -513,8 +530,10 @@ func SubmitChannelTransactionWithSigner(
 }
 
 // ConfirmSignature polls getSignatureStatuses until the signature reaches at
-// least confirmed, or timeout elapses. searchTransactionHistory is sent only
-// on the first lookup; later polls use the recent-status cache.
+// least confirmed, or timeout elapses. A transaction that failed onchain is
+// reported as svm.TransactionOnchainFailureError at that level, not before.
+// searchTransactionHistory is sent only on the first lookup; later polls use
+// the recent-status cache.
 func ConfirmSignature(ctx context.Context, client *rpc.Client, signature solana.Signature, timeout time.Duration, searchTransactionHistory bool) error {
 	deadline := time.Now().Add(timeout)
 	search := searchTransactionHistory
@@ -525,14 +544,16 @@ func ConfirmSignature(ctx context.Context, client *rpc.Client, signature solana.
 			return err
 		}
 		if statuses != nil && len(statuses.Value) > 0 && statuses.Value[0] != nil {
+			// status.Err is already set at processed, where the block can still be dropped,
+			// so a failure is only final once the transaction is confirmed.
 			status := statuses.Value[0]
-			if status.Err != nil {
-				return &svm.TransactionOnchainFailureError{
-					Message: fmt.Sprintf("tx %s failed onchain: %v", signature, status.Err),
-				}
-			}
 			level := status.ConfirmationStatus
 			if level == "" || level == rpc.ConfirmationStatusConfirmed || level == rpc.ConfirmationStatusFinalized {
+				if status.Err != nil {
+					return &svm.TransactionOnchainFailureError{
+						Message: fmt.Sprintf("tx %s failed onchain: %v", signature, status.Err),
+					}
+				}
 				return nil
 			}
 		}

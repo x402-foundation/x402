@@ -29,6 +29,7 @@ const { RpcClient, rpcClient, tokenPackage, tokenContract, dictionaryU256, dicti
               storedValue: {
                 contract: {
                   entryPoints: [{ name: "transfer_with_authorization" }],
+                  namedKeys: [{ name: "balances" }, { name: "used_nonces" }],
                 },
               },
             },
@@ -84,6 +85,7 @@ const { RpcClient, rpcClient, tokenPackage, tokenContract, dictionaryU256, dicti
         storedValue: {
           contract: {
             entryPoints: [{ name: "transfer_with_authorization" }],
+            namedKeys: [{ name: "balances" }, { name: "used_nonces" }],
           },
         },
       },

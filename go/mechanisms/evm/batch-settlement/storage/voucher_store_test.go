@@ -50,6 +50,9 @@ func voucherBaseChannel(overrides *Channel) *Channel {
 	if overrides.WithdrawRequestedAt != 0 {
 		out.WithdrawRequestedAt = overrides.WithdrawRequestedAt
 	}
+	if overrides.OnchainSyncedAt != 0 {
+		out.OnchainSyncedAt = overrides.OnchainSyncedAt
+	}
 	return out
 }
 
@@ -236,6 +239,60 @@ func TestCommitVoucherCharge_CapExceededDoesNotMutate(t *testing.T) {
 	got, _ := store.Get(context.Background(), voucherChannelId)
 	if got.ChargedCumulativeAmount != "2000" {
 		t.Fatalf("charged = %q", got.ChargedCumulativeAmount)
+	}
+}
+
+func TestCommitVoucherCharge_GuardBalance(t *testing.T) {
+	cases := []struct {
+		name     string
+		stored   *Channel
+		snapshot *Channel
+		local    bool
+		want     CommitVoucherChargeStatus
+		balance  string
+	}{
+		{name: "charge above stored balance", stored: &Channel{Balance: "2400"}, local: true, want: CommitBalanceExceeded, balance: "2400"},
+		{name: "refund landed after the snapshot", stored: &Channel{Balance: "2001", TotalClaimed: "2000", RefundNonce: 1}, snapshot: &Channel{Balance: "10000"}, want: CommitBalanceExceeded, balance: "2001"},
+		{name: "resync landed after the snapshot", stored: &Channel{Balance: "2001", TotalClaimed: "2000", OnchainSyncedAt: 200}, snapshot: &Channel{Balance: "10000", OnchainSyncedAt: 100}, want: CommitBalanceExceeded, balance: "2001"},
+		{name: "fresh snapshot raises the balance", stored: &Channel{Balance: "2400"}, snapshot: &Channel{Balance: "10000"}, want: CommitCommitted, balance: "10000"},
+		{name: "snapshot newer than the stored sync", stored: &Channel{Balance: "2400", OnchainSyncedAt: 100}, snapshot: &Channel{Balance: "10000", OnchainSyncedAt: 200}, want: CommitCommitted, balance: "10000"},
+		{name: "charge within stored balance", stored: &Channel{Balance: "2500"}, local: true, want: CommitCommitted, balance: "2500"},
+		{name: "corrupt stored balance", stored: &Channel{Balance: "not-a-number"}, local: true, want: CommitBalanceExceeded, balance: "not-a-number"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryChannelStorage[*Channel]()
+			if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel {
+				return voucherBaseChannel(tc.stored)
+			}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			input := CommitVoucherChargeInput[*Channel]{
+				Increment:    big.NewInt(500),
+				SignedCap:    big.NewInt(3000),
+				Voucher:      batchsettlement.BatchSettlementVoucherFields{MaxClaimableAmount: "2500", Signature: "0xbbb"},
+				LocalVerify:  tc.local,
+				GuardBalance: true,
+			}
+			if tc.snapshot != nil {
+				input.Snapshot = voucherBaseChannel(tc.snapshot)
+			}
+			result, err := CommitVoucherCharge(context.Background(), store, voucherChannelId, input)
+			if err != nil {
+				t.Fatalf("CommitVoucherCharge: %v", err)
+			}
+			if result.Status != tc.want {
+				t.Fatalf("status = %q", result.Status)
+			}
+			got, _ := store.Get(context.Background(), voucherChannelId)
+			wantCharged := "2000"
+			if tc.want == CommitCommitted {
+				wantCharged = "2500"
+			}
+			if got.Balance != tc.balance || got.ChargedCumulativeAmount != wantCharged {
+				t.Fatalf("stored balance=%q charged=%q", got.Balance, got.ChargedCumulativeAmount)
+			}
+		})
 	}
 }
 
@@ -554,6 +611,49 @@ func TestCommitVoucherCharge_DoesNotLowerTotalClaimed(t *testing.T) {
 	}
 	if higher.Status != CommitCommitted || higher.Current.TotalClaimed != "80" {
 		t.Fatalf("higher snapshot = %+v", higher.Current)
+	}
+}
+
+func TestCommitVoucherCharge_KeepsHigherRefundNonceAndWithdrawRequestedAt(t *testing.T) {
+	cases := []struct {
+		name           string
+		storedSyncedAt int64
+		snapNonce      int
+		snapWithdraw   int
+		snapSyncedAt   int64
+		wantNonce      int
+		wantWithdraw   int
+	}{
+		{name: "stale nonce zeros keep the stored pair", snapNonce: 0, snapWithdraw: 0, wantNonce: 5, wantWithdraw: 77},
+		{name: "fresh snapshot clears finalized withdrawal", snapNonce: 5, snapWithdraw: 0, snapSyncedAt: 2000, storedSyncedAt: 1000, wantNonce: 5, wantWithdraw: 0},
+		{name: "stale sync timestamp keeps mirrored withdrawal", snapNonce: 5, snapWithdraw: 0, snapSyncedAt: 1000, storedSyncedAt: 2000, wantNonce: 5, wantWithdraw: 77},
+		{name: "lower nonce and higher withdraw request", snapNonce: 1, snapWithdraw: 90, wantNonce: 5, wantWithdraw: 90},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryChannelStorage[*Channel]()
+			if _, err := store.UpdateChannel(context.Background(), voucherChannelId, func(*Channel) *Channel {
+				return voucherBaseChannel(&Channel{Balance: "1", RefundNonce: 5, WithdrawRequestedAt: 77, OnchainSyncedAt: tc.storedSyncedAt})
+			}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			result, err := CommitVoucherCharge(context.Background(), store, voucherChannelId, CommitVoucherChargeInput[*Channel]{
+				Increment: big.NewInt(100),
+				SignedCap: big.NewInt(5000),
+				Voucher:   batchsettlement.BatchSettlementVoucherFields{MaxClaimableAmount: "5000", Signature: "0xbbb"},
+				Snapshot:  voucherBaseChannel(&Channel{Balance: "10000", RefundNonce: tc.snapNonce, WithdrawRequestedAt: tc.snapWithdraw, OnchainSyncedAt: tc.snapSyncedAt}),
+			})
+			if err != nil {
+				t.Fatalf("CommitVoucherCharge: %v", err)
+			}
+			if result.Status != CommitCommitted {
+				t.Fatalf("status = %q", result.Status)
+			}
+			got, _ := store.Get(context.Background(), voucherChannelId)
+			if got.RefundNonce != tc.wantNonce || got.WithdrawRequestedAt != tc.wantWithdraw || got.Balance != "10000" || got.ChargedCumulativeAmount != "2100" {
+				t.Fatalf("stored refundNonce=%d withdrawRequestedAt=%d balance=%q charged=%q", got.RefundNonce, got.WithdrawRequestedAt, got.Balance, got.ChargedCumulativeAmount)
+			}
+		})
 	}
 }
 
