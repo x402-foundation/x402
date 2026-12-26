@@ -13,8 +13,8 @@
  */
 
 import type { PendingSettlementStore } from "@x402/core/facilitator";
-import type { TypedData } from "viem";
-import type { AssetTransferMethod } from "../types";
+import { isAddress, isHex, maxUint120, size, type TypedData } from "viem";
+import { isUint256DecimalString, type AssetTransferMethod } from "../types";
 import type {
   AuthCaptureDelegatedAuthStorage,
   DelegatedSettleContext,
@@ -378,16 +378,16 @@ export function isLifecyclePayload(value: unknown): value is AuthCaptureLifecycl
 export function isCapturePayload(value: unknown): value is CapturePayload {
   if (!isLifecyclePayload(value) || value.type !== "capture") return false;
   const v = value as Record<string, unknown>;
-  const hasFeeBps = typeof v.feeBps === "number";
-  const hasFeeAmount = typeof v.feeAmount === "string";
-  if (hasFeeBps === hasFeeAmount) return false;
+  const hasFeeBps = isUintNumber(v.feeBps, 16) && v.feeAmount === undefined;
+  const hasFeeAmount = isUint256DecimalString(v.feeAmount) && v.feeBps === undefined;
+  if (!hasFeeBps && !hasFeeAmount) return false;
   return (
     isPaymentInfoStruct(v.paymentInfo) &&
-    typeof v.saltNonce === "string" &&
-    typeof v.amount === "string" &&
-    typeof v.feeReceiver === "string" &&
-    typeof v.expectedCapturableAmount === "string" &&
-    typeof v.expectedRefundableAmount === "string" &&
+    isUint256Hex(v.saltNonce) &&
+    isUint256DecimalString(v.amount) &&
+    isAnyCaseAddress(v.feeReceiver) &&
+    isUint256DecimalString(v.expectedCapturableAmount) &&
+    isUint256DecimalString(v.expectedRefundableAmount) &&
     (v.authorizerSignature === undefined || typeof v.authorizerSignature === "string") &&
     (v.voidAuthorizerSignature === undefined || typeof v.voidAuthorizerSignature === "string") &&
     isDelegatedCaptureShape(v)
@@ -423,7 +423,7 @@ export function isVoidPayload(value: unknown): value is VoidPayload {
   const v = value as Record<string, unknown>;
   return (
     isPaymentInfoStruct(v.paymentInfo) &&
-    typeof v.saltNonce === "string" &&
+    isUint256Hex(v.saltNonce) &&
     (v.authorizerSignature === undefined || typeof v.authorizerSignature === "string") &&
     v.voidAuthorizerSignature === undefined &&
     v.voidRemainder === undefined
@@ -441,10 +441,10 @@ export function isRefundPayload(value: unknown): value is RefundPayload {
   const v = value as Record<string, unknown>;
   return (
     isPaymentInfoStruct(v.paymentInfo) &&
-    typeof v.saltNonce === "string" &&
-    typeof v.amount === "string" &&
-    typeof v.expectedCapturableAmount === "string" &&
-    typeof v.expectedRefundableAmount === "string" &&
+    isUint256Hex(v.saltNonce) &&
+    isUint256DecimalString(v.amount) &&
+    isUint256DecimalString(v.expectedCapturableAmount) &&
+    isUint256DecimalString(v.expectedRefundableAmount) &&
     (v.authorizerSignature === undefined || typeof v.authorizerSignature === "string") &&
     v.voidAuthorizerSignature === undefined &&
     v.voidRemainder === undefined
@@ -461,29 +461,62 @@ function isPaymentInfoStruct(value: unknown): value is PaymentInfoStruct {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   return (
-    typeof v.operator === "string" &&
-    typeof v.payer === "string" &&
-    typeof v.receiver === "string" &&
-    typeof v.token === "string" &&
-    typeof v.maxAmount === "string" &&
-    typeof v.preApprovalExpiry === "number" &&
-    typeof v.authorizationExpiry === "number" &&
-    typeof v.refundExpiry === "number" &&
-    typeof v.minFeeBps === "number" &&
-    typeof v.maxFeeBps === "number" &&
-    typeof v.feeReceiver === "string" &&
-    typeof v.salt === "string"
+    isEncodableAddress(v.operator) &&
+    isEncodableAddress(v.payer) &&
+    isEncodableAddress(v.receiver) &&
+    isEncodableAddress(v.token) &&
+    isUint256DecimalString(v.maxAmount) &&
+    BigInt(v.maxAmount) <= maxUint120 &&
+    isUintNumber(v.preApprovalExpiry, 48) &&
+    isUintNumber(v.authorizationExpiry, 48) &&
+    isUintNumber(v.refundExpiry, 48) &&
+    isUintNumber(v.minFeeBps, 16) &&
+    isUintNumber(v.maxFeeBps, 16) &&
+    isEncodableAddress(v.feeReceiver) &&
+    isUint256Hex(v.salt)
   );
 }
 
 /**
- * Whether `value` is a 0x-prefixed hex string.
+ * Whether `value` is a non-empty 0x-prefixed hex string that fits in a uint256.
  *
  * @param value - Candidate wire field.
- * @returns True when `value` is hex.
+ * @returns True when `value` is uint256 hex.
  */
-function isHexString(value: unknown): value is `0x${string}` {
-  return typeof value === "string" && value.startsWith("0x");
+function isUint256Hex(value: unknown): value is `0x${string}` {
+  return isHex(value) && value.length > 2 && size(value) <= 32;
+}
+
+/**
+ * Whether `value` is an integer that fits in a `uint<bits>`.
+ *
+ * @param value - Candidate wire field.
+ * @param bits - Width of the onchain type (at most 53).
+ * @returns True when `value` is in range.
+ */
+function isUintNumber(value: unknown, bits: number): value is number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** bits;
+}
+
+/**
+ * Whether `value` is an address viem can ABI-encode, which requires a valid checksum when the
+ * address is mixed case.
+ *
+ * @param value - Candidate wire field.
+ * @returns True when `value` is an encodable address.
+ */
+function isEncodableAddress(value: unknown): value is `0x${string}` {
+  return typeof value === "string" && isAddress(value);
+}
+
+/**
+ * Whether `value` is an address in any casing, for fields that are checksummed before encoding.
+ *
+ * @param value - Candidate wire field.
+ * @returns True when `value` is an address.
+ */
+function isAnyCaseAddress(value: unknown): value is `0x${string}` {
+  return typeof value === "string" && isAddress(value, { strict: false });
 }
 
 /**
@@ -512,8 +545,8 @@ function readChargeCompletion(v: Record<string, unknown>): ChargeCompletion | un
     "authorizerSignature" in v;
   if (!hasAny) return undefined;
   if (
-    typeof v.amount === "string" &&
-    typeof v.feeBps === "number" &&
+    isUint256DecimalString(v.amount) &&
+    isUintNumber(v.feeBps, 16) &&
     v.feeAmount === undefined &&
     typeof v.feeReceiver === "string" &&
     isOptionalString(v.authorizerSignature)
@@ -526,8 +559,8 @@ function readChargeCompletion(v: Record<string, unknown>): ChargeCompletion | un
     };
   }
   if (
-    typeof v.amount === "string" &&
-    typeof v.feeAmount === "string" &&
+    isUint256DecimalString(v.amount) &&
+    isUint256DecimalString(v.feeAmount) &&
     v.feeBps === undefined &&
     typeof v.feeReceiver === "string" &&
     isOptionalString(v.authorizerSignature)
@@ -554,11 +587,11 @@ function collectExtras(
   | { salt: `0x${string}`; saltNonce?: never }
   | { salt: `0x${string}`; saltNonce: `0x${string}` }
   | undefined {
-  if (!isHexString(v.salt)) return undefined;
+  if (!isUint256Hex(v.salt)) return undefined;
   if (v.saltNonce === undefined) {
     return { salt: v.salt };
   }
-  if (!isHexString(v.saltNonce)) return undefined;
+  if (!isUint256Hex(v.saltNonce)) return undefined;
   return { salt: v.salt, saltNonce: v.saltNonce };
 }
 
@@ -578,6 +611,18 @@ export function isEip3009Payload(value: unknown): value is Eip3009Payload {
     typeof v.authorization !== "object" ||
     v.authorization === null ||
     typeof v.signature !== "string"
+  ) {
+    return false;
+  }
+  const a = v.authorization as Record<string, unknown>;
+  if (
+    !isEncodableAddress(a.from) ||
+    !isAnyCaseAddress(a.to) ||
+    !isUint256DecimalString(a.value) ||
+    !isUint256DecimalString(a.validAfter) ||
+    !isUint256DecimalString(a.validBefore) ||
+    !isHex(a.nonce) ||
+    size(a.nonce) !== 32
   ) {
     return false;
   }
@@ -610,15 +655,17 @@ export function isPermit2Payload(value: unknown): value is Permit2Payload {
   if (typeof v.permit2Authorization !== "object" || v.permit2Authorization === null) return false;
   const a = v.permit2Authorization as Record<string, unknown>;
   if (
-    typeof a.from !== "string" ||
-    typeof a.spender !== "string" ||
-    typeof a.nonce !== "string" ||
-    typeof a.deadline !== "string" ||
+    !isEncodableAddress(a.from) ||
+    !isAnyCaseAddress(a.spender) ||
+    !isUint256DecimalString(a.nonce) ||
+    !isUint256DecimalString(a.deadline) ||
     typeof a.permitted !== "object" ||
     a.permitted === null
   ) {
     return false;
   }
+  const permitted = a.permitted as Record<string, unknown>;
+  if (!isAnyCaseAddress(permitted.token) || !isUint256DecimalString(permitted.amount)) return false;
   const saltFields = collectExtras(v);
   if (!saltFields) return false;
   const hasAnyCharge =
