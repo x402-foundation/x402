@@ -3,6 +3,7 @@
 This module provides a simple in-memory catalog for discovered resources during e2e testing
 """
 
+import threading
 from typing import Any
 
 from x402.extensions.bazaar import DiscoveryResource
@@ -12,6 +13,7 @@ class BazaarCatalog:
     """Catalog for storing discovered x402 resources."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._resources: dict[str, DiscoveryResource] = {}
 
     def add(self, resource: DiscoveryResource) -> None:
@@ -23,11 +25,13 @@ class BazaarCatalog:
         if resource.tags is not None:
             print(f"   Tags: {', '.join(resource.tags)}")
 
-        self._resources[resource.resource] = resource
+        with self._lock:
+            self._resources[resource.resource] = resource
 
     def get_resources(self, limit: int = 100, offset: int = 0) -> dict[str, Any]:
         """Get paginated list of discovered resources."""
-        all_resources = list(self._resources.values())
+        with self._lock:
+            all_resources = list(self._resources.values())
         total = len(all_resources)
         items = all_resources[offset : offset + limit]
 
@@ -49,8 +53,10 @@ class BazaarCatalog:
     ) -> dict[str, Any]:
         """Search resources using case-insensitive keyword matching."""
         needle = query.lower()
+        with self._lock:
+            snapshot = list(self._resources.values())
         results = []
-        for r in self._resources.values():
+        for r in snapshot:
             haystack = " ".join(
                 [
                     r.resource,
@@ -78,4 +84,5 @@ class BazaarCatalog:
 
     def get_count(self) -> int:
         """Get total count of discovered resources."""
-        return len(self._resources)
+        with self._lock:
+            return len(self._resources)

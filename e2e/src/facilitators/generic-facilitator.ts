@@ -119,7 +119,9 @@ export class GenericFacilitatorProxy extends BaseProxy implements FacilitatorPro
       env: forwardConfigEnv(this.loadConfig(), baseEnv),
     };
 
-    await this.startProcess(runConfig);
+    await this.startProcess(runConfig, {
+      readyCheck: async () => (await this.health()).success,
+    });
   }
 
   private loadConfig(): any {
@@ -229,6 +231,7 @@ export class GenericFacilitatorProxy extends BaseProxy implements FacilitatorPro
     try {
       const response = await fetch(`http://localhost:${this.port}${this.closeEndpoint}`, {
         method: 'POST',
+        signal: AbortSignal.timeout(2000),
       });
 
       if (!response.ok) {
@@ -250,13 +253,14 @@ export class GenericFacilitatorProxy extends BaseProxy implements FacilitatorPro
   }
 
   async stop(): Promise<void> {
-    if (this.process) {
+    if (this.process && this.process.exitCode === null && this.process.signalCode === null) {
       try {
-        // Try graceful shutdown via POST /close
+        // Try graceful shutdown via POST /close and await exit directly.
+        // Allow up to 10s so Go's voucher-store channel manager can flush if active;
+        // normal facilitators exit in ~100ms.
         const closeResult = await this.close();
         if (closeResult.success) {
-          // Wait a bit for graceful shutdown
-          await new Promise(resolve => setTimeout(resolve, 2000));
+          await this.waitForExit(10_000);
         } else {
           verboseLog('Graceful shutdown failed, using force kill');
         }

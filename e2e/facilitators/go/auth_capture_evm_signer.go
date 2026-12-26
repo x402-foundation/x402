@@ -10,8 +10,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
-	authcapturefacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/facilitator"
 	evmmech "github.com/x402-foundation/x402/go/v2/mechanisms/evm"
+	authcapturefacilitator "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/facilitator"
 )
 
 func (s *realFacilitatorEvmSigner) WriteContractWithGas(
@@ -50,6 +50,8 @@ func (s *realFacilitatorEvmSigner) writeContract(
 	if err != nil {
 		return "", err
 	}
+	sendFailed := true
+	defer func() { s.releaseNonce(sendFailed) }()
 
 	gasPrice, err := s.client.SuggestGasPrice(ctx)
 	if err != nil {
@@ -78,6 +80,7 @@ func (s *realFacilitatorEvmSigner) writeContract(
 	if err := s.client.SendTransaction(ctx, signedTx); err != nil {
 		return "", fmt.Errorf("failed to send transaction: %w", err)
 	}
+	sendFailed = false
 
 	return signedTx.Hash().Hex(), nil
 }

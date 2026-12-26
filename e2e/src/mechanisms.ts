@@ -199,6 +199,7 @@ type EndpointLike = {
   schemeOptions?: Record<string, boolean>;
   extensions?: string[];
   schemeExtra?: Record<string, string | number | boolean>;
+  settlementOverride?: { amount: string };
   /** Catalog SDKs that implement this route for every role. */
   sdks?: SdkId[];
   /** Catalog SDKs that implement only the client role. */
@@ -425,6 +426,7 @@ export function sdkRouteToEndpoint(route: SdkRoute, transport: RouteTransport = 
       ...(route.clientSdks ? { clientSdks: route.clientSdks } : {}),
       ...(route.facilitatorSdks ? { facilitatorSdks: route.facilitatorSdks } : {}),
       ...(route.schemeExtra ? { schemeExtra: route.schemeExtra } : {}),
+      ...(route.settlementOverride ? { settlementOverride: route.settlementOverride } : {}),
     };
   }
 
@@ -443,6 +445,7 @@ export function sdkRouteToEndpoint(route: SdkRoute, transport: RouteTransport = 
     ...(route.clientSdks ? { clientSdks: route.clientSdks } : {}),
     ...(route.facilitatorSdks ? { facilitatorSdks: route.facilitatorSdks } : {}),
     ...(route.schemeExtra ? { schemeExtra: route.schemeExtra } : {}),
+    ...(route.settlementOverride ? { settlementOverride: route.settlementOverride } : {}),
   };
 }
 

@@ -12,7 +12,7 @@
     "install:all": "pnpm install && ./setup.sh",
     "install:all:legacy": "pnpm install && ./setup.sh --legacy",
     "clean": "rm -rf dist",
-    "clean:ports": "lsof -ti:4022-4060 | xargs kill -9 2>/dev/null || echo 'Ports cleared'",
+    "clean:ports": "lsof -ti:4022-4100 | xargs kill -9 2>/dev/null || echo 'Ports cleared'",
     "permit2:approve": "tsx scripts/permit2-approval.ts approve",
     "permit2:revoke": "tsx scripts/permit2-approval.ts revoke",
     "swig:setup": "tsx scripts/swig-setup.ts",

@@ -132,7 +132,9 @@ export class GenericServerProxy extends BaseProxy implements ServerProxy {
       unsetEnv: unsetKeys,
     };
 
-    await this.startProcess(runConfig);
+    await this.startProcess(runConfig, {
+      readyCheck: async () => (await this.health()).success,
+    });
   }
 
   /**
@@ -180,19 +182,23 @@ export class GenericServerProxy extends BaseProxy implements ServerProxy {
       })
       .map(endpoint => endpoint.path);
 
-    const problems: string[] = [];
-    for (const path of paths) {
-      try {
-        const response = await fetch(`http://localhost:${this.port}${path}`);
-        if (response.status === 404 || response.status === 405) {
-          problems.push(`${path} → ${response.status} (declared in the catalog but not mounted)`);
-        } else if (response.status !== 402) {
-          verboseLog(`  ⚠️  ${path} answered ${response.status} instead of 402 without payment`);
+    const probeResults = await Promise.all(
+      paths.map(async (path): Promise<string | null> => {
+        try {
+          const response = await fetch(`http://localhost:${this.port}${path}`);
+          if (response.status === 404 || response.status === 405) {
+            return `${path} → ${response.status} (declared in the catalog but not mounted)`;
+          }
+          if (response.status !== 402) {
+            verboseLog(`  ⚠️  ${path} answered ${response.status} instead of 402 without payment`);
+          }
+          return null;
+        } catch (error) {
+          return `${path} → ${error instanceof Error ? error.message : String(error)}`;
         }
-      } catch (error) {
-        problems.push(`${path} → ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
+      }),
+    );
+    const problems = probeResults.filter((problem): problem is string => problem !== null);
 
     return { ok: problems.length === 0, problems };
   }
@@ -227,6 +233,7 @@ export class GenericServerProxy extends BaseProxy implements ServerProxy {
     try {
       const response = await fetch(`http://localhost:${this.port}${this.closeEndpoint}`, {
         method: 'POST',
+        signal: AbortSignal.timeout(2000),
       });
 
       if (!response.ok) {
@@ -252,13 +259,12 @@ export class GenericServerProxy extends BaseProxy implements ServerProxy {
   }
 
   async stop(): Promise<void> {
-    if (this.process) {
+    if (this.process && this.process.exitCode === null && this.process.signalCode === null) {
       try {
-        // Try graceful shutdown via POST /close
+        // Try graceful shutdown via POST /close and await process exit directly.
         const closeResult = await this.close();
         if (closeResult.success) {
-          // Wait a bit for graceful shutdown
-          await new Promise(resolve => setTimeout(resolve, 2000));
+          await this.waitForExit(3000);
         } else {
           verboseLog('Graceful shutdown failed, using force kill');
         }

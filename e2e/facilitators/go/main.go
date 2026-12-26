@@ -74,13 +74,15 @@ type SettleRequest struct {
 
 // Real EVM signer for facilitator using ethclient
 type realFacilitatorEvmSigner struct {
-	privateKey *ecdsa.PrivateKey
-	address    common.Address
-	client     *ethclient.Client
-	chainID    *big.Int
-	nonceMu    sync.Mutex
-	nextNonce  uint64
-	nonceInit  bool
+	privateKey    *ecdsa.PrivateKey
+	address       common.Address
+	client        *ethclient.Client
+	chainID       *big.Int
+	nonceMu       sync.Mutex
+	nextNonce     uint64
+	nonceInit     bool
+	nonceInflight int
+	nonceStale    bool
 }
 
 func newRealFacilitatorEvmSigner(privateKeyHex string, rpcURL string) (*realFacilitatorEvmSigner, error) {
@@ -140,7 +142,27 @@ func (s *realFacilitatorEvmSigner) reserveNonce(ctx context.Context) (uint64, er
 
 	nonce := s.nextNonce
 	s.nextNonce++
+	s.nonceInflight++
 	return nonce, nil
+}
+
+// releaseNonce pairs with reserveNonce. On broadcast failure it marks the local
+// nonce stale and resets once no other reservations remain in flight, avoiding
+// nonce gaps during concurrent pipelining without reusing an unsent nonce early.
+func (s *realFacilitatorEvmSigner) releaseNonce(failed bool) {
+	s.nonceMu.Lock()
+	defer s.nonceMu.Unlock()
+
+	if s.nonceInflight > 0 {
+		s.nonceInflight--
+	}
+	if failed {
+		s.nonceStale = true
+	}
+	if s.nonceInflight == 0 && s.nonceStale {
+		s.nonceInit = false
+		s.nonceStale = false
+	}
 }
 
 func (s *realFacilitatorEvmSigner) VerifyTypedData(
@@ -336,6 +358,8 @@ func (s *realFacilitatorEvmSigner) SendTransaction(
 	if err != nil {
 		return "", err
 	}
+	sendFailed := true
+	defer func() { s.releaseNonce(sendFailed) }()
 
 	// Get gas price
 	gasPrice, err := s.client.SuggestGasPrice(ctx)
@@ -365,6 +389,7 @@ func (s *realFacilitatorEvmSigner) SendTransaction(
 	if err != nil {
 		return "", fmt.Errorf("failed to send transaction: %w", err)
 	}
+	sendFailed = false
 
 	return signedTx.Hash().Hex(), nil
 }
@@ -372,8 +397,13 @@ func (s *realFacilitatorEvmSigner) SendTransaction(
 func (s *realFacilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context, txHash string) (*evmmech.TransactionReceipt, error) {
 	hash := common.HexToHash(txHash)
 
-	// Poll for receipt
-	for i := 0; i < 30; i++ { // 30 seconds timeout
+	// Poll for receipt at 250ms intervals (120 attempts = 30 seconds max timeout)
+	for i := 0; i < 120; i++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
 		receipt, err := s.client.TransactionReceipt(ctx, hash)
 		if err == nil && receipt != nil {
 			return &evmmech.TransactionReceipt{
@@ -383,7 +413,7 @@ func (s *realFacilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context
 				Logs:        receipt.Logs,
 			}, nil
 		}
-		time.Sleep(1 * time.Second)
+		time.Sleep(250 * time.Millisecond)
 	}
 
 	return nil, fmt.Errorf("transaction receipt not found after 30 seconds")
@@ -505,17 +535,21 @@ func (s *realFacilitatorEvmSigner) fundPayerGasIfNeeded(ctx context.Context, dec
 	}
 	fundGasPrice, err := s.client.SuggestGasPrice(ctx)
 	if err != nil {
+		s.releaseNonce(true)
 		return fmt.Errorf("failed to get gas price: %w", err)
 	}
 
 	fundTx := types.NewTransaction(fundNonce, payerAddr, deficit, 21000, fundGasPrice, nil)
 	signedFundTx, err := types.SignTx(fundTx, chainSigner, s.privateKey)
 	if err != nil {
+		s.releaseNonce(true)
 		return fmt.Errorf("failed to sign funding tx: %w", err)
 	}
 	if err := s.client.SendTransaction(ctx, signedFundTx); err != nil {
+		s.releaseNonce(true)
 		return fmt.Errorf("failed to send funding tx: %w", err)
 	}
+	s.releaseNonce(false)
 
 	fundReceipt, err := s.WaitForTransactionReceipt(ctx, signedFundTx.Hash().Hex())
 	if err != nil || fundReceipt.Status != evmmech.TxStatusSuccess {

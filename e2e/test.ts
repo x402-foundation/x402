@@ -5,9 +5,30 @@ import { join } from 'path';
 import { createWalletClient, createPublicClient, http, parseEther, formatEther, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base, baseSepolia } from 'viem/chains';
+import { BATCH_SETTLEMENT_ADDRESS } from '@x402/evm';
 import { TestDiscovery } from './src/discovery';
-import { ClientConfig, ScenarioResult, ServerConfig, TestScenario, endpointAssetTransferMethod, endpointAuthCaptureCoverageBranch, endpointAuthCaptureNeedsDeferredCapture, endpointPaymentFlow, endpointPaymentScheme, endpointUsesBatchSettlement, endpointUsesFacilitatorManagedBatch, type BatchServerRole } from './src/types';
+import {
+  ClientConfig,
+  ScenarioResult,
+  ServerConfig,
+  TestScenario,
+  endpointAssetTransferMethod,
+  endpointAuthCaptureCoverageBranch,
+  endpointAuthCaptureNeedsDeferredCapture,
+  endpointPaymentFlow,
+  endpointPaymentScheme,
+  endpointUsesBatchSettlement,
+  endpointUsesFacilitatorManagedBatch,
+  type BatchServerRole,
+  type ProtocolFamily,
+} from './src/types';
 import { AUTH_CAPTURE_E2E_CAPTURE_PATH } from './src/mechanisms';
+import {
+  ensurePermit2Approved,
+  hasNonZeroPermit2Allowance,
+  needsPermit2Approval,
+  revokePermit2Approval,
+} from './src/permit2';
 import { config as loggerConfig, log, verboseLog, errorLog, close as closeLogger, createComboLogger } from './src/logger';
 import { handleDiscoveryValidation, shouldRunDiscoveryValidation, type TestedDiscoveryScenario } from './extensions/bazaar';
 import { parseArgs, printHelp } from './src/cli/args';
@@ -66,13 +87,10 @@ function generateChannelSalt(): `0x${string}` {
 // ── Transient on-chain failure resilience ───────────────────────────────────
 // EVM Permit2 / gas-sponsoring / coldstart flows depend on testnet RPC state
 // (Permit2 allowance + account nonce) being visible across load-balanced nodes.
-// When that state hasn't propagated yet, the resource server's local pre-check
-// rejects the payment with a transient 402 before it ever reaches the
-// facilitator. These failures are non-deterministic (a different subset fails
-// each run) and clear on a short retry once state settles. eip3009 and non-EVM
-// flows don't exhibit this, so retries are scoped to EVM Permit2 scenarios.
+// Only retry genuinely transient propagation/RPC errors; deterministic failures
+// (insufficient balance, invalid signature, unsupported scheme) fail fast.
 const EVM_PAYMENT_MAX_ATTEMPTS = 3;
-const EVM_PAYMENT_RETRY_DELAY_MS = 4000;
+const EVM_PAYMENT_RETRY_DELAY_MS = 1000;
 
 /**
  * Heuristic for whether a failed EVM payment is a transient on-chain/RPC issue
@@ -81,122 +99,57 @@ const EVM_PAYMENT_RETRY_DELAY_MS = 4000;
 function isTransientPaymentFailure(error?: string): boolean {
   if (!error) return false;
   const e = error.toLowerCase();
+
+  // Fail fast on deterministic errors — retrying will never resolve these.
+  const deterministicPatterns = [
+    'insufficient_balance',
+    'insufficient balance',
+    'insufficient_funds',
+    'insufficient funds',
+    'invalid_signature',
+    'invalid signature',
+    'unsupported',
+    'not supported',
+    'scheme not found',
+    'no matching',
+    'invalid_payload',
+    'invalid payload',
+    'malformed',
+    'invalid_network',
+    'unauthorized',
+    'forbidden',
+    '404',
+    '405',
+    '501',
+  ];
+  if (deterministicPatterns.some(pattern => e.includes(pattern))) {
+    return false;
+  }
+
   return (
-    e.includes('402') ||
-    e.includes('payment required') ||
-    e.includes('payment failed') ||
     e.includes('nonce') ||
     e.includes('replacement transaction') ||
     e.includes('underpriced') ||
+    e.includes('already known') ||
     e.includes('insufficient allowance') ||
     e.includes('allowance_required') ||
+    e.includes('permit2_allowance_required') ||
+    e.includes('allowance') ||
+    e.includes('cumulative') ||
+    e.includes('channel not found') ||
     e.includes('timeout') ||
     e.includes('timed out') ||
     e.includes('econnreset') ||
     e.includes('econnrefused') ||
     e.includes('fetch failed') ||
-    e.includes('socket hang up')
+    e.includes('socket hang up') ||
+    e.includes('429') ||
+    e.includes('settlement_pending') ||
+    e.includes('rate limit') ||
+    e.includes('502') ||
+    e.includes('503') ||
+    e.includes('504')
   );
-}
-
-/**
- * Approve Permit2 so that the standard/direct settle path can be exercised.
- * Grants unlimited Permit2 allowance for the given token (permit2-approval script default if omitted).
- */
-async function approvePermit2Approval(evm: NetworkConfig, tokenAddress?: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const label = tokenAddress ? `token ${tokenAddress}` : '(script default token)';
-    verboseLog(`  🔓 Approving Permit2 for ${label}...`);
-
-    const args = ['scripts/permit2-approval.ts', 'approve'];
-    if (tokenAddress) {
-      args.push(tokenAddress);
-    }
-    const child = spawn('tsx', args, {
-      cwd: process.cwd(),
-      stdio: 'pipe',
-      env: { ...process.env, EVM_NETWORK: evm.caip2, EVM_RPC_URL: evm.rpcUrl },
-    });
-
-    let stderr = '';
-
-    child.stdout?.on('data', (data) => {
-      verboseLog(data.toString().trim());
-    });
-
-    child.stderr?.on('data', (data) => {
-      stderr += data.toString();
-      verboseLog(data.toString().trim());
-    });
-
-    child.on('close', (code) => {
-      if (code === 0) {
-        verboseLog('  ✅ Permit2 approval granted');
-        resolve(true);
-      } else {
-        errorLog(`  ❌ Permit2 approve failed (exit code ${code})`);
-        if (stderr) {
-          errorLog(`  Error: ${stderr}`);
-        }
-        resolve(false);
-      }
-    });
-
-    child.on('error', (error) => {
-      errorLog(`  ❌ Failed to run Permit2 approve: ${error.message}`);
-      resolve(false);
-    });
-  });
-}
-
-/**
- * Revoke Permit2 approval so that gas sponsoring extensions are exercised.
- * Sets the Permit2 allowance to 0 for the given token (permit2-approval script default if omitted).
- */
-async function revokePermit2Approval(evm: NetworkConfig, tokenAddress?: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const label = tokenAddress ? `token ${tokenAddress}` : '(script default token)';
-    verboseLog(`  🔓 Revoking Permit2 approval for ${label}...`);
-
-    const args = ['scripts/permit2-approval.ts', 'revoke'];
-    if (tokenAddress) {
-      args.push(tokenAddress);
-    }
-    const child = spawn('tsx', args, {
-      cwd: process.cwd(),
-      stdio: 'pipe',
-      env: { ...process.env, EVM_NETWORK: evm.caip2, EVM_RPC_URL: evm.rpcUrl },
-    });
-
-    let stderr = '';
-
-    child.stdout?.on('data', (data) => {
-      verboseLog(data.toString().trim());
-    });
-
-    child.stderr?.on('data', (data) => {
-      stderr += data.toString();
-      verboseLog(data.toString().trim());
-    });
-
-    child.on('close', (code) => {
-      if (code === 0) {
-        verboseLog('  ✅ Permit2 approval revoked (allowance set to 0)');
-        resolve(true);
-      } else {
-        errorLog(`  ❌ Permit2 revoke failed (exit code ${code})`);
-        if (stderr) {
-          errorLog(`  Error: ${stderr}`);
-        }
-        resolve(false);
-      }
-    });
-
-    child.on('error', (error) => {
-      errorLog(`  ❌ Failed to run Permit2 revoke: ${error.message}`);
-      resolve(false);
-    });
-  });
 }
 
 /** True when a client declares Swig setup env (svm-smart-wallet overlay). */
@@ -253,7 +206,11 @@ function parseSwigSetupOutput(stdout: string): SwigSetupResult | undefined {
  * Creates/funds via scripts/swig-setup.ts when SWIG_ACCOUNT_ADDRESS is unset or
  * USDC balance is low; reuses SWIG_ACCOUNT_ADDRESS from env when already set.
  */
-async function setupSwigWallet(svmRpcUrl: string, logCreation = false): Promise<boolean> {
+async function setupSwigWallet(
+  svmRpcUrl: string,
+  logCreation = false,
+  minPayments = 1,
+): Promise<boolean> {
   return new Promise((resolve) => {
     verboseLog('  🔧 Running Swig wallet setup...');
 
@@ -263,6 +220,7 @@ async function setupSwigWallet(svmRpcUrl: string, logCreation = false): Promise<
       env: {
         ...process.env,
         SVM_RPC_URL: svmRpcUrl,
+        SWIG_MIN_PAYMENTS: String(Math.max(1, minPayments)),
       },
     });
 
@@ -322,86 +280,151 @@ async function setupSwigWallet(svmRpcUrl: string, logCreation = false): Promise<
   });
 }
 
+const EVM_RECEIPT_POLL_INTERVAL_MS = 250;
+
+const batchSettlementChannelsAbi = [
+  {
+    type: 'function',
+    name: 'channels',
+    stateMutability: 'view',
+    inputs: [{ name: 'channelId', type: 'bytes32' }],
+    outputs: [
+      { name: 'balance', type: 'uint256' },
+      { name: 'totalClaimed', type: 'uint256' },
+    ],
+  },
+] as const;
+
+function createEvmClients(
+  evm: NetworkConfig,
+  facilitatorKey: string,
+  clientKey: string,
+) {
+  const evmChain = evm.caip2 === 'eip155:8453' ? base : baseSepolia;
+  const evmRpcUrl = evm.rpcUrl;
+  const facilitatorAccount = privateKeyToAccount(facilitatorKey as `0x${string}`);
+  const clientAccount = privateKeyToAccount(clientKey as `0x${string}`);
+  const transport = http(evmRpcUrl);
+
+  const publicClient = createPublicClient({
+    chain: evmChain,
+    transport,
+    pollingInterval: EVM_RECEIPT_POLL_INTERVAL_MS,
+  });
+  const facilitatorWallet = createWalletClient({
+    account: facilitatorAccount,
+    chain: evmChain,
+    transport,
+  });
+  const clientWallet = createWalletClient({
+    account: clientAccount,
+    chain: evmChain,
+    transport,
+  });
+
+  return {
+    key: `${evm.caip2}::${evmRpcUrl ?? ''}::${facilitatorKey}::${clientKey}`,
+    publicClient,
+    facilitatorWallet,
+    clientWallet,
+    facilitatorAccount,
+    clientAccount,
+  };
+}
+
+type EvmClientsBundle = ReturnType<typeof createEvmClients>;
+
+let cachedEvmClients: EvmClientsBundle | null = null;
+
 /**
- * Shared EVM clients for the ETH sandwich helpers.
+ * Shared EVM clients for the ETH sandwich and onchain receipt helpers.
  * Fed from the resolved NetworkSet (not the parent process env) so cold-start
  * approve/revoke honor `--mainnet`/`--testnet` instead of silently reading
  * whatever `EVM_RPC_URL` happens to be set to on the harness process.
  */
-function getEvmClients(evm: NetworkConfig) {
-  const evmChain = evm.caip2 === 'eip155:8453' ? base : baseSepolia;
-  const evmRpcUrl = evm.rpcUrl;
-
+function getEvmClients(evm: NetworkConfig): EvmClientsBundle {
   const facilitatorKey = process.env.FACILITATOR_EVM_PRIVATE_KEY;
   const clientKey = process.env.CLIENT_EVM_PRIVATE_KEY;
   if (!facilitatorKey || !clientKey) {
     throw new Error('FACILITATOR_EVM_PRIVATE_KEY and CLIENT_EVM_PRIVATE_KEY must be set');
   }
 
-  const facilitatorAccount = privateKeyToAccount(facilitatorKey as `0x${string}`);
-  const clientAccount = privateKeyToAccount(clientKey as `0x${string}`);
+  const cacheKey = `${evm.caip2}::${evm.rpcUrl ?? ''}::${facilitatorKey}::${clientKey}`;
+  if (cachedEvmClients && cachedEvmClients.key === cacheKey) {
+    return cachedEvmClients;
+  }
 
-  const publicClient = createPublicClient({
-    chain: evmChain,
-    transport: http(evmRpcUrl),
-  });
-  const facilitatorWallet = createWalletClient({
-    account: facilitatorAccount,
-    chain: evmChain,
-    transport: http(evmRpcUrl),
-  });
-  const clientWallet = createWalletClient({
-    account: clientAccount,
-    chain: evmChain,
-    transport: http(evmRpcUrl),
-  });
-
-  return { publicClient, facilitatorWallet, clientWallet, facilitatorAccount, clientAccount };
+  const created = createEvmClients(evm, facilitatorKey, clientKey);
+  cachedEvmClients = created;
+  return created;
 }
 
-type EvmResourceKeyContext = {
-  evmCaip2: string;
-  evmPermit2Asset: string | undefined;
-  clientEvmAddress: string | undefined;
-  facilitatorEvmAddress: string | undefined;
-};
-
 /**
- * Derive shared-resource lock keys for a scenario. Scenarios without shared
- * mutable state return an empty list and stay fully parallel.
+ * Wait deterministically for an EVM batch-settlement deposit transaction to be
+ * mined and visible via `BatchSettlement.channels(channelId).balance > 0`.
+ * Resolves immediately when already mined/visible.
  */
-function getScenarioResourceKeys(
+async function waitForBatchDepositVisible(
   scenario: TestScenario,
-  ctx: EvmResourceKeyContext,
-): string[] {
-  // Serialize Cardano scenarios in --parallel mode: shared wallet UTXO contention.
-  if (scenario.protocolFamily === 'cardano') {
-    return ['cardano:client-wallet'];
-  }
+  initialResult: ClientTestResult,
+  evm: NetworkConfig,
+  cLog: { verboseLog: typeof verboseLog },
+): Promise<void> {
   if (scenario.protocolFamily !== 'evm') {
-    return [];
+    return;
   }
 
-  const facilitatorAddress = ctx.facilitatorEvmAddress;
-  if (!facilitatorAddress) {
-    return [];
+  const depositPayment = getBatchStep(initialResult, 'deposit')?.payment_response;
+  const depositTx =
+    typeof depositPayment?.transaction === 'string' && depositPayment.transaction.startsWith('0x')
+      ? (depositPayment.transaction as `0x${string}`)
+      : undefined;
+  const channelIdRaw =
+    depositPayment?.extra?.channelState?.channelId ?? depositPayment?.extra?.channelId;
+  const channelId =
+    typeof channelIdRaw === 'string' && channelIdRaw.startsWith('0x') && channelIdRaw.length === 66
+      ? (channelIdRaw as `0x${string}`)
+      : undefined;
+
+  if (!depositTx && !channelId) {
+    return;
   }
 
-  const keys: string[] = [
-    `evm:${ctx.evmCaip2}:facilitator:${facilitatorAddress.toLowerCase()}`,
-  ];
+  const { publicClient } = getEvmClients(evm);
 
-  const touchesClientPermit2State =
-    scenario.endpoint.schemeOptions?.permit2Direct === true ||
-    scenario.endpoint.schemeOptions?.coldstart === true;
-
-  if (touchesClientPermit2State && ctx.clientEvmAddress && ctx.evmPermit2Asset) {
-    keys.push(
-      `evm:${ctx.evmCaip2}:client:${ctx.clientEvmAddress.toLowerCase()}:permit2:${ctx.evmPermit2Asset.toLowerCase()}`,
-    );
+  if (depositTx) {
+    try {
+      await publicClient.waitForTransactionReceipt({ hash: depositTx });
+    } catch (err) {
+      cLog.verboseLog(
+        `  ⚠️  waitForTransactionReceipt(${depositTx}) failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
-  return keys;
+  if (channelId) {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      try {
+        const [balance] = await publicClient.readContract({
+          address: BATCH_SETTLEMENT_ADDRESS,
+          abi: batchSettlementChannelsAbi,
+          functionName: 'channels',
+          args: [channelId],
+        });
+        if (balance > 0n) {
+          cLog.verboseLog(`  ✅ Batch channel ${channelId} balance visible onchain (${balance})`);
+          return;
+        }
+      } catch (err) {
+        cLog.verboseLog(
+          `  ⚠️  channels(${channelId}) read failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    cLog.verboseLog(`  ⚠️  Timed out waiting for channel ${channelId} balance > 0 onchain`);
+  }
 }
 
 const REVOKE_FUND_AMOUNT = parseEther('0.0002');
@@ -409,7 +432,8 @@ const FUND_TX_GAS_BUFFER = parseEther('0.00005');
 
 /**
  * Send a small amount of ETH from the facilitator wallet to the client wallet
- * so the client can pay gas for Permit2 revocation transactions.
+ * so the client can pay gas for Permit2 approval/revocation transactions,
+ * awaiting the onchain receipt before returning.
  */
 async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
   const { publicClient, facilitatorWallet, facilitatorAccount, clientAccount } = getEvmClients(evm);
@@ -427,24 +451,27 @@ async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
     return false;
   }
 
-  verboseLog(`  💸 Funding client ${clientAccount.address} with ${formatEther(REVOKE_FUND_AMOUNT)} ETH for revoke...`);
-  // Retry on nonce errors: load-balanced RPCs can return stale pending nonces,
-  // especially when the facilitator SERVICE process (same private key) is settling
-  // payments concurrently. A fresh nonce fetch + small delay usually resolves it.
+  verboseLog(`  💸 Funding client ${clientAccount.address} with ${formatEther(REVOKE_FUND_AMOUNT)} ETH...`);
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise(r => setTimeout(r, 500));
+    if (attempt > 0) await new Promise(r => setTimeout(r, 250 * attempt));
     try {
       const nonce = await publicClient.getTransactionCount({
         address: facilitatorAccount.address,
         blockTag: 'pending',
       });
       const hash = await facilitatorWallet.sendTransaction({
+        account: facilitatorAccount,
+        chain: facilitatorWallet.chain,
         to: clientAccount.address,
         value: REVOKE_FUND_AMOUNT,
         nonce,
       });
-      verboseLog(`  ✅ Funded client (tx: ${hash})`);
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (receipt.status !== 'success') {
+        throw new Error(`Funding transaction reverted: ${hash}`);
+      }
+      verboseLog(`  ✅ Funded client confirmed (tx: ${hash})`);
       return true;
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));
@@ -461,19 +488,17 @@ async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
 /**
  * Drain all ETH from the client wallet back to the facilitator wallet,
  * leaving the client with ~0 ETH so the gas sponsoring funding step is
- * exercised during the test.
+ * exercised during the test, awaiting the onchain receipt before returning.
  */
 async function drainClientETH(evm: NetworkConfig): Promise<boolean> {
   try {
     const { publicClient, clientWallet, facilitatorAccount, clientAccount } = getEvmClients(evm);
 
-    // Use pending balance so we see any in-flight fund transaction that hasn't confirmed yet.
+    // Use pending balance so we see any recently confirmed/in-flight balance accurately.
     const balance = await publicClient.getBalance({ address: clientAccount.address, blockTag: 'pending' });
 
     // Reserve enough for gas. On L2s getGasPrice() returns a tiny value but
     // viem's sendTransaction uses a higher maxFeePerGas with safety margin.
-    // Use a generous fixed buffer to avoid "insufficient funds" from the
-    // estimateGas pre-check.
     const GAS_RESERVE = parseEther('0.0001');
     const sendAmount = balance - GAS_RESERVE;
 
@@ -483,23 +508,26 @@ async function drainClientETH(evm: NetworkConfig): Promise<boolean> {
     }
 
     verboseLog(`  💸 Draining ${formatEther(sendAmount)} ETH from client back to facilitator...`);
-    // Retry on nonce/replacement errors: the revoke tx may still be pending on
-    // some RPC nodes so the pending nonce can be stale. A short delay + explicit
-    // pending-nonce fetch resolves it the same way fundClientForRevoke does.
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) await new Promise(r => setTimeout(r, 1000));
+      if (attempt > 0) await new Promise(r => setTimeout(r, 250 * attempt));
       try {
         const nonce = await publicClient.getTransactionCount({
           address: clientAccount.address,
           blockTag: 'pending',
         });
         const hash = await clientWallet.sendTransaction({
+          account: clientAccount,
+          chain: clientWallet.chain,
           to: facilitatorAccount.address,
           value: sendAmount,
           nonce,
         });
-        verboseLog(`  ✅ Drained client ETH (tx: ${hash})`);
+        const receipt = await publicClient.waitForTransactionReceipt({ hash });
+        if (receipt.status !== 'success') {
+          throw new Error(`Drain transaction reverted: ${hash}`);
+        }
+        verboseLog(`  ✅ Drained client ETH confirmed (tx: ${hash})`);
         return true;
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
@@ -533,7 +561,7 @@ async function startServer(
 
   const healthy = await waitForHealth(
     () => server.health(),
-    { initialDelayMs: 250, label: 'Server' },
+    { label: 'Server' },
   );
 
   if (!healthy) {
@@ -631,7 +659,12 @@ async function runClientTest(
     // Check if we got a 402 Payment Required response (payment failed)
     if (result.status_code === 402) {
       const errorData = result.data as any;
-      const errorMsg = errorData?.error || 'Payment required - payment failed';
+      const pr = result.payment_response as any;
+      const prDetail = [pr?.errorReason, pr?.errorMessage].filter(Boolean).join(': ');
+      const errorMsg =
+        errorData?.error ||
+        prDetail ||
+        'Payment required - payment failed';
       return {
         success: false,
         error: `Payment failed (402): ${errorMsg}`,
@@ -833,9 +866,6 @@ async function runTest() {
   log('🚀 Starting X402 E2E Test Suite');
   log('===============================');
 
-  // Env keys used below (preflight + funding use catalog/process.env directly)
-  const clientEvmPrivateKey = process.env.CLIENT_EVM_PRIVATE_KEY;
-  const facilitatorEvmPrivateKey = process.env.FACILITATOR_EVM_PRIVATE_KEY;
   // Discover all servers, clients, and facilitators (always include legacy)
   const discovery = new TestDiscovery('.');
 
@@ -1222,9 +1252,10 @@ async function runTest() {
 
   log('  ✅ All required environment variables are present\n');
 
+  const swigScenarioCount = filteredScenarios.filter(s => clientRequiresSwigSetup(s.client)).length;
   if (hasSwigSmartWalletScenarios) {
-    log('🔧 Bootstrapping Swig smart wallet (create if unset, fund if low)...\n');
-    const swigReady = await setupSwigWallet(networks.svm.rpcUrl, true);
+    log(`🔧 Bootstrapping Swig smart wallet once for ${swigScenarioCount} scenario(s) (create if unset, fund if low)...\n`);
+    const swigReady = await setupSwigWallet(networks.svm.rpcUrl, true, swigScenarioCount);
     if (!swigReady) {
       errorLog('❌ Swig wallet bootstrap failed — fund CLIENT_SVM_PRIVATE_KEY with devnet SOL and USDC');
       process.exit(1);
@@ -1232,13 +1263,35 @@ async function runTest() {
     log('');
   }
 
-  // Clean up any processes on test ports from previous runs
+  // Clean up any processes on test ports from previous runs (zero sleep if already clean)
   try {
-    execSync('pnpm clean:ports', { cwd: process.cwd(), stdio: 'pipe' });
-    verboseLog('  🧹 Cleared test ports from previous runs');
-    await new Promise(resolve => setTimeout(resolve, 500)); // Allow OS to release ports
+    const pidsRaw = execSync('lsof -ti:4022-4100 || true', {
+      cwd: process.cwd(),
+      stdio: 'pipe',
+    })
+      .toString()
+      .trim();
+    if (pidsRaw) {
+      const pids = pidsRaw.split(/\s+/).filter(Boolean);
+      execSync(`kill -9 ${pids.join(' ')} 2>/dev/null || true`, {
+        cwd: process.cwd(),
+        stdio: 'pipe',
+      });
+      verboseLog(`  🧹 Cleared ${pids.length} stale process(es) on test ports 4022-4100`);
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const remaining = execSync('lsof -ti:4022-4100 || true', {
+          cwd: process.cwd(),
+          stdio: 'pipe',
+        })
+          .toString()
+          .trim();
+        if (!remaining) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
   } catch {
-    // clean:ports may exit non-zero if no processes were found; that's fine
+    // lsof may be unavailable or return no matches; that's fine
   }
 
   interface DetailedTestResult {
@@ -1449,7 +1502,7 @@ async function runTest() {
   }
   log(`  ✅ Mock facilitator ready at ${mockFacilitatorUrl}`);
 
-  log('\n✅ All facilitators are ready! Servers will be started/restarted as needed per test scenario.\n');
+  log('\n✅ All facilitators are ready! Warming server pool in parallel...\n');
 
   log(`🔧 Server/Facilitator combinations: ${serverFacilitatorCombos.length}`);
   serverFacilitatorCombos.forEach(combo => {
@@ -1577,17 +1630,9 @@ async function runTest() {
           return detailedResult;
         }
 
-        // Let the initial deposit propagate across load-balanced RPCs before
-        // the fresh recovery process reads onchain state for cold-start
-        // recovery. Without this, the recovery voucher can rebuild against a
-        // stale balance/totalClaimed and fail as a cumulative mismatch that
-        // corrective recovery cannot resync (notably on facilitator-managed
-        // channels where the watermark lives offchain). Managed channels get
-        // a longer settle so the facilitator voucher-store write + RPC
-        // propagation both land before the recovery probe.
-        // See: go/http/nethttp+go managed-batch recovery 402s with a 2s gap.
-        const recoverySettleMs = endpointUsesFacilitatorManagedBatch(scenario.endpoint) ? 5000 : 2000;
-        await new Promise(resolve => setTimeout(resolve, recoverySettleMs));
+        // Wait deterministically for the initial deposit receipt + onchain
+        // channel balance visibility before running the cold-start recovery phase.
+        await waitForBatchDepositVisible(scenario, initialResult, networks.evm, cLog);
 
         const recoveryResult = await runClientTest(scenario.client.proxy, {
           ...baseClientConfig,
@@ -1734,300 +1779,457 @@ async function runTest() {
     }
   }
 
-  // ── Execute a single server+facilitator combo ─────────────────────────
-  async function executeCombo(
-    combo: ServerFacilitatorCombo,
-    resourceLock: ResourceLock | null,
-    evmResourceKeyContext: EvmResourceKeyContext,
-    nextTestNumber: () => number,
-  ): Promise<DetailedTestResult[]> {
-    const { serverName, facilitatorName, batchServerRole, scenarios, port } = combo;
-    const server = uniqueServers.get(serverName)!;
-    const comboLabel = `${serverName}+${facilitatorName || 'none'} [${batchServerRole}]`;
-    const cLog = createComboLogger(combo.comboIndex, serverName, `${facilitatorName || 'none'} [${batchServerRole}]`);
+  // ── Warm Server Pool: start all unique (server, facilitator, batchRole) combos in parallel ──
+  interface WarmServerEntry {
+    key: string;
+    combo: ServerFacilitatorCombo;
+    serverProxy: GenericServerProxy;
+    started: boolean;
+    startError?: string;
+    cLog: ReturnType<typeof createComboLogger>;
+    stopped: boolean;
+  }
 
-    // Track facilitator→server mapping
-    if (facilitatorName) {
-      if (!facilitatorServerMap.has(facilitatorName)) {
-        facilitatorServerMap.set(facilitatorName, new Set());
+  const warmServers = new Map<string, WarmServerEntry>();
+  const enabledFamilies = Array.from(selectedProtocolFamilies) as ProtocolFamily[];
+  const SERVER_BOOT_CONCURRENCY = 8;
+  const bootSemaphore = new Semaphore(SERVER_BOOT_CONCURRENCY);
+
+  const stopAllWarmServers = async (): Promise<void> => {
+    const stopPromises: Promise<void>[] = [];
+    for (const entry of warmServers.values()) {
+      if (entry.stopped) continue;
+      entry.stopped = true;
+      entry.cLog.verboseLog(
+        `  🛑 Stopping ${entry.combo.serverName}+${entry.combo.facilitatorName || 'none'} [${entry.combo.batchServerRole}]`,
+      );
+      stopPromises.push(entry.serverProxy.stop());
+    }
+    await Promise.all(stopPromises);
+  };
+
+  const stopAllClientWorkers = async (): Promise<void> => {
+    const shutdownPromises: Promise<void>[] = [];
+    for (const client of uniqueClients.values()) {
+      if (typeof client.proxy?.shutdown === 'function') {
+        shutdownPromises.push(client.proxy.shutdown());
       }
-      facilitatorServerMap.get(facilitatorName)!.add(serverName);
     }
+    await Promise.all(shutdownPromises);
+  };
 
-    // Create a fresh server instance for this combo (own port, own process)
-    const serverProxy = new GenericServerProxy(server.directory);
+  let discoveryFailed = false;
+  try {
+    const bootStartedAt = Date.now();
+    await Promise.all(
+      serverFacilitatorCombos.map(async (combo) => {
+        const key = groupKey(combo.serverName, combo.facilitatorName, combo.batchServerRole);
+        const server = uniqueServers.get(combo.serverName)!;
+        const comboLabel = `${combo.serverName}+${combo.facilitatorName || 'none'} [${combo.batchServerRole}]`;
+        const cLog = createComboLogger(
+          combo.comboIndex,
+          combo.serverName,
+          `${combo.facilitatorName || 'none'} [${combo.batchServerRole}]`,
+        );
 
-    const facilitatorUrl = facilitatorName
-      ? facilitatorUrls.get(facilitatorName)
-      : undefined;
-
-    cLog.log(`🚀 Starting server: ${serverName} (port ${port}, role ${batchServerRole}) with facilitator: ${facilitatorName || 'none'}`);
-
-    const enabledFamilies = Array.from(selectedProtocolFamilies) as import('./src/types').ProtocolFamily[];
-
-    // Optional SERVER_EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY (server role only) opts
-    // into self-managed batch-settlement claim/refund signing; omit to delegate
-    // to the facilitator's /supported receiverAuthorizer. Managed-batch servers
-    // must not set it (GenericServerProxy strips it from the child env); they may set
-    // SERVER_EVM_BATCH_SETTLEMENT_REFUND_AUTHORIZER_PRIVATE_KEY instead, or rely on the
-    // facilitator's delegatedRefund.
-    const serverConfig: ServerConfig = {
-      port,
-      networks,
-      enabledFamilies,
-      runRouteFilter,
-      facilitatorUrl,
-      mockFacilitatorUrl,
-      batchServerRole,
-    };
-
-    const serverStartFailures = (error: string) => {
-      cLog.log(`❌ Failed to start server ${comboLabel}${error ? `: ${error}` : ''}`);
-      return scenarios.map(scenario => ({
-        testNumber: nextTestNumber(),
-        client: scenario.client.name,
-        server: scenario.server.name,
-        endpoint: scenario.endpoint.path,
-        facilitator: scenario.facilitator?.name || 'none',
-        protocolFamily: scenario.protocolFamily,
-        ...scenarioDimensions(scenario),
-        passed: false,
-        error: 'Server failed to start',
-      }));
-    };
-
-    let started = false;
-    try {
-      started = await startServer(serverProxy, serverConfig, { transport: server.config.transport });
-    } catch (error) {
-      return serverStartFailures(error instanceof Error ? error.message : String(error));
-    }
-    if (!started) {
-      return serverStartFailures('');
-    }
-    cLog.log(`  ✅ Server ${comboLabel} ready`);
-
-    const results: DetailedTestResult[] = [];
-    // Track which endpoint paths have already been "cold started" in this combo.
-    // The first test for each path runs the full state-setup (fund/revoke/drain);
-    // subsequent tests for the same path skip the setup and run warm.
-    const coldStartedEndpoints = new Set<string>();
-    try {
-      for (const scenario of scenarios) {
-        const tn = nextTestNumber();
-        const isEvm = scenario.protocolFamily === 'evm';
-        const isAvm = scenario.protocolFamily === 'avm';
-        const resourceKeys = getScenarioResourceKeys(scenario, evmResourceKeyContext);
-
-        const runScenario = async (): Promise<DetailedTestResult> => {
-          const setupFailure = (error: string): DetailedTestResult => ({
-            testNumber: tn,
-            client: scenario.client.name,
-            server: scenario.server.name,
-            endpoint: scenario.endpoint.path,
-            facilitator: scenario.facilitator?.name || 'none',
-            protocolFamily: scenario.protocolFamily,
-            ...scenarioDimensions(scenario),
-            passed: false,
-            error,
-          });
-
-          if (clientRequiresSwigSetup(scenario.client)) {
-            const swigReady = await setupSwigWallet(networks.svm.rpcUrl);
-            if (!swigReady) {
-              return setupFailure('Swig wallet setup failed');
-            }
+        // Track facilitator→server mapping (used by Bazaar discovery fallback)
+        if (combo.facilitatorName) {
+          if (!facilitatorServerMap.has(combo.facilitatorName)) {
+            facilitatorServerMap.set(combo.facilitatorName, new Set());
           }
+          facilitatorServerMap.get(combo.facilitatorName)!.add(combo.serverName);
+        }
 
-          if (scenario.endpoint.schemeOptions?.permit2Direct === true) {
-            const approved = await approvePermit2Approval(networks.evm, evmPermit2Asset);
-            if (!approved) {
-              return setupFailure('Permit2 approval setup failed');
-            }
-          } else if (scenario.endpoint.schemeOptions?.coldstart === true) {
-            // Key on (client, path) so each client independently runs its own
-            // fund → revoke → drain cycle. Without the client name, the second
-            // client in a combo silently skips the coldstart and inherits
-            // whatever wallet state the first client left behind.
-            const endpointKey = `${scenario.client.name}::${scenario.endpoint.path}`;
-            if (!coldStartedEndpoints.has(endpointKey)) {
-              const funded = await fundClientForRevoke(networks.evm);
-              if (!funded) {
-                return setupFailure('Client gas funding setup failed');
-              }
-              // Give fund tx 1s to propagate before submitting revoke (from client wallet)
-              await new Promise(resolve => setTimeout(resolve, 1000));
-              const revoked = await revokePermit2Approval(networks.evm, evmPermit2Asset);
-              if (!revoked) {
-                return setupFailure('Permit2 revoke setup failed');
-              }
-              // Give revoke tx 2s to propagate before drain reads pending nonce.
-              // Load-balanced RPCs can return a stale pending nonce if queried
-              // immediately after the revoke submission, causing the drain to
-              // collide with the revoke's nonce ("replacement transaction underpriced").
-              await new Promise(resolve => setTimeout(resolve, 2000));
-              const drained = await drainClientETH(networks.evm);
-              if (!drained) {
-                return setupFailure('Client ETH drain setup failed');
-              }
-              coldStartedEndpoints.add(endpointKey);
-              // Wait for RPC nonce propagation across load-balanced nodes before the
-              // test client (which may use a separate RPC connection) queries the nonce.
-              await new Promise(resolve => setTimeout(resolve, 1500));
-            }
-          }
-
-          // Bounded retry for EVM Permit2 flows: transient 402s here are
-          // almost always stale on-chain state (allowance/nonce not yet
-          // propagated across load-balanced RPC nodes). Retry with a delay so
-          // state can settle; eip3009 and non-EVM flows run once (maxAttempts=1).
-          const isPermit2 = endpointAssetTransferMethod(scenario.endpoint) === 'permit2';
-          const maxAttempts = isEvm && isPermit2 ? EVM_PAYMENT_MAX_ATTEMPTS : 1;
-          let result = await runSingleTest(scenario, port, tn, cLog);
-          for (
-            let attempt = 1;
-            attempt < maxAttempts && !result.passed && isTransientPaymentFailure(result.error);
-            attempt++
-          ) {
-            cLog.log(
-              `  🔁 Test #${tn} transient failure (attempt ${attempt}/${maxAttempts}): ${result.error}. ` +
-              `Retrying in ${EVM_PAYMENT_RETRY_DELAY_MS}ms to let on-chain state settle...`
-            );
-            await new Promise(resolve => setTimeout(resolve, EVM_PAYMENT_RETRY_DELAY_MS));
-            result = await runSingleTest(scenario, port, tn, cLog);
-          }
-
-          if (isEvm && resourceLock) {
-            await new Promise(resolve => setTimeout(resolve, 1000));
-          } else if (isAvm) {
-            // Pause between AVM tests to avoid 403 rate limiting on free public Algorand nodes
-            await new Promise(resolve => setTimeout(resolve, 8000));
-          } else if (isEvm) {
-            // Brief pause between sequential EVM tests so the facilitator wallet's
-            // settlement tx has time to propagate before the next cold-start setup
-            // sends from the same account (fundClientForRevoke). Without this,
-            // the two can collide on the same nonce on load-balanced RPCs.
-            await new Promise(resolve => setTimeout(resolve, 1500));
-          }
-
-          return result;
+        const serverProxy = new GenericServerProxy(server.directory);
+        const entry: WarmServerEntry = {
+          key,
+          combo,
+          serverProxy,
+          started: false,
+          cLog,
+          stopped: false,
         };
+        warmServers.set(key, entry);
 
-        if (resourceKeys.length > 0 && resourceLock) {
-          const releaseLock = await resourceLock.acquireAll(resourceKeys);
+        const release = await bootSemaphore.acquire();
+        try {
+          const facilitatorUrl = combo.facilitatorName
+            ? facilitatorUrls.get(combo.facilitatorName)
+            : undefined;
+          cLog.log(
+            `🚀 Starting server: ${combo.serverName} (port ${combo.port}, role ${combo.batchServerRole}) with facilitator: ${combo.facilitatorName || 'none'}`,
+          );
+
+          const serverConfig: ServerConfig = {
+            port: combo.port,
+            networks,
+            enabledFamilies,
+            runRouteFilter,
+            facilitatorUrl,
+            mockFacilitatorUrl,
+            batchServerRole: combo.batchServerRole,
+          };
+
           try {
-            results.push(await runScenario());
-          } finally {
-            releaseLock();
+            entry.started = await startServer(serverProxy, serverConfig, {
+              transport: server.config.transport,
+            });
+            if (entry.started) {
+              cLog.log(`  ✅ Server ${comboLabel} ready`);
+            } else {
+              entry.startError = 'Server failed to become healthy';
+              cLog.log(`❌ Failed to start server ${comboLabel}`);
+            }
+          } catch (error) {
+            entry.started = false;
+            entry.startError = error instanceof Error ? error.message : String(error);
+            cLog.log(`❌ Failed to start server ${comboLabel}: ${entry.startError}`);
           }
-        } else {
-          results.push(await runScenario());
+        } finally {
+          release();
+        }
+      }),
+    );
+
+    const readyCount = Array.from(warmServers.values()).filter(e => e.started).length;
+    log(
+      `\n✅ Warm server pool ready: ${readyCount}/${serverFacilitatorCombos.length} server(s) in ${((Date.now() - bootStartedAt) / 1000).toFixed(1)}s\n`,
+    );
+
+    // ── Shared scenario execution helper against the warm server pool ──
+    let globalTestNumber = 0;
+    const nextTestNumber = () => ++globalTestNumber;
+
+    const makeFailureResult = (
+      scenario: TestScenario,
+      tn: number,
+      error: string,
+    ): DetailedTestResult => ({
+      testNumber: tn,
+      client: scenario.client.name,
+      server: scenario.server.name,
+      endpoint: scenario.endpoint.path,
+      facilitator: scenario.facilitator?.name || 'none',
+      protocolFamily: scenario.protocolFamily,
+      ...scenarioDimensions(scenario),
+      passed: false,
+      error,
+    });
+
+    const runScenarioAgainstWarmPool = async (
+      scenario: TestScenario,
+      resourceLock: ResourceLock | null,
+    ): Promise<DetailedTestResult> => {
+      const tn = nextTestNumber();
+      const key = groupKey(
+        scenario.server.name,
+        scenario.facilitator?.name,
+        batchRoleForScenario(scenario),
+      );
+      const entry = warmServers.get(key);
+      if (!entry || !entry.started) {
+        return makeFailureResult(scenario, tn, 'Server failed to start');
+      }
+
+      const execute = async (): Promise<DetailedTestResult> => {
+        const isEvm = scenario.protocolFamily === 'evm';
+        const isSvm = scenario.protocolFamily === 'svm';
+        const isAvm = scenario.protocolFamily === 'avm';
+        const isPermit2 = endpointAssetTransferMethod(scenario.endpoint) === 'permit2';
+        const maxAttempts = isEvm && isPermit2 ? EVM_PAYMENT_MAX_ATTEMPTS : isSvm ? 2 : 1;
+
+        let result = await runSingleTest(scenario, entry.combo.port, tn, entry.cLog);
+        for (
+          let attempt = 1;
+          attempt < maxAttempts && !result.passed && isTransientPaymentFailure(result.error);
+          attempt++
+        ) {
+          entry.cLog.log(
+            `  🔁 Test #${tn} transient failure (attempt ${attempt}/${maxAttempts}): ${result.error}. ` +
+            `Retrying in ${EVM_PAYMENT_RETRY_DELAY_MS}ms to let on-chain state settle...`,
+          );
+          await new Promise(resolve => setTimeout(resolve, EVM_PAYMENT_RETRY_DELAY_MS));
+          result = await runSingleTest(scenario, entry.combo.port, tn, entry.cLog);
+        }
+
+        if (isAvm) {
+          // Pause between AVM tests to avoid 403 rate limiting on free public Algorand nodes
+          await new Promise(resolve => setTimeout(resolve, 8000));
+        }
+
+        return result;
+      };
+
+      const lockKeys: string[] = [];
+      if (scenario.protocolFamily === 'cardano') {
+        lockKeys.push('cardano:client-wallet');
+      }
+      if (endpointAuthCaptureNeedsDeferredCapture(scenario.endpoint)) {
+        lockKeys.push(`auth-capture-deferred:${key}:${scenario.endpoint.path}`);
+      }
+
+      if (lockKeys.length > 0 && resourceLock) {
+        const releaseLock = await resourceLock.acquireAll(lockKeys);
+        try {
+          return await execute();
+        } finally {
+          releaseLock();
         }
       }
-    } finally {
-      cLog.verboseLog(`  🛑 Stopping ${comboLabel} (finished combo)`);
-      await serverProxy.stop();
-    }
+      return execute();
+    };
 
-    return results;
-  }
+    const runColdstartScenario = async (
+      scenario: TestScenario,
+      coldStartedEndpoints: Set<string>,
+    ): Promise<DetailedTestResult> => {
+      const key = groupKey(
+        scenario.server.name,
+        scenario.facilitator?.name,
+        batchRoleForScenario(scenario),
+      );
+      const entry = warmServers.get(key);
+      if (!entry || !entry.started) {
+        return makeFailureResult(scenario, nextTestNumber(), 'Server failed to start');
+      }
 
-  // ── Unified execution: concurrency=1 for sequential, N for parallel ──
-  const effectiveConcurrency = parsedArgs.parallel ? parsedArgs.concurrency : 1;
-  const resourceLock = parsedArgs.parallel ? new ResourceLock() : null;
-  const clientEvmAddress = clientEvmPrivateKey
-    ? privateKeyToAccount(clientEvmPrivateKey as `0x${string}`).address
-    : undefined;
-  const facilitatorEvmAddress = facilitatorEvmPrivateKey
-    ? privateKeyToAccount(facilitatorEvmPrivateKey as `0x${string}`).address
-    : undefined;
-  const evmResourceKeyContext: EvmResourceKeyContext = {
-    evmCaip2: networks.evm.caip2,
-    evmPermit2Asset,
-    clientEvmAddress,
-    facilitatorEvmAddress,
-  };
-  const semaphore = new Semaphore(effectiveConcurrency);
+      const endpointKey = `${key}::${scenario.client.name}::${scenario.endpoint.path}`;
+      if (!coldStartedEndpoints.has(endpointKey)) {
+        const needsRevoke = await hasNonZeroPermit2Allowance(networks.evm, evmPermit2Asset);
+        if (needsRevoke) {
+          const funded = await fundClientForRevoke(networks.evm);
+          if (!funded) {
+            return makeFailureResult(scenario, nextTestNumber(), 'Client gas funding setup failed');
+          }
+          const revoked = await revokePermit2Approval(networks.evm, evmPermit2Asset);
+          if (!revoked) {
+            return makeFailureResult(scenario, nextTestNumber(), 'Permit2 revoke setup failed');
+          }
+        }
+        const drained = await drainClientETH(networks.evm);
+        if (!drained) {
+          return makeFailureResult(scenario, nextTestNumber(), 'Client ETH drain setup failed');
+        }
+        coldStartedEndpoints.add(endpointKey);
+      }
 
-  let globalTestNumber = 0;
-  const nextTestNumber = () => ++globalTestNumber;
+      return runScenarioAgainstWarmPool(scenario, null);
+    };
 
-  const comboPromises = serverFacilitatorCombos.map(async (combo) => {
-    const release = await semaphore.acquire();
-    try {
-      return await executeCombo(combo, resourceLock, evmResourceKeyContext, nextTestNumber);
-    } finally {
-      release();
-    }
-  });
-
-  testResults = (await Promise.all(comboPromises)).flat();
-
-  // Run discovery validation before cleanup (while facilitators are still running)
-  const facilitatorsWithConfig = Array.from(uniqueFacilitators.values()).map((f: any) => ({
-    proxy: facilitatorManagers.get(f.name)!.getProxy(),
-    config: f.config,
-  }));
-
-  const serversArray = Array.from(uniqueServers.values());
-
-  // Build a serverName→port map for legacy discovery validation fallback.
-  const discoveryServerPorts = new Map<string, number>();
-  for (const combo of serverFacilitatorCombos) {
-    if (!discoveryServerPorts.has(combo.serverName)) {
-      discoveryServerPorts.set(combo.serverName, combo.port);
-    }
-  }
-
-  // Expected discovery entries must use the port from each facilitator+server combo.
-  const testedDiscoveryScenarios: TestedDiscoveryScenario[] = [];
-  for (const combo of serverFacilitatorCombos) {
-    if (!combo.facilitatorName) {
-      continue;
-    }
-    const server = uniqueServers.get(combo.serverName);
-    if (!server) {
-      continue;
-    }
-    for (const scenario of combo.scenarios) {
-      testedDiscoveryScenarios.push({
-        facilitatorName: combo.facilitatorName,
-        server,
-        serverPort: combo.port,
-        endpoint: scenario.endpoint,
-      });
-    }
-  }
-
-  // Run discovery validation if bazaar extension is enabled
-  let discoveryFailed = false;
-  const showBazaarOutput = shouldShowExtensionOutput('bazaar', selectedExtensions);
-  if (showBazaarOutput && shouldRunDiscoveryValidation(facilitatorsWithConfig, serversArray)) {
-    log('\n🔍 Running Bazaar Discovery Validation...\n');
-    const discoveryResult = await handleDiscoveryValidation(
-      facilitatorsWithConfig,
-      serversArray,
-      discoveryServerPorts,
-      facilitatorServerMap,
-      testedDiscoveryScenarios,
+    // ── Partition into Independent Execution Lanes ──
+    const nonEvmScenarios = filteredScenarios.filter(s => s.protocolFamily !== 'evm');
+    const evmNonColdstartScenarios = filteredScenarios.filter(
+      s => s.protocolFamily === 'evm' && s.endpoint.schemeOptions?.coldstart !== true,
     );
-    discoveryFailed = !discoveryResult.success;
-  }
+    const evmColdstartScenarios = filteredScenarios.filter(
+      s => s.protocolFamily === 'evm' && s.endpoint.schemeOptions?.coldstart === true,
+    );
 
-  // Clean up facilitators (servers already stopped in test loop for both modes)
-  log('\n🧹 Cleaning up...');
+    const runLaneA = async (): Promise<DetailedTestResult[]> => {
+      if (nonEvmScenarios.length === 0) return [];
+      const laneConcurrency = parsedArgs.parallel ? Math.max(1, parsedArgs.concurrency) : 1;
+      const isPublicSolanaDevnet =
+        networks.svm.rpcUrl.includes('api.devnet.solana.com');
+      const svmPublicRpcSemaphore =
+        parsedArgs.parallel && isPublicSolanaDevnet && laneConcurrency > 2
+          ? new Semaphore(2)
+          : null;
+      log(
+        `🏎️  Lane A (Non-EVM): ${nonEvmScenarios.length} scenario(s) (concurrency: ${laneConcurrency}${svmPublicRpcSemaphore ? ', svm public devnet capped at 2' : ''})`,
+      );
+      const laneSemaphore = new Semaphore(laneConcurrency);
+      const laneLock = parsedArgs.parallel ? new ResourceLock() : null;
+      return Promise.all(
+        nonEvmScenarios.map(async (scenario) => {
+          const release = await laneSemaphore.acquire();
+          const releaseSvm =
+            scenario.protocolFamily === 'svm' && svmPublicRpcSemaphore
+              ? await svmPublicRpcSemaphore.acquire()
+              : null;
+          try {
+            return await runScenarioAgainstWarmPool(scenario, laneLock);
+          } finally {
+            releaseSvm?.();
+            release();
+          }
+        }),
+      );
+    };
 
-  // Stop all facilitators
-  const facilitatorStopPromises: Promise<void>[] = [];
-  for (const [facilitatorName, manager] of facilitatorManagers) {
-    log(`  🛑 Stopping facilitator: ${facilitatorName}`);
-    facilitatorStopPromises.push(manager.stop());
+    const runEvmLanes = async (): Promise<DetailedTestResult[]> => {
+      const results: DetailedTestResult[] = [];
+
+      // Lane B: EVM non-coldstart (eip3009 + permit2Direct), pipelined 1 facilitator group at a time
+      if (evmNonColdstartScenarios.length > 0) {
+        const laneBNeedsPermit2 = evmNonColdstartScenarios.some(
+          s =>
+            s.endpoint.schemeOptions?.permit2Direct === true ||
+            endpointAssetTransferMethod(s.endpoint) === 'permit2',
+        );
+
+        let permit2Ready = true;
+        if (laneBNeedsPermit2) {
+          if (await needsPermit2Approval(networks.evm, evmPermit2Asset)) {
+            log('🔓 Approving Permit2 once upfront for Lane B...');
+            const funded = await fundClientForRevoke(networks.evm);
+            permit2Ready =
+              funded && (await ensurePermit2Approved(networks.evm, evmPermit2Asset));
+            if (!permit2Ready) {
+              errorLog('❌ Upfront Permit2 approval failed for Lane B');
+            }
+          } else {
+            verboseLog('  ✅ Permit2 already approved for Lane B');
+          }
+        }
+
+        // Group Lane B scenarios by facilitator so only one facilitator process uses
+        // FACILITATOR_EVM_PRIVATE_KEY at a time while pipelining within each group.
+        const groupsByFacilitator = new Map<string, TestScenario[]>();
+        for (const scenario of evmNonColdstartScenarios) {
+          const facName = scenario.facilitator?.name || 'none';
+          const list = groupsByFacilitator.get(facName) ?? [];
+          list.push(scenario);
+          groupsByFacilitator.set(facName, list);
+        }
+
+        const preferredOrder = ['go', 'typescript', 'python'];
+        const orderedFacilitators = [
+          ...preferredOrder.filter(name => groupsByFacilitator.has(name)),
+          ...Array.from(groupsByFacilitator.keys())
+            .filter(name => !preferredOrder.includes(name))
+            .sort(),
+        ];
+
+        const laneBLock = parsedArgs.parallel ? new ResourceLock() : null;
+
+        for (const facName of orderedFacilitators) {
+          const groupScenarios = groupsByFacilitator.get(facName)!;
+          const groupConcurrency = parsedArgs.parallel
+            ? facName === 'python'
+              ? Math.max(1, Math.min(parsedArgs.concurrency, 3))
+              : Math.max(1, Math.min(parsedArgs.concurrency, 4))
+            : 1;
+          log(
+            `⚡ Lane B (EVM non-coldstart — facilitator=${facName}): ${groupScenarios.length} scenario(s) (concurrency: ${groupConcurrency})`,
+          );
+
+          const groupSemaphore = new Semaphore(groupConcurrency);
+          const groupResults = await Promise.all(
+            groupScenarios.map(async (scenario) => {
+              const requiresPermit2 =
+                scenario.endpoint.schemeOptions?.permit2Direct === true ||
+                endpointAssetTransferMethod(scenario.endpoint) === 'permit2';
+              if (requiresPermit2 && !permit2Ready) {
+                return makeFailureResult(
+                  scenario,
+                  nextTestNumber(),
+                  'Permit2 approval setup failed',
+                );
+              }
+              const release = await groupSemaphore.acquire();
+              try {
+                return await runScenarioAgainstWarmPool(scenario, laneBLock);
+              } finally {
+                release();
+              }
+            }),
+          );
+          results.push(...groupResults);
+        }
+      }
+
+      // Lane C: Isolated EVM coldstart (permit2 + gas), sequential AFTER Lane B finishes
+      if (evmColdstartScenarios.length > 0) {
+        log(
+          `❄️  Lane C (EVM coldstart): ${evmColdstartScenarios.length} scenario(s) (sequential)`,
+        );
+        const coldStartedEndpoints = new Set<string>();
+        for (const scenario of evmColdstartScenarios) {
+          results.push(await runColdstartScenario(scenario, coldStartedEndpoints));
+        }
+      }
+
+      return results;
+    };
+
+    if (parsedArgs.parallel) {
+      const [laneAResults, evmResults] = await Promise.all([runLaneA(), runEvmLanes()]);
+      testResults = [...laneAResults, ...evmResults];
+    } else {
+      const laneAResults = await runLaneA();
+      const evmResults = await runEvmLanes();
+      testResults = [...laneAResults, ...evmResults];
+    }
+
+    // Stop warm servers before Bazaar discovery (discovery queries facilitators only)
+    await stopAllWarmServers();
+
+    // Run discovery validation before stopping facilitators
+    const facilitatorsWithConfig = Array.from(uniqueFacilitators.values()).map((f: any) => ({
+      proxy: facilitatorManagers.get(f.name)!.getProxy(),
+      config: f.config,
+    }));
+
+    const serversArray = Array.from(uniqueServers.values());
+
+    // Build a serverName→port map for legacy discovery validation fallback.
+    const discoveryServerPorts = new Map<string, number>();
+    for (const combo of serverFacilitatorCombos) {
+      if (!discoveryServerPorts.has(combo.serverName)) {
+        discoveryServerPorts.set(combo.serverName, combo.port);
+      }
+    }
+
+    // Expected discovery entries must use the port from each facilitator+server combo.
+    const testedDiscoveryScenarios: TestedDiscoveryScenario[] = [];
+    for (const combo of serverFacilitatorCombos) {
+      if (!combo.facilitatorName) {
+        continue;
+      }
+      const server = uniqueServers.get(combo.serverName);
+      if (!server) {
+        continue;
+      }
+      for (const scenario of combo.scenarios) {
+        testedDiscoveryScenarios.push({
+          facilitatorName: combo.facilitatorName,
+          server,
+          serverPort: combo.port,
+          endpoint: scenario.endpoint,
+        });
+      }
+    }
+
+    // Run discovery validation if bazaar extension is enabled
+    const showBazaarOutput = shouldShowExtensionOutput('bazaar', selectedExtensions);
+    if (showBazaarOutput && shouldRunDiscoveryValidation(facilitatorsWithConfig, serversArray)) {
+      log('\n🔍 Running Bazaar Discovery Validation...\n');
+      const discoveryResult = await handleDiscoveryValidation(
+        facilitatorsWithConfig,
+        serversArray,
+        discoveryServerPorts,
+        facilitatorServerMap,
+        testedDiscoveryScenarios,
+      );
+      discoveryFailed = !discoveryResult.success;
+    }
+  } finally {
+    // Clean up any remaining servers, persistent TS client workers, and facilitators in parallel
+    log('\n🧹 Cleaning up...');
+
+    const facilitatorStopPromises: Promise<void>[] = [];
+    for (const [facilitatorName, manager] of facilitatorManagers) {
+      log(`  🛑 Stopping facilitator: ${facilitatorName}`);
+      facilitatorStopPromises.push(manager.stop());
+    }
+    log('  🛑 Stopping mock facilitator');
+    await Promise.all([
+      stopAllWarmServers(),
+      stopAllClientWorkers(),
+      stopMockFacilitator(mockFacilitatorProcess, mockFacilitatorUrl),
+      ...facilitatorStopPromises,
+    ]);
   }
-  log('  🛑 Stopping mock facilitator');
-  await Promise.all([
-    stopMockFacilitator(mockFacilitatorProcess, mockFacilitatorUrl),
-    ...facilitatorStopPromises,
-  ]);
 
   // Calculate totals
   const passed = testResults.filter(r => r.passed).length;

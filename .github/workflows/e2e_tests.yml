@@ -153,35 +153,104 @@ jobs:
         if: steps.families.outputs.configured == 'true'
         run: uv python install 3.10
 
-      - name: Install and build TypeScript SDK
+      - name: Build TypeScript SDK and setup E2E components in parallel
         if: steps.families.outputs.configured == 'true'
-        working-directory: ./typescript
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+          set -euo pipefail
+          LOG_DIR=$(mktemp -d)
+          PID_GO_PY=""
+          PID_SWIG=""
+          PID_WALLET=""
+          cleanup() {
+            for pid in "$PID_GO_PY" "$PID_SWIG" "$PID_WALLET"; do
+              if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+                kill "$pid" 2>/dev/null || true
+              fi
+            done
+            rm -rf "$LOG_DIR"
+          }
+          trap cleanup EXIT
 
-      - name: Print wallet status
-        if: steps.families.outputs.configured == 'true'
-        run: pnpm wallet:status
-
-      - name: Setup E2E components
-        if: steps.families.outputs.configured == 'true'
-        run: ./setup.sh
-
-      # Create/fund the Swig smart wallet when SVM is in the run and persist
-      # SWIG_ACCOUNT_ADDRESS to e2e/.env for the test step (and later steps).
-      - name: Setup Swig smart wallet
-        if: steps.families.outputs.configured == 'true' && contains(steps.families.outputs.families, 'svm')
-        run: |
-          set -a
-          # shellcheck disable=SC1091
-          source .env
-          set +a
-          # Only forward a custom RPC; empty SVM_TESTNET_RPC_URL falls back to devnet in swig-setup.
-          if [[ -n "${SVM_TESTNET_RPC_URL:-}" ]]; then
-            export SVM_RPC_URL="$SVM_TESTNET_RPC_URL"
+          LEGACY_FLAGS=()
+          if [[ "${{ steps.families.outputs.versions }}" == *"1"* ]]; then
+            LEGACY_FLAGS+=(--legacy)
           fi
-          pnpm swig:setup
+
+          # 1. Build Go + Python e2e components in parallel with TypeScript SDK build
+          (
+            ./setup.sh --skip-mcp --only-languages=go,python "${LEGACY_FLAGS[@]+"${LEGACY_FLAGS[@]}"}"
+          ) >"$LOG_DIR/setup-go-py.log" 2>&1 &
+          PID_GO_PY=$!
+
+          # 2. Setup Swig smart wallet in parallel when SVM is in scope (no @x402/* dist dependency)
+          if [[ "${{ steps.families.outputs.families }}" == *"svm"* ]]; then
+            (
+              set -a
+              # shellcheck disable=SC1091
+              source .env
+              set +a
+              # Only forward a custom RPC; empty SVM_TESTNET_RPC_URL falls back to devnet in swig-setup.
+              if [[ -n "${SVM_TESTNET_RPC_URL:-}" ]]; then
+                export SVM_RPC_URL="$SVM_TESTNET_RPC_URL"
+              fi
+              pnpm swig:setup
+            ) >"$LOG_DIR/swig.log" 2>&1 &
+            PID_SWIG=$!
+          fi
+
+          # 3. Install and build scoped TypeScript SDK (skip packages unused by HTTP e2e; no GHA cache)
+          (
+            cd ../typescript
+            pnpm install --frozen-lockfile
+            TURBO_FILTERS=(
+              --filter='!site'
+              --filter='!@x402/paywall'
+              --filter='!@x402/base'
+              --filter='!@x402/mcp'
+            )
+            if [[ "${{ steps.families.outputs.versions }}" == "2" ]]; then
+              TURBO_FILTERS+=(
+                --filter='!x402'
+                --filter='!x402-*'
+              )
+            fi
+            pnpm exec turbo run build "${TURBO_FILTERS[@]}"
+          )
+
+          # 4. Now that TS SDK dists exist, print wallet status in parallel with TS e2e setup (Next.js)
+          (
+            pnpm wallet:status
+          ) >"$LOG_DIR/wallet-status.log" 2>&1 &
+          PID_WALLET=$!
+
+          ./setup.sh --skip-mcp --only-languages=typescript "${LEGACY_FLAGS[@]+"${LEGACY_FLAGS[@]}"}"
+
+          # 5. Wait for background jobs and emit logs cleanly
+          set +e
+          wait "$PID_WALLET"
+          RC_WALLET=$?
+          RC_SWIG=0
+          if [[ -n "$PID_SWIG" ]]; then
+            wait "$PID_SWIG"
+            RC_SWIG=$?
+          fi
+          wait "$PID_GO_PY"
+          RC_GO_PY=$?
+          set -e
+
+          echo "=== Wallet Status ==="
+          cat "$LOG_DIR/wallet-status.log"
+          if [[ -n "$PID_SWIG" ]]; then
+            echo "=== Swig Smart Wallet Setup ==="
+            cat "$LOG_DIR/swig.log"
+          fi
+          echo "=== Go + Python E2E Component Setup ==="
+          cat "$LOG_DIR/setup-go-py.log"
+
+          if [[ $RC_WALLET -ne 0 || $RC_SWIG -ne 0 || $RC_GO_PY -ne 0 ]]; then
+            echo "❌ Parallel setup failed (wallet=$RC_WALLET, swig=$RC_SWIG, go/python=$RC_GO_PY)"
+            exit 1
+          fi
 
       - name: Run minimized e2e tests (testnet)
         if: steps.families.outputs.configured == 'true'

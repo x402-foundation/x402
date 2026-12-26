@@ -1,3 +1,4 @@
+import { createInterface } from "node:readline";
 import { createPublicClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base, baseSepolia } from "viem/chains";
@@ -45,7 +46,7 @@ import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { keyPairFromSeed, type KeyPair } from "@ton/crypto";
 import { x402Client, type SchemeRegistration } from "@x402/core/client";
 import type { SettleResponse } from "@x402/core/types";
-import { networkCaip2Pattern, resolveNetworkCaip2 } from "./catalog-network.ts";
+import { caip2Pattern, resolveNetworkCaip2 } from "./catalog-network.ts";
 import { withTransferExecutorAuthorization } from "./hedera-transfer-executor.ts";
 
 export type RequestResult = {
@@ -139,31 +140,62 @@ export type E2EClientOptions = {
    * the facilitator advertises version 1.
    */
   svmTransactionVersions?: readonly (0 | 1)[];
+  /**
+   * Per-request environment map (used by persistent `--worker` mode so
+   * concurrent requests never mutate or race on `process.env`).
+   */
+  env?: Record<string, string | undefined>;
 };
+
+const PER_REQUEST_ENV_KEYS = [
+  "RESOURCE_SERVER_URL",
+  "ENDPOINT_PATH",
+  "BATCH_SETTLEMENT_CHANNEL",
+  "BATCH_SETTLEMENT_PHASE",
+  "EVM_BATCH_SETTLEMENT_CHANNEL",
+  "EVM_BATCH_SETTLEMENT_PHASE",
+  "CLIENT_EVM_BATCH_SETTLEMENT_VOUCHER_SIGNER_PRIVATE_KEY",
+  "CLIENT_SVM_SERVER_SIGNED_OPERATORS",
+] as const;
+
+function resolveNetworkCaip2FromEnv(
+  networkId: string,
+  env: Record<string, string | undefined>,
+): string {
+  return env[`${networkId.toUpperCase()}_NETWORK`] || resolveNetworkCaip2(networkId);
+}
+
+function networkCaip2PatternFromEnv(
+  networkId: string,
+  env: Record<string, string | undefined>,
+): `${string}:*` {
+  return caip2Pattern(resolveNetworkCaip2FromEnv(networkId, env));
+}
 
 /**
  * Builds the shared x402 client with all e2e scheme registrations.
  *
- * @param options - Optional family and SVM transaction-version narrowing
+ * @param options - Optional family, SVM transaction-version narrowing, and per-request env
  */
 export async function createE2EClient(options: E2EClientOptions = {}): Promise<E2EClientContext> {
+  const env = options.env ?? process.env;
   const wants = (family: string): boolean => !options.families || options.families.includes(family);
-  const baseURL = process.env.RESOURCE_SERVER_URL as string;
-  const endpointPath = process.env.ENDPOINT_PATH as string;
+  const baseURL = env.RESOURCE_SERVER_URL as string;
+  const endpointPath = env.ENDPOINT_PATH as string;
   const url = `${baseURL}${endpointPath}`;
 
   const schemes: SchemeRegistration[] = [];
   let batchSettlementScheme: BatchSettlementScheme | undefined;
   let svmServerSignedOperators: string[] = [];
-  // One process runs one endpoint, so the route path picks which family's
+  // One process/request runs one endpoint, so the route path picks which family's
   // batch-settlement scheme drives the phases and the refund.
   const batchFamily: "svm" | "evm" = endpointPath.includes("/svm") ? "svm" : "evm";
 
-  if (wants("evm") && process.env.CLIENT_EVM_PRIVATE_KEY) {
-    const evmAccount = privateKeyToAccount(process.env.CLIENT_EVM_PRIVATE_KEY as `0x${string}`);
+  if (wants("evm") && env.CLIENT_EVM_PRIVATE_KEY) {
+    const evmAccount = privateKeyToAccount(env.CLIENT_EVM_PRIVATE_KEY as `0x${string}`);
 
-    const evmNetwork = resolveNetworkCaip2("evm");
-    const evmRpcUrl = process.env.EVM_RPC_URL;
+    const evmNetwork = resolveNetworkCaip2FromEnv("evm", env);
+    const evmRpcUrl = env.EVM_RPC_URL;
     const evmChain = evmNetwork === "eip155:8453" ? base : baseSepolia;
 
     const publicClient = createPublicClient({
@@ -183,9 +215,10 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     // concurrent e2e runs don't collide on the same on-chain channel id. An optional
     // voucher signer (CLIENT_EVM_BATCH_SETTLEMENT_VOUCHER_SIGNER_PRIVATE_KEY) exercises
     // the alt-EOA voucher branch while deposits keep using the main client signer.
-    const channelSalt = (process.env.BATCH_SETTLEMENT_CHANNEL ??
-      process.env.EVM_BATCH_SETTLEMENT_CHANNEL) as `0x${string}` | undefined;
-    const voucherSignerKey = process.env.CLIENT_EVM_BATCH_SETTLEMENT_VOUCHER_SIGNER_PRIVATE_KEY as
+    // Always constructs a fresh InMemoryClientChannelStorage for per-request isolation.
+    const channelSalt = (env.BATCH_SETTLEMENT_CHANNEL ??
+      env.EVM_BATCH_SETTLEMENT_CHANNEL) as `0x${string}` | undefined;
+    const voucherSignerKey = env.CLIENT_EVM_BATCH_SETTLEMENT_VOUCHER_SIGNER_PRIVATE_KEY as
       | `0x${string}`
       | undefined;
     const voucherSigner = voucherSignerKey
@@ -198,27 +231,28 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     const evmBatchSettlementScheme = new BatchSettlementEvmScheme(evmSigner, batchSettlementOptions);
     if (batchFamily === "evm") batchSettlementScheme = evmBatchSettlementScheme;
 
+    const evmPattern = networkCaip2PatternFromEnv("evm", env);
     schemes.push(
-      { network: networkCaip2Pattern("evm"), client: new ExactEvmScheme(evmSigner, evmSchemeOptions) },
+      { network: evmPattern, client: new ExactEvmScheme(evmSigner, evmSchemeOptions) },
       {
-        network: networkCaip2Pattern("evm"),
+        network: evmPattern,
         client: new UptoEvmClientScheme(evmSigner, uptoSchemeOptions),
       },
-      { network: networkCaip2Pattern("evm"), client: evmBatchSettlementScheme },
-      { network: networkCaip2Pattern("evm"), client: new AuthCaptureEvmScheme(evmSigner) },
+      { network: evmPattern, client: evmBatchSettlementScheme },
+      { network: evmPattern, client: new AuthCaptureEvmScheme(evmSigner) },
       { network: "base-sepolia", client: new ExactEvmSchemeV1(evmSigner), x402Version: 1 },
       { network: "base", client: new ExactEvmSchemeV1(evmSigner), x402Version: 1 },
     );
   }
 
-  if (wants("svm") && process.env.CLIENT_SVM_PRIVATE_KEY) {
+  if (wants("svm") && env.CLIENT_SVM_PRIVATE_KEY) {
     const svmSigner = await createKeyPairSignerFromBytes(
-      base58.decode(process.env.CLIENT_SVM_PRIVATE_KEY),
+      base58.decode(env.CLIENT_SVM_PRIVATE_KEY),
     );
     const svmSchemeOptions =
-      process.env.SVM_RPC_URL || options.svmTransactionVersions
+      env.SVM_RPC_URL || options.svmTransactionVersions
         ? {
-          ...(process.env.SVM_RPC_URL ? { rpcUrl: process.env.SVM_RPC_URL } : {}),
+          ...(env.SVM_RPC_URL ? { rpcUrl: env.SVM_RPC_URL } : {}),
           ...(options.svmTransactionVersions
             ? { transactionVersions: options.svmTransactionVersions }
             : {}),
@@ -227,15 +261,15 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
 
     // Batch-settlement derives the channel PDA from a per-scenario salt so
     // concurrent e2e runs do not collide on one onchain channel. Discovery
-    // stays on: the recovery phase runs in a fresh process and must find the
+    // stays on: the recovery phase runs with fresh storage and must find the
     // channel the initial phase opened.
-    const svmSaltHex = process.env.BATCH_SETTLEMENT_CHANNEL ?? process.env.EVM_BATCH_SETTLEMENT_CHANNEL;
+    const svmSaltHex = env.BATCH_SETTLEMENT_CHANNEL ?? env.EVM_BATCH_SETTLEMENT_CHANNEL;
     svmServerSignedOperators =
-      process.env.CLIENT_SVM_SERVER_SIGNED_OPERATORS
+      env.CLIENT_SVM_SERVER_SIGNED_OPERATORS
         ?.split(",")
         .map(part => part.trim())
         .filter(Boolean) ?? [];
-    const serverSignedMaxDeposit = process.env.CLIENT_SVM_SERVER_SIGNED_MAX_DEPOSIT?.trim();
+    const serverSignedMaxDeposit = env.CLIENT_SVM_SERVER_SIGNED_MAX_DEPOSIT?.trim();
     const svmBatchSettlementScheme = new BatchSettlementSvmScheme(svmSigner, {
       ...svmSchemeOptions,
       ...(svmSaltHex ? { salt: svmChannelSalt(svmSaltHex) } : {}),
@@ -250,16 +284,17 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     });
     if (batchFamily === "svm") batchSettlementScheme = svmBatchSettlementScheme;
 
+    const svmPattern = networkCaip2PatternFromEnv("svm", env);
     schemes.push(
       {
-        network: networkCaip2Pattern("svm"),
+        network: svmPattern,
         client: new ExactSvmScheme(svmSigner, svmSchemeOptions),
       },
       {
-        network: networkCaip2Pattern("svm"),
+        network: svmPattern,
         client: new UptoSvmScheme(svmSigner, svmSchemeOptions),
       },
-      { network: networkCaip2Pattern("svm"), client: svmBatchSettlementScheme },
+      { network: svmPattern, client: svmBatchSettlementScheme },
       {
         network: "solana-devnet",
         client: new ExactSvmSchemeV1(svmSigner, svmSchemeOptions),
@@ -269,13 +304,13 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     );
   }
 
-  const ccdPrivateKey = process.env.CLIENT_CCD_PRIVATE_KEY;
-  const ccdAddress = process.env.CLIENT_CCD_ADDRESS;
+  const ccdPrivateKey = env.CLIENT_CCD_PRIVATE_KEY;
+  const ccdAddress = env.CLIENT_CCD_ADDRESS;
 
   let aptosAccount: Account | undefined;
-  if (wants("aptos") && process.env.CLIENT_APTOS_PRIVATE_KEY) {
+  if (wants("aptos") && env.CLIENT_APTOS_PRIVATE_KEY) {
     const formattedKey = PrivateKey.formatPrivateKey(
-      process.env.CLIENT_APTOS_PRIVATE_KEY,
+      env.CLIENT_APTOS_PRIVATE_KEY,
       PrivateKeyVariants.Ed25519,
     );
     const aptosPrivateKey = new Ed25519PrivateKey(formattedKey);
@@ -283,47 +318,47 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
   }
 
   let casperClientSigner: ClientCasperSigner | undefined;
-  if (wants("casper") && process.env.CLIENT_CASPER_PRIVATE_KEY) {
+  if (wants("casper") && env.CLIENT_CASPER_PRIVATE_KEY) {
     casperClientSigner = await createClientCasperSigner(
-      process.env.CLIENT_CASPER_PRIVATE_KEY,
-      process.env.CLIENT_CASPER_PRIVATE_KEY_ALGORITHM === "secp256k1" ? 2 : 1, // Default to ED25519 if not specified
+      env.CLIENT_CASPER_PRIVATE_KEY,
+      env.CLIENT_CASPER_PRIVATE_KEY_ALGORITHM === "secp256k1" ? 2 : 1, // Default to ED25519 if not specified
     );
   }
 
   let hederaClientSigner: ReturnType<typeof createClientHederaSigner> | undefined;
-  if (wants("hedera") && process.env.CLIENT_HEDERA_ACCOUNT_ID && process.env.CLIENT_HEDERA_PRIVATE_KEY) {
-    const hederaClientKey = HederaPrivateKey.fromStringECDSA(process.env.CLIENT_HEDERA_PRIVATE_KEY);
+  if (wants("hedera") && env.CLIENT_HEDERA_ACCOUNT_ID && env.CLIENT_HEDERA_PRIVATE_KEY) {
+    const hederaClientKey = HederaPrivateKey.fromStringECDSA(env.CLIENT_HEDERA_PRIVATE_KEY);
     hederaClientSigner = withTransferExecutorAuthorization(
-      createClientHederaSigner(process.env.CLIENT_HEDERA_ACCOUNT_ID, hederaClientKey, {
-        network: resolveNetworkCaip2("hedera"),
-        nodeUrl: process.env.HEDERA_RPC_URL || undefined,
+      createClientHederaSigner(env.CLIENT_HEDERA_ACCOUNT_ID, hederaClientKey, {
+        network: resolveNetworkCaip2FromEnv("hedera", env),
+        nodeUrl: env.HEDERA_RPC_URL || undefined,
       }),
       hederaClientKey,
     );
   }
 
   let keetaSigner: ClientKeetaSigner | undefined;
-  if (wants("keeta") && process.env.CLIENT_KEETA_MNEMONIC) {
+  if (wants("keeta") && env.CLIENT_KEETA_MNEMONIC) {
     const keetaAccount = KeetaNet.lib.Account.fromSeed(
-      await KeetaNet.lib.Account.seedFromPassphrase(process.env.CLIENT_KEETA_MNEMONIC),
+      await KeetaNet.lib.Account.seedFromPassphrase(env.CLIENT_KEETA_MNEMONIC),
       0,
     );
     keetaSigner = toClientKeetaSigner(keetaAccount);
   }
 
   let stellarSigner: Ed25519Signer | undefined;
-  if (wants("stellar") && process.env.CLIENT_STELLAR_PRIVATE_KEY) {
-    stellarSigner = createEd25519Signer(process.env.CLIENT_STELLAR_PRIVATE_KEY);
+  if (wants("stellar") && env.CLIENT_STELLAR_PRIVATE_KEY) {
+    stellarSigner = createEd25519Signer(env.CLIENT_STELLAR_PRIVATE_KEY);
   }
 
   let avmSigner: ReturnType<typeof toClientAvmSigner> | undefined;
-  if (wants("avm") && process.env.CLIENT_AVM_PRIVATE_KEY) {
-    avmSigner = toClientAvmSigner(process.env.CLIENT_AVM_PRIVATE_KEY);
+  if (wants("avm") && env.CLIENT_AVM_PRIVATE_KEY) {
+    avmSigner = toClientAvmSigner(env.CLIENT_AVM_PRIVATE_KEY);
   }
 
-  const tvmNetwork = resolveNetworkCaip2("tvm");
-  const tvmPrivateKey = process.env.CLIENT_TVM_PRIVATE_KEY;
-  const tvmProvider = (process.env.TVM_PROVIDER || TVM_PROVIDER_TONCENTER).toLowerCase();
+  const tvmNetwork = resolveNetworkCaip2FromEnv("tvm", env);
+  const tvmPrivateKey = env.CLIENT_TVM_PRIVATE_KEY;
+  const tvmProvider = (env.TVM_PROVIDER || TVM_PROVIDER_TONCENTER).toLowerCase();
   const tvmScheme = wants("tvm") && tvmPrivateKey
     ? new ExactTvmScheme(
       toClientTvmSigner(parseTvmKeyPair(tvmPrivateKey), {
@@ -331,138 +366,138 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
         provider: tvmProvider,
         apiKey:
           tvmProvider === TVM_PROVIDER_TONAPI
-            ? process.env.TVM_TONAPI_API_KEY
-            : process.env.TVM_TONCENTER_API_KEY,
-        providerBaseUrl: process.env.TVM_RPC_URL,
+            ? env.TVM_TONAPI_API_KEY
+            : env.TVM_TONCENTER_API_KEY,
+        providerBaseUrl: env.TVM_RPC_URL,
       }),
     )
     : undefined;
 
   if (wants("ccd") && ccdPrivateKey && ccdAddress) {
     schemes.push({
-      network: networkCaip2Pattern("ccd"),
+      network: networkCaip2PatternFromEnv("ccd", env),
       client: new ExactConcordiumScheme(
         {
           accountAddress: AccountAddress.fromBase58(ccdAddress),
           signer: buildBasicAccountSigner(ccdPrivateKey),
         },
-        process.env.CCD_RPC_URL ? { grpcUrl: process.env.CCD_RPC_URL } : undefined,
+        env.CCD_RPC_URL ? { grpcUrl: env.CCD_RPC_URL } : undefined,
       ),
     });
   }
   if (aptosAccount) {
     schemes.push({
-      network: networkCaip2Pattern("aptos"),
+      network: networkCaip2PatternFromEnv("aptos", env),
       client: new ExactAptosScheme(aptosAccount),
     });
   }
   if (casperClientSigner) {
     schemes.push({
-      network: networkCaip2Pattern("casper"),
+      network: networkCaip2PatternFromEnv("casper", env),
       client: new ExactCasperScheme(casperClientSigner),
     });
   }
   if (hederaClientSigner) {
     schemes.push({
-      network: networkCaip2Pattern("hedera"),
+      network: networkCaip2PatternFromEnv("hedera", env),
       client: new ExactHederaScheme(hederaClientSigner),
     });
   }
   if (keetaSigner) {
     schemes.push({
-      network: networkCaip2Pattern("keeta"),
+      network: networkCaip2PatternFromEnv("keeta", env),
       client: new ExactKeetaScheme(keetaSigner),
     });
   }
   if (stellarSigner) {
     schemes.push({
-      network: networkCaip2Pattern("stellar"),
+      network: networkCaip2PatternFromEnv("stellar", env),
       client: new ExactStellarScheme(stellarSigner),
     });
   }
   if (avmSigner) {
     schemes.push({
-      network: networkCaip2Pattern("avm"),
+      network: networkCaip2PatternFromEnv("avm", env),
       client: new ExactAvmClientScheme(avmSigner),
     });
   }
   if (tvmScheme) {
-    schemes.push({ network: networkCaip2Pattern("tvm"), client: tvmScheme });
+    schemes.push({ network: networkCaip2PatternFromEnv("tvm", env), client: tvmScheme });
   }
-  if (wants("near") && process.env.CLIENT_NEAR_ACCOUNT_ID && process.env.CLIENT_NEAR_PRIVATE_KEY) {
-    const nearNetwork = resolveNetworkCaip2("near") as `${string}:${string}`;
+  if (wants("near") && env.CLIENT_NEAR_ACCOUNT_ID && env.CLIENT_NEAR_PRIVATE_KEY) {
+    const nearNetwork = resolveNetworkCaip2FromEnv("near", env) as `${string}:${string}`;
     const nearSigner = createClientNearSigner({
-      accountId: process.env.CLIENT_NEAR_ACCOUNT_ID,
-      secretKey: process.env.CLIENT_NEAR_PRIVATE_KEY as ClientNearSignerConfig["secretKey"],
-      rpcUrls: process.env.NEAR_RPC_URL ? { [nearNetwork]: process.env.NEAR_RPC_URL } : undefined,
+      accountId: env.CLIENT_NEAR_ACCOUNT_ID,
+      secretKey: env.CLIENT_NEAR_PRIVATE_KEY as ClientNearSignerConfig["secretKey"],
+      rpcUrls: env.NEAR_RPC_URL ? { [nearNetwork]: env.NEAR_RPC_URL } : undefined,
     });
     schemes.push({
-      network: networkCaip2Pattern("near"),
+      network: networkCaip2PatternFromEnv("near", env),
       client: new ExactNearClientScheme(nearSigner),
     });
   }
   if (
     wants("cardano") &&
-    process.env.CLIENT_CARDANO_MNEMONIC &&
-    process.env.BLOCKFROST_PROJECT_ID &&
-    process.env.CARDANO_RPC_URL
+    env.CLIENT_CARDANO_MNEMONIC &&
+    env.BLOCKFROST_PROJECT_ID &&
+    env.CARDANO_RPC_URL
   ) {
     const cardanoSigner = toClientCardanoSigner({
-      mnemonic: process.env.CLIENT_CARDANO_MNEMONIC,
-      network: resolveNetworkCaip2("cardano"),
+      mnemonic: env.CLIENT_CARDANO_MNEMONIC,
+      network: resolveNetworkCaip2FromEnv("cardano", env),
       provider: {
         blockfrost: {
-          baseUrl: process.env.CARDANO_RPC_URL,
-          projectId: process.env.BLOCKFROST_PROJECT_ID,
+          baseUrl: env.CARDANO_RPC_URL,
+          projectId: env.BLOCKFROST_PROJECT_ID,
         },
       },
     });
     schemes.push({
-      network: networkCaip2Pattern("cardano"),
+      network: networkCaip2PatternFromEnv("cardano", env),
       client: new ExactCardanoClientScheme(cardanoSigner),
     });
   }
   if (
     wants("canton") &&
-    process.env.CLIENT_CANTON_PARTY &&
-    process.env.CLIENT_CANTON_PRIVATE_KEY &&
-    process.env.CANTON_PARTICIPANT_URL &&
-    process.env.CANTON_TOKEN &&
-    process.env.CANTON_USER_ID &&
-    process.env.CANTON_SYNCHRONIZER_ID &&
-    process.env.CANTON_SCAN_URL
+    env.CLIENT_CANTON_PARTY &&
+    env.CLIENT_CANTON_PRIVATE_KEY &&
+    env.CANTON_PARTICIPANT_URL &&
+    env.CANTON_TOKEN &&
+    env.CANTON_USER_ID &&
+    env.CANTON_SYNCHRONIZER_ID &&
+    env.CANTON_SCAN_URL
   ) {
     const cantonSigner = toClientCantonSigner({
-      participantUrl: process.env.CANTON_PARTICIPANT_URL,
-      token: process.env.CANTON_TOKEN,
-      userId: process.env.CANTON_USER_ID,
-      synchronizerId: process.env.CANTON_SYNCHRONIZER_ID,
-      scanUrl: process.env.CANTON_SCAN_URL,
-      ...(process.env.CANTON_SCAN_TOKEN ? { scanToken: process.env.CANTON_SCAN_TOKEN } : {}),
-      party: process.env.CLIENT_CANTON_PARTY,
-      privateKeyPem: process.env.CLIENT_CANTON_PRIVATE_KEY,
-      ...(process.env.CANTON_TOKEN_REGISTRIES
-        ? { tokenRegistries: JSON.parse(process.env.CANTON_TOKEN_REGISTRIES) }
+      participantUrl: env.CANTON_PARTICIPANT_URL,
+      token: env.CANTON_TOKEN,
+      userId: env.CANTON_USER_ID,
+      synchronizerId: env.CANTON_SYNCHRONIZER_ID,
+      scanUrl: env.CANTON_SCAN_URL,
+      ...(env.CANTON_SCAN_TOKEN ? { scanToken: env.CANTON_SCAN_TOKEN } : {}),
+      party: env.CLIENT_CANTON_PARTY,
+      privateKeyPem: env.CLIENT_CANTON_PRIVATE_KEY,
+      ...(env.CANTON_TOKEN_REGISTRIES
+        ? { tokenRegistries: JSON.parse(env.CANTON_TOKEN_REGISTRIES) }
         : {}),
     });
     schemes.push({
-      network: networkCaip2Pattern("canton"),
+      network: networkCaip2PatternFromEnv("canton", env),
       client: new ExactCantonClientScheme(cantonSigner, {
-        ...(process.env.CANTON_REGISTRY_TRUSTED_PARTIES
-          ? { registryTrustedParties: JSON.parse(process.env.CANTON_REGISTRY_TRUSTED_PARTIES) }
+        ...(env.CANTON_REGISTRY_TRUSTED_PARTIES
+          ? { registryTrustedParties: JSON.parse(env.CANTON_REGISTRY_TRUSTED_PARTIES) }
           : {}),
       }),
     });
   }
-  if (wants("xrpl") && process.env.CLIENT_XRPL_SEED) {
-    const xrplNetwork = resolveNetworkCaip2("xrpl") as `xrpl:${number}`;
-    const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(process.env.CLIENT_XRPL_SEED));
+  if (wants("xrpl") && env.CLIENT_XRPL_SEED) {
+    const xrplNetwork = resolveNetworkCaip2FromEnv("xrpl", env) as `xrpl:${number}`;
+    const xrplSigner = createXrplWalletSigner(Wallet.fromSeed(env.CLIENT_XRPL_SEED));
     schemes.push({
-      network: networkCaip2Pattern("xrpl"),
+      network: networkCaip2PatternFromEnv("xrpl", env),
       client: new ExactXrplClientScheme(
         xrplSigner,
-        process.env.XRPL_RPC_URL
-          ? { wsUrlByNetwork: { [xrplNetwork]: process.env.XRPL_RPC_URL } }
+        env.XRPL_RPC_URL
+          ? { wsUrlByNetwork: { [xrplNetwork]: env.XRPL_RPC_URL } }
           : {},
       ),
     });
@@ -478,8 +513,8 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     client.registerPolicy(batchSettlementScheme.paymentPolicy);
   }
 
-  const batchSettlementPhase = (process.env.BATCH_SETTLEMENT_PHASE ??
-    process.env.EVM_BATCH_SETTLEMENT_PHASE) as BatchSettlementPhase | undefined;
+  const batchSettlementPhase = (env.BATCH_SETTLEMENT_PHASE ??
+    env.EVM_BATCH_SETTLEMENT_PHASE) as BatchSettlementPhase | undefined;
 
   return { url, client, schemes, batchSettlementScheme, batchSettlementPhase };
 }
@@ -517,6 +552,8 @@ export type ClientScenarioDeps = {
    * don't speak plain HTTP (e.g. MCP) provide a `fetch` shim here instead.
    */
   refund?: () => Promise<SettleResponse>;
+  /** Optional per-request env override (used by `--worker` mode). */
+  env?: Record<string, string | undefined>;
 };
 
 /**
@@ -525,15 +562,19 @@ export type ClientScenarioDeps = {
  * spends, so the next client would otherwise rebuild against the same input.
  *
  * @param result - The completed request result, carrying the settlement receipt.
+ * @param env - Environment lookup (defaults to `process.env`).
  */
-async function awaitCardanoWalletSettled(result: RequestResult): Promise<void> {
+async function awaitCardanoWalletSettled(
+  result: RequestResult,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
   const receipt = result.payment_response as
     | { network?: string; transaction?: string; payer?: string }
     | undefined;
   if (!receipt?.network?.startsWith("cardano:")) return;
   const { transaction, payer } = receipt;
-  const projectId = process.env.BLOCKFROST_PROJECT_ID;
-  const baseUrl = process.env.CARDANO_RPC_URL;
+  const projectId = env.BLOCKFROST_PROJECT_ID;
+  const baseUrl = env.CARDANO_RPC_URL;
   if (!transaction || !payer || !projectId || !baseUrl) return;
 
   const deadline = Date.now() + 120_000;
@@ -554,9 +595,9 @@ async function awaitCardanoWalletSettled(result: RequestResult): Promise<void> {
 }
 
 /**
- * Runs the standard single-request or batch-settlement client scenario and prints JSON.
+ * Executes the standard single-request or batch-settlement client scenario and returns its result.
  */
-export async function runClientScenario(deps: ClientScenarioDeps): Promise<void> {
+export async function executeClientScenario(deps: ClientScenarioDeps): Promise<RequestResult> {
   const { url, batchSettlementPhase, batchSettlementScheme, issueRequest } = deps;
   if (batchSettlementPhase && !batchSettlementScheme) {
     throw new Error(
@@ -568,18 +609,14 @@ export async function runClientScenario(deps: ClientScenarioDeps): Promise<void>
 
   if (!batchSettlementPhase) {
     const result = await issueRequest();
-    await awaitCardanoWalletSettled(result);
-    console.log(JSON.stringify(result));
-    process.exit(0);
+    await awaitCardanoWalletSettled(result, deps.env);
+    return result;
   }
 
   if (batchSettlementPhase === "initial") {
     const deposit = await issueRequest();
     const voucher = await issueRequest();
-    console.log(
-      JSON.stringify(aggregateBatchResult("initial", [deposit, voucher], { deposit, voucher })),
-    );
-    process.exit(0);
+    return aggregateBatchResult("initial", [deposit, voucher], { deposit, voucher });
   }
 
   if (batchSettlementPhase === "recovery-refund") {
@@ -590,15 +627,10 @@ export async function runClientScenario(deps: ClientScenarioDeps): Promise<void>
     } catch (error) {
       refund = refundErrorResult(error);
     }
-    console.log(
-      JSON.stringify(
-        aggregateBatchResult("recovery-refund", [recoveryVoucher, refund], {
-          recoveryVoucher,
-          refund,
-        }),
-      ),
-    );
-    process.exit(0);
+    return aggregateBatchResult("recovery-refund", [recoveryVoucher, refund], {
+      recoveryVoucher,
+      refund,
+    });
   }
 
   if (batchSettlementPhase === "full") {
@@ -610,13 +642,104 @@ export async function runClientScenario(deps: ClientScenarioDeps): Promise<void>
     } catch (error) {
       refund = refundErrorResult(error);
     }
-    console.log(
-      JSON.stringify(
-        aggregateBatchResult("full", [deposit, voucher, refund], { deposit, voucher, refund }),
-      ),
-    );
-    process.exit(0);
+    return aggregateBatchResult("full", [deposit, voucher, refund], { deposit, voucher, refund });
   }
 
   throw new Error(`Unknown BATCH_SETTLEMENT_PHASE: ${batchSettlementPhase}`);
+}
+
+/**
+ * Runs the standard single-request or batch-settlement client scenario and prints JSON.
+ */
+export async function runClientScenario(deps: ClientScenarioDeps): Promise<void> {
+  const result = await executeClientScenario(deps);
+  console.log(JSON.stringify(result));
+  process.exit(0);
+}
+
+/** True when the client process was launched in persistent stdio `--worker` mode. */
+export function isWorkerMode(argv: readonly string[] = process.argv): boolean {
+  return argv.includes("--worker");
+}
+
+type WorkerRequest = {
+  id: number;
+  env?: Record<string, string>;
+};
+
+/**
+ * Persistent stdio JSON-lines worker loop for TypeScript HTTP clients.
+ * Each incoming request constructs a fresh `x402Client` and fresh channel storage,
+ * preserving full per-request isolation while avoiding repeated Node + SDK startup costs.
+ */
+export async function runClientWorker(
+  runRequest: (ctx: E2EClientContext, env: Record<string, string | undefined>) => Promise<RequestResult>,
+  options: Omit<E2EClientOptions, "env"> = {},
+): Promise<void> {
+  const writeFrame = (frame: Record<string, unknown>) => {
+    process.stdout.write(`${JSON.stringify({ __x402Worker: true, ...frame })}\n`);
+  };
+
+  // Redirect any stray console.log from SDKs to stderr so stdout stays strictly JSON-lines.
+  console.log = (...args: unknown[]) => {
+    console.error(...args);
+  };
+
+  const baseEnv: Record<string, string | undefined> = { ...process.env };
+  for (const key of PER_REQUEST_ENV_KEYS) {
+    delete baseEnv[key];
+  }
+
+  const inFlight = new Set<Promise<void>>();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+  writeFrame({ ready: true });
+
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+
+    let req: WorkerRequest;
+    try {
+      req = JSON.parse(trimmed) as WorkerRequest;
+    } catch (error) {
+      writeFrame({
+        id: -1,
+        success: false,
+        error: `Invalid worker request JSON: ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return;
+    }
+
+    const task = (async () => {
+      try {
+        const mergedEnv: Record<string, string | undefined> = {
+          ...baseEnv,
+          ...(req.env ?? {}),
+        };
+        const ctx = await createE2EClient({ ...options, env: mergedEnv });
+        const result = await runRequest(ctx, mergedEnv);
+        writeFrame({ id: req.id, success: true, data: result });
+      } catch (error) {
+        const err = error as { message?: string; response?: { status?: number } };
+        writeFrame({
+          id: req.id,
+          success: false,
+          error: err?.message || String(error),
+          status_code: err?.response?.status,
+        });
+      }
+    })();
+
+    inFlight.add(task);
+    void task.finally(() => {
+      inFlight.delete(task);
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    rl.once("close", () => resolve());
+  });
+  await Promise.allSettled(inFlight);
+  process.exit(0);
 }

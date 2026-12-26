@@ -92,9 +92,20 @@ export function endpointAuthCaptureNeedsDeferredCapture(endpoint: TestEndpoint):
 }
 
 /**
+ * Normalize Next.js withX402 wrapper paths (`/api<catalogPath>/withx402`) back
+ * to the canonical catalog path so coverage tracking matches across frameworks.
+ */
+function canonicalEndpointPath(path: string): string {
+  if (path.startsWith('/api/') && path.endsWith('/withx402')) {
+    return path.slice('/api'.length, -'/withx402'.length);
+  }
+  return path;
+}
+
+/**
  * Auth-capture branch id for coverage / minimization (not the HTTP path).
  * Used by `--min` to require every catalog branch at least once; EIP-3009 paths
- * also share one endpoint slot per server (`auth-capture~eip3009`).
+ * also share one endpoint slot per SDK (`auth-capture~eip3009`).
  */
 export function endpointAuthCaptureCoverageBranch(endpoint: TestEndpoint): string | undefined {
   if (endpointPaymentScheme(endpoint) !== 'auth-capture') {
@@ -104,7 +115,7 @@ export function endpointAuthCaptureCoverageBranch(endpoint: TestEndpoint): strin
   if (method === 'permit2') {
     return 'self-sync-permit2';
   }
-  const path = endpoint.path;
+  const path = canonicalEndpointPath(endpoint.path);
   if (path.startsWith('/auth-capture-custom-forwarding/')) {
     return 'custom-forwarding';
   }
@@ -122,15 +133,18 @@ export function endpointAuthCaptureCoverageBranch(endpoint: TestEndpoint): strin
 
 /**
  * Endpoint path used for coverage-based minimization. Auth-capture collapses to
- * one slot per server per asset method; branch coverage is tracked separately
- * ({@link endpointAuthCaptureCoverageBranch}).
+ * one slot per SDK per asset method; branch coverage is tracked separately
+ * ({@link endpointAuthCaptureCoverageBranch}). Next.js `/api/<path>/withx402`
+ * wrapper paths normalize to `<path>` so SDK-level endpoint coverage is shared
+ * across TypeScript frameworks while framework + settlementOverride coverage is
+ * tracked separately.
  */
 export function endpointPathForCoverageMinimization(endpoint: TestEndpoint): string {
   if (endpointPaymentScheme(endpoint) === 'auth-capture') {
     const method = endpointAssetTransferMethod(endpoint) ?? 'eip3009';
     return `auth-capture~${method}`;
   }
-  return endpoint.path;
+  return canonicalEndpointPath(endpoint.path);
 }
 
 /** Server-side custody role for batch-settlement routes. */
@@ -224,6 +238,8 @@ export interface TestEndpoint {
   extensions?: string[];
   /** Merged catalog `schemeExtra` for harness branching (auth-capture modes, etc.). */
   schemeExtra?: Record<string, string | number | boolean>;
+  /** Settlement override (e.g. upto / SVM server-signed batch partial settlement). */
+  settlementOverride?: { amount: string };
   /** Catalog SDKs that implement this route for every role. Absent on legacy endpoints. */
   sdks?: string[];
   /** Catalog SDKs that implement only the client role. */
