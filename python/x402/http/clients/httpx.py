@@ -264,33 +264,41 @@ class x402AsyncTransport(AsyncBaseTransport):
             # Retry using same transport
             paid_response = await self._send_retry(request, payment_headers, payment_retry=True)
 
-            process_result = await self._http_client.process_payment_result(
-                payment_payload,
-                paid_response.headers.get,
-                paid_response.status_code,
-            )
-
-            if process_result.recovered:
-                try:
-                    if paid_response.status_code == 402:
-                        await aread_limited_body(paid_response.aiter_bytes())
-                finally:
-                    await paid_response.aclose()
-                # Retry once with a fresh payload after recovery
-                fresh_payload = await self._client.create_payment_payload(payment_required)
-                fresh_headers = self._http_client.encode_payment_signature_header(fresh_payload)
-                recovery_response = await self._send_retry(
-                    request, fresh_headers, recovery_retry=True
+            try:
+                process_result = await self._http_client.process_payment_result(
+                    payment_payload,
+                    paid_response.headers.get,
+                    paid_response.status_code,
                 )
-                # Fire hooks on retry response — no further recovery
-                await self._http_client.process_payment_result(
-                    fresh_payload,
-                    recovery_response.headers.get,
-                    recovery_response.status_code,
-                )
-                return await _cap_returned_payment_required(recovery_response, request)
 
-            return await _cap_returned_payment_required(paid_response, request)
+                if process_result.recovered:
+                    try:
+                        if paid_response.status_code == 402:
+                            await aread_limited_body(paid_response.aiter_bytes())
+                    finally:
+                        await paid_response.aclose()
+                    # Retry once with a fresh payload after recovery
+                    fresh_payload = await self._client.create_payment_payload(payment_required)
+                    fresh_headers = self._http_client.encode_payment_signature_header(fresh_payload)
+                    recovery_response = await self._send_retry(
+                        request, fresh_headers, recovery_retry=True
+                    )
+                    try:
+                        # Fire hooks on retry response — no further recovery
+                        await self._http_client.process_payment_result(
+                            fresh_payload,
+                            recovery_response.headers.get,
+                            recovery_response.status_code,
+                        )
+                        return await _cap_returned_payment_required(recovery_response, request)
+                    except BaseException:
+                        await recovery_response.aclose()
+                        raise
+
+                return await _cap_returned_payment_required(paid_response, request)
+            except BaseException:
+                await paid_response.aclose()
+                raise
 
         except PaymentError:
             raise
@@ -430,31 +438,41 @@ class x402SyncTransport(BaseTransport):
             payment_headers = self._http_client.encode_payment_signature_header(payment_payload)
             paid_response = self._send_retry(request, payment_headers, payment_retry=True)
 
-            process_result = self._http_client.process_payment_result(
-                payment_payload,
-                paid_response.headers.get,
-                paid_response.status_code,
-            )
-
-            if process_result.recovered:
-                try:
-                    if paid_response.status_code == 402:
-                        read_limited_body(paid_response.iter_bytes())
-                finally:
-                    paid_response.close()
-                # Retry once with a fresh payload after recovery
-                fresh_payload = self._client.create_payment_payload(payment_required)
-                fresh_headers = self._http_client.encode_payment_signature_header(fresh_payload)
-                recovery_response = self._send_retry(request, fresh_headers, recovery_retry=True)
-                # Fire hooks on retry response — no further recovery
-                self._http_client.process_payment_result(
-                    fresh_payload,
-                    recovery_response.headers.get,
-                    recovery_response.status_code,
+            try:
+                process_result = self._http_client.process_payment_result(
+                    payment_payload,
+                    paid_response.headers.get,
+                    paid_response.status_code,
                 )
-                return _cap_returned_payment_required_sync(recovery_response, request)
 
-            return _cap_returned_payment_required_sync(paid_response, request)
+                if process_result.recovered:
+                    try:
+                        if paid_response.status_code == 402:
+                            read_limited_body(paid_response.iter_bytes())
+                    finally:
+                        paid_response.close()
+                    # Retry once with a fresh payload after recovery
+                    fresh_payload = self._client.create_payment_payload(payment_required)
+                    fresh_headers = self._http_client.encode_payment_signature_header(fresh_payload)
+                    recovery_response = self._send_retry(
+                        request, fresh_headers, recovery_retry=True
+                    )
+                    try:
+                        # Fire hooks on retry response — no further recovery
+                        self._http_client.process_payment_result(
+                            fresh_payload,
+                            recovery_response.headers.get,
+                            recovery_response.status_code,
+                        )
+                        return _cap_returned_payment_required_sync(recovery_response, request)
+                    except BaseException:
+                        recovery_response.close()
+                        raise
+
+                return _cap_returned_payment_required_sync(paid_response, request)
+            except BaseException:
+                paid_response.close()
+                raise
 
         except PaymentError:
             raise
