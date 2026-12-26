@@ -58,6 +58,38 @@ describe("InMemoryPendingSettlementStore", () => {
     expect(await store.get("key2")).toBe("0xdef");
   });
 
+  describe("claim", () => {
+    it("replaces the value only when it matches the expected value", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      await store.set("key1", "0xabc");
+
+      expect(await store.claim("key1", "0xdef", "inflight:0xabc")).toBe(false);
+      expect(await store.get("key1")).toBe("0xabc");
+
+      expect(await store.claim("key1", "0xabc", "inflight:0xabc")).toBe(true);
+      expect(await store.get("key1")).toBe("inflight:0xabc");
+    });
+
+    it("does not claim a missing key", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      expect(await store.claim("missing-key", "0xabc", "inflight:0xabc")).toBe(false);
+      expect(await store.get("missing-key")).toBeUndefined();
+    });
+
+    it("lets only one of two concurrent claims win", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      await store.set("key1", "0xabc");
+
+      const results = await Promise.all([
+        store.claim("key1", "0xabc", "inflight:0xabc"),
+        store.claim("key1", "0xabc", "inflight:0xabc"),
+      ]);
+
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(await store.get("key1")).toBe("inflight:0xabc");
+    });
+  });
+
   describe("TTL expiry", () => {
     beforeEach(() => {
       vi.useFakeTimers();

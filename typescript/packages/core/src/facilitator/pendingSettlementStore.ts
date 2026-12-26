@@ -54,6 +54,27 @@ export interface PendingSettlementStore {
    * @param key - Deterministic identifier derived from the payment payload
    */
   delete(key: string): Promise<void>;
+
+  /**
+   * Atomically replaces the stored value for `key` with `replacement`, but
+   * only if the current value is exactly `expected` (compare-and-swap).
+   * Returns whether the replacement happened.
+   *
+   * Optional for backwards compatibility with existing custom stores.
+   * Mechanisms that need exactly one of several concurrent retries — e.g.
+   * on different replicas sharing one store — to claim a pending entry
+   * should prefer this over a `get` + `set`/`delete` sequence, which two
+   * callers can both pass before either write lands. A shared
+   * implementation should back this with its store's atomic primitive
+   * (e.g. a Redis Lua script or `WATCH`/`MULTI`, a SQL conditional
+   * update).
+   *
+   * @param key - Deterministic identifier derived from the payment payload
+   * @param expected - The value the caller previously read for `key`
+   * @param replacement - The value to store if the current value matches
+   * @returns True when the value was replaced, false when it had changed
+   */
+  claim?(key: string, expected: string, replacement: string): Promise<boolean>;
 }
 
 /**
@@ -110,6 +131,26 @@ export class InMemoryPendingSettlementStore implements PendingSettlementStore {
    */
   async delete(key: string): Promise<void> {
     this.entries.delete(key);
+  }
+
+  /**
+   * Atomically replaces the stored value for `key` with `replacement` when
+   * the current value is exactly `expected`. The check and the write run
+   * in one synchronous step (no `await` between them), so concurrent
+   * callers in this process cannot both claim the same entry.
+   *
+   * @param key - Deterministic identifier derived from the payment payload
+   * @param expected - The value the caller previously read for `key`
+   * @param replacement - The value to store if the current value matches
+   * @returns True when the value was replaced, false when it had changed
+   */
+  async claim(key: string, expected: string, replacement: string): Promise<boolean> {
+    this.prune();
+    if (this.entries.get(key)?.txHash !== expected) {
+      return false;
+    }
+    this.entries.set(key, { txHash: replacement, storedAt: Date.now() });
+    return true;
   }
 
   /**

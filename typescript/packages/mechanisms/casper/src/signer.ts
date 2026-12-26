@@ -12,6 +12,26 @@ import { chainNameFromNetwork } from "./utils";
 const ACCOUNT_HASH_PREFIX = "00";
 
 /**
+ * A submitted transaction executed and failed onchain. This is terminal:
+ * the payment did not land and will not land, unlike a confirmation-wait
+ * timeout or RPC error where the outcome is unknown. Custom
+ * `FacilitatorCasperSigner` implementations should throw this (or a
+ * subclass) from `waitForTransaction` for execution failures so the
+ * facilitator does not record the settlement as pending.
+ */
+export class CasperTransactionExecutionError extends Error {
+  /**
+   * Create a terminal transaction execution error.
+   *
+   * @param message - Onchain execution error message.
+   */
+  constructor(message: string) {
+    super(`transaction execution failed: ${message}`);
+    this.name = "CasperTransactionExecutionError";
+  }
+}
+
+/**
  * Pause execution for the given number of milliseconds.
  *
  * @param ms - Milliseconds to sleep.
@@ -142,7 +162,7 @@ export async function toFacilitatorCasperSigner(
         if (execInfo && execInfo.blockHeight !== 0 && execInfo.executionResult) {
           const errorMessage = execInfo.executionResult.errorMessage;
           if (errorMessage) {
-            throw new Error(`transaction execution failed: ${errorMessage}`);
+            throw new CasperTransactionExecutionError(errorMessage);
           }
           return;
         }

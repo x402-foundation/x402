@@ -1,3 +1,7 @@
+import {
+  InMemoryPendingSettlementStore,
+  type PendingSettlementStore,
+} from "@x402/core/facilitator";
 import type {
   FacilitatorContext,
   Network,
@@ -20,6 +24,7 @@ import {
   Transaction,
 } from "casper-js-sdk";
 import { CASPER_CAIP2_FAMILY, DEFAULT_PAYMENT_MOTES, SCHEME_EXACT } from "../../constants";
+import { CasperTransactionExecutionError } from "../../signer";
 import type { NetworkConfig } from "../../constants";
 import type { ExactCasperPayload, FacilitatorCasperSigner } from "../../types";
 import {
@@ -64,6 +69,7 @@ export const ErrUnsupportedAsset = "invalid_exact_casper_facilitator_unsupported
 export const ErrSpeculativeExecutionFailed =
   "invalid_exact_casper_facilitator_speculative_execution_failed";
 export const ErrPreflightFailed = "invalid_exact_casper_facilitator_preflight_failed";
+export const ErrSettlementPending = "settlement_pending";
 
 const TRANSFER_WITH_AUTHORIZATION_ENTRY_POINT = "transfer_with_authorization";
 const BALANCES_DICTIONARY = "balances";
@@ -74,7 +80,74 @@ const USED_NONCES_DICTIONARY = "used_nonces";
  */
 export type ExactCasperSchemeConfig = {
   limitedPaymentMotes?: number;
+  /**
+   * Remembers a broadcast transaction from the moment it is submitted, so a
+   * concurrent or later retry of the same signed authorization reconciles
+   * against it instead of submitting a second transaction. Defaults to a
+   * per-process in-memory store (5-minute TTL); multi-instance facilitators
+   * should supply a shared one implementing the atomic `claim`
+   * compare-and-swap, so exactly one replica can claim a pending entry
+   * for reconciliation. Without `claim`, a retry arriving while another
+   * replica reconciles still sees the in-flight marker and reports
+   * pending, but two retries that read the entry at the same moment can
+   * both proceed to wait on it. The marker is written after broadcast, so
+   * two replicas starting a first settle for the same authorization at
+   * the same moment can likewise both broadcast before either marker
+   * lands. Store read/write failures fail closed: a settle that cannot
+   * rule out an earlier broadcast for the same authorization is refused
+   * rather than risking a double payment.
+   */
+  pendingSettlementStore?: PendingSettlementStore;
 };
+
+/**
+ * Deterministic pending-settlement key for an authorization, scoped to the
+ * network and asset and bound to the signed authorization itself via its
+ * signature (mirroring the Go facilitator). Keying on the nonce identity
+ * alone would let a different authorization reusing the same nonce — a
+ * different recipient or value, freshly signed by the same payer —
+ * reconcile against the earlier transaction and claim its outcome.
+ *
+ * @param payload - Exact Casper payload.
+ * @param requirements - Payment requirements.
+ * @returns The store key.
+ */
+function pendingKey(payload: ExactCasperPayload, requirements: PaymentRequirements): string {
+  return [
+    requirements.network,
+    requirements.asset.toLowerCase(),
+    payload.authorization.from.toLowerCase(),
+    payload.authorization.nonce.toLowerCase(),
+    payload.signature.toLowerCase(),
+  ].join(":");
+}
+
+/**
+ * Store value prefix marking a transaction whose originating settle call is
+ * still inside its confirmation wait. A concurrent retry that sees this
+ * marker reports `settlement_pending` instead of claiming the entry, so the
+ * originating call and the retry cannot both report success for one
+ * payment. Once the wait ends with an unknown outcome the marker is
+ * dropped and the bare hash becomes claimable by a retry.
+ */
+const IN_FLIGHT_PREFIX = "inflight:";
+
+/**
+ * Whether a confirmation-wait failure proves the transaction executed and
+ * failed, as opposed to an unknown outcome (timeout or RPC error) where it
+ * may still land. The bundled signer throws
+ * {@link CasperTransactionExecutionError}; the message-prefix fallback
+ * covers custom signers that already throw that message.
+ *
+ * @param error - The wait failure.
+ * @returns True for a terminal execution failure.
+ */
+function isTerminalExecutionFailure(error: unknown): boolean {
+  return (
+    error instanceof CasperTransactionExecutionError ||
+    (error instanceof Error && error.message.startsWith("transaction execution failed:"))
+  );
+}
 
 /**
  * Invalid verify response helper.
@@ -106,10 +179,24 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
    * @param signer - Facilitator signer.
    * @param config - Optional config.
    */
+  private readonly pendingStore: PendingSettlementStore;
+  /**
+   * Settle calls currently running in this process, by pending key.
+   * Serializing same-authorization settles means a concurrent retry waits
+   * for the originating call to finish and then reconciles against its
+   * outcome, instead of racing it to a second broadcast or a second
+   * success for the same payment. Cross-process concurrency relies on
+   * atomically claiming the shared pending store entry into its in-flight
+   * marker state (see {@link ExactCasperSchemeConfig.pendingSettlementStore}).
+   */
+  private readonly inFlightSettles = new Map<string, Promise<SettleResponse>>();
+
   constructor(
     private readonly signer: FacilitatorCasperSigner,
     private readonly config: ExactCasperSchemeConfig = {},
-  ) {}
+  ) {
+    this.pendingStore = config.pendingSettlementStore ?? new InMemoryPendingSettlementStore();
+  }
 
   /**
    * Get supported endpoint extra data.
@@ -192,6 +279,67 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
     requirements: PaymentRequirements,
     context?: FacilitatorContext,
   ): Promise<SettleResponse> {
+    const key = this.tryPendingKey(payload, requirements);
+    if (key) {
+      const inFlight = this.inFlightSettles.get(key);
+      if (inFlight) {
+        await inFlight.catch(() => undefined);
+        return this.settle(payload, requirements, context);
+      }
+      const run = this.settleOnce(payload, requirements, context);
+      this.inFlightSettles.set(key, run);
+      try {
+        return await run;
+      } finally {
+        if (this.inFlightSettles.get(key) === run) {
+          this.inFlightSettles.delete(key);
+        }
+      }
+    }
+    return this.settleOnce(payload, requirements, context);
+  }
+
+  /**
+   * Pending-store key for a payload, or undefined when the payload is not a
+   * well-formed exact Casper payload for these requirements (verification
+   * will reject it without touching the store).
+   *
+   * @param payload - Payment payload.
+   * @param requirements - Payment requirements.
+   * @returns The store key or undefined.
+   */
+  private tryPendingKey(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+  ): string | undefined {
+    if (payload.accepted.scheme !== SCHEME_EXACT || requirements.scheme !== SCHEME_EXACT) {
+      return undefined;
+    }
+    if (payload.accepted.network !== requirements.network) {
+      return undefined;
+    }
+    const exactPayload = this.extractPayload(payload);
+    return exactPayload ? pendingKey(exactPayload, requirements) : undefined;
+  }
+
+  /**
+   * Settle one attempt, serialized per authorization by {@link settle}.
+   *
+   * @param payload - Payment payload.
+   * @param requirements - Payment requirements.
+   * @param context - Facilitator context.
+   * @returns Settlement response.
+   */
+  private async settleOnce(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    context?: FacilitatorContext,
+  ): Promise<SettleResponse> {
+    const reconciled = await this.reconcilePending(payload, requirements);
+    if (reconciled) {
+      return reconciled;
+    }
+
     const verifyResp = await this.verify(payload, requirements, context);
     if (!verifyResp.isValid) {
       return {
@@ -216,8 +364,63 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
 
       await this.signer.signTransaction(transaction, requirements.network);
       transactionHash = await this.signer.putTransaction(requirements.network, transaction);
-      await this.signer.waitForTransaction(requirements.network, transactionHash);
+      const key = pendingKey(exactPayload, requirements);
+      // Record the broadcast before waiting, marked in-flight: a retry that
+      // arrives during the confirmation wait (another replica, or after a
+      // crash) must see this transaction instead of verifying against a
+      // still-unused nonce and broadcasting a second one. A write failure
+      // here does not abort the wait — it may still confirm — but is
+      // remembered so an unknown outcome below cannot claim a record that
+      // was never persisted.
+      let persistError: unknown;
+      try {
+        await this.pendingStore.set(key, `${IN_FLIGHT_PREFIX}${transactionHash}`);
+      } catch (storeError) {
+        persistError = storeError;
+      }
+      try {
+        await this.signer.waitForTransaction(requirements.network, transactionHash);
+      } catch (error) {
+        if (isTerminalExecutionFailure(error)) {
+          await this.pendingStore.delete(key).catch(() => undefined);
+          throw error;
+        }
+        // Broadcast but unconfirmed: drop the in-flight marker so the
+        // caller's retry can claim and reconcile against this transaction.
+        // Without a persisted record a retry would re-verify (and, once
+        // the nonce is used onchain, fail even though the payment landed),
+        // so a store failure downgrades to a non-retryable failure
+        // carrying the hash.
+        const message = error instanceof Error ? error.message : String(error);
+        try {
+          await this.pendingStore.set(key, transactionHash);
+          persistError = undefined;
+        } catch (storeError) {
+          persistError = storeError;
+        }
+        if (persistError !== undefined) {
+          return {
+            success: false,
+            errorReason: ErrSettleFailed,
+            errorMessage:
+              `settlement_pending, but failed to persist for retry: ` +
+              `${persistError instanceof Error ? persistError.message : String(persistError)}`,
+            payer: verifyResp.payer,
+            transaction: transactionHash,
+            network: requirements.network,
+          };
+        }
+        return {
+          success: false,
+          errorReason: ErrSettlementPending,
+          errorMessage: message,
+          payer: verifyResp.payer,
+          transaction: transactionHash,
+          network: requirements.network,
+        };
+      }
 
+      await this.pendingStore.delete(key).catch(() => undefined);
       return {
         success: true,
         transaction: transactionHash,
@@ -235,6 +438,175 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
         network: requirements.network,
       };
     }
+  }
+
+  /**
+   * Reconcile a retry against a transaction broadcast by an earlier settle
+   * whose confirmation wait ended with an unknown outcome. The payload must
+   * still authenticate against these requirements (expiry aside: the
+   * transaction was broadcast while the authorization was valid), so a
+   * different payload cannot claim the earlier outcome. Preflight is
+   * skipped: once the transaction lands, the used nonce and reduced balance
+   * would fail it even though the payment succeeded.
+   *
+   * @param payload - Payment payload.
+   * @param requirements - Payment requirements.
+   * @returns The reconciled response, or undefined when nothing is pending.
+   */
+  private async reconcilePending(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+  ): Promise<SettleResponse | undefined> {
+    if (payload.accepted.scheme !== SCHEME_EXACT || requirements.scheme !== SCHEME_EXACT) {
+      return undefined;
+    }
+    if (payload.accepted.network !== requirements.network) {
+      return undefined;
+    }
+    const exactPayload = this.extractPayload(payload);
+    if (!exactPayload) {
+      return undefined;
+    }
+    const key = pendingKey(exactPayload, requirements);
+    const payer = exactPayload.authorization.from;
+    let stored: string | undefined;
+    try {
+      stored = await this.pendingStore.get(key);
+    } catch (storeError) {
+      // Fail closed: without reading the store we cannot rule out an
+      // earlier broadcast for this exact authorization, and falling
+      // through to verify could broadcast a second transaction for one
+      // payment. No hash is known, so this is not the retryable
+      // settlement_pending shape; the caller must retry once the store
+      // is readable again.
+      return {
+        success: false,
+        errorReason: ErrSettlementPending,
+        errorMessage:
+          `pending settlement store unreadable, refusing to settle without ` +
+          `ruling out an earlier broadcast: ` +
+          `${storeError instanceof Error ? storeError.message : String(storeError)}`,
+        payer,
+        transaction: "",
+        network: requirements.network,
+      };
+    }
+    if (!stored) {
+      return undefined;
+    }
+    const authentication =
+      this.validateAuthorization(exactPayload, requirements, true) ??
+      (await this.validateSignature(exactPayload, requirements));
+    if (authentication) {
+      return undefined;
+    }
+    if (stored.startsWith(IN_FLIGHT_PREFIX)) {
+      // The originating settle is still inside its confirmation wait (in
+      // this process same-key settles are serialized before reaching here,
+      // so this is another replica sharing the store). Report pending
+      // without claiming the entry: only the originator may report this
+      // payment's success.
+      return {
+        success: false,
+        errorReason: ErrSettlementPending,
+        errorMessage: "settlement already in flight for this authorization",
+        payer,
+        transaction: stored.slice(IN_FLIGHT_PREFIX.length),
+        network: requirements.network,
+      };
+    }
+    const transactionHash = stored;
+    // Claim the entry before waiting by transitioning it to the in-flight
+    // marker — not by deleting it. Deleting would drop the marker for the
+    // whole reconcile wait, and a retry on another replica in that window
+    // would see no entry, verify against a still-unused nonce, and
+    // broadcast a second transaction. With the store's atomic `claim`,
+    // exactly one concurrent retry wins the transition and the losers
+    // report pending; stores without `claim` get the marker write, which
+    // still covers retries arriving during the wait. The bare hash is
+    // restored below if the outcome is still unknown.
+    let claimed: boolean;
+    try {
+      claimed = this.pendingStore.claim
+        ? await this.pendingStore.claim(key, stored, `${IN_FLIGHT_PREFIX}${transactionHash}`)
+        : await this.pendingStore
+            .set(key, `${IN_FLIGHT_PREFIX}${transactionHash}`)
+            .then(() => true);
+    } catch (storeError) {
+      // Fail closed without waiting: the entry is still the bare hash, so
+      // a later retry can claim and reconcile it once the store recovers.
+      return {
+        success: false,
+        errorReason: ErrSettlementPending,
+        errorMessage:
+          `failed to claim pending settlement for reconciliation: ` +
+          `${storeError instanceof Error ? storeError.message : String(storeError)}`,
+        payer,
+        transaction: transactionHash,
+        network: requirements.network,
+      };
+    }
+    if (!claimed) {
+      return {
+        success: false,
+        errorReason: ErrSettlementPending,
+        errorMessage: "settlement already in flight for this authorization",
+        payer,
+        transaction: transactionHash,
+        network: requirements.network,
+      };
+    }
+    try {
+      await this.signer.waitForTransaction(requirements.network, transactionHash);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!isTerminalExecutionFailure(error)) {
+        try {
+          await this.pendingStore.set(key, transactionHash);
+        } catch (storeError) {
+          // The bare hash could not be restored, so no retry can claim
+          // this entry again (it stays in-flight until it expires).
+          // Downgrade to the non-retryable failure carrying the hash,
+          // like the initial persistence failure, instead of reporting
+          // the retryable settlement_pending shape for a record that is
+          // no longer reconcilable.
+          return {
+            success: false,
+            errorReason: ErrSettleFailed,
+            errorMessage:
+              `settlement_pending, but failed to persist for retry: ` +
+              `${storeError instanceof Error ? storeError.message : String(storeError)}`,
+            payer,
+            transaction: transactionHash,
+            network: requirements.network,
+          };
+        }
+        return {
+          success: false,
+          errorReason: ErrSettlementPending,
+          errorMessage: message,
+          payer,
+          transaction: transactionHash,
+          network: requirements.network,
+        };
+      }
+      await this.pendingStore.delete(key).catch(() => undefined);
+      return {
+        success: false,
+        errorReason: ErrSettleFailed,
+        errorMessage: message,
+        payer,
+        transaction: transactionHash,
+        network: requirements.network,
+      };
+    }
+    await this.pendingStore.delete(key).catch(() => undefined);
+    return {
+      success: true,
+      transaction: transactionHash,
+      network: requirements.network,
+      payer,
+    };
   }
 
   /**
@@ -301,6 +673,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
   private validateAuthorization(
     payload: ExactCasperPayload,
     requirements: PaymentRequirements,
+    allowExpired = false,
   ): VerifyResponse | undefined {
     const payer = payload.authorization.from;
     if (payload.authorization.to !== requirements.payTo) {
@@ -346,11 +719,11 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
     }
     const now = Math.floor(Date.now() / 1000);
     // Verify validAfter is not in the future
-    if (validAfter > now) {
+    if (!allowExpired && validAfter > now) {
       return invalid(ErrNotYetValid, payer, `validAfter=${validAfter} now=${now}`);
     }
     // Verify validBefore is in the future (with 8 second buffer for block time)
-    if (now + 8 >= validBefore) {
+    if (!allowExpired && now + 8 >= validBefore) {
       return invalid(ErrExpired, payer, `validBefore=${validBefore} now=${now}`);
     }
 
