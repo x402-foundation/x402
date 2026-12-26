@@ -14,6 +14,7 @@ import type {
   x402ClientConfig,
 } from "@x402/core/client";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import type {
   MCPResultWithMeta,
@@ -577,11 +578,7 @@ export class x402MCPClient {
     let paymentRequired: PaymentRequired | null = null;
 
     try {
-      const rawResult = await this.mcpClient.callTool(
-        { name, arguments: args },
-        undefined,
-        probeOptions,
-      );
+      const rawResult = await this.requestTool({ name, arguments: args }, probeOptions);
 
       if (!isMCPCallToolResult(rawResult)) {
         throw new Error("Invalid MCP tool result: missing content array");
@@ -712,7 +709,7 @@ export class x402MCPClient {
     };
 
     // Call with payment in _meta
-    const result = await this.mcpClient.callTool(callParams, undefined, paidOptions);
+    const result = await this.requestTool(callParams, paidOptions);
 
     // Validate result structure
     if (!isMCPCallToolResult(result)) {
@@ -800,7 +797,7 @@ export class x402MCPClient {
           this.options.maxRequestTimeoutSeconds,
         ),
       };
-      const retryResult = await this.mcpClient.callTool(retryCallParams, undefined, retryPaidOptions);
+      const retryResult = await this.requestTool(retryCallParams, retryPaidOptions);
 
       if (!isMCPCallToolResult(retryResult)) {
         throw new Error("Invalid MCP tool result: missing content array");
@@ -889,7 +886,7 @@ export class x402MCPClient {
     // Note: This actually calls the tool to trigger 402 if paid.
     // If the tool is free, it will execute as a side effect.
     try {
-      const result = await this.mcpClient.callTool({ name, arguments: args });
+      const result = await this.requestTool({ name, arguments: args });
 
       if (!isMCPCallToolResult(result)) {
         return null;
@@ -911,6 +908,39 @@ export class x402MCPClient {
   // ============================================================================
   // Private Methods
   // ============================================================================
+
+  /**
+   * Calls a tool without holding error results to the tool's outputSchema.
+   *
+   * Once tools are listed, the MCP SDK validates structuredContent against the
+   * outputSchema even when isError is set, which rejects every PaymentRequired
+   * response. Error structuredContent is hidden from that check and restored after.
+   *
+   * @param params - Tool call parameters
+   * @param options - MCP request options
+   * @returns The tool result as sent by the server
+   */
+  private async requestTool(
+    params: Parameters<Client["callTool"]>[0],
+    options?: Parameters<Client["callTool"]>[2],
+  ): ReturnType<Client["callTool"]> {
+    let errorContent: Record<string, unknown> | undefined;
+    const resultSchema = CallToolResultSchema.transform(result => {
+      if (!result.isError) {
+        return result;
+      }
+      const { structuredContent, ...rest } = result;
+      errorContent = structuredContent;
+      return rest;
+    });
+
+    const result = await this.mcpClient.callTool(
+      params,
+      resultSchema as unknown as typeof CallToolResultSchema,
+      options,
+    );
+    return errorContent ? { ...result, structuredContent: errorContent } : result;
+  }
 
   /**
    * Extracts PaymentRequired from a tool result (structured 402 response).
