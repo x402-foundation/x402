@@ -117,6 +117,12 @@ class TrackingStream(httpx.SyncByteStream):
         self.closed = True
 
 
+class RaisingCloseStream(TrackingStream):
+    def close(self) -> None:
+        self.closed = True
+        raise RuntimeError("close boom")
+
+
 def recovered_settle_header() -> str:
     return encode_payment_response_header(
         SettleResponse(
@@ -505,6 +511,56 @@ class TestX402SyncTransport:
 
     def test_recovery_payment_response_hook_error_closes_recovery_stream(self):
         recovery_stream = TrackingStream(5)
+        calls = {"n": 0}
+
+        class RecoverThenRaise(MockX402ClientSync):
+            def handle_payment_response(self, ctx):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return RecoveredResponseResult()
+                raise RuntimeError("hook boom")
+
+        server = Server(
+            payment_required_response(),
+            httpx.Response(402, headers={"PAYMENT-RESPONSE": recovered_settle_header()}),
+            httpx.Response(
+                200,
+                headers={
+                    "PAYMENT-RESPONSE": encode_payment_response_header(
+                        SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+                    )
+                },
+                stream=recovery_stream,
+            ),
+        )
+        with make_http(RecoverThenRaise(), server) as http:
+            with pytest.raises(PaymentError, match="hook boom"):
+                http.get("https://example.com/paid")
+        assert recovery_stream.closed
+
+    def test_payment_response_hook_error_preserved_if_close_raises(self):
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_stream = RaisingCloseStream(5)
+
+        class RaisingClient(MockX402ClientSync):
+            def handle_payment_response(self, ctx):
+                raise RuntimeError("hook boom")
+
+        server = Server(
+            payment_required_response(),
+            httpx.Response(
+                200,
+                headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+                stream=paid_stream,
+            ),
+        )
+        with make_http(RaisingClient(), server) as http:
+            with pytest.raises(PaymentError, match="hook boom"):
+                http.get("https://example.com/paid")
+        assert paid_stream.closed
+
+    def test_recovery_payment_response_hook_error_preserved_if_close_raises(self):
+        recovery_stream = RaisingCloseStream(5)
         calls = {"n": 0}
 
         class RecoverThenRaise(MockX402ClientSync):
