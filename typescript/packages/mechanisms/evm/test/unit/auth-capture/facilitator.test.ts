@@ -963,6 +963,140 @@ describe("AuthCaptureEvmScheme", () => {
       expect(settleResult.success).toBe(false);
       expect(settleResult.errorReason).toBe(Errors.ErrInvalidPayloadFormat);
     });
+
+    const eip3009 = (authorization: Record<string, unknown>) => {
+      const envelope = buildEip3009Payload();
+      const payload = envelope.payload;
+      return {
+        ...envelope,
+        payload: { ...payload, authorization: { ...payload.authorization, ...authorization } },
+      };
+    };
+    const permit2 = (permit2Authorization: Record<string, unknown>) => {
+      const envelope = buildPermit2Payload();
+      const payload = envelope.payload;
+      return {
+        ...envelope,
+        payload: {
+          ...payload,
+          permit2Authorization: { ...payload.permit2Authorization, ...permit2Authorization },
+        },
+      };
+    };
+    const charge = (fields: Record<string, unknown>) => {
+      const envelope = buildChargeEip3009Payload();
+      return { ...envelope, payload: { ...envelope.payload, ...fields } };
+    };
+    const captureInfo = (fields: Record<string, unknown>) =>
+      buildCapturePayload({ paymentInfo: { ...boundPaymentInfo(), ...fields } });
+    const refund = (fields: Record<string, unknown>) =>
+      buildCapturePayload({ type: "refund", feeAmount: undefined, ...fields });
+
+    it.each([
+      ["authorization.from", eip3009({ from: "0x1234" })],
+      ["authorization.from checksum", eip3009({ from: ASSET.replace("CbD", "cbD") })],
+      ["authorization.to", eip3009({ to: undefined })],
+      ["authorization.value", eip3009({ value: "abc" })],
+      ["authorization.validAfter", eip3009({ validAfter: "soon" })],
+      ["authorization.validBefore", eip3009({ validBefore: "9999999999.5" })],
+      ["authorization.nonce", eip3009({ nonce: "0x00" })],
+      ["permit2 from", permit2({ from: "0x1234" })],
+      ["permitted.token", permit2({ permitted: { token: "0x1234", amount: "1000000" } })],
+      ["permitted.amount", permit2({ permitted: { token: ASSET, amount: "1e6" } })],
+      ["permit2 spender", permit2({ spender: "0x1234" })],
+      ["permit2 nonce", permit2({ nonce: "0xnope" })],
+      ["permit2 deadline", permit2({ deadline: "9999999999.5" })],
+      ["collect salt", charge({ salt: "0xnope" })],
+      ["collect saltNonce", charge({ saltNonce: `0x${"22".repeat(33)}` })],
+      ["charge amount", charge({ amount: "abc" })],
+      ["charge feeAmount", charge({ feeAmount: "abc" })],
+      ["paymentInfo.payer", captureInfo({ payer: "0x1234" })],
+      ["paymentInfo.operator", captureInfo({ operator: "0x1234" })],
+      ["paymentInfo.receiver", captureInfo({ receiver: "0x1234" })],
+      ["paymentInfo.token", captureInfo({ token: "0x1234" })],
+      ["paymentInfo.feeReceiver", captureInfo({ feeReceiver: "0x1234" })],
+      ["paymentInfo.maxAmount", captureInfo({ maxAmount: "abc" })],
+      ["paymentInfo.maxAmount above uint120", captureInfo({ maxAmount: (2n ** 120n).toString() })],
+      ["paymentInfo.preApprovalExpiry", captureInfo({ preApprovalExpiry: 1.5 })],
+      ["paymentInfo.preApprovalExpiry above uint48", captureInfo({ preApprovalExpiry: 2 ** 48 })],
+      ["paymentInfo.authorizationExpiry", captureInfo({ authorizationExpiry: 1.5 })],
+      ["paymentInfo.refundExpiry", captureInfo({ refundExpiry: 1.5 })],
+      ["paymentInfo.minFeeBps", captureInfo({ minFeeBps: -1 })],
+      ["paymentInfo.maxFeeBps", captureInfo({ maxFeeBps: 1.5 })],
+      ["paymentInfo.salt", captureInfo({ salt: "0xnope" })],
+      ["empty paymentInfo.salt", captureInfo({ salt: "0x" })],
+      ["missing paymentInfo", buildCapturePayload({ paymentInfo: undefined })],
+      ["capture saltNonce", buildCapturePayload({ saltNonce: "0xnope" })],
+      ["void saltNonce", buildCapturePayload({ type: "void", saltNonce: "0xnope" })],
+      ["refund saltNonce", refund({ saltNonce: "0xnope" })],
+      ["capture amount", buildCapturePayload({ amount: "abc" })],
+      ["capture feeAmount", buildCapturePayload({ feeAmount: "-1" })],
+      ["capture feeReceiver", buildCapturePayload({ feeReceiver: "0x1234" })],
+      ["capture expectedCapturableAmount", buildCapturePayload({ expectedCapturableAmount: "x" })],
+      ["capture expectedRefundableAmount", buildCapturePayload({ expectedRefundableAmount: "x" })],
+      ["refund amount", refund({ amount: "abc" })],
+      ["refund expectedCapturableAmount", refund({ expectedCapturableAmount: "x" })],
+      ["refund expectedRefundableAmount", refund({ expectedRefundableAmount: "x" })],
+    ])("should reject a malformed %s on verify and settle", async (_, envelope) => {
+      const scheme = new AuthCaptureEvmScheme(mockSigner, { refundFunding: true });
+
+      const verifyResult = await scheme.verify(envelope, envelope.accepted);
+      expect(verifyResult.isValid).toBe(false);
+      expect(verifyResult.invalidReason).toBe(Errors.ErrInvalidPayloadFormat);
+
+      const settleResult = await scheme.settle(envelope, envelope.accepted);
+      expect(settleResult.success).toBe(false);
+      expect(settleResult.errorReason).toBe(Errors.ErrInvalidPayloadFormat);
+      expect(mockSigner.writeContract).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a malformed accepted.amount", {}, "abc", Errors.ErrAmountMismatch],
+      [
+        "an amount above uint120",
+        { value: (2n ** 120n).toString() },
+        (2n ** 120n).toString(),
+        Errors.ErrAmountMismatch,
+      ],
+      [
+        "a validBefore above uint48",
+        { validBefore: (2n ** 48n).toString() },
+        "1000000",
+        Errors.ErrInvalidDeadlineOrdering,
+      ],
+    ])(
+      "should reject %s on verify and keep a pending settlement on settle",
+      async (_, authorization, amount, reason) => {
+        const envelope = eip3009(authorization);
+        const malformed = { ...envelope, accepted: { ...envelope.accepted, amount } };
+        const store = new InMemoryPendingSettlementStore();
+        const scheme = new AuthCaptureEvmScheme(mockSigner, { pendingSettlementStore: store });
+
+        const verifyResult = await scheme.verify(malformed, envelope.accepted);
+        expect(verifyResult.isValid).toBe(false);
+        expect(verifyResult.invalidReason).toBe(reason);
+
+        await store.set(envelope.payload.signature, MOCK_TX_HASH);
+        const settleResult = await scheme.settle(malformed, envelope.accepted);
+        expect(settleResult.success).toBe(false);
+        expect(settleResult.errorReason).toBe(Errors.ErrSettlementPending);
+        expect(await store.get(envelope.payload.signature)).toBe(MOCK_TX_HASH);
+      },
+    );
+
+    it("should reject an undecodable ERC-6492 signature on verify and settle", async () => {
+      const envelope = buildEip3009Payload();
+      envelope.payload.signature = `0x1234${"6492".repeat(16)}`;
+      const scheme = new AuthCaptureEvmScheme(mockSigner);
+
+      const verifyResult = await scheme.verify(envelope, envelope.accepted);
+      expect(verifyResult.isValid).toBe(false);
+      expect(verifyResult.invalidReason).toBe(Errors.ErrInvalidAuthCaptureSignature);
+
+      const settleResult = await scheme.settle(envelope, envelope.accepted);
+      expect(settleResult.success).toBe(false);
+      expect(settleResult.errorReason).toBe(Errors.ErrInvalidAuthCaptureSignature);
+    });
   });
 
   describe("verify — invariants", () => {
@@ -1961,6 +2095,19 @@ describe("AuthCaptureEvmScheme", () => {
         const result = await scheme.settle(envelope, envelope.accepted);
         expect(result.errorReason).toBe(Errors.ErrUnauthenticatedAuthorizerRequest);
         expect(mockSigner.writeContract).not.toHaveBeenCalled();
+      });
+
+      it("rejects a malformed unsigned payload before resolving the caller", async () => {
+        const { scheme, resolveCallerIdentity } = makeDelegated();
+        const envelope = lifecycleEnvelope({
+          paymentInfo: { ...boundPaymentInfo(), salt: "0xnope" },
+        });
+
+        const result = await scheme.settle(envelope, envelope.accepted);
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe(Errors.ErrInvalidPayloadFormat);
+        expect(resolveCallerIdentity).not.toHaveBeenCalled();
       });
 
       it("treats an expired binding as absent", async () => {
