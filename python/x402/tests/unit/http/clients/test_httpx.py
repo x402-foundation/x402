@@ -508,6 +508,175 @@ class TestX402AsyncTransport:
         assert len(paid_retry.headers.get_list("PAYMENT-SIGNATURE")) == 1
         assert paid_retry.headers.get_list("x-multi") == ["1", "2"]
 
+    @pytest.mark.asyncio
+    async def test_payment_response_hook_error_closes_paid_stream(self):
+        """A raising payment-response hook closes the paid response stream."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_stream = _TrackingAsyncStream(5)
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[
+                httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required}),
+                httpx.Response(
+                    200,
+                    headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+                    stream=paid_stream,
+                ),
+            ]
+        )
+
+        class RaisingClient(MockX402Client):
+            async def handle_payment_response(self, ctx):
+                raise RuntimeError("hook boom")
+
+        transport = x402AsyncTransport(RaisingClient(), mock_transport)
+        with pytest.raises(PaymentError, match="hook boom"):
+            await transport.handle_async_request(httpx.Request("GET", "https://example.com/api"))
+        assert paid_stream.closed
+
+    @pytest.mark.asyncio
+    async def test_recovery_payment_response_hook_error_closes_recovery_stream(self):
+        """A raising hook on the recovery retry closes the recovery stream."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(
+            success=False, error_reason="failed", transaction="0x0", network="eip155:8453"
+        )
+        recovery_stream = _TrackingAsyncStream(5)
+        calls = {"n": 0}
+
+        class RecoverThenRaise(MockX402Client):
+            async def handle_payment_response(self, ctx):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return RecoveredResponseResult()
+                raise RuntimeError("hook boom")
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[
+                httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required}),
+                httpx.Response(
+                    402, headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)}
+                ),
+                httpx.Response(
+                    200,
+                    headers={
+                        "PAYMENT-RESPONSE": encode_payment_response_header(
+                            SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+                        )
+                    },
+                    stream=recovery_stream,
+                ),
+            ]
+        )
+        transport = x402AsyncTransport(RecoverThenRaise(), mock_transport)
+        with pytest.raises(PaymentError, match="hook boom"):
+            await transport.handle_async_request(httpx.Request("GET", "https://example.com/api"))
+        assert recovery_stream.closed
+
+    @pytest.mark.asyncio
+    async def test_payment_response_hook_error_preserved_if_aclose_raises(self):
+        """A close error must not replace the original payment-response hook error."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_stream = _RaisingCloseAsyncStream(5)
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[
+                httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required}),
+                httpx.Response(
+                    200,
+                    headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+                    stream=paid_stream,
+                ),
+            ]
+        )
+
+        class RaisingClient(MockX402Client):
+            async def handle_payment_response(self, ctx):
+                raise RuntimeError("hook boom")
+
+        transport = x402AsyncTransport(RaisingClient(), mock_transport)
+        with pytest.raises(PaymentError, match="hook boom"):
+            await transport.handle_async_request(httpx.Request("GET", "https://example.com/api"))
+        assert paid_stream.closed
+
+    @pytest.mark.asyncio
+    async def test_recovery_payment_response_hook_error_preserved_if_aclose_raises(self):
+        """A recovery close error must not replace the original hook error."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(
+            success=False, error_reason="failed", transaction="0x0", network="eip155:8453"
+        )
+        recovery_stream = _RaisingCloseAsyncStream(5)
+        calls = {"n": 0}
+
+        class RecoverThenRaise(MockX402Client):
+            async def handle_payment_response(self, ctx):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return RecoveredResponseResult()
+                raise RuntimeError("hook boom")
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[
+                httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required}),
+                httpx.Response(
+                    402, headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)}
+                ),
+                httpx.Response(
+                    200,
+                    headers={
+                        "PAYMENT-RESPONSE": encode_payment_response_header(
+                            SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+                        )
+                    },
+                    stream=recovery_stream,
+                ),
+            ]
+        )
+        transport = x402AsyncTransport(RecoverThenRaise(), mock_transport)
+        with pytest.raises(PaymentError, match="hook boom"):
+            await transport.handle_async_request(httpx.Request("GET", "https://example.com/api"))
+        assert recovery_stream.closed
+
+    @pytest.mark.asyncio
+    async def test_successful_payment_leaves_response_stream_open(self):
+        """A successful paid response stays open so the caller can read it."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_stream = _TrackingAsyncStream(5)
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[
+                httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required}),
+                httpx.Response(
+                    200,
+                    headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+                    stream=paid_stream,
+                ),
+            ]
+        )
+        transport = x402AsyncTransport(MockX402Client(), mock_transport)
+        response = await transport.handle_async_request(
+            httpx.Request("GET", "https://example.com/api")
+        )
+        assert paid_stream.closed is False
+        assert await response.aread() == b"\x00" * 5
+        await response.aclose()
+
 
 class _TrackingAsyncStream(httpx.AsyncByteStream):
     def __init__(self, nbytes: int) -> None:
@@ -523,6 +692,12 @@ class _TrackingAsyncStream(httpx.AsyncByteStream):
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+class _RaisingCloseAsyncStream(_TrackingAsyncStream):
+    async def aclose(self) -> None:
+        self.closed = True
+        raise RuntimeError("close boom")
 
 
 class TestOversizedPaymentResponses:
