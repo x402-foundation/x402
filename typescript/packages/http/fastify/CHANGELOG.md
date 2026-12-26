@@ -1,5 +1,68 @@
 # @x402/fastify
 
+## 2.35.0
+
+### Minor Changes
+
+- Updated dependencies [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7)
+- Updated dependencies [0bab090](https://github.com/x402-foundation/x402/commit/0bab090)
+- Updated dependencies [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57)
+- Updated dependencies [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24)
+- Updated dependencies [4732af1](https://github.com/x402-foundation/x402/commit/4732af1)
+- Updated dependencies [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f)
+  - @x402/core@2.35.0
+  - @x402/extensions@2.35.0
+  - @x402/paywall@2.35.0
+
+### Patch Changes
+
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+- Updated dependencies [f9f4604](https://github.com/x402-foundation/x402/commit/f9f4604)
+  - @x402/core@2.34.0
+  - @x402/paywall@2.34.0
+  - @x402/extensions@2.34.0
+
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [a7ed5d4](https://github.com/x402-foundation/x402/commit/a7ed5d4)
+- Updated dependencies [1c86317](https://github.com/x402-foundation/x402/commit/1c86317)
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/paywall@2.33.0
+  - @x402/extensions@2.33.0
+  - @x402/core@2.33.0
+
+### Patch Changes
+
+- [e9e14a0](https://github.com/x402-foundation/x402/commit/e9e14a0): When settlement fails after the route handler ran, the 402 (or 502) response no longer carries the headers the handler set, such as `Set-Cookie` or `Content-Disposition`. Headers set before the handler (for example CORS) are kept. ([#4444](https://github.com/x402-foundation/x402/pull/4444)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.32.0
+
+### Minor Changes
+
+- Updated dependencies [bf3908f](https://github.com/x402-foundation/x402/commit/bf3908f)
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/extensions@2.32.0
+  - @x402/core@2.32.0
+  - @x402/paywall@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+  - @x402/paywall@2.31.0
+  - @x402/extensions@2.31.0
+
 ## 2.30.0
 
 ### Minor Changes

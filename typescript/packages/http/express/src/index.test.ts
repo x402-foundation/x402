@@ -24,7 +24,9 @@ import {
   paymentMiddlewareFromConfig,
   paymentMiddlewareFromHTTPServer,
   setSettlementOverrides,
+  getVerifiedPayment,
   type SchemeRegistration,
+  type VerifiedPayment,
 } from "./index";
 
 // --- Test Fixtures ---
@@ -616,6 +618,54 @@ describe("paymentMiddleware", () => {
     expect(res.setHeader).toHaveBeenCalledWith("PAYMENT-RESPONSE", "settled");
   });
 
+  it("exposes the verified payment to the route handler", async () => {
+    setupMockHttpServer({
+      type: "payment-verified",
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+      payer: "0xpayer",
+    });
+
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const req = createMockRequest();
+    const res = createMockResponse();
+    let seen: VerifiedPayment | undefined;
+    const next = vi.fn(() => {
+      seen = getVerifiedPayment(req);
+      res.end();
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toEqual({
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+      payer: "0xpayer",
+    });
+  });
+
+  it("does not expose a payment when none is required", async () => {
+    setupMockHttpServer({ type: "no-payment-required" });
+
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const req = createMockRequest();
+    await middleware(req, createMockResponse(), vi.fn());
+
+    expect(getVerifiedPayment(req)).toBeUndefined();
+  });
+
   it("buffers writeHead, write, flushHeaders, and end until settlement succeeds", async () => {
     setupMockHttpServer(
       {
@@ -696,6 +746,34 @@ describe("paymentMiddleware", () => {
     expect(originalWrite).toHaveBeenCalledWith('{"error":"upstream"}');
     expect(originalFlushHeaders).toHaveBeenCalled();
     expect(originalEnd).toHaveBeenCalled();
+  });
+
+  it("does not settle when the handler sets an error status only through writeHead", async () => {
+    setupMockHttpServer({
+      type: "payment-verified",
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+    });
+
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const req = createMockRequest();
+    const res = createMockResponse();
+    const originalWriteHead = res.writeHead as ReturnType<typeof vi.fn>;
+    const next = vi.fn(() => {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end('{"error":"upstream"}');
+    });
+
+    await middleware(req, res, next);
+
+    expect(mockProcessSettlement).not.toHaveBeenCalled();
+    expect(originalWriteHead).toHaveBeenCalledWith(500, { "Content-Type": "application/json" });
   });
 
   it("strips settlement override header from client response", async () => {
@@ -972,6 +1050,7 @@ describe("paymentMiddleware", () => {
       if (error) {
         return;
       }
+      setSettlementOverrides(res, { amount: "32%" });
       throw handlerError;
     });
 
@@ -990,6 +1069,8 @@ describe("paymentMiddleware", () => {
     );
     expect(res.setHeader).toHaveBeenCalledWith("PAYMENT-RESPONSE", "before-handler-receipt");
     expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "private");
+    expect(res.removeHeader).toHaveBeenCalledWith("Settlement-Overrides");
+    expect(res._headers["Settlement-Overrides"]).toBeUndefined();
     expect(next).toHaveBeenCalledWith(handlerError);
   });
 

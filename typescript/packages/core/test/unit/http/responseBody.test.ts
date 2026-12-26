@@ -1,9 +1,5 @@
-import { describe, expect, it } from "vitest";
-import {
-  MAX_CONTROL_PLANE_RESPONSE_BYTES,
-  ResponseBodyTooLargeError,
-  readLimitedText,
-} from "../../../src/http/responseBody";
+import { describe, expect, it, vi } from "vitest";
+import { ResponseBodyTooLargeError, readLimitedText } from "../../../src/http/responseBody";
 
 /**
  * Builds a response whose body arrives in chunks, so the reader cannot rely on
@@ -47,6 +43,35 @@ describe("readLimitedText", () => {
     await expect(readLimitedText(response, 64)).rejects.toThrow(ResponseBodyTooLargeError);
   });
 
+  it("preserves the size error when cancelling the stream fails", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("cleanup failed"));
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(65));
+        },
+        cancel,
+      }),
+    );
+    await expect(readLimitedText(response, 64)).rejects.toThrow(ResponseBodyTooLargeError);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("reports the size error while another stream branch is still open", async () => {
+    const [body, other] = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(65));
+      },
+    }).tee();
+    try {
+      await expect(readLimitedText(new Response(body), 64)).rejects.toThrow(
+        ResponseBodyTooLargeError,
+      );
+    } finally {
+      await other.cancel();
+    }
+  });
+
   it("decodes a multi-byte character split across chunks", async () => {
     const euro = new TextEncoder().encode("€");
     const response = streamed([euro.slice(0, 1), euro.slice(1)]);
@@ -57,9 +82,5 @@ describe("readLimitedText", () => {
     const response = new Response(null, { status: 204 });
     expect(response.body).toBeNull();
     await expect(readLimitedText(response, 64)).resolves.toBe("");
-  });
-
-  it("bounds control-plane responses at 1 MiB", () => {
-    expect(MAX_CONTROL_PLANE_RESPONSE_BYTES).toBe(1024 * 1024);
   });
 });

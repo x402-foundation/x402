@@ -798,13 +798,13 @@ describe("facilitator-managed server hooks", () => {
     expect(server.readRequestContext(paymentPayload)?.channelSnapshot).toBeUndefined();
   });
 
-  it("records a verify snapshot after a successful managed voucher verify", async () => {
+  it("records a verify snapshot after a successful managed refund verify", async () => {
     const server = buildManagedServer();
     const config = buildConfig();
     const channelId = computeChannelId(config);
-    const paymentPayload = voucherPayload(channelId);
+    const paymentPayload = refundPayload(channelId);
 
-    await handleManagedAfterVerify(server, {
+    const result = await handleManagedAfterVerify(server, {
       paymentPayload,
       requirements: { network: NETWORK } as never,
       result: {
@@ -821,6 +821,7 @@ describe("facilitator-managed server hooks", () => {
       } as VerifyResponse,
     } as never);
 
+    expect(result).toMatchObject({ skipHandler: true });
     expect(server.readRequestContext(paymentPayload)?.channelSnapshot).toMatchObject({
       network: NETWORK,
       channelId,
@@ -831,6 +832,36 @@ describe("facilitator-managed server hooks", () => {
       chargedCumulativeAmount: "0",
     });
     expect(server.readRequestContext(paymentPayload)?.pendingId).toBe("0xverify-pending");
+  });
+
+  it.each([
+    ["voucher", voucherPayload],
+    ["deposit", depositPayload],
+  ])("aborts a %s verified with a pending withdrawal", async (_name, build) => {
+    const server = buildManagedServer();
+    const channelId = computeChannelId(buildConfig());
+    const paymentPayload = build(channelId);
+
+    const result = await handleManagedAfterVerify(server, {
+      paymentPayload,
+      requirements: { network: NETWORK } as never,
+      result: {
+        isValid: true,
+        payer: PAYER,
+        extra: {
+          pendingId: "0xpending",
+          chargedCumulativeAmount: "0",
+          balance: "10000",
+          totalClaimed: "0",
+          withdrawRequestedAt: 1_700_000_000,
+          refundNonce: "0",
+        },
+      } as VerifyResponse,
+    } as never);
+
+    expect(result).toMatchObject({ abort: true, reason: Errors.ErrWithdrawalPending });
+    expect(server.readRequestContext(paymentPayload)?.pendingId).toBe("0xpending");
+    expect(server.readRequestContext(paymentPayload)?.channelSnapshot).toBeUndefined();
   });
 
   it("stashes verify pendingId and echoes it on voucher settle enrichment", async () => {

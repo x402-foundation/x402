@@ -54,6 +54,15 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "symbol": "USDC",
         },
     ],  # Ethereum mainnet USDC
+    "eip155:11155111": [
+        {
+            "asset": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Ethereum Sepolia USDC
     "eip155:43114": [
         {
             "asset": "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E",
@@ -63,6 +72,15 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "symbol": "USDC",
         },
     ],  # Avalanche C-Chain USDC
+    "eip155:43113": [
+        {
+            "asset": "0x5425890298aed601595a70AB815c96711a31Bc65",
+            "name": "USD Coin",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Avalanche Fuji USDC
     "eip155:4326": [
         {
             "asset": "0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7",
@@ -119,6 +137,15 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "symbol": "USDC",
         },
     ],  # Polygon mainnet USDC
+    "eip155:80002": [
+        {
+            "asset": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Polygon Amoy USDC
     "eip155:42161": [
         {
             "asset": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
@@ -127,7 +154,15 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "decimals": 6,
             "symbol": "USDC",
         },
-    ],  # Arbitrum One USDC
+        {
+            "asset": "0xD74f5255D557944cf7Dd0E45FF521520002D5748",
+            "name": "Sperax USD",
+            "version": "1",
+            "decimals": 18,
+            "symbol": "USDs",
+            "asset_transfer_method": "permit2",
+        },
+    ],  # Arbitrum One USDC; Sperax USD is Permit2 only (no EIP-3009, permit does not set allowances)
     "eip155:421614": [
         {
             "asset": "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
@@ -313,6 +348,24 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "symbol": "USDC",
         },
     ],  # Arc Testnet USDC (EIP-3009 supported)
+    "eip155:1776": [
+        {
+            "asset": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Injective EVM mainnet USDC (EIP-3009 supported)
+    "eip155:1439": [
+        {
+            "asset": "0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Injective EVM testnet USDC (EIP-3009 supported)
     "eip155:4663": [
         {
             "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
@@ -322,6 +375,124 @@ DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
             "symbol": "USDG",
         },
     ],  # Robinhood Chain mainnet USDG (EIP-3009 supported)
+    "eip155:43111": [
+        {
+            "asset": "0xad11a8BEb98bbf61dbb1aa0F6d6F2ECD87b35afA",
+            "name": "Bridged USDC (Stargate)",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC.e",
+        },
+    ],  # Hemi mainnet USDC.e (EIP-3009 supported)
+    "eip155:743111": [
+        {
+            "asset": "0xD47971C7F5B1067d25cd45d30b2c9eb60de96443",
+            "name": "USDC.e",
+            "version": "1",
+            "decimals": 6,
+            "symbol": "USDC.e",
+            "asset_transfer_method": "permit2",
+        },
+    ],  # Hemi testnet USDC.e (no EIP-3009, no EIP-2612)
+    "eip155:480": [
+        {
+            "asset": "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # World Chain USDC
+    "eip155:4801": [
+        {
+            "asset": "0x66145f38cBAC35Ca6F1Dfb4914dF98F1614aeA88",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # World Chain Sepolia USDC
+    "eip155:10": [
+        {
+            "asset": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+            "name": "USD Coin",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # OP Mainnet USDC
+    "eip155:11155420": [
+        {
+            "asset": "0x5fd84259d66Cd46123540766Be93DFE6D43130D7",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # OP Sepolia USDC
+    "eip155:130": [
+        {
+            "asset": "0x078D782b760474a361dDA0AF3839290b0EF57AD6",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Unichain USDC
+    "eip155:146": [
+        {
+            "asset": "0x29219dd400f2Bf60E5a23d13Be72B486D4038894",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Sonic USDC
+    "eip155:999": [
+        {
+            "asset": "0xb88339CB7199b77E23DB6E890353E22632Ba630f",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # HyperEVM USDC
+    "eip155:57073": [
+        {
+            "asset": "0x2D270e6886d130D724215A266106e6832161EAEd",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Ink USDC
+    "eip155:59144": [
+        {
+            "asset": "0x176211869cA2b568f2A7D4EE941E073a821EE1ff",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Linea USDC
+    "eip155:81224": [
+        {
+            "asset": "0xd996633a415985DBd7D6D12f4A4343E31f5037cf",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Codex USDC
+    "eip155:98866": [
+        {
+            "asset": "0x222365EF19F7947e5484218551B56bb3965Aa7aF",
+            "name": "USDC",
+            "version": "2",
+            "decimals": 6,
+            "symbol": "USDC",
+        },
+    ],  # Plume USDC
 }
 
 

@@ -3,7 +3,6 @@ import {
   x402HTTPResourceServer,
   HTTPRequestContext,
   HTTPAdapter,
-  PAYMENT_REQUIRED_CACHE_CONTROL,
   withPrivateCacheControl,
 } from "../../../src/http/x402HTTPResourceServer";
 import { x402ResourceServer, AfterSettleAbortError } from "../../../src/server/x402ResourceServer";
@@ -1012,6 +1011,47 @@ describe("x402HTTPResourceServer", () => {
       expect(paymentRequired.resource.tags).toEqual(["weather", "api"]);
     });
 
+    it("returns the verified payment with the facilitator-reported payer", async () => {
+      mockFacilitator.setVerifyResponse(buildVerifyResponse({ isValid: true, payer: "0xpayer" }));
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, {
+        "/api/test": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      });
+      const requirements = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+        payTo: "0xabc",
+        amount: "1000000",
+        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        maxTimeoutSeconds: 300,
+        extra: {},
+      });
+      const payload = buildPaymentPayload({ accepted: requirements });
+      const { encodePaymentSignatureHeader } = await import("../../../src/http");
+
+      const result = await httpServer.processHTTPRequest({
+        adapter: new MockHTTPAdapter({
+          "payment-signature": encodePaymentSignatureHeader(payload),
+        }),
+        path: "/api/test",
+        method: "GET",
+      });
+
+      expect(result).toMatchObject({
+        type: "payment-verified",
+        paymentPayload: payload,
+        paymentRequirements: requirements,
+        payer: "0xpayer",
+      });
+    });
+
     it("should return 412 Precondition Failed for permit2_allowance_required error", async () => {
       // Override mock to simulate permit2 allowance required error
       mockFacilitator.setVerifyResponse({
@@ -1703,10 +1743,6 @@ describe("x402HTTPResourceServer", () => {
   });
 
   describe("withPrivateCacheControl", () => {
-    it("exports no-store for payment-required responses", () => {
-      expect(PAYMENT_REQUIRED_CACHE_CONTROL).toBe("no-store");
-    });
-
     it("returns private when no existing header is set", () => {
       expect(withPrivateCacheControl(null)).toBe("private");
       expect(withPrivateCacheControl("")).toBe("private");

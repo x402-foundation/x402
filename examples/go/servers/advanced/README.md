@@ -20,6 +20,7 @@ and fill required environment variables:
 
 - `FACILITATOR_URL` - Facilitator endpoint URL
 - `EVM_PAYEE_ADDRESS` - Ethereum address to receive payments
+- `CASPER_PAYEE_ADDRESS` - Optional; Casper address to receive payments in `all-networks` (66 hex chars: `00` + account hash, or `01` + contract package hash)
 
 2. Install dependencies:
 
@@ -45,6 +46,7 @@ Each example demonstrates a specific advanced pattern:
 | `dynamic-price` | `go run dynamic-price.go` | Context-based pricing |
 | `dynamic-pay-to` | `go run dynamic-pay-to.go` | Route payments to different recipients |
 | `custom-money-definition` | `go run custom-money-definition.go` | Accept alternative tokens |
+| `eip2612-gas-sponsoring` | `go run eip2612-gas-sponsoring.go` | Permit2 with EIP-2612 gasless approval |
 
 ## Testing the Server
 
@@ -207,8 +209,8 @@ r.Use(ginmw.PaymentMiddleware(routes, server))
 Available hooks:
 
 - `OnBeforeVerify` — Run before verification (can abort)
-- `OnAfterVerify` — Run after successful verification
-- `OnVerifyFailure` — Run when verification fails (can recover)
+- `OnAfterVerify` — Run after verification returns a result (can abort)
+- `OnVerifyFailure` — Run when verification returns an error (can recover)
 - `OnBeforeSettle` — Run before settlement (can abort)
 - `OnAfterSettle` — Run after successful settlement
 - `OnSettleFailure` — Run when settlement fails (can recover)

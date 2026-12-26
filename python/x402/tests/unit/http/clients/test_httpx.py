@@ -2,7 +2,10 @@
 
 import gzip
 import json
+import ssl
+import threading
 import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -120,10 +123,6 @@ class TestX402AsyncTransport:
 
         assert transport._http_client == http_client
 
-    def test_retry_key_constant(self):
-        """Test that RETRY_KEY constant is set."""
-        assert x402AsyncTransport.RETRY_KEY == "_x402_is_retry"
-
     @pytest.mark.asyncio
     async def test_non_402_passes_through(self):
         """Test that non-402 responses pass through unchanged."""
@@ -189,9 +188,11 @@ class TestX402AsyncTransport:
         )
         encoded = encode_payment_required_header(payment_required)
         sent_bodies = []
+        sent_headers = []
 
         async def handle_request(request):
             sent_bodies.append(await request.aread())
+            sent_headers.append(request.headers)
             if len(sent_bodies) == 1:
                 return httpx.Response(
                     402,
@@ -216,6 +217,9 @@ class TestX402AsyncTransport:
 
         assert response.status_code == 200
         assert sent_bodies == [b'{"tool":"paid"}', b'{"tool":"paid"}']
+        # The buffered retry must not keep the original chunked framing.
+        assert "Transfer-Encoding" not in sent_headers[1]
+        assert sent_headers[1]["Content-Length"] == str(len(b'{"tool":"paid"}'))
 
     @pytest.mark.asyncio
     async def test_retry_request_has_payment_headers(self):
@@ -432,6 +436,77 @@ class TestX402AsyncTransport:
         assert response.status_code == 200
         assert len(mock_client.create_calls) == 2
         assert mock_transport.handle_async_request.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_recovery_closes_non_402_paid_response(self):
+        """A non-402 paid response is closed before the recovery retry."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(
+            success=False, error_reason="failed", transaction="0x0", network="eip155:8453"
+        )
+        paid_stream = _TrackingAsyncStream(5)
+        initial_402 = httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required})
+        paid_500 = httpx.Response(
+            500,
+            headers={"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            stream=paid_stream,
+        )
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[initial_402, paid_500, httpx.Response(200)]
+        )
+        transport = x402AsyncTransport(MockRecoveringClient(), mock_transport)
+
+        response = await transport.handle_async_request(
+            httpx.Request("GET", "https://example.com/api")
+        )
+
+        assert response.status_code == 200
+        assert paid_stream.closed
+
+    @pytest.mark.asyncio
+    async def test_retry_headers_replace_existing_values(self):
+        """Hook and payment headers replace same-named request headers."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        http_client = x402HTTPClient(MockX402Client())
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"Authorization": "Bearer new"})
+        )
+        sent: list[httpx.Request] = []
+
+        async def handle_request(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            if len(sent) < 3:
+                return httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded_required})
+            return httpx.Response(200)
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = handle_request
+        transport = x402AsyncTransport(http_client, mock_transport)
+
+        await transport.handle_async_request(
+            httpx.Request(
+                "GET",
+                "https://example.com/api",
+                headers=[
+                    ("authorization", "Bearer old"),
+                    ("payment-signature", "stale"),
+                    ("x-multi", "1"),
+                    ("x-multi", "2"),
+                ],
+            )
+        )
+
+        hook_retry, paid_retry = sent[1], sent[2]
+        assert hook_retry.headers.get_list("Authorization") == ["Bearer new"]
+        assert paid_retry.headers.get_list("PAYMENT-SIGNATURE") != ["stale"]
+        assert len(paid_retry.headers.get_list("PAYMENT-SIGNATURE")) == 1
+        assert paid_retry.headers.get_list("x-multi") == ["1", "2"]
 
 
 class _TrackingAsyncStream(httpx.AsyncByteStream):
@@ -665,6 +740,70 @@ class TestX402HttpxClient:
         client = x402HttpxClient(mock_client, timeout=60.0)
 
         assert client.timeout.connect == 60.0
+
+
+class _PaidProxyHandler(BaseHTTPRequestHandler):
+    """Forward proxy that answers 402 until the request carries a payment."""
+
+    def do_GET(self):
+        paid = "PAYMENT-SIGNATURE" in self.headers
+        if paid:
+            body = b"paid"
+            self.send_response(200)
+        else:
+            body = b"{}"
+            self.send_response(402)
+            payment_required = PaymentRequired(
+                x402_version=2, accepts=[make_payment_requirements()]
+            )
+            self.send_header("PAYMENT-REQUIRED", encode_payment_required_header(payment_required))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def paid_proxy_url():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PaidProxyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestTransportOptions:
+    """Connection options given to the client apply to the payment transport."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("factory", [wrapHttpxWithPayment, x402HttpxClient])
+    async def test_proxy_requests_are_paid(self, factory, paid_proxy_url):
+        mock_client = MockX402Client()
+        async with factory(mock_client, proxy=paid_proxy_url) as client:
+            response = await client.get("http://paid.invalid/data")
+
+        assert response.status_code == 200
+        assert response.content == b"paid"
+        assert len(mock_client.create_calls) == 1
+
+    @pytest.mark.parametrize("factory", [wrapHttpxWithPayment, x402HttpxClient])
+    def test_verify_is_applied(self, factory, monkeypatch):
+        transport_kwargs = {}
+
+        class RecordingTransport(httpx.AsyncBaseTransport):
+            def __init__(self, **kwargs):
+                transport_kwargs.update(kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", RecordingTransport)
+        ssl_context = ssl.create_default_context()
+        factory(MockX402Client(), verify=ssl_context)
+
+        assert transport_kwargs["verify"] is ssl_context
 
 
 # =============================================================================
@@ -1133,8 +1272,34 @@ class TestErrorHandlingTransport:
 
         transport = x402AsyncTransport(mock_client, mock_transport)
 
-        with pytest.raises(PaymentError, match="Failed to handle payment"):
+        with pytest.raises(PaymentError) as raised:
             await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: Exception: Client error"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_empty_timeout_message_names_exception_type(self, blank: str):
+        """A blank or whitespace timeout message names only the exception type."""
+        mock_client = MagicMock()
+        mock_client.create_payment_payload = AsyncMock(side_effect=httpx.ReadTimeout(blank))
+
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[make_payment_requirements()],
+        )
+        encoded = encode_payment_required_header(payment_required)
+
+        mock_402 = _create_mock_response(402, b"{}")
+        mock_402.headers = {"PAYMENT-REQUIRED": encoded}
+
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(return_value=mock_402)
+
+        transport = x402AsyncTransport(mock_client, mock_transport)
+
+        with pytest.raises(PaymentError) as raised:
+            await transport.handle_async_request(_create_httpx_request())
+        assert str(raised.value) == "Failed to handle payment: ReadTimeout"
 
     @pytest.mark.asyncio
     async def test_should_propagate_payment_error(self):

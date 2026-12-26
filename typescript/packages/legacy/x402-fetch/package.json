@@ -31,11 +31,11 @@
     "eslint-plugin-import": "^2.31.0",
     "prettier": "3.5.2",
     "tsup": "^8.4.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3",
     "vite-tsconfig-paths": "^5.1.4",
     "vitest": "^4.1.12",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   },
   "dependencies": {
     "viem": "^2.48.11",

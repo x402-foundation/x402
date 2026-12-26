@@ -39,6 +39,7 @@ const {
     storedValue: {
       contract: {
         entryPoints: [{ name: "transfer_with_authorization" }],
+        namedKeys: [{ name: "balances" }, { name: "used_nonces" }],
       },
     },
   };
@@ -82,12 +83,13 @@ vi.mock("casper-js-sdk", async importOriginal => {
   };
 });
 
-import { KeyAlgorithm, PrivateKey, type Transaction } from "casper-js-sdk";
+import { byteHash, KeyAlgorithm, PrivateKey, toBytesU32, type Transaction } from "casper-js-sdk";
 import { ExactCasperScheme as ClientExactCasperScheme } from "../../src/exact/client/scheme";
 import {
   ErrAuthorizationUsed,
   ErrInsufficientBalance,
   ErrNetworkMismatch,
+  ErrPreflightFailed,
   ErrSpeculativeExecutionFailed,
   ErrUnsupportedAsset,
   ExactCasperScheme,
@@ -154,6 +156,13 @@ async function createValidPayload(
   return result.payload as ExactCasperPayload;
 }
 
+function cep3009UsedNonceKey(from: string, nonce: string): string {
+  const nonceBytes = Buffer.from(nonce, "hex");
+  return Buffer.from(
+    byteHash(Buffer.concat([Buffer.from(from, "hex"), toBytesU32(nonceBytes.length), nonceBytes])),
+  ).toString("hex");
+}
+
 describe("ExactCasperScheme facilitator preflight", () => {
   beforeEach(() => {
     RpcClient.mockClear();
@@ -189,7 +198,7 @@ describe("ExactCasperScheme facilitator preflight", () => {
     expect(rpcClient.getDictionaryItemByIdentifier.mock.calls[1]?.[1]).toMatchObject({
       contractNamedKey: {
         key: `hash-${contractHash}`,
-        dictionaryName: "authorization_state",
+        dictionaryName: "used_nonces",
       },
     });
   });
@@ -285,10 +294,56 @@ describe("ExactCasperScheme facilitator preflight", () => {
     });
   });
 
-  it("maps token package lookup failures to unsupported asset", async () => {
-    rpcClient.queryLatestGlobalState
-      .mockReset()
-      .mockRejectedValueOnce(new Error("rpc unavailable"));
+  it("maps token package lookup failures to preflight failed", async () => {
+    rpcClient.queryLatestGlobalState.mockReset().mockRejectedValue(new Error("rpc unavailable"));
+    const payload = await createValidPayload();
+    const signer = createMockSigner();
+    const scheme = new ExactCasperScheme(signer);
+    const payment = buildPaymentPayload(payload);
+
+    await expect(scheme.verify(payment, buildRequirements())).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
+      invalidMessage: "rpc unavailable",
+      payer: payload.authorization.from,
+    });
+    await expect(scheme.settle(payment, buildRequirements())).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrPreflightFailed,
+      errorMessage: "rpc unavailable",
+      payer: payload.authorization.from,
+      transaction: "",
+    });
+    expect(signer.putTransaction).not.toHaveBeenCalled();
+  });
+
+  it("maps active contract read failures to preflight failed", async () => {
+    rpcClient.queryLatestGlobalState.mockReset().mockImplementation(async (key: string) => {
+      if (key === `hash-${testAsset}`) {
+        return tokenPackage;
+      }
+      throw new Error("rpc unavailable");
+    });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
+      invalidMessage: "failed to get active contract for token: rpc unavailable",
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("keeps a missing active contract as unsupported", async () => {
+    rpcClient.queryLatestGlobalState.mockReset().mockImplementation(async (key: string) => {
+      if (key === `hash-${testAsset}`) {
+        return tokenPackage;
+      }
+      return { storedValue: {} };
+    });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -297,12 +352,27 @@ describe("ExactCasperScheme facilitator preflight", () => {
     ).resolves.toMatchObject({
       isValid: false,
       invalidReason: ErrUnsupportedAsset,
-      invalidMessage: "rpc unavailable",
+      invalidMessage: "failed to get active contract for token: active contract not found",
       payer: payload.authorization.from,
     });
   });
 
-  it("maps malformed balance dictionary values to insufficient balance", async () => {
+  it("keeps a non-package asset as unsupported", async () => {
+    rpcClient.queryLatestGlobalState.mockReset().mockResolvedValueOnce({ storedValue: {} });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrUnsupportedAsset,
+      invalidMessage: "token package not found",
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("maps malformed balance dictionary values to preflight failed", async () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("not-a-number"));
@@ -313,8 +383,41 @@ describe("ExactCasperScheme facilitator preflight", () => {
       scheme.verify(buildPaymentPayload(payload), buildRequirements()),
     ).resolves.toMatchObject({
       isValid: false,
-      invalidReason: ErrInsufficientBalance,
+      invalidReason: ErrPreflightFailed,
       invalidMessage: "invalid U256 dictionary value",
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("maps balance read failures to preflight failed", async () => {
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockRejectedValueOnce(new Error("rpc unavailable"));
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
+      invalidMessage: "rpc unavailable",
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("maps a missing balance to insufficient balance", async () => {
+    rpcClient.getDictionaryItemByIdentifier.mockReset().mockRejectedValueOnce({
+      sourceErr: { code: -32003, data: "value was not found in the global state" },
+    });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrInsufficientBalance,
       payer: payload.authorization.from,
     });
   });
@@ -336,11 +439,45 @@ describe("ExactCasperScheme facilitator preflight", () => {
     });
   });
 
-  it("allows missing authorization_state dictionary items", async () => {
+  it("rejects an authorization whose nonce the token contract has already consumed", async () => {
+    const payload = await createValidPayload();
+    const { from, nonce } = payload.authorization;
+    const usedKey = cep3009UsedNonceKey(from, nonce);
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockImplementation(
+        async (
+          _state: unknown,
+          identifier: { contractNamedKey: { dictionaryName: string; dictionaryItemKey: string } },
+        ) => {
+          const { dictionaryName, dictionaryItemKey } = identifier.contractNamedKey;
+          if (dictionaryName === "balances") {
+            return dictionaryU256("5000000");
+          }
+          if (dictionaryName === "used_nonces" && dictionaryItemKey === usedKey) {
+            return dictionaryBool(true);
+          }
+          throw { sourceErr: { code: -32003, data: "value was not found in the global state" } };
+        },
+      );
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrAuthorizationUsed,
+      payer: from,
+    });
+  });
+
+  it("allows nonces with no used_nonces entry", async () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("1000000"))
-      .mockRejectedValueOnce({ sourceErr: { data: "dictionary URef not found" } });
+      .mockRejectedValueOnce({
+        sourceErr: { code: -32003, data: "value was not found in the global state" },
+      });
     const payload = await createValidPayload();
     const scheme = new ExactCasperScheme(createMockSigner());
 
@@ -352,7 +489,29 @@ describe("ExactCasperScheme facilitator preflight", () => {
     });
   });
 
-  it("maps nonce dictionary read failures to authorization-used errors", async () => {
+  it("does not treat a missing used_nonces dictionary as an unused nonce", async () => {
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockResolvedValueOnce(dictionaryU256("1000000"))
+      .mockRejectedValueOnce({
+        sourceErr: {
+          code: -32018,
+          data: "request for dictionary item has failed: dictionary URef not found",
+        },
+      });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("maps nonce dictionary read failures to preflight failed", async () => {
     rpcClient.getDictionaryItemByIdentifier
       .mockReset()
       .mockResolvedValueOnce(dictionaryU256("1000000"))
@@ -364,8 +523,26 @@ describe("ExactCasperScheme facilitator preflight", () => {
       scheme.verify(buildPaymentPayload(payload), buildRequirements()),
     ).resolves.toMatchObject({
       isValid: false,
-      invalidReason: ErrAuthorizationUsed,
+      invalidReason: ErrPreflightFailed,
       invalidMessage: "dictionary seed URef not found",
+      payer: payload.authorization.from,
+    });
+  });
+
+  it("maps malformed nonce dictionary values to preflight failed", async () => {
+    rpcClient.getDictionaryItemByIdentifier
+      .mockReset()
+      .mockResolvedValueOnce(dictionaryU256("1000000"))
+      .mockResolvedValueOnce({ storedValue: { clValue: {} } });
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(createMockSigner());
+
+    await expect(
+      scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      isValid: false,
+      invalidReason: ErrPreflightFailed,
+      invalidMessage: "invalid used_nonces dictionary value",
       payer: payload.authorization.from,
     });
   });
@@ -392,4 +569,35 @@ describe("ExactCasperScheme facilitator preflight", () => {
       payer: payload.authorization.from,
     });
   });
+
+  it.each(["balances", "used_nonces"])(
+    "rejects token contracts without the %s dictionary",
+    async dictionary => {
+      rpcClient.queryLatestGlobalState
+        .mockReset()
+        .mockResolvedValueOnce(tokenPackage)
+        .mockResolvedValueOnce({
+          storedValue: {
+            contract: {
+              entryPoints: [{ name: "transfer_with_authorization" }],
+              namedKeys: [{ name: "balances" }, { name: "used_nonces" }].filter(
+                ({ name }) => name !== dictionary,
+              ),
+            },
+          },
+        });
+      const payload = await createValidPayload();
+      const scheme = new ExactCasperScheme(createMockSigner());
+
+      await expect(
+        scheme.verify(buildPaymentPayload(payload), buildRequirements()),
+      ).resolves.toMatchObject({
+        isValid: false,
+        invalidReason: ErrUnsupportedAsset,
+        invalidMessage: `missing ${dictionary} dictionary`,
+        payer: payload.authorization.from,
+      });
+      expect(rpcClient.getDictionaryItemByIdentifier).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -878,6 +878,12 @@ func TestHTTPFacilitatorClient400WithValidResponse(t *testing.T) {
 				ErrorReason: "insufficient_allowance",
 				Network:     "eip155:1",
 				Payer:       "0xpayer",
+				Extra: map[string]interface{}{
+					"channelState": map[string]interface{}{
+						"balance":      "100",
+						"totalClaimed": "100",
+					},
+				},
 			}
 			_ = json.NewEncoder(w).Encode(response)
 		}
@@ -929,6 +935,10 @@ func TestHTTPFacilitatorClient400WithValidResponse(t *testing.T) {
 	}
 	if settleErr.ErrorReason != "insufficient_allowance" {
 		t.Errorf("Expected Reason 'insufficient_allowance', got %s", settleErr.ErrorReason)
+	}
+	channelState, ok := settleErr.Extra["channelState"].(map[string]interface{})
+	if !ok || channelState["balance"] != "100" || channelState["totalClaimed"] != "100" {
+		t.Errorf("Expected Extra.channelState to be preserved, got %+v", settleErr.Extra)
 	}
 }
 

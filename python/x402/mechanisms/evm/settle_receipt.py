@@ -44,6 +44,7 @@ def wait_for_receipt_and_build_response(
     payer: str | None,
     *,
     failed_reason: str,
+    reverted_reason: str | None = None,
     amount: str | None = None,
     validate_receipt: Callable[[TransactionReceipt], SettleResponse | None] | None = None,
     on_success: Callable[[TransactionReceipt], SettleResponse] | None = None,
@@ -54,7 +55,8 @@ def wait_for_receipt_and_build_response(
 
     validate_receipt runs after a successful receipt (e.g. a Transfer event check): return a
     SettleResponse to fail settlement, or None to accept success. on_success, when set,
-    builds the success response from the receipt.
+    builds the success response from the receipt. reverted_reason is the error reason for a
+    reverted receipt and defaults to failed_reason.
 
     When pending_store and pending_key are both provided, they key a store that a subsequent
     settle attempt for the same payload (typically the resource server's single automatic
@@ -116,7 +118,7 @@ def wait_for_receipt_and_build_response(
             _clear_pending()
             return SettleResponse(
                 success=False,
-                error_reason=failed_reason,
+                error_reason=reverted_reason or failed_reason,
                 transaction=tx_hash,
                 network=network,
                 payer=payer,

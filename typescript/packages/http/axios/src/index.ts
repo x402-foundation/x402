@@ -308,11 +308,13 @@ export function wrapAxiosWithPayment(
         try {
           paymentPayload = await client.createPaymentPayload(paymentRequired);
         } catch (paymentError) {
-          return Promise.reject(
-            new Error(
-              `Failed to create payment payload: ${paymentError instanceof Error ? paymentError.message : "Unknown error"}`,
-            ),
-          );
+          let detail = "Unknown error";
+          if (paymentError instanceof Error) {
+            detail = paymentError.message.trim()
+              ? paymentError.message
+              : paymentError.name.trim() || "Error";
+          }
+          return Promise.reject(new Error(`Failed to create payment payload: ${detail}`));
         }
 
         // Encode payment header
@@ -325,13 +327,6 @@ export function wrapAxiosWithPayment(
         Object.entries(paymentHeaders).forEach(([key, value]) => {
           setAxiosHeader(paidConfig.headers, key, value);
         });
-
-        // Add CORS header to expose payment response
-        setAxiosHeader(
-          paidConfig.headers,
-          "Access-Control-Expose-Headers",
-          "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-        );
 
         // Retry the request with payment. HTTP error statuses are kept so the payment
         // response hooks below run before the rejection is rethrown.
@@ -360,11 +355,6 @@ export function wrapAxiosWithPayment(
           Object.entries(retryHeaders).forEach(([key, value]) => {
             setAxiosHeader(retryConfig.headers, key, value);
           });
-          setAxiosHeader(
-            retryConfig.headers,
-            "Access-Control-Expose-Headers",
-            "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-          );
           const retryOutcome = await sendPaidRequest(axiosInstance, retryConfig);
           const retryResponse = retryOutcome.response;
           if (retryResponse.status === 402) {
