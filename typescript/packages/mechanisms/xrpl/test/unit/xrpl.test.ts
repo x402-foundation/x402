@@ -97,6 +97,9 @@ function buildPayload(
     ...(typeof requirements.extra?.destinationTag === "number"
       ? { DestinationTag: requirements.extra.destinationTag }
       : {}),
+    ...(typeof requirements.extra?.sourceTag === "number"
+      ? { SourceTag: requirements.extra.sourceTag }
+      : {}),
     ...(!isXrp
       ? {
           SendMax: {
@@ -617,6 +620,33 @@ describe("ExactXrplScheme server", () => {
       ),
     ).toThrow("destinationTag");
   });
+
+  it.each([0, 4294967295])("preserves the source tag %s when enhancing", async sourceTag => {
+    const server = new ExactXrplServerScheme();
+
+    const result = await server.enhancePaymentRequirements(
+      { ...baseXrpRequirements, extra: { sourceTag } },
+      { x402Version: 2, scheme: "exact", network: XRPL_TESTNET },
+      [],
+    );
+
+    expect(result.extra).toEqual({ sourceTag, areFeesSponsored: false });
+  });
+
+  it.each([-1, 1.5, 4294967296, "12345", null])(
+    "rejects malformed source tags when enhancing requirements: %j",
+    sourceTag => {
+      const server = new ExactXrplServerScheme();
+
+      expect(() =>
+        server.enhancePaymentRequirements(
+          { ...baseXrpRequirements, extra: { sourceTag } },
+          { x402Version: 2, scheme: "exact", network: XRPL_TESTNET },
+          [],
+        ),
+      ).toThrow("extra.sourceTag to be a 32-bit unsigned integer");
+    },
+  );
 });
 
 describe("ExactXrplScheme client", () => {
@@ -961,7 +991,7 @@ describe("ExactXrplScheme client", () => {
     expect(decode(String(result.payload.signedTxBlob)).SourceTag).toBe(sourceTag);
   });
 
-  it.each([-1, 1.5, 4294967296, "12345"])(
+  it.each([-1, 1.5, 4294967296, "12345", null])(
     "rejects malformed source tag requirements: %j",
     async sourceTag => {
       const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
@@ -1246,35 +1276,191 @@ describe("ExactXrplScheme facilitator verify", () => {
     expect(result.invalidReason).toContain("max_timeout");
   });
 
-  it("rejects requirements that omit areFeesSponsored", async () => {
-    const requirements: PaymentRequirements = {
-      ...baseXrpRequirements,
-      extra: { invoiceId },
+  it.each([
+    ["both sides", { invoiceId }, { invoiceId }],
+    ["requirements only", { invoiceId }, { invoiceId, areFeesSponsored: false }],
+    ["accepted only", { invoiceId, areFeesSponsored: false }, { invoiceId }],
+  ])("accepts areFeesSponsored omitted from %s", async (_label, requiredExtra, acceptedExtra) => {
+    const requirements: PaymentRequirements = { ...baseXrpRequirements, extra: requiredExtra };
+    const payload = {
+      ...buildPayload(requirements),
+      accepted: { ...baseXrpRequirements, extra: acceptedExtra },
     };
+
+    const result = await facilitator.verify(payload, requirements);
+
+    expect(result.isValid).toBe(true);
+  });
+
+  it.each([true, null, "false", 0])(
+    "rejects areFeesSponsored=%j in requirements or accepted",
+    async areFeesSponsored => {
+      const invalid: PaymentRequirements = {
+        ...baseXrpRequirements,
+        extra: { invoiceId, areFeesSponsored },
+      };
+      const payload = buildPayload(baseXrpRequirements);
+
+      const results = await Promise.all([
+        facilitator.verify(payload, invalid),
+        facilitator.verify({ ...payload, accepted: invalid }, baseXrpRequirements),
+      ]);
+
+      for (const result of results) {
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe("invalid_exact_xrpl_fees_sponsored_unsupported");
+      }
+    },
+  );
+
+  it("accepts a payload.invoiceId that matches the requirements", async () => {
+    const payload = buildPayload(baseXrpRequirements);
+    payload.payload.invoiceId = invoiceId;
+
+    const result = await facilitator.verify(payload, baseXrpRequirements);
+
+    expect(result.isValid).toBe(true);
+  });
+
+  it.each(["INV-OTHER", "", null, invoiceIdToInvoiceIdField(invoiceId)])(
+    "rejects a payload.invoiceId that is not a verbatim copy: %j",
+    async payloadInvoiceId => {
+      const payload = buildPayload(baseXrpRequirements);
+      payload.payload.invoiceId = payloadInvoiceId;
+
+      const result = await facilitator.verify(payload, baseXrpRequirements);
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_xrpl_invoice_mismatch");
+    },
+  );
+
+  it("rejects a payload.invoiceId when no invoice id is required", async () => {
+    const requirements: PaymentRequirements = { ...baseXrpRequirements, extra: {} };
+    const payload = buildPayload(requirements);
+    payload.payload.invoiceId = invoiceId;
+
+    const result = await facilitator.verify(payload, requirements);
+
+    expect(result.isValid).toBe(false);
+    expect(result.invalidReason).toBe("invalid_exact_xrpl_invoice_mismatch");
+  });
+
+  it.each([
+    ["accepted", "INV-OTHER", invoiceId],
+    ["requirements", invoiceId, "INV-OTHER"],
+  ])(
+    "rejects a payload.invoiceId that differs only from %s",
+    async (_label, acceptedInvoiceId, requiredInvoiceId) => {
+      const payload = buildPayload(baseXrpRequirements);
+      payload.payload.invoiceId = invoiceId;
+      payload.accepted = { ...baseXrpRequirements, extra: { invoiceId: acceptedInvoiceId } };
+
+      const result = await facilitator.verify(payload, {
+        ...baseXrpRequirements,
+        extra: { invoiceId: requiredInvoiceId },
+      });
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_exact_xrpl_invoice_mismatch");
+    },
+  );
+
+  it.each([
+    ["missing", undefined, "invalid_exact_xrpl_payload_invoice_missing"],
+    ["mismatched", "AB".repeat(32), "invalid_exact_xrpl_payload_invoice_id_mismatch"],
+  ])(
+    "rejects a %s signed InvoiceID even when payload.invoiceId matches",
+    async (_label, InvoiceID, expectedReason) => {
+      const payload = buildPayload(baseXrpRequirements, { InvoiceID });
+      payload.payload.invoiceId = invoiceId;
+
+      const result = await facilitator.verify(payload, baseXrpRequirements);
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(expectedReason);
+    },
+  );
+
+  it.each([
+    ["XRP", baseXrpRequirements, 0],
+    ["XRP", baseXrpRequirements, 4294967295],
+    ["IOU", baseIouRequirements, 804681468],
+  ])("accepts an %s payment with the required source tag", async (_label, base, sourceTag) => {
+    const requirements: PaymentRequirements = { ...base, extra: { ...base.extra, sourceTag } };
 
     const result = await facilitator.verify(buildPayload(requirements), requirements);
 
-    expect(result.isValid).toBe(false);
-    expect(result.invalidReason).toContain("fees_sponsored");
+    expect(result.isValid).toBe(true);
   });
 
-  it("rejects payloads that claim sponsored fees", async () => {
-    const payload = buildPayload(baseXrpRequirements);
+  it("allows a payer-signed SourceTag when no source tag is negotiated", async () => {
+    const payload = buildPayload(baseXrpRequirements, { SourceTag: 12345 });
+
+    const result = await facilitator.verify(payload, baseXrpRequirements);
+
+    expect(result.isValid).toBe(true);
+  });
+
+  it.each([
+    ["omits", undefined],
+    ["changes", 54321],
+  ])("rejects a transaction that %s the required source tag", async (_label, SourceTag) => {
+    const requirements: PaymentRequirements = {
+      ...baseXrpRequirements,
+      extra: { ...baseXrpRequirements.extra, sourceTag: 0 },
+    };
 
     const result = await facilitator.verify(
-      {
-        ...payload,
-        accepted: {
-          ...baseXrpRequirements,
-          extra: { ...baseXrpRequirements.extra, areFeesSponsored: true },
-        },
-      },
-      baseXrpRequirements,
+      buildPayload(requirements, { SourceTag }),
+      requirements,
     );
 
     expect(result.isValid).toBe(false);
-    expect(result.invalidReason).toContain("fees_sponsored");
+    expect(result.invalidReason).toBe("invalid_exact_xrpl_payload_source_tag_mismatch");
   });
+
+  it.each([
+    ["missing from accepted", undefined, 12345],
+    ["missing from requirements", 12345, undefined],
+    ["different", 54321, 12345],
+  ])("rejects an accepted source tag that is %s", async (_label, acceptedTag, requiredTag) => {
+    const withSourceTag = (sourceTag: number | undefined): PaymentRequirements => ({
+      ...baseXrpRequirements,
+      extra: { ...baseXrpRequirements.extra, ...(sourceTag !== undefined ? { sourceTag } : {}) },
+    });
+    const payload = {
+      ...buildPayload(baseXrpRequirements, { SourceTag: 12345 }),
+      accepted: withSourceTag(acceptedTag),
+    };
+
+    const result = await facilitator.verify(payload, withSourceTag(requiredTag));
+
+    expect(result.isValid).toBe(false);
+    expect(result.invalidReason).toBe("invalid_exact_xrpl_source_tag_mismatch");
+  });
+
+  it.each([-1, 1.5, 4294967296, "12345", null])(
+    "rejects malformed source tag %j in requirements, accepted, or both",
+    async sourceTag => {
+      const malformed: PaymentRequirements = {
+        ...baseXrpRequirements,
+        extra: { ...baseXrpRequirements.extra, sourceTag },
+      };
+      const payload = buildPayload(baseXrpRequirements);
+
+      const results = await Promise.all([
+        facilitator.verify(payload, malformed),
+        facilitator.verify({ ...payload, accepted: malformed }, baseXrpRequirements),
+        facilitator.verify({ ...payload, accepted: malformed }, malformed),
+      ]);
+
+      for (const result of results) {
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe("invalid_exact_xrpl_source_tag_malformed");
+      }
+    },
+  );
 
   it("rejects mismatched destination tags between accepted and requirements", async () => {
     const payload = buildPayload(baseIouRequirements);
@@ -1908,6 +2094,71 @@ describe("ExactXrplScheme facilitator settle", () => {
     expect(result.errorReason).toContain("simulation_failed");
     expect(submitSignedTransaction).not.toHaveBeenCalled();
   });
+
+  it("settles a client payment that omits areFeesSponsored and carries a source tag", async () => {
+    const requirements: PaymentRequirements = {
+      ...baseXrpRequirements,
+      extra: { invoiceId, sourceTag: 804681468 },
+    };
+    const client = new ExactXrplClientScheme(createXrplWalletSigner(payerWallet), {
+      preparePaymentTransaction: preparePaymentForTest,
+    });
+    const { payload } = await client.createPaymentPayload(2, requirements);
+    const submitSignedTransaction = vi.fn(async () => ({
+      hash: settledHash,
+      validated: true,
+      resultCode: "tesSUCCESS",
+    }));
+    const settleFacilitator = createFacilitator({ submitSignedTransaction });
+
+    const result = await settleFacilitator.settle(
+      { x402Version: 2, accepted: requirements, payload },
+      requirements,
+    );
+
+    expect(payload.invoiceId).toBe(invoiceId);
+    expect(result).toMatchObject({ success: true, transaction: settledHash });
+    expect(submitSignedTransaction).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "payload.invoiceId",
+      { invoiceId: "INV-OTHER" },
+      { SourceTag: 12345 },
+      "invalid_exact_xrpl_invoice_mismatch",
+    ],
+    [
+      "signed SourceTag",
+      { invoiceId },
+      { SourceTag: 54321 },
+      "invalid_exact_xrpl_payload_source_tag_mismatch",
+    ],
+  ])(
+    "does not submit a payment with a mismatched %s",
+    async (_label, payloadPatch, transactionPatch, expectedReason) => {
+      const requirements: PaymentRequirements = {
+        ...baseXrpRequirements,
+        extra: { ...baseXrpRequirements.extra, sourceTag: 12345 },
+      };
+      const payload = buildPayload(requirements, transactionPatch);
+      const submitSignedTransaction = vi.fn(async () => ({
+        hash: settledHash,
+        validated: true,
+        resultCode: "tesSUCCESS",
+      }));
+      const settleFacilitator = createFacilitator({ submitSignedTransaction });
+
+      const result = await settleFacilitator.settle(
+        { ...payload, payload: { ...payload.payload, ...payloadPatch } },
+        requirements,
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe(expectedReason);
+      expect(submitSignedTransaction).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails settlement for a validated non-success result", async () => {
     const settleFacilitator = createFacilitator({

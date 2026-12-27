@@ -18,7 +18,7 @@ This package provides three components for x402 payments on XRPL:
 - **Server** - Builds XRPL payment requirements and invoice ids.
 - **Facilitator** - Verifies signed XRPL transactions and submits them for settlement.
 
-The payer signs a complete XRPL `Payment` transaction and pays the XRPL transaction fee, so `extra.areFeesSponsored` is always `false`; facilitator-sponsored fees are not supported by this scheme.
+The payer signs a complete XRPL `Payment` transaction and pays the XRPL transaction fee, so `extra.areFeesSponsored` is `false` or omitted (an omitted value means `false`); facilitator-sponsored fees are not supported by this scheme.
 
 ## Package Exports
 
@@ -136,7 +136,7 @@ Use explicit asset pricing:
 }
 ```
 
-The server scheme adds `extra.areFeesSponsored: false` to the advertised requirements. Invoice binding is enforced when the resource configuration provides `extra.invoiceId`; requirements are rebuilt for every request, so the scheme never injects per-request values.
+The server scheme adds `extra.areFeesSponsored: false` to the advertised requirements. Invoice binding is enforced when the resource configuration provides `extra.invoiceId`, and the signed `SourceTag` is enforced when it provides `extra.sourceTag` (a `uint32` label for the facilitator the server expects); requirements are rebuilt for every request, so the scheme never injects per-request values.
 
 ### Facilitator
 
@@ -147,7 +147,7 @@ import { ExactXrplScheme } from "@x402/xrpl/exact/facilitator";
 const facilitator = new x402Facilitator().register("xrpl:*", new ExactXrplScheme());
 ```
 
-Verification enforces the spec's checks: envelope consistency, offline signature validation, signer-to-account authorization (the embedded `SigningPubKey` must be the account's master key pair, unless disabled, or its configured regular key), destination and amount matching, NetworkID binding, per-method sequencing (current account `Sequence`, or ticket availability), `LastLedgerSequence` expiry policy, invoice binding via `InvoiceID`, fee caps, safety rejections (`Delegate`, `Memos`, `Paths`, `DeliverMin`, partial payments, multisigned blobs), and an XRPL simulation. Settlement re-runs verification, submits the signed blob, and succeeds only on a validated `tesSUCCESS` result.
+Verification enforces the spec's checks: envelope consistency, offline signature validation, signer-to-account authorization (the embedded `SigningPubKey` must be the account's master key pair, unless disabled, or its configured regular key), destination and amount matching, NetworkID binding, per-method sequencing (current account `Sequence`, or ticket availability), `LastLedgerSequence` expiry policy, invoice binding via `InvoiceID` (and `payload.invoiceId` when present), the negotiated `SourceTag` when `extra.sourceTag` is set, fee caps, safety rejections (`Delegate`, `Memos`, `Paths`, `DeliverMin`, partial payments, multisigned blobs), and an XRPL simulation. Settlement re-runs verification, submits the signed blob, and succeeds only on a validated `tesSUCCESS` result.
 
 ## Duplicate Settlement Protection
 

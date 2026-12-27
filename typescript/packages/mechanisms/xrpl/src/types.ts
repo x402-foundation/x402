@@ -36,10 +36,10 @@ export type ExactXrplPayload = {
  */
 export type XrplPaymentRequirementsExtra = {
   /**
-   * Always false: the payer pays the XRPL transaction fee embedded in the
+   * False or omitted: the payer pays the XRPL transaction fee embedded in the
    * signed transaction, so facilitator fee sponsorship is not supported.
    */
-  areFeesSponsored: boolean;
+  areFeesSponsored?: boolean;
   /**
    * Selects how the signed transaction is sequenced. Defaults to "sequence".
    */
@@ -53,7 +53,8 @@ export type XrplPaymentRequirementsExtra = {
    */
   destinationTag?: number;
   /**
-   * Optional source tag the signed transaction must carry.
+   * Optional facilitator attribution tag selected by the resource server. The
+   * signed transaction must carry it as SourceTag.
    */
   sourceTag?: number;
   /**

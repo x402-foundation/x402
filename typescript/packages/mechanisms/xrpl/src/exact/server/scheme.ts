@@ -123,6 +123,12 @@ export class ExactXrplScheme implements SchemeNetworkServer {
         "XRPL exact payments require extra.destinationTag to be a 32-bit unsigned integer",
       );
     }
+    const sourceTag = paymentRequirements.extra?.sourceTag;
+    if (sourceTag !== undefined && !isValidDestinationTag(sourceTag)) {
+      throw new Error(
+        "XRPL exact payments require extra.sourceTag to be a 32-bit unsigned integer",
+      );
+    }
 
     return Promise.resolve({
       ...paymentRequirements,
