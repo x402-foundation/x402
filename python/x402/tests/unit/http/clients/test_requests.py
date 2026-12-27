@@ -455,6 +455,228 @@ class TestX402HTTPAdapter:
         assert len(mock_client.create_calls) == 2
         assert call_count[0] == 3
 
+    def test_recovery_closes_non_402_paid_response(self) -> None:
+        """A non-402 paid response is closed before the recovery retry."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(
+            success=False, error_reason="failed", transaction="0x0", network="eip155:8453"
+        )
+        paid_raw = _TrackingRaw(5)
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        paid_500 = _response(
+            500,
+            {"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            paid_raw,
+        )
+        recovered = _response(200, {}, io.BytesIO(b"{}"))
+
+        adapter = x402HTTPAdapter(MockRecoveringClientSync())
+        mock_request = _adapter_request()
+
+        def mock_send(req, **kwargs):
+            if req.headers.get(x402HTTPAdapter.RECOVERY_HEADER) == "1":
+                return recovered
+            if req.headers.get(x402HTTPAdapter.RETRY_HEADER) == "1":
+                return paid_500
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            response = adapter.send(mock_request)
+
+        assert response.status_code == 200
+        assert paid_raw.closed
+
+    def test_payment_response_hook_error_closes_paid_stream(self) -> None:
+        """A raising payment-response hook closes the paid response stream."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_raw = _TrackingRaw(5)
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        paid = _response(
+            200,
+            {"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            paid_raw,
+        )
+
+        class RaisingClient(MockX402ClientSync):
+            def handle_payment_response(self, ctx):
+                raise RuntimeError("hook boom")
+
+        adapter = x402HTTPAdapter(RaisingClient())
+        mock_request = _adapter_request()
+
+        def mock_send(req, **kwargs):
+            if req.headers.get(x402HTTPAdapter.RETRY_HEADER) == "1":
+                return paid
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            with pytest.raises(PaymentError, match="hook boom"):
+                adapter.send(mock_request)
+        assert paid_raw.closed
+
+    def test_recovery_payment_response_hook_error_closes_recovery_stream(self) -> None:
+        """A raising hook on the recovery retry closes the recovery stream."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(
+            success=False, error_reason="failed", transaction="0x0", network="eip155:8453"
+        )
+        recovery_raw = _TrackingRaw(5)
+        calls = {"n": 0}
+
+        class RecoverThenRaise(MockX402ClientSync):
+            def handle_payment_response(self, ctx):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return RecoveredResponseResult()
+                raise RuntimeError("hook boom")
+
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        paid_402 = _response(
+            402,
+            {"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            io.BytesIO(b"{}"),
+        )
+        recovery = _response(
+            200,
+            {
+                "PAYMENT-RESPONSE": encode_payment_response_header(
+                    SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+                )
+            },
+            recovery_raw,
+        )
+
+        adapter = x402HTTPAdapter(RecoverThenRaise())
+        mock_request = _adapter_request()
+
+        def mock_send(req, **kwargs):
+            if req.headers.get(x402HTTPAdapter.RECOVERY_HEADER) == "1":
+                return recovery
+            if req.headers.get(x402HTTPAdapter.RETRY_HEADER) == "1":
+                return paid_402
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            with pytest.raises(PaymentError, match="hook boom"):
+                adapter.send(mock_request)
+        assert recovery_raw.closed
+
+    def test_payment_response_hook_error_preserved_if_close_raises(self) -> None:
+        """A close error must not replace the original payment-response hook error."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_raw = _RaisingCloseRaw(5)
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        paid = _response(
+            200,
+            {"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            paid_raw,
+        )
+
+        class RaisingClient(MockX402ClientSync):
+            def handle_payment_response(self, ctx):
+                raise RuntimeError("hook boom")
+
+        adapter = x402HTTPAdapter(RaisingClient())
+        mock_request = _adapter_request()
+
+        def mock_send(req, **kwargs):
+            if req.headers.get(x402HTTPAdapter.RETRY_HEADER) == "1":
+                return paid
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            with pytest.raises(PaymentError, match="hook boom"):
+                adapter.send(mock_request)
+        assert paid_raw.closed
+
+    def test_recovery_payment_response_hook_error_preserved_if_close_raises(self) -> None:
+        """A recovery close error must not replace the original hook error."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(
+            success=False, error_reason="failed", transaction="0x0", network="eip155:8453"
+        )
+        recovery_raw = _RaisingCloseRaw(5)
+        calls = {"n": 0}
+
+        class RecoverThenRaise(MockX402ClientSync):
+            def handle_payment_response(self, ctx):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return RecoveredResponseResult()
+                raise RuntimeError("hook boom")
+
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        paid_402 = _response(
+            402,
+            {"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            io.BytesIO(b"{}"),
+        )
+        recovery = _response(
+            200,
+            {
+                "PAYMENT-RESPONSE": encode_payment_response_header(
+                    SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+                )
+            },
+            recovery_raw,
+        )
+
+        adapter = x402HTTPAdapter(RecoverThenRaise())
+        mock_request = _adapter_request()
+
+        def mock_send(req, **kwargs):
+            if req.headers.get(x402HTTPAdapter.RECOVERY_HEADER) == "1":
+                return recovery
+            if req.headers.get(x402HTTPAdapter.RETRY_HEADER) == "1":
+                return paid_402
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            with pytest.raises(PaymentError, match="hook boom"):
+                adapter.send(mock_request)
+        assert recovery_raw.closed
+
+    def test_successful_payment_leaves_response_stream_open(self) -> None:
+        """A successful paid response stays open so the caller can read it."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        settle = SettleResponse(success=True, transaction="0xabc", network="eip155:8453")
+        paid_raw = _TrackingRaw(5)
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        paid = _response(
+            200,
+            {"PAYMENT-RESPONSE": encode_payment_response_header(settle)},
+            paid_raw,
+        )
+
+        adapter = x402HTTPAdapter(MockX402ClientSync())
+        mock_request = _adapter_request()
+
+        def mock_send(req, **kwargs):
+            if req.headers.get(x402HTTPAdapter.RETRY_HEADER) == "1":
+                return paid
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            response = adapter.send(mock_request, stream=True)
+
+        assert paid_raw.closed is False
+        assert response.content == b"\x00" * 5
+        response.close()
+
     def test_rejects_oversized_initial_402(self) -> None:
         raw = _TrackingRaw(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1)
         response_402 = requests.Response()
@@ -630,6 +852,25 @@ class TestX402HTTPAdapter:
         assert raw.closed
 
 
+def _adapter_request() -> MagicMock:
+    mock_request = MagicMock(spec=requests.PreparedRequest)
+    mock_request.headers = {}
+    mock_request.url = "https://api.example.com/data"
+    mock_retry_request = MagicMock(spec=requests.PreparedRequest)
+    mock_retry_request.headers = {}
+    mock_request.copy.return_value = mock_retry_request
+    return mock_request
+
+
+def _response(status_code: int, headers: dict[str, str], raw: object) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    response.headers = headers
+    response.raw = raw
+    response.url = "https://api.example.com/data"
+    return response
+
+
 class _TrackingRaw:
     def __init__(self, nbytes: int) -> None:
         self.closed = False
@@ -644,11 +885,24 @@ class _TrackingRaw:
         self._remaining -= n
         return b"\x00" * n
 
+    def stream(self, amt: int = 65536, decode_content: bool = True):
+        while True:
+            chunk = self.read(amt, decode_content=decode_content)
+            if not chunk:
+                break
+            yield chunk
+
     def close(self) -> None:
         self.closed = True
 
     def release_conn(self) -> None:
         self.closed = True
+
+
+class _RaisingCloseRaw(_TrackingRaw):
+    def close(self) -> None:
+        self.closed = True
+        raise RuntimeError("close boom")
 
 
 # =============================================================================

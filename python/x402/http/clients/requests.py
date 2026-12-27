@@ -6,6 +6,7 @@ Provides HTTPAdapter and convenience functions for sync requests.Session.
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 try:
@@ -17,6 +18,8 @@ except ImportError as e:
     ) from e
 
 from ..utils import ResponseBodyTooLargeError, read_limited_body
+
+logger = logging.getLogger("x402")
 
 if TYPE_CHECKING:
     from ...client import x402ClientConfig, x402ClientSync
@@ -33,6 +36,13 @@ class PaymentAlreadyAttemptedError(PaymentError):
     """Raised when payment has already been attempted."""
 
     pass
+
+
+def _close_on_error(response: requests.Response) -> None:
+    try:
+        response.close()
+    except Exception as err:
+        logger.debug("Failed to close requests response: %s", err)
 
 
 # ============================================================================
@@ -196,34 +206,42 @@ class x402HTTPAdapter(HTTPAdapter):
             # Retry request with payment
             paid_response = super().send(paid_request, **send_kwargs)
 
-            process_result = self._http_client.process_payment_result(
-                payment_payload,
-                paid_response.headers.get,
-                paid_response.status_code,
-            )
+            try:
+                process_result = self._http_client.process_payment_result(
+                    payment_payload,
+                    paid_response.headers.get,
+                    paid_response.status_code,
+                )
 
-            if process_result.recovered:
-                if paid_response.status_code == 402:
+                if process_result.recovered:
                     try:
-                        _read_capped_body(paid_response)
+                        if paid_response.status_code == 402:
+                            _read_capped_body(paid_response)
                     finally:
                         paid_response.close()
-                # Retry once with a fresh payload after recovery
-                fresh_payload = self._client.create_payment_payload(payment_required)
-                fresh_headers = self._http_client.encode_payment_signature_header(fresh_payload)
-                recovery_request = request.copy()
-                recovery_request.headers.update(fresh_headers)
-                recovery_request.headers[self.RECOVERY_HEADER] = "1"
-                recovery_response = super().send(recovery_request, **send_kwargs)
-                # Fire hooks on retry response — no further recovery
-                self._http_client.process_payment_result(
-                    fresh_payload,
-                    recovery_response.headers.get,
-                    recovery_response.status_code,
-                )
-                return _cap_returned_payment_required(recovery_response)
+                    # Retry once with a fresh payload after recovery
+                    fresh_payload = self._client.create_payment_payload(payment_required)
+                    fresh_headers = self._http_client.encode_payment_signature_header(fresh_payload)
+                    recovery_request = request.copy()
+                    recovery_request.headers.update(fresh_headers)
+                    recovery_request.headers[self.RECOVERY_HEADER] = "1"
+                    recovery_response = super().send(recovery_request, **send_kwargs)
+                    try:
+                        # Fire hooks on retry response — no further recovery
+                        self._http_client.process_payment_result(
+                            fresh_payload,
+                            recovery_response.headers.get,
+                            recovery_response.status_code,
+                        )
+                        return _cap_returned_payment_required(recovery_response)
+                    except BaseException:
+                        _close_on_error(recovery_response)
+                        raise
 
-            return _cap_returned_payment_required(paid_response)
+                return _cap_returned_payment_required(paid_response)
+            except BaseException:
+                _close_on_error(paid_response)
+                raise
 
         except PaymentError:
             raise
