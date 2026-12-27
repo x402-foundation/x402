@@ -1,0 +1,1 @@
+Fixed `convert_to_token_amount` returning `"-"` for a negative amount smaller than one atomic unit and `"-0500000"` for `"-0.5"`; negative amounts now truncate toward zero to `"0"` and otherwise keep a canonical sign.

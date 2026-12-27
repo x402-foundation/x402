@@ -7,7 +7,7 @@ from x402.schemas import (
     parse_payment_payload,
     parse_payment_required,
 )
-from x402.schemas.helpers import resolve_percent_amount
+from x402.schemas.helpers import convert_to_token_amount, resolve_percent_amount
 
 NON_OBJECT_JSON = ["[]", '"s"', "1", "null", "true", "false"]
 
@@ -59,3 +59,17 @@ class TestResolvePercentAmount:
     @pytest.mark.parametrize("raw", ["1000", "$0.05", "-5%", "10.555%", "abc%", "10"])
     def test_returns_none_for_anything_but_a_percent_with_at_most_two_decimals(self, raw):
         assert resolve_percent_amount(raw, 1000) is None
+
+
+class TestConvertToTokenAmount:
+    @pytest.mark.parametrize(
+        ("amount", "decimals", "expected"),
+        [
+            ("-1.5", 6, "-1500000"),
+            ("-0.5", 6, "-500000"),
+            ("-0.0000001", 6, "0"),
+            ("-0", 6, "0"),
+        ],
+    )
+    def test_negative_amounts_keep_a_canonical_sign(self, amount, decimals, expected):
+        assert convert_to_token_amount(amount, decimals) == expected

@@ -158,7 +158,8 @@ func ConvertToTokenAmount(decimalAmount string, decimals int) (string, error) {
 	if !tokenAmountPattern.MatchString(decimalAmount) {
 		return "", fmt.Errorf("invalid amount: %s", decimalAmount)
 	}
-	intPart, decPart, found := strings.Cut(decimalAmount, ".")
+	negative := strings.HasPrefix(decimalAmount, "-")
+	intPart, decPart, found := strings.Cut(strings.TrimPrefix(decimalAmount, "-"), ".")
 	if !found {
 		decPart = ""
 	}
@@ -166,9 +167,12 @@ func ConvertToTokenAmount(decimalAmount string, decimals int) (string, error) {
 	if len(paddedDec) > decimals {
 		paddedDec = paddedDec[:decimals]
 	}
-	tokenAmount := strings.TrimLeft(intPart+paddedDec, "0")
-	if tokenAmount == "" {
-		tokenAmount = "0"
+	magnitude := strings.TrimLeft(intPart+paddedDec, "0")
+	if magnitude == "" {
+		return "0", nil
 	}
-	return tokenAmount, nil
+	if negative {
+		return "-" + magnitude, nil
+	}
+	return magnitude, nil
 }

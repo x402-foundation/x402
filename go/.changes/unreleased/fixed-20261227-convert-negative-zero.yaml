@@ -1,0 +1,3 @@
+kind: fixed
+body: '`ConvertToTokenAmount` no longer returns `"-"` for a negative amount smaller than one atomic unit or `"-0500000"` for `"-0.5"`; negative amounts truncate toward zero to `"0"` and otherwise keep a canonical sign.'
+time: 2026-12-27T03:30:00Z
