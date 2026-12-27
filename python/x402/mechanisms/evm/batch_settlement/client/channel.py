@@ -129,7 +129,7 @@ def update_channel_from_settle(
     charged_amount = 0
     if "charged_amount" in server:
         raw_charged = server["charged_amount"]
-        if not _NON_NEGATIVE_INT.match(raw_charged):
+        if not _NON_NEGATIVE_INT.fullmatch(raw_charged):
             raise ValueError("invalid chargedAmount: not a non-negative integer")
         charged_amount = int(raw_charged)
     request_amount = int(local["request_amount"])
@@ -148,7 +148,7 @@ def update_channel_from_settle(
     if "charged_cumulative_amount" in server:
         raw_cumulative = server["charged_cumulative_amount"]
         if (
-            not _NON_NEGATIVE_INT.match(raw_cumulative)
+            not _NON_NEGATIVE_INT.fullmatch(raw_cumulative)
             or int(raw_cumulative) != next_charged_cumulative
         ):
             return

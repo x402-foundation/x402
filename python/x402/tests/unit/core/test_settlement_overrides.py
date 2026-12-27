@@ -105,6 +105,11 @@ class TestDollarFormat:
         with pytest.raises(ValueError, match="asset decimals are unknown"):
             x402HTTPServerBase.resolve_settlement_override_amount("$1.00", reqs)
 
+    def test_rejects_trailing_newline(self):
+        reqs = _dollar_requirements()
+        with pytest.raises(ValueError, match="invalid literal"):
+            x402HTTPServerBase.resolve_settlement_override_amount("$1.00\n", reqs, 6)
+
 
 class TestAuthorizedMaximumEnforcement:
     def test_throws_when_raw_atomic_unit_override_exceeds_requirements_amount(self):

@@ -204,7 +204,7 @@ def normalize_strategy_deposit_amount(value: str | int | bool) -> str:
         if value <= 0:
             raise ValueError("deposit_strategy must return a positive integer deposit amount")
         return str(value)
-    if isinstance(value, str) and _DIGITS.match(value) and int(value) > 0:
+    if isinstance(value, str) and _DIGITS.fullmatch(value) and int(value) > 0:
         return str(int(value))
     raise ValueError("deposit_strategy must return a positive integer deposit amount")
 

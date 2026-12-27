@@ -168,6 +168,10 @@ class TestNormalizeStrategyDepositAmount:
     def test_digit_string(self):
         assert normalize_strategy_deposit_amount("250") == "250"
 
+    def test_trailing_newline_rejected(self):
+        with pytest.raises(ValueError):
+            normalize_strategy_deposit_amount("250\n")
+
     @pytest.mark.parametrize("value", [0, -1, "0", "-1", "abc", "", True, False, "  100  "])
     def test_rejects_invalid(self, value):
         with pytest.raises(ValueError):

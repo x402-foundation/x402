@@ -106,6 +106,10 @@ class TestNormalizeRefundAmount:
         with pytest.raises(ValueError):
             _normalize_refund_amount("1.5")
 
+    def test_trailing_newline_rejected(self):
+        with pytest.raises(ValueError):
+            _normalize_refund_amount("100\n")
+
 
 class TestRefundResponseHeader:
     def test_header_case_insensitive(self):

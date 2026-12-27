@@ -56,6 +56,6 @@ class TestResolvePercentAmount:
         assert resolve_percent_amount("33.33%", 3000) == 999
         assert resolve_percent_amount("10.5%", 1000) == 105
 
-    @pytest.mark.parametrize("raw", ["1000", "$0.05", "-5%", "10.555%", "abc%", "10"])
+    @pytest.mark.parametrize("raw", ["1000", "$0.05", "-5%", "10.555%", "abc%", "10", "10%\n"])
     def test_returns_none_for_anything_but_a_percent_with_at_most_two_decimals(self, raw):
         assert resolve_percent_amount(raw, 1000) is None

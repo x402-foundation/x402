@@ -276,7 +276,7 @@ _AMOUNT_RE = re.compile(r"^\d+$")
 def _normalize_refund_amount(amount: str | None) -> str | None:
     if amount is None:
         return None
-    if not _AMOUNT_RE.match(amount) or amount == "0":
+    if not _AMOUNT_RE.fullmatch(amount) or amount == "0":
         raise ValueError(f'Invalid refund amount "{amount}": must be a positive integer string')
     return amount
 

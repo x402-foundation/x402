@@ -159,6 +159,10 @@ class TestParseEncode:
         with pytest.raises(ValueError, match="not valid base64"):
             parse_siwx_header("not-valid-base64!@#")
 
+    def test_base64_with_trailing_newline(self):
+        with pytest.raises(ValueError, match="not valid base64"):
+            parse_siwx_header(encode_siwx_header(_valid_payload()) + "\n")
+
     def test_invalid_json(self):
         import base64
 
