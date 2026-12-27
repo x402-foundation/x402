@@ -248,6 +248,11 @@ func (s *BatchSvmScheme) EnhancePaymentRequirements(
 		if err != nil {
 			return requirements, err
 		}
+		if amount == "0" && strings.ContainsAny(requirements.Amount, "123456789") {
+			return requirements, fmt.Errorf(
+				"amount %s is below the smallest unit of %s", requirements.Amount, asset.Symbol,
+			)
+		}
 		requirements.Amount = amount
 	}
 	minDeposit, err := s.ResolveMinDepositHint(requirements)

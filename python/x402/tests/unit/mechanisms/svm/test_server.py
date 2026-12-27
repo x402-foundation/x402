@@ -228,6 +228,16 @@ class TestEnhancePaymentRequirements:
                 requirements, self._supported_kind(), []
             )
 
+    def test_rejects_positive_amount_below_one_atomic_unit(self):
+        """Should reject a positive amount that converts to zero."""
+        requirements = self._requirements({})
+        requirements.amount = "0.0000001"
+
+        with pytest.raises(ValueError, match="below the smallest unit"):
+            ExactSvmServerScheme().enhance_payment_requirements(
+                requirements, self._supported_kind(), []
+            )
+
     def test_should_preserve_existing_extra_fields(self):
         """Should preserve existing extra fields."""
         server = ExactSvmServerScheme()

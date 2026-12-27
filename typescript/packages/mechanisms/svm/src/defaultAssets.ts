@@ -158,7 +158,8 @@ export const findDefaultAsset: FindDefaultAsset<SvmDefaultAsset> = (asset, netwo
  *
  * @param requirements - Requirements carrying the amount, asset and network
  * @returns The amount in atomic units
- * @throws If the amount is dotted and the asset is not a known default
+ * @throws If the amount is dotted and the asset is not a known default, or if a positive amount
+ * is below one atomic unit
  */
 export function toAtomicAmount(
   requirements: Pick<PaymentRequirements, "amount" | "asset" | "network">,
@@ -173,5 +174,9 @@ export function toAtomicAmount(
       `Token ${asset} is not a registered asset for network ${network}; provide amount in atomic units`,
     );
   }
-  return convertToTokenAmount(amount, defaultAsset.decimals);
+  const atomic = convertToTokenAmount(amount, defaultAsset.decimals);
+  if (atomic === "0" && /[1-9]/.test(amount)) {
+    throw new Error(`Amount ${amount} is below the smallest unit of ${defaultAsset.symbol}`);
+  }
+  return atomic;
 }
