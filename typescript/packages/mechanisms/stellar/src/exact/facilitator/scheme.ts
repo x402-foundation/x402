@@ -247,8 +247,11 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       if (pendingKey && requirements.network === payload.accepted.network) {
         const cached = await this.pendingStore.get(pendingKey);
         if (cached) {
-          // Delete first so a concurrent retry misses here instead of also reconciling.
-          await this.pendingStore.delete(pendingKey);
+          // The record closes the re-broadcast: a retry reconciles this hash instead of
+          // sending a second transaction. It stays in the store until the reconcile reaches
+          // a verdict. Two concurrent settles for the same payload can both reconcile the
+          // same transaction and both answer success; making that idempotent is the
+          // caller's job, not this mechanism's.
           return await this.reconcilePendingSettlement(pendingKey, cached, payload, requirements);
         }
       }
@@ -788,6 +791,12 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     );
 
     if (confirmResult.status === "failed") {
+      try {
+        await this.pendingStore.delete(key);
+      } catch {
+        // Best-effort cleanup; the terminal failure below is correct regardless and must
+        // not be masked by a storage hiccup. A stale entry merely lingers until TTL expiry.
+      }
       return {
         success: false,
         network,
@@ -798,7 +807,14 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     }
 
     if (confirmResult.status === "pending") {
-      return await this.recordPendingOrTerminal(key, cachedTxHash, payer, network);
+      // Nothing to do: the record already names this hash, so it is left as it is.
+      return {
+        success: false,
+        network,
+        transaction: cachedTxHash,
+        errorReason: ErrSettlementPending,
+        payer,
+      };
     }
 
     try {
@@ -823,11 +839,11 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @param server - Soroban RPC server
    * @param txHash - Transaction hash to poll for
    * @param maxPollAttempts - Maximum number of polling attempts (default: 15)
-   * @param expirationLedger - Ledger after which the payload's auth entry can no longer be
-   *   accepted; a NOT_FOUND past it is final
+   * @param expirationLedger - Ledger at which the payload's auth entry expires; a NOT_FOUND
+   *   at or past it is final
    * @param delayMs - Delay between attempts in milliseconds (default: 1000)
    * @returns Confirmation status: "success", "failed" when the ledger reports FAILED or the
-   *   transaction can no longer be included, or "pending" when the poll budget ran out
+   *   transaction can no longer succeed, or "pending" when the poll budget ran out
    */
   private async pollForTransaction(
     server: rpc.Server,
@@ -847,9 +863,12 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
         } else if (
           expirationLedger !== undefined &&
           txResult.latestLedger !== undefined &&
-          txResult.latestLedger > expirationLedger
+          txResult.latestLedger >= expirationLedger
         ) {
-          // NOT_FOUND past the auth entry's expiration: the transaction can never be included.
+          // NOT_FOUND at the auth entry's expiration ledger: a closed ledger rejects
+          // `ledger_seq > live_until_ledger`, so the earliest inclusion is exp + 1 and the
+          // auth entry is dead. The transaction can never succeed; at best it lands and is
+          // recorded as FAILED.
           return { status: "failed" };
         }
 

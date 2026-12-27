@@ -335,7 +335,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         pendingSettlementStore: store,
       });
       vi.spyOn(
-        scheme as unknown as { _verify: typeof scheme.verify },
+        scheme as unknown as { _verify: () => Promise<unknown> },
         "_verify",
       ).mockImplementation(async () => mockVerifySuccess());
 
@@ -372,7 +372,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       } as Api.SendTransactionResponse);
       vi.mocked(mockServer.getTransaction).mockResolvedValue({
         status: "NOT_FOUND",
-        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER,
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER - 1,
       } as Api.GetTransactionResponse);
 
       const result = await facilitator.settle(validPayload, {
@@ -381,6 +381,43 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       });
 
       expect(result.errorReason).toBe("settlement_pending");
+    });
+
+    it("should fail once the latest ledger reaches the auth entry's expiration ledger", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: () => Promise<unknown> },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      vi.mocked(mockServer.sendTransaction).mockResolvedValue({
+        status: "PENDING",
+        hash: "test-tx-hash-123",
+      } as Api.SendTransactionResponse);
+      // On a closed ledger the host rejects `ledger_seq > live_until_ledger`, so at the
+      // expiration ledger itself the earliest inclusion is exp + 1 and the auth is dead.
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "NOT_FOUND",
+        latestLedger: MOCK_AUTH_EXPIRATION_LEDGER,
+      } as Api.GetTransactionResponse);
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 5,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "settle_exact_stellar_transaction_failed",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+        transaction: "test-tx-hash-123",
+      });
+      expect(mockServer.getTransaction).toHaveBeenCalledTimes(1);
+      expect(store.entriesSnapshot()).toEqual({});
     });
 
     it("should handle unexpected errors during account fetch", async () => {
@@ -614,7 +651,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         pendingSettlementStore: store,
       });
       vi.spyOn(
-        scheme as unknown as { _verify: typeof scheme.verify },
+        scheme as unknown as { _verify: () => Promise<unknown> },
         "_verify",
       ).mockImplementation(async () => mockVerifySuccess());
 
@@ -646,7 +683,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         pendingSettlementStore: store,
       });
       vi.spyOn(
-        scheme as unknown as { _verify: typeof scheme.verify },
+        scheme as unknown as { _verify: () => Promise<unknown> },
         "_verify",
       ).mockImplementation(async () => mockVerifySuccess());
 
@@ -692,7 +729,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
         pendingSettlementStore: store,
       });
       vi.spyOn(
-        scheme as unknown as { _verify: typeof scheme.verify },
+        scheme as unknown as { _verify: () => Promise<unknown> },
         "_verify",
       ).mockImplementation(async () => mockVerifySuccess());
 
@@ -718,6 +755,106 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       });
       expect(mockServer.getTransaction).toHaveBeenCalledTimes(2);
       expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should let two concurrent settles reconcile the same record without broadcasting again", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: () => Promise<unknown> },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+
+      vi.mocked(mockServer.getTransaction).mockResolvedValue({
+        status: "SUCCESS",
+      } as Api.GetTransactionResponse);
+
+      // Start the second settle while the first is already polling the cached hash, so it
+      // runs against a record that is still in the store.
+      const firstSettle = scheme.settle(validPayload, validRequirements);
+      await vi.waitFor(() => {
+        expect(mockServer.getTransaction).toHaveBeenCalled();
+      });
+      const secondSettle = scheme.settle(validPayload, validRequirements);
+      const [first, second] = await Promise.all([firstSettle, secondSettle]);
+
+      expect(first).toEqual({
+        success: true,
+        transaction: "first-tx-hash",
+        payer: CLIENT_PUBLIC,
+        network: STELLAR_TESTNET_CAIP2,
+      });
+      expect(second).toEqual(first);
+      // Neither concurrent call fell through to a second broadcast or verification.
+      expect(mockServer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should delete the record once a reconciled settle is terminally failed", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: () => Promise<unknown> },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      expect(Object.values(store.entriesSnapshot())).toEqual(["first-tx-hash"]);
+
+      // The record must stay in the store until the reconcile reaches a verdict.
+      let recordDuringPoll: string[] | undefined;
+      vi.mocked(mockServer.getTransaction).mockImplementation(async () => {
+        recordDuringPoll = Object.values(store.entriesSnapshot());
+        return {
+          status: "NOT_FOUND",
+          latestLedger: MOCK_AUTH_EXPIRATION_LEDGER + 1,
+        } as Api.GetTransactionResponse;
+      });
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 5,
+      });
+
+      expect(recordDuringPoll).toEqual(["first-tx-hash"]);
+      expect(result.errorReason).toBe("settle_exact_stellar_transaction_failed");
+      expect(store.entriesSnapshot()).toEqual({});
+    });
+
+    it("should leave the record untouched when a reconciled settle stays pending", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: () => Promise<unknown> },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      const setSpy = vi.spyOn(store, "set");
+      const deleteSpy = vi.spyOn(store, "delete");
+      const valueAfterSeed = store.entriesSnapshot();
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result.errorReason).toBe("settlement_pending");
+      expect(result.transaction).toBe("first-tx-hash");
+      // The record survives a pending reconcile, and it is not written again.
+      expect(store.entriesSnapshot()).toEqual(valueAfterSeed);
+      expect(setSpy).not.toHaveBeenCalled();
+      expect(deleteSpy).not.toHaveBeenCalled();
     });
 
     it("should verify and broadcast normally when no pending record exists", async () => {
