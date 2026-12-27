@@ -79,7 +79,7 @@ const signer = toFacilitatorAvmSigner(process.env.AVM_PRIVATE_KEY!, {
 });
 ```
 
-See [facilitator example](../../examples/typescript/facilitator/) for a full implementation.
+See [facilitator example](../../../../examples/typescript/facilitator/) for a full implementation.
 
 ## Environment Variables
 
@@ -203,7 +203,7 @@ The facilitator returns machine-readable error codes in `invalidReason` (verify)
 
 **Settle errors:** `invalid_exact_avm_settlement_failed`, `invalid_exact_avm_confirmation_failed`
 
-See the [AVM exact scheme spec](../../../specs/schemes/exact/scheme_exact_algo.md) for detailed descriptions.
+See the [AVM exact scheme spec](../../../../specs/schemes/exact/scheme_exact_algo.md) for detailed descriptions.
 
 ## Development
 

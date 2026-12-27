@@ -3,7 +3,7 @@
 > **Integration-test contracts only. Not audited. Do not use in production.**
 >
 > **Neither contract is representative of a real executor.** The spec
-> ([`scheme_exact_hedera.md`](../../../../../../specs/schemes/exact/scheme_exact_hedera.md)) defines no
+> ([`scheme_exact_hedera.md`](../../../../../../../specs/schemes/exact/scheme_exact_hedera.md)) defines no
 > canonical executor, and these are not references or templates. A real executor authenticates its
 > caller's authorization and binds it to the transfer, and has policy, limits and a threat model of
 > its own. These exist only to exercise the **facilitator** against a real network, and each one omits

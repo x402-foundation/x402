@@ -7,7 +7,6 @@ Guide for proposing and documenting new x402 specifications.
 - [Overview](#overview)
 - [Specification Types](#specification-types)
 - [Proposing a New Spec](#proposing-a-new-spec)
-- [Spec Review Process](#spec-review-process)
 - [Templates](#templates)
 
 ## Overview

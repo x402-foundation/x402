@@ -11,7 +11,7 @@ Because these tokens lack native gasless approvals:
 
   - Fund the Client’s wallet with enough native gas token **if the Client lacks sufficient funds**.
   - Broadcast the Client’s signed approval transaction.
-  - Immediately perform settlement via [`x402Permit2Proxy`](../schemes/exact/scheme_exact_evm.md#reference-implementation-x402permit2proxy) after the approval confirms.
+  - Immediately perform settlement via [`x402Permit2Proxy`](../schemes/exact/scheme_exact_evm.md#reference-implementation-x402exactpermit2proxy) after the approval confirms.
 
 This flow must be executed using an **atomic batch transaction** to mitigate the risk of malicious actors front-running the transaction and intercepting funds between the Facilitator funding step and the final settlement operation.
 

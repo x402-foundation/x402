@@ -410,9 +410,9 @@ For multiple networks, use `RPCByChainID` instead of a single `RPCURL`. If an ad
 
 ## Examples
 
-- [Client example](../../../../../examples/go/clients/batch-settlement)
-- [Server example](../../../../../examples/go/servers/batch-settlement)
-- [Facilitator example](../../../../../examples/go/facilitator/batch-settlement)
+- [Client example](../../../../examples/go/clients/batch-settlement)
+- [Server example](../../../../examples/go/servers/batch-settlement)
+- [Facilitator example](../../../../examples/go/facilitator/batch-settlement)
 
 ## See Also
 

@@ -1,6 +1,6 @@
 # EIP-2612 gas sponsoring extension
 
-Part of [`@x402/extensions`](../README.md). **Import from the package root:** `import { ... } from "@x402/extensions"` (this module is not a separate npm export subpath).
+Part of [`@x402/extensions`](../../README.md). **Import from the package root:** `import { ... } from "@x402/extensions"` (this module is not a separate npm export subpath).
 
 For **Permit2** payments on tokens that implement [EIP-2612](https://eips.ethereum.org/EIPS/eip-2612), the payer can sign a gasless off-chain `permit`. The facilitator then settles via the proxy’s **`settleWithPermit`**, which applies that approval and the Permit2 transfer in one on-chain transaction (payer pays no gas for the approval).
 
@@ -9,7 +9,7 @@ For tokens **without** EIP-2612, use [ERC-20 approval gas sponsoring](../erc20-a
 ## End-to-end flow
 
 1. **Resource server** advertises `eip2612GasSponsoring` in `PaymentRequired.extensions` (and uses `assetTransferMethod: "permit2"` with a token that exposes EIP-2612 `name` / `version` in `accepts[].extra`).
-2. **Client** builds the normal Permit2 payment payload. If allowance to canonical Permit2 is insufficient, **`ExactEvmScheme`** (and **`UptoEvmScheme`** for the upto scheme) automatically attach `paymentPayload.extensions.eip2612GasSponsoring` with the signed permit when the 402 response included the server extension and the signer exposes `readContract` (see [`scheme.ts`](../../../mechanisms/evm/src/exact/client/scheme.ts) and [`extensions.ts`](../../../mechanisms/evm/src/shared/extensions.ts)).
+2. **Client** builds the normal Permit2 payment payload. If allowance to canonical Permit2 is insufficient, **`ExactEvmScheme`** (and **`UptoEvmScheme`** for the upto scheme) automatically attach `paymentPayload.extensions.eip2612GasSponsoring` with the signed permit when the 402 response included the server extension and the signer exposes `readContract` (see [`scheme.ts`](../../../mechanisms/evm/src/exact/client/scheme.ts) and [`gasSponsoring.ts`](../../../mechanisms/evm/src/shared/extensions/gasSponsoring.ts)).
 3. **Facilitator** verifies/settles with `@x402/evm`’s exact or upto facilitator: it detects populated EIP-2612 info and calls **`settleWithPermit`** on `x402ExactPermit2Proxy` / the upto proxy (see [`permit2.ts`](../../../mechanisms/evm/src/exact/facilitator/permit2.ts)).
 
 ## Resource server

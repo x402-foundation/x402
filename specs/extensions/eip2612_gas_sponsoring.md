@@ -165,4 +165,4 @@ When the Facilitator receives a payload containing `eip2612GasSponsoring` data, 
 
 ## Settlement Logic
 
-The Settlement is performed by calling the [`x402Permit2Proxy.settleWithPermit`](../schemes/exact/scheme_exact_evm.md#reference-implementation-x402permit2proxy).
+The Settlement is performed by calling the [`x402Permit2Proxy.settleWithPermit`](../schemes/exact/scheme_exact_evm.md#reference-implementation-x402exactpermit2proxy).
