@@ -9,6 +9,12 @@ from unittest.mock import patch
 import pytest
 from eth_account import Account
 from eth_keys.constants import SECPK1_N
+from web3.exceptions import (
+    ContractCustomError,
+    ContractLogicError,
+    ContractPanicError,
+    Web3RPCError,
+)
 
 try:
     from eth_abi import encode as abi_encode
@@ -587,6 +593,49 @@ class TestVerify:
         )
         assert result.is_valid is False
         assert result.invalid_reason == ERR_INVALID_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ContractCustomError("0xdeadbeef"),
+            ContractPanicError("panic", 0x01),
+            ContractLogicError("execution error", data=None),
+            Web3RPCError(
+                "execution error",
+                rpc_response={"error": {"code": 3, "message": "execution error"}},
+            ),
+        ],
+    )
+    def test_deployed_erc1271_web3_revert_is_invalid_signature(self, error):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            is_valid_signature_error=error,
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_INVALID_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
+
+    def test_deployed_erc1271_web3_rpc_non_revert_is_retryable(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=True,
+            code=b"\x01",
+            is_valid_signature_error=Web3RPCError(
+                "header not found",
+                rpc_response={"error": {"code": -32000, "message": "header not found"}},
+            ),
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_FAILED_TO_VERIFY_SIGNATURE
         assert signer.transfer_simulation_calls == 0
 
     def test_deployed_erc1271_empty_return_is_invalid_signature(self):

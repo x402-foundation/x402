@@ -138,12 +138,24 @@ def rpc_read_failure_message(
 
 def is_eip1271_rejection(error: BaseException) -> bool:
     """Whether isValidSignature answered and did not accept."""
+    try:
+        from web3.exceptions import ContractLogicError
+    except ImportError:
+        ContractLogicError = None
+
     current: BaseException | None = error
     for _ in range(8):
         if current is None:
             return False
+        if ContractLogicError is not None and isinstance(current, ContractLogicError):
+            return True
         if getattr(current, "code", None) == 3:
             return True
+        rpc_response = getattr(current, "rpc_response", None) or {}
+        if isinstance(rpc_response, dict):
+            rpc_error = rpc_response.get("error", {})
+            if isinstance(rpc_error, dict) and rpc_error.get("code") == 3:
+                return True
         if isinstance(current, Exception) and is_contract_revert(current):
             return True
         message = str(current).lower()
