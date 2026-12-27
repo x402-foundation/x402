@@ -239,6 +239,22 @@ whatever holds the payer's signing key. Refusing browser origins prevents
 *that server* from receiving an unintended payment; it does not prevent the
 payment from being made elsewhere.
 
+## Unpaid Requests Without Input
+
+A resource server SHOULD answer an unpaid request for a priced resource with
+the 402 and its `PAYMENT-REQUIRED` header even when the request omits input
+the resource requires, and validate that input on the request that carries
+`PAYMENT-SIGNATURE`. Discovery services and validators probe a resource
+without input, and a 400 tells a client neither the price nor which input to
+send, so a resource that answers it is treated as not payable at all.
+
+A server MAY reject input that is present but invalid with a 400 before
+payment, so that a client does not pay for a request that cannot succeed.
+Such a server SHOULD describe the accepted input in the bazaar extension's
+`info.input` (see [Bazaar](../extensions/bazaar.md)), and the examples there
+SHOULD be input the resource accepts: validators replay them, and an example
+the resource rejects produces the same 400.
+
 ## Response Body
 
 Response bodies are a server implementation concern. All x402 protocol information is communicated through headers (`PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE`, `PAYMENT-RESPONSE`). 
