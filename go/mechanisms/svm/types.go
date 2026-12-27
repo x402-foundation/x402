@@ -274,11 +274,8 @@ type FacilitatorSvmSigner interface {
 	// Returns transaction signature or error if send fails
 	SendTransaction(ctx context.Context, tx *solana.Transaction, network string) (solana.Signature, error)
 
-	// ConfirmTransaction waits for transaction confirmation.
-	// Returns an error if confirmation fails or times out. Return a
-	// *TransactionOnchainFailureError when the chain confirmed the transaction
-	// with an execution error; schemes treat that as terminal and any other error
-	// as settlement_pending.
+	// ConfirmTransaction waits for confirmation. Return *TransactionOnchainFailureError
+	// when the chain confirmed an execution error; any other error is settlement_pending.
 	ConfirmTransaction(ctx context.Context, signature solana.Signature, network string) error
 }
 
@@ -396,9 +393,8 @@ type FacilitatorConfirmWithOptions interface {
 	) (*FacilitatorConfirmationStatus, error)
 }
 
-// TransactionOnchainFailureError is a transaction that reached the chain and
-// failed there. Callers treat it as terminal: release any pending-settlement
-// record and report a failure. Any other confirmation error may still land.
+// TransactionOnchainFailureError is a confirmed onchain execution failure.
+// Callers treat it as terminal; any other confirmation error may still land.
 type TransactionOnchainFailureError struct {
 	Message string
 }
