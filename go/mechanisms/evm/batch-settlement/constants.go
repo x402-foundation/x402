@@ -341,6 +341,21 @@ var BatchSettlementGetChannelIdABI = []byte(`[
 	}
 ]`)
 
+// BatchSettlementSettledEventABI is the Settled event emitted by settle().
+var BatchSettlementSettledEventABI = []byte(`[
+	{
+		"type": "event",
+		"name": "Settled",
+		"inputs": [
+			{"name": "receiver", "type": "address", "indexed": true},
+			{"name": "token", "type": "address", "indexed": true},
+			{"name": "sender", "type": "address", "indexed": true},
+			{"name": "amount", "type": "uint128", "indexed": false}
+		],
+		"anonymous": false
+	}
+]`)
+
 // BatchSettlementReceiversABI for reading receivers(receiver, token).
 var BatchSettlementReceiversABI = []byte(`[
 	{

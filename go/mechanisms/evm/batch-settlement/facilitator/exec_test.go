@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/common"
+	goethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -447,6 +449,19 @@ func TestExecuteSettle_InvalidBroadcastHashIsTerminal(t *testing.T) {
 	}
 }
 
+func makeSettledLog(receiver, token, sender common.Address, amount *big.Int) *goethtypes.Log {
+	return &goethtypes.Log{
+		Address: common.HexToAddress(batchsettlement.BatchSettlementAddress),
+		Topics: []common.Hash{
+			crypto.Keccak256Hash([]byte("Settled(address,address,address,uint128)")),
+			common.BytesToHash(common.LeftPadBytes(receiver.Bytes(), 32)),
+			common.BytesToHash(common.LeftPadBytes(token.Bytes(), 32)),
+			common.BytesToHash(common.LeftPadBytes(sender.Bytes(), 32)),
+		},
+		Data: common.LeftPadBytes(amount.Bytes(), 32),
+	}
+}
+
 func TestExecuteSettle_NoTotalSettledAdvanceFailsClosed(t *testing.T) {
 	txHash := "0x" + strings.Repeat("ab", 32)
 	signer := &fakeFacilitatorSigner{
@@ -481,6 +496,45 @@ func TestExecuteSettle_NoTotalSettledAdvanceFailsClosed(t *testing.T) {
 
 func TestExecuteSettle_TotalSettledAdvanceReportsAmount(t *testing.T) {
 	txHash := "0x" + strings.Repeat("ab", 32)
+	receiver := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	token := common.HexToAddress("0x5555555555555555555555555555555555555555")
+	sender := common.HexToAddress("0xfacilitator")
+	signer := &fakeFacilitatorSigner{
+		addresses: []string{"0xfacilitator"},
+		readContract: func(functionName string, _ ...interface{}) (interface{}, error) {
+			if functionName != "receivers" {
+				return nil, nil
+			}
+			return []interface{}{big.NewInt(2500), big.NewInt(0)}, nil
+		},
+		writeContract: func(functionName string, _ ...interface{}) (string, error) {
+			return txHash, nil
+		},
+		waitForReceipt: func(got string) (*evm.TransactionReceipt, error) {
+			return &evm.TransactionReceipt{
+				Status: evm.TxStatusSuccess,
+				TxHash: got,
+				Logs:   []*goethtypes.Log{makeSettledLog(receiver, token, sender, big.NewInt(2500))},
+			}, nil
+		},
+	}
+	payload := &batchsettlement.BatchSettlementSettlePayload{
+		Type:     "settle",
+		Receiver: "0x3333333333333333333333333333333333333333",
+		Token:    "0x5555555555555555555555555555555555555555",
+	}
+
+	resp, err := ExecuteSettle(context.Background(), signer, payload, reqsFor(testNetwork), nil)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !resp.Success || resp.Amount != "2500" {
+		t.Fatalf("got %+v", resp)
+	}
+}
+
+func TestExecuteSettle_ConcurrentSettleWithoutReceiptEventFailsClosed(t *testing.T) {
+	txHash := "0x" + strings.Repeat("ab", 32)
 	reads := 0
 	signer := &fakeFacilitatorSigner{
 		addresses: []string{"0xfacilitator"},
@@ -511,7 +565,7 @@ func TestExecuteSettle_TotalSettledAdvanceReportsAmount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if !resp.Success || resp.Amount != "2500" {
+	if resp.Success || resp.ErrorReason != ErrSettledEventMismatch {
 		t.Fatalf("got %+v", resp)
 	}
 }

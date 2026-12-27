@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strings"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	goethtypes "github.com/ethereum/go-ethereum/core/types"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
@@ -77,27 +80,27 @@ func ExecuteSettle(
 		return nil, x402.NewSettleError(ErrSettleTransactionFailed, "", network, "",
 			fmt.Sprintf("settle transaction failed: %s", err))
 	}
-	if _, err := evm.WaitForSettleReceipt(ctx, signer, txHash, "", network,
-		ErrSettleTransactionFailed, ErrTransactionReverted); err != nil {
+	receipt, err := evm.WaitForSettleReceipt(ctx, signer, txHash, "", network,
+		ErrSettleTransactionFailed, ErrTransactionReverted)
+	if err != nil {
 		return nil, err
 	}
 
-	// Settled event. Re-read receivers and require totalSettled advanced.
-	_, postSettled, postErr := readReceiverSettlementTotals(ctx, signer, receiver, token)
-	if postErr != nil {
-		return &x402.SettleResponse{ //nolint:nilerr // RPC read failure -> error encoded in response
+	amount, found, parseErr := settledAmountFromReceipt(receipt.Logs, receiver, token)
+	if parseErr != nil {
+		return &x402.SettleResponse{ //nolint:nilerr // ABI parse failure -> error encoded in response
 			Success:      false,
-			ErrorReason:  ErrRpcReadFailed,
-			ErrorMessage: postErr.Error(),
+			ErrorReason:  ErrSettledEventMismatch,
+			ErrorMessage: parseErr.Error(),
 			Transaction:  txHash,
 			Network:      network,
 		}, nil
 	}
-	if postSettled.Cmp(totalSettled) <= 0 {
+	if !found || amount.Sign() <= 0 {
 		return &x402.SettleResponse{ //nolint:nilerr // no-op settle -> error encoded in response
 			Success:      false,
 			ErrorReason:  ErrSettledEventMismatch,
-			ErrorMessage: "settle receipt did not advance totalSettled (possible no-op early return)",
+			ErrorMessage: "settle receipt missing Settled event with positive amount (possible no-op early return)",
 			Transaction:  txHash,
 			Network:      network,
 		}, nil
@@ -107,8 +110,40 @@ func ExecuteSettle(
 		Success:     true,
 		Transaction: txHash,
 		Network:     network,
-		Amount:      new(big.Int).Sub(postSettled, totalSettled).String(),
+		Amount:      amount.String(),
 	}, nil
+}
+
+func settledAmountFromReceipt(logs []*goethtypes.Log, receiver, token common.Address) (*big.Int, bool, error) {
+	contractABI, err := abi.JSON(strings.NewReader(string(batchsettlement.BatchSettlementSettledEventABI)))
+	if err != nil {
+		return nil, false, fmt.Errorf("parse Settled event ABI: %w", err)
+	}
+	settledEvent := contractABI.Events["Settled"]
+	contractAddr := common.HexToAddress(batchsettlement.BatchSettlementAddress)
+	for _, receiptLog := range logs {
+		if receiptLog == nil ||
+			receiptLog.Address != contractAddr ||
+			len(receiptLog.Topics) != 4 ||
+			receiptLog.Topics[0] != settledEvent.ID {
+			continue
+		}
+		gotReceiver := common.BytesToAddress(receiptLog.Topics[1].Bytes())
+		gotToken := common.BytesToAddress(receiptLog.Topics[2].Bytes())
+		if gotReceiver != receiver || gotToken != token {
+			continue
+		}
+		values, unpackErr := contractABI.Unpack("Settled", receiptLog.Data)
+		if unpackErr != nil || len(values) != 1 {
+			continue
+		}
+		amount, ok := values[0].(*big.Int)
+		if !ok {
+			continue
+		}
+		return amount, true, nil
+	}
+	return nil, false, nil
 }
 
 func readReceiverSettlementTotals(
