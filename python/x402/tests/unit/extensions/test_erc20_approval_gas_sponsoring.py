@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from x402.extensions.erc20_approval_gas_sponsoring import (
     ERC20_APPROVAL_GAS_SPONSORING_KEY,
     Erc20ApprovalGasSponsoringInfo,
@@ -115,6 +117,22 @@ class TestValidation:
 
     def test_invalid_signed_transaction(self):
         info = _make_info(signed_transaction="not-hex")
+        assert validate_erc20_approval_gas_sponsoring_info(info) is False
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "from_address",
+            "asset",
+            "spender",
+            "amount",
+            "signed_transaction",
+            "version",
+        ],
+    )
+    def test_trailing_newline(self, field: str):
+        value = getattr(_make_info(), field)
+        info = _make_info(**{field: f"{value}\n"})
         assert validate_erc20_approval_gas_sponsoring_info(info) is False
 
 

@@ -55,4 +55,4 @@ def is_valid_payment_id(id: str) -> bool:
     if len(id) < PAYMENT_ID_MIN_LENGTH or len(id) > PAYMENT_ID_MAX_LENGTH:
         return False
 
-    return bool(PAYMENT_ID_PATTERN.match(id))
+    return bool(PAYMENT_ID_PATTERN.fullmatch(id))

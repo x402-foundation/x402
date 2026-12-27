@@ -57,7 +57,7 @@ def declare_builder_code_extension(
         ValueError: If ``app_code`` or any service code is not a valid builder
             code, or if more than ``MAX_SERVER_SERVICE_CODES`` are given.
     """
-    if not BUILDER_CODE_PATTERN.match(app_code):
+    if not BUILDER_CODE_PATTERN.fullmatch(app_code):
         raise ValueError(
             f'Invalid builder code: "{app_code}". '
             "Must be 1-32 characters, lowercase alphanumeric and underscores only."
@@ -72,7 +72,7 @@ def declare_builder_code_extension(
                 f"{MAX_SERVER_SERVICE_CODES}."
             )
         for code in codes:
-            if not BUILDER_CODE_PATTERN.match(code):
+            if not BUILDER_CODE_PATTERN.fullmatch(code):
                 raise ValueError(
                     f'Invalid builder code: "{code}". '
                     "Must be 1-32 characters, lowercase alphanumeric and underscores only."

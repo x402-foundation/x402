@@ -60,6 +60,10 @@ class TestIsValidPaymentId:
         long_id = "a" * 129
         assert is_valid_payment_id(long_id) is False
 
+    def test_trailing_newline(self) -> None:
+        """Test that a trailing newline is rejected."""
+        assert is_valid_payment_id("pay_7d5d747be160e280\n") is False
+
     def test_boundary_lengths(self) -> None:
         """Test IDs at boundary lengths."""
         min_id = "a" * 16

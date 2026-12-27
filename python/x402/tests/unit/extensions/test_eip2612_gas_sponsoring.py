@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import pytest
+
 from x402.extensions.eip2612_gas_sponsoring import (
     EIP2612_GAS_SPONSORING_KEY,
     Eip2612GasSponsoringInfo,
@@ -118,6 +120,24 @@ class TestValidation:
 
     def test_invalid_amount(self):
         info = _make_info(amount="abc")
+        assert validate_eip2612_gas_sponsoring_info(info) is False
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "from_address",
+            "asset",
+            "spender",
+            "amount",
+            "nonce",
+            "deadline",
+            "signature",
+            "version",
+        ],
+    )
+    def test_trailing_newline(self, field: str):
+        value = getattr(_make_info(), field)
+        info = _make_info(**{field: f"{value}\n"})
         assert validate_eip2612_gas_sponsoring_info(info) is False
 
 

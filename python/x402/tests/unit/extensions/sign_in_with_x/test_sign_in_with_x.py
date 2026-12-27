@@ -456,8 +456,9 @@ class TestVerifyStructuredErrors:
         assert "Unsupported chain namespace" in (result.invalid_message or "")
 
     @pytest.mark.asyncio
-    async def test_rejects_malformed_evm_chain_id(self):
-        payload = _valid_payload(chainId="eip155:not-a-number")
+    @pytest.mark.parametrize("chain_id", ["eip155:not-a-number", "eip155:8453\n"])
+    async def test_rejects_malformed_evm_chain_id(self, chain_id: str):
+        payload = _valid_payload(chainId=chain_id)
         result = await verify_siwx_signature(payload)
         assert result.is_valid is False
         assert result.invalid_reason == "invalid_siwx_chain_id"

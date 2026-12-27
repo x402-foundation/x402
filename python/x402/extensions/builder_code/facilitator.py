@@ -50,7 +50,7 @@ def _extract_client_info(extensions: dict[str, Any] | None) -> dict[str, Any] | 
 def _resolve_service_codes(raw: Any) -> list[str]:
     """Normalize and validate ``s`` from the client payload, keeping valid entries in order and truncating to ``_MAX_ECHOED_SERVICE_CODES``."""
     candidates = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
-    valid = [c for c in candidates if isinstance(c, str) and BUILDER_CODE_PATTERN.match(c)]
+    valid = [c for c in candidates if isinstance(c, str) and BUILDER_CODE_PATTERN.fullmatch(c)]
     return valid[:_MAX_ECHOED_SERVICE_CODES]
 
 
@@ -76,12 +76,12 @@ class BuilderCodeFacilitatorExtension(FacilitatorExtension):
     service_code: str | None = None
 
     def __post_init__(self) -> None:
-        if self.builder_code and not BUILDER_CODE_PATTERN.match(self.builder_code):
+        if self.builder_code and not BUILDER_CODE_PATTERN.fullmatch(self.builder_code):
             raise ValueError(
                 f'Invalid builder code: "{self.builder_code}". '
                 "Must be 1-32 characters, lowercase alphanumeric and underscores only."
             )
-        if self.service_code and not BUILDER_CODE_PATTERN.match(self.service_code):
+        if self.service_code and not BUILDER_CODE_PATTERN.fullmatch(self.service_code):
             raise ValueError(
                 f'Invalid builder code: "{self.service_code}". '
                 "Must be 1-32 characters, lowercase alphanumeric and underscores only."
@@ -134,7 +134,7 @@ class BuilderCodeFacilitatorExtension(FacilitatorExtension):
             raw_a
             if getattr(payment, "x402_version", None) == 2
             and isinstance(raw_a, str)
-            and BUILDER_CODE_PATTERN.match(raw_a)
+            and BUILDER_CODE_PATTERN.fullmatch(raw_a)
             else None
         )
         echoed_service_codes = _resolve_service_codes(info.get("s") if info else None)

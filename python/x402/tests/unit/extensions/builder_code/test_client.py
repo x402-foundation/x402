@@ -41,6 +41,10 @@ class TestConstructorValidation:
         with pytest.raises(ValueError, match="Invalid builder code"):
             BuilderCodeClientExtension("Bad-Code")
 
+    def test_rejects_trailing_newline(self) -> None:
+        with pytest.raises(ValueError, match="Invalid builder code"):
+            BuilderCodeClientExtension(f"{SERVICE}\n")
+
     def test_rejects_when_any_array_entry_invalid(self) -> None:
         with pytest.raises(ValueError, match="Invalid builder code"):
             BuilderCodeClientExtension([SERVICE, "Bad-Code"])

@@ -48,12 +48,12 @@ def validate_erc20_approval_gas_sponsoring_info(
 ) -> bool:
     """Validate info fields against the JSON Schema patterns."""
     return (
-        bool(_HEX_ADDRESS.match(info.from_address))
-        and bool(_HEX_ADDRESS.match(info.asset))
-        and bool(_HEX_ADDRESS.match(info.spender))
-        and bool(_DECIMAL_STRING.match(info.amount))
-        and bool(_HEX_STRING.match(info.signed_transaction))
-        and bool(_VERSION_STRING.match(info.version))
+        bool(_HEX_ADDRESS.fullmatch(info.from_address))
+        and bool(_HEX_ADDRESS.fullmatch(info.asset))
+        and bool(_HEX_ADDRESS.fullmatch(info.spender))
+        and bool(_DECIMAL_STRING.fullmatch(info.amount))
+        and bool(_HEX_STRING.fullmatch(info.signed_transaction))
+        and bool(_VERSION_STRING.fullmatch(info.version))
     )
 
 

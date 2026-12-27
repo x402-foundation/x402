@@ -12,7 +12,7 @@ _EVM_CHAIN_RE = re.compile(r"^eip155:(\d+)$")
 
 def extract_evm_chain_id(chain_id: str) -> int:
     """Extract numeric chain ID from CAIP-2 EVM chainId."""
-    match = _EVM_CHAIN_RE.match(chain_id)
+    match = _EVM_CHAIN_RE.fullmatch(chain_id)
     if not match:
         raise ValueError(f"Invalid EVM chainId format: {chain_id}. Expected eip155:<number>")
     return int(match.group(1))

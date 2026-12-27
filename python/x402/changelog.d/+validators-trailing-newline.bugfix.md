@@ -1,0 +1,1 @@
+Builder codes, payment identifiers, Bazaar route templates, gas sponsoring info, SVM addresses and SIWX EVM chain IDs with a trailing newline are now rejected, matching the TypeScript and Go SDKs. Previously the Python validators accepted them because `$` also matches before a final newline.
