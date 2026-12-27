@@ -317,6 +317,24 @@ describe("upto SVM scheme", () => {
       });
     });
 
+    it("converts a dotted amount for a default asset", async () => {
+      const result = await server.enhancePaymentRequirements(
+        {
+          scheme: "upto",
+          network: SOLANA_DEVNET_CAIP2,
+          asset: MINT,
+          amount: "0.01",
+          payTo: PAY_TO,
+          maxTimeoutSeconds: 300,
+          extra: {},
+        },
+        { x402Version: 2, scheme: "upto", network: SOLANA_DEVNET_CAIP2 },
+        [],
+      );
+
+      expect(result.amount).toBe("10000");
+    });
+
     it("forwards the facilitator's transactionVersions to the client", async () => {
       const result = await server.enhancePaymentRequirements(
         {

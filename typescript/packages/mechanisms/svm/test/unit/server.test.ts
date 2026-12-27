@@ -185,6 +185,48 @@ describe("ExactSvmScheme", () => {
       });
     });
 
+    it("should convert a dotted amount for a default asset", async () => {
+      const result = await server.enhancePaymentRequirements(
+        {
+          scheme: "exact",
+          network: SOLANA_DEVNET_CAIP2,
+          asset: USDC_DEVNET_ADDRESS,
+          amount: "0.01",
+          payTo: USDC_MAINNET_ADDRESS,
+          maxTimeoutSeconds: 3600,
+          extra: { splits: [{ payTo: USDC_DEVNET_ADDRESS, amount: "10%" }] },
+        },
+        {
+          x402Version: 2,
+          scheme: "exact",
+          network: SOLANA_DEVNET_CAIP2,
+          extra: { maxSplits: 1 },
+        },
+        [],
+      );
+
+      expect(result.amount).toBe("10000");
+      expect(result.extra.splits).toEqual([{ payTo: USDC_DEVNET_ADDRESS, amount: "1000" }]);
+    });
+
+    it("should reject a dotted amount for a non-default asset", async () => {
+      await expect(
+        server.enhancePaymentRequirements(
+          {
+            scheme: "exact",
+            network: SOLANA_DEVNET_CAIP2,
+            asset: USDC_MAINNET_ADDRESS,
+            amount: "0.01",
+            payTo: USDC_MAINNET_ADDRESS,
+            maxTimeoutSeconds: 3600,
+            extra: {},
+          },
+          { x402Version: 2, scheme: "exact", network: SOLANA_DEVNET_CAIP2 },
+          [],
+        ),
+      ).rejects.toThrow(/not a registered asset/);
+    });
+
     it("should preserve existing extra fields", async () => {
       const requirements = {
         scheme: "exact",

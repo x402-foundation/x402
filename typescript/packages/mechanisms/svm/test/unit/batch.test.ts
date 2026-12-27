@@ -189,6 +189,18 @@ describe("batch-settlement SVM", () => {
       expect(enhanced.extra).not.toHaveProperty("paymentFlow");
     });
 
+    it("converts a dotted amount for a default asset", async () => {
+      const enhanced = await new BatchServerScheme({
+        receiverAuthorizer,
+      }).enhancePaymentRequirements(
+        { ...requirements(), amount: "0.01" },
+        { network: SOLANA_DEVNET_CAIP2, scheme: "batch-settlement", x402Version: 2 },
+        [],
+      );
+      expect(enhanced.amount).toBe("10000");
+      expect(enhanced.extra?.minDeposit).toBe("100000");
+    });
+
     it("publishes route minDeposit overrides and optionally enforces them", async () => {
       const routeRequirements = requirements();
       routeRequirements.extra = { ...routeRequirements.extra, minDeposit: "$0.02" };

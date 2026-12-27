@@ -196,7 +196,8 @@ func (s *BatchSvmScheme) ValidateFacilitatorSupport(
 	)
 }
 
-// EnhancePaymentRequirements folds facilitator extras into the accept.
+// EnhancePaymentRequirements folds facilitator extras into the accept and converts a dotted
+// default-asset amount to atomic units.
 func (s *BatchSvmScheme) EnhancePaymentRequirements(
 	_ context.Context,
 	requirements types.PaymentRequirements,
@@ -234,6 +235,20 @@ func (s *BatchSvmScheme) EnhancePaymentRequirements(
 	}
 	if !svm.ValidateSolanaAddress(receiverAuthorizer) {
 		return requirements, errors.New("payment requirements must include a valid extra.receiverAuthorizer")
+	}
+	if strings.Contains(requirements.Amount, ".") {
+		asset := svm.FindDefaultAsset(requirements.Asset, requirements.Network)
+		if asset == nil {
+			return requirements, fmt.Errorf(
+				"token %s is not a registered asset for network %s; provide amount in atomic units",
+				requirements.Asset, requirements.Network,
+			)
+		}
+		amount, err := x402.ConvertToTokenAmount(requirements.Amount, asset.Decimals)
+		if err != nil {
+			return requirements, err
+		}
+		requirements.Amount = amount
 	}
 	minDeposit, err := s.ResolveMinDepositHint(requirements)
 	if err != nil {

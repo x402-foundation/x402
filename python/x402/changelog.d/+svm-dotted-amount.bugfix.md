@@ -1,0 +1,1 @@
+The SVM `exact` server now converts a decimal asset amount (for example `AssetAmount(amount="0.01", asset=...)` for a default asset) to atomic units instead of sending it unchanged in the 402. A dotted amount for an asset that is not a known default now raises.
