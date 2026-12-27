@@ -241,19 +241,28 @@ payment from being made elsewhere.
 
 ## Unpaid Requests Without Input
 
-A resource server SHOULD answer an unpaid request for a priced resource with
-the 402 and its `PAYMENT-REQUIRED` header even when the request omits input
-the resource requires, and validate that input on the request that carries
-`PAYMENT-SIGNATURE`. Discovery services and validators probe a resource
-without input, and a 400 tells a client neither the price nor which input to
-send, so a resource that answers it is treated as not payable at all.
+A resource server SHOULD answer a request for a priced resource that carries
+no `PAYMENT-SIGNATURE` header with the 402 and its `PAYMENT-REQUIRED` header,
+even when the request omits input the resource requires. Discovery services
+and validators probe a resource without input, and a 400 tells a client
+neither the price nor which input to send, so a resource that answers it is
+treated as not payable at all. A request whose `PAYMENT-SIGNATURE` is
+malformed is covered by [Error Handling](#error-handling), not by this
+section.
 
-A server MAY reject input that is present but invalid with a 400 before
-payment, so that a client does not pay for a request that cannot succeed.
-Such a server SHOULD describe the accepted input in the bazaar extension's
-`info.input` (see [Bazaar](../extensions/bazaar.md)), and the examples there
-SHOULD be input the resource accepts: validators replay them, and an example
-the resource rejects produces the same 400.
+The server validates that input on the request that carries
+`PAYMENT-SIGNATURE`, before the payment flow's pre-resource check: before
+verify in the `authorization` flow, and before the first settle in `upfront`
+and `escrow` (see core specification §6.1). A request that fails validation
+therefore returns 400 without funds moving, in every flow.
+
+A server MAY also reject input that is present but invalid with a 400 before
+any payment, so that a client does not pay for a request that cannot
+succeed. Such a server SHOULD describe the accepted input in the bazaar
+extension's `info.input` (see [Bazaar](../extensions/bazaar.md)). Validators
+replay those examples unpaid on every crawl, so an example only needs to
+pass validation and reach the 402, and it SHOULD stay accepted over time:
+use stable values, not identifiers, tokens or market symbols that expire.
 
 ## Response Body
 
