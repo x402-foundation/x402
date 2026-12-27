@@ -829,7 +829,7 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
       expect(store.entriesSnapshot()).toEqual({});
     });
 
-    it("should leave the record untouched when a reconciled settle stays pending", async () => {
+    it("should keep the record and refresh its TTL when a reconciled settle stays pending", async () => {
       const store = new InMemoryPendingSettlementStore();
       const scheme = new ExactStellarScheme([facilitatorSigner1], {
         pendingSettlementStore: store,
@@ -851,10 +851,36 @@ describe("ExactStellarScheme - Settle (randomly using 1-2 facilitator signers)",
 
       expect(result.errorReason).toBe("settlement_pending");
       expect(result.transaction).toBe("first-tx-hash");
-      // The record survives a pending reconcile, and it is not written again.
+      // The record survives a pending reconcile and is re-set with the same hash so the
+      // store's TTL is refreshed; nothing is deleted.
       expect(store.entriesSnapshot()).toEqual(valueAfterSeed);
-      expect(setSpy).not.toHaveBeenCalled();
+      expect(setSpy).toHaveBeenCalledTimes(1);
+      expect(setSpy.mock.calls[0][1]).toBe("first-tx-hash");
       expect(deleteSpy).not.toHaveBeenCalled();
+    });
+
+    it("should still answer settlement_pending when refreshing the record fails", async () => {
+      const store = new InMemoryPendingSettlementStore();
+      const scheme = new ExactStellarScheme([facilitatorSigner1], {
+        pendingSettlementStore: store,
+      });
+      vi.spyOn(
+        scheme as unknown as { _verify: () => Promise<unknown> },
+        "_verify",
+      ).mockImplementation(async () => mockVerifySuccess());
+
+      await settlePending(scheme);
+      const valueAfterSeed = store.entriesSnapshot();
+      vi.spyOn(store, "set").mockRejectedValue(new Error("store down"));
+
+      const result = await scheme.settle(validPayload, {
+        ...validRequirements,
+        maxTimeoutSeconds: 1,
+      });
+
+      expect(result.errorReason).toBe("settlement_pending");
+      expect(result.transaction).toBe("first-tx-hash");
+      expect(store.entriesSnapshot()).toEqual(valueAfterSeed);
     });
 
     it("should verify and broadcast normally when no pending record exists", async () => {

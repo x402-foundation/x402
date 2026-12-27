@@ -248,10 +248,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
         const cached = await this.pendingStore.get(pendingKey);
         if (cached) {
           // The record closes the re-broadcast: a retry reconciles this hash instead of
-          // sending a second transaction. It stays in the store until the reconcile reaches
-          // a verdict. Two concurrent settles for the same payload can both reconcile the
-          // same transaction and both answer success; making that idempotent is the
-          // caller's job, not this mechanism's.
+          // sending a second transaction. Two concurrent settles for one payload can both
+          // reconcile the same transaction and both answer success; idempotency is the caller's.
           return await this.reconcilePendingSettlement(pendingKey, cached, payload, requirements);
         }
       }
@@ -807,7 +805,15 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     }
 
     if (confirmResult.status === "pending") {
-      // Nothing to do: the record already names this hash, so it is left as it is.
+      // Re-set the same hash to refresh the store's TTL: a poll running longer than that TTL
+      // would otherwise drop the record before a verdict, and the next retry would broadcast
+      // again. If the write fails the record is most likely still there, so the answer stays
+      // settlement_pending rather than turning terminal.
+      try {
+        await this.pendingStore.set(key, cachedTxHash);
+      } catch {
+        // Best-effort refresh; a storage hiccup must not turn a pending settlement terminal.
+      }
       return {
         success: false,
         network,
