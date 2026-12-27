@@ -8,7 +8,12 @@ import {
   MoneyParser,
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
-import { findDefaultAsset, getDefaultAsset, type ExactDefaultAssetInfo } from "../../defaultAssets";
+import {
+  findDefaultAsset,
+  getDefaultAsset,
+  toAtomicAmount,
+  type ExactDefaultAssetInfo,
+} from "../../defaultAssets";
 import { isUint256DecimalString, type AssetTransferMethod } from "../../types";
 
 /**
@@ -168,15 +173,7 @@ export class ExactEvmScheme implements SchemeNetworkServer {
     void supportedKind;
     void extensionKeys;
     const asset = findDefaultAsset(paymentRequirements.asset, paymentRequirements.network);
-    let amount = paymentRequirements.amount;
-    if (amount.includes(".")) {
-      if (!asset) {
-        throw new Error(
-          `Token ${paymentRequirements.asset} is not a registered asset for network ${paymentRequirements.network}; provide amount in atomic units`,
-        );
-      }
-      amount = convertToTokenAmount(amount, asset.decimals);
-    }
+    const amount = toAtomicAmount(paymentRequirements);
     requireUint256Amount(amount);
     if (!asset) {
       return paymentRequirements;
