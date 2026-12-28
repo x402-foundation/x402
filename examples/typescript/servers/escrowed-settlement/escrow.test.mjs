@@ -333,3 +333,26 @@ test("agreement window exceeding echoed info.windowSeconds does not verify (rule
   assert.equal(out.status, 402);
   assert.equal(out.body.error, "escrowed_settlement_window_too_long");
 });
+
+test("omitted echoed info.windowSeconds does not verify (rule 5)", async (t) => {
+  const { base } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required, { window: 600 });
+  const { windowSeconds: _omitted, ...echoed } = info;
+  const out = await retryInfo(base, required, {
+    ...echoed, agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_window_too_long");
+});
+
+test("non-numeric echoed info.windowSeconds does not verify (rule 5)", async (t) => {
+  const { base } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required, { window: 600 });
+  const out = await retryInfo(base, required, {
+    ...info, windowSeconds: "abc", agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_window_too_long");
+});

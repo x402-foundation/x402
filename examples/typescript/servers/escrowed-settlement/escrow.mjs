@@ -83,7 +83,7 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
     // does not verify, even when the issued values themselves are fine.
     if (lower(info.arbiter) !== lower(issued.arbiter))
       return { error: "escrowed_settlement_arbiter_mismatch" };
-    if (a.releaseAfter - a.lockedAt > info.windowSeconds)
+    if (!Number.isInteger(info.windowSeconds) || a.releaseAfter - a.lockedAt > info.windowSeconds)
       return { error: "escrowed_settlement_window_too_long" };
     if (consumedNonces.get(info.nonce) !== a.id)
       return { error: "escrowed_settlement_nonce_reused" };
