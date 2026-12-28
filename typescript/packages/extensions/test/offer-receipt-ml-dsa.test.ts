@@ -330,7 +330,13 @@ describe("PR #4942 review hardening", () => {
     await expect(verifyMlDsa65JWS(withSlash, resolver)).rejects.toThrow("not valid base64url");
   });
 
-  it("accepts a header jwk carrying the same key re-encoded as padded standard base64", async () => {
+  it("rejects a header jwk carrying the same key re-encoded as padded standard base64", async () => {
+    // Changed in the canonical-`pub` follow-up: this spelling was
+    // previously accepted because the header/resolved comparison runs on
+    // decoded bytes. `assertPublicAkpJwk` now pins `pub` to canonical
+    // base64url before any comparison, so the non-canonical spelling is
+    // rejected outright — the same treatment as a non-canonical signature
+    // segment.
     const keys = generateMlDsa65KeyPair();
     const reencodedJwk = {
       kty: "AKP",
@@ -345,8 +351,76 @@ describe("PR #4942 review hardening", () => {
       sign: async (data: Uint8Array) => jose.base64url.encode(ml_dsa65.sign(data, keys.secretKey)),
     };
     const jws = await createJWS(payloadObj, rawSigner);
-    const payload = await verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(keys.publicKey)));
-    expect(payload).toEqual(payloadObj);
+    await expect(
+      verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(keys.publicKey))),
+    ).rejects.toThrow("not valid base64url");
+  });
+
+  it("assertPublicAkpJwk rejects a padded `pub`", () => {
+    const { publicKey } = generateMlDsa65KeyPair();
+    const jwk = publicKeyToAkpJwk(publicKey);
+    expect(() => assertPublicAkpJwk({ ...jwk, pub: `${jwk.pub}=` })).toThrow("not valid base64url");
+    expect(() => assertPublicAkpJwk({ ...jwk, pub: `${jwk.pub}==` })).toThrow(
+      "not valid base64url",
+    );
+  });
+
+  it("assertPublicAkpJwk rejects a standard-base64 `pub`", () => {
+    const { publicKey } = generateMlDsa65KeyPair();
+    const jwk = publicKeyToAkpJwk(publicKey);
+    const standardBase64 = Buffer.from(publicKey).toString("base64");
+    expect(standardBase64).not.toBe(jwk.pub);
+    expect(() => assertPublicAkpJwk({ ...jwk, pub: standardBase64 })).toThrow("base64url");
+  });
+
+  it("assertPublicAkpJwk rejects a `pub` with non-canonical trailing bits", () => {
+    // 1952 bytes encode to 2603 base64url characters; the final character
+    // carries 4 significant bits, so its alphabet index is a multiple of 4
+    // and its two low bits are spare. Setting one changes the spelling but
+    // not the decoded bytes — only the re-encode check catches it.
+    const { publicKey } = generateMlDsa65KeyPair();
+    const jwk = publicKeyToAkpJwk(publicKey);
+    const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const lastIndex = ALPHABET.indexOf(jwk.pub[jwk.pub.length - 1]);
+    expect(lastIndex % 4).toBe(0);
+    const respelled = jwk.pub.slice(0, -1) + ALPHABET[lastIndex | 1];
+    expect(jose.base64url.decode(respelled)).toEqual(jose.base64url.decode(jwk.pub));
+    expect(() => assertPublicAkpJwk({ ...jwk, pub: respelled })).toThrow("not canonical base64url");
+  });
+
+  it("no second thumbprint: non-canonical spellings are rejected at every public entry point", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const jwk = publicKeyToAkpJwk(keys.publicKey);
+    const canonicalThumbprint = await calculateAkpJwkThumbprint(jwk);
+    const spellings = [`${jwk.pub}=`, Buffer.from(keys.publicKey).toString("base64")];
+    for (const pub of spellings) {
+      // The thumbprint function itself refuses the spelling, so it can
+      // never mint a second thumbprint for the same key.
+      await expect(calculateAkpJwkThumbprint({ ...jwk, pub })).rejects.toThrow("base64url");
+      // A resolver returning the spelling is refused during verification.
+      const signer = createMlDsa65Signer({ kid, secretKey: keys.secretKey });
+      const jws = await createJWS(payloadObj, signer);
+      await expect(verifyMlDsa65JWS(jws, staticResolver({ ...jwk, pub }))).rejects.toThrow(
+        "base64url",
+      );
+      // The header-jwk entry point refuses the spelling too.
+      const headerJws = signRawJws(
+        { alg: "ML-DSA-65", jwk: { ...jwk, pub } },
+        payloadObj,
+        keys.secretKey,
+      );
+      await expect(verifyMlDsa65JWSWithHeaderJwk(headerJws)).rejects.toThrow("base64url");
+    }
+    // And the one surviving thumbprint is the canonical one, identical
+    // through the resolver path and the header-jwk path.
+    const signer = createMlDsa65Signer({
+      kid,
+      secretKey: keys.secretKey,
+      includeHeaderJwk: true,
+    });
+    const jws = await createJWS(payloadObj, signer);
+    const viaHeader = await verifyMlDsa65JWSWithHeaderJwk(jws);
+    expect(viaHeader.keyThumbprint).toBe(canonicalThumbprint);
   });
 
   it("createJWS rejects a signer whose jwk carries AKP `priv` material", async () => {

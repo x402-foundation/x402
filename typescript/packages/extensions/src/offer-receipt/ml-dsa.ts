@@ -50,6 +50,9 @@ export const ML_DSA_65_SIGNATURE_LENGTH = 3309;
 /** ML-DSA-65 key generation seed (ξ) length in bytes (FIPS 204) */
 export const ML_DSA_65_SEED_LENGTH = 32;
 
+/** The characters of unpadded base64url (RFC 4648 §5), and nothing else */
+const BASE64URL_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+
 // ============================================================================
 // AKP JWK (RFC 9964 §3)
 // ============================================================================
@@ -104,8 +107,16 @@ export function keyPairToAkpJwk(publicKey: Uint8Array, seed: Uint8Array): AkpJwk
 
 /**
  * Assert that a value is a *public* AKP JWK usable for ML-DSA-65
- * verification: `kty` "AKP", `alg` "ML-DSA-65", a `pub` that decodes to
- * exactly 1952 bytes, and — per RFC 9964 §3 and spec §3.3.1 — no `priv`.
+ * verification: `kty` "AKP", `alg` "ML-DSA-65", a `pub` in canonical
+ * base64url form (unpadded, URL-safe alphabet, no non-canonical trailing
+ * bits) that decodes to exactly 1952 bytes, and — per RFC 9964 §3 and
+ * spec §3.3.1 — no `priv`.
+ *
+ * The canonical-spelling requirement is the same one
+ * `decodeSignatureSegment` applies to JWS signature segments: the lenient
+ * decoder accepts padding and the standard base64 alphabet, so without it
+ * one key has many spellings, and anything computed over the spelling —
+ * above all the RFC 9964 thumbprint — stops identifying the key.
  *
  * @param jwk - The value to check
  * @throws Error describing the first violated requirement
@@ -127,7 +138,13 @@ export function assertPublicAkpJwk(jwk: unknown): asserts jwk is AkpJwk {
   if (typeof candidate.pub !== "string") {
     throw new Error("AKP JWK must carry a string `pub` parameter");
   }
+  if (!BASE64URL_SEGMENT_PATTERN.test(candidate.pub)) {
+    throw new Error('AKP "pub" is not valid base64url');
+  }
   const publicKey = jose.base64url.decode(candidate.pub);
+  if (jose.base64url.encode(publicKey) !== candidate.pub) {
+    throw new Error('AKP "pub" is not canonical base64url');
+  }
   if (publicKey.length !== ML_DSA_65_PUBLIC_KEY_LENGTH) {
     throw new Error(
       `AKP "pub" must decode to ${ML_DSA_65_PUBLIC_KEY_LENGTH} bytes, got ${publicKey.length}`,
@@ -323,7 +340,14 @@ export interface MlDsa65JWSVerificationResult<T> {
  */
 export async function calculateAkpJwkThumbprint(jwk: AkpJwk): Promise<string> {
   assertPublicAkpJwk(jwk);
-  const members = JSON.stringify({ alg: jwk.alg, kty: jwk.kty, pub: jwk.pub });
+  // Hash the canonical re-encoding of the decoded key bytes, never the
+  // caller's string as written: the thumbprint identifies the key, so it
+  // must be a function of the key bytes alone. `assertPublicAkpJwk` pins
+  // `pub` to canonical base64url, so this re-encode is currently a no-op;
+  // it keeps the thumbprint encoding-independent by construction, even if
+  // that pin is ever relaxed.
+  const canonicalPub = jose.base64url.encode(jose.base64url.decode(jwk.pub));
+  const members = JSON.stringify({ alg: jwk.alg, kty: jwk.kty, pub: canonicalPub });
   const digest = await globalThis.crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(members),
@@ -334,10 +358,11 @@ export async function calculateAkpJwkThumbprint(jwk: AkpJwk): Promise<string> {
 /**
  * Compare two AKP JWKs by their decoded public key bytes.
  *
- * The `pub` strings are not compared directly: the same key can be spelled
- * with padding or with standard-base64 characters and still decode to the
- * same 1952 bytes (both sides are length-pinned by `assertPublicAkpJwk`
- * before this is called), so a string comparison would reject valid keys.
+ * Both sides have passed `assertPublicAkpJwk` before this is called, so
+ * both `pub` strings are already pinned to the one canonical base64url
+ * spelling and a string comparison would give the same answer. The bytes
+ * are compared anyway, so that key equality is defined over the key
+ * material itself and never over its spelling.
  *
  * @param a - First AKP JWK
  * @param b - Second AKP JWK
@@ -351,8 +376,6 @@ function akpPublicKeyBytesEqual(a: AkpJwk, b: AkpJwk): boolean {
   for (let i = 0; i < aBytes.length; i++) diff |= aBytes[i] ^ bBytes[i];
   return diff === 0;
 }
-
-const BASE64URL_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /**
  * Decode a JWS signature segment, requiring the canonical base64url form.
