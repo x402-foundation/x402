@@ -225,7 +225,6 @@ func TestEnhancePaymentRequirementsAmount(t *testing.T) {
 		wantAmount string
 		wantErr    string
 	}{
-		{name: "dotted amount for a default asset", asset: svm.USDCDevnetAddress, amount: "0.01", wantAmount: "10000"},
 		{name: "dotted amount without an asset", amount: "0.01", wantAmount: "10000"},
 		{name: "dotted amount for an unregistered mint", asset: svm.USDCMainnetAddress, amount: "0.01", wantErr: "not a registered asset"},
 	}

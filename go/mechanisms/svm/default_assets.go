@@ -86,9 +86,9 @@ func FindDefaultAsset(asset string, network string) *SvmDefaultAsset {
 }
 
 // ToAtomicAmount converts a dotted amount to atomic units with the decimals of the
-// default asset. Any other amount is returned unchanged. It returns an error when the
-// amount is dotted and the asset is not a known default, or when the converted amount
-// does not fit in uint64 or a positive amount is below one atomic unit.
+// default asset. Any other amount is returned unchanged. A dotted amount is rejected
+// when the asset is not a known default, when it does not fit in uint64, or when it is
+// positive but below one atomic unit.
 func ToAtomicAmount(amount string, asset string, network string) (string, error) {
 	if !strings.Contains(amount, ".") {
 		return amount, nil
@@ -104,7 +104,7 @@ func ToAtomicAmount(amount string, asset string, network string) (string, error)
 		return "", err
 	}
 	if _, err := strconv.ParseUint(atomic, 10, 64); err != nil {
-		return "", err
+		return "", fmt.Errorf("invalid amount %s: %w", amount, err)
 	}
 	if atomic == "0" && strings.ContainsAny(amount, "123456789") {
 		return "", fmt.Errorf("amount %s is below the smallest unit of %s", amount, defaultAsset.Symbol)

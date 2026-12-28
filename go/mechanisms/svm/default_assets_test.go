@@ -22,8 +22,8 @@ func TestToAtomicAmount(t *testing.T) {
 		{name: "smallest unit", asset: USDCDevnetAddress, amount: "0.000001", want: "1"},
 		{name: "below the smallest unit", asset: USDCDevnetAddress, amount: "0.0000001", wantErr: "below the smallest unit"},
 		{name: "largest uint64", asset: USDCDevnetAddress, amount: "18446744073709.551615", want: "18446744073709551615"},
-		{name: "uint64 overflow", asset: USDCDevnetAddress, amount: "18446744073709.551616", wantErr: "out of range"},
-		{name: "negative", asset: USDCDevnetAddress, amount: "-0.01", wantErr: "invalid syntax"},
+		{name: "uint64 overflow", asset: USDCDevnetAddress, amount: "18446744073709.551616", wantErr: "invalid amount 18446744073709.551616"},
+		{name: "negative", asset: USDCDevnetAddress, amount: "-0.01", wantErr: "invalid amount -0.01"},
 		{name: "dotted for an unregistered mint", asset: unregisteredMint, amount: "0.01", wantErr: "not a registered asset"},
 		{name: "atomic for an unregistered mint", asset: unregisteredMint, amount: "10000", want: "10000"},
 	}
