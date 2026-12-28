@@ -1,8 +1,8 @@
 # x402 Agent Trust Extension — Draft Proposal
 
-**Status:** Draft v0.4
-**Date:** December 23, 2026
-**Author:** Eric Hunt / Hello Hub (Otion LLC)
+**Status:** Draft v0.5
+**Date:** December 26, 2026
+**Author:** Hello Hub
 **Extension Key:** `agent-trust`
 
 ---
@@ -53,6 +53,7 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
       "minReputation": 0,
       "acceptedReputationProviders": ["agent-trust", "dominion-observatory", "eas"],
       "requireDeliveryProof": true,
+      "criteriaHash": "0x...",
       "disputeProvider": "kleros",
       "disputeTerms": {
         "windowSeconds": 300,
@@ -82,6 +83,10 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
         "requireDeliveryProof": {
           "type": "boolean",
           "description": "If true, server must provide signed delivery proof"
+        },
+        "criteriaHash": {
+          "type": "string",
+          "description": "SHA-256 of the acceptance criteria, published before payment. For a JSON document, hash its RFC 8785 canonical form; for anything else, hash the exact bytes published."
         },
         "disputeProvider": {
           "type": "string",
@@ -191,7 +196,9 @@ The server provides delivery proof and opens the dispute window.
         "contentHash": "0x...",
         "serverSignature": "0x...",
         "attester": "did:key:z6Mk...",
-        "criteriaHash": "0x..."
+        "criteriaHash": "0x...",
+        "attestationResult": "met",
+        "attesterSignature": "0x..."
       },
       "dispute": {
         "windowEnds": 1740672154,
@@ -211,7 +218,9 @@ The server provides delivery proof and opens the dispute window.
             "contentHash": { "type": "string" },
             "serverSignature": { "type": "string" },
             "attester": { "type": "string", "description": "DID or address of the entity that signed the attestation. When type is 'attestation', this SHOULD be an independent third party — clients MUST NOT count self-attestations (attester is the server or payTo address) as independent verification." },
-            "criteriaHash": { "type": "string", "description": "SHA-256 hash of the acceptance criteria agreed in PaymentRequired. Enables jurors and attesters to verify delivery against the same terms the client and server agreed to before payment." }
+            "criteriaHash": { "type": "string", "description": "MUST equal the criteriaHash in PaymentRequired. Enables jurors and attesters to verify delivery against the terms fixed before payment." },
+            "attestationResult": { "type": "string", "enum": ["met", "not-met", "not-evaluated"], "description": "The attester's finding against the criteria. not-evaluated when a criterion could not be checked." },
+            "attesterSignature": { "type": "string", "description": "Signature by the attester's key over the RFC 8785 form of {attestationResult, attester, contentHash, criteriaHash, interactionId}." }
           }
         },
         "dispute": {
@@ -229,9 +238,18 @@ The server provides delivery proof and opens the dispute window.
 }
 ```
 
+**Attestation verification rules.** When `deliveryProof.type` is `"attestation"`:
+
+- `attesterSignature` MUST verify under the key identified by `attester`, over the RFC 8785 canonical form of the object `{attestationResult, attester, contentHash, criteriaHash, interactionId}` with the values given in this response.
+- A client MUST treat the attestation as unusable if `criteriaHash` is missing from `PaymentRequired`, or differs from the value there. Otherwise the criteria could have been chosen after delivery.
+- A client MUST treat the attestation as unusable if `interactionId` is not the one for this payment. This prevents one attestation being replayed on another payment.
+- An unusable attestation is not evidence that delivery failed. It is the absence of a check.
+
 ### 3.4 Facilitator extensionResponses
 
 The facilitator reports verification outcomes for the extension.
+
+`deliveryVerified` is true when `signatureValid` and `hashMatchesResponse` are both true. It says nothing about the acceptance criteria. A client that needs "criteria met" MUST read `criteriaMet`, where `null` means the criteria were not checked.
 
 ```json
 {
@@ -434,7 +452,7 @@ An independent trust registry with 2,462 registered services, 1.4M probes, and 2
 
 ## 8. Commercial Model
 
-This extension is open source (Apache 2.0). Otion LLC, as the author and maintainer, earns through reputation oracle services that the extension queries.
+This extension is open source (Apache 2.0). Hello Hub, as the author and maintainer, earns through reputation oracle services that the extension queries.
 
 ### 8.1 Reputation Oracle
 
