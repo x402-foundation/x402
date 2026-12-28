@@ -368,6 +368,17 @@ func TestDelegatedLifecycle(t *testing.T) {
 		assert.Empty(t, h.signer.writtenFunctions)
 	})
 
+	t.Run("rejects a malformed unsigned payload before resolving the caller", func(t *testing.T) {
+		fx, h := newDelegatedLifecycle(t, delegatedOpts{})
+		payload := unsignedCapture(t, fx, captureOpts{}, false)
+		payload.Payload["paymentInfo"].(map[string]interface{})["salt"] = "0xnope"
+
+		_, err := h.scheme.Settle(context.Background(), payload, fx.requirements, nil)
+		assertSettleReason(t, err, ErrPayloadFormat)
+		assert.Empty(t, h.settles)
+		assert.Empty(t, h.signer.writtenFunctions)
+	})
+
 	t.Run("treats an expired binding as absent", func(t *testing.T) {
 		fx, h := newDelegatedLifecycle(t, delegatedOpts{})
 		h.bindRow(t, fx.paymentHash, delegatedCaller, 1)

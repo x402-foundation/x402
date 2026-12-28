@@ -107,10 +107,10 @@ func validPermit2() map[string]interface{} {
 		"permit2Authorization": map[string]interface{}{
 			"from": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"permitted": map[string]interface{}{
-				"token":  "0xeeee",
+				"token":  "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
 				"amount": "1000000",
 			},
-			"spender":  "0xdddd",
+			"spender":  "0xdddddddddddddddddddddddddddddddddddddddd",
 			"nonce":    "12345",
 			"deadline": "4102444800",
 		},
@@ -146,7 +146,9 @@ func validCapture() map[string]interface{} {
 }
 
 func validPaymentInfoWire() map[string]interface{} {
-	wire, err := mockPaymentInfo().ToWireMap()
+	info := mockPaymentInfo()
+	info.Payer = "0x5555555555555555555555555555555555555555"
+	wire, err := info.ToWireMap()
 	if err != nil {
 		panic(err)
 	}
