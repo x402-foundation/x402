@@ -1950,6 +1950,32 @@ describe("upto SVM scheme", () => {
       ).not.toThrow();
     });
 
+    it("UptoSvmFacilitatorConfig rejects a compute unit price above maxPriorityFeeMicroLamports", () => {
+      const signer = toFacilitatorSvmSigner({
+        address: address(USDC_MAINNET_ADDRESS),
+        signTransactions: vi.fn(),
+        signMessages: vi.fn(),
+      } as never);
+
+      expect(
+        () =>
+          new UptoFacilitatorScheme(signer, {
+            maxPriorityFeeMicroLamports: 2_000,
+            computeUnitPriceMicroLamports: 2_000,
+          }),
+      ).not.toThrow();
+      expect(
+        () =>
+          new UptoFacilitatorScheme(signer, {
+            maxPriorityFeeMicroLamports: 2_000,
+            computeUnitPriceMicroLamports: 2_001,
+          }),
+      ).toThrow(/computeUnitPriceMicroLamports must be an integer in \[0, 2000\], received 2001/);
+      expect(
+        () => new UptoFacilitatorScheme(signer, { maxPriorityFeeMicroLamports: 0 }),
+      ).not.toThrow();
+    });
+
     it("verifyOpenTransaction accepts payee==feePayer privilege union (upto profile)", async () => {
       const payer = await generateKeyPairSigner();
       const feePayer = await generateKeyPairSigner();
@@ -2457,6 +2483,53 @@ describe("upto SVM scheme", () => {
       });
     });
 
+    it.each([0, 1] as const)(
+      "simulates a version-%s open in its own message version",
+      async transactionVersion => {
+        const payer = await generateKeyPairSigner();
+        const feePayer = await generateKeyPairSigner();
+        const receiverAuthorizer = await generateKeyPairSigner();
+        const open = await buildOpenPaymentChannelTransaction({
+          authorizedSigner: receiverAuthorizer.address,
+          blockhash: { blockhash: DUMMY_BLOCKHASH, lastValidBlockHeight: 0n },
+          deposit: 1_000_000n,
+          feePayer: feePayer.address,
+          gracePeriod: WITHDRAW_DELAY,
+          mint: MINT,
+          openSlot: OPEN_SLOT,
+          payee: feePayer.address,
+          payer,
+          recipients: [{ bps: 10_000, recipient: PAY_TO }],
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          transactionVersion,
+        });
+        const simulateTransaction = vi.fn().mockResolvedValue(undefined);
+        await simulateOpenSettleDistribute(feePayer, { simulateTransaction }, SOLANA_DEVNET_CAIP2, {
+          openTransactionBase64: open.transaction,
+          channel: {
+            channelId: open.channelId,
+            mint: MINT,
+            network: SOLANA_DEVNET_CAIP2,
+            payee: feePayer.address,
+            payer: payer.address,
+            rentPayer: feePayer.address,
+            splits: [{ bps: 10_000, recipient: PAY_TO }],
+            tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          },
+        });
+        const wire = simulateTransaction.mock.calls[0]![0] as string;
+        const compiled = getCompiledTransactionMessageDecoder().decode(
+          getTransactionDecoder().decode(getBase64Codec().encode(wire)).messageBytes,
+        );
+        expect(compiled.version).toBe(transactionVersion);
+        const programs = getInstructionsFromCompiledTransactionMessage(compiled).map(ix =>
+          ix.programAddress.toString(),
+        );
+        // Version 1 carries the budget in the message config, never as instructions.
+        expect(programs.includes(COMPUTE_BUDGET_PROGRAM_ADDRESS)).toBe(transactionVersion === 0);
+      },
+    );
+
     it("wraps a failed composite simulation as a settlement simulation error", async () => {
       const payer = await generateKeyPairSigner();
       const feePayer = await generateKeyPairSigner();
@@ -2573,7 +2646,7 @@ describe("upto SVM scheme", () => {
         signer as never,
         SOLANA_DEVNET_CAIP2,
         [memoIx],
-        { useTransactionV1: true },
+        { facilitatorTransactionVersion: 1 },
       );
       expect(signature).toBe(SIG);
       expect(simulateTransaction).toHaveBeenCalledTimes(1);
@@ -2601,7 +2674,7 @@ describe("upto SVM scheme", () => {
 
       await expect(
         submitSettle(feePayer, signer as never, SOLANA_DEVNET_CAIP2, [memoIx], {
-          useTransactionV1: true,
+          facilitatorTransactionVersion: 1,
         }),
       ).rejects.toThrow(TransactionOnchainFailureError);
       expect(sendTransaction).toHaveBeenCalledTimes(1);
@@ -2614,7 +2687,7 @@ describe("upto SVM scheme", () => {
 
       await expect(
         submitSettle(feePayer, signer as never, SOLANA_DEVNET_CAIP2, [memoIx], {
-          useTransactionV1: true,
+          facilitatorTransactionVersion: 1,
         }),
       ).rejects.toBeInstanceOf(SettlementConfirmationTimeoutError);
     });
@@ -2626,7 +2699,7 @@ describe("upto SVM scheme", () => {
 
       await expect(
         submitSettle(feePayer, signer as never, SOLANA_DEVNET_CAIP2, [memoIx], {
-          useTransactionV1: true,
+          facilitatorTransactionVersion: 1,
         }),
       ).rejects.toThrow("sim failed");
       expect(sendTransaction).not.toHaveBeenCalled();
@@ -2638,7 +2711,7 @@ describe("upto SVM scheme", () => {
 
       await submitSettle(feePayer, signer as never, SOLANA_DEVNET_CAIP2, [memoIx], {
         computeUnitLimit: 222_222,
-        useTransactionV1: true,
+        facilitatorTransactionVersion: 1,
       });
 
       const wire = sendTransaction.mock.calls[0]![0] as string;
@@ -2650,7 +2723,7 @@ describe("upto SVM scheme", () => {
       const priced = makeSettleSigner();
       await submitSettle(feePayer, priced.signer as never, SOLANA_DEVNET_CAIP2, [memoIx], {
         computeUnitPriceMicroLamports: 250,
-        useTransactionV1: true,
+        facilitatorTransactionVersion: 1,
       });
       const pricedConfig = decodeV1Config(priced.sendTransaction.mock.calls[0]![0]);
       expect(pricedConfig.priorityFeeLamports).toBe(25n);
@@ -2658,7 +2731,7 @@ describe("upto SVM scheme", () => {
       const unpriced = makeSettleSigner();
       await submitSettle(feePayer, unpriced.signer as never, SOLANA_DEVNET_CAIP2, [memoIx], {
         computeUnitPriceMicroLamports: 0,
-        useTransactionV1: true,
+        facilitatorTransactionVersion: 1,
       });
       const unpricedWire = unpriced.sendTransaction.mock.calls[0]![0];
       expect(decodeTopLevelInstructions(unpricedWire).map(ix => ix.program)).toEqual([
@@ -2801,9 +2874,6 @@ describe("upto SVM scheme", () => {
       expect(payload).not.toHaveProperty("profile");
     });
 
-    // The open's ComputeBudget prefix is fixed by the scheme, not the caller:
-    // the facilitator's compute-unit and priority-fee caps are verified
-    // against it.
     it("emits the open compute budget defaults", async () => {
       const payer = await generateKeyPairSigner();
       const feePayer = await generateKeyPairSigner();
@@ -2830,9 +2900,62 @@ describe("upto SVM scheme", () => {
       const payload = result.payload as unknown as UptoSvmPayloadV2;
       const instructions = decodeTopLevelInstructions(payload.openTransaction);
       expect(readComputeLimitData(instructions[0]!.data)).toBe(OPEN_DEFAULT_COMPUTE_UNIT_LIMIT);
-      expect(readComputePriceData(instructions[1]!.data)).toBe(
-        BigInt(DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS),
+    });
+
+    it.each([
+      ["configured price", 10_000, 10_000n],
+      ["zero omits the price instruction", 0, undefined],
+    ] as const)("%s", async (_name, price, want) => {
+      const payer = await generateKeyPairSigner();
+      const feePayer = await generateKeyPairSigner();
+      const receiverAuthorizer = await generateKeyPairSigner();
+      const client = new UptoClientScheme(payer, { computeUnitPriceMicroLamports: price });
+      const result = await client.createPaymentPayload(2, {
+        scheme: "upto",
+        network: SOLANA_DEVNET_CAIP2,
+        asset: MINT,
+        amount: "1000000",
+        payTo: PAY_TO,
+        maxTimeoutSeconds: 300,
+        extra: {
+          feePayer: feePayer.address,
+          recentBlockhash: DUMMY_BLOCKHASH,
+          recentSlot: OPEN_SLOT.toString(),
+          receiverAuthorizer: receiverAuthorizer.address,
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          withdrawDelay: WITHDRAW_DELAY,
+        },
+      });
+      const payload = result.payload as unknown as UptoSvmPayloadV2;
+      const priceInstruction = decodeTopLevelInstructions(payload.openTransaction).find(
+        ix => ix.program === COMPUTE_BUDGET_PROGRAM_ADDRESS && ix.data[0] === 3,
       );
+      expect(priceInstruction ? readComputePriceData(priceInstruction.data) : undefined).toBe(want);
+    });
+
+    it("rejects a compute-unit price above the spec ceiling", async () => {
+      const payer = await generateKeyPairSigner();
+      const client = new UptoClientScheme(payer, {
+        computeUnitPriceMicroLamports: MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
+      });
+      await expect(
+        client.createPaymentPayload(2, {
+          scheme: "upto",
+          network: SOLANA_DEVNET_CAIP2,
+          asset: MINT,
+          amount: "1000000",
+          payTo: PAY_TO,
+          maxTimeoutSeconds: 300,
+          extra: {
+            feePayer: payer.address,
+            recentBlockhash: DUMMY_BLOCKHASH,
+            recentSlot: OPEN_SLOT.toString(),
+            receiverAuthorizer: payer.address,
+            tokenProgram: TOKEN_PROGRAM_ADDRESS,
+            withdrawDelay: WITHDRAW_DELAY,
+          },
+        }),
+      ).rejects.toThrow(/computeUnitPriceMicroLamports must be an integer in/);
     });
 
     // An empty extra.memo is a seller that set no memo, not a demand for an
@@ -3255,7 +3378,7 @@ describe("upto SVM scheme", () => {
       const facilitator = new UptoFacilitatorScheme(toFacilitatorSvmSigner(feePayer));
       expect(facilitator.getExtra(SOLANA_DEVNET_CAIP2)).toEqual({
         feePayer: feePayer.address,
-        transactionVersions: [0],
+        transactionVersions: [0, 1],
       });
       expect(facilitator.getSigners(SOLANA_DEVNET_CAIP2)).toEqual([feePayer.address]);
     });
@@ -3292,12 +3415,12 @@ describe("upto SVM scheme", () => {
         randomSpy.mockReturnValueOnce(0);
         expect(facilitator.getExtra(SOLANA_DEVNET_CAIP2)).toEqual({
           feePayer: feePayerA.address,
-          transactionVersions: [0],
+          transactionVersions: [0, 1],
         });
         randomSpy.mockReturnValueOnce(0.99);
         expect(facilitator.getExtra(SOLANA_DEVNET_CAIP2)).toEqual({
           feePayer: feePayerB.address,
-          transactionVersions: [0],
+          transactionVersions: [0, 1],
         });
       } finally {
         randomSpy.mockRestore();

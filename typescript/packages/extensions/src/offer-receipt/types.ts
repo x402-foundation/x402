@@ -7,6 +7,8 @@
  * Receipts prove service was delivered after payment.
  */
 
+import type { JWK } from "jose";
+
 /**
  * Extension identifier constant
  */
@@ -40,6 +42,11 @@ export interface JWSSigner extends Signer {
   format: "jws";
   /** JWS algorithm (e.g., ES256K, EdDSA) */
   algorithm: string;
+  /**
+   * Public key for the optional `jwk` header (§3.3). Must be the public half of the
+   * signing key and match `kid`; `createJWS` cannot check either.
+   */
+  jwk?: JWK;
 }
 
 /**

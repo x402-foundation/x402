@@ -17,10 +17,13 @@ import (
 // contractPayerMockSigner models a deployed ERC-1271 payer whose off-chain signature check
 // succeeds, so verify reaches the transfer simulation. simulateErr is what the simulated
 // transferWithAuthorization returns: either an on-chain revert (terminal) or a transport
-// failure (retryable). diagnosticCalls counts the diagnostic probe's multicall.
+// failure (retryable). diagnosticCalls counts the diagnostic probe's multicall, simulations the
+// transferWithAuthorization simulations, and writeErr is what the broadcast returns.
 type contractPayerMockSigner struct {
 	simulateErr     error
 	diagnosticCalls int
+	simulations     int
+	writeErr        error
 }
 
 func (m *contractPayerMockSigner) GetAddresses() []string { return []string{"0xFac11"} }
@@ -31,6 +34,7 @@ func (m *contractPayerMockSigner) ReadContract(ctx context.Context, address stri
 		// The payer's own validator accepts the signature: this is a valid ERC-1271 payer.
 		return [4]byte{0x16, 0x26, 0xba, 0x7e}, nil
 	case evm.FunctionTransferWithAuthorization:
+		m.simulations++
 		return nil, m.simulateErr
 	case evm.FunctionTryAggregate:
 		m.diagnosticCalls++
@@ -44,6 +48,9 @@ func (m *contractPayerMockSigner) VerifyTypedData(ctx context.Context, address s
 }
 
 func (m *contractPayerMockSigner) WriteContract(ctx context.Context, address string, abi []byte, functionName string, dataSuffix []byte, args ...interface{}) (string, error) {
+	if m.writeErr != nil {
+		return "", m.writeErr
+	}
 	return "0x" + strings.Repeat("ab", 32), nil
 }
 

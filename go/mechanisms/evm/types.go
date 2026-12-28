@@ -284,6 +284,23 @@ type FacilitatorEvmSigner interface {
 	GetCode(ctx context.Context, address string) ([]byte, error)
 }
 
+// FacilitatorEvmSignerWithGasReads adds the reads that distinguish a relayer gas
+// shortfall from other broadcast failures. The check runs only for a single address.
+type FacilitatorEvmSignerWithGasReads interface {
+	FacilitatorEvmSigner
+
+	// EstimateCallGas runs eth_estimateGas with no gas price and no fee cap.
+	// A fee cap hides a shortfall by limiting gas to what the sender can pay.
+	EstimateCallGas(ctx context.Context, from string, to string, data []byte) (uint64, error)
+
+	// GetNativeBalance returns the native balance of an address, in wei.
+	GetNativeBalance(ctx context.Context, address string) (*big.Int, error)
+
+	// EstimateFeesPerGas returns the fees for the next settlement transaction.
+	// A gas shortfall is priced at maxFeePerGas.
+	EstimateFeesPerGas(ctx context.Context) (maxFeePerGas, maxPriorityFeePerGas *big.Int, err error)
+}
+
 // TypedDataDomain represents the EIP-712 domain separator
 type TypedDataDomain struct {
 	Name              string   `json:"name"`

@@ -116,6 +116,18 @@ class TestSafeBase64:
         assert decoded == original
 
 
+@pytest.mark.parametrize(
+    "decode_header",
+    [decode_payment_signature_header, decode_payment_required_header],
+)
+@pytest.mark.parametrize("json_value", ["[]", '"s"', "1", "null", "true", "false"])
+def test_payment_header_decoders_reject_non_object_json(decode_header, json_value):
+    header = safe_base64_encode(json_value)
+
+    with pytest.raises(ValueError, match="must decode to a JSON object"):
+        decode_header(header)
+
+
 class TestPaymentSignatureHeader:
     """Tests for payment signature header encoding/decoding."""
 
@@ -344,6 +356,11 @@ class TestDetectPaymentRequiredVersion:
         body = b"not json"
         with pytest.raises(ValueError, match="Could not detect x402 version"):
             detect_payment_required_version(headers, body)
+
+    @pytest.mark.parametrize("body", [b"[]", b'"s"', b"1", b"null", b"true", b"false"])
+    def test_raises_on_non_object_body(self, body: bytes) -> None:
+        with pytest.raises(ValueError, match="Could not detect x402 version"):
+            detect_payment_required_version({}, body)
 
 
 class TestHtmlsafeJsonDumps:

@@ -694,6 +694,8 @@ The escrow enforces `preApprovalExpiry <= authorizationExpiry <= refundExpiry`, 
 | `authorizationExpiry` | `capture()`                | Blocks capture; enables `reclaim()`  |
 | `refundExpiry`        | `refund()`                 | Blocks refunds                       |
 
+The payer cannot `reclaim()` before `authorizationExpiry`, and `captureDeadline` is server-announced, so a client SHOULD refuse to sign a `captureDeadline` further from now than a window it accepts. Otherwise a server can lock the payer's funds for up to the `uint48` maximum.
+
 
 ### Fee system
 

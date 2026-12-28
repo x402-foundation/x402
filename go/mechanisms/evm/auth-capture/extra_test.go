@@ -131,7 +131,7 @@ func TestJSONNumberToUint64(t *testing.T) {
 	}
 
 	invalid := map[string]interface{}{
-		"fractional": 1.5, "negative float": float64(-1), "overflow": math.Pow(2, 70),
+		"fractional": 1.5, "negative float": float64(-1), "overflow": math.Pow(2, 70), "2^64": math.Pow(2, 64),
 		"negative int": -1, "negative int32": int32(-1), "negative int64": int64(-1),
 		"negative json.Number": json.Number("-1"), "fractional json.Number": json.Number("1.5"),
 		"string": "7", "nil": nil,
@@ -140,6 +140,11 @@ func TestJSONNumberToUint64(t *testing.T) {
 		_, ok := JSONNumberToUint64(value)
 		assert.False(t, ok, name)
 	}
+
+	largest := math.Nextafter(math.Pow(2, 64), 0)
+	n, ok := JSONNumberToUint64(largest)
+	assert.True(t, ok, "largest float below 2^64")
+	assert.Equal(t, uint64(largest), n)
 }
 
 func TestJSONNumberToUint16(t *testing.T) {

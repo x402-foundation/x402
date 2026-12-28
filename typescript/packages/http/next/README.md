@@ -92,11 +92,14 @@ export const GET = withX402(
 );
 ```
 
-**Dynamic routes** (`/api/users/[id]`, catch-all `[...slug]`, etc.) — key the config by the route's path pattern so bazaar discovery gets the correct `routeTemplate` and path params:
+**Dynamic routes** (`/api/users/[id]`, catch-all `[...slug]`, etc.) — key the config by the route's path pattern so bazaar discovery gets the correct `routeTemplate` and path params. The handler receives the route context as usual:
 
 ```typescript
 export const GET = withX402(
-  handler,
+  async (request: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
+    const { id } = await params;
+    return NextResponse.json({ id });
+  },
   {
     "/api/users/[id]": {
       accepts: [
@@ -171,6 +174,19 @@ withX402(
 4. **`paywallConfig`** (optional): Configuration for the built-in paywall UI
 5. **`paywall`** (optional): Custom paywall provider
 6. **`syncFacilitatorOnStart`** (optional): Whether to sync with facilitator on startup (defaults to true)
+
+#### Reading the Verified Payment
+
+Inside a handler wrapped by `withX402`, `getVerifiedPayment(request)` returns the payment that was verified for the request: `paymentPayload`, the matched `paymentRequirements`, and the `payer` reported by the facilitator (if it returned one). It returns `undefined` when the request carried no verified payment, and is not available behind `paymentProxy`. With the default `authorization` flow, the payment is settled only after the handler responds, so settlement can still fail.
+
+```typescript
+import { getVerifiedPayment, withX402 } from "@x402/next";
+
+const handler = async (request: NextRequest) => {
+  const payment = getVerifiedPayment(request);
+  return NextResponse.json({ payer: payment?.payer });
+};
+```
 
 ## API Reference
 

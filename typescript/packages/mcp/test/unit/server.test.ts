@@ -294,7 +294,10 @@ describe("createPaymentWrapper", () => {
     it("should echo before-handler settlement when tool returns error under upfront", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
       // verify is skipped for upfront; settle runs before handler
-      mockResourceServer.settlePayment.mockResolvedValue(mockSettleResponse);
+      mockResourceServer.settlePayment.mockResolvedValue({
+        ...mockSettleResponse,
+        extensionResponses: { bazaar: { status: "success" } },
+      });
 
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
@@ -660,7 +663,10 @@ describe("createPaymentWrapper", () => {
 
     it("should echo before-handler settlement when tool handler throws under upfront", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
-      mockResourceServer.settlePayment.mockResolvedValue(mockSettleResponse);
+      mockResourceServer.settlePayment.mockResolvedValue({
+        ...mockSettleResponse,
+        extensionResponses: { bazaar: { status: "success" } },
+      });
 
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
@@ -679,7 +685,9 @@ describe("createPaymentWrapper", () => {
 
       expect(result.isError).toBe(true);
       expect(result.content).toEqual([{ type: "text", text: "Internal Server Error" }]);
-      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(mockSettleResponse);
+      const receipt = result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY];
+      expect(receipt).toEqual(mockSettleResponse);
+      expect(receipt).not.toHaveProperty("extensionResponses");
       expect(mockResourceServer.settlePayment).toHaveBeenCalledTimes(1);
       const dispatcher = mockResourceServer.createPaymentCancellationDispatcher.mock.results[0]
         .value as { cancel: ReturnType<typeof vi.fn> };
@@ -747,6 +755,82 @@ describe("createPaymentWrapper", () => {
         wrappedHandler({ test: "arg" }, { _meta: { "x402/payment": mockPaymentPayload } }),
       ).rejects.toBe(handlerError);
       expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it("should settle skipHandler under upfront without re-settling when handler is skipped", async () => {
+      mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
+      mockResourceServer.verifyPayment.mockResolvedValueOnce({
+        isValid: true,
+        skipHandler: { body: { refunded: true } },
+      });
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+        },
+      );
+      const handler = vi.fn();
+      const wrappedHandler = paid(handler);
+
+      const result = await wrappedHandler(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(handler).not.toHaveBeenCalled();
+      expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
+      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+    });
+
+    it.each(["authorization", "upfront"])(
+      "keeps extension responses available to hooks but out of %s receipts",
+      async flow => {
+        mockResourceServer.getPaymentFlow.mockReturnValue(flow);
+        const receipt = { ...mockSettleResponse, extensions: { example: { id: "123" } } };
+        const extensionResponses = { bazaar: { status: "success" } };
+        mockResourceServer.settlePayment.mockResolvedValue({ ...receipt, extensionResponses });
+        const settlementHook = vi.fn();
+        const paid = createPaymentWrapper(
+          mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+          { accepts: [mockPaymentRequirements], hooks: { onAfterSettlement: settlementHook } },
+        );
+        const handler = paid(async () => ({ content: [{ type: "text", text: "success" }] }));
+
+        const result = await handler({}, { _meta: { "x402/payment": mockPaymentPayload } });
+
+        expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(receipt);
+        expect(settlementHook).toHaveBeenCalledWith(
+          expect.objectContaining({ settlement: { ...receipt, extensionResponses } }),
+        );
+      },
+    );
+
+    it("should call onAfterSettlement after a successful upfront payment", async () => {
+      mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
+      const settlementHook = vi.fn();
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+          hooks: { onAfterSettlement: settlementHook },
+        },
+      );
+      const handler = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "success" }],
+        _meta: { traceId: "upfront_ok" },
+      });
+      const wrappedHandler = paid(handler);
+
+      const result = await wrappedHandler(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(result._meta?.traceId).toBe("upfront_ok");
+      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(mockSettleResponse);
+      expect(settlementHook).toHaveBeenCalledWith(
+        expect.objectContaining({ settlement: mockSettleResponse }),
+      );
     });
 
     it("should settle skipHandler responses without executing the tool", async () => {
@@ -1067,6 +1151,53 @@ describe("createPaymentWrapper", () => {
     });
   });
 
+  describe("payment matching", () => {
+    it("should return 402 when no payment requirement matches the payload", async () => {
+      mockResourceServer.findMatchingRequirements.mockReturnValueOnce(null);
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+        },
+      );
+      const handler = vi.fn();
+      const wrappedHandler = paid(handler);
+
+      const result = await wrappedHandler(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(result.isError).toBe(true);
+      expect(handler).not.toHaveBeenCalled();
+      expect(mockResourceServer.verifyPayment).not.toHaveBeenCalled();
+    });
+
+    it("should return 402 when extension validation fails", async () => {
+      mockResourceServer.validateExtensions.mockReturnValueOnce({
+        valid: false,
+        invalidReason: "bazaar extension mismatch",
+      });
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+        },
+      );
+      const handler = vi.fn();
+      const wrappedHandler = paid(handler);
+
+      const result = await wrappedHandler(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(result.isError).toBe(true);
+      expect(handler).not.toHaveBeenCalled();
+      expect(mockResourceServer.verifyPayment).not.toHaveBeenCalled();
+    });
+  });
+
   describe("multiple payment requirements", () => {
     it("should use first payment requirement from accepts array", async () => {
       const alternateRequirements: PaymentRequirements = {
@@ -1297,6 +1428,7 @@ describe("createPaymentWrapper", () => {
           amount: "1000",
           network: "x402:cash",
           payer: "test-payer",
+          extensionResponses: { bazaar: { status: "success" } },
         }),
         getSupported: async () => ({
           kinds: [{ x402Version: 2, scheme: "cash", network: "x402:cash" }],
@@ -1342,11 +1474,13 @@ describe("createPaymentWrapper", () => {
       const result = await wrappedHandler({}, { _meta: { [MCP_PAYMENT_META_KEY]: payload } });
 
       expect(result.isError).toBe(true);
-      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toMatchObject({
+      const receipt = result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY];
+      expect(receipt).toMatchObject({
         success: false,
         transaction: "0xdeposit",
         errorReason: "voucher_store_unavailable",
       });
+      expect(receipt).not.toHaveProperty("extensionResponses");
     });
 
     it("attaches the receipt when the server and abort come from another bundled copy of core", async () => {
@@ -1553,6 +1687,260 @@ describe("createPaymentWrapper", () => {
       const second = await wrappedHandler({}, extra);
       expect(second.isError).toBeFalsy();
       expect(verifyCalls).toBe(1);
+    });
+  });
+
+  describe("cancellation outcome unknown", () => {
+    const unknownText = "Payment cancellation outcome unknown";
+    const meteringFailedText = "Payment metering failed";
+
+    const textsOf = (result: { content: Array<{ text?: string }> }): string[] =>
+      result.content.map(item => item.text ?? "");
+
+    const setAmount = (requirements: PaymentRequirements, amount: unknown): void => {
+      (requirements as { amount: unknown }).amount = amount;
+    };
+
+    it.each(["onBeforeExecution", "onAfterExecution", "handlerFailed"] as const)(
+      "returns the tool error without a new offer when cancellation outcome is unknown (%s)",
+      async failure => {
+        const cancel = vi.fn().mockRejectedValue(new Error("cancellation outcome unknown"));
+        mockResourceServer.createPaymentCancellationDispatcher.mockReturnValue({ cancel });
+        const meter = (context: { paymentRequirements: PaymentRequirements }): boolean => {
+          setAmount(context.paymentRequirements, "1001");
+          return true;
+        };
+        const handler =
+          failure === "handlerFailed"
+            ? vi.fn().mockResolvedValue({
+                content: [{ type: "text", text: "tool failed" }],
+                isError: true,
+              })
+            : vi.fn().mockResolvedValue({
+                content: [{ type: "text", text: "ok" }],
+              });
+        const paid = createPaymentWrapper(
+          mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+          {
+            accepts: [mockPaymentRequirements],
+            hooks:
+              failure === "onBeforeExecution"
+                ? { onBeforeExecution: meter }
+                : failure === "onAfterExecution"
+                  ? { onAfterExecution: meter }
+                  : undefined,
+          },
+        );
+        const result = await paid(handler)(
+          { test: "arg" },
+          { _meta: { "x402/payment": mockPaymentPayload } },
+        );
+
+        const texts = textsOf(result);
+        expect(result.isError).toBe(true);
+        expect(texts).toContain(unknownText);
+        if (failure === "handlerFailed") {
+          expect(texts.some(text => text.includes("tool failed"))).toBe(true);
+        } else {
+          expect(texts).toContain(meteringFailedText);
+        }
+        expect(result.structuredContent).toBeUndefined();
+        expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+        expect(handler).toHaveBeenCalledTimes(failure === "onBeforeExecution" ? 0 : 1);
+        expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(cancel).toHaveBeenCalledWith(
+          failure === "handlerFailed"
+            ? { reason: "handler_failed" }
+            : expect.objectContaining({ reason: "after_verify_aborted" }),
+        );
+      },
+    );
+
+    it("treats a throwing onAfterExecution hook as a metering failure", async () => {
+      const cancel = vi.fn().mockRejectedValue(new Error("cancellation outcome unknown"));
+      mockResourceServer.createPaymentCancellationDispatcher.mockReturnValue({ cancel });
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+          hooks: {
+            onAfterExecution: () => {
+              throw new Error("meter failed");
+            },
+          },
+        },
+      );
+      const handler = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "ok" }],
+      });
+      const result = await paid(handler)(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(result.isError).toBe(true);
+      expect(textsOf(result)).toEqual([meteringFailedText, unknownText]);
+      expect(result.structuredContent).toBeUndefined();
+      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+      expect(handler).toHaveBeenCalledOnce();
+      expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "after_verify_aborted" }),
+      );
+    });
+
+    it("settles a nonnegative integer amount and ignores other hook edits", async () => {
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+          hooks: {
+            onAfterExecution: context => {
+              setAmount(context.paymentRequirements, 200);
+              context.paymentRequirements.payTo = "unrelated-payee";
+            },
+          },
+        },
+      );
+      const result = await paid(
+        vi.fn().mockResolvedValue({ content: [{ type: "text", text: "ok" }] }),
+      )({ test: "arg" }, { _meta: { "x402/payment": mockPaymentPayload } });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockResourceServer.settlePayment).toHaveBeenCalledWith(
+        mockPaymentPayload,
+        expect.objectContaining({
+          amount: "200",
+          payTo: mockPaymentRequirements.payTo,
+          asset: mockPaymentRequirements.asset,
+        }),
+        expect.anything(),
+        expect.anything(),
+        undefined,
+        "after-handler",
+      );
+    });
+
+    it.each([true, false, -1, 1.5, "1.0", "", " 1"])(
+      "cancels instead of settling when the metered amount is %s",
+      async amount => {
+        const cancel = vi.fn().mockResolvedValue(undefined);
+        mockResourceServer.createPaymentCancellationDispatcher.mockReturnValue({ cancel });
+        const paid = createPaymentWrapper(
+          mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+          {
+            accepts: [mockPaymentRequirements],
+            hooks: {
+              onBeforeExecution: context => {
+                setAmount(context.paymentRequirements, amount);
+                return true;
+              },
+            },
+          },
+        );
+        const handler = vi.fn().mockResolvedValue({
+          content: [{ type: "text", text: "ok" }],
+        });
+        const result = await paid(handler)(
+          { test: "arg" },
+          { _meta: { "x402/payment": mockPaymentPayload } },
+        );
+        const bodyReceipt = (result.structuredContent as Record<string, unknown> | undefined)?.[
+          MCP_PAYMENT_RESPONSE_META_KEY
+        ];
+
+        expect(result.isError).toBe(true);
+        expect(handler).not.toHaveBeenCalled();
+        expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(bodyReceipt).toMatchObject({
+          success: false,
+          errorReason: meteringFailedText,
+          transaction: "",
+        });
+      },
+    );
+
+    it.each([
+      ["onBeforeExecution", "released"],
+      ["onBeforeExecution", "upfront"],
+      ["onBeforeExecution", "unknown"],
+      ["onBeforeExecution", "upfront-unknown"],
+      ["onAfterExecution", "released"],
+      ["onAfterExecution", "upfront"],
+      ["onAfterExecution", "unknown"],
+      ["onAfterExecution", "upfront-unknown"],
+    ] as const)("reports only known cancellation outcomes for %s (%s)", async (hook, outcome) => {
+      if (outcome === "upfront" || outcome === "upfront-unknown") {
+        mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
+      }
+      const cancel =
+        outcome === "unknown" || outcome === "upfront-unknown"
+          ? vi.fn().mockRejectedValue(new Error("cancellation outcome unknown"))
+          : vi.fn().mockResolvedValue(undefined);
+      mockResourceServer.createPaymentCancellationDispatcher.mockReturnValue({ cancel });
+      const handler = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "ok" }],
+      });
+      const meter = (context: { paymentRequirements: PaymentRequirements }): boolean => {
+        setAmount(context.paymentRequirements, "1001");
+        return true;
+      };
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        {
+          accepts: [mockPaymentRequirements],
+          hooks:
+            hook === "onBeforeExecution"
+              ? { onBeforeExecution: meter }
+              : { onAfterExecution: meter },
+        },
+      );
+      const result = await paid(handler)(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+      const receipt = result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY] as SettleResponse | undefined;
+      const bodyReceipt = (result.structuredContent as Record<string, unknown> | undefined)?.[
+        MCP_PAYMENT_RESPONSE_META_KEY
+      ] as SettleResponse | undefined;
+
+      expect(result.isError).toBe(true);
+      expect(handler).toHaveBeenCalledTimes(hook === "onAfterExecution" ? 1 : 0);
+      if (outcome === "released") {
+        expect(bodyReceipt).toMatchObject({
+          success: false,
+          transaction: "",
+          errorReason: meteringFailedText,
+        });
+        expect(result.structuredContent).toEqual(
+          expect.objectContaining({ accepts: mockPaymentRequired.accepts }),
+        );
+        expect(receipt).toBeUndefined();
+        expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
+      } else if (outcome === "upfront" || outcome === "upfront-unknown") {
+        expect(receipt).toEqual(mockSettleResponse);
+        expect(receipt?.success).toBe(true);
+        expect(mockResourceServer.settlePayment).toHaveBeenCalledOnce();
+        expect(mockResourceServer.settlePayment).toHaveBeenCalledWith(
+          mockPaymentPayload,
+          mockPaymentRequirements,
+          expect.anything(),
+          expect.anything(),
+          undefined,
+          "before-handler",
+        );
+        if (outcome === "upfront-unknown") {
+          expect(textsOf(result)).toContain(unknownText);
+        }
+      } else {
+        expect(receipt).toBeUndefined();
+        expect(bodyReceipt).toBeUndefined();
+        expect(result.structuredContent).toBeUndefined();
+        expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
+      }
     });
   });
 });
