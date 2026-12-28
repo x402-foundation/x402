@@ -27,18 +27,23 @@ export const termsHash = (payTo, nonce, resource) =>
 export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Date.now() / 1000) } = {}) {
   const agreements = new Map();
   const consumedNonces = new Map(); // nonce -> agreementId
+  const issuedNonces = new Map(); // nonce -> { arbiter, windowSeconds, network } as emitted in the 402
   let nextId = 1;
 
   // Client-side lock, simulating the provider agreement creation. In a real
   // deployment this is a wallet-signed transaction (e.g. Timotheia /prepare).
-  function lock({ payer, nonce, resource, amount, asset, payTo, arbiter, window }) {
-    if (lower(arbiter) === lower(payer) || lower(arbiter) === lower(payTo))
+  function lock({ payer, nonce, resource, amount, asset, payTo, arbiter, window, network = TERMS.network }) {
+    // Binding rule 2: payer, payTo and arbiter are three distinct parties.
+    if (lower(arbiter) === lower(payer) || lower(arbiter) === lower(payTo) ||
+        lower(payer) === lower(payTo) || lower(payer) === lower(arbiter))
       return { error: "escrowed_settlement_arbiter_mismatch" };
+    // Binding rule 3: only a nonce this server issued in a 402 may lock.
+    if (!issuedNonces.has(nonce)) return { error: "escrowed_settlement_binding_mismatch" };
     if (consumedNonces.has(nonce)) return { error: "escrowed_settlement_nonce_reused" };
     const id = String(nextId++);
     const lockedAt = now();
     agreements.set(id, {
-      id, payer, nonce, amount, asset, payTo, arbiter,
+      id, payer, nonce, amount, asset, payTo, arbiter, network,
       termsHash: termsHash(payTo, nonce, resource),
       state: "locked", lockedAt, servedAt: null,
       releaseAfter: lockedAt + window,
@@ -58,15 +63,20 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
     // excess is refunded to the payer, never paid to payTo (spec Lifecycle).
     let lockedAmount;
     try { lockedAmount = BigInt(a.amount); } catch { lockedAmount = -1n; }
-    if (lockedAmount < BigInt(TERMS.amount) || lower(a.asset) !== lower(TERMS.asset) || lower(a.payTo) !== lower(TERMS.payTo))
+    if (lockedAmount < BigInt(TERMS.amount) || lower(a.asset) !== lower(TERMS.asset) || lower(a.payTo) !== lower(TERMS.payTo) || a.network !== TERMS.network)
       return { error: "escrowed_settlement_terms_mismatch" };
     if (ref.payer && lower(ref.payer) !== lower(a.payer))
       return { error: "escrowed_settlement_binding_mismatch" };
-    if (a.termsHash !== termsHash(TERMS.payTo, info.nonce, RESOURCE) || a.nonce !== info.nonce)
+    if (a.termsHash !== termsHash(TERMS.payTo, info.nonce, RESOURCE) || a.nonce !== info.nonce || !issuedNonces.has(info.nonce))
       return { error: "escrowed_settlement_binding_mismatch" };
-    if (lower(a.arbiter) !== lower(info.arbiter) || lower(a.arbiter) === lower(a.payer) || lower(a.arbiter) === lower(a.payTo))
+    // Pin arbiter/window to the values this server issued, never to the
+    // client-echoed info.arbiter / info.windowSeconds.
+    const issued = issuedNonces.get(info.nonce);
+    if (lower(a.arbiter) !== lower(ARBITER) || lower(a.arbiter) !== lower(issued.arbiter) ||
+        lower(a.arbiter) === lower(a.payer) || lower(a.arbiter) === lower(a.payTo) ||
+        lower(a.payer) === lower(a.payTo))
       return { error: "escrowed_settlement_arbiter_mismatch" };
-    if (a.releaseAfter - a.lockedAt > info.windowSeconds)
+    if (a.releaseAfter - a.lockedAt > windowSeconds || a.releaseAfter - a.lockedAt > issued.windowSeconds)
       return { error: "escrowed_settlement_window_too_long" };
     if (consumedNonces.get(info.nonce) !== a.id)
       return { error: "escrowed_settlement_nonce_reused" };
@@ -113,6 +123,7 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
 
   function paymentRequired() {
     const nonce = "req_" + randomBytes(8).toString("hex");
+    issuedNonces.set(nonce, { arbiter: ARBITER, windowSeconds, network: TERMS.network });
     return {
       x402Version: 2,
       resource: { url: RESOURCE, description: "Long-running research report", mimeType: "application/json" },

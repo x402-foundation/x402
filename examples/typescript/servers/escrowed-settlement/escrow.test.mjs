@@ -257,3 +257,56 @@ test("locked but never served refunds instead of releasing", async (t) => {
   const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
   assert.equal((await res.json()).state, "refunded");
 });
+
+test("payer equal to payTo or arbiter is rejected at lock (rule 2)", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const asPayTo = await lock(base, required, { payer: TERMS.payTo });
+  assert.equal(asPayTo.status, 400);
+  assert.equal(asPayTo.body.error, "escrowed_settlement_arbiter_mismatch");
+  const required2 = await get402(base);
+  const asArbiter = await lock(base, required2, { payer: ARBITER });
+  assert.equal(asArbiter.status, 400);
+  assert.equal(asArbiter.body.error, "escrowed_settlement_arbiter_mismatch");
+});
+
+test("verify pins arbiter to the issued value, not the echoed info.arbiter", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const rogue = "0x9999999999999999999999999999999999999999";
+  const { body, info } = await lock(base, required, { arbiter: rogue });
+  const out = await retryInfo(base, required, {
+    ...info, arbiter: rogue, agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_arbiter_mismatch");
+});
+
+test("verify caps window at the advertised windowSeconds, not the echoed one", async (t) => {
+  const { base } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required, { window: 5000 });
+  const out = await retryInfo(base, required, {
+    ...info, windowSeconds: 5000, agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_window_too_long");
+});
+
+test("never-issued nonce cannot lock or verify (rule 3)", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const forged = await lock(base, required, { nonce: "never_issued_12345" });
+  assert.equal(forged.status, 400);
+  assert.equal(forged.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("agreement on another network does not verify", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { network: "eip155:1" });
+  assert.equal(body.network, "eip155:1");
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_terms_mismatch");
+});
