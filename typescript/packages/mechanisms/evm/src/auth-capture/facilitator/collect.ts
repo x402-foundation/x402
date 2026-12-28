@@ -292,9 +292,8 @@ export async function verifyCollect(
     }
   }
 
-  // The canonical collectors strip the ERC-6492 wrapper onchain, so pre-verify checks the
-  // inner signature while settlement forwards the wrapper untouched.
-  // Classification only rejects when the ERC-6492 wrapper cannot be decoded.
+  // Collectors strip the ERC-6492 wrapper onchain, so verify checks the inner signature.
+  // An undecodable wrapper is rejected as an invalid auth-capture signature.
   const classification = await classifyErc6492Payer(submitter, wirePayload.signature, payer).catch(
     () => undefined,
   );
