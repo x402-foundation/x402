@@ -859,7 +859,7 @@ A server can make claims depend on a proof that each request was computed as agr
 
    A client MUST check `extra.claimCondition` before signing a root: that it supports `type`, that it accepts `verifierId`, and that `payTo` equals `extra.receiverAuthorizer`. It signs that `verifierId` into the root. A client that does not support the field signs no root, so the gate claims nothing from its channel.
 
-A prototype gate is tested against `x402BatchSettlement` from this repository (commit `d7d0a435`): [`ProofClaimGate.sol`](https://github.com/achemperety/exactzk-zk-inference-escrow/blob/f8eafb504e79e2a90223967e145768894bfba5de/test/experimental/batch-gate/ProofClaimGate.sol). Gas per claim (Osaka, test token, accounts cold): 809,077 steady, 844,371 for a channel's first claim, of which about 596,000 is the proof check.
+A prototype gate is tested against `x402BatchSettlement` from this repository (commit `d7d0a435`): [`ProofClaimGate.sol`](https://github.com/achemperety/exactzk-zk-inference-escrow/blob/07fc98e952b418b7ab673db85d04f51fc3fc15a4/test/experimental/batch-gate/ProofClaimGate.sol). Gas per claim (Osaka, test token, accounts cold): 809,077 steady, 844,371 for a channel's first claim, of which about 596,000 is the proof check.
 
 Open points:
 
