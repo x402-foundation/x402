@@ -202,6 +202,7 @@ Checks run in the order of this table, and the first failure is the result.
 | `NONCE_IN_RECEIPT` | Receipt unlawfully contains `nonce` or `authorizationHash`. |
 | `MISSING_FIELD` | One or more required receipt fields are missing or empty. |
 | `WRONG_MODE` | `version` is not `"1"` or `mode` is not `"receipt_first_eip3009_nonce"`. |
+| `NOT_CANONICAL` | Receipt or accepted-terms JSON contains a value that RFC 8785 (JCS) cannot represent (such as non-finite or unrepresentable numbers). |
 | `NONCE_NOT_RECEIPT_DIGEST` | `authorization.nonce` is absent or does not match recomputed `receiptDigest`. |
 | `ISSUER_NOT_ORIGIN` | `issuer` is not a valid `https:` URL origin. |
 | `MISSING_ALGORITHM` | `alg` field is omitted. |
