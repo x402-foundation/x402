@@ -283,9 +283,14 @@ func ParseAmount(amount string, decimals int) (*big.Int, error) {
 			decStr += strings.Repeat("0", decimals-len(decStr))
 		}
 
-		decPart, ok = new(big.Int).SetString(decStr, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid decimal part: %s", parts[1])
+		// With decimals == 0 the truncated decStr is empty; the fraction is
+		// dropped entirely, matching ConvertToTokenAmount ("1.5" -> "1"),
+		// instead of failing SetString("").
+		if decStr != "" {
+			decPart, ok = new(big.Int).SetString(decStr, 10)
+			if !ok {
+				return nil, fmt.Errorf("invalid decimal part: %s", parts[1])
+			}
 		}
 	}
 

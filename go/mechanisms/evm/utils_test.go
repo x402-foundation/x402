@@ -121,6 +121,9 @@ func TestParseAmount(t *testing.T) {
 		{"-0.5", 6, "-500000"},
 		{"-0.0000001", 6, "0"},
 		{"-0", 6, "0"},
+		{"1.5", 0, "1"},
+		{"-1.5", 0, "-1"},
+		{"-0.5", 0, "0"},
 	}
 	for _, tc := range cases {
 		got, err := ParseAmount(tc.amount, tc.decimals)
