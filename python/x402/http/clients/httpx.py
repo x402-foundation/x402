@@ -27,9 +27,7 @@ _RECOVERY_KEY = "_x402_is_recovery"
 def _bound_request(response: Response, fallback: Request) -> Request:
     """Request attached to a transport response, or the caller's request.
 
-    httpx leaves ``Response.request`` unset until ``AsyncClient`` returns from
-    the transport, and the property raises ``RuntimeError`` in that case.
-    ``getattr`` does not catch that.
+    ``Response.request`` raises ``RuntimeError`` until the client binds it.
     """
     try:
         req = response.request

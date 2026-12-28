@@ -1,8 +1,6 @@
 /**
- * Header `jwk` verification against jose's WebCrypto build (see vitest.config.ts), the one
- * browsers, Workers, Deno and Bun load. Its imported keys are non-extractable unless `ext` is
- * set, and the thumbprint check exports them. jose's Node build ignores `ext`, so the Node run
- * of this file cannot catch that.
+ * Header `jwk` checks against jose's WebCrypto build, whose imported keys stay
+ * non-extractable unless `ext` is set. The Node build ignores `ext`.
  */
 
 import { describe, it, expect } from "vitest";

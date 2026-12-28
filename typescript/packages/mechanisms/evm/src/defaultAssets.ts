@@ -4,7 +4,9 @@ import type {
   FindDefaultAsset,
   GetDefaultAsset,
   Network,
+  PaymentRequirements,
 } from "@x402/core/types";
+import { convertToTokenAmount } from "@x402/core/utils";
 import { EVM_NETWORK_CHAIN_ID_MAP } from "./constants";
 
 /**
@@ -567,3 +569,27 @@ export const findDefaultAsset: FindDefaultAsset<ExactDefaultAssetInfo> = (asset,
   const normalized = asset.toLowerCase();
   return assets.find(entry => entry.asset.toLowerCase() === normalized);
 };
+
+/**
+ * Requirement amount in atomic units. A dotted amount is converted with the decimals of the
+ * default asset; any other amount is returned unchanged.
+ *
+ * @param requirements - Requirements carrying the amount, asset and network
+ * @returns The amount in atomic units
+ * @throws If the amount is dotted and the asset is not a known default
+ */
+export function toAtomicAmount(
+  requirements: Pick<PaymentRequirements, "amount" | "asset" | "network">,
+): string {
+  const { amount, asset, network } = requirements;
+  if (!amount.includes(".")) {
+    return amount;
+  }
+  const defaultAsset = findDefaultAsset(asset, network);
+  if (!defaultAsset) {
+    throw new Error(
+      `Token ${asset} is not a registered asset for network ${network}; provide amount in atomic units`,
+    );
+  }
+  return convertToTokenAmount(amount, defaultAsset.decimals);
+}

@@ -31,11 +31,8 @@ export const SETTLEMENT_OVERRIDES_HEADER = "Settlement-Overrides";
 
 export const PAYMENT_REQUIRED_CACHE_CONTROL = "no-store";
 
-// Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects a
-// single header value over 8,190 bytes. Node.js fetch (undici) fails once the names and
-// values of all response headers together reach 16 KB. Only this one header is visible
-// here, so the second threshold is a proxy: cookies, CORS and caching headers can push a
-// response with a smaller PAYMENT-REQUIRED header over that limit too.
+// Warn at 8190 encoded bytes, then at 16384. Only this header is visible here, so the
+// second threshold is a proxy for the full response header block.
 const PAYMENT_REQUIRED_HEADER_WARN_BYTES = 8190;
 const PAYMENT_REQUIRED_HEADER_MAX_BYTES = 16 * 1024;
 
