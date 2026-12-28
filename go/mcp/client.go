@@ -589,15 +589,15 @@ func CallPaidTool(
 		return nil, fmt.Errorf("failed to select payment requirements: %w", err)
 	}
 
-	createPayment := func() (types.PaymentPayload, error) {
+	createPayment := func(requirements types.PaymentRequirements) (types.PaymentPayload, error) {
 		return x402Client.CreatePaymentPayload(
 			x402.WithPaymentRequired(ctx, *paymentRequired),
-			selected,
+			requirements,
 			paymentRequired.Resource,
 			paymentRequired.Extensions,
 		)
 	}
-	paymentPayload, err := createPayment()
+	paymentPayload, err := createPayment(selected)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create payment: %w", err)
 	}
@@ -621,7 +621,7 @@ func CallPaidTool(
 			return buildResult(result, true), nil
 		}
 
-		paymentPayload, err = createPayment()
+		paymentPayload, err = createPayment(paymentPayload.Accepted)
 		if err != nil {
 			return buildResult(result, true), nil //nolint:nilerr // return the server's 402, as X402MCPClient does
 		}

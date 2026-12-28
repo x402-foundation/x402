@@ -1856,3 +1856,39 @@ func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestCallPaidTool_RetrySignsTheAcceptItSent(t *testing.T) {
+	expensive, fallback := testPaymentRequirements(), testPaymentRequirements()
+	fallback.Amount = "50"
+	challenge := paymentRequiredMCPToolResult(t, types.PaymentRequired{
+		X402Version: 2, Accepts: []types.PaymentRequirements{expensive, fallback},
+	})
+	scheme := &hookSchemeMCPClient{scheme: expensive.Scheme, signalRecover: true}
+	paymentClient := x402.Newx402Client().DisableSpendControls().Register("eip155:1", scheme)
+	creations := 0
+	paymentClient.OnAfterPaymentCreation(func(x402.PaymentCreatedContext) error {
+		creations++
+		if creations == 1 {
+			return errors.New("first creation fails")
+		}
+		return nil
+	})
+	paymentClient.OnPaymentCreationFailure(func(x402.PaymentCreationFailureContext) (*x402.PaymentCreationFailureHookResult, error) {
+		return &x402.PaymentCreationFailureHookResult{
+			Recovered: true, Payload: types.PaymentPayload{X402Version: 2, Accepted: fallback},
+		}, nil
+	})
+	caller := &paymentRecordingCaller{mockMCPCaller: mockMCPCaller{callToolResult: challenge}}
+
+	if _, err := CallPaidTool(context.Background(), caller, paymentClient, "paid_tool", nil); err != nil {
+		t.Fatalf("CallPaidTool: %v", err)
+	}
+	if len(caller.payments) != 2 {
+		t.Fatalf("paid calls = %d, want 2", len(caller.payments))
+	}
+	for i, payment := range caller.payments {
+		if payment.Accepted.Amount != fallback.Amount {
+			t.Fatalf("payment %d signed %s, want the fallback %s", i, payment.Accepted.Amount, fallback.Amount)
+		}
+	}
+}
