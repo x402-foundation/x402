@@ -1,0 +1,1 @@
+`format_amount` (EVM and SVM) now returns an exact plain decimal string. Small amounts came back in scientific notation (`1E-18`), which `parse_amount` rejects, and amounts longer than 28 digits were rounded.
