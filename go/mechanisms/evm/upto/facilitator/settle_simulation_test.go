@@ -3,6 +3,7 @@ package facilitator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"strings"
@@ -335,33 +336,35 @@ func TestUptoVerifySimulationStillUsesCeiling(t *testing.T) {
 }
 
 func TestUptoZeroSettlementStillRejectsInvalidSignature(t *testing.T) {
-	for _, path := range []string{"plain", "eip2612", "erc20_batch", "erc20_prerequisites"} {
-		for _, wallet := range []string{"eoa", "contract_rejection", "contract_error"} {
-			t.Run(path+"/"+wallet, func(t *testing.T) {
-				s, payload, requirements, facilCtx := newChargeSimulation(t, path)
-				requirements.Amount = "0"
-				p, err := evm.UptoPermit2PayloadFromMap(payload.Payload)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if wallet == "eoa" {
-					// An EOA with the fixture's dummy payment signature cannot authenticate.
-					s.getCodeByAddress = map[string][]byte{strings.ToLower(p.Permit2Authorization.From): {}}
-				} else {
-					s.signatureResult = [4]byte{}
-					if wallet == "contract_error" {
-						s.signatureError = errors.New("synthetic wallet read failure")
+	for _, simulateInSettle := range []bool{true, false} {
+		for _, path := range []string{"plain", "eip2612", "erc20_batch", "erc20_prerequisites"} {
+			for _, wallet := range []string{"eoa", "contract_rejection", "contract_error"} {
+				t.Run(fmt.Sprintf("simulate_%t/%s/%s", simulateInSettle, path, wallet), func(t *testing.T) {
+					s, payload, requirements, facilCtx := newChargeSimulation(t, path)
+					requirements.Amount = "0"
+					p, err := evm.UptoPermit2PayloadFromMap(payload.Payload)
+					if err != nil {
+						t.Fatal(err)
 					}
-				}
-				_, err = NewUptoEvmScheme(s, &UptoEvmSchemeConfig{SimulateInSettle: true}).Settle(context.Background(), payload, requirements, facilCtx)
-				var settleErr *x402.SettleError
-				if !errors.As(err, &settleErr) || settleErr.ErrorReason != ErrPermit2InvalidSignature {
-					t.Fatalf("want invalid signature, got %v", err)
-				}
-				if len(s.simulated) != 0 || s.multicalls != 0 || len(s.broadcast) != 0 {
-					t.Fatal("invalid zero settlement reached simulation or broadcast")
-				}
-			})
+					if wallet == "eoa" {
+						// An EOA with the fixture's dummy payment signature cannot authenticate.
+						s.getCodeByAddress = map[string][]byte{strings.ToLower(p.Permit2Authorization.From): {}}
+					} else {
+						s.signatureResult = [4]byte{}
+						if wallet == "contract_error" {
+							s.signatureError = errors.New("synthetic wallet read failure")
+						}
+					}
+					_, err = NewUptoEvmScheme(s, &UptoEvmSchemeConfig{SimulateInSettle: simulateInSettle}).Settle(context.Background(), payload, requirements, facilCtx)
+					var settleErr *x402.SettleError
+					if !errors.As(err, &settleErr) || settleErr.ErrorReason != ErrPermit2InvalidSignature {
+						t.Fatalf("want invalid signature, got %v", err)
+					}
+					if len(s.simulated) != 0 || s.multicalls != 0 || len(s.broadcast) != 0 {
+						t.Fatal("invalid zero settlement reached simulation or broadcast")
+					}
+				})
+			}
 		}
 	}
 }

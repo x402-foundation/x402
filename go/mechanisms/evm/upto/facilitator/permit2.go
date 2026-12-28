@@ -140,8 +140,9 @@ func verifyUptoPermit2(
 		} else if code, codeErr := signer.GetCode(ctx, payer); codeErr == nil {
 			deployed = len(code) > 0
 		}
-		// A zero settlement has no simulation to confirm a deployed wallet signature.
-		if !deployed || (simulate && zeroSettlement) {
+		// A zero settlement never reaches the chain, so nothing later confirms a
+		// deployed wallet signature.
+		if !deployed || zeroSettlement {
 			return nil, x402.NewVerifyError(ErrPermit2InvalidSignature, payer, "invalid signature")
 		}
 	}
