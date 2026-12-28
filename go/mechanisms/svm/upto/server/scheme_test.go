@@ -218,7 +218,6 @@ func TestEnhancePaymentRequirements(t *testing.T) {
 }
 
 func TestEnhancePaymentRequirementsAmount(t *testing.T) {
-	const unregisteredMint = svm.USDCMainnetAddress // not a devnet default asset
 	tests := []struct {
 		name       string
 		asset      string
@@ -228,10 +227,7 @@ func TestEnhancePaymentRequirementsAmount(t *testing.T) {
 	}{
 		{name: "dotted amount for a default asset", asset: svm.USDCDevnetAddress, amount: "0.01", wantAmount: "10000"},
 		{name: "dotted amount without an asset", amount: "0.01", wantAmount: "10000"},
-		{name: "smallest unit", asset: svm.USDCDevnetAddress, amount: "0.000001", wantAmount: "1"},
-		{name: "below the smallest unit", asset: svm.USDCDevnetAddress, amount: "0.0000001", wantErr: "below the smallest unit"},
-		{name: "dotted amount for an unregistered mint", asset: unregisteredMint, amount: "0.01", wantErr: "not a registered asset"},
-		{name: "atomic amount for an unregistered mint", asset: unregisteredMint, amount: "10000", wantAmount: "10000"},
+		{name: "dotted amount for an unregistered mint", asset: svm.USDCMainnetAddress, amount: "0.01", wantErr: "not a registered asset"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

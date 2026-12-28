@@ -268,7 +268,8 @@ func (s *UptoSvmScheme) ParsePrice(price x402.Price, network x402.Network) (x402
 // EnhancePaymentRequirements folds the facilitator's feePayer into the
 // requirement, declares receiverAuthorizer (local signer, else the
 // facilitator's advertised key) and withdrawDelay, and embeds a fresh
-// blockhash/slot pair for the client open when configured.
+// blockhash/slot pair for the client open when configured. It converts a
+// dotted default-asset amount to atomic units.
 func (s *UptoSvmScheme) EnhancePaymentRequirements(
 	ctx context.Context,
 	requirements types.PaymentRequirements,
