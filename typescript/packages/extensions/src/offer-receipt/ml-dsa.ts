@@ -297,26 +297,115 @@ export async function resolveAkpJwkFromDidWeb(
 // ============================================================================
 
 /**
- * Verify an ML-DSA-65 JWS compact serialization and return its payload.
+ * Result of ML-DSA-65 JWS verification that may use the header `jwk`
+ */
+export interface MlDsa65JWSVerificationResult<T> {
+  payload: T;
+  /**
+   * RFC 7638 thumbprint (SHA-256, base64url) of the key that verified the
+   * signature, computed for AKP keys as specified in RFC 9964 §6.
+   * Establish signer authorization (§4.5.1) for this key, never for the
+   * `kid` string.
+   */
+  keyThumbprint: string;
+}
+
+/**
+ * Compute the RFC 7638 JWK thumbprint of a public AKP JWK.
  *
- * Enforces spec §3.3.1:
- * - header `alg` MUST be "ML-DSA-65" (any other alg is rejected, so an
- *   ML-DSA key can never be reached through a classical-alg code path);
- * - the resolved key's `alg` MUST equal the header `alg`;
- * - a header `jwk`, when present, MUST be a public AKP JWK and MUST be the
- *   same key the `kid` resolves to;
- * - the signature MUST be exactly 3309 bytes and MUST verify as pure
- *   ML-DSA-65 with an empty context over the JWS Signing Input.
+ * `jose.calculateJwkThumbprint` does not support the AKP key type, so the
+ * thumbprint is constructed directly: RFC 9964 §6 fixes the required
+ * members for AKP as `alg`, `kty` and `pub`, in that lexicographic order,
+ * hashed with SHA-256 per RFC 7638 §3.
  *
- * Like the other verifiers in signing.ts, this does NOT verify signer
- * authorization for the resourceUrl — see spec §4.5.1. Authorization must be
- * established for the resolved key, never for the `kid` string alone.
+ * @param jwk - The public AKP JWK
+ * @returns The base64url-encoded SHA-256 thumbprint
+ */
+export async function calculateAkpJwkThumbprint(jwk: AkpJwk): Promise<string> {
+  assertPublicAkpJwk(jwk);
+  const members = JSON.stringify({ alg: jwk.alg, kty: jwk.kty, pub: jwk.pub });
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(members),
+  );
+  return jose.base64url.encode(new Uint8Array(digest));
+}
+
+/**
+ * Compare two AKP JWKs by their decoded public key bytes.
+ *
+ * The `pub` strings are not compared directly: the same key can be spelled
+ * with padding or with standard-base64 characters and still decode to the
+ * same 1952 bytes (both sides are length-pinned by `assertPublicAkpJwk`
+ * before this is called), so a string comparison would reject valid keys.
+ *
+ * @param a - First AKP JWK
+ * @param b - Second AKP JWK
+ * @returns True when both JWKs carry the same public key bytes
+ */
+function akpPublicKeyBytesEqual(a: AkpJwk, b: AkpJwk): boolean {
+  const aBytes = jose.base64url.decode(a.pub);
+  const bBytes = jose.base64url.decode(b.pub);
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) diff |= aBytes[i] ^ bBytes[i];
+  return diff === 0;
+}
+
+const BASE64URL_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Decode a JWS signature segment, requiring the canonical base64url form.
+ *
+ * `jose.base64url.decode` delegates to `Buffer.from(..., "base64url")` on
+ * Node, which ignores padding, whitespace and invalid characters and also
+ * accepts the standard base64 alphabet: the same signature bytes can be
+ * spelled many ways and every spelling verifies. Only the signature
+ * segment is malleable this way (the header and payload segments are bound
+ * by the signing input), but JWS strings are stored and deduplicated
+ * as-is, so the canonical unpadded base64url spelling is required.
+ *
+ * @param segment - The JWS signature segment
+ * @returns The decoded signature bytes (exactly 3309)
+ */
+function decodeSignatureSegment(segment: string): Uint8Array {
+  if (!BASE64URL_SEGMENT_PATTERN.test(segment)) {
+    throw new Error("JWS signature segment is not valid base64url");
+  }
+  const signature = jose.base64url.decode(segment);
+  if (jose.base64url.encode(signature) !== segment) {
+    throw new Error("JWS signature segment is not canonical base64url");
+  }
+  if (signature.length !== ML_DSA_65_SIGNATURE_LENGTH) {
+    throw new Error(
+      `ML-DSA-65 signature must be ${ML_DSA_65_SIGNATURE_LENGTH} bytes, got ${signature.length}`,
+    );
+  }
+  return signature;
+}
+
+/**
+ * Verify an ML-DSA-65 JWS and report the thumbprint of the key that
+ * verified it.
+ *
+ * Key selection mirrors signing.ts's `verifyJWS`: the header `jwk` is used
+ * only when `useHeaderJwk` is set (the explicit WithHeaderJwk entry
+ * points); otherwise the key MUST be resolved from the header `kid`
+ * (spec §3.3 makes `kid` Required in every JWS header, and §3.3.1 requires
+ * that it resolve to the signer's JWK). A header `jwk`, when present on
+ * the resolving path, must be the same key `kid` resolves to, compared by
+ * decoded key bytes.
  *
  * @param jws - The JWS compact serialization
  * @param resolveKey - Resolves the header `kid` to a public AKP JWK
- * @returns The verified payload
+ * @param useHeaderJwk - Use the header `jwk` instead of resolving `kid`
+ * @returns The verified payload and the verifying key's thumbprint
  */
-export async function verifyMlDsa65JWS<T>(jws: string, resolveKey: AkpKeyResolver): Promise<T> {
+async function verifyMlDsa65JWSInternal<T>(
+  jws: string,
+  resolveKey: AkpKeyResolver | undefined,
+  useHeaderJwk: boolean,
+): Promise<MlDsa65JWSVerificationResult<T>> {
   const parts = jws.split(".");
   if (parts.length !== 3) throw new Error("Invalid JWS format");
   const [headerB64, payloadB64, signatureB64] = parts;
@@ -330,21 +419,32 @@ export async function verifyMlDsa65JWS<T>(jws: string, resolveKey: AkpKeyResolve
     throw new Error(`Expected JWS alg "${ML_DSA_65_ALG}", got ${JSON.stringify(header.alg)}`);
   }
 
-  let keyJwk: AkpJwk | undefined;
+  let headerJwk: AkpJwk | undefined;
   if (header.jwk !== undefined) {
     assertPublicAkpJwk(header.jwk);
-    keyJwk = header.jwk;
+    headerJwk = header.jwk;
   }
-  if (header.kid) {
+
+  let keyJwk: AkpJwk;
+  if (useHeaderJwk && headerJwk) {
+    // Explicit opt-in, mirroring signing.ts's WithHeaderJwk pair: the
+    // caller accepts the header key, the `kid` (if any) is not resolved,
+    // and authorization must be established for the returned keyThumbprint.
+    keyJwk = headerJwk;
+  } else if (header.kid) {
+    if (!resolveKey) {
+      throw new Error("No key resolver provided and JWS header jwk not accepted");
+    }
     const resolved = await resolveKey(header.kid);
     assertPublicAkpJwk(resolved);
-    if (keyJwk && resolved.pub !== keyJwk.pub) {
+    if (headerJwk && !akpPublicKeyBytesEqual(resolved, headerJwk)) {
       throw new Error("JWS header jwk does not match the key resolved from kid");
     }
     keyJwk = resolved;
-  }
-  if (!keyJwk) {
-    throw new Error("No key available: JWS header has neither kid nor jwk");
+  } else {
+    // A self-supplied header `jwk` without a `kid` proves nothing: anyone
+    // can mint a key pair and sign with it. Same rule as signing.ts.
+    throw new Error("No public key provided and JWS header missing kid");
   }
   // assertPublicAkpJwk has already pinned keyJwk.alg to ML-DSA-65, and the
   // header alg was pinned above; equality is the spec §3.3.1 requirement.
@@ -354,18 +454,70 @@ export async function verifyMlDsa65JWS<T>(jws: string, resolveKey: AkpKeyResolve
     );
   }
 
-  const signature = jose.base64url.decode(signatureB64);
-  if (signature.length !== ML_DSA_65_SIGNATURE_LENGTH) {
-    throw new Error(
-      `ML-DSA-65 signature must be ${ML_DSA_65_SIGNATURE_LENGTH} bytes, got ${signature.length}`,
-    );
-  }
+  const signature = decodeSignatureSegment(signatureB64);
   const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
   const valid = ml_dsa65.verify(signature, signingInput, akpJwkToPublicKey(keyJwk));
   if (!valid) {
     throw new Error("ML-DSA-65 signature verification failed");
   }
-  return JSON.parse(new TextDecoder().decode(jose.base64url.decode(payloadB64))) as T;
+  const payload = JSON.parse(new TextDecoder().decode(jose.base64url.decode(payloadB64))) as T;
+  return { payload, keyThumbprint: await calculateAkpJwkThumbprint(keyJwk) };
+}
+
+/**
+ * Verify an ML-DSA-65 JWS compact serialization and return its payload.
+ *
+ * Enforces spec §3.3.1:
+ * - header `alg` MUST be "ML-DSA-65" (any other alg is rejected, so an
+ *   ML-DSA key can never be reached through a classical-alg code path);
+ * - header `kid` is REQUIRED (spec §3.3) and MUST resolve, via
+ *   `resolveKey`, to the signer's public AKP JWK — a header `jwk` on its
+ *   own is self-asserted and is never trusted here; when both are present
+ *   they must be the same key, compared by decoded key bytes;
+ * - the resolved key's `alg` MUST equal the header `alg`;
+ * - the signature segment MUST be canonical base64url, decode to exactly
+ *   3309 bytes, and verify as pure ML-DSA-65 with an empty context over
+ *   the JWS Signing Input.
+ *
+ * To verify against the header `jwk` without resolving `kid`, use
+ * `verifyMlDsa65JWSWithHeaderJwk` and establish authorization for the
+ * returned key thumbprint instead.
+ *
+ * Like the other verifiers in signing.ts, this does NOT verify signer
+ * authorization for the resourceUrl — see spec §4.5.1. Authorization must
+ * be established for the resolved key, never for the `kid` string alone.
+ *
+ * @param jws - The JWS compact serialization
+ * @param resolveKey - Resolves the header `kid` to a public AKP JWK
+ * @returns The verified payload
+ */
+export async function verifyMlDsa65JWS<T>(jws: string, resolveKey: AkpKeyResolver): Promise<T> {
+  const { payload } = await verifyMlDsa65JWSInternal<T>(jws, resolveKey, false);
+  return payload;
+}
+
+/**
+ * Verify an ML-DSA-65 JWS with the header `jwk` when present, without
+ * resolving `kid`. Without a header `jwk`, the key is resolved from `kid`
+ * via `resolveKey` when one is provided.
+ *
+ * Does NOT verify signer authorization: `kid` may not have been resolved,
+ * so establish authorization for the returned keyThumbprint, never for
+ * the `kid` string — see spec §4.5.1. Mirrors signing.ts's
+ * `verifyOfferSignatureJWSWithHeaderJwk` /
+ * `verifyReceiptSignatureJWSWithHeaderJwk` pair.
+ *
+ * @param jws - The JWS compact serialization
+ * @param resolveKey - Optional resolver for the header `kid`, used only
+ *   when the header carries no `jwk`
+ * @returns The verified payload and the thumbprint of the key that
+ *   verified it
+ */
+export async function verifyMlDsa65JWSWithHeaderJwk<T>(
+  jws: string,
+  resolveKey?: AkpKeyResolver,
+): Promise<MlDsa65JWSVerificationResult<T>> {
+  return verifyMlDsa65JWSInternal<T>(jws, resolveKey, true);
 }
 
 /**
@@ -400,4 +552,42 @@ export async function verifyReceiptMlDsa65(
     throw new Error(`Expected jws format, got ${receipt.format}`);
   }
   return verifyMlDsa65JWS<ReceiptPayload>(receipt.signature, resolveKey);
+}
+
+/**
+ * Verify an ML-DSA-65 JWS signed offer with the header `jwk` when
+ * present, without resolving `kid` (see `verifyMlDsa65JWSWithHeaderJwk`)
+ *
+ * @param offer - The JWS signed offer
+ * @param resolveKey - Optional resolver, used only when the header
+ *   carries no `jwk`
+ * @returns The verified payload and the verifying key's thumbprint
+ */
+export async function verifyOfferMlDsa65WithHeaderJwk(
+  offer: JWSSignedOffer,
+  resolveKey?: AkpKeyResolver,
+): Promise<MlDsa65JWSVerificationResult<OfferPayload>> {
+  if (offer.format !== "jws") {
+    throw new Error(`Expected jws format, got ${offer.format}`);
+  }
+  return verifyMlDsa65JWSWithHeaderJwk<OfferPayload>(offer.signature, resolveKey);
+}
+
+/**
+ * Verify an ML-DSA-65 JWS signed receipt with the header `jwk` when
+ * present, without resolving `kid` (see `verifyMlDsa65JWSWithHeaderJwk`)
+ *
+ * @param receipt - The JWS signed receipt
+ * @param resolveKey - Optional resolver, used only when the header
+ *   carries no `jwk`
+ * @returns The verified payload and the verifying key's thumbprint
+ */
+export async function verifyReceiptMlDsa65WithHeaderJwk(
+  receipt: JWSSignedReceipt,
+  resolveKey?: AkpKeyResolver,
+): Promise<MlDsa65JWSVerificationResult<ReceiptPayload>> {
+  if (receipt.format !== "jws") {
+    throw new Error(`Expected jws format, got ${receipt.format}`);
+  }
+  return verifyMlDsa65JWSWithHeaderJwk<ReceiptPayload>(receipt.signature, resolveKey);
 }

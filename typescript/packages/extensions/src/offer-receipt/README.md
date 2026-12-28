@@ -93,6 +93,10 @@ Two formats are supported:
 - **JWS** - Best for server-side signing with managed keys (HSM, KMS, etc.)
 - **EIP-712** - Best for wallet-based signing (MetaMask, WalletConnect, etc.)
 
+### ML-DSA-65 (post-quantum) JWS signatures
+
+JWS offers and receipts can also be signed with ML-DSA-65 (`alg: "ML-DSA-65"`, keys carried as AKP JWKs, spec §3.3.1). The `verifyOfferSignatureJWS` / `verifyReceiptSignatureJWS` functions cannot verify these: they delegate to `jose`, which has no AKP key type, and fail inside `jose.importJWK` for an AKP `did:web` key. Dispatch on the JWS header `alg` instead: `"ML-DSA-65"` goes to `verifyOfferMlDsa65` / `verifyReceiptMlDsa65`, which require the header `kid` to resolve to the signer's key, or to `verifyOfferMlDsa65WithHeaderJwk` / `verifyReceiptMlDsa65WithHeaderJwk` when the header `jwk` is to be used without resolving `kid`.
+
 ## Client Usage
 
 ### Using wrapFetchWithPayment

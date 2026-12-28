@@ -6,8 +6,10 @@
  * in ../src/offer-receipt/signing.ts, unaltered.
  */
 import { describe, it, expect } from "vitest";
+import { createHash } from "node:crypto";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as jose from "jose";
+import type { JWSSigner } from "../src/offer-receipt/types";
 import {
   createJWS,
   createOfferJWS,
@@ -21,9 +23,12 @@ import {
   keyPairToAkpJwk,
   assertPublicAkpJwk,
   resolveAkpJwkFromDidWeb,
+  calculateAkpJwkThumbprint,
   verifyMlDsa65JWS,
+  verifyMlDsa65JWSWithHeaderJwk,
   verifyOfferMlDsa65,
   verifyReceiptMlDsa65,
+  verifyReceiptMlDsa65WithHeaderJwk,
   type AkpJwk,
 } from "../src/offer-receipt/ml-dsa";
 
@@ -230,5 +235,131 @@ describe("Header jwk carrying the key (no resolver knowledge needed beyond kid m
     const jws = await createJWS({ a: 1 }, signer);
     const payload = await verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(keys.publicKey)));
     expect(payload).toEqual({ a: 1 });
+  });
+});
+
+describe("PR #4942 review hardening", () => {
+  const kid = "did:web:api.example.com#key-1";
+  const payloadObj = { hello: "world", version: 1 };
+
+  /**
+   * Sign a JWS by hand, with full control over the header (createJWS always sets `kid`)
+   *
+   * @param header - The JWS header object to encode as-is
+   * @param payload - The payload object to encode as-is
+   * @param secretKey - The ML-DSA-65 secret key to sign with
+   * @returns The JWS compact serialization
+   */
+  function signRawJws(header: object, payload: object, secretKey: Uint8Array): string {
+    const h = jose.base64url.encode(new TextEncoder().encode(JSON.stringify(header)));
+    const p = jose.base64url.encode(new TextEncoder().encode(JSON.stringify(payload)));
+    const signingInput = new TextEncoder().encode(`${h}.${p}`);
+    return `${h}.${p}.${jose.base64url.encode(ml_dsa65.sign(signingInput, secretKey))}`;
+  }
+
+  it("rejects a self-signed JWS whose header carries a jwk but no kid, without calling the resolver", async () => {
+    // The attack from the review: an attacker mints their own key pair,
+    // embeds the public key in the header and signs. This must not verify
+    // against the self-supplied key, and the resolver must never be
+    // consulted for a key the attacker chose.
+    const attacker = generateMlDsa65KeyPair();
+    const jws = signRawJws(
+      { alg: "ML-DSA-65", jwk: publicKeyToAkpJwk(attacker.publicKey) },
+      payloadObj,
+      attacker.secretKey,
+    );
+    let resolverCalls = 0;
+    const resolver = () => {
+      resolverCalls++;
+      throw new Error("resolver must not be called");
+    };
+    await expect(verifyMlDsa65JWS(jws, resolver)).rejects.toThrow(
+      "No public key provided and JWS header missing kid",
+    );
+    expect(resolverCalls).toBe(0);
+    await expect(verifyReceiptMlDsa65({ format: "jws", signature: jws }, resolver)).rejects.toThrow(
+      "missing kid",
+    );
+    expect(resolverCalls).toBe(0);
+  });
+
+  it("verifies a header-jwk JWS through the explicit WithHeaderJwk variant and returns the key thumbprint", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const jwk = publicKeyToAkpJwk(keys.publicKey);
+    const jws = signRawJws({ alg: "ML-DSA-65", jwk }, payloadObj, keys.secretKey);
+    const result = await verifyMlDsa65JWSWithHeaderJwk(jws);
+    expect(result.payload).toEqual(payloadObj);
+    expect(result.keyThumbprint).toBe(await calculateAkpJwkThumbprint(jwk));
+    const receiptResult = await verifyReceiptMlDsa65WithHeaderJwk({
+      format: "jws",
+      signature: jws,
+    });
+    expect(receiptResult.payload).toEqual(payloadObj);
+    expect(receiptResult.keyThumbprint).toBe(result.keyThumbprint);
+  });
+
+  it("calculateAkpJwkThumbprint matches an independent RFC 7638 / RFC 9964 §6 computation", async () => {
+    const expected = createHash("sha256")
+      .update(
+        JSON.stringify({ alg: appendixAJwk.alg, kty: appendixAJwk.kty, pub: appendixAJwk.pub }),
+      )
+      .digest("base64url");
+    await expect(calculateAkpJwkThumbprint(appendixAJwk)).resolves.toBe(expected);
+  });
+
+  it("rejects a padded signature segment", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const signer = createMlDsa65Signer({ kid, secretKey: keys.secretKey });
+    const resolver = staticResolver(publicKeyToAkpJwk(keys.publicKey));
+    const jws = await createJWS(payloadObj, signer);
+    await expect(verifyMlDsa65JWS(`${jws}==`, resolver)).rejects.toThrow("not valid base64url");
+  });
+
+  it("rejects a signature segment with invalid or standard-base64 characters", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const signer = createMlDsa65Signer({ kid, secretKey: keys.secretKey });
+    const resolver = staticResolver(publicKeyToAkpJwk(keys.publicKey));
+    const jws = await createJWS(payloadObj, signer);
+    const [h, p, s] = jws.split(".");
+    await expect(verifyMlDsa65JWS(`${h}.${p}.${s}!!`, resolver)).rejects.toThrow(
+      "not valid base64url",
+    );
+    const withPlus = `${h}.${p}.${s.slice(0, 20)}+${s.slice(21)}`;
+    await expect(verifyMlDsa65JWS(withPlus, resolver)).rejects.toThrow("not valid base64url");
+    const withSlash = `${h}.${p}.${s.slice(0, 20)}/${s.slice(21)}`;
+    await expect(verifyMlDsa65JWS(withSlash, resolver)).rejects.toThrow("not valid base64url");
+  });
+
+  it("accepts a header jwk carrying the same key re-encoded as padded standard base64", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const reencodedJwk = {
+      kty: "AKP",
+      alg: "ML-DSA-65",
+      pub: Buffer.from(keys.publicKey).toString("base64"),
+    };
+    const rawSigner: JWSSigner = {
+      kid,
+      format: "jws",
+      algorithm: "ML-DSA-65",
+      jwk: reencodedJwk as jose.JWK,
+      sign: async (data: Uint8Array) => jose.base64url.encode(ml_dsa65.sign(data, keys.secretKey)),
+    };
+    const jws = await createJWS(payloadObj, rawSigner);
+    const payload = await verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(keys.publicKey)));
+    expect(payload).toEqual(payloadObj);
+  });
+
+  it("createJWS rejects a signer whose jwk carries AKP `priv` material", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const rawSigner: JWSSigner = {
+      kid,
+      format: "jws",
+      algorithm: "ML-DSA-65",
+      jwk: keyPairToAkpJwk(keys.publicKey, keys.seed) as jose.JWK,
+      sign: async () => "unused",
+    };
+    await expect(createJWS(payloadObj, rawSigner)).rejects.toThrow(
+      "must not contain private or symmetric key material",
+    );
   });
 });
