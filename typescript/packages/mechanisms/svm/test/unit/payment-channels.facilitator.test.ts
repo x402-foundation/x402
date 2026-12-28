@@ -27,6 +27,7 @@ vi.mock("../../src/payment-channels/generated/accounts/channel", async importOri
 });
 
 import {
+  assertComputeUnitPriceWithinCap,
   broadcastOpen,
   channelExists,
   ChannelBroadcastConfirmationError,
@@ -44,7 +45,13 @@ import {
   type ChannelRpc,
   type ExpectedOpenChannel,
 } from "../../src/payment-channels/facilitator";
-import { MEMO_PROGRAM_ADDRESS, SOLANA_DEVNET_CAIP2 } from "../../src/constants";
+import {
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MEMO_PROGRAM_ADDRESS,
+  SOLANA_DEVNET_CAIP2,
+} from "../../src/constants";
+import { peekWireTransactionVersion } from "../../src/utils";
 
 const CHANNEL_ID = USDC_MAINNET_ADDRESS;
 const rpc = {} as ChannelRpc;
@@ -166,6 +173,60 @@ describe("upto SVM channel reads", () => {
     const accountRpc = { getAccountInfo: vi.fn(() => ({ send })) } as never;
     await expect(channelExists(accountRpc, CHANNEL_ID)).resolves.toBe(false);
     await expect(channelExists(accountRpc, CHANNEL_ID)).resolves.toBe(true);
+  });
+});
+
+describe("assertComputeUnitPriceWithinCap", () => {
+  it.each([
+    ["unset price is not compared with the cap", undefined, 0, false],
+    ["an explicit price above a cap of zero", 1, 0, true],
+    ["price at the cap", 2_000, 2_000, false],
+    ["price above the cap", 2_001, 2_000, true],
+    ["zero price under any cap", 0, 0, false],
+    [
+      "price at the spec ceiling with no cap",
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+      undefined,
+      false,
+    ],
+    [
+      "price above the spec ceiling with no cap",
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
+      undefined,
+      true,
+    ],
+    ["a negative price", -1, undefined, true],
+    ["a negative price under a cap of zero", -1, 0, true],
+    ["a fractional price", 1.5, undefined, true],
+    ["a NaN price", Number.NaN, undefined, true],
+    ["an infinite price", Number.POSITIVE_INFINITY, undefined, true],
+    ["a price beyond the safe integer range", Number.MAX_SAFE_INTEGER + 1, undefined, true],
+    [
+      "a cap above the spec ceiling is clamped",
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1,
+      MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS * 2,
+      true,
+    ],
+  ])("%s", (_name, price, cap, wantError) => {
+    const assertWithinCap = () => assertComputeUnitPriceWithinCap(price, cap);
+    if (wantError) {
+      expect(assertWithinCap).toThrow(/computeUnitPriceMicroLamports must be an integer in/);
+      return;
+    }
+    expect(assertWithinCap).not.toThrow();
+  });
+
+  it.each([
+    ["NaN", Number.NaN, 10_000_000],
+    ["NaN", Number.NaN, 1],
+    ["Infinity", Number.POSITIVE_INFINITY, 1],
+    ["fractional", 1.5, 1],
+    ["negative", -1, 0],
+    ["past the safe integer range", Number.MAX_SAFE_INTEGER + 1, 1],
+  ])("rejects a %s maxPriorityFeeMicroLamports", (_name, cap, price) => {
+    expect(() => assertComputeUnitPriceWithinCap(price, cap)).toThrow(
+      /maxPriorityFeeMicroLamports must be a safe integer >= 0/,
+    );
   });
 });
 
@@ -320,6 +381,66 @@ describe("payment-channel transaction submission", () => {
     await expect(
       submitChannelTransactionWithSigner(feePayer, signer, SOLANA_DEVNET_CAIP2, [instruction]),
     ).rejects.toBeInstanceOf(ChannelSimulationError);
+    expect(signer.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["omitted is v0", undefined, 0, true],
+    ["explicit v0", 0, 0, true],
+    ["explicit v1", 1, 1, false],
+  ] as const)(
+    "builds the configured facilitator transaction version: %s",
+    async (_name, facilitatorTransactionVersion, wantVersion, wantBudget) => {
+      const feePayer = await generateKeyPairSigner();
+      const signer = {
+        getLatestBlockhash: vi.fn().mockResolvedValue({
+          blockhash: USDC_MAINNET_ADDRESS,
+          lastValidBlockHeight: 1n,
+        }),
+        simulateTransaction: vi.fn().mockResolvedValue(undefined),
+        sendTransaction: vi.fn().mockResolvedValue(signature),
+        confirmTransaction: vi.fn().mockResolvedValue(undefined),
+      };
+
+      await submitChannelTransactionWithSigner(
+        feePayer,
+        signer,
+        SOLANA_DEVNET_CAIP2,
+        [instruction],
+        { facilitatorTransactionVersion },
+      );
+
+      expect(signer.sendTransaction).toHaveBeenCalledOnce();
+      const wire = signer.sendTransaction.mock.calls[0]![0] as string;
+      expect(peekWireTransactionVersion(wire)).toBe(wantVersion);
+
+      const { staticAccounts } = getCompiledTransactionMessageDecoder().decode(
+        getTransactionDecoder().decode(getBase64Codec().encode(wire)).messageBytes,
+      );
+      expect(
+        staticAccounts.includes(address(COMPUTE_BUDGET_PROGRAM_ADDRESS)),
+        "v0 carries ComputeBudget instructions; v1 carries the budget inline",
+      ).toBe(wantBudget);
+    },
+  );
+
+  it("rejects an unsupported facilitator transaction version", async () => {
+    const feePayer = await generateKeyPairSigner();
+    const signer = {
+      getLatestBlockhash: vi.fn().mockResolvedValue({
+        blockhash: USDC_MAINNET_ADDRESS,
+        lastValidBlockHeight: 1n,
+      }),
+      simulateTransaction: vi.fn().mockResolvedValue(undefined),
+      sendTransaction: vi.fn().mockResolvedValue(signature),
+      confirmTransaction: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await expect(
+      submitChannelTransactionWithSigner(feePayer, signer, SOLANA_DEVNET_CAIP2, [instruction], {
+        facilitatorTransactionVersion: 2 as never,
+      }),
+    ).rejects.toThrow("unsupported facilitator transaction version 2");
     expect(signer.sendTransaction).not.toHaveBeenCalled();
   });
 

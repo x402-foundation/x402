@@ -775,9 +775,9 @@ When a request is made to these routes without payment, your server will respond
 
 x402 supports several payment schemes that control how charges are calculated:
 
-**`exact`** (default) — The client pays the exact advertised price. This is the simplest scheme and works on all supported networks — see [Networks & Token Support](/core-concepts/network-and-token-support). TypeScript supports every network; Go and Python support a subset — see [SDK Features](/sdk-features). Best for fixed-price endpoints where the cost is known upfront.
+**`exact`** (default) — The client pays the exact advertised price. This is the simplest scheme and works on all supported networks — see [Networks & Token Support](/core-concepts/network-and-token-support). Not every SDK implements every network — see [SDK Features](/sdk-features#mechanisms). Best for fixed-price endpoints where the cost is known upfront.
 
-**`upto`** — The client authorizes a **maximum** amount, but the server settles **only what was actually used**. This enables usage-based billing where the final charge depends on work performed (LLM token count, compute time, bytes served, etc.). Available on EVM networks (Permit2) in TypeScript, Go, and Python SDKs, and on Solana (SVM) in TypeScript and Go SDKs.
+**`upto`** — The client authorizes a **maximum** amount, but the server settles **only what was actually used**. This enables usage-based billing where the final charge depends on work performed (LLM token count, compute time, bytes served, etc.). Available on EVM networks (Permit2) and on Solana (SVM); see [SDK Features](/sdk-features#mechanisms) for the SDKs that implement each one.
 
 **`batch-settlement`** — For high-frequency or repeated micropayment traffic, the buyer funds a channel once, signs off-chain vouchers per request, and the seller settles onchain in batches (not every request). Each call still advertises a per-request maximum (`price`); you can charge actual usage up to that cap using the same **`setSettlementOverrides`** pattern as `upto`. See **[Batch settlement](/schemes/batch-settlement)** and the [Payment Schemes overview](/schemes/overview).
 
@@ -1001,6 +1001,107 @@ The `setSettlementOverrides` amount supports three formats:
 * **Dollar price** — e.g., `"$0.05"` converts a USD-denominated price to atomic units. This format works when you configured your route with `$`-prefixed pricing (e.g., `price: "$0.10"`). Token decimals are determined from the registered scheme. The result is rounded to the nearest atomic unit.
 
 The resolved amount must always be &lt;= the authorized maximum. If the amount is `"0"`, no onchain transaction occurs and the client is not charged.
+
+### Accessing the verified payment in route handlers
+
+After the middleware verifies a payment, your route handler can read the verified payment details — the raw payment payload, the matched payment requirements, and the facilitator-reported payer address — without decoding the `PAYMENT-SIGNATURE` header yourself.
+
+Use `getVerifiedPayment()` from the same package as your middleware:
+
+<Tabs>
+  <Tab title="Express">
+    ```typescript
+    import express from "express";
+    import { paymentMiddleware, getVerifiedPayment, x402ResourceServer } from "@x402/express";
+
+    const app = express();
+
+    app.use(paymentMiddleware(routes, server));
+
+    app.get("/weather", (req, res) => {
+      const payment = getVerifiedPayment(req);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      res.json({ weather: "sunny", paidBy: payment?.payer });
+    });
+    ```
+  </Tab>
+  <Tab title="Next.js">
+    ```typescript
+    // app/api/weather/route.ts
+    import { NextRequest, NextResponse } from "next/server";
+    import { withX402, getVerifiedPayment } from "@x402/next";
+    import { server } from "../../../proxy";
+
+    const handler = async (req: NextRequest) => {
+      const payment = getVerifiedPayment(req);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      return NextResponse.json({ weather: "sunny", paidBy: payment?.payer });
+    };
+
+    export const GET = withX402(handler, { "/api/weather": routeConfig }, server);
+    ```
+
+    `getVerifiedPayment` is only available inside handlers wrapped with `withX402`. It is not available behind `paymentProxy`, which runs in a separate middleware context.
+  </Tab>
+  <Tab title="Hono">
+    ```typescript
+    import { Hono } from "hono";
+    import { paymentMiddleware, getVerifiedPayment, x402ResourceServer } from "@x402/hono";
+
+    const app = new Hono();
+
+    app.use(paymentMiddleware(routes, server));
+
+    app.get("/weather", (c) => {
+      const payment = getVerifiedPayment(c);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      return c.json({ weather: "sunny", paidBy: payment?.payer });
+    });
+    ```
+  </Tab>
+  <Tab title="Fastify">
+    ```typescript
+    import Fastify from "fastify";
+    import { paymentMiddleware, getVerifiedPayment, x402ResourceServer } from "@x402/fastify";
+
+    const app = Fastify();
+
+    paymentMiddleware(app, routes, server);
+
+    app.get("/weather", async (request) => {
+      const payment = getVerifiedPayment(request);
+      // payment.payer          — wallet address reported by the facilitator
+      // payment.paymentPayload — the raw signed payment payload
+      // payment.paymentRequirements — the matched payment requirements
+
+      return { weather: "sunny", paidBy: payment?.payer };
+    });
+    ```
+  </Tab>
+</Tabs>
+
+With the default `authorization` flow, the payment is settled only after the handler responds, so settlement can still fail. Do not treat a verified payment as a final one.
+
+The `VerifiedPayment` type has three fields:
+
+```typescript
+interface VerifiedPayment {
+  paymentPayload: PaymentPayload;         // The raw signed payment payload
+  paymentRequirements: PaymentRequirements; // The matched payment requirements
+  payer?: string;                         // Wallet address reported by the facilitator (if available)
+}
+```
+
+For Go and Python, the payload and requirements are already available directly on the request context — see the Go (`x402_payload`, `PayloadFromContext`) and Python (`request.state.payment_payload`, `g.payment_payload`) middleware documentation.
 
 ### 3. Test Your Integration
 

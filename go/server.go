@@ -20,35 +20,33 @@ var (
 	dollarRegex  = regexp.MustCompile(`^\$(\d+(?:\.\d+)?)$`)
 )
 
+// ResolvePercentAmount resolves a percent string with up to two decimals to a
+// floored share of base. ok is false when rawAmount is not a percent string.
+func ResolvePercentAmount(rawAmount string, base *big.Int) (share *big.Int, ok bool) {
+	m := percentRegex.FindStringSubmatch(rawAmount)
+	if m == nil {
+		return nil, false
+	}
+	integerPart, fractionalPart, _ := strings.Cut(m[1], ".")
+	scaledPercent, _ := new(big.Int).SetString(integerPart+(fractionalPart + "00")[:2], 10)
+	share = new(big.Int).Mul(base, scaledPercent)
+	return share.Div(share, big.NewInt(10000)), true
+}
+
 // ResolveSettlementOverrideAmount resolves a settlement override amount string
 // to a final atomic-unit string. Supports three formats:
 //   - Raw atomic units: "1000"
 //   - Percent of requirements.Amount: "50%"  (up to 2 decimal places, floored)
 //   - Dollar price: "$0.05" (converted using the provided decimals)
 func ResolveSettlementOverrideAmount(rawAmount string, requirements types.PaymentRequirements, decimals int) (string, error) {
+	authorized, ok := new(big.Int).SetString(requirements.Amount, 10)
+	if !ok {
+		return "", fmt.Errorf("invalid requirements amount: %s", requirements.Amount)
+	}
+
 	var resolved string
-	if m := percentRegex.FindStringSubmatch(rawAmount); m != nil {
-		parts := strings.SplitN(m[1], ".", 2)
-		integerPart, ok := new(big.Int).SetString(parts[0], 10)
-		if !ok {
-			return "", fmt.Errorf("invalid percent amount: %s", rawAmount)
-		}
-		fractionalPart := new(big.Int)
-		if len(parts) == 2 {
-			padded := (parts[1] + "00")[:2]
-			if _, ok := fractionalPart.SetString(padded, 10); !ok {
-				return "", fmt.Errorf("invalid percent amount: %s", rawAmount)
-			}
-		}
-		scaledPercent := new(big.Int).Mul(integerPart, big.NewInt(100))
-		scaledPercent.Add(scaledPercent, fractionalPart)
-		base, ok := new(big.Int).SetString(requirements.Amount, 10)
-		if !ok {
-			return "", fmt.Errorf("invalid requirements amount: %s", requirements.Amount)
-		}
-		result := new(big.Int).Mul(base, scaledPercent)
-		result.Div(result, big.NewInt(10000))
-		resolved = result.String()
+	if percentAmount, isPercent := ResolvePercentAmount(rawAmount, authorized); isPercent {
+		resolved = percentAmount.String()
 	} else if m := dollarRegex.FindStringSubmatch(rawAmount); m != nil {
 		converted, err := ConvertToTokenAmount(m[1], decimals)
 		if err != nil {
@@ -62,10 +60,6 @@ func ResolveSettlementOverrideAmount(rawAmount string, requirements types.Paymen
 	resolvedAmount, ok := new(big.Int).SetString(resolved, 10)
 	if !ok {
 		return "", fmt.Errorf("invalid settlement override amount: %s", rawAmount)
-	}
-	authorized, ok := new(big.Int).SetString(requirements.Amount, 10)
-	if !ok {
-		return "", fmt.Errorf("invalid requirements amount: %s", requirements.Amount)
 	}
 	if resolvedAmount.Cmp(authorized) > 0 {
 		return "", fmt.Errorf(
@@ -346,11 +340,7 @@ func (s *x402ResourceServer) GetRegisteredScheme(network Network, scheme string)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	networkSchemes, ok := s.schemes[network]
-	if !ok {
-		return nil
-	}
-	return networkSchemes[scheme]
+	return findByNetworkAndScheme(s.schemes, scheme, network)
 }
 
 // GetPaymentFlow resolves the payment flow name for requirements from the
@@ -601,16 +591,16 @@ func (s *x402ResourceServer) OnVerifiedPaymentCanceled(hook OnVerifiedPaymentCan
 	return s
 }
 
-// matchedSchemeHooks returns the per-(network, scheme) hook handles for the
-// scheme that matched the current request, or nil when no scheme is registered
-// for that pair. Caller must hold s.mu (read).
+// matchedSchemeHooks returns the serving registration's hook handles, or nil.
+// Caller must hold s.mu (read).
 func (s *x402ResourceServer) matchedSchemeHooks(network Network, scheme string) *hookAdapterHandles {
-	if byScheme, ok := s.schemeHookAdapters[network]; ok {
-		if h, ok := byScheme[scheme]; ok {
-			return h
-		}
+	// Resolve the scheme registration. A registration without hooks has no hook
+	// entry, so a hook-map lookup would use a different network's hooks.
+	registeredNetwork, ok := findRegisteredNetwork(s.schemes, scheme, network)
+	if !ok {
+		return nil
 	}
-	return nil
+	return s.schemeHookAdapters[registeredNetwork][scheme]
 }
 
 // orderedHooks returns the hooks for `phase` in the canonical execution order:
@@ -691,35 +681,42 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 		RequirementsBytes:  requirementsBytes,
 	}
 	resolvedSettledPhases := settledPhases
-	return &PaymentCancellationDispatcher{
-		fire: func(opts VerifiedPaymentCancelOptions) *SettleResponse {
-			cancelCtx := VerifiedPaymentCanceledContext{
-				SettleContext:  settleCtx,
-				Reason:         opts.Reason,
-				Err:            opts.Err,
-				ResponseStatus: opts.ResponseStatus,
-				SettledPhases:  resolvedSettledPhases,
-			}
-			s.mu.RLock()
-			matchedScheme := s.matchedSchemeHooks(Network(requirements.Network), requirements.Scheme)
-			hooks := orderedHooks(s, "onVerifiedPaymentCanceled", s.onVerifiedPaymentCanceledHooks, matchedScheme,
-				declaredExtensions, func(h *hookAdapterHandles) OnVerifiedPaymentCanceledHook { return h.OnVerifiedPaymentCanceled },
-				func(f OnVerifiedPaymentCanceledHook) bool { return f == nil })
-			scheme := findByNetworkAndScheme(s.schemes, requirements.Scheme, Network(requirements.Network))
-			s.mu.RUnlock()
-			for _, lh := range hooks {
-				_ = lh.Hook(cancelCtx)
-			}
+	dispatcher := &PaymentCancellationDispatcher{}
+	dispatcher.fire = func(opts VerifiedPaymentCancelOptions) *SettleResponse {
+		cancelCtx := VerifiedPaymentCanceledContext{
+			SettleContext:  settleCtx,
+			Reason:         opts.Reason,
+			Err:            opts.Err,
+			ResponseStatus: opts.ResponseStatus,
+			SettledPhases:  resolvedSettledPhases,
+			VerifyResult:   opts.VerifyResult,
+		}
+		s.mu.RLock()
+		matchedScheme := s.matchedSchemeHooks(Network(requirements.Network), requirements.Scheme)
+		hooks := orderedHooks(s, "onVerifiedPaymentCanceled", s.onVerifiedPaymentCanceledHooks, matchedScheme,
+			declaredExtensions, func(h *hookAdapterHandles) OnVerifiedPaymentCanceledHook { return h.OnVerifiedPaymentCanceled },
+			func(f OnVerifiedPaymentCanceledHook) bool { return f == nil })
+		scheme := findByNetworkAndScheme(s.schemes, requirements.Scheme, Network(requirements.Network))
+		s.mu.RUnlock()
+		for _, lh := range hooks {
+			_ = lh.Hook(cancelCtx)
+		}
 
-			return s.settleOnCancelAfterHooks(ctx, payload, requirements, declaredExtensions, cancelCtx, scheme)
-		},
+		resp, unknown := s.settleOnCancelAfterHooks(ctx, payload, requirements, declaredExtensions, cancelCtx, scheme)
+		if unknown != nil {
+			dispatcher.unknown = unknown
+			return nil
+		}
+		return resp
 	}
+	return dispatcher
 }
+
+var errCancelFacilitatorCallFailed = errors.New("cancel facilitator call failed")
 
 // settleOnCancelAfterHooks asks the matched scheme for cancel settle requirements
 // and settles once when provided, including when no before-handler settle has
-// completed. The scheme decides whether cancel settle applies. Settlement
-// errors become a failed receipt.
+// completed. The scheme decides whether cancel settle applies.
 func (s *x402ResourceServer) settleOnCancelAfterHooks(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -727,20 +724,23 @@ func (s *x402ResourceServer) settleOnCancelAfterHooks(
 	declaredExtensions map[string]interface{},
 	cancelCtx VerifiedPaymentCanceledContext,
 	scheme SchemeNetworkServer,
-) *SettleResponse {
+) (*SettleResponse, error) {
 	provider, ok := scheme.(SettleOnCancelProvider)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	label := fmt.Sprintf(`scheme %q settleOnCancel`, scheme.Scheme())
 	cancelRequirements, err := provider.SettleOnCancel(cancelCtx)
 	if err != nil {
 		log.Printf("[x402] Resource server settleOnCancel failed (%s): %v", label, err)
-		return failedCancelSettleResponse(requirements, err)
+		if errors.Is(err, ErrCancellationOutcomeUnknown) {
+			return nil, err
+		}
+		return failedCancelSettleResponse(requirements, err), nil
 	}
 	if cancelRequirements == nil {
-		return nil
+		return nil, nil
 	}
 
 	settleResp, settleErr := s.SettlePaymentWithExtensions(
@@ -748,9 +748,40 @@ func (s *x402ResourceServer) settleOnCancelAfterHooks(
 	)
 	if settleErr != nil {
 		log.Printf("[x402] Resource server settleOnCancel failed (%s): %v", label, settleErr)
-		return failedCancelSettleResponse(requirements, settleErr)
+		if errors.Is(settleErr, errCancelFacilitatorCallFailed) {
+			return nil, ErrCancellationOutcomeUnknown
+		}
+		return failedCancelSettleResponse(requirements, settleErr), nil
 	}
-	return settleResp
+	return settleResp, nil
+}
+
+func (s *x402ResourceServer) cancelUnsettledPayment(
+	ctx context.Context,
+	payload types.PaymentPayload,
+	requirements types.PaymentRequirements,
+	declaredExtensions map[string]interface{},
+	phase SettlePhase,
+	err error,
+) {
+	switch phase {
+	case SettlePhaseCancel:
+		return
+	case SettlePhaseAfterHandler:
+		flow, flowErr := s.GetPaymentFlow(requirements)
+		if flowErr != nil {
+			return
+		}
+		phases, phasesErr := ResolvePaymentFlowPhases(flow)
+		if phasesErr != nil || phases.SettleBeforeHandler {
+			return
+		}
+	case SettlePhaseBeforeHandler:
+	default:
+		return
+	}
+	s.CreatePaymentCancellationDispatcherWithExtensions(ctx, payload, requirements, declaredExtensions, nil).
+		Cancel(VerifiedPaymentCancelOptions{Reason: CancellationReasonSettlementPreflightFailed, Err: err})
 }
 
 func failedCancelSettleResponse(requirements types.PaymentRequirements, err error) *SettleResponse {
@@ -812,7 +843,7 @@ func (s *x402ResourceServer) BuildPaymentRequirements(
 	scheme := config.Scheme
 	network := config.Network
 
-	schemeServer := s.schemes[network][scheme]
+	schemeServer := findByNetworkAndScheme(s.schemes, scheme, network)
 	if schemeServer == nil {
 		return types.PaymentRequirements{}, &PaymentError{
 			Code:    ErrCodeUnsupportedScheme,
@@ -1248,7 +1279,9 @@ func (s *x402ResourceServer) VerifyPaymentWithExtensions(
 	for _, lh := range beforeVerifyHooks {
 		result, err := lh.Hook(hookCtx)
 		if err != nil {
-			return nil, err
+			// Fail closed. The thrown detail stays in the log, not the payer-facing message.
+			log.Printf("[x402] Resource server beforeVerify hook threw (%s): %v", lh.Label, err)
+			return nil, NewVerifyError("before_verify_hook_error", "", "before verify hook failed")
 		}
 		if result == nil {
 			continue
@@ -1344,7 +1377,10 @@ func (s *x402ResourceServer) runAfterVerifyHooks(
 
 	resultCtx := VerifyResultContext{VerifyContext: hookCtx, Result: verifyResult}
 	for _, lh := range afterVerifyHooks {
-		directive, _ := lh.Hook(resultCtx) // Log errors but don't fail
+		directive, err := lh.Hook(resultCtx)
+		if err != nil {
+			log.Printf("[x402] Resource server afterVerify hook threw (%s): %v", lh.Label, err)
+		}
 		if directive == nil {
 			continue
 		}
@@ -1353,7 +1389,8 @@ func (s *x402ResourceServer) runAfterVerifyHooks(
 				hookCtx.Ctx, payload, requirements, declaredExtensions, nil,
 			)
 			dispatcher.Cancel(VerifiedPaymentCancelOptions{
-				Reason: CancellationReasonAfterVerifyAborted,
+				Reason:       CancellationReasonAfterVerifyAborted,
+				VerifyResult: verifyResult,
 			})
 			return &VerifyResponse{
 					IsValid:        false,
@@ -1425,7 +1462,9 @@ func settleResponseToError(result *SettleResponse) error {
 	if reason == "" {
 		reason = "Settlement failed"
 	}
-	return NewSettleError(reason, result.Payer, result.Network, result.Transaction, result.ErrorMessage)
+	settleErr := NewSettleError(reason, result.Payer, result.Network, result.Transaction, result.ErrorMessage)
+	settleErr.Extra = result.Extra
+	return settleErr
 }
 
 // applyAfterSettleAbort flips an onchain successful settle to success:false
@@ -1456,6 +1495,9 @@ func (s *x402ResourceServer) SettlePayment(ctx context.Context, payload types.Pa
 //
 // phase identifies which settle invocation this is (before-handler,
 // after-handler, or cancel).
+//
+// An error returned before the facilitator is called dispatches
+// settlement_preflight_failed cancellation (see cancelUnsettledPayment) before returning.
 func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	ctx context.Context,
 	payload types.PaymentPayload,
@@ -1463,7 +1505,14 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	overrides *SettlementOverrides,
 	declaredExtensions map[string]interface{},
 	phase SettlePhase,
-) (*SettleResponse, error) {
+) (_ *SettleResponse, returnedErr error) {
+	facilitatorCalled := false
+	defer func() {
+		if returnedErr != nil && !facilitatorCalled {
+			s.cancelUnsettledPayment(ctx, payload, requirements, declaredExtensions, phase, returnedErr)
+		}
+	}()
+
 	effectiveRequirements := requirements
 	if overrides != nil && overrides.Amount != "" {
 		// Only `$…` overrides need asset decimals. Atomic and percent formats must
@@ -1539,7 +1588,9 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	for _, lh := range beforeSettleHooks {
 		result, err := lh.Hook(hookCtx)
 		if err != nil {
-			return nil, err
+			// Fail closed. The thrown detail stays in the log, not the payer-facing message.
+			log.Printf("[x402] Resource server beforeSettle hook threw (%s): %v", lh.Label, err)
+			return nil, NewSettleError("before_settle_hook_error", "", Network(effectiveRequirements.Network), "", "before settle hook failed")
 		}
 		if result != nil {
 			if result.Abort {
@@ -1570,7 +1621,7 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	// avoids mutating the caller's object so a second settle (escrow) can
 	// re-enrich the same keys.
 	s.mu.RLock()
-	matchedSchemeServer := s.schemes[network][scheme]
+	matchedSchemeServer := findByNetworkAndScheme(s.schemes, scheme, network)
 	s.mu.RUnlock()
 	settlePayload := payload
 	if enricher, ok := matchedSchemeServer.(EnrichSettlementPayloadProvider); ok {
@@ -1607,6 +1658,7 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 		return nil, NewSettleError("failed_to_marshal_payload", "", Network(effectiveRequirements.Network), "", err.Error())
 	}
 
+	facilitatorCalled = true
 	settleResult, settleErr := settleWithPendingRetry(ctx, facilitator, payloadBytes, requirementsBytes)
 
 	// Handle failure (thrown error from a local/in-process facilitator).
@@ -1618,6 +1670,9 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 				return result.Result, nil
 			}
 		}
+		if phase == SettlePhaseCancel {
+			return nil, fmt.Errorf("%w: %w", errCancelFacilitatorCallFailed, settleErr)
+		}
 		return settleResult, settleErr
 	}
 
@@ -1627,7 +1682,11 @@ func (s *x402ResourceServer) SettlePaymentWithExtensions(
 	// as settled. Route it through onSettleFailure like a thrown error so
 	// hooks get a chance to recover, matching the Python SDK.
 	if settleResult != nil && !settleResult.Success {
-		failureCtx := SettleFailureContext{SettleContext: hookCtx, Error: settleResponseToError(settleResult)}
+		failureCtx := SettleFailureContext{
+			SettleContext: hookCtx,
+			Error:         settleResponseToError(settleResult),
+			Result:        settleResult,
+		}
 		for _, lh := range settleFailureHooks {
 			result, _ := lh.Hook(failureCtx)
 			if result != nil && result.Recovered {
@@ -1715,7 +1774,8 @@ func (s *x402ResourceServer) CreatePaymentRequiredResponse(
 // and runs each registered scheme's PaymentRequiredEnricher (when implemented).
 // Pass the failing payment payload on the verify-failure branch so per-scheme
 // enrichers can attach corrective recovery state (e.g. batched ChannelState)
-// to matching requirements; pass nil otherwise.
+// to matching requirements; pass nil otherwise. An enricher may only add extra
+// keys on its own accept. Any other edit is logged and removed.
 func (s *x402ResourceServer) CreatePaymentRequiredResponseWithPayload(
 	requirements []types.PaymentRequirements,
 	resourceInfo *types.ResourceInfo,
@@ -1727,47 +1787,49 @@ func (s *x402ResourceServer) CreatePaymentRequiredResponseWithPayload(
 		X402Version: 2,
 		Error:       errorMsg,
 		Resource:    resourceInfo,
-		Accepts:     requirements,
+		Accepts:     SnapshotPaymentRequirementsList(requirements),
 		Extensions:  extensions,
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for i := range requirements {
-		networkSchemes, ok := s.schemes[Network(requirements[i].Network)]
+	for i := 0; i < len(response.Accepts); i++ {
+		schemeName := response.Accepts[i].Scheme
+		networkName := response.Accepts[i].Network
+		registered := findByNetworkAndScheme(s.schemes, schemeName, Network(networkName))
+		enricher, ok := registered.(PaymentRequiredEnricher)
 		if !ok {
 			continue
 		}
-		scheme, ok := networkSchemes[requirements[i].Scheme]
-		if !ok {
-			continue
-		}
-		enricher, ok := scheme.(PaymentRequiredEnricher)
-		if !ok {
-			continue
-		}
+		baseline := SnapshotPaymentRequirementsList(response.Accepts)
 		enricher.EnrichPaymentRequiredResponse(PaymentRequiredContext{
-			Requirements:            requirements,
+			Requirements:            response.Accepts,
 			PaymentPayload:          paymentPayload,
 			ResourceInfo:            resourceInfo,
 			Error:                   errorMsg,
 			PaymentRequiredResponse: &response,
 		})
+		err := AssertAcceptsAdditiveExtraAfterSchemeEnrich(baseline, response.Accepts, schemeName, networkName)
+		if err != nil {
+			restoreAccepts(&response.Accepts, baseline)
+			log.Printf("[x402] scheme enrichPaymentRequiredResponse policy violation: %v", err)
+		}
 	}
 
 	return response
 }
 
-// ProcessPaymentRequest processes a payment request end-to-end
-func (s *x402ResourceServer) ProcessPaymentRequest(
-	ctx context.Context,
-	config ResourceConfig,
-	payload *types.PaymentPayload,
-) (*types.PaymentRequirements, *VerifyResponse, error) {
-	// This is a stub - needs full implementation
-	// For now, return error
-	return nil, nil, fmt.Errorf("not implemented")
+// restoreAccepts copies snapshot into the slice the response returns.
+// Equal lengths are copied in place so the enricher's slice sees the restore.
+func restoreAccepts(dst *[]types.PaymentRequirements, snapshot []types.PaymentRequirements) {
+	if len(*dst) != len(snapshot) {
+		restored := make([]types.PaymentRequirements, len(snapshot))
+		copy(restored, snapshot)
+		*dst = restored
+		return
+	}
+	copy(*dst, snapshot)
 }
 
 // BuildPaymentRequirementsFromConfig builds payment requirements from config
@@ -1777,40 +1839,12 @@ func (s *x402ResourceServer) BuildPaymentRequirementsFromConfig(ctx context.Cont
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	schemeServer := s.schemes[config.Network][config.Scheme]
+	schemeServer := findByNetworkAndScheme(s.schemes, config.Scheme, config.Network)
 	if schemeServer == nil {
 		return nil, fmt.Errorf("no scheme server for %s on %s", config.Scheme, config.Network)
 	}
 
-	// Look up cached supported kinds from facilitator
-	// This was populated during Initialize() by querying facilitator's /supported endpoint
-	var supportedKind types.SupportedKind
-	foundKind := false
-
-	// Check each cached facilitator response for matching supported kind
-	s.supportedCache.mu.RLock()
-	for _, cachedResponse := range s.supportedCache.snapshotLocked() {
-		// Iterate through flat kinds array (version is in each element)
-		for _, kind := range cachedResponse.Kinds {
-			// Match on scheme and network (only check V2 kinds)
-			if kind.X402Version == 2 && kind.Scheme == config.Scheme && string(kind.Network) == string(config.Network) {
-				supportedKind = types.SupportedKind{
-					X402Version: kind.X402Version,
-					Scheme:      kind.Scheme,
-					Network:     string(kind.Network),
-					Extra:       kind.Extra, // This includes feePayer for SVM!
-				}
-				foundKind = true
-				break
-			}
-		}
-		if foundKind {
-			break
-		}
-	}
-	s.supportedCache.mu.RUnlock()
-
-	// If no cached kind found, create a basic one (fallback for cases without facilitator)
+	supportedKind, _, foundKind := s.findSupportedKind(config.Network, config.Scheme)
 	if !foundKind {
 		supportedKind = types.SupportedKind{
 			Scheme:  config.Scheme,
@@ -1826,5 +1860,3 @@ func (s *x402ResourceServer) BuildPaymentRequirementsFromConfig(ctx context.Cont
 
 	return []types.PaymentRequirements{requirement}, nil
 }
-
-// Helper functions use the generic findSchemesByNetwork from utils.go

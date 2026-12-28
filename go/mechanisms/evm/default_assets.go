@@ -29,8 +29,14 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	"eip155:1": {
 		{Asset: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
+	"eip155:11155111": {
+		{Asset: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
 	"eip155:43114": {
 		{Asset: "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:43113": {
+		{Asset: "0x5425890298aed601595a70AB815c96711a31Bc65", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
 	"eip155:4326": {
 		{Asset: "0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7", Name: "MegaUSD", Version: "1", Decimals: 18, Symbol: "MegaUSD", AssetTransferMethod: AssetTransferMethodPermit2, SupportsEip2612: true},
@@ -50,8 +56,12 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	"eip155:137": {
 		{Asset: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
+	"eip155:80002": {
+		{Asset: "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
 	"eip155:42161": {
 		{Asset: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
+		{Asset: "0xD74f5255D557944cf7Dd0E45FF521520002D5748", Name: "Sperax USD", Version: "1", Decimals: 18, Symbol: "USDs", AssetTransferMethod: AssetTransferMethodPermit2},
 	},
 	"eip155:421614": {
 		{Asset: "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
@@ -109,11 +119,53 @@ var DefaultAssets = map[string][]DefaultAssetInfo{
 	"eip155:5042002": {
 		{Asset: "0x3600000000000000000000000000000000000000", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
+	"eip155:1776": {
+		{Asset: "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:1439": {
+		{Asset: "0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
 	"eip155:480": {
 		{Asset: "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
 	},
 	"eip155:4801": {
 		{Asset: "0x66145f38cBAC35Ca6F1Dfb4914dF98F1614aeA88", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:10": {
+		{Asset: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", Name: "USD Coin", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:11155420": {
+		{Asset: "0x5fd84259d66Cd46123540766Be93DFE6D43130D7", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:130": {
+		{Asset: "0x078D782b760474a361dDA0AF3839290b0EF57AD6", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:146": {
+		{Asset: "0x29219dd400f2Bf60E5a23d13Be72B486D4038894", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:999": {
+		{Asset: "0xb88339CB7199b77E23DB6E890353E22632Ba630f", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:57073": {
+		{Asset: "0x2D270e6886d130D724215A266106e6832161EAEd", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:59144": {
+		{Asset: "0x176211869cA2b568f2A7D4EE941E073a821EE1ff", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:81224": {
+		{Asset: "0xd996633a415985DBd7D6D12f4A4343E31f5037cf", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:98866": {
+		{Asset: "0x222365EF19F7947e5484218551B56bb3965Aa7aF", Name: "USDC", Version: "2", Decimals: 6, Symbol: "USDC"},
+	},
+	"eip155:4663": {
+		{Asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", Name: "Global Dollar", Version: "1", Decimals: 6, Symbol: "USDG"},
+	},
+	"eip155:43111": {
+		{Asset: "0xad11a8BEb98bbf61dbb1aa0F6d6F2ECD87b35afA", Name: "Bridged USDC (Stargate)", Version: "2", Decimals: 6, Symbol: "USDC.e"},
+	},
+	"eip155:743111": {
+		{Asset: "0xD47971C7F5B1067d25cd45d30b2c9eb60de96443", Name: "USDC.e", Version: "1", Decimals: 6, Symbol: "USDC.e", AssetTransferMethod: AssetTransferMethodPermit2},
 	},
 }
 
@@ -143,6 +195,8 @@ var legacyNetworkChainIDs = map[string]int64{
 	"stable-testnet":     2201,
 	"celo":               42220,
 	"flare":              14,
+	"hemi":               43111,
+	"hemi-testnet":       743111,
 }
 
 func resolveNetworkKey(network string) string {

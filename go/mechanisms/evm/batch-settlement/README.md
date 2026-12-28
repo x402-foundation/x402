@@ -271,6 +271,8 @@ f.Register(
 
 The optional `authorizerSigner` is a **dedicated, unrotated** `receiverAuthorizer` advertised in `/supported.kinds[].extra.receiverAuthorizer`. Do not add it to the regular `evmSigner` gas pool. Servers may delegate to it (see above) or supply their own.
 
+`WaitForTransactionReceipt` on `evmSigner` (and on `AuthorizerSubmitter`) must return the receipt `Logs`: deposit and refund settle responses build `extra.channelState` from the receipt's `Deposited`, `Claimed`, `Refunded` and `ChannelClosed` events. A confirmed receipt with nil `Logs` fails with `invalid_batch_settlement_evm_receipt_logs_unavailable`, and the response carries the transaction hash. The transaction may still have deposited or refunded, so reconcile it from that hash; deposited funds stay in the channel and are refundable or withdrawable as usual.
+
 `SubmitMode` selects how facilitator-owned `claim` / `refund` transactions are submitted (`relay` by default):
 
 | Mode | Tx sender | Onchain |
@@ -396,7 +398,15 @@ Deposits are sponsored by the facilitator (gasless for the client).
 
 ### Permit2 Approval Gas Sponsoring
 
-When a server advertises EIP-2612 gas sponsoring for a Permit2 deposit, the client needs a functional RPC-backed signer implementing `evm.ClientEvmSignerWithReadContract`. ERC-20 approval gas sponsoring requires a functional `evm.ClientEvmSignerWithTxSigning`. Unlike the exact and upto clients, batch-settlement has no RPC fallback in its options, so create the standard signer with `evmsigners.NewClientSignerFromPrivateKeyWithClient` or provide equivalent capabilities. If an advertised extension cannot use its required signer capability, the client keeps the existing payment behavior and logs an actionable warning.
+When a server advertises EIP-2612 gas sponsoring for a Permit2 deposit, the client must be able to read token contracts. ERC-20 approval gas sponsoring also needs a signer that can sign transactions. Configure an RPC endpoint, or provide a functional RPC-backed signer such as one created with `evmsigners.NewClientSignerFromPrivateKeyWithClient`:
+
+```go
+scheme := client.NewBatchSettlementEvmScheme(signer, &client.BatchSettlementEvmSchemeOptions{
+    RPCURL: "https://your-rpc.example",
+})
+```
+
+For multiple networks, use `RPCByChainID` instead of a single `RPCURL`. If an advertised extension cannot obtain the required capability, the client keeps the existing payment behavior and logs an actionable warning.
 
 ## Examples
 

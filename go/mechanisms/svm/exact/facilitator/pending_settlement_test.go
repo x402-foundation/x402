@@ -100,7 +100,7 @@ func lighthouseInstruction() solana.Instruction {
 	return solana.NewInstruction(
 		solana.MustPublicKeyFromBase58(svm.LighthouseProgramAddress),
 		solana.AccountMetaSlice{},
-		[]byte{0x01},
+		[]byte{0x02},
 	)
 }
 
@@ -109,6 +109,33 @@ func buildExactFixture(t *testing.T) exactFixture {
 }
 
 func buildExactFixtureWithOptional(t *testing.T, extra ...solana.Instruction) exactFixture {
+	t.Helper()
+	return buildExactFixtureWithInstructions(t, nil, extra)
+}
+
+// buildExactFixtureWithInstructions builds ComputeLimit + ComputePrice +
+// TransferChecked with `before` instructions inserted ahead of ComputeLimit
+// and `after` instructions appended after TransferChecked — reproducing
+// wallets (e.g. Phantom) that inject guard instructions both before and
+// after the payment instructions.
+func buildExactFixtureWithInstructions(t *testing.T, before, after []solana.Instruction) exactFixture {
+	t.Helper()
+	return buildExactFixtureWithInstructionsFn(t,
+		func(solana.PublicKey) []solana.Instruction { return before },
+		func(solana.PublicKey) []solana.Instruction { return after },
+	)
+}
+
+// buildExactFixtureWithInstructionsFn is buildExactFixtureWithInstructions,
+// but `before`/`after` are functions of the (randomly generated) facilitator
+// address — needed by tests that must reference the fee payer's own address
+// inside a preflight/postflight instruction (e.g. to assert isolation is
+// enforced).
+func buildExactFixtureWithInstructionsFn(
+	t *testing.T,
+	before func(facilitatorAddr solana.PublicKey) []solana.Instruction,
+	after func(facilitatorAddr solana.PublicKey) []solana.Instruction,
+) exactFixture {
 	t.Helper()
 
 	facilitatorAddr := solana.NewWallet().PrivateKey.PublicKey()
@@ -145,11 +172,15 @@ func buildExactFixtureWithOptional(t *testing.T, extra ...solana.Instruction) ex
 	blockhash, err := solana.HashFromBase58("5Tx8F3jgSHx21CbtjwmdaKPLM5tWmreWAnPrbqHomSJF")
 	require.NoError(t, err)
 
-	builder := solana.NewTransactionBuilder().
+	builder := solana.NewTransactionBuilder()
+	for _, ix := range before(facilitatorAddr) {
+		builder = builder.AddInstruction(ix)
+	}
+	builder = builder.
 		AddInstruction(cuLimit).
 		AddInstruction(cuPrice).
 		AddInstruction(transferIx)
-	for _, ix := range extra {
+	for _, ix := range after(facilitatorAddr) {
 		builder = builder.AddInstruction(ix)
 	}
 	tx, err := builder.
@@ -286,6 +317,53 @@ func TestExactSvmScheme_PendingSettlementStore_CacheHitStillPendingReturnsAgainW
 	stored, ok, _ := scheme.pendingStore.Get(context.Background(), txKey)
 	require.True(t, ok)
 	assert.Equal(t, priorSig.String(), stored)
+}
+
+// A transaction the chain confirmed with an execution error
+// (*svm.TransactionOnchainFailureError from the signer) is terminal, not pending.
+func TestExactSvmScheme_PendingSettlementStore_OnchainFailureIsTerminal(t *testing.T) {
+	payload, requirements, facilitatorAddr := buildValidExactSvmFixture(t)
+	wantSig := solana.SignatureFromBytes(append([]byte{7}, make([]byte, 63)...))
+	signer := &mockExactSvmSigner{
+		addresses:     []solana.PublicKey{facilitatorAddr},
+		sendSignature: wantSig,
+		confirmErr:    &svm.TransactionOnchainFailureError{Message: "transaction " + wantSig.String() + " failed on-chain: InstructionError"},
+	}
+	scheme := NewExactSvmScheme(signer)
+	txKey := messageHashForPayload(t, payload)
+
+	_, err := scheme.Settle(context.Background(), payload, requirements, nil)
+	var se *x402.SettleError
+	require.True(t, errors.As(err, &se))
+	assert.Equal(t, ErrTransactionFailed, se.ErrorReason)
+	assert.Equal(t, wantSig.String(), se.Transaction)
+	assert.Contains(t, se.ErrorMessage, "failed on-chain")
+
+	_, ok, _ := scheme.pendingStore.Get(context.Background(), txKey)
+	assert.False(t, ok, "a terminal failure must leave no pending entry")
+}
+
+// The reconciliation fast path rules the same way, without re-broadcasting.
+func TestExactSvmScheme_PendingSettlementStore_CacheHitOnchainFailureIsTerminal(t *testing.T) {
+	payload, requirements, facilitatorAddr := buildValidExactSvmFixture(t)
+	priorSig := solana.SignatureFromBytes(append([]byte{8}, make([]byte, 63)...))
+	signer := &mockExactSvmSigner{
+		addresses:  []solana.PublicKey{facilitatorAddr},
+		confirmErr: &svm.TransactionOnchainFailureError{Message: "transaction " + priorSig.String() + " failed on-chain: InstructionError"},
+	}
+	scheme := NewExactSvmScheme(signer)
+	txKey := messageHashForPayload(t, payload)
+	require.NoError(t, scheme.pendingStore.Set(context.Background(), txKey, priorSig.String()))
+
+	_, err := scheme.Settle(context.Background(), payload, requirements, nil)
+	var se *x402.SettleError
+	require.True(t, errors.As(err, &se))
+	assert.Equal(t, ErrTransactionFailed, se.ErrorReason)
+	assert.Equal(t, priorSig.String(), se.Transaction)
+	assert.Equal(t, 0, signer.sendCalls, "reconciliation fast path must never re-broadcast")
+
+	_, ok, _ := scheme.pendingStore.Get(context.Background(), txKey)
+	assert.False(t, ok, "a terminal failure must clear the pending entry")
 }
 
 func TestExactSvmScheme_PendingSettlementStore_TerminalVerifyFailureNeverTouchesStore(t *testing.T) {

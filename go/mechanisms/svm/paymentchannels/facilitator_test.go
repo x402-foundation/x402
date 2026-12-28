@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	solana "github.com/gagliardetto/solana-go"
 	"github.com/gagliardetto/solana-go/rpc"
@@ -156,6 +160,44 @@ func TestSubmitChannelTransactionWrapsSimulationFailure(t *testing.T) {
 	assert.Equal(t, 0, signer.sends)
 }
 
+func TestSubmitChannelTransactionBuildsTheConfiguredFacilitatorVersion(t *testing.T) {
+	tests := []struct {
+		name    string
+		version int
+		want    solana.MessageVersion
+	}{
+		{"zero value is v0", 0, solana.MessageVersionV0},
+		{"explicit v0", FacilitatorTransactionVersion0, solana.MessageVersionV0},
+		{"explicit v1", FacilitatorTransactionVersion1, solana.MessageVersionV1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			feePayer := testKeypair(t).PublicKey()
+			signer := &recordingChannelSigner{sent: solana.Signature{4}}
+			_, err := SubmitChannelTransactionWithSigner(
+				t.Context(), signer, signer, feePayer, svm.SolanaDevnetCAIP2,
+				[]solana.Instruction{memoInstruction("settle")},
+				SubmitSettleOptions{FacilitatorTransactionVersion: test.version},
+			)
+			require.NoError(t, err)
+			require.Len(t, signer.sentTxs, 1)
+			assert.Equal(t, test.want, signer.sentTxs[0].Message.GetVersion())
+		})
+	}
+}
+
+func TestSubmitChannelTransactionRejectsAnUnsupportedFacilitatorVersion(t *testing.T) {
+	feePayer := testKeypair(t).PublicKey()
+	signer := &recordingChannelSigner{}
+	_, err := SubmitChannelTransactionWithSigner(
+		t.Context(), signer, signer, feePayer, svm.SolanaDevnetCAIP2,
+		[]solana.Instruction{memoInstruction("settle")},
+		SubmitSettleOptions{FacilitatorTransactionVersion: 2},
+	)
+	require.ErrorContains(t, err, "unsupported facilitator transaction version 2")
+	assert.Equal(t, 0, signer.sends)
+}
+
 type staticChannelRPC struct {
 	data  []byte
 	calls int
@@ -173,6 +215,7 @@ func (s *staticChannelRPC) GetAccountInfo(
 
 type recordingChannelSigner struct {
 	sent        solana.Signature
+	sentTxs     []*solana.Transaction
 	simErr      error
 	confirmErr  error
 	simulations int
@@ -193,8 +236,9 @@ func (s *recordingChannelSigner) SimulateTransaction(context.Context, *solana.Tr
 	return s.simErr
 }
 
-func (s *recordingChannelSigner) SendTransaction(context.Context, *solana.Transaction, string) (solana.Signature, error) {
+func (s *recordingChannelSigner) SendTransaction(_ context.Context, tx *solana.Transaction, _ string) (solana.Signature, error) {
 	s.sends++
+	s.sentTxs = append(s.sentTxs, tx)
 	return s.sent, nil
 }
 
@@ -218,4 +262,101 @@ func unsignedMemoTransaction(t *testing.T, feePayer solana.PublicKey) string {
 	tx.Message.SetVersion(solana.MessageVersionV0)
 	tx.Signatures = make([]solana.Signature, tx.Message.Header.NumRequiredSignatures)
 	return encodeTransaction(t, tx)
+}
+
+func TestAssertComputeUnitPriceWithinCap(t *testing.T) {
+	u := func(v uint64) *uint64 { return &v }
+	tests := []struct {
+		name    string
+		price   *uint64
+		cap     *uint64
+		wantErr bool
+	}{
+		{name: "unset price under the default", cap: u(svm.DefaultComputeUnitPriceMicrolamports)},
+		{name: "unset price with no cap"},
+		{name: "unset price is checked as the default", cap: u(0), wantErr: true},
+		{name: "price at the cap", price: u(2_000), cap: u(2_000)},
+		{name: "price above the cap", price: u(2_001), cap: u(2_000), wantErr: true},
+		{name: "zero price under any cap", price: u(0), cap: u(0)},
+		{name: "price at the spec ceiling with no cap", price: u(MaxComputeUnitPriceMicroLamports)},
+		{name: "price above the spec ceiling with no cap", price: u(MaxComputeUnitPriceMicroLamports + 1), wantErr: true},
+		{name: "a cap above the spec ceiling is clamped", price: u(MaxComputeUnitPriceMicroLamports + 1), cap: u(MaxComputeUnitPriceMicroLamports * 2), wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := AssertComputeUnitPriceWithinCap(test.price, test.cap)
+			if test.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// signatureStatusServer answers getSignatureStatuses with one status per poll and repeats the last one.
+func signatureStatusServer(t *testing.T, polls *int, statuses ...map[string]any) *rpc.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID any `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		status := statuses[min(*polls, len(statuses)-1)]
+		*polls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      body.ID,
+			"result":  map[string]any{"context": map[string]any{"slot": 1}, "value": []any{status}},
+		})
+	}))
+	t.Cleanup(server.Close)
+	return rpc.New(server.URL)
+}
+
+func TestConfirmSignatureOnchainFailure(t *testing.T) {
+	execErr := map[string]any{"InstructionError": []any{0, map[string]any{"Custom": 1}}}
+	failedAtProcessed := map[string]any{"slot": 7, "confirmationStatus": "processed", "err": execErr}
+	failedAtConfirmed := map[string]any{"slot": 7, "confirmationStatus": "confirmed", "err": execErr}
+	failedAtFinalized := map[string]any{"slot": 7, "confirmationStatus": "finalized", "err": execErr}
+	confirmed := map[string]any{"slot": 8, "confirmationStatus": "confirmed", "err": nil}
+	signature := solana.Signature{9}
+
+	t.Run("a failure at processed that is dropped does not end the wait", func(t *testing.T) {
+		polls := 0
+		client := signatureStatusServer(t, &polls, failedAtProcessed, confirmed)
+		require.NoError(t, ConfirmSignature(context.Background(), client, signature, 5*time.Second, false))
+		require.Equal(t, 2, polls)
+	})
+
+	t.Run("a failure at processed is reported once it is confirmed", func(t *testing.T) {
+		polls := 0
+		client := signatureStatusServer(t, &polls, failedAtProcessed, failedAtConfirmed)
+		var failure *svm.TransactionOnchainFailureError
+		require.ErrorAs(t, ConfirmSignature(context.Background(), client, signature, 5*time.Second, false), &failure)
+		require.Equal(t, 2, polls)
+	})
+
+	t.Run("a failure that never passes processed is a timeout, not a terminal failure", func(t *testing.T) {
+		polls := 0
+		client := signatureStatusServer(t, &polls, failedAtProcessed)
+		err := ConfirmSignature(context.Background(), client, signature, 0, false)
+		var timeout *SettlementConfirmationTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		require.Equal(t, signature.String(), timeout.Signature)
+	})
+
+	for _, status := range []map[string]any{failedAtConfirmed, failedAtFinalized} {
+		t.Run("a failure at "+status["confirmationStatus"].(string)+" is terminal on the first poll", func(t *testing.T) {
+			polls := 0
+			client := signatureStatusServer(t, &polls, status)
+			var failure *svm.TransactionOnchainFailureError
+			require.ErrorAs(t, ConfirmSignature(context.Background(), client, signature, 5*time.Second, false), &failure)
+			require.Contains(t, failure.Message, signature.String())
+			require.Equal(t, 1, polls)
+		})
+	}
 }

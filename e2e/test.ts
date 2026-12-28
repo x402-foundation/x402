@@ -404,7 +404,8 @@ function getScenarioResourceKeys(
   return keys;
 }
 
-const REVOKE_FUND_AMOUNT = parseEther('0.001');
+const REVOKE_FUND_AMOUNT = parseEther('0.0002');
+const FUND_TX_GAS_BUFFER = parseEther('0.00005');
 
 /**
  * Send a small amount of ETH from the facilitator wallet to the client wallet
@@ -420,9 +421,9 @@ async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
   }
 
   const facilitatorBalance = await publicClient.getBalance({ address: facilitatorAccount.address });
-  if (facilitatorBalance < REVOKE_FUND_AMOUNT) {
+  if (facilitatorBalance < REVOKE_FUND_AMOUNT + FUND_TX_GAS_BUFFER) {
     errorLog(`  ❌ Facilitator wallet ${facilitatorAccount.address} has insufficient ETH (${formatEther(facilitatorBalance)}) to fund client for revoke.`);
-    errorLog(`     Please fund the facilitator wallet with testnet ETH (need at least ${formatEther(REVOKE_FUND_AMOUNT)} ETH).`);
+    errorLog(`     Please fund the facilitator wallet with testnet ETH (need at least ${formatEther(REVOKE_FUND_AMOUNT + FUND_TX_GAS_BUFFER)} ETH, including the funding transaction gas buffer).`);
     return false;
   }
 

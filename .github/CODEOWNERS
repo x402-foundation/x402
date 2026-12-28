@@ -187,6 +187,8 @@
 # ── Casper ────────────────────────────────────────────────────────────────────
 /specs/schemes/**/scheme_*_casper.md                                      @x402-foundation/casper
 /typescript/packages/mechanisms/casper/                                     @x402-foundation/casper
+/go/mechanisms/casper/                                                    @x402-foundation/casper
+/go/signers/casper/                                                       @x402-foundation/casper
 /.github/workflows/publish_npm_scoped_x402_casper.yml                 @x402-foundation/casper
 
 # ── Concordium ────────────────────────────────────────────────────────────────

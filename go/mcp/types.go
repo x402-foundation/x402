@@ -97,10 +97,11 @@ type MCPContentItem struct {
 
 // MCPToolCallResult represents the result of a tool call with payment metadata
 type MCPToolCallResult struct {
-	Content         []MCPContentItem
-	IsError         bool
-	PaymentResponse *x402.SettleResponse
-	PaymentMade     bool
+	Content           []MCPContentItem
+	IsError           bool
+	StructuredContent map[string]interface{}
+	PaymentResponse   *x402.SettleResponse
+	PaymentMade       bool
 
 	// RawResult is the original MCP result, including nontext content and metadata.
 	RawResult *mcp.CallToolResult
