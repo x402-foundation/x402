@@ -35,7 +35,7 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
   function lock({ payer, nonce, resource, amount, asset, payTo, arbiter, window, network = TERMS.network }) {
     // Binding rule 2: payer, payTo and arbiter are three distinct parties.
     if (lower(arbiter) === lower(payer) || lower(arbiter) === lower(payTo) ||
-        lower(payer) === lower(payTo) || lower(payer) === lower(arbiter))
+        lower(payer) === lower(payTo))
       return { error: "escrowed_settlement_arbiter_mismatch" };
     // Binding rule 3: only a nonce this server issued in a 402 may lock.
     if (!issuedNonces.has(nonce)) return { error: "escrowed_settlement_binding_mismatch" };
@@ -77,6 +77,13 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
         lower(a.payer) === lower(a.payTo))
       return { error: "escrowed_settlement_arbiter_mismatch" };
     if (a.releaseAfter - a.lockedAt > windowSeconds || a.releaseAfter - a.lockedAt > issued.windowSeconds)
+      return { error: "escrowed_settlement_window_too_long" };
+    // Binding rules 4/5 also name the echoed info: a client echoing a
+    // different arbiter or a shorter window than the agreement carries
+    // does not verify, even when the issued values themselves are fine.
+    if (lower(info.arbiter) !== lower(issued.arbiter))
+      return { error: "escrowed_settlement_arbiter_mismatch" };
+    if (a.releaseAfter - a.lockedAt > info.windowSeconds)
       return { error: "escrowed_settlement_window_too_long" };
     if (consumedNonces.get(info.nonce) !== a.id)
       return { error: "escrowed_settlement_nonce_reused" };

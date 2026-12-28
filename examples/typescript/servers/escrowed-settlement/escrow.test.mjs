@@ -310,3 +310,26 @@ test("agreement on another network does not verify", async (t) => {
   assert.equal(out.status, 402);
   assert.equal(out.body.error, "escrowed_settlement_terms_mismatch");
 });
+
+test("echoed info.arbiter differing from issued does not verify (rule 4)", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required);
+  const out = await retryInfo(base, required, {
+    ...info, arbiter: "0x9999999999999999999999999999999999999999",
+    agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_arbiter_mismatch");
+});
+
+test("agreement window exceeding echoed info.windowSeconds does not verify (rule 5)", async (t) => {
+  const { base } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required, { window: 600 });
+  const out = await retryInfo(base, required, {
+    ...info, windowSeconds: 300, agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_window_too_long");
+});
