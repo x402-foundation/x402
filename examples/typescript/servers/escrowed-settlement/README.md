@@ -26,7 +26,10 @@ Endpoints:
 - `GET /research-report` — `402` with the extension, or `200` when the
   `PAYMENT-SIGNATURE` payload carries a verified lock.
 - `POST /agreements` — simulate locking an agreement (provider step).
-- `POST /agreements/:id/object` — arbiter objection, inside the window only.
+- `POST /agreements/:id/object` — arbiter objection, inside the window only;
+  optional `decisionDigest` records the arbiter's signed decision statement.
+- `POST /agreements/:id/failed` — seller (`payTo`) concedes a failed
+  delivery inside the window; equivalent to an objection for refund.
 - `POST /agreements/:id/settle` — release after the window, or refund after
   objection plus expiry. Anyone may call it.
 - `GET /agreements/:id` — agreement state.
@@ -38,7 +41,8 @@ node --test escrow.test.mjs
 ```
 
 Covers the 402 shape, lock-then-serve, nonce replay, arbiter independence,
-nonce/amount binding mismatches, objection, refund, release, over-lock
+nonce/amount/criteria binding mismatches, objection with decisionDigest,
+verified-then-failed delivery, refund, release, over-lock
 excess refund, and every error reason in the spec.
 `conformance-vectors.json` lists the same cases machine-readably for other
 implementations.

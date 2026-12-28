@@ -356,3 +356,130 @@ test("non-numeric echoed info.windowSeconds does not verify (rule 5)", async (t)
   assert.equal(out.status, 402);
   assert.equal(out.body.error, "escrowed_settlement_window_too_long");
 });
+
+const CRITERIA = "0x" + "ab".repeat(32);
+const DECISION = "0x" + "cd".repeat(32);
+
+async function bootCriteria(t) {
+  let clock = 1_800_000_000;
+  const { server, escrow } = createApp({ windowSeconds: 600, criteriaDigest: CRITERIA, now: () => clock });
+  await new Promise((r) => server.listen(0, r));
+  t.after(() => server.close());
+  return { base: `http://localhost:${server.address().port}`, escrow, advance: (s) => (clock += s) };
+}
+
+test("criteriaDigest advertised, committed in agreement, echoed in outcome", async (t) => {
+  const { base } = await bootCriteria(t);
+  const required = await get402(base);
+  const info = required.extensions["escrowed-settlement"].info;
+  assert.equal(info.criteriaDigest, CRITERIA);
+  const { status, body } = await lock(base, required, { criteriaDigest: CRITERIA });
+  assert.equal(status, 201);
+  assert.equal(body.criteriaDigest, CRITERIA);
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 200);
+  assert.equal(out.body.settlement.extensions["escrowed-settlement"].info.criteriaDigest, CRITERIA);
+});
+
+test("agreement committing to different criteria does not verify", async (t) => {
+  const { base } = await bootCriteria(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { criteriaDigest: "0x" + "ef".repeat(32) });
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("agreement omitting advertised criteria does not verify", async (t) => {
+  const { base } = await bootCriteria(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("echoed criteriaDigest differing or omitted does not verify", async (t) => {
+  const { base } = await bootCriteria(t);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required, { criteriaDigest: CRITERIA });
+  const wrong = await retryInfo(base, required, {
+    ...info, criteriaDigest: "0x" + "ef".repeat(32), agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(wrong.status, 402);
+  assert.equal(wrong.body.error, "escrowed_settlement_binding_mismatch");
+  const { criteriaDigest: _omitted, ...echoed } = info;
+  const omitted = await retryInfo(base, required, {
+    ...echoed, agreement: { id: body.id, payer: PAYER },
+  });
+  assert.equal(omitted.status, 402);
+  assert.equal(omitted.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("criteria invented when none advertised does not verify", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { criteriaDigest: CRITERIA });
+  const out = await retry(base, required, body.id);
+  assert.equal(out.status, 402);
+  assert.equal(out.body.error, "escrowed_settlement_binding_mismatch");
+});
+
+test("objection carries optional decisionDigest; malformed digest rejected", async (t) => {
+  const { base, advance } = await bootCriteria(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { criteriaDigest: CRITERIA });
+  assert.equal((await retry(base, required, body.id)).status, 200);
+  let res = await fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: ARBITER, decisionDigest: "not-a-digest" }),
+  });
+  assert.equal((await res.json()).error, "escrowed_settlement_binding_mismatch");
+  res = await fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: ARBITER, decisionDigest: DECISION }),
+  });
+  const objected = await res.json();
+  assert.equal(objected.state, "objected");
+  assert.equal(objected.objectionSource, "arbiter");
+  assert.equal(objected.decisionDigest, DECISION);
+  advance(600 + 86400);
+  res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).state, "refunded");
+});
+
+test("verified then delivery fails, no objection: releases (arbiter is the protection)", async (t) => {
+  const { base, escrow, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required);
+  // Verify succeeds and records the delivery; the server then crashes /
+  // returns 500 before sending anything. servedAt is already set.
+  const verified = escrow.verify({ ...info, agreement: { id: body.id, payer: PAYER } });
+  assert.ok(verified.agreement.servedAt !== null);
+  advance(601); // window ends, arbiter never objected
+  const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).state, "released");
+});
+
+test("verified then delivery fails, payTo records failure: refunds after expiry", async (t) => {
+  const { base, escrow, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required);
+  assert.ok(escrow.verify({ ...info, agreement: { id: body.id, payer: PAYER } }).agreement);
+  // Only payTo may concede its own failed delivery.
+  let res = await fetch(`${base}/agreements/${body.id}/failed`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ caller: PAYER }),
+  });
+  assert.equal((await res.json()).error, "escrowed_settlement_arbiter_mismatch");
+  res = await fetch(`${base}/agreements/${body.id}/failed`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: TERMS.payTo, decisionDigest: DECISION }),
+  });
+  const failed = await res.json();
+  assert.equal(failed.state, "objected");
+  assert.equal(failed.objectionSource, "payTo");
+  assert.equal(failed.decisionDigest, DECISION);
+  advance(600 + 86400);
+  res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).state, "refunded");
+});

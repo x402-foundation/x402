@@ -10,7 +10,8 @@ const required = await first.json();
 const ext = required.extensions["escrowed-settlement"];
 const terms = required.accepts[0];
 console.log("402 terms:", terms.amount, terms.asset, "payTo", terms.payTo);
-console.log("escrow:", ext.info.provider, "arbiter", ext.info.arbiter, "window", ext.info.windowSeconds, "nonce", ext.info.nonce);
+console.log("escrow:", ext.info.provider, "arbiter", ext.info.arbiter, "window", ext.info.windowSeconds, "nonce", ext.info.nonce,
+  ...(ext.info.criteriaDigest ? ["criteriaDigest", ext.info.criteriaDigest] : []));
 
 // Check the trust terms before locking: arbiter must be a third party.
 if ([payer, terms.payTo].some((a) => a.toLowerCase() === ext.info.arbiter.toLowerCase()))
@@ -23,6 +24,9 @@ const lockRes = await fetch(`${base}/agreements`, {
     payer, nonce: ext.info.nonce, resource: "/research-report",
     amount: terms.amount, asset: terms.asset, payTo: terms.payTo,
     arbiter: ext.info.arbiter, window: ext.info.windowSeconds,
+    // Commit to the advertised acceptance criteria, when present, so the
+    // arbiter judges against what was fixed before the lock.
+    ...(ext.info.criteriaDigest ? { criteriaDigest: ext.info.criteriaDigest } : {}),
   }),
 });
 if (!lockRes.ok) throw new Error(`lock failed: ${await lockRes.text()}`);

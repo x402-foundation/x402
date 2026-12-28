@@ -87,6 +87,7 @@ binds one agreement to one request.
           "arbiter": { "type": "string", "minLength": 1 },
           "windowSeconds": { "type": "integer", "minimum": 120, "maximum": 604800 },
           "nonce": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$" },
+          "criteriaDigest": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
           "agreement": {
             "type": "object",
             "properties": {
@@ -115,6 +116,7 @@ binds one agreement to one request.
 | `arbiter`       | string  | Yes      | Address of the only party that may object during the window, encoded as an address on the accepted `network` (see below). MUST NOT equal the payer or `payTo`. |
 | `windowSeconds` | integer | Yes      | Dispute window length, 120 to 604800 (7 days). Release is possible only after it ends without objection. |
 | `nonce`         | string  | Yes      | One-time request binding value, 8–64 chars of `A-Z a-z 0-9 _ -`. A nonce MUST NOT be reused for a second agreement. |
+| `criteriaDigest` | string | No       | `0x`-prefixed SHA-256 of the acceptance criteria: what counts as delivery, fixed before the lock. When present, the agreement MUST commit to it (binding rule 3) and the client MUST echo it unchanged. The criteria text itself travels out of band; both sides and the arbiter SHOULD retain the preimage. |
 
 `arbiter`, `agreement.payer`, and `payTo` use the address encoding of the
 accepted `network`: for `eip155:*` networks a `0x`-prefixed 20-byte hex
@@ -199,7 +201,13 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
    arbiter.
 3. The agreement is bound to this request: it commits to `info.nonce` and to
    the resource URL (for example via a terms hash, see the appendix), so an
-   agreement created for one request cannot be presented for another.
+   agreement created for one request cannot be presented for another. When
+   `info.criteriaDigest` is present, the commitment MUST also include that
+   digest, so the criteria the arbiter judges against are the ones fixed
+   before the lock, not a post-dispute retelling; an agreement committing
+   to a different digest, omitting it, or inventing one when none was
+   advertised fails with `escrowed_settlement_binding_mismatch`, as does a
+   payload echoing a different or omitted `criteriaDigest`.
 4. The arbiter named in the agreement is exactly `info.arbiter`, and the
    arbiter is the only party that can block release.
 5. The dispute window in the agreement ends no later than
@@ -239,8 +247,15 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
   transfer; the serve recorded by the first successful verify (rule 7) is
   what makes the lock non-replayable. After the window ends without
   objection, release pays `payTo` only if a delivery was recorded; a lock
-  that was never served refunds the payer instead, so non-delivery does not
-  depend on the arbiter objecting in time. Release otherwise pays `payTo`
+  that was never verified refunds the payer instead. That covers
+  never-verified only: verify records the delivery before the response is
+  sent, so a delivery that fails after a successful verify (server crash,
+  `500`, truncated body) still releases at window end unless the arbiter
+  objects or `payTo` records the failure inside the window (below). For a
+  failed delivery the arbiter is the payer's protection, and an arbiter
+  that is offline has the same effect as one that checked and approved;
+  servers SHOULD choose the arbiter and window accordingly. Release
+  otherwise pays `payTo`
   exactly `amount` and refunds any over-locked excess to the payer;
   release MAY be triggered by anyone (seller, facilitator keeper, or the
   payer), so a disappearing facilitator cannot strand funds. Whoever
@@ -252,7 +267,19 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
 - **Objection**: only `info.arbiter`, only inside the window. The payer
   cannot unilaterally reclaim during the window, and the seller cannot
   accelerate release. This asymmetry is what makes the lock credible to the
-  seller while keeping buyer recourse.
+  seller while keeping buyer recourse. An objection MAY carry a
+  `decisionDigest`: the `0x`-prefixed SHA-256 of a statement signed by the
+  arbiter naming the agreement, the `criteriaDigest` it judged against
+  (when one was advertised), and the result per criterion, so `objected`
+  records why, not just that. Facilitators SHOULD surface it in the
+  settlement outcome.
+- **Delivery failure conceded by the seller**: `payTo` MAY record a failed
+  delivery inside the window (for example verify succeeded, then the
+  server crashed before responding). This is equivalent to an arbiter
+  objection for refund purposes and MAY carry a `decisionDigest` the same
+  way. A provider MUST authenticate the caller as `payTo` (for example by
+  signature); an unauthenticated failure record would let anyone grief a
+  seller by conceding on their behalf.
 
 ### Settlement outcome
 
@@ -280,6 +307,9 @@ Facilitators report the extension outcome in `SettlementResponse.extensions`
 
 `state` is one of `locked`, `released`, `objected`, `refunded`.
 `releaseAfter` is the unix timestamp after which release is possible.
+When the agreement committed to acceptance criteria, the outcome SHOULD
+echo `criteriaDigest`; when an objection or conceded failure carried one,
+it SHOULD echo `decisionDigest`.
 `transaction` is empty while `state` is `locked` and no transfer has been
 broadcast; it carries the release or refund transaction afterwards.
 
@@ -330,6 +360,14 @@ Verify/settle failures SHOULD use these machine-readable `invalidReason` /
   release funds as specified. The extension removes counterparty trust, not
   all trust. Clients SHOULD surface the arbiter and window to the payer
   before locking.
+- **Criteria and decision digests**: without `criteriaDigest`, nothing
+  fixed before the lock says what counts as delivery, and after a dispute
+  each side can describe the deal differently. Committing the digest into
+  the agreement (rule 3) prevents criteria being swapped after the fact,
+  but a digest is only as useful as the retained preimage: if neither
+  side kept the criteria text, the arbiter has a hash and nothing to
+  judge. `decisionDigest` likewise binds the arbiter's stated reason; it
+  does not make the decision correct, it makes it attributable.
 - **No key custody**: locking is a transaction the payer signs with their
   own wallet. No party in this flow needs the payer's private key, and a
   provider that asks for one is non-conformant.
@@ -346,6 +384,10 @@ Verify/settle failures SHOULD use these machine-readable `invalidReason` /
 - **Facilitator / provider**: verifies against provider/chain state, never
   client claims; enforces nonce single-use; triggers or enables release
   after the window and refund after objection plus expiry.
+- **Arbiter**: judges delivery against the criteria committed before the
+  lock (when `criteriaDigest` was advertised), objects inside the window
+  on non-delivery, and SHOULD sign a decision statement whose digest is
+  recorded as `decisionDigest`. Silence until window end releases.
 
 ## Conformance checklist
 
@@ -403,3 +445,4 @@ systems without changing the wire shape.
 | ------- | ---------- | ------------- | ---------- |
 | 1       | 2026-12-21 | Initial draft | @romafitos |
 | 1       | 2026-12-22 | Clarify over-lock excess refund, release-fee payer, arbiter address encoding per network, lock-time/window start and clock skew; add conformance vectors | @romafitos |
+| 1       | 2026-12-28 | Optional `criteriaDigest` committed in the agreement (rule 3) and `decisionDigest` on objection; narrow never-served refund to never-verified, document verified-then-failed case and seller-conceded delivery failure | @romafitos |

@@ -123,6 +123,38 @@
       },
       "id": "never-served-refunds",
       "setup": "Lock exactly amount; never verify/serve; advance past releaseAfter; settle."
+    },
+    {
+      "id": "criteria-digest-committed",
+      "setup": "402 advertises criteriaDigest; lock committing to that digest; retry; arbiter objects with decisionDigest; settle after expiry.",
+      "expect": {
+        "verify": "valid",
+        "stateAfterObjection": "objected",
+        "decisionDigestRecorded": true,
+        "stateAfterExpiry": "refunded"
+      }
+    },
+    {
+      "id": "criteria-digest-mismatch",
+      "setup": "402 advertises criteriaDigest; lock committing to a different digest (or omitting it, or echoing a different/omitted criteriaDigest); retry.",
+      "expect": {
+        "error": "escrowed_settlement_binding_mismatch"
+      }
+    },
+    {
+      "id": "verified-then-delivery-fails-no-objection",
+      "setup": "Lock exactly amount; verify succeeds and records the delivery; server crashes or returns 500 before sending; arbiter does not object; advance past releaseAfter; settle.",
+      "expect": {
+        "stateAfterSettle": "released"
+      }
+    },
+    {
+      "id": "verified-then-delivery-fails-seller-concedes",
+      "setup": "Lock exactly amount; verify succeeds; delivery fails; payTo (authenticated) records the failure inside the window; settle after expiry.",
+      "expect": {
+        "stateAfterFailureRecorded": "objected",
+        "stateAfterExpiry": "refunded"
+      }
     }
   ],
   "version": 1
