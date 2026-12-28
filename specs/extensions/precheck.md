@@ -9,7 +9,7 @@ This specification defines two binding modes:
 - **Mode 1 (`receipt_first_eip3009_nonce`) — Normative & Conformance-Frozen:** For EIP-3009 (`transferWithAuthorization`) settlements, the verifier signs the clearance receipt first and the payer commits to `receiptDigest` as the EIP-3009 authorization `nonce`. The onchain `AuthorizationUsed(authorizer, nonce)` event then permanently binds the settlement to a receipt that existed prior to signing.
 - **Mode 2 (Non-EIP-3009 / Smart-Account & Nonce-First Bindings) — Informative / Follow-Up:** Reserved for settlement rails without a payer-chosen 32-byte `nonce` (for example, ERC-7579 / smart-account hooks verifying an EVM ECDSA/EIP-712 clearance attestation prior to ordinary ERC-20 `transfer`). Mode 2 conformance vectors are follow-up work.
 
-All 76 conformance vectors pinned by this specification cover **Mode 1** only.
+All 81 conformance vectors pinned by this specification cover **Mode 1** only.
 
 ---
 
@@ -202,7 +202,7 @@ Checks run in the order of this table, and the first failure is the result.
 | `NONCE_IN_RECEIPT` | Receipt unlawfully contains `nonce` or `authorizationHash`. |
 | `MISSING_FIELD` | One or more required receipt fields are missing or empty. |
 | `WRONG_MODE` | `version` is not `"1"` or `mode` is not `"receipt_first_eip3009_nonce"`. |
-| `NOT_CANONICAL` | Receipt or accepted-terms JSON contains a value that RFC 8785 (JCS) cannot represent (such as non-finite or unrepresentable numbers). |
+| `NOT_CANONICAL` | Receipt or accepted-terms JSON contains a non-finite number, a number whose absolute value is 2^53 or more, or a string with an unpaired surrogate. |
 | `NONCE_NOT_RECEIPT_DIGEST` | `authorization.nonce` is absent or does not match recomputed `receiptDigest`. |
 | `ISSUER_NOT_ORIGIN` | `issuer` is not a valid `https:` URL origin. |
 | `MISSING_ALGORITHM` | `alg` field is omitted. |
@@ -228,13 +228,13 @@ Checks run in the order of this table, and the first failure is the result.
 
 ## Conformance Test Suite
 
-The Mode 1 normative specification is backed by a **76-case**, zero-network, cross-language conformance suite (64 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
+The Mode 1 normative specification is backed by an **81-case**, zero-network, cross-language conformance suite (69 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
 
-- **Pinned commit:** [`71082efc59223b80c6652c10093f2ba1468fb88d`](https://github.com/babyblueviper1/invinoveritas/tree/71082efc59223b80c6652c10093f2ba1468fb88d/examples/payment-receipt/receipt-first)
+- **Pinned commit:** [`0e150b912b7bdfe7c47b142d7235dd9ddd62bed9`](https://github.com/babyblueviper1/invinoveritas/tree/0e150b912b7bdfe7c47b142d7235dd9ddd62bed9/examples/payment-receipt/receipt-first)
 - **SHA-256 digests:**
-  - `vectors.json` (64 cases): `d5b72b222f387ea03f270f66f3941e4fa66c97e6bf97a5508ea54714dc713f63`
+  - `vectors.json` (69 cases): `47d59a04af66994c1e67450006f8c880b895c9770ad5e83c84fd885483346a41`
   - `buyer_list.json` (12 cases): `fc33a78a82adab436aef992344607e2dbaf1a44a4c8d5422f99adc794ed97792`
-- **Scope:** All 76 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
+- **Scope:** All 81 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
 - **Reference SDK:** [`TyFuGotchu/valid8tion-x402`](https://github.com/TyFuGotchu/valid8tion-x402) (MIT).
 
 ---
