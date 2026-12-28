@@ -296,6 +296,7 @@ The server must serialize request processing per channel and must not update vou
    - For refund payloads, check that `payload.voucher.maxClaimableAmount == chargedCumulativeAmount` and skip the resource handler after facilitator verification.
    - Always call facilitator `/verify` for `deposit` and `refund` payloads, as well as `voucher` payloads with EIP-1271 vouchers.
    - A plain EOA-authorized `voucher` may be verified locally when the server's mirrored onchain state is fresh. 
+   - For `voucher` and `deposit` payloads, reject with `invalid_batch_settlement_evm_withdrawal_pending` if `withdrawRequestedAt` is non-zero, and mirror `withdrawRequestedAt` so outstanding vouchers are claimed before the withdrawal can finalize.
 2. **Execute**: Run the resource handler
 3. **On success** — commit state:
    - `chargedCumulativeAmount += actualPrice` (where `actualPrice <= PaymentRequirements.amount`)
@@ -501,6 +502,8 @@ Example facilitator response for a claim:
 
 `amount` is empty because claim only updates accounting; no funds move.
 
+When a claim with a single entry fails with `invalid_batch_settlement_evm_claim_simulation_failed`, the facilitator MUST include `extra.channelState` (`channelId`, `balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) read from chain when the onchain read succeeds. A self-managed server splits a failing batch until a single claim isolates the unclaimable channel, adopts that snapshot for the channel, and caps later claims at `balance`.
+
 Example facilitator response for a settle:
 
 ```json
@@ -616,7 +619,7 @@ A facilitator must enforce:
 3. **Receiver match**: the channel receiver must equal the payment requirements `payTo`.
 4. **Receiver authorizer match**: the channel receiver authorizer must equal `extra.receiverAuthorizer`.
 5. **Withdraw delay match**: the channel withdraw delay must equal `extra.withdrawDelay`.
-6. **Signature validity**: recover the signer from the EIP-712 voucher digest. If the payer authorizer is set, the signer must match it (ECDSA only). If the payer authorizer is zero, validate via `SignatureChecker` against the payer.
+6. **Signature validity**: recover the signer from the EIP-712 voucher digest. If the payer authorizer is set, the signer must match it (ECDSA only). If the payer authorizer is zero, validate via `SignatureChecker` against the payer. ECDSA signatures MUST be accepted only in the form the contract accepts (65 bytes, low `s`, and `v` of 27 or 28). That form applies to voucher, refund-authorizer, and claim-authorizer signatures. A voucher is validated via EIP-1271 with the original signature bytes only when the payer authorizer is zero and the payer has code. `refundWithSignature` and `claimWithSignature` also use `SignatureChecker.isValidSignatureNow`, so an authorizer with code is validated the same way.
 7. **Channel existence**: the channel must have a positive balance.
 8. **Balance check** (deposit only): the client must have sufficient token balance.
 9. **Deposit sufficiency**: `maxClaimableAmount` must be at most `balance` (or `balance + depositAmount` for deposit payloads).
@@ -624,8 +627,9 @@ A facilitator must enforce:
 11. **Signed refunds**: the refund nonce must equal the onchain `refundNonce` at the time of submission; the EIP-712 `Refund` digest (`Refund(bytes32 channelId,uint256 nonce,uint128 amount)`) must bind the same `amount` submitted in the transaction. The contract increments the nonce before computing the capped transfer amount, so the nonce advances even when no tokens move.
 12. **Managed watermark** (`extra.voucherManager === "facilitator"`): `maxClaimableAmount` must equal `chargedCumulativeAmount + paymentRequirements.amount`. For refund payloads, `maxClaimableAmount` must equal `chargedCumulativeAmount`. On mismatch, return `invalid_batch_settlement_evm_cumulative_amount_mismatch` with `extra.channelState` and `extra.voucherState`.
 13. **Refund authorizer bind** (facilitator-managed mode): whenever `extra.refundAuthorizer` is present, the address unpacked from `channelConfig.salt` must equal it. Managed `/verify` (including deposit) MUST reject a 402 that omits `extra.refundAuthorizer` when the facilitator does not honor caller-identity refunds (`delegatedRefund` is not `true`), because neither consent path would be available.
+14. **No pending withdrawal** (voucher and deposit): onchain `withdrawRequestedAt` must be 0, otherwise return `invalid_batch_settlement_evm_withdrawal_pending` with the channel snapshot in the `/verify` `extra` or the `/settle` `extra.channelState`. Neither a claim nor a deposit clears a pending withdrawal, so a payer could otherwise `finalizeWithdraw` escrow that later vouchers or deposits were charged against. Refund payloads are exempt, since a cooperative refund reduces or cancels the pending withdrawal. A cached fast path MUST NOT admit a payload while the mirrored `withdrawRequestedAt` is non-zero.
 
-The facilitator must return the channel snapshot (`balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) in every `/verify` response `extra` field and in every `/settle` response under `extra.channelState`. In facilitator-managed mode those objects MUST also include `chargedCumulativeAmount`. If `withdrawRequestedAt` is non-zero, outstanding vouchers should be claimed promptly before the withdraw delay elapses.
+The facilitator must return the channel snapshot (`balance`, `totalClaimed`, `withdrawRequestedAt`, `refundNonce`) in every `/verify` response `extra` field. A successful `/settle` response carries the same snapshot under `extra.channelState`. Two success paths omit fields: a deposit reconcile whose follow-up channel read fails omits `totalClaimed`, `withdrawRequestedAt`, and `refundNonce` (it still includes `channelId` and `balance` from `Deposited.newBalance`), and a refund whose balance would be negative omits `balance`. A refund omits balance when the pre-read showed a pending withdrawal or is older than half the channel's withdrawDelay, unless the receipt has a same-receipt Deposited or ChannelClosed event. A server keeps its stored value for an omitted field, including when the `channelState` object itself is absent. A present field that is not a canonical non-negative integer (`"0"` or a digit string with no leading zeros, or a non-negative safe integer) is `invalid_batch_settlement_evm_refund_payload`. In facilitator-managed mode those objects MUST also include `chargedCumulativeAmount`. If `withdrawRequestedAt` is non-zero, outstanding vouchers should be claimed promptly before the withdraw delay elapses.
 
 ---
 
@@ -707,13 +711,13 @@ Channel identity is deterministic. The client can recompute `channelId` from the
 The recovery baseline is:
 
 - Use onchain `totalClaimed` when no trusted offchain state is available.
-- Use server-provided `chargedCumulativeAmount` only when the server also returns the last signed voucher (`signedMaxClaimable` and `signature`) and the client verifies that signature against its own voucher signer.
+- Use server-provided `chargedCumulativeAmount` only when the server also returns the last signed voucher (`signedMaxClaimable` and `signature`) and the client verifies that signature against its own voucher signer in the ECDSA form from Verification Rule 6.
 
 **Client cold start.** When the client has no local channel record, it reads onchain state and sets `chargedCumulativeAmount = totalClaimed`. If the next request would exceed the recovered `balance`, the client sends a deposit/top-up payload. Otherwise it signs a voucher for `totalClaimed + amount`.
 
 **Server state loss.** If the voucher manager (server or facilitator) has no channel record, it sets `chargedCumulativeAmount = totalClaimed` as the baseline, using the `totalClaimed` returned by the facilitator's onchain read for this request. The voucher manager MUST NOT derive the baseline from the client-signed voucher. A resource server acting as voucher manager MUST reject the request if the facilitator response does not include `totalClaimed`, and MUST parse `totalClaimed` canonically: either a plain decimal string with no leading zeros (`"0"` is the only string that starts with `0`), or a JSON number that is a non-negative integer no greater than 2^53 − 1. Anything else (leading zeros, signs, whitespace, non-integers, out-of-range numbers) is treated as missing. If the voucher manager lost unclaimed vouchers, those unclaimed charges are forfeited.
 
-**Corrective 402.** If a paid payload (`deposit` or `voucher`) is rejected because the client's cumulative amount does not match the voucher manager's `chargedCumulativeAmount`, the 402 is `invalid_batch_settlement_evm_cumulative_amount_mismatch` with `accepts[].extra.channelState` containing the channel snapshot and `accepts[].extra.voucherState` containing `signedMaxClaimable` and `signature`. The client verifies the voucher signature before adopting `chargedCumulativeAmount` and retrying. In facilitator-managed mode the 402 also carries the managed `extra` fields (`voucherManager`, and `refundAuthorizer` when the server owns the refund key).
+**Corrective 402.** If a paid payload (`deposit` or `voucher`) is rejected because the client's cumulative amount does not match the voucher manager's `chargedCumulativeAmount`, the 402 is `invalid_batch_settlement_evm_cumulative_amount_mismatch` with `accepts[].extra.channelState` containing the channel snapshot and `accepts[].extra.voucherState` containing `signedMaxClaimable` and `signature`. The client verifies the returned voucher signature against its own voucher signer in that form before adopting `chargedCumulativeAmount` and retrying. In facilitator-managed mode the 402 also carries the managed `extra` fields (`voucherManager`, and `refundAuthorizer` when the server owns the refund key).
 
 ```jsonc
 {
@@ -763,14 +767,15 @@ The recovery baseline is:
 | `invalid_batch_settlement_evm_charge_exceeds_signed_cumulative`          | Committing the charge would exceed the voucher's signed `maxClaimableAmount` |
 | `invalid_batch_settlement_evm_claim_payload`                             | Claim payload is malformed                                                   |
 | `invalid_batch_settlement_evm_claim_simulation_failed`                   | Claim simulation failed                                                      |
-| `invalid_batch_settlement_evm_claim_transaction_failed`                  | Onchain claim transaction failed                                             |
+| `invalid_batch_settlement_evm_claim_transaction_failed`                  | Claim broadcast failed. A reverted receipt uses `transaction_reverted`       |
 | `invalid_batch_settlement_evm_cumulative_amount_mismatch`               | Corrective 402: client's cumulative voucher ceiling does not match the server's tracked `chargedCumulativeAmount` |
 | `invalid_batch_settlement_evm_cumulative_below_claimed`                  | Voucher `maxClaimableAmount` violates monotonicity vs onchain `totalClaimed` (voucher and deposit verify: must be at least `totalClaimed + requirements.amount` and strictly greater than `totalClaimed`; refund: must not be strictly below `totalClaimed`) |
 | `invalid_batch_settlement_evm_cumulative_exceeds_balance`                | Voucher `maxClaimableAmount` exceeds effective onchain balance               |
+| `invalid_batch_settlement_evm_delegated_settle_unauthenticated`          | Delegated `/verify` or `/settle` caller identity is missing, unbound, or does not match the caller bound at deposit |
 | `invalid_batch_settlement_evm_deposit_below_min_deposit`                 | Server rejected a deposit below its local `extra.minDeposit` policy          |
 | `invalid_batch_settlement_evm_deposit_payload`                           | Deposit payload is malformed                                                 |
 | `invalid_batch_settlement_evm_deposit_simulation_failed`                 | Deposit simulation failed                                                    |
-| `invalid_batch_settlement_evm_deposit_transaction_failed`                | Onchain deposit transaction failed                                           |
+| `invalid_batch_settlement_evm_deposit_transaction_failed`                | Deposit broadcast failed, or the receipt has no matching `Deposited` event. A reverted receipt uses `transaction_reverted` |
 | `invalid_batch_settlement_evm_eip2612_amount_mismatch`                   | EIP-2612 permit amount does not match the requested authorization          |
 | `invalid_batch_settlement_evm_eip2612_asset_mismatch`                    | EIP-2612 permit asset does not match the payment asset                       |
 | `invalid_batch_settlement_evm_eip2612_deadline_expired`                  | EIP-2612 permit deadline has expired                                         |
@@ -799,6 +804,7 @@ The recovery baseline is:
 | `invalid_batch_settlement_evm_permit2_deadline_expired`                  | Permit2 authorization deadline has expired                                   |
 | `invalid_batch_settlement_evm_permit2_invalid_signature`                 | Permit2 authorization signature is invalid                                   |
 | `invalid_batch_settlement_evm_permit2_invalid_spender`                   | Permit2 authorization spender is not the expected spender                  |
+| `invalid_batch_settlement_evm_receipt_logs_unavailable`                  | Facilitator signer returned a confirmed receipt without its logs, so `channelState` cannot be derived from the receipt events |
 | `invalid_batch_settlement_evm_receive_authorization_signature`           | ERC-3009 `receiveWithAuthorization` signature is invalid                     |
 | `invalid_batch_settlement_evm_receiver_authorizer_mismatch`              | Channel receiver authorizer does not match `extra.receiverAuthorizer`        |
 | `invalid_batch_settlement_evm_receiver_mismatch`                         | Channel receiver does not match `payTo`                                      |
@@ -806,25 +812,28 @@ The recovery baseline is:
 | `invalid_batch_settlement_evm_refund_authorizer_mismatch`                | Address unpacked from `channelConfig.salt` does not match `extra.refundAuthorizer` |
 | `invalid_batch_settlement_evm_refund_authorizer_signature`               | `refundAuthorizerSignature` is missing or does not recover to `extra.refundAuthorizer` |
 | `invalid_batch_settlement_evm_refund_no_balance`                         | Cooperative refund requested but no refundable balance remains |
-| `invalid_batch_settlement_evm_refund_payload`                            | Refund payload is malformed                                                  |
+| `invalid_batch_settlement_evm_refund_payload`                            | Refund payload is malformed, or a present settle `channelState` uint is not canonical |
 | `invalid_batch_settlement_evm_refund_simulation_failed`                  | Refund simulation failed                                                     |
-| `invalid_batch_settlement_evm_refund_transaction_failed`                 | Onchain refund transaction failed                                            |
+| `invalid_batch_settlement_evm_refund_transaction_failed`                 | Refund broadcast failed. A reverted receipt uses `transaction_reverted`      |
 | `invalid_batch_settlement_evm_rpc_read_failed`                           | Facilitator failed to read required onchain data                             |
 | `invalid_batch_settlement_evm_scheme`                                    | `scheme` is not `batch-settlement`                                           |
 | `invalid_batch_settlement_evm_settle_payload`                            | Settle payload is malformed                                                  |
 | `invalid_batch_settlement_evm_nothing_to_settle`                         | Receiver/token pair has no claimed-but-unsettled funds |
 | `invalid_batch_settlement_evm_settle_simulation_failed`                  | Settle simulation failed                                                     |
-| `invalid_batch_settlement_evm_settle_transaction_failed`                 | Onchain settle transaction failed                                            |
+| `invalid_batch_settlement_evm_settle_transaction_failed`                 | Settle broadcast failed. A reverted receipt uses `transaction_reverted`      |
 | `invalid_batch_settlement_evm_token_mismatch`                            | Channel token does not match the payment requirements asset                  |
-| `invalid_batch_settlement_evm_transaction_reverted`                      | Submitted transaction reverted                                               |
+| `invalid_batch_settlement_evm_transaction_reverted`                      | Submitted deposit, refund, claim, or settle transaction reverted             |
 | `invalid_batch_settlement_evm_unexpected_cancel`                         | Client supplied server-authored `cancel`                                     |
 | `invalid_batch_settlement_evm_unexpected_pending_id`                     | Client supplied server-authored `pendingId`                                  |
 | `invalid_batch_settlement_evm_unknown_settle_action`                     | Settle payload requested an unknown action                                   |
 | `invalid_batch_settlement_evm_voucher_payload`                           | Voucher payload is malformed                                                 |
 | `invalid_batch_settlement_evm_voucher_signature`                         | EIP-712 voucher signature does not recover to the expected signer          |
+| `invalid_batch_settlement_evm_voucher_store_mode_mismatch`               | `extra.voucherManager` does not match the configured voucher store mode, or a self-managed refund targets a facilitator-managed channel |
+| `invalid_batch_settlement_evm_voucher_store_unavailable`                 | Voucher store is not configured for a facilitator-managed request, or a voucher store read or write failed |
 | `invalid_batch_settlement_evm_wait_for_receipt_failed`                   | Facilitator failed while waiting for the transaction receipt                 |
 | `invalid_batch_settlement_evm_withdraw_delay_mismatch`                   | Channel withdraw delay does not match `extra.withdrawDelay`                  |
 | `invalid_batch_settlement_evm_withdraw_delay_out_of_range`               | Withdraw delay is outside the 15 min - 30 day bounds                         |
+| `invalid_batch_settlement_evm_withdrawal_pending`                        | Channel has a pending timed withdrawal; vouchers and deposits are rejected until it is finalized or cleared by a cooperative refund |
 | `settlement_pending`                                                     | Broadcast succeeded but confirmation could not be established — **non-terminal**; carries the broadcast `transaction` hash so the caller can reconcile on chain before retrying |
 
 ---
@@ -839,7 +848,7 @@ The recovery baseline is:
 
 4. **Voucher expiry via escrow depletion**: Vouchers carry no expiry field. A voucher remains claimable as long as `balance - totalClaimed > 0`; `finalizeWithdraw` and `refundWithSignature` close the claim window by draining available escrow. The ERC-3009 `validBefore`/`validAfter` fields bound only the deposit authorization, not the voucher.
 
-5. **Refund authorization**: A cooperative refund bypasses the timed-withdrawal delay, so it must carry receiver-side consent. In self-managed mode, when the server supplies its own `refundAuthorizerSignature` that signature is the consent; when the server delegates `receiverAuthorizer` to the facilitator, the facilitator MUST authenticate that each `refund` request originates from the service that created the channel (e.g. SIWX, JWT, or API credential bound at channel-creation time) and reject all others. In facilitator-managed mode the consent is the `refundAuthorizerSignature` from `extra.refundAuthorizer`, or out-of-band `/settle` caller authentication when the 402 omits `extra.refundAuthorizer` and the facilitator advertises `delegatedRefund: true` (see [Cooperative refund flow](#cooperative-refund-flow)).
+5. **Refund authorization**: A cooperative refund bypasses the timed-withdrawal delay, so it must carry receiver-side consent. In self-managed mode, when the server supplies its own `refundAuthorizerSignature` that signature is the consent; when the server delegates `receiverAuthorizer` to the facilitator, the facilitator MUST authenticate that each `refund` request originates from the service that created the channel (e.g. SIWX, JWT, or API credential bound at channel-creation time) and reject all others. In facilitator-managed mode the consent is the `refundAuthorizerSignature` from `extra.refundAuthorizer`, or out-of-band `/settle` caller authentication when the 402 omits `extra.refundAuthorizer` and the facilitator advertises `delegatedRefund: true` (see [Cooperative refund flow](#cooperative-refund-flow)). When caller authentication is configured, the facilitator MUST enforce the same channel caller binding on delegated `/verify`, top-up/reconcile `deposit`, managed `voucher`/cancel, and `claim` requests (including claims bundled in a refund), rejecting mismatches with `invalid_batch_settlement_evm_delegated_settle_unauthenticated`.
 
 6. **Admission reservation**: `/verify` and `/settle` that carry a `pendingId` SHOULD run over an authenticated facilitator channel. A facilitator that exposes `/settle` to untrusted callers MUST NOT treat `pendingId` as authorization.
 

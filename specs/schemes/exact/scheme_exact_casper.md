@@ -85,9 +85,9 @@ A facilitator verifying an `exact` scheme payment on Casper MUST reject any payl
    - `authorization.to` MUST equal `PaymentRequirements.payTo`.
    - `authorization.value` MUST equal `PaymentRequirements.amount`.
    - Current chain time MUST satisfy `validAfter < now < validBefore` (strict bounds, per CEP-3009).
-   - `nonce` MUST NOT have previously been consumed or canceled for `from` on this token contract (CEP-3009 `authorization_state`).
+   - `nonce` MUST NOT have previously been consumed or canceled for `from` on this token contract. A facilitator reading state directly checks the CEP-3009 `used_nonces` dictionary, keyed by `hex(blake2b(Key::to_bytes(from) || Bytes::to_bytes(nonce)))` (`Bytes` carries a little-endian u32 length prefix): a missing entry means the nonce is unused, while a missing `used_nonces` dictionary MUST be treated as a failed check, not as an unused nonce. `authorization_state` is the contract's read entry point for the same data, not a dictionary.
 4. **Verify** the token contract identified by `PaymentRequirements.asset` exists on `PaymentRequirements.network` and supports the CEP-3009 `transfer_with_authorization` entry point.
-5. **Simulate (optional)** the `transfer_with_authorization` call on the token contract via Casper's `speculative_exec` RPC to ensure success. Facilitators MAY skip this step and rely on the targeted state checks above (balance, `authorization_state`, current chain time).
+5. **Simulate (optional)** the `transfer_with_authorization` call on the token contract via Casper's `speculative_exec` RPC to ensure success. Facilitators MAY skip this step and rely on the targeted state checks above (balance, `used_nonces`, current chain time).
 
 ## Settlement
 
@@ -95,7 +95,7 @@ Settlement is performed by the facilitator submitting a Casper transaction that 
 
 The token contract recomputes the CEP-3009 EIP-712 digest, verifies the signature, enforces the validity window and nonce uniqueness, records `(from, nonce)` as used, and transfers `value` from `from` to `to`.
 
-The facilitator MUST perform full verification again during settlement and MUST NOT assume that a prior `/verify` result is still valid. The facilitator MUST wait for the submitted Casper transaction to be included and executed successfully on chain before returning `success: true`. If execution fails, the facilitator MUST return `success: false` with an `errorReason` and an empty `transaction` value.
+The facilitator MUST perform full verification again during settlement and MUST NOT assume that a prior `/verify` result is still valid. The facilitator MUST wait for the submitted Casper transaction to be included and executed successfully on chain before returning `success: true`. If execution fails, the facilitator MUST return `success: false` with an `errorReason` and the hash of the failed transaction in `transaction`.
 
 ## `SettlementResponse`
 
@@ -112,7 +112,7 @@ The `SettlementResponse` returned to the client for the `exact` scheme in Casper
 
 - `success`: Boolean indicating the settlement outcome.
 - `payer`: 33-byte hex address of the payer (`authorization.from`).
-- `transaction`: 32-byte hex Casper transaction hash.
+- `transaction`: 32-byte hex Casper transaction hash. Empty string if no transaction was submitted.
 - `network`: CAIP-2 network identifier.
 
 On failure (`success: false`), the response additionally contains:
