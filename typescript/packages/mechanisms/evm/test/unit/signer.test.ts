@@ -1,9 +1,22 @@
+import { createWalletClient, custom, zeroAddress } from "viem";
 import { describe, it, expect, vi } from "vitest";
 import { toClientEvmSigner, toFacilitatorEvmSigner } from "../../src/signer";
 import type { ClientEvmSigner } from "../../src/signer";
 
 describe("EVM Signer Converters", () => {
   describe("toClientEvmSigner", () => {
+    it("rejects a wallet client without a top-level address before building a payload", () => {
+      const wallet = createWalletClient({
+        account: zeroAddress,
+        transport: custom({ request: vi.fn() }),
+      });
+
+      // @ts-expect-error JavaScript callers can pass a wallet client directly.
+      expect(() => toClientEvmSigner(wallet)).toThrow(
+        /toClientEvmSigner requires a top-level address/,
+      );
+    });
+
     it("should return a composed signer when signer already has readContract", () => {
       const mockSigner: ClientEvmSigner = {
         address: "0x1234567890123456789012345678901234567890",

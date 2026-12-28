@@ -183,10 +183,17 @@ export function toClientEvmSigner(
     estimateFeesPerGas?(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>;
   },
 ): ClientEvmSigner {
+  const { address } = signer;
+  if (!address) {
+    throw new Error(
+      "toClientEvmSigner requires a top-level address. Pass a LocalAccount or a signer with address and signTypedData.",
+    );
+  }
+
   const readContract = signer.readContract ?? publicClient?.readContract.bind(publicClient);
 
   const result: ClientEvmSigner = {
-    address: signer.address,
+    address,
     signTypedData: msg => signer.signTypedData(msg),
   };
 
