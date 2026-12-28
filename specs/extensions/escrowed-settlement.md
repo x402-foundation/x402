@@ -128,6 +128,16 @@ network, and MUST compare arbiter/payer/`payTo` in the network's canonical
 encoding so that re-encoding the same address cannot evade the
 independence check.
 
+Digest canonicalization: when the acceptance criteria (for
+`criteriaDigest`) or the arbiter's decision statement (for
+`decisionDigest`, below) is a JSON value, its SHA-256 MUST be computed
+over the RFC 8785 JSON Canonicalization Scheme (JCS) serialization of
+that value; for any other representation, the digest MUST be computed
+over its exact bytes. The digest is opaque to the facilitator, which
+only compares digest values; the provider and arbiter MUST agree on the
+preimage (and its representation) before the lock, or the same criteria
+will hash differently for each of them.
+
 The escrow terms are the accepted `PaymentRequirements` themselves:
 `network`, `asset`, `amount`, and `payTo` name exactly what must be locked,
 where, and for whom. The extension deliberately does not repeat them, so the
@@ -272,7 +282,10 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
   arbiter naming the agreement, the `criteriaDigest` it judged against
   (when one was advertised), and the result per criterion, so `objected`
   records why, not just that. Facilitators SHOULD surface it in the
-  settlement outcome.
+  settlement outcome. The first objection or conceded-failure record
+  stands: once `objected`, a further objection MUST be rejected
+  (`escrowed_settlement_objected`) and MUST NOT overwrite the recorded
+  source or `decisionDigest`, including with an omitted digest.
 - **Delivery failure conceded by the seller**: `payTo` MAY record a failed
   delivery inside the window (for example verify succeeded, then the
   server crashed before responding). This is equivalent to an arbiter

@@ -116,6 +116,9 @@ export function createEscrow({ windowSeconds = 86400, criteriaDigest = null, now
     if (lower(caller) !== lower(a.arbiter)) return { error: "escrowed_settlement_arbiter_mismatch" };
     if (decisionDigest !== null && !DIGEST_RE.test(decisionDigest))
       return { error: "escrowed_settlement_binding_mismatch" };
+    // First objection/failure record stands: a later object() must not
+    // overwrite objectionSource or decisionDigest (including with null).
+    if (a.state !== "locked") return { error: "escrowed_settlement_objected" };
     if (now() >= a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
     a.state = "objected";
     a.objectionSource = "arbiter";

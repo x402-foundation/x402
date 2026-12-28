@@ -483,3 +483,43 @@ test("verified then delivery fails, payTo records failure: refunds after expiry"
   res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
   assert.equal((await res.json()).state, "refunded");
 });
+
+test("second objection cannot overwrite first decisionDigest", async (t) => {
+  const { base } = await bootCriteria(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required, { criteriaDigest: CRITERIA });
+  assert.equal((await retry(base, required, body.id)).status, 200);
+  const object = (decisionDigest) => fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: ARBITER, ...(decisionDigest ? { decisionDigest } : {}) }),
+  }).then((r) => r.json());
+  assert.equal((await object(DECISION)).decisionDigest, DECISION);
+  // Objecting again with a different digest fails; the first record stands.
+  assert.equal((await object("0x" + "ef".repeat(32))).error, "escrowed_settlement_objected");
+  // Objecting again with no digest must not erase the recorded one.
+  assert.equal((await object(null)).error, "escrowed_settlement_objected");
+  const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).error, "escrowed_settlement_objected");
+});
+
+test("objection after payTo conceded failure fails; source stays payTo", async (t) => {
+  const { base, escrow } = await boot(t, 600);
+  const required = await get402(base);
+  const { body, info } = await lock(base, required);
+  assert.ok(escrow.verify({ ...info, agreement: { id: body.id, payer: PAYER } }).agreement);
+  let res = await fetch(`${base}/agreements/${body.id}/failed`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: TERMS.payTo, decisionDigest: DECISION }),
+  });
+  assert.equal((await res.json()).objectionSource, "payTo");
+  res = await fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: ARBITER, decisionDigest: "0x" + "ef".repeat(32) }),
+  });
+  assert.equal((await res.json()).error, "escrowed_settlement_objected");
+  const agreement = escrow.agreements?.get?.(body.id);
+  if (agreement) {
+    assert.equal(agreement.objectionSource, "payTo");
+    assert.equal(agreement.decisionDigest, DECISION);
+  }
+});
