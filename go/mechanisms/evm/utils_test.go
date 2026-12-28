@@ -132,4 +132,11 @@ func TestParseAmount(t *testing.T) {
 			t.Errorf("ParseAmount(%q, %d) = %s, want %s", tc.amount, tc.decimals, got, tc.want)
 		}
 	}
+	// Malformed inputs ConvertToTokenAmount rejects must error here too,
+	// not re-parse a second sign after the leading one is stripped.
+	for _, amount := range []string{"--1.5", "-+1.5", "+1.5", "1.-5", "-.5", ""} {
+		if got, err := ParseAmount(amount, 6); err == nil {
+			t.Errorf("ParseAmount(%q, 6) = %s, want error", amount, got)
+		}
+	}
 }
