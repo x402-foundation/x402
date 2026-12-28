@@ -280,28 +280,19 @@ func (s *UptoSvmScheme) EnhancePaymentRequirements(
 		return requirements, err
 	}
 
-	var assetInfo *svm.AssetInfo
-	var err error
-	if requirements.Asset != "" {
-		assetInfo, err = svm.GetAssetInfo(networkStr, requirements.Asset)
+	if requirements.Asset == "" {
+		defaultAsset, err := svm.GetDefaultAsset(networkStr, "")
 		if err != nil {
 			return requirements, err
 		}
-	} else {
-		assetInfo, err = svm.GetAssetInfo(networkStr, "")
-		if err != nil {
-			return requirements, err
-		}
-		requirements.Asset = assetInfo.Address
+		requirements.Asset = defaultAsset.Asset
 	}
 
-	if strings.Contains(requirements.Amount, ".") {
-		amount, err := svm.ParseAmount(requirements.Amount, assetInfo.Decimals)
-		if err != nil {
-			return requirements, fmt.Errorf(ErrFailedToParseAmount+": %w", err)
-		}
-		requirements.Amount = strconv.FormatUint(amount, 10)
+	amount, err := svm.ToAtomicAmount(requirements.Amount, requirements.Asset, networkStr)
+	if err != nil {
+		return requirements, fmt.Errorf(ErrFailedToParseAmount+": %w", err)
 	}
+	requirements.Amount = amount
 
 	extra := make(map[string]interface{}, len(requirements.Extra)+6)
 	for key, value := range requirements.Extra {
