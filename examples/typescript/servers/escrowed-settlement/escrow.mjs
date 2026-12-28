@@ -40,7 +40,7 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
     agreements.set(id, {
       id, payer, nonce, amount, asset, payTo, arbiter,
       termsHash: termsHash(payTo, nonce, resource),
-      state: "locked", lockedAt,
+      state: "locked", lockedAt, servedAt: null,
       releaseAfter: lockedAt + window,
       expiresAt: lockedAt + window + 86400,
     });
@@ -72,6 +72,11 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
       return { error: "escrowed_settlement_nonce_reused" };
     if (a.state === "objected") return { error: "escrowed_settlement_objected" };
     if (a.state !== "locked" || now() >= a.expiresAt) return { error: "escrowed_settlement_expired" };
+    // One-shot delivery: the first successful verify atomically pairs this
+    // (nonce, agreement) with one served request. Re-presenting the same
+    // PAYMENT-SIGNATURE must not verify again (one lock, one delivery).
+    if (a.servedAt !== null) return { error: "escrowed_settlement_agreement_already_served" };
+    a.servedAt = now();
     return { agreement: a };
   }
 
@@ -93,6 +98,9 @@ export function createEscrow({ windowSeconds = 86400, now = () => Math.floor(Dat
       a.state = "refunded";
     } else if (a.state === "locked") {
       if (now() < a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
+      // Never served (no successful verify recorded a delivery): refund the
+      // payer instead of releasing, so non-delivery needs no arbiter action.
+      if (a.servedAt === null) { a.state = "refunded"; return { agreement: a }; }
       if (now() >= a.expiresAt) return { error: "escrowed_settlement_expired" };
       a.state = "released";
       // Exactly the accepted amount goes to payTo; any over-locked excess

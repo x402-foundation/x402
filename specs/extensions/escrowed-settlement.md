@@ -215,6 +215,10 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
    objection timestamped at or after it.
 6. The nonce has not already been consumed by a different agreement
    (replay protection), and the arbiter has not objected.
+7. The agreement has not already been served. The first successful verify
+   MUST atomically pair the (nonce, agreement) with exactly one delivery
+   (recording the serve); presenting the same payload again MUST NOT verify
+   as valid a second time. One lock buys one delivery, not N.
 
 ## Lifecycle
 
@@ -232,7 +236,11 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
   not "the seller has been paid". The resource server MAY serve immediately
   on a valid verify; that is the point of the lock.
 - **Settle**: settling a locked payment records the lock and broadcasts no
-  transfer. After the window ends without objection, release pays `payTo`
+  transfer; the serve recorded by the first successful verify (rule 7) is
+  what makes the lock non-replayable. After the window ends without
+  objection, release pays `payTo` only if a delivery was recorded; a lock
+  that was never served refunds the payer instead, so non-delivery does not
+  depend on the arbiter objecting in time. Release otherwise pays `payTo`
   exactly `amount` and refunds any over-locked excess to the payer;
   release MAY be triggered by anyone (seller, facilitator keeper, or the
   payer), so a disappearing facilitator cannot strand funds. Whoever
@@ -295,15 +303,19 @@ Verify/settle failures SHOULD use these machine-readable `invalidReason` /
 | `escrowed_settlement_arbiter_mismatch`        | Agreement arbiter differs, or arbiter is a party     |
 | `escrowed_settlement_window_too_long`         | Agreement window exceeds `windowSeconds`             |
 | `escrowed_settlement_nonce_reused`            | Nonce already consumed by another agreement          |
+| `escrowed_settlement_agreement_already_served` | Agreement already paired with one delivery (rule 7)  |
 | `escrowed_settlement_objected`                | Arbiter has objected; do not serve or release        |
 | `escrowed_settlement_window_not_over`         | Release attempted before the window ended            |
 | `escrowed_settlement_expired`                 | Agreement expired before release could happen        |
 
 ## Security considerations
 
-- **Replay**: the one-time `nonce`, bound into the agreement, is the replay
-  defense. Servers MUST generate a fresh nonce per `402` and facilitators
-  MUST reject a nonce consumed by a different agreement.
+- **Replay**: the one-time `nonce`, bound into the agreement, stops a lock
+  being reused for a *different* request; rule 7 stops the *same* payload
+  being presented repeatedly for N deliveries against one lock. Servers
+  MUST generate a fresh nonce per `402`, facilitators MUST reject a nonce
+  consumed by a different agreement, and the first successful verify MUST
+  atomically record the single delivery it authorizes.
 - **Arbiter independence**: an arbiter equal to the payer lets the buyer
   claw back after delivery; equal to `payTo` removes buyer recourse.
   Verification MUST reject both.

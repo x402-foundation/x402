@@ -109,6 +109,20 @@
       },
       "id": "expired-before-release",
       "setup": "Lock, let the agreement pass its expiry without release, then verify or settle."
+    },
+    {
+      "expect": {
+        "error": "escrowed_settlement_agreement_already_served"
+      },
+      "id": "agreement-already-served-replay",
+      "setup": "Lock exactly amount; retry and get served (200); present the exact same PAYMENT-SIGNATURE again inside the window."
+    },
+    {
+      "expect": {
+        "stateAfterSettle": "refunded"
+      },
+      "id": "never-served-refunds",
+      "setup": "Lock exactly amount; never verify/serve; advance past releaseAfter; settle."
     }
   ],
   "version": 1

@@ -138,6 +138,7 @@ test("happy path releases to payTo after window", async (t) => {
   const { base, advance } = await boot(t, 600);
   const required = await get402(base);
   const { body } = await lock(base, required);
+  assert.equal((await retry(base, required, body.id)).status, 200);
   advance(601);
   const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
   const settled = await res.json();
@@ -191,8 +192,9 @@ test("expired agreement does not verify or settle", async (t) => {
   const out = await retry(base, required, body.id);
   assert.equal(out.status, 402);
   assert.equal(out.body.error, "escrowed_settlement_expired");
+  // Never served, so settle refunds the payer even past expiry.
   const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
-  assert.equal((await res.json()).error, "escrowed_settlement_expired");
+  assert.equal((await res.json()).state, "refunded");
 });
 
 test("over-lock verifies; excess is refunded, never paid to payTo", async (t) => {
@@ -223,6 +225,7 @@ test("conformance vectors cover every spec error reason", async () => {
   const vectors = JSON.parse(await readFile(new URL("./conformance-vectors.json", import.meta.url), "utf8"));
   const errors = vectors.vectors.map((v) => v.expect.error ?? v.expect.settleBeforeExpiryError).filter(Boolean);
   assert.deepEqual([...new Set(errors)].sort(), [
+    "escrowed_settlement_agreement_already_served",
     "escrowed_settlement_agreement_not_found",
     "escrowed_settlement_arbiter_mismatch",
     "escrowed_settlement_binding_mismatch",
@@ -234,4 +237,23 @@ test("conformance vectors cover every spec error reason", async () => {
     "escrowed_settlement_window_not_over",
     "escrowed_settlement_window_too_long",
   ]);
+});
+
+test("same agreement cannot be served twice (one lock, one delivery)", async (t) => {
+  const { base } = await boot(t);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+  assert.equal((await retry(base, required, body.id)).status, 200);
+  const replay = await retry(base, required, body.id);
+  assert.equal(replay.status, 402);
+  assert.equal(replay.body.error, "escrowed_settlement_agreement_already_served");
+});
+
+test("locked but never served refunds instead of releasing", async (t) => {
+  const { base, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+  advance(601); // window over, no verify/serve ever recorded
+  const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
+  assert.equal((await res.json()).state, "refunded");
 });
