@@ -1,0 +1,234 @@
+/**
+ * Tests for ML-DSA-65 JWS support (spec §3.3.1, PR #4599)
+ *
+ * The signer produced by ../src/offer-receipt/ml-dsa.ts is passed to the
+ * extension's existing `createJWS`, `createOfferJWS` and `createReceiptJWS`
+ * in ../src/offer-receipt/signing.ts, unaltered.
+ */
+import { describe, it, expect } from "vitest";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import * as jose from "jose";
+import {
+  createJWS,
+  createOfferJWS,
+  createReceiptJWS,
+  verifyReceiptSignatureJWS,
+} from "../src/offer-receipt/signing";
+import {
+  createMlDsa65Signer,
+  generateMlDsa65KeyPair,
+  publicKeyToAkpJwk,
+  keyPairToAkpJwk,
+  assertPublicAkpJwk,
+  resolveAkpJwkFromDidWeb,
+  verifyMlDsa65JWS,
+  verifyOfferMlDsa65,
+  verifyReceiptMlDsa65,
+  type AkpJwk,
+} from "../src/offer-receipt/ml-dsa";
+
+// ============================================================================
+// Appendix A test vector (PR #4599), extracted programmatically from the
+// spec text — see ./appendix-a-vector.ts.
+// ============================================================================
+
+import { APPENDIX_A } from "./appendix-a-vector";
+
+const APPENDIX_A_SEED = new Uint8Array(Buffer.from(APPENDIX_A.seedHex, "hex"));
+const APPENDIX_A_KID = "did:web:api.example.com#key-1";
+const APPENDIX_A_JWS_PAYLOAD = JSON.parse(APPENDIX_A.payloadJson) as Record<string, unknown>;
+const APPENDIX_A_JWS = APPENDIX_A.jws;
+
+const appendixAKeys = ml_dsa65.keygen(APPENDIX_A_SEED);
+const appendixAJwk = publicKeyToAkpJwk(appendixAKeys.publicKey);
+const staticResolver = (jwk: AkpJwk) => () => jwk;
+
+describe("Appendix A test vector (PR #4599)", () => {
+  it("reproduces the vector JWS exactly via the existing createJWS with a deterministic signer", async () => {
+    const signer = createMlDsa65Signer({
+      kid: APPENDIX_A_KID,
+      secretKey: appendixAKeys.secretKey,
+      deterministic: true,
+    });
+    const jws = await createJWS(APPENDIX_A_JWS_PAYLOAD, signer);
+    expect(jws).toBe(APPENDIX_A_JWS);
+  });
+
+  it("verifies the vector JWS and returns its payload", async () => {
+    const payload = await verifyMlDsa65JWS(APPENDIX_A_JWS, staticResolver(appendixAJwk));
+    expect(payload).toEqual(APPENDIX_A_JWS_PAYLOAD);
+  });
+
+  it("verifies the vector JWS with the key resolved from a did:web document", async () => {
+    const didDocument = {
+      id: "did:web:api.example.com",
+      verificationMethod: [
+        {
+          id: APPENDIX_A_KID,
+          type: "JsonWebKey2020",
+          controller: "did:web:api.example.com",
+          publicKeyJwk: appendixAJwk,
+        },
+      ],
+    };
+    const fakeFetch = async () =>
+      new Response(JSON.stringify(didDocument), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const payload = await verifyMlDsa65JWS(APPENDIX_A_JWS, kid =>
+      resolveAkpJwkFromDidWeb(kid, fakeFetch as typeof fetch),
+    );
+    expect(payload).toEqual(APPENDIX_A_JWS_PAYLOAD);
+  });
+});
+
+describe("Round-trip via the existing offer/receipt creators", () => {
+  const { publicKey, secretKey } = generateMlDsa65KeyPair();
+  const kid = "did:web:api.example.com#key-1";
+  const signer = createMlDsa65Signer({ kid, secretKey });
+  const resolver = staticResolver(publicKeyToAkpJwk(publicKey));
+
+  it("signs and verifies an offer", async () => {
+    const offer = await createOfferJWS(
+      "https://api.example.com/premium-data",
+      {
+        acceptIndex: 0,
+        scheme: "exact",
+        network: "eip155:8453",
+        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        payTo: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+        amount: "10000",
+      },
+      signer,
+    );
+    const payload = await verifyOfferMlDsa65(offer, resolver);
+    expect(payload.resourceUrl).toBe("https://api.example.com/premium-data");
+    expect(payload.amount).toBe("10000");
+    expect(payload.payTo).toBe("0x857b06519E91e3A54538791bDbb0E22373e36b66");
+  });
+
+  it("signs and verifies a receipt", async () => {
+    const receipt = await createReceiptJWS(
+      {
+        resourceUrl: "https://api.example.com/premium-data",
+        payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+        network: "eip155:8453",
+        transaction: "0xabc",
+      },
+      signer,
+    );
+    const payload = await verifyReceiptMlDsa65(receipt, resolver);
+    expect(payload.payer).toBe("0x857b06519E91e3A54538791bDbb0E22373e36b66");
+    expect(payload.transaction).toBe("0xabc");
+  });
+
+  it("the pre-existing jose-based verifier cannot verify these receipts (the gap this fills)", async () => {
+    const receipt = await createReceiptJWS(
+      {
+        resourceUrl: "https://api.example.com/premium-data",
+        payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+        network: "eip155:8453",
+      },
+      signer,
+    );
+    await expect(verifyReceiptSignatureJWS(receipt)).rejects.toThrow();
+  });
+});
+
+describe("Negative cases", () => {
+  const keys = generateMlDsa65KeyPair();
+  const kid = "did:web:api.example.com#key-1";
+  const signer = createMlDsa65Signer({ kid, secretKey: keys.secretKey });
+  const resolver = staticResolver(publicKeyToAkpJwk(keys.publicKey));
+  const payloadObj = { hello: "world", version: 1 };
+
+  it("rejects a tampered payload", async () => {
+    const jws = await createJWS(payloadObj, signer);
+    const [h, , s] = jws.split(".");
+    const tamperedPayload = jose.base64url.encode(
+      new TextEncoder().encode(JSON.stringify({ hello: "forged", version: 1 })),
+    );
+    await expect(verifyMlDsa65JWS(`${h}.${tamperedPayload}.${s}`, resolver)).rejects.toThrow(
+      "signature verification failed",
+    );
+  });
+
+  it("rejects verification under the wrong key", async () => {
+    const jws = await createJWS(payloadObj, signer);
+    const other = generateMlDsa65KeyPair();
+    await expect(
+      verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(other.publicKey))),
+    ).rejects.toThrow("signature verification failed");
+  });
+
+  it("rejects a JWS whose header alg is not ML-DSA-65", async () => {
+    const jws = await createJWS(payloadObj, signer);
+    const [, p, s] = jws.split(".");
+    const wrongAlgHeader = jose.base64url.encode(
+      new TextEncoder().encode(JSON.stringify({ alg: "ML-DSA-44", kid })),
+    );
+    await expect(verifyMlDsa65JWS(`${wrongAlgHeader}.${p}.${s}`, resolver)).rejects.toThrow(
+      'Expected JWS alg "ML-DSA-65"',
+    );
+  });
+
+  it("rejects a resolved key whose alg is not ML-DSA-65 (spec §3.3.1 alg-match rule)", async () => {
+    const jws = await createJWS(payloadObj, signer);
+    const wrongAlgKey: AkpJwk = { ...publicKeyToAkpJwk(keys.publicKey), alg: "ML-DSA-44" };
+    await expect(verifyMlDsa65JWS(jws, staticResolver(wrongAlgKey))).rejects.toThrow(
+      'AKP JWK alg must be "ML-DSA-65"',
+    );
+  });
+
+  it("rejects a published AKP JWK carrying `priv`", async () => {
+    const jws = await createJWS(payloadObj, signer);
+    const privateJwk = keyPairToAkpJwk(keys.publicKey, keys.seed);
+    await expect(verifyMlDsa65JWS(jws, staticResolver(privateJwk))).rejects.toThrow(
+      "must not contain `priv`",
+    );
+  });
+
+  it("rejects a truncated signature", async () => {
+    const jws = await createJWS(payloadObj, signer);
+    const [h, p, s] = jws.split(".");
+    const truncated = jose.base64url.encode(jose.base64url.decode(s).slice(0, 100));
+    await expect(verifyMlDsa65JWS(`${h}.${p}.${truncated}`, resolver)).rejects.toThrow(
+      "signature must be 3309 bytes",
+    );
+  });
+
+  it("rejects when the header jwk disagrees with the kid-resolved key", async () => {
+    const jwsSigner = createMlDsa65Signer({
+      kid,
+      secretKey: keys.secretKey,
+      includeHeaderJwk: true,
+    });
+    const jws = await createJWS(payloadObj, jwsSigner);
+    const other = generateMlDsa65KeyPair();
+    await expect(
+      verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(other.publicKey))),
+    ).rejects.toThrow("header jwk does not match");
+  });
+
+  it("assertPublicAkpJwk rejects a non-AKP key", () => {
+    expect(() => assertPublicAkpJwk({ kty: "OKP", alg: "EdDSA", x: "abc" })).toThrow(
+      "Expected AKP JWK",
+    );
+  });
+});
+
+describe("Header jwk carrying the key (no resolver knowledge needed beyond kid match)", () => {
+  it("verifies a JWS whose header embeds the public AKP JWK, with the resolver returning the same key", async () => {
+    const keys = generateMlDsa65KeyPair();
+    const kid = "did:web:api.example.com#key-1";
+    const signer = createMlDsa65Signer({
+      kid,
+      secretKey: keys.secretKey,
+      includeHeaderJwk: true,
+    });
+    const jws = await createJWS({ a: 1 }, signer);
+    const payload = await verifyMlDsa65JWS(jws, staticResolver(publicKeyToAkpJwk(keys.publicKey)));
+    expect(payload).toEqual({ a: 1 });
+  });
+});
