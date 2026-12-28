@@ -495,7 +495,7 @@ function isUint256Hex(value: unknown): value is `0x${string}` {
  * @returns True when `value` is in range.
  */
 function isUintNumber(value: unknown, bits: number): value is number {
-  return Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** bits;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 2 ** bits;
 }
 
 /**
