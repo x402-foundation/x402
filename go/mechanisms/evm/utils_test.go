@@ -108,3 +108,28 @@ func TestInvalidBroadcastHashError(t *testing.T) {
 		t.Errorf("ErrorMessage %q does not mention the invalid hash", se.ErrorMessage)
 	}
 }
+
+func TestParseAmount(t *testing.T) {
+	cases := []struct {
+		amount   string
+		decimals int
+		want     string
+	}{
+		{"1.5", 6, "1500000"},
+		{"0.5", 6, "500000"},
+		{"-1.5", 6, "-1500000"},
+		{"-0.5", 6, "-500000"},
+		{"-0.0000001", 6, "0"},
+		{"-0", 6, "0"},
+	}
+	for _, tc := range cases {
+		got, err := ParseAmount(tc.amount, tc.decimals)
+		if err != nil {
+			t.Errorf("ParseAmount(%q, %d) error: %v", tc.amount, tc.decimals, err)
+			continue
+		}
+		if got.String() != tc.want {
+			t.Errorf("ParseAmount(%q, %d) = %s, want %s", tc.amount, tc.decimals, got, tc.want)
+		}
+	}
+}

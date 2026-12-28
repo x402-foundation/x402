@@ -247,8 +247,11 @@ func IsValidAddress(address string) bool {
 
 // ParseAmount converts a decimal string amount to wei based on token decimals
 func ParseAmount(amount string, decimals int) (*big.Int, error) {
-	// Parse the decimal amount
-	parts := strings.Split(amount, ".")
+	// Parse the magnitude first and reapply the sign at the end, matching
+	// ConvertToTokenAmount: a negative amount with a zero integer part
+	// (e.g. "-0.5") must not lose or flip its sign.
+	negative := strings.HasPrefix(amount, "-")
+	parts := strings.Split(strings.TrimPrefix(amount, "-"), ".")
 	if len(parts) > 2 {
 		return nil, fmt.Errorf("invalid amount format: %s", amount)
 	}
@@ -280,6 +283,9 @@ func ParseAmount(amount string, decimals int) (*big.Int, error) {
 	multiplier := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
 	result := new(big.Int).Mul(intPart, multiplier)
 	result.Add(result, decPart)
+	if negative {
+		result.Neg(result)
+	}
 
 	return result, nil
 }
