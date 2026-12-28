@@ -24,7 +24,6 @@ from ....schemas import (
 from ..constants import (
     DEFAULT_MAX_COMPUTE_UNITS,
     ERR_ALT_RESOLUTION_NOT_AVAILABLE,
-    ERR_AMOUNT_INSUFFICIENT,
     ERR_AMOUNT_MISMATCH,
     ERR_COMPUTE_LIMIT_TOO_HIGH,
     ERR_DUPLICATE_SETTLEMENT,
@@ -275,7 +274,7 @@ class ExactSvmScheme:
           - Token program is known (Token or Token-2022)
           - Mint matches requirements.asset
           - Destination ATA matches requirements.pay_to
-        - Amount >= requirements.amount
+        - Amount == requirements.amount
           - Authority is not the facilitator (prevent self-transfer)
         - Simulates transaction to catch runtime errors
 
@@ -493,10 +492,8 @@ class ExactSvmScheme:
 
         # Verify transfer amount meets requirements
         required_amount = int(requirements.amount)
-        if amount < required_amount:
-            return VerifyResponse(
-                is_valid=False, invalid_reason=ERR_AMOUNT_INSUFFICIENT, payer=payer
-            )
+        if amount != required_amount:
+            return VerifyResponse(is_valid=False, invalid_reason=ERR_AMOUNT_MISMATCH, payer=payer)
 
         # Step 5: Sign and Simulate Transaction
         # CRITICAL: Simulation proves transaction will succeed
