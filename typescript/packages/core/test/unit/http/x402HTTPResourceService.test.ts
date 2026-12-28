@@ -3,10 +3,10 @@ import {
   x402HTTPResourceServer,
   HTTPRequestContext,
   HTTPAdapter,
-  PAYMENT_REQUIRED_CACHE_CONTROL,
   withPrivateCacheControl,
 } from "../../../src/http/x402HTTPResourceServer";
-import { x402ResourceServer } from "../../../src/server/x402ResourceServer";
+import { x402ResourceServer, AfterSettleAbortError } from "../../../src/server/x402ResourceServer";
+import { decodePaymentResponseHeader } from "../../../src/http";
 import {
   MockFacilitatorClient,
   MockSchemeNetworkServer,
@@ -532,6 +532,75 @@ describe("x402HTTPResourceServer", () => {
       expect(result.type).toBe("no-payment-required");
     });
 
+    it.each([
+      [
+        "method-less route",
+        {
+          "/api/protected": {
+            accepts: {
+              scheme: "exact",
+              payTo: "0xabc",
+              price: "$1.00" as Price,
+              network: "eip155:8453" as Network,
+            },
+          },
+        },
+      ],
+      [
+        "single route config",
+        {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      ],
+    ])("should not require payment for an OPTIONS preflight on a %s", async (_name, routes) => {
+      const httpServer = new x402HTTPResourceServer(ResourceServer, routes);
+
+      const adapter = new MockHTTPAdapter();
+      adapter.getMethod = () => "OPTIONS";
+      const context: HTTPRequestContext = {
+        adapter,
+        path: "/api/protected",
+        method: "OPTIONS",
+      };
+
+      expect(httpServer.requiresPayment(context)).toBe(false);
+      const result = await httpServer.processHTTPRequest(context);
+      expect(result.type).toBe("no-payment-required");
+      expect(httpServer.requiresPayment({ ...context, method: "GET" })).toBe(true);
+    });
+
+    it("should match an explicit OPTIONS route", async () => {
+      const routes = {
+        "OPTIONS /api/protected": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      };
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, routes);
+
+      const adapter = new MockHTTPAdapter();
+      adapter.getMethod = () => "OPTIONS";
+      const context: HTTPRequestContext = {
+        adapter,
+        path: "/api/protected",
+        method: "OPTIONS",
+      };
+
+      const result = await httpServer.processHTTPRequest(context);
+
+      expect(result.type).toBe("payment-error");
+    });
+
     describe("malformed percent-encoding", () => {
       it("should require payment for path with trailing malformed %", async () => {
         const routes = {
@@ -942,6 +1011,47 @@ describe("x402HTTPResourceServer", () => {
       expect(paymentRequired.resource.tags).toEqual(["weather", "api"]);
     });
 
+    it("returns the verified payment with the facilitator-reported payer", async () => {
+      mockFacilitator.setVerifyResponse(buildVerifyResponse({ isValid: true, payer: "0xpayer" }));
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, {
+        "/api/test": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      });
+      const requirements = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+        payTo: "0xabc",
+        amount: "1000000",
+        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        maxTimeoutSeconds: 300,
+        extra: {},
+      });
+      const payload = buildPaymentPayload({ accepted: requirements });
+      const { encodePaymentSignatureHeader } = await import("../../../src/http");
+
+      const result = await httpServer.processHTTPRequest({
+        adapter: new MockHTTPAdapter({
+          "payment-signature": encodePaymentSignatureHeader(payload),
+        }),
+        path: "/api/test",
+        method: "GET",
+      });
+
+      expect(result).toMatchObject({
+        type: "payment-verified",
+        paymentPayload: payload,
+        paymentRequirements: requirements,
+        payer: "0xpayer",
+      });
+    });
+
     it("should return 412 Precondition Failed for permit2_allowance_required error", async () => {
       // Override mock to simulate permit2 allowance required error
       mockFacilitator.setVerifyResponse({
@@ -1133,11 +1243,15 @@ describe("x402HTTPResourceServer", () => {
     });
 
     it("should return failure when settlement fails", async () => {
-      // Override mock to simulate failure
+      const landedTxHash = `0x${"cd".repeat(32)}`;
+      // A failed settle that still carries the post-broadcast receipt (e.g. a landed
+      // deposit whose voucher commit failed) must keep it on the wire.
       mockFacilitator.settle = async () => ({
         success: false,
         errorReason: "Insufficient funds",
-        transaction: "",
+        transaction: landedTxHash,
+        amount: "1000000",
+        extra: { channelId: "0xchannel" },
         network: "eip155:8453" as Network,
       });
 
@@ -1168,7 +1282,93 @@ describe("x402HTTPResourceServer", () => {
         expect(result.headers).toBeDefined();
         expect(result.headers["PAYMENT-RESPONSE"]).toBeDefined();
         expect(result.response.headers["Cache-Control"]).toBe("no-store");
+        const decoded = decodePaymentResponseHeader(result.headers["PAYMENT-RESPONSE"]);
+        expect(decoded.success).toBe(false);
+        expect(decoded.transaction).toBe(landedTxHash);
+        expect(decoded.amount).toBe("1000000");
+        expect(decoded.extra?.channelId).toBe("0xchannel");
+        expect(result.transaction).toBe(landedTxHash);
       }
+    });
+
+    it("keeps the onchain receipt when an afterSettle abort fails the settle closed", async () => {
+      mockFacilitator.settle = async () => ({
+        success: true,
+        transaction: "0xdeposit",
+        network: "eip155:8453" as Network,
+        payer: "0xpayer",
+        amount: "1000000",
+        extra: { channelState: "kept" },
+      });
+      ResourceServer.onAfterSettle(async () => {
+        throw new AfterSettleAbortError("voucher_store_unavailable", "store down");
+      });
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, {
+        "/api/test": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      });
+
+      const result = await httpServer.processSettlement(
+        buildPaymentPayload(),
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+      );
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.response.status).toBe(402);
+      const decoded = decodePaymentResponseHeader(result.headers["PAYMENT-RESPONSE"]);
+      expect(decoded.success).toBe(false);
+      expect(decoded.errorReason).toBe("voucher_store_unavailable");
+      expect(decoded.transaction).toBe("0xdeposit");
+      expect(decoded.amount).toBe("1000000");
+      expect(decoded.extra?.channelState).toBe("kept");
+    });
+
+    it("keeps the receipt of a failed settle response returned by the facilitator", async () => {
+      const reason = "invalid_batch_settlement_evm_voucher_store_unavailable";
+      mockFacilitator.settle = async () => ({
+        success: false,
+        errorReason: reason,
+        transaction: "0xdeposit",
+        network: "eip155:8453" as Network,
+        payer: "0xpayer",
+        amount: "1000000",
+        extra: { channelState: "kept" },
+      });
+
+      const httpServer = new x402HTTPResourceServer(ResourceServer, {
+        "/api/test": {
+          accepts: {
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          },
+        },
+      });
+
+      const result = await httpServer.processSettlement(
+        buildPaymentPayload(),
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+      );
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.response.status).toBe(402);
+      expect(result.transaction).toBe("0xdeposit");
+      const decoded = decodePaymentResponseHeader(result.headers["PAYMENT-RESPONSE"]);
+      expect(decoded.success).toBe(false);
+      expect(decoded.errorReason).toBe(reason);
+      expect(decoded.transaction).toBe("0xdeposit");
+      expect(decoded.amount).toBe("1000000");
+      expect(decoded.extra?.channelState).toBe("kept");
     });
 
     it("should forward explicit settlementOverrides to settlePayment", async () => {
@@ -1543,10 +1743,6 @@ describe("x402HTTPResourceServer", () => {
   });
 
   describe("withPrivateCacheControl", () => {
-    it("exports no-store for payment-required responses", () => {
-      expect(PAYMENT_REQUIRED_CACHE_CONTROL).toBe("no-store");
-    });
-
     it("returns private when no existing header is set", () => {
       expect(withPrivateCacheControl(null)).toBe("private");
       expect(withPrivateCacheControl("")).toBe("private");

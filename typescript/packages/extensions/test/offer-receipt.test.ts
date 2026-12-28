@@ -45,6 +45,8 @@ import {
   verifyReceiptSignatureEIP712,
   verifyOfferSignatureJWS,
   verifyReceiptSignatureJWS,
+  verifyOfferSignatureJWSWithHeaderJwk,
+  verifyReceiptSignatureJWSWithHeaderJwk,
   extractPublicKeyFromKid,
   OFFER_RECEIPT,
   type JWSSigner,
@@ -371,6 +373,156 @@ describe("x402 Offer/Receipt Extension", () => {
     });
     it("handles -0 as 0", () => {
       expect(canonicalize({ n: -0 })).toBe('{"n":0}');
+    });
+
+    describe("RFC 8785 §3.2.2 serialization example", () => {
+      it("matches the published output", () => {
+        const input = String.raw`{
+          "numbers": [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001],
+          "string": "\u20ac$\u000F\u000aA'\u0042\u0022\u005c\\\"\/",
+          "literals": [null, true, false]
+        }`;
+        const expected = String.raw`{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"€$\u000f\nA'B\"\\\\\"/"}`;
+        expect(canonicalize(JSON.parse(input))).toBe(expected);
+      });
+    });
+
+    describe("RFC 8785 §3.2.3 sorting example", () => {
+      it("sorts keys by UTF-16 code units and escapes \\r as a short escape", () => {
+        const input = {
+          "\u20ac": "Euro Sign",
+          "\r": "Carriage Return",
+          "\ufb33": "Hebrew Letter Dalet With Dagesh",
+          "1": "One",
+          "\ud83d\ude00": "Emoji: Grinning Face",
+          "\u0080": "Control",
+          "\u00f6": "Latin Small Letter O With Diaeresis",
+        };
+        const expected =
+          '{"\\r":"Carriage Return","1":"One","\u0080":"Control",' +
+          '"\u00f6":"Latin Small Letter O With Diaeresis","\u20ac":"Euro Sign",' +
+          '"\ud83d\ude00":"Emoji: Grinning Face","\ufb33":"Hebrew Letter Dalet With Dagesh"}';
+        expect(canonicalize(input)).toBe(expected);
+      });
+    });
+
+    describe("RFC 8785 Appendix B number serialization", () => {
+      const vectors: Array<[string, string]> = [
+        ["0000000000000000", "0"],
+        ["8000000000000000", "0"],
+        ["0000000000000001", "5e-324"],
+        ["8000000000000001", "-5e-324"],
+        ["7fefffffffffffff", "1.7976931348623157e+308"],
+        ["ffefffffffffffff", "-1.7976931348623157e+308"],
+        ["4340000000000000", "9007199254740992"],
+        ["c340000000000000", "-9007199254740992"],
+        ["4430000000000000", "295147905179352830000"],
+        ["44b52d02c7e14af5", "9.999999999999997e+22"],
+        ["44b52d02c7e14af6", "1e+23"],
+        ["44b52d02c7e14af7", "1.0000000000000001e+23"],
+        ["444b1ae4d6e2ef4e", "999999999999999700000"],
+        ["444b1ae4d6e2ef4f", "999999999999999900000"],
+        ["444b1ae4d6e2ef50", "1e+21"],
+        ["3eb0c6f7a0b5ed8c", "9.999999999999997e-7"],
+        ["3eb0c6f7a0b5ed8d", "0.000001"],
+        ["41b3de4355555553", "333333333.3333332"],
+        ["41b3de4355555554", "333333333.33333325"],
+        ["41b3de4355555555", "333333333.3333333"],
+        ["41b3de4355555556", "333333333.3333334"],
+        ["41b3de4355555557", "333333333.33333343"],
+        ["becbf647612f3696", "-0.0000033333333333333333"],
+        ["43143ff3c1cb0959", "1424953923781206.2"],
+      ];
+
+      const fromIeeeHex = (hex: string): number => {
+        const view = new DataView(new ArrayBuffer(8));
+        view.setBigUint64(0, BigInt(`0x${hex}`));
+        return view.getFloat64(0);
+      };
+
+      it.each(vectors)("serializes IEEE-754 %s as %s", (hex, expected) => {
+        expect(canonicalize(fromIeeeHex(hex))).toBe(expected);
+      });
+
+      it.each(["7fffffffffffffff", "7ff0000000000000", "fff0000000000000"])(
+        "rejects non-finite IEEE-754 %s",
+        hex => {
+          expect(() => canonicalize(fromIeeeHex(hex))).toThrow();
+        },
+      );
+    });
+
+    describe("strings", () => {
+      it("escapes U+0000..U+001F exactly like JSON.stringify", () => {
+        for (let code = 0; code < 0x20; code++) {
+          const s = `a${String.fromCharCode(code)}b`;
+          expect(canonicalize(s)).toBe(JSON.stringify(s));
+          expect(canonicalize({ [s]: s })).toBe(`{${JSON.stringify(s)}:${JSON.stringify(s)}}`);
+        }
+      });
+
+      it("uses the short escapes \\b \\t \\n \\f \\r", () => {
+        expect(canonicalize("\b\t\n\f\r")).toBe('"\\b\\t\\n\\f\\r"');
+      });
+
+      it("emits non-ASCII, U+007F and U+2028 unescaped", () => {
+        expect(canonicalize("\u007f\u2028\u2029\u00e9\ud83d\ude00")).toBe(
+          '"\u007f\u2028\u2029\u00e9\ud83d\ude00"',
+        );
+      });
+
+      it.each(["\ud800", "\udead", "a\ud83db", "\ude00\ud83d", "x\ud83d"])(
+        "rejects lone surrogates in values (%j)",
+        s => {
+          expect(() => canonicalize(s)).toThrow(/surrogate/i);
+        },
+      );
+
+      it("rejects lone surrogates in object keys", () => {
+        expect(() => canonicalize({ "\udead": 1 })).toThrow(/surrogate/i);
+      });
+    });
+
+    describe("JSON data model", () => {
+      it("rejects top-level undefined (JSON.stringify yields no text)", () => {
+        expect(() => canonicalize(undefined)).toThrow();
+      });
+
+      it("omits undefined object members and serializes undefined array elements as null", () => {
+        expect(canonicalize({ a: undefined, b: [undefined, 1] })).toBe('{"b":[null,1]}');
+      });
+
+      it("serializes sparse array holes as null", () => {
+        expect(canonicalize([1, , 3])).toBe("[1,null,3]");
+        expect(canonicalize(new Array(2))).toBe("[null,null]");
+      });
+
+      it("honors toJSON like JSON.stringify", () => {
+        const date = new Date(Date.UTC(2025, 0, 2, 3, 4, 5));
+        expect(canonicalize({ d: date })).toBe('{"d":"2025-01-02T03:04:05.000Z"}');
+        const custom = { toJSON: (key: string) => ({ z: key, a: 1 }) };
+        expect(canonicalize({ k: custom })).toBe('{"k":{"a":1,"z":"k"}}');
+      });
+
+      it("unwraps boxed primitives like JSON.stringify", () => {
+        expect(canonicalize([new String("s"), new Number(1.5), new Boolean(false)])).toBe(
+          '["s",1.5,false]',
+        );
+      });
+
+      it("rejects BigInt values", () => {
+        expect(() => canonicalize(1n)).toThrow();
+        expect(() => canonicalize({ n: Object(1n) })).toThrow();
+      });
+
+      it("agrees with JSON.stringify after a JSON round trip", () => {
+        const value = {
+          z: [1e21, 1e-7, -0, 0.1, "tab\there", { "\n": null }],
+          a: { description: "line1\nline2\r\n", nested: { b: true, a: false } },
+          "\u00e9": new Date(0),
+        };
+        expect(canonicalize(value)).toBe(canonicalize(JSON.parse(JSON.stringify(value))));
+      });
     });
   });
 
@@ -1635,6 +1787,256 @@ describe("Signature Verification", () => {
 
         expect(payload.resourceUrl).toBe("https://api.example.com/resource");
         expect(payload.transaction).toBe("0xabcdef");
+      });
+    });
+
+    describe("header jwk (§3.3, §4.5 step 4, §4.5.1)", () => {
+      const resourceUrl = "https://api.example.com/resource";
+      const serviceKid = "did:web:api.example.com#key-1";
+      const offerInput = {
+        acceptIndex: 0,
+        scheme: "exact",
+        network: "eip155:8453",
+        asset: "native",
+        payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+        amount: "10000",
+      };
+      let originalFetch: typeof global.fetch;
+
+      beforeEach(() => {
+        originalFetch = global.fetch;
+        global.fetch = vi.fn();
+      });
+
+      afterEach(() => {
+        global.fetch = originalFetch;
+      });
+
+      const serveDidWeb = (publicKeyJwk: jose.JWK) => {
+        global.fetch = vi.fn().mockResolvedValue({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              id: "did:web:api.example.com",
+              verificationMethod: [
+                {
+                  id: serviceKid,
+                  type: "JsonWebKey2020",
+                  controller: "did:web:api.example.com",
+                  publicKeyJwk,
+                },
+              ],
+            }),
+        });
+      };
+
+      const signerWithJwk = async (keyPair: { privateKey: jose.JWK; publicKey: jose.JWK }) => ({
+        ...(await createES256KSigner(keyPair.privateKey, serviceKid)),
+        jwk: keyPair.publicKey,
+      });
+
+      it("createJWS includes jwk only when the signer sets one", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const plain = await createES256KSigner(keyPair.privateKey, serviceKid);
+
+        expect(extractJWSHeader(await createJWS({ a: 1 }, plain))).toEqual({
+          alg: "ES256K",
+          kid: serviceKid,
+        });
+        expect(extractJWSHeader(await createJWS({ a: 1 }, await signerWithJwk(keyPair)))).toEqual({
+          alg: "ES256K",
+          kid: serviceKid,
+          jwk: keyPair.publicKey,
+        });
+      });
+
+      it("createJWS rejects a signer jwk with private key material", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const signer = {
+          ...(await createES256KSigner(keyPair.privateKey, serviceKid)),
+          jwk: keyPair.privateKey,
+        };
+
+        await expect(createJWS({ a: 1 }, signer)).rejects.toThrow(
+          "jwk must not contain private or symmetric key material",
+        );
+      });
+
+      it("createJWS rejects a symmetric signer jwk before signing", async () => {
+        const sign = vi.fn();
+        const signer: JWSSigner = {
+          kid: serviceKid,
+          format: "jws",
+          algorithm: "ES256K",
+          sign,
+          jwk: { kty: "oct", k: "c2VjcmV0" },
+        };
+
+        await expect(createJWS({ a: 1 }, signer)).rejects.toThrow(
+          "jwk must not contain private or symmetric key material",
+        );
+        expect(sign).not.toHaveBeenCalled();
+      });
+
+      it("verifies with the header jwk without resolving kid", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(keyPair));
+
+        const result = await verifyOfferSignatureJWSWithHeaderJwk(offer);
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(result.payload.amount).toBe("10000");
+        expect(result.keyThumbprint).toBe(await jose.calculateJwkThumbprint(keyPair.publicKey));
+      });
+
+      it("verifies receipts with the header jwk without resolving kid", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const receipt = await createReceiptJWS(
+          {
+            resourceUrl,
+            payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+            network: "eip155:8453",
+          },
+          await signerWithJwk(keyPair),
+        );
+
+        const result = await verifyReceiptSignatureJWSWithHeaderJwk(receipt);
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(result.payload.payer).toBe("0x857b06519E91e3A54538791bDbb0E22373e36b66");
+        expect(result.keyThumbprint).toBe(await jose.calculateJwkThumbprint(keyPair.publicKey));
+      });
+
+      it("falls back to kid when there is no header jwk", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const offer = await createOfferJWS(
+          resourceUrl,
+          offerInput,
+          await createES256KSigner(keyPair.privateKey, serviceKid),
+        );
+        serveDidWeb(keyPair.publicKey);
+
+        const result = await verifyOfferSignatureJWSWithHeaderJwk(offer);
+
+        expect(global.fetch).toHaveBeenCalled();
+        expect(result.keyThumbprint).toBe(await jose.calculateJwkThumbprint(keyPair.publicKey));
+      });
+
+      it("does not authorize an embedded key through the kid it claims", async () => {
+        const service = await generateES256KKeyPair();
+        const attacker = await generateES256KKeyPair();
+        const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(attacker));
+        const authorizedKeys = new Set([await jose.calculateJwkThumbprint(service.publicKey)]);
+
+        // The signature is valid for the embedded key, but that key is not the authorized one.
+        const { keyThumbprint } = await verifyOfferSignatureJWSWithHeaderJwk(offer);
+        expect(authorizedKeys.has(keyThumbprint)).toBe(false);
+
+        // Resolving kid yields the authorized key, which does not match the header jwk.
+        serveDidWeb(service.publicKey);
+        await expect(verifyOfferSignatureJWS(offer)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
+      });
+
+      it("accepts a header jwk that matches the key resolved from kid", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const offer = await createOfferJWS(resourceUrl, offerInput, await signerWithJwk(keyPair));
+        serveDidWeb(keyPair.publicKey);
+
+        const payload = await verifyOfferSignatureJWS(offer);
+
+        expect(payload.amount).toBe("10000");
+      });
+
+      it("rejects a header jwk that differs from a provided key", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const other = await generateES256KKeyPair();
+        const receipt = await createReceiptJWS(
+          {
+            resourceUrl,
+            payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+            network: "eip155:8453",
+          },
+          { ...(await signerWithJwk(keyPair)), jwk: other.publicKey },
+        );
+
+        await expect(verifyReceiptSignatureJWS(receipt, keyPair.publicKey)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
+      });
+
+      it("rejects a header jwk with private key material", async () => {
+        const { privateKey } = await jose.generateKeyPair("ES256K", { extractable: true });
+        const privateJwk = await jose.exportJWK(privateKey);
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({ alg: "ES256K", kid: serviceKid, jwk: privateJwk })
+          .sign(privateKey);
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+        const publicJwk = { ...privateJwk };
+        delete publicJwk.d;
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "jwk must not contain private or symmetric key material",
+        );
+        await expect(verifyOfferSignatureJWS(offer, publicJwk)).rejects.toThrow(
+          "jwk must not contain private or symmetric key material",
+        );
+      });
+
+      it("rejects a header jwk with symmetric key material", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({
+            alg: "ES256K",
+            kid: serviceKid,
+            jwk: { kty: "oct", k: "c2VjcmV0" },
+          })
+          .sign(await jose.importJWK(keyPair.privateKey, "ES256K"));
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "jwk must not contain private or symmetric key material",
+        );
+        await expect(verifyOfferSignatureJWS(offer, keyPair.publicKey)).rejects.toThrow(
+          "jwk must not contain private or symmetric key material",
+        );
+      });
+
+      it("rejects a header jwk that cannot serve the header alg, without resolving kid", async () => {
+        const signing = await jose.generateKeyPair("ES256", { extractable: true });
+        const { publicKey: secp256k1Jwk } = await generateES256KKeyPair();
+        const jws = await new jose.CompactSign(new TextEncoder().encode('{"version":1}'))
+          .setProtectedHeader({ alg: "ES256", kid: serviceKid, jwk: secp256k1Jwk })
+          .sign(signing.privateKey);
+        const offer: JWSSignedOffer = { format: "jws", signature: jws };
+
+        await expect(verifyOfferSignatureJWSWithHeaderJwk(offer)).rejects.toThrow(
+          "Invalid key curve for the algorithm",
+        );
+        expect(global.fetch).not.toHaveBeenCalled();
+      });
+
+      it("matches a header jwk by its RFC 7638 required members only", async () => {
+        const keyPair = await generateES256KKeyPair();
+        const other = await generateES256KKeyPair();
+        serveDidWeb(keyPair.publicKey);
+
+        // Extra members do not change the thumbprint, so the key still matches.
+        const withExtras = await createOfferJWS(resourceUrl, offerInput, {
+          ...(await signerWithJwk(keyPair)),
+          jwk: { ...keyPair.publicKey, kid: serviceKid, use: "sig" },
+        });
+        expect((await verifyOfferSignatureJWS(withExtras)).amount).toBe("10000");
+
+        // One altered required member is a different key.
+        const altered = await createOfferJWS(resourceUrl, offerInput, {
+          ...(await signerWithJwk(keyPair)),
+          jwk: { ...keyPair.publicKey, x: other.publicKey.x },
+        });
+        await expect(verifyOfferSignatureJWS(altered)).rejects.toThrow(
+          "JWS header jwk does not match the verification key",
+        );
       });
     });
   });

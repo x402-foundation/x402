@@ -59,6 +59,22 @@ app.listen({ port: 3000 });
 
 ## Configuration
 
+### Raw responses
+
+On protected routes, `reply.raw.write()` and `reply.raw.end()` are buffered until
+the payment middleware completes the response lifecycle. Async handlers must
+return or await `reply` after ending a raw response to prevent Fastify from
+automatically sending another response while settlement is pending:
+
+```typescript
+app.get("/protected-route", async (_request, reply) => {
+  reply.raw.end("Premium content");
+  return reply;
+});
+```
+
+### Middleware configuration
+
 The `paymentMiddleware` function accepts the following parameters:
 
 ```typescript
@@ -244,6 +260,19 @@ paymentMiddleware(
   },
   multiNetworkServer,
 );
+```
+
+### Reading the Verified Payment
+
+On a paid request, `getVerifiedPayment` returns the payment the middleware accepted: `paymentPayload`, the matched `paymentRequirements`, and the `payer` reported by the facilitator (if it returned one). It returns `undefined` when the request carried no verified payment. With the default `authorization` flow, the payment is settled only after the handler responds, so settlement can still fail.
+
+```typescript
+import { getVerifiedPayment } from "@x402/fastify";
+
+app.get("/api/premium/report", async request => {
+  const payment = getVerifiedPayment(request);
+  return { payer: payment?.payer, network: payment?.paymentRequirements.network };
+});
 ```
 
 ### Custom Facilitator Client

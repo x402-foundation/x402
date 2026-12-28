@@ -956,6 +956,14 @@ func TestValidateEip2612PermitForPayment_ExpiredDeadline(t *testing.T) {
 	}
 }
 
+func TestValidateEip2612PermitForPayment_MaxDeadline(t *testing.T) {
+	info := makeValidEip2612Info(testPayerAddr, testTokenAddr)
+	info.Deadline = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+	if got := validateEip2612PermitForPayment(info, testPayerAddr, testTokenAddr); got != "" {
+		t.Errorf("expected valid, got: %s", got)
+	}
+}
+
 // makeValidEip2612Info creates a well-formed EIP-2612 info for testing.
 func makeValidEip2612Info(from, asset string) *eip2612gassponsor.Info {
 	return &eip2612gassponsor.Info{

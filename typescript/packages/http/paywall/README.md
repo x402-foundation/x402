@@ -119,7 +119,7 @@ When multiple networks are registered, the paywall uses **first-match selection*
 
 1. Iterates through `paymentRequired.accepts` array
 2. Finds the first payment requirement that has a registered handler
-3. Uses that handler to generate the HTML
+3. Uses that handler to generate the HTML, with that requirement moved to the front of `accepts`
 
 **Example:**
 ```typescript
@@ -174,17 +174,19 @@ app.use(paymentMiddleware(
 
 ### Automatic Detection
 
-If you provide `paywallConfig` without a custom paywall, `@x402/core` automatically:
-1. Tries to load `@x402/paywall` if installed
-2. Falls back to basic HTML if not installed
+If you don't provide a custom paywall, `@x402/core` automatically:
+1. Tries to load `@x402/paywall` if installed, and renders its EVM, Solana or Algorand paywall
+2. Falls back to basic HTML if not installed, or if the route's first payment option isn't an `exact` payment on one of those networks
 
 ```typescript
 // Simple usage - auto-detects @x402/paywall
-app.use(paymentMiddleware(routes, facilitators, schemes, {
+app.use(paymentMiddleware(routes, resourceServer, {
   appName: 'My App',
   testnet: true
 }));
 ```
+
+`@x402/paywall` is imported by `@x402/core` at request time rather than bundled, so deployments that ship without `node_modules` (edge runtimes, Workers, standalone builds) and strict resolvers such as Yarn PnP serve the basic HTML. Pass a paywall explicitly there.
 
 ## Custom Network Handlers
 

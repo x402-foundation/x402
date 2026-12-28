@@ -6,10 +6,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 from solders.hash import Hash
 from solders.keypair import Keypair
+from solders.message import MessageV1
 from solders.pubkey import Pubkey
 from solders.transaction import VersionedTransaction
 
-from x402.mechanisms.svm import SOLANA_DEVNET_CAIP2, TOKEN_PROGRAM_ADDRESS, USDC_DEVNET_ADDRESS
+from x402.mechanisms.svm import (
+    COMPUTE_BUDGET_PROGRAM_ADDRESS,
+    MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+    SOLANA_DEVNET_CAIP2,
+    TOKEN_PROGRAM_ADDRESS,
+    USDC_DEVNET_ADDRESS,
+)
 from x402.mechanisms.svm.exact import ExactSvmClientScheme
 from x402.mechanisms.svm.exact.v1 import ExactSvmSchemeV1
 from x402.mechanisms.svm.signers import KeypairSigner
@@ -265,3 +272,104 @@ class TestClientSchemeAttributes:
 
         # Client should have access to signer (internal attribute)
         assert client._signer is signer
+
+
+def _decode(transaction: str) -> VersionedTransaction:
+    return VersionedTransaction.from_bytes(base64.b64decode(transaction))
+
+
+def _set_compute_unit_price(transaction: str) -> int | None:
+    """The SetComputeUnitPrice microlamports, when that instruction is present."""
+    tx = _decode(transaction)
+    compute_budget = Pubkey.from_string(COMPUTE_BUDGET_PROGRAM_ADDRESS)
+    found: int | None = None
+    for instruction in tx.message.instructions:
+        data = bytes(instruction.data)
+        program = tx.message.account_keys[instruction.program_id_index]
+        if program == compute_budget and len(data) == 9 and data[0] == 3:
+            found = int.from_bytes(data[1:9], "little")
+    return found
+
+
+class TestComputeUnitPrice:
+    """The exact client prices the transaction it builds."""
+
+    @staticmethod
+    def _transaction(scheme: type, price: object, version: int) -> str:
+        signer = KeypairSigner(Keypair.from_seed(bytes([1] * 32)))
+        kwargs = {}
+        if price is not None:
+            kwargs["compute_unit_price_micro_lamports"] = price
+        client = scheme(signer, **kwargs)
+        fee_payer = str(Keypair.from_seed(bytes([2] * 32)).pubkey())
+        pay_to = str(Keypair.from_seed(bytes([3] * 32)).pubkey())
+        extra: dict[str, object] = {"feePayer": fee_payer}
+        if version == 1:
+            extra["transactionVersions"] = [1]
+        if scheme is ExactSvmSchemeV1:
+            requirements = PaymentRequirementsV1(
+                scheme="exact",
+                network="solana-devnet",
+                resource="https://example.com",
+                asset=USDC_DEVNET_ADDRESS,
+                max_amount_required="100000",
+                pay_to=pay_to,
+                max_timeout_seconds=3600,
+                extra=extra,
+            )
+        else:
+            requirements = PaymentRequirements(
+                scheme="exact",
+                network=SOLANA_DEVNET_CAIP2,
+                asset=USDC_DEVNET_ADDRESS,
+                amount="100000",
+                pay_to=pay_to,
+                max_timeout_seconds=3600,
+                extra=extra,
+            )
+        with patch.object(
+            client, "_get_client", return_value=TestCreatePaymentPayload._mock_rpc_client()
+        ):
+            payload = client.create_payment_payload(requirements)
+        return payload["transaction"]
+
+    @pytest.mark.parametrize("scheme", [ExactSvmClientScheme, ExactSvmSchemeV1])
+    @pytest.mark.parametrize(
+        ("price", "want"),
+        [
+            (10_000, 10_000),
+            (0, 0),
+            (MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS, MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS),
+        ],
+    )
+    def test_version_0_carries_the_configured_price(self, scheme, price, want):
+        assert _set_compute_unit_price(self._transaction(scheme, price, 0)) == want
+
+    @pytest.mark.parametrize("scheme", [ExactSvmClientScheme, ExactSvmSchemeV1])
+    def test_version_1_configured_price_is_the_total_lamport_fee(self, scheme):
+        transaction = self._transaction(scheme, 10_000, 1)
+        tx = _decode(transaction)
+        assert isinstance(tx.message, MessageV1)
+        assert tx.message.config.priority_fee == (20_000 * 10_000) // 1_000_000
+        assert _set_compute_unit_price(transaction) is None
+
+    @pytest.mark.parametrize("scheme", [ExactSvmClientScheme, ExactSvmSchemeV1])
+    def test_version_1_zero_price_omits_the_priority_fee(self, scheme):
+        tx = _decode(self._transaction(scheme, 0, 1))
+        assert isinstance(tx.message, MessageV1)
+        assert tx.message.config.priority_fee is None
+
+    @pytest.mark.parametrize("scheme", [ExactSvmClientScheme, ExactSvmSchemeV1])
+    @pytest.mark.parametrize("version", [0, 1])
+    def test_rejects_a_price_above_the_ceiling(self, scheme, version):
+        with pytest.raises(ValueError, match=r"must be in \[0, 5000000\], received 5000001"):
+            self._transaction(scheme, MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS + 1, version)
+
+    @pytest.mark.parametrize("price", [True, False, 1.5, "10000"])
+    def test_rejects_a_non_integer_price(self, price):
+        with pytest.raises(ValueError, match="must be an integer"):
+            self._transaction(ExactSvmClientScheme, price, 0)
+
+    def test_rejects_a_negative_price(self):
+        with pytest.raises(ValueError, match=r"must be in \[0, 5000000\], received -1"):
+            self._transaction(ExactSvmClientScheme, -1, 0)

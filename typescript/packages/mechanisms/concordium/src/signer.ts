@@ -8,6 +8,8 @@ import {
   AccountInfo,
   Token,
   TokenId,
+  isRpcError,
+  type BlockItemStatus,
 } from "@concordium/web-sdk";
 import type { Network } from "@x402/core/types";
 import { Transaction } from "@concordium/web-sdk/transactions";
@@ -147,6 +149,70 @@ export function toConcordiumFacilitatorSigner(
   return createFacilitatorSigner(sponsorAddress, sponsorSigner, grpcConfig);
 }
 
+const BLOCK_ITEM_STATUS_POLL_MS = 200;
+
+/**
+ * Poll interval once the node has the transaction.
+ * Finality is on the order of 10s, so this stays well under the default timeout
+ * without a status read on every 200ms tick.
+ */
+const BLOCK_ITEM_STATUS_KNOWN_POLL_MS = 1_000;
+
+/**
+ * The transaction reached a finalized block and failed there.
+ * A timeout or an RPC error is not this error: those outcomes are still unknown.
+ */
+export class TransactionOnchainFailureError extends Error {
+  /**
+   * Creates the error for a transaction that finalized and failed.
+   *
+   * @param txHash - Transaction hash that failed
+   */
+  constructor(txHash: string) {
+    super(`Transaction ${txHash} failed on-chain`);
+    this.name = "TransactionOnchainFailureError";
+  }
+}
+
+type StatusRead =
+  | { kind: "status"; status: BlockItemStatus | undefined }
+  | { kind: "error"; error: unknown }
+  | { kind: "deadline" };
+
+/**
+ * Resolves with the status read when it settles inside `budgetMs`.
+ * A late resolution or rejection does not surface after the budget.
+ *
+ * @param read - In-flight block item status call
+ * @param budgetMs - Remaining time before the finalization deadline
+ * @returns The status, the RPC error, or `deadline` when the budget expires first
+ */
+async function readStatusWithinBudget(
+  read: Promise<BlockItemStatus | undefined>,
+  budgetMs: number,
+): Promise<StatusRead> {
+  const settled: Promise<StatusRead> = read.then(
+    (status): StatusRead => ({ kind: "status", status }),
+    (error: unknown): StatusRead => ({ kind: "error", error }),
+  );
+  if (budgetMs <= 0) {
+    return { kind: "deadline" };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<StatusRead>(resolve => {
+    timer = setTimeout(() => resolve({ kind: "deadline" }), budgetMs);
+  });
+
+  try {
+    return await Promise.race([settled, deadline]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /**
  * Shared internal helper — builds the FacilitatorConcordiumSigner object
  * from a resolved AccountSigner. Both public overloads delegate here.
@@ -204,14 +270,7 @@ function createFacilitatorSigner(
 
     async waitForFinalization(txHash: string, timeoutMs = 60_000): Promise<TransactionInfo> {
       const hash = TransactionHash.fromHexString(txHash);
-
-      await grpcClient.waitForTransactionFinalization(hash, timeoutMs);
-
-      const blockStatus = await grpcClient.getBlockItemStatus(hash);
-
-      if (!blockStatus) {
-        throw new Error(`Transaction ${txHash} not found after finalization`);
-      }
+      const blockStatus = await readBlockItemStatus(grpcClient, hash, timeoutMs);
 
       const status = blockStatus.status === "finalized" ? "finalized" : "committed";
       const summary = (blockStatus as unknown as Record<string, unknown>).outcome as
@@ -225,7 +284,7 @@ function createFacilitatorSigner(
       const sender: string = (summary.summary.sender as { address?: string })?.address ?? "";
 
       if (summary.summary.transactionType === "failed") {
-        throw new Error(`Transaction ${txHash} failed on-chain`);
+        throw new TransactionOnchainFailureError(txHash);
       }
 
       return parseTransactionSummary(txHash, status, sender, summary.summary);
@@ -242,6 +301,80 @@ function createFacilitatorSigner(
       return token.info.state.decimals;
     },
   };
+}
+
+/**
+ * Polls block item status until the transaction is finalized or the deadline passes.
+ * RPC NOT_FOUND means the node has not indexed the transaction yet, and is retried
+ * quickly. A known non-final status is retried more slowly.
+ * A response counts only when it arrives before the deadline. No read starts after it.
+ *
+ * @param grpcClient - Node gRPC client
+ * @param hash - Transaction hash
+ * @param timeoutMs - Maximum wait in milliseconds
+ * @returns The finalized status, or the latest non-final status observed before the deadline
+ */
+async function readBlockItemStatus(
+  grpcClient: ConcordiumGRPCNodeClient,
+  hash: TransactionHash.Type,
+  timeoutMs: number,
+): Promise<BlockItemStatus> {
+  const txHash = hash.toString();
+  const deadline = Date.now() + timeoutMs;
+  let latest: BlockItemStatus | undefined;
+  let reachedDeadline = false;
+
+  while (Date.now() < deadline && !reachedDeadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      break;
+    }
+
+    const outcome = await readStatusWithinBudget(grpcClient.getBlockItemStatus(hash), remaining);
+    let interval = BLOCK_ITEM_STATUS_POLL_MS;
+
+    switch (outcome.kind) {
+      case "deadline":
+        reachedDeadline = true;
+        break;
+      case "error":
+        if (!isRpcError(outcome.error) || outcome.error.code !== "NOT_FOUND") {
+          throw outcome.error;
+        }
+        break;
+      case "status":
+        if (!outcome.status) {
+          throw new Error(`Transaction ${txHash} not found after finalization`);
+        }
+        if (outcome.status.status === "finalized") {
+          return outcome.status;
+        }
+        latest = outcome.status;
+        interval = BLOCK_ITEM_STATUS_KNOWN_POLL_MS;
+        break;
+      default: {
+        const unreachable: never = outcome;
+        throw new Error(`Unhandled block item status read: ${String(unreachable)}`);
+      }
+    }
+
+    if (reachedDeadline) {
+      break;
+    }
+
+    const waitMs = Math.min(interval, deadline - Date.now());
+    if (waitMs <= 0) {
+      break;
+    }
+    await new Promise(resolve => {
+      setTimeout(resolve, waitMs);
+    });
+  }
+
+  if (latest) {
+    return latest;
+  }
+  throw new Error(`Transaction ${txHash} finalization timed out`);
 }
 
 /**
