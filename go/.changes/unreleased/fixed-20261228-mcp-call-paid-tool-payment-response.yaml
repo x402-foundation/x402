@@ -1,3 +1,3 @@
 kind: fixed
-body: '`mcp.CallPaidTool` now runs the payment-response hooks and retries once when they recover from a corrective 402, as `X402MCPClient` does. With batch-settlement, every call signed a new channel deposit because the settled deposit was never recorded.'
+body: '`mcp.CallPaidTool` now runs the payment-response hooks and retries once when they recover from a corrective 402, as `X402MCPClient` does. With batch-settlement, every call signed a new channel deposit because the settled deposit was never recorded. An error from a payment-response hook is now returned.'
 time: 2026-12-28T12:00:00Z

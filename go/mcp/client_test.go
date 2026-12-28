@@ -1749,22 +1749,30 @@ func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
 	approved := testPaymentRequirements()
 	repriced := testPaymentRequirements()
 	repriced.Amount = "900"
-	challenge := paymentRequiredMCPToolResult(t, types.PaymentRequired{
-		X402Version: 2, Accepts: []types.PaymentRequirements{approved},
-	})
-	corrective := paymentRequiredMCPToolResult(t, types.PaymentRequired{
-		X402Version: 2, Error: "stale state", Accepts: []types.PaymentRequirements{repriced},
-	})
+	repriced.PayTo = "0xother"
+	offer := func(name string, requirements types.PaymentRequirements) MCPToolResult {
+		return paymentRequiredMCPToolResult(t, types.PaymentRequired{
+			X402Version: 2,
+			Resource:    &types.ResourceInfo{URL: "mcp://tool/" + name},
+			Accepts:     []types.PaymentRequirements{requirements},
+			Extensions:  map[string]interface{}{"offer": name},
+		})
+	}
+	challenge, corrective := offer("approved", approved), offer("corrective", repriced)
 	settled := MCPToolResult{
 		Content: []MCPContentItem{{Type: "text", Text: "ok"}},
 		Meta: map[string]interface{}{
 			PaymentResponseMetaKey: x402.SettleResponse{Success: true, Transaction: "0xtx", Network: "eip155:1"},
 		},
 	}
+	settledWith402 := corrective
+	settledWith402.Meta = settled.Meta
 	hookErr := errors.New("payment response hook failed")
 
 	for _, tt := range []struct {
 		name           string
+		userRecovers   bool
+		failRetrySign  bool
 		scheme         hookSchemeMCPClient
 		results        []MCPToolResult
 		wantPayments   int
@@ -1792,6 +1800,16 @@ func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
 			wantPayments: 1, wantCorrective: 1, wantIsError: true,
 		},
 		{
+			name: "retry payment fails", scheme: hookSchemeMCPClient{signalRecover: true}, failRetrySign: true,
+			results:      []MCPToolResult{challenge, corrective},
+			wantPayments: 1, wantCorrective: 1, wantIsError: true,
+		},
+		{
+			name: "no second payment after settle", userRecovers: true,
+			results:      []MCPToolResult{challenge, settledWith402},
+			wantPayments: 1, wantSettle: 1, wantIsError: true,
+		},
+		{
 			name: "hook error", scheme: hookSchemeMCPClient{settleErr: hookErr},
 			results:      []MCPToolResult{challenge, settled},
 			wantPayments: 1, wantSettle: 1, wantErr: hookErr,
@@ -1801,6 +1819,16 @@ func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
 			scheme := tt.scheme
 			scheme.scheme = approved.Scheme
 			paymentClient := x402.Newx402Client().DisableSpendControls().Register("eip155:1", &scheme)
+			creations := 0
+			paymentClient.OnBeforePaymentCreation(func(x402.PaymentCreationContext) (*x402.BeforePaymentCreationHookResult, error) {
+				creations++
+				return &x402.BeforePaymentCreationHookResult{Abort: tt.failRetrySign && creations > 1, Reason: "declined"}, nil
+			})
+			var delivered []bool
+			paymentClient.OnPaymentResponse(func(_ context.Context, prCtx x402.PaymentResponseContext) (x402.PaymentResponseResult, error) {
+				delivered = append(delivered, *prCtx.Delivered)
+				return x402.PaymentResponseResult{Recovered: tt.userRecovers}, nil
+			})
 			caller := &paymentRecordingCaller{mockMCPCaller: mockMCPCaller{callToolResults: tt.results}}
 
 			result, err := CallPaidTool(context.Background(), caller, paymentClient, "paid_tool", nil)
@@ -1818,9 +1846,12 @@ func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
 				t.Fatalf("paid calls = %d, want %d", len(caller.payments), tt.wantPayments)
 			}
 			for _, payment := range caller.payments {
-				if payment.Accepted.Amount != approved.Amount {
-					t.Fatalf("signed amount = %s, want the approved %s", payment.Accepted.Amount, approved.Amount)
+				if !reflect.DeepEqual(payment.Accepted, approved) || payment.Resource.URL != "mcp://tool/approved" || payment.Extensions["offer"] != "approved" {
+					t.Fatalf("payment = %+v, want the terms of the first 402", payment)
 				}
+			}
+			if tt.wantErr == nil && (len(delivered) == 0 || delivered[len(delivered)-1] == tt.wantIsError) {
+				t.Fatalf("Delivered = %v, want the last to be %v", delivered, !tt.wantIsError)
 			}
 		})
 	}

@@ -226,17 +226,12 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 		})
 	}
 
-	var paymentRequired *types.PaymentRequired
-	if paymentResponse == nil && result.IsError {
-		paymentRequired = extractPaymentRequired(result)
-	}
-
-	recovered, err := c.handlePaidToolPaymentResponse(ctx, payload, !result.IsError, paymentResponse, paymentRequired)
+	paymentRequired, err := handlePaidToolPaymentResponse(ctx, c.paymentClient, payload, result)
 	if err != nil {
 		return nil, err
 	}
 
-	if recovered && paymentRequired != nil {
+	if paymentRequired != nil {
 		freshPayload, err := c.paymentClient.CreatePaymentPayload(
 			x402.WithPaymentRequired(ctx, *paymentRequired),
 			payload.Accepted,
@@ -272,11 +267,7 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 			})
 		}
 
-		var retryPaymentRequired *types.PaymentRequired
-		if retryPaymentResponse == nil && retryResult.IsError {
-			retryPaymentRequired = extractPaymentRequired(retryResult)
-		}
-		if _, err := c.handlePaidToolPaymentResponse(ctx, freshPayload, !retryResult.IsError, retryPaymentResponse, retryPaymentRequired); err != nil {
+		if _, err := handlePaidToolPaymentResponse(ctx, c.paymentClient, freshPayload, retryResult); err != nil {
 			return nil, err
 		}
 
@@ -286,29 +277,35 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 	return buildMCPToolCallResultFromSDK(result, true), nil
 }
 
-func (c *X402MCPClient) handlePaidToolPaymentResponse(
+// handlePaidToolPaymentResponse runs the payment-response hooks for a paid call.
+// It returns the corrective 402 when a hook recovered from it, otherwise nil.
+func handlePaidToolPaymentResponse(
 	ctx context.Context,
+	paymentClient *x402.X402Client,
 	payload types.PaymentPayload,
-	delivered bool,
-	settleResponse *x402.SettleResponse,
-	paymentRequired *types.PaymentRequired,
-) (bool, error) {
+	result *mcp.CallToolResult,
+) (*types.PaymentRequired, error) {
+	settleResponse := extractPaymentResponseFromSDK(result)
+	var paymentRequired *types.PaymentRequired
+	if settleResponse == nil && result.IsError {
+		paymentRequired = extractPaymentRequired(result)
+	}
 	if settleResponse == nil && paymentRequired == nil {
-		return false, nil
+		return nil, nil
 	}
 
-	prCtx := x402.PaymentResponseContext{
+	delivered := !result.IsError
+	hookResult, err := paymentClient.HandlePaymentResponse(ctx, x402.PaymentResponseContext{
 		PaymentPayload:  payload,
 		Requirements:    payload.Accepted,
 		Delivered:       &delivered,
 		SettleResponse:  settleResponse,
 		PaymentRequired: paymentRequired,
+	})
+	if err != nil || !hookResult.Recovered {
+		return nil, err
 	}
-	result, err := c.paymentClient.HandlePaymentResponse(ctx, prCtx)
-	if err != nil {
-		return false, err
-	}
-	return result.Recovered, nil
+	return paymentRequired, nil
 }
 
 // callToolWithV1Payment handles the x402 v1 payment flow (legacy). v1 PaymentRequired
@@ -592,48 +589,43 @@ func CallPaidTool(
 		return nil, fmt.Errorf("failed to select payment requirements: %w", err)
 	}
 
-	client := NewX402MCPClient(mcpClient, x402Client, Options{})
-	pay := func() (*mcp.CallToolResult, bool, error) {
-		paymentPayload, err := x402Client.CreatePaymentPayload(
+	createPayment := func() (types.PaymentPayload, error) {
+		return x402Client.CreatePaymentPayload(
 			x402.WithPaymentRequired(ctx, *paymentRequired),
 			selected,
 			paymentRequired.Resource,
 			paymentRequired.Extensions,
 		)
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to create payment: %w", err)
-		}
+	}
+	paymentPayload, err := createPayment()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create payment: %w", err)
+	}
 
+	for attempt := 0; ; attempt++ {
 		// Retry with payment in _meta
 		params.Meta = mcp.Meta{
 			PaymentMetaKey: paymentPayload,
 		}
 
-		result, err := mcpClient.CallTool(ctx, params)
+		result, err = mcpClient.CallTool(ctx, params)
 		if err != nil {
-			return nil, false, fmt.Errorf("paid tool call failed: %w", err)
+			return nil, fmt.Errorf("paid tool call failed: %w", err)
 		}
 
-		paymentResponse := extractPaymentResponseFromSDK(result)
-		var corrective *types.PaymentRequired
-		if paymentResponse == nil && result.IsError {
-			corrective = extractPaymentRequired(result)
+		corrective, err := handlePaidToolPaymentResponse(ctx, x402Client, paymentPayload, result)
+		if err != nil {
+			return nil, err
 		}
-		recovered, err := client.handlePaidToolPaymentResponse(
-			ctx, paymentPayload, !result.IsError, paymentResponse, corrective,
-		)
-		return result, recovered && corrective != nil, err
-	}
+		if corrective == nil || attempt > 0 {
+			return buildResult(result, true), nil
+		}
 
-	result, recovered, err := pay()
-	if err == nil && recovered {
-		result, _, err = pay()
+		paymentPayload, err = createPayment()
+		if err != nil {
+			return buildResult(result, true), nil //nolint:nilerr // return the server's 402, as X402MCPClient does
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-
-	return buildResult(result, true), nil
 }
 
 // buildResult converts an MCP CallToolResult into a ToolCallResult.
