@@ -9,7 +9,7 @@ This specification defines two binding modes:
 - **Mode 1 (`receipt_first_eip3009_nonce`) — Normative & Conformance-Frozen:** For EIP-3009 (`transferWithAuthorization`) settlements, the verifier signs the clearance receipt first and the payer commits to `receiptDigest` as the EIP-3009 authorization `nonce`. The onchain `AuthorizationUsed(authorizer, nonce)` event then permanently binds the settlement to a receipt that existed prior to signing.
 - **Mode 2 (Non-EIP-3009 / Smart-Account & Nonce-First Bindings) — Informative / Follow-Up:** Reserved for settlement rails without a payer-chosen 32-byte `nonce` (for example, ERC-7579 / smart-account hooks verifying an EVM ECDSA/EIP-712 clearance attestation prior to ordinary ERC-20 `transfer`). Mode 2 conformance vectors are follow-up work.
 
-All 69 conformance vectors pinned by this specification cover **Mode 1** only.
+All 76 conformance vectors pinned by this specification cover **Mode 1** only.
 
 ---
 
@@ -143,7 +143,7 @@ A Mode 1 receipt MUST contain all of the following non-empty fields:
 - `verdict`: MUST equal `"approve"` for settlement binding (`"warn"`, `"deny"`, or unknown values fail with `NOT_APPROVED`).
 - `standing`: Evidence object `{ "outcome": "..." }`; `outcome` MUST equal `"pass"`.
 - `intentBinding`: Evidence object `{ "outcome": "...", "policyVersion": "sha256:<64-lowercase-hex>" }`; `outcome` MUST equal `"pass"` and `policyVersion` MUST equal `"sha256:" + lowercase_hex(SHA-256(JCS(policyObject)))`.
-- `payToProof`: Evidence object `{ "outcome": "..." }`; `outcome` MUST be one of `"verified"`, `"absent"`, `"unchecked"`, `"forwarded"`, or `"malformed"`. `"mismatch"` or any unknown outcome fails with `PAYTO_FAILED`. Buyers MAY independently re-verify `payToProof` via public DNS lookup.
+- `payToProof`: Evidence object `{ "outcome": "..." }`; `outcome` MUST be one of `"verified"`, `"absent"`, `"unchecked"`, `"forwarded"`, or `"malformed"`. `"mismatch"` or any unknown outcome fails with `PAYTO_FAILED`. Outcomes are defined in the payout proof proposal (#4524), where a seller lists its payout addresses in a `_x402-payto` DNS TXT record and the quoted `payTo` is compared with it. Buyers MAY independently re-verify `payToProof` via public DNS lookup.
 - `checkedAt`: UNIX timestamp (seconds) when the check was executed.
 - `expiry`: UNIX timestamp (seconds) after which the receipt MUST NOT authorize settlement.
 - `keyId`: Identifier (`kid`) of the issuer's Ed25519 public key in `{issuer}/.well-known/jwks.json`.
@@ -156,19 +156,19 @@ Additional extension fields on the receipt object are permitted and MUST be incl
 
 ### 3. Authorization Binding & Required Authorization Fields
 
-The EIP-3009 `authorization` object MUST provide non-null `from`, `to`, `value`, `validBefore`, and `nonce`. Verifiers MUST fail closed if any required authorization field (including `validBefore`) is missing; a missing `validBefore` MUST NOT skip expiry enforcement.
+The EIP-3009 `authorization` object MUST provide non-null, non-empty `from`, `to`, `value`, `validBefore`, and `nonce`. Verifiers MUST fail closed if any required authorization field (including `validBefore`) is absent, `null`, or empty (`""`); a missing `validBefore` MUST NOT skip expiry enforcement. Absent required `authorization` fields return the result code of the rule they belong to:
 
-- `lowercase(authorization.nonce)` MUST equal `receiptDigest` (`NONCE_NOT_RECEIPT_DIGEST`).
-- `lowercase(receipt.payer)` MUST equal `lowercase(authorization.from)` (`PAYER_MISMATCH`).
-- `lowercase(authorization.to)` MUST equal `lowercase(accepted.payTo)` and `String(authorization.value)` MUST equal `String(accepted.amount)` (`PAYMENT_NOT_TERMS`).
-- `authorization.validBefore` MUST be less than or equal to `receipt.expiry` (`AUTHORIZATION_OUTLIVES_RECEIPT`).
+- `authorization.nonce` MUST be present and `lowercase(authorization.nonce)` MUST equal `receiptDigest` (`NONCE_NOT_RECEIPT_DIGEST`).
+- `authorization.from` MUST be present and `lowercase(receipt.payer)` MUST equal `lowercase(authorization.from)` (`PAYER_MISMATCH`).
+- `authorization.to` and `authorization.value` MUST be present, `lowercase(authorization.to)` MUST equal `lowercase(accepted.payTo)`, and `String(authorization.value)` MUST equal `String(accepted.amount)` (`PAYMENT_NOT_TERMS`).
+- `authorization.validBefore` MUST be present (non-`null`, non-empty) and less than or equal to `receipt.expiry` (`AUTHORIZATION_OUTLIVES_RECEIPT`).
 - Settlement time `settledAt` MUST fall within `[receipt.checkedAt, receipt.expiry]` (`OUTSIDE_RECEIPT_WINDOW`).
 
 ### 4. Issuer Key Discovery & Unified Artifact Retention
 
 Issuers publish signing public keys as an RFC 7517 JWK Set at `{issuer}/.well-known/jwks.json`, with `kty: "OKP"` and `crv: "Ed25519"`.
 
-**Unified retention requirement:** Any `policyObject` referenced by `intentBinding.policyVersion` and any public key (`kid`) that signed a receipt MUST remain retrievable for at least the `previousResponseHash` retention window:
+**Unified retention requirement:** Any `policyObject` referenced by `intentBinding.policyVersion` and any public key (`kid`) that signed a receipt MUST remain retrievable for at least **30 days** after the receipt's `expiry` (or longer when an issuer's or deployment's audit and dispute-resolution policy specifies a longer retention window):
 
 - Rotated signing keys MUST remain published (verify-only) in `{issuer}/.well-known/jwks.json` for the full retention window.
 - A `kid` MUST NOT be reused for different key material.
@@ -194,13 +194,15 @@ A buyer MAY configure a list of accepted issuer keys, given as RFC 7638 thumbpri
 
 ## Canonical Result Codes (Mode 1)
 
+Checks run in the order of this table, and the first failure is the result.
+
 | Result Code | Meaning |
 |---|---|
 | `BOUND` | Receipt and authorization satisfy all normative Mode 1 checks (and `acceptedKeys`, if configured). |
 | `NONCE_IN_RECEIPT` | Receipt unlawfully contains `nonce` or `authorizationHash`. |
 | `MISSING_FIELD` | One or more required receipt fields are missing or empty. |
 | `WRONG_MODE` | `version` is not `"1"` or `mode` is not `"receipt_first_eip3009_nonce"`. |
-| `NONCE_NOT_RECEIPT_DIGEST` | `authorization.nonce` does not match recomputed `receiptDigest`. |
+| `NONCE_NOT_RECEIPT_DIGEST` | `authorization.nonce` is absent or does not match recomputed `receiptDigest`. |
 | `ISSUER_NOT_ORIGIN` | `issuer` is not a valid `https:` URL origin. |
 | `MISSING_ALGORITHM` | `alg` field is omitted. |
 | `WRONG_ALGORITHM` | `alg` is not `"Ed25519"`. |
@@ -209,15 +211,15 @@ A buyer MAY configure a list of accepted issuer keys, given as RFC 7638 thumbpri
 | `TERMS_MISMATCH` | `termsHash` does not match `0x + SHA-256(JCS(accepted))`. |
 | `RESOURCE_MISMATCH` | `resource` does not equal `requestedUrl`. |
 | `ISSUER_IS_SELLER` | `issuer` and `resource` share the same PSL registrable domain. |
-| `PAYER_MISMATCH` | `receipt.payer` does not match `authorization.from`. |
-| `PAYMENT_NOT_TERMS` | `authorization.to` or `authorization.value` does not match `accepted.payTo` / `accepted.amount`. |
+| `PAYER_MISMATCH` | `authorization.from` is absent or does not match `receipt.payer`. |
+| `PAYMENT_NOT_TERMS` | `authorization.to` or `authorization.value` is absent or does not match `accepted.payTo` / `accepted.amount`. |
 | `NOT_APPROVED` | `verdict` is not `"approve"`. |
 | `EVIDENCE_FAILED` | `standing.outcome` or `intentBinding.outcome` is not `"pass"`. |
 | `PAYTO_FAILED` | `payToProof.outcome` is `"mismatch"` or outside the allowed set. |
 | `POLICY_NOT_PINNED` | `intentBinding.policyVersion` is not a valid `sha256:<64-lowercase-hex>` digest. |
 | `POLICY_UNAVAILABLE` | Referenced `policyObject` is not retrievable. |
 | `POLICY_MISMATCH` | `SHA-256(JCS(policyObject))` does not match `intentBinding.policyVersion`. |
-| `AUTHORIZATION_OUTLIVES_RECEIPT` | `authorization.validBefore` exceeds `receipt.expiry`. |
+| `AUTHORIZATION_OUTLIVES_RECEIPT` | `authorization.validBefore` is absent, `null`, empty (`""`), or exceeds `receipt.expiry`. |
 | `OUTSIDE_RECEIPT_WINDOW` | `settledAt` is outside `[receipt.checkedAt, receipt.expiry]`. |
 | `ISSUER_NOT_ALLOWED` | Configured `acceptedKeys` allowlist does not contain the signing key's RFC 7638 thumbprint (including an empty list). |
 
@@ -225,11 +227,14 @@ A buyer MAY configure a list of accepted issuer keys, given as RFC 7638 thumbpri
 
 ## Conformance Test Suite
 
-The Mode 1 normative specification is backed by a **69-case**, zero-network, cross-language conformance suite (57 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
+The Mode 1 normative specification is backed by a **76-case**, zero-network, cross-language conformance suite (64 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
 
-- **Pinned commit:** [`25cab9c2193116432fd0ffc660080e444618c36e`](https://github.com/babyblueviper1/invinoveritas/tree/25cab9c2193116432fd0ffc660080e444618c36e/examples/payment-receipt/receipt-first) (`vectors.json` byte-identical to `f020dda`, MD5 `7d542bbe4d3b591ca7b626e74abc2667`)
-- **Scope:** All 69 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
-- **Reference SDK interoperability:** Verified against `valid8tion-x402` (`0.5.3`, 69/69 passing).
+- **Pinned commit:** [`71082efc59223b80c6652c10093f2ba1468fb88d`](https://github.com/babyblueviper1/invinoveritas/tree/71082efc59223b80c6652c10093f2ba1468fb88d/examples/payment-receipt/receipt-first)
+- **SHA-256 digests:**
+  - `vectors.json` (64 cases): `d5b72b222f387ea03f270f66f3941e4fa66c97e6bf97a5508ea54714dc713f63`
+  - `buyer_list.json` (12 cases): `fc33a78a82adab436aef992344607e2dbaf1a44a4c8d5422f99adc794ed97792`
+- **Scope:** All 76 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
+- **Reference SDK:** [`TyFuGotchu/valid8tion-x402`](https://github.com/TyFuGotchu/valid8tion-x402) (MIT).
 
 ---
 
