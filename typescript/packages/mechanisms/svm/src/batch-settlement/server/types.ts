@@ -96,6 +96,8 @@ export interface ChannelStore {
   /**
    * Atomically read-modify-write a channel under a per-channel lock. The updater
    * runs with exclusive access; concurrent updates to the same channel queue.
+   * A compare-and-set store may instead run the updater again after a write
+   * conflict, so an updater must not write to another store.
    *
    * @param channelId - Channel PDA (base58)
    * @param updater - Receives the current state (or undefined) and returns the new state
