@@ -63,6 +63,10 @@ jobs:
     needs: [pr, labeler]
     if: needs.pr.outputs.number
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+      statuses: write
     steps:
       - name: Ensure commits are verified
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
@@ -90,6 +94,20 @@ jobs:
             });
 
             const unverifiedCommits = commits.filter(commit => !commit.commit.verification?.verified);
+
+            // workflow_run runs are attached to the default branch, so report
+            // the result on the PR head for it to show up on the pull request.
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha: pullRequest.head.sha,
+              state: unverifiedCommits.length === 0 ? 'success' : 'failure',
+              context: 'check-verified-commits',
+              description: unverifiedCommits.length === 0
+                ? 'All pull request commits are verified.'
+                : 'Pull request contains unverified commits.',
+              target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`
+            });
 
             if (unverifiedCommits.length === 0) {
               await github.rest.issues.removeLabel({
