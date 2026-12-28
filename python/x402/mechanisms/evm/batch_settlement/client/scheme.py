@@ -13,11 +13,12 @@ except ImportError as e:
 
 from .....interfaces import PaymentPayloadContext
 from .....schemas import PaymentRequired, PaymentRequirements, SettleResponse
-from ....evm.constants import ERC20_ALLOWANCE_ABI, PERMIT2_ADDRESS
+from ....evm.gas_sponsoring import _has_sufficient_permit2_allowance
 from ....evm.signer import (
     ClientEvmSigner,
     ClientEvmSignerWithReadContract,
     ClientEvmSignerWithSignTransaction,
+    warn_cannot_read_for_sponsoring,
 )
 from ...default_assets import find_default_asset
 from ...utils import get_evm_chain_id, normalize_address
@@ -294,6 +295,7 @@ class BatchSettlementEvmScheme:
         if EIP2612_GAS_SPONSORING_KEY not in extensions:
             return None
         if not isinstance(self._signer, ClientEvmSignerWithReadContract):
+            warn_cannot_read_for_sponsoring(str(requirements.network))
             return None
 
         extra = requirements.extra or {}
@@ -305,18 +307,8 @@ class BatchSettlementEvmScheme:
         chain_id = get_evm_chain_id(str(requirements.network))
         token_address = normalize_address(requirements.asset)
 
-        try:
-            allowance = self._signer.read_contract(
-                token_address,
-                ERC20_ALLOWANCE_ABI,
-                "allowance",
-                self._signer.address,
-                PERMIT2_ADDRESS,
-            )
-            if int(allowance) >= int(requirements.amount):
-                return None
-        except Exception:
-            pass
+        if _has_sufficient_permit2_allowance(self._signer, token_address, requirements.amount):
+            return None
 
         deposit = deposit_dict.get("deposit", {})
         authorization = deposit.get("authorization", {})
@@ -354,25 +346,17 @@ class BatchSettlementEvmScheme:
 
         if ERC20_APPROVAL_GAS_SPONSORING_KEY not in extensions:
             return None
+        if not isinstance(self._signer, ClientEvmSignerWithReadContract):
+            warn_cannot_read_for_sponsoring(str(requirements.network))
+            return None
         if not isinstance(self._signer, ClientEvmSignerWithSignTransaction):
             return None
 
         chain_id = get_evm_chain_id(str(requirements.network))
         token_address = normalize_address(requirements.asset)
 
-        if isinstance(self._signer, ClientEvmSignerWithReadContract):
-            try:
-                allowance = self._signer.read_contract(
-                    token_address,
-                    ERC20_ALLOWANCE_ABI,
-                    "allowance",
-                    self._signer.address,
-                    PERMIT2_ADDRESS,
-                )
-                if int(allowance) >= int(requirements.amount):
-                    return None
-            except Exception:
-                pass
+        if _has_sufficient_permit2_allowance(self._signer, token_address, requirements.amount):
+            return None
 
         info = sign_erc20_approval_transaction(self._signer, token_address, chain_id)
         return {ERC20_APPROVAL_GAS_SPONSORING_KEY: {"info": info.to_dict()}}

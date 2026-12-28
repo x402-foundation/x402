@@ -10,6 +10,7 @@ from .constants import (
     ERC6492_MAGIC_VALUE,
     ERR_AUTHORIZATION_VALUE_MISMATCH,
     ERR_ERC20_APPROVAL_BROADCAST_FAILED,
+    ERR_FACILITATOR_INSUFFICIENT_BALANCE,
     ERR_FAILED_TO_GET_ASSET_INFO,
     ERR_FAILED_TO_GET_NETWORK_CONFIG,
     ERR_FAILED_TO_VERIFY_SIGNATURE,
@@ -70,7 +71,11 @@ from .erc6492 import (
 )
 
 # Signer protocols
-from .signer import ClientEvmSigner, FacilitatorEvmSigner
+from .signer import (
+    ClientEvmSigner,
+    FacilitatorEvmSigner,
+    FacilitatorEvmSignerWithGasReads,
+)
 
 # Signer implementations
 from .signers import EthAccountSigner, EthAccountSignerWithRPC, FacilitatorWeb3Signer
@@ -151,6 +156,7 @@ __all__ = [
     "ERR_FAILED_TO_GET_ASSET_INFO",
     "ERR_FAILED_TO_VERIFY_SIGNATURE",
     "ERR_ERC20_APPROVAL_BROADCAST_FAILED",
+    "ERR_FACILITATOR_INSUFFICIENT_BALANCE",
     "ERR_PERMIT2_INSUFFICIENT_BALANCE",
     "ERR_PERMIT2_INVALID_DESTINATION",
     "ERR_PERMIT2_INVALID_OWNER",
@@ -189,6 +195,7 @@ __all__ = [
     # Signer protocols
     "ClientEvmSigner",
     "FacilitatorEvmSigner",
+    "FacilitatorEvmSignerWithGasReads",
     # Signer implementations
     "EthAccountSigner",
     "EthAccountSignerWithRPC",

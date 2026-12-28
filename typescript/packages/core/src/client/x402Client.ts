@@ -13,7 +13,6 @@ import {
   convertToTokenAmount,
   deepEqual,
   findByNetworkAndScheme,
-  findSchemesByNetwork,
   networkMatchesPattern,
   parseMoney,
   toComparableArray,
@@ -23,6 +22,7 @@ import {
  * Client Hook Context Interfaces
  */
 
+/** Context shared by all creation hooks for one createPaymentPayload call. */
 export interface PaymentCreationContext {
   paymentRequired: PaymentRequired;
   selectedRequirements: PaymentRequirements;
@@ -34,6 +34,7 @@ export interface PaymentCreatedContext extends PaymentCreationContext {
 
 export interface PaymentCreationFailureContext extends PaymentCreationContext {
   error: Error;
+  paymentPayload?: PaymentPayload;
 }
 
 /**
@@ -62,6 +63,8 @@ export type OnPaymentCreationFailureHook = (
 export interface PaymentResponseContext {
   paymentPayload: PaymentPayload;
   requirements: PaymentRequirements;
+  /** Whether the server delivered the paid resource (e.g. HTTP 2xx or MCP `!isError`). */
+  delivered?: boolean;
   settleResponse?: SettleResponse;
   paymentRequired?: PaymentRequired;
   error?: Error;
@@ -478,8 +481,8 @@ export class x402Client {
   }
 
   /**
-   * Register a hook to execute when payment payload creation fails.
-   * Can recover from failure by returning { recovered: true, payload: PaymentPayload }
+   * Register a hook for payment payload creation failure.
+   * Recovery is ignored when a before hook aborts or throws. Those runs only notify hooks.
    *
    * @param hook - The hook function to register
    * @returns The x402Client instance for chaining
@@ -548,20 +551,23 @@ export class x402Client {
       paymentRequired,
       selectedRequirements: requirements,
     };
+    let beforeHooksCompleted = false;
 
-    for (const hook of this.getLabeledHooks(
-      "beforePaymentCreation",
-      paymentRequired.x402Version,
-      requirements,
-      paymentRequired.extensions,
-    )) {
-      const result = await hook(context);
-      if (result && "abort" in result && result.abort) {
-        throw new Error(`Payment creation aborted: ${result.reason}`);
-      }
-    }
-
+    let createdPayload: PaymentPayload | undefined;
     try {
+      for (const hook of this.getLabeledHooks(
+        "beforePaymentCreation",
+        paymentRequired.x402Version,
+        requirements,
+        paymentRequired.extensions,
+      )) {
+        const result = await hook(context);
+        if (result && "abort" in result && result.abort) {
+          throw new Error(`Payment creation aborted: ${result.reason}`);
+        }
+      }
+      beforeHooksCompleted = true;
+
       const schemeNetworkClient = findByNetworkAndScheme(clientSchemesByNetwork, requirements.scheme, requirements.network);
       if (!schemeNetworkClient) {
         throw new Error(`No client registered for scheme: ${requirements.scheme} and network: ${requirements.network}`);
@@ -599,14 +605,15 @@ export class x402Client {
           accepted: requirements,
         };
       }
+      createdPayload = paymentPayload;
 
       // Enrich payload via registered client extensions (for non-scheme extensions)
       paymentPayload = await this.enrichPaymentPayloadWithExtensions(paymentPayload, paymentRequired);
+      createdPayload = paymentPayload;
 
-      const createdContext: PaymentCreatedContext = {
-        ...context,
+      const createdContext: PaymentCreatedContext = Object.assign(context, {
         paymentPayload,
-      };
+      });
 
       for (const hook of this.getLabeledHooks(
         "afterPaymentCreation",
@@ -619,10 +626,10 @@ export class x402Client {
 
       return paymentPayload;
     } catch (error) {
-      const failureContext: PaymentCreationFailureContext = {
-        ...context,
+      const failureContext: PaymentCreationFailureContext = Object.assign(context, {
         error: error as Error,
-      };
+        ...(createdPayload ? { paymentPayload: createdPayload } : {}),
+      });
 
       for (const hook of this.getLabeledHooks(
         "onPaymentCreationFailure",
@@ -630,9 +637,14 @@ export class x402Client {
         requirements,
         paymentRequired.extensions,
       )) {
-        const result = await hook(failureContext);
-        if (result && "recovered" in result && result.recovered) {
-          return result.payload;
+        try {
+          const result = await hook(failureContext);
+          if (beforeHooksCompleted && result && "recovered" in result && result.recovered) {
+            return result.payload;
+          }
+        } catch (hookError) {
+          // A rejected before hook remains rejected, and later hooks can still clean up.
+          if (beforeHooksCompleted) throw hookError;
         }
       }
 
@@ -765,10 +777,11 @@ export class x402Client {
    * Selection process:
    * 1. Filter by registered schemes (network + scheme support)
    * 2. Drop accepts with unrecognized `extra.paymentFlow`
-   * 3. Enforce spend controls (allowlist, per-asset caps, USD cap on default assets)
-   * 4. Apply all registered policies in order
-   * 5. Prefer authorization (omit or explicit) over upfront/escrow when both remain
-   * 6. Use selector to choose final requirement
+   * 3. Drop accepts whose `asset` is not a non-empty string
+   * 4. Enforce spend controls (allowlist, per-asset caps, USD cap on default assets)
+   * 5. Apply all registered policies in order
+   * 6. Prefer authorization (omit or explicit) over upfront/escrow when both remain
+   * 7. Use selector to choose final requirement
    *
    * @param x402Version - The x402 protocol version
    * @param paymentRequirements - Array of available payment requirements
@@ -782,12 +795,7 @@ export class x402Client {
 
     // Step 1: Filter by registered schemes
     const supportedPaymentRequirements = paymentRequirements.filter(requirement => {
-      let clientSchemes = findSchemesByNetwork(clientSchemesByNetwork, requirement.network);
-      if (!clientSchemes) {
-        return false;
-      }
-
-      return clientSchemes.has(requirement.scheme);
+      return !!findByNetworkAndScheme(clientSchemesByNetwork, requirement.scheme, requirement.network);
     })
 
     if (supportedPaymentRequirements.length === 0) {
@@ -816,14 +824,24 @@ export class x402Client {
       );
     }
 
-    // Step 3: Enforce spend controls
+    // Step 3: Drop accepts whose asset is not a non-empty string
+    const assetRequirements = recognizedFlowRequirements.filter(
+      requirement => typeof requirement.asset === "string" && requirement.asset.length > 0,
+    );
+    if (assetRequirements.length === 0) {
+      throw new Error(
+        `Payment requirement is missing asset for x402 version: ${x402Version}`,
+      );
+    }
+
+    // Step 4: Enforce spend controls
     let filteredRequirements = this.applySpendControls(
       x402Version,
-      recognizedFlowRequirements,
+      assetRequirements,
       clientSchemesByNetwork,
     );
 
-    // Step 4: Apply all policies in order
+    // Step 5: Apply all policies in order
     for (const policy of this.policies) {
       filteredRequirements = policy(x402Version, filteredRequirements);
 
@@ -832,7 +850,7 @@ export class x402Client {
       }
     }
 
-    // Step 5: Prefer authorization when both post- and pre-handler flows remain
+    // Step 6: Prefer authorization when both post- and pre-handler flows remain
     const authorizationAccepts = filteredRequirements.filter(
       requirement =>
         requirement.extra?.paymentFlow == null ||
@@ -842,7 +860,7 @@ export class x402Client {
       filteredRequirements = authorizationAccepts;
     }
 
-    // Step 6: Use selector to choose final requirement
+    // Step 7: Use selector to choose final requirement
     return this.paymentRequirementsSelector(x402Version, filteredRequirements);
   }
 

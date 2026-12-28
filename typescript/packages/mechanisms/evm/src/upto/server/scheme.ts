@@ -9,7 +9,7 @@ import {
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { getAddress } from "viem";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import type { AssetTransferMethod } from "../../types";
 
 /**
@@ -102,6 +102,7 @@ export class UptoEvmScheme implements SchemeNetworkServer {
     void extensionKeys;
     return Promise.resolve({
       ...paymentRequirements,
+      amount: toAtomicAmount(paymentRequirements),
       extra: {
         ...paymentRequirements.extra,
         assetTransferMethod: "permit2",

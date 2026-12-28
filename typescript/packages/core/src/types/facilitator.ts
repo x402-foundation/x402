@@ -87,6 +87,7 @@ export class SettleError extends Error {
   readonly transaction: string;
   readonly network: Network;
   readonly statusCode: number;
+  readonly extra?: Record<string, unknown>;
 
   /**
    * Creates a SettleError from a failed settlement response.
@@ -105,6 +106,7 @@ export class SettleError extends Error {
     this.payer = response.payer;
     this.transaction = response.transaction;
     this.network = response.network;
+    this.extra = response.extra;
   }
 }
 

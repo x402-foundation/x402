@@ -84,34 +84,9 @@ export async function verifyLifecycle(
   wirePayload: AuthCaptureLifecyclePayload,
   context?: FacilitatorContext,
 ): Promise<VerifyResponse> {
-  if (wirePayload.type === "capture" && !isCapturePayload(wirePayload)) {
-    return { isValid: false, invalidReason: Errors.ErrInvalidPayloadFormat };
-  }
-  if (wirePayload.type === "void") {
-    if (!isVoidPayload(wirePayload)) {
-      if (
-        typeof wirePayload === "object" &&
-        wirePayload !== null &&
-        "voidAuthorizerSignature" in wirePayload &&
-        (wirePayload as Record<string, unknown>).voidAuthorizerSignature !== undefined
-      ) {
-        return { isValid: false, invalidReason: Errors.ErrVoidAuthorizerSignature };
-      }
-      return { isValid: false, invalidReason: Errors.ErrInvalidPayloadFormat };
-    }
-  }
-  if (wirePayload.type === "refund") {
-    if (!isRefundPayload(wirePayload)) {
-      if (
-        typeof wirePayload === "object" &&
-        wirePayload !== null &&
-        "voidAuthorizerSignature" in wirePayload &&
-        (wirePayload as Record<string, unknown>).voidAuthorizerSignature !== undefined
-      ) {
-        return { isValid: false, invalidReason: Errors.ErrVoidAuthorizerSignature };
-      }
-      return { isValid: false, invalidReason: Errors.ErrInvalidPayloadFormat };
-    }
+  const formatError = lifecycleFormatError(wirePayload);
+  if (formatError) {
+    return { isValid: false, invalidReason: formatError };
   }
 
   const common = verifyCommon(
@@ -223,6 +198,22 @@ export async function verifyLifecycle(
     signedPayload,
     now,
   );
+}
+
+/**
+ * Check the lifecycle payload's fields before anything parses them.
+ *
+ * @param wirePayload - Payload with a lifecycle `type`.
+ * @returns The `invalidReason`, or undefined when the payload is well-formed.
+ */
+function lifecycleFormatError(wirePayload: AuthCaptureLifecyclePayload): string | undefined {
+  if (isCapturePayload(wirePayload) || isVoidPayload(wirePayload) || isRefundPayload(wirePayload)) {
+    return undefined;
+  }
+  const { type, voidAuthorizerSignature } = wirePayload as AuthCaptureLifecyclePayload;
+  return type !== "capture" && voidAuthorizerSignature !== undefined
+    ? Errors.ErrVoidAuthorizerSignature
+    : Errors.ErrInvalidPayloadFormat;
 }
 
 /**
@@ -425,6 +416,16 @@ export async function settleLifecycle(
   store: PendingSettlementStore,
   context?: FacilitatorContext,
 ): Promise<SettleResponse> {
+  const formatError = lifecycleFormatError(wirePayload);
+  if (formatError) {
+    return {
+      success: false,
+      errorReason: formatError,
+      transaction: "",
+      network: requirements.network,
+    };
+  }
+
   const parsed = parseAuthCaptureExtra(requirements.extra);
   const extra = "extra" in parsed ? parsed.extra : undefined;
   const delegated = extra ? getDelegatedAuthorizer(config, extra.receiverAuthorizer) : undefined;

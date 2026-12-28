@@ -99,6 +99,7 @@ describe("HTTPFacilitatorClient", () => {
   });
 
   it("preserves SettleError semantics for valid non-200 settle responses", async () => {
+    const channelState = { balance: "110000", totalClaimed: "110000" };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
@@ -108,6 +109,7 @@ describe("HTTPFacilitatorClient", () => {
             errorReason: "insufficient_allowance",
             transaction: "",
             network: "eip155:8453",
+            extra: { channelState },
           }),
           { status: 400 },
         ),
@@ -116,7 +118,9 @@ describe("HTTPFacilitatorClient", () => {
 
     const client = new HTTPFacilitatorClient({ url: "https://facilitator.test" });
 
-    await expect(client.settle(paymentPayload, paymentRequirements)).rejects.toThrow(SettleError);
+    const error = await client.settle(paymentPayload, paymentRequirements).catch(caught => caught);
+    expect(error).toBeInstanceOf(SettleError);
+    expect((error as SettleError).extra).toEqual({ channelState });
   });
 
   it("parses verify 200 when optional string fields are JSON null", async () => {

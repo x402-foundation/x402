@@ -3,6 +3,11 @@ import { getAddress, isAddress, isAddressEqual, keccak256, toBytes } from "viem"
 // Scheme identifier for the auth-capture payment scheme.
 export const AUTH_CAPTURE_SCHEME = "auth-capture" as const;
 
+/**
+ * Default ceiling, in seconds from now, on the `captureDeadline` a client will sign (7 days).
+ */
+export const DEFAULT_MAX_CAPTURE_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+
 // Canonical AuthCaptureEscrow + token collector deployments from
 // base/commerce-payments (https://github.com/base/commerce-payments). These are
 // the audited, live addresses listed in the upstream README and are the source

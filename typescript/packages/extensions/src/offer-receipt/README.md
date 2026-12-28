@@ -65,7 +65,7 @@ import { x402ResourceServer } from "@x402/core/server";
 import { 
   createOfferReceiptExtension,
   createJWSOfferReceiptIssuer,
-  declareOfferReceipt,
+  declareOfferReceiptExtension,
 } from "@x402/extensions/offer-receipt";
 
 // Create an issuer (JWS or EIP-712)
@@ -80,7 +80,7 @@ const routes = {
   "GET /api/data": {
     accepts: { payTo, scheme: "exact", price: "$0.01", network: "eip155:8453" },
     extensions: {
-      ...declareOfferReceipt({ includeTxHash: false })
+      ...declareOfferReceiptExtension({ includeTxHash: false })
     }
   }
 };
