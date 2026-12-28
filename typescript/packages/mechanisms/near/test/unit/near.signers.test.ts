@@ -1,6 +1,7 @@
 import { KeyPair, type KeyPairString } from "@near-js/crypto";
+import { KeyPairSigner } from "@near-js/signers";
 import { baseEncode } from "@near-js/utils";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NEAR_TESTNET_CAIP2 } from "../../src/constants";
 import { createClientNearSigner } from "../../src/signers/clientNearSigner";
 import {
@@ -472,6 +473,103 @@ describe("createFacilitatorNearSigner", () => {
         reason: expect.objectContaining({ message: "delegate_action_expired" }),
       });
       expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(1);
+    });
+
+    describe("queue limits", () => {
+      const landings: Array<() => void> = [];
+      let signTransaction: MockInstance;
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        signTransaction = vi.spyOn(KeyPairSigner.prototype, "signTransaction");
+        landings.length = 0;
+        mockProvider.sendTransactionUntil.mockImplementation(async () => {
+          const id = `TX${landings.length + 1}`;
+          await new Promise<void>(resolve => landings.push(resolve));
+          return { transaction_outcome: { id }, ...finalOutcome };
+        });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const createSubmit = async (maxQueuedSettlements?: number) => {
+        const { b64 } = await buildSignedDelegateB64();
+        const signer = createFacilitatorNearSigner({
+          relayers: [{ accountId: relayerId, secretKey: relayerKey.toString() as KeyPairString }],
+          maxQueuedSettlements,
+        });
+        return () =>
+          signer.submitSignedDelegateAction({
+            network: FIXTURE.network,
+            relayerId,
+            signedDelegateAction: b64,
+          });
+      };
+
+      const expectSent = (count: number) =>
+        vi.waitFor(() => expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(count));
+
+      it("skips a settlement that timed out in the queue", async () => {
+        const submit = await createSubmit(1);
+        const inFlight = submit();
+        await expectSent(1);
+        const timedOut = expect(submit()).rejects.toThrow("relayer_queue_timeout");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await timedOut;
+
+        // The timed-out settlement gave up its place, so another one can wait.
+        const next = submit();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(1);
+
+        landings[0]();
+        await expect(inFlight).resolves.toMatchObject({ transaction: "TX1" });
+        await expectSent(2);
+        landings[1]();
+        await expect(next).resolves.toMatchObject({ transaction: "TX2" });
+
+        expect(mockProvider.viewAccessKey).toHaveBeenCalledTimes(2);
+        expect(signTransaction).toHaveBeenCalledTimes(2);
+        expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(2);
+      });
+
+      it("does not cut off a queued settlement once it has started", async () => {
+        const submit = await createSubmit();
+        const first = submit();
+        await expectSent(1);
+        const second = submit();
+        await vi.advanceTimersByTimeAsync(29_000);
+        landings[0]();
+        await first;
+        await expectSent(2);
+
+        const third = submit();
+        await vi.advanceTimersByTimeAsync(29_000);
+        expect(mockProvider.sendTransactionUntil).toHaveBeenCalledTimes(2);
+        landings[1]();
+        await expect(second).resolves.toMatchObject({ transaction: "TX2" });
+        await expectSent(3);
+        landings[2]();
+        await expect(third).resolves.toMatchObject({ transaction: "TX3" });
+      });
+
+      it("rejects a settlement right away when the queue is full", async () => {
+        const submit = await createSubmit(1);
+        const inFlight = submit();
+        await expectSent(1);
+        const queued = submit();
+
+        await expect(submit()).rejects.toThrow("relayer_queue_full");
+        expect(mockProvider.viewAccessKey).toHaveBeenCalledTimes(1);
+
+        landings[0]();
+        await inFlight;
+        await expectSent(2);
+        landings[1]();
+        await expect(queued).resolves.toMatchObject({ transaction: "TX2" });
+      });
     });
 
     it("runs submissions on different relayers concurrently", async () => {
