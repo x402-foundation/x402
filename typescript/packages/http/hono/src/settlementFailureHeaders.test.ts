@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Hono } from "hono";
+import { requestId } from "hono/request-id";
 import {
   FacilitatorResponseError,
   x402HTTPResourceServer,
@@ -52,10 +53,11 @@ async function createHttpServer(
  * Builds an app whose paid route sets response headers.
  *
  * @param httpServer - Server installed as the payment middleware
- * @returns The Hono app
+ * @returns The Hono app, with requestId() in front of the payment middleware
  */
 function createApp(httpServer: x402HTTPResourceServer): Hono {
   const app = new Hono();
+  app.use(requestId({ generator: () => "test-request-id" }));
   app.use(paymentMiddlewareFromHTTPServer(httpServer, undefined, undefined, false));
   app.get("/paid", c => {
     c.header("Set-Cookie", "session=paid-access");
@@ -106,16 +108,17 @@ describe("hono: settlement failure after the handler ran", () => {
         throw new FacilitatorResponseError("Facilitator settle returned invalid data");
       },
     ],
-  ])("drops headers set by the handler when %s", async (_, status, settle) => {
+  ])("keeps only pre-handler headers when %s", async (_, status, settle) => {
     const response = await payAndFetch(createApp(await createHttpServer(settle)));
 
     expect(response.status).toBe(status);
     expect(await response.text()).not.toContain("paid content");
     expect(response.headers.get("Set-Cookie")).toBeNull();
     expect(response.headers.get("Content-Disposition")).toBeNull();
+    expect(response.headers.get("X-Request-Id")).toBe("test-request-id");
   });
 
-  it("drops headers set by the handler when settlement throws", async () => {
+  it("keeps only pre-handler headers when settlement throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const httpServer = await createHttpServer(async () => ({
       success: true,
@@ -132,5 +135,6 @@ describe("hono: settlement failure after the handler ran", () => {
     expect(response.headers.get("Set-Cookie")).toBeNull();
     expect(response.headers.get("Content-Disposition")).toBeNull();
     expect(response.headers.get("Content-Type")).toContain("application/json");
+    expect(response.headers.get("X-Request-Id")).toBe("test-request-id");
   });
 });
