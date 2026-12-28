@@ -5,7 +5,7 @@ Optional extensions that enhance the x402 payment protocol with additional funct
 ## Installation
 
 ```bash
-uv add x402[extensions]
+uv add 'x402[extensions]'
 ```
 
 ## Bazaar Discovery Extension

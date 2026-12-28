@@ -5,7 +5,7 @@ HTTP client wrappers with automatic 402 payment handling.
 ## httpx (Async)
 
 ```bash
-uv add x402[httpx]
+uv add 'x402[httpx]'
 ```
 
 ### Transport Wrapper
@@ -80,7 +80,7 @@ with httpx.Client(transport=x402SyncTransport(client)) as http:
 ## requests (Sync)
 
 ```bash
-uv add x402[requests]
+uv add 'x402[requests]'
 ```
 
 ### Session Wrapper

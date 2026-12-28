@@ -5,7 +5,7 @@ TON/TVM implementation of the x402 payment protocol using the **Exact** payment 
 ## Installation
 
 ```bash
-uv add x402[tvm]
+uv add 'x402[tvm]'
 ```
 
 ## Overview

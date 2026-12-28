@@ -4,28 +4,28 @@ Core implementation of the x402 payment protocol. Provides transport-agnostic cl
 
 ## Installation
 
-Install the core package with your preferred framework/client:
+Install the core package with your preferred framework/client. Quote package extras to prevent shell glob expansion (for example, in Zsh):
 
 ```bash
 # HTTP clients (pick one)
-uv add x402[httpx]      # httpx client
-uv add x402[requests]   # requests client
+uv add 'x402[httpx]'    # httpx client
+uv add 'x402[requests]' # requests client
 
 # Server frameworks (pick one)
-uv add x402[fastapi]    # FastAPI middleware
-uv add x402[flask]      # Flask middleware
+uv add 'x402[fastapi]'  # FastAPI middleware
+uv add 'x402[flask]'    # Flask middleware
 
 # Blockchain mechanisms (pick one or more)
-uv add x402[cardano]    # Cardano
-uv add x402[evm]        # EVM/Ethereum
-uv add x402[svm]        # Solana
-uv add x402[tvm]        # TON/TVM
+uv add 'x402[cardano]'  # Cardano
+uv add 'x402[evm]'      # EVM/Ethereum
+uv add 'x402[svm]'      # Solana
+uv add 'x402[tvm]'      # TON/TVM
 
 # Multiple extras
-uv add x402[fastapi,httpx,evm]
+uv add 'x402[fastapi,httpx,evm]'
 
 # Everything
-uv add x402[all]
+uv add 'x402[all]'
 ```
 
 ## Quick Start
