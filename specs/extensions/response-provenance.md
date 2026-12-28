@@ -83,7 +83,7 @@ An issuer emitting this extension MUST make every fixed-point member recoverable
 
 | Member | Carriage |
 |---|---|
-| `endpoint` | the request path as served (path only; see [Security considerations](#security-considerations) for issuer scoping) — also RECOMMENDED as a top-level response-body member `endpoint` |
+| `endpoint` | the request path the buyer called, before any server-side rewrite or case change (path only; see [Security considerations](#security-considerations) for issuer scoping) — also RECOMMENDED as a top-level response-body member `endpoint` |
 | `inputs` | derived from the request per the [request mapping](#request--inputs-mapping) |
 | `result` | per `resultCarriage` (below): `"member"` (default) — REQUIRED top-level response-body member `result`; `"body"` — the response body object itself with its top-level `extensions` member removed |
 | `method` | REQUIRED member `method` of the extension object |
@@ -278,7 +278,9 @@ resolve the key from context it already holds, meaning the origin it paid (for `
 `did:web` document or other binding for the `resourceUrl` domain), never from a receipt field. Every
 field is unauthenticated until the signature checks, so a `did:web` `kid` whose domain is not the
 `resourceUrl` domain is `contradicted`, not something to go and fetch. The outcome then splits so that
-a rewritten `kid`, `alg` or key cannot let an intermediary choose `unverifiable`:
+a rewritten `kid`, `alg` or key cannot let an intermediary choose `unverifiable`. The `kid` and `alg`
+outcomes below apply to JWS receipts. An EIP-712 receipt has neither member, and how its signer is
+bound to the paid origin is left to the later receipt payload version noted above:
 
 - **`unverifiable`**: the paid origin's key list (or DID document) cannot be fetched and no kept key
   covers the `kid`, or the resolved key's algorithm is one the verifier does not implement.
