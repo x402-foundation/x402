@@ -229,6 +229,10 @@ export function paymentMiddlewareFromHTTPServer(
           declaredExtensions,
         } = result;
 
+        // Snapshot the headers earlier middleware set (e.g. X-Request-Id) so
+        // settlement error responses keep them but not the handler's headers.
+        const preHandlerHeaders = new Headers(c.res.headers);
+
         // Proceed to the next middleware or route handler
         try {
           await next();
@@ -307,10 +311,11 @@ export function paymentMiddlewareFromHTTPServer(
             const body = response.isHtml
               ? String(response.body ?? "")
               : JSON.stringify(response.body ?? {});
-            res = new Response(body, {
-              status: response.status,
-              headers: response.headers,
+            const headers = new Headers(preHandlerHeaders);
+            Object.entries(response.headers).forEach(([key, value]) => {
+              headers.set(key, value);
             });
+            res = new Response(body, { status: response.status, headers });
           } else {
             res = new Response(res.body === null ? null : responseBody, {
               status: res.status,
@@ -331,12 +336,15 @@ export function paymentMiddlewareFromHTTPServer(
           // Build the error response directly: `c.json` would re-apply the
           // headers the route handler set (e.g. Set-Cookie) to it.
           if (error instanceof FacilitatorResponseError) {
-            c.res = Response.json({ error: error.message }, { status: 502 });
+            c.res = Response.json(
+              { error: error.message },
+              { status: 502, headers: preHandlerHeaders },
+            );
             return;
           }
           console.error(error);
           // If settlement fails, return an error response
-          res = Response.json({}, { status: 402 });
+          res = Response.json({}, { status: 402, headers: preHandlerHeaders });
         }
 
         // Restore the response (potentially modified with settlement headers)
