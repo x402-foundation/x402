@@ -708,6 +708,15 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
           expect(result.invalidReason).toBe("invalid_exact_stellar_signature_expiration_too_far");
           expect(result.payer).toBe(CLIENT_PUBLIC);
         });
+
+        it("should reject a tolerance that is not a non-negative integer", () => {
+          for (const tolerance of [NaN, Infinity, -1, 1.5]) {
+            expect(() => withTolerance(tolerance)).toThrow(
+              "signatureExpirationLedgerTolerance must be a non-negative integer",
+            );
+          }
+          expect(withTolerance(0).signatureExpirationLedgerTolerance).toBe(0);
+        });
       });
 
       describe("credential type validation", () => {
