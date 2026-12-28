@@ -179,8 +179,9 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * Parses and validates NEP-141 `ft_transfer` JSON args.
  *
  * The token contract deserializes these bytes with serde_json (near-sdk), which rejects input
- * that `JSON.parse` accepts: a leading byte order mark, invalid UTF-8, a lone surrogate in a
- * member name, in `receiver_id` or in `memo`, an `ft_transfer` parameter given more than once,
+ * that decoding with a default `TextDecoder` and then `JSON.parse` accepts: a leading byte
+ * order mark, invalid UTF-8, a lone surrogate in a member name, in `receiver_id` or in `memo`,
+ * an `ft_transfer` parameter given more than once,
  * and a `memo` that is neither a string nor `null`. Rejecting the same input here keeps verify
  * from accepting a transfer that can only fail on chain.
  *
@@ -190,7 +191,13 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 export function parseFtTransferArgs(args: Uint8Array): NearFtTransferArgs {
   // `fatal` rejects invalid UTF-8; `ignoreBOM` keeps a leading BOM so that JSON.parse rejects it.
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(args);
-  const decoded = JSON.parse(text) as NearFtTransferArgs;
+  // serde_json accepts a null memo; accept it here too and drop it below so the returned
+  // shape stays `memo?: string`.
+  const decoded = JSON.parse(text) as {
+    receiver_id: string;
+    amount: string;
+    memo?: string | null;
+  };
   const names = topLevelMemberNames(text);
   if (names.some(name => LONE_SURROGATE.test(name))) {
     throw new Error("invalid_ft_transfer_args_member_name");
@@ -215,7 +222,11 @@ export function parseFtTransferArgs(args: Uint8Array): NearFtTransferArgs {
   ) {
     throw new Error("invalid_ft_transfer_args_memo");
   }
-  return decoded;
+  // A null memo is valid input but is not part of the returned shape; drop it.
+  if (decoded.memo === null) {
+    delete decoded.memo;
+  }
+  return decoded as NearFtTransferArgs;
 }
 
 /**

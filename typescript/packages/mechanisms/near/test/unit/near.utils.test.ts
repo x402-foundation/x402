@@ -129,5 +129,10 @@ describe("near utils", () => {
       expect(parsed.receiver_id, name).toBe("merchant.testnet");
       expect(parsed.amount, name).toBe("1000000");
     }
+
+    // A null memo is accepted as input but comes back as an omitted field, not null.
+    const nullMemo = parseFtTransferArgs(utf8(`{${tail},"memo":null}`));
+    expect("memo" in nullMemo).toBe(false);
+    expect(nullMemo.memo).toBeUndefined();
   });
 });
