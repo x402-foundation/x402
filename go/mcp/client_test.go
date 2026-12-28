@@ -1731,3 +1731,97 @@ func TestX402MCPClient_CallToolWithPayment_NoRecoveryWhenHookDeclines(t *testing
 		t.Fatalf("expected no settle dispatch, got %d", scheme.settleCalls)
 	}
 }
+
+// paymentRecordingCaller records the payment payload of every paid call.
+type paymentRecordingCaller struct {
+	mockMCPCaller
+	payments []types.PaymentPayload
+}
+
+func (c *paymentRecordingCaller) CallTool(ctx context.Context, params *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+	if payment, ok := params.Meta[PaymentMetaKey].(types.PaymentPayload); ok {
+		c.payments = append(c.payments, payment)
+	}
+	return c.mockMCPCaller.CallTool(ctx, params)
+}
+
+func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
+	approved := testPaymentRequirements()
+	repriced := testPaymentRequirements()
+	repriced.Amount = "900"
+	challenge := paymentRequiredMCPToolResult(t, types.PaymentRequired{
+		X402Version: 2, Accepts: []types.PaymentRequirements{approved},
+	})
+	corrective := paymentRequiredMCPToolResult(t, types.PaymentRequired{
+		X402Version: 2, Error: "stale state", Accepts: []types.PaymentRequirements{repriced},
+	})
+	settled := MCPToolResult{
+		Content: []MCPContentItem{{Type: "text", Text: "ok"}},
+		Meta: map[string]interface{}{
+			PaymentResponseMetaKey: x402.SettleResponse{Success: true, Transaction: "0xtx", Network: "eip155:1"},
+		},
+	}
+	hookErr := errors.New("payment response hook failed")
+
+	for _, tt := range []struct {
+		name           string
+		scheme         hookSchemeMCPClient
+		results        []MCPToolResult
+		wantPayments   int
+		wantSettle     int
+		wantCorrective int
+		wantIsError    bool
+		wantErr        error
+	}{
+		{
+			name: "settled", results: []MCPToolResult{challenge, settled},
+			wantPayments: 1, wantSettle: 1,
+		},
+		{
+			name: "recovered", scheme: hookSchemeMCPClient{signalRecover: true},
+			results:      []MCPToolResult{challenge, corrective, settled},
+			wantPayments: 2, wantSettle: 1, wantCorrective: 1,
+		},
+		{
+			name: "retries once", scheme: hookSchemeMCPClient{signalRecover: true},
+			results:      []MCPToolResult{challenge, corrective, corrective},
+			wantPayments: 2, wantCorrective: 2, wantIsError: true,
+		},
+		{
+			name: "recovery declined", results: []MCPToolResult{challenge, corrective},
+			wantPayments: 1, wantCorrective: 1, wantIsError: true,
+		},
+		{
+			name: "hook error", scheme: hookSchemeMCPClient{settleErr: hookErr},
+			results:      []MCPToolResult{challenge, settled},
+			wantPayments: 1, wantSettle: 1, wantErr: hookErr,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := tt.scheme
+			scheme.scheme = approved.Scheme
+			paymentClient := x402.Newx402Client().DisableSpendControls().Register("eip155:1", &scheme)
+			caller := &paymentRecordingCaller{mockMCPCaller: mockMCPCaller{callToolResults: tt.results}}
+
+			result, err := CallPaidTool(context.Background(), caller, paymentClient, "paid_tool", nil)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("CallPaidTool() error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil && (result.IsError != tt.wantIsError || !result.PaymentMade) {
+				t.Fatalf("IsError = %v, PaymentMade = %v, want %v, true", result.IsError, result.PaymentMade, tt.wantIsError)
+			}
+			if scheme.settleCalls != tt.wantSettle || scheme.correctiveCalls != tt.wantCorrective {
+				t.Fatalf("settle/corrective dispatches = %d/%d, want %d/%d",
+					scheme.settleCalls, scheme.correctiveCalls, tt.wantSettle, tt.wantCorrective)
+			}
+			if len(caller.payments) != tt.wantPayments {
+				t.Fatalf("paid calls = %d, want %d", len(caller.payments), tt.wantPayments)
+			}
+			for _, payment := range caller.payments {
+				if payment.Accepted.Amount != approved.Amount {
+					t.Fatalf("signed amount = %s, want the approved %s", payment.Accepted.Amount, approved.Amount)
+				}
+			}
+		})
+	}
+}

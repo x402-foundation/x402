@@ -527,7 +527,8 @@ type ToolCallResult struct {
 //  1. Calls the tool without payment
 //  2. If the server returns a payment required error, creates a payment
 //  3. Retries with payment attached in _meta
-//  4. Returns the result with payment response extracted
+//  4. Runs the payment-response hooks, and pays once more if they recover from a corrective 402
+//  5. Returns the result with payment response extracted
 //
 // Example:
 //
@@ -591,24 +592,45 @@ func CallPaidTool(
 		return nil, fmt.Errorf("failed to select payment requirements: %w", err)
 	}
 
-	paymentPayload, err := x402Client.CreatePaymentPayload(
-		x402.WithPaymentRequired(ctx, *paymentRequired),
-		selected,
-		paymentRequired.Resource,
-		paymentRequired.Extensions,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create payment: %w", err)
+	client := NewX402MCPClient(mcpClient, x402Client, Options{})
+	pay := func() (*mcp.CallToolResult, bool, error) {
+		paymentPayload, err := x402Client.CreatePaymentPayload(
+			x402.WithPaymentRequired(ctx, *paymentRequired),
+			selected,
+			paymentRequired.Resource,
+			paymentRequired.Extensions,
+		)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to create payment: %w", err)
+		}
+
+		// Retry with payment in _meta
+		params.Meta = mcp.Meta{
+			PaymentMetaKey: paymentPayload,
+		}
+
+		result, err := mcpClient.CallTool(ctx, params)
+		if err != nil {
+			return nil, false, fmt.Errorf("paid tool call failed: %w", err)
+		}
+
+		paymentResponse := extractPaymentResponseFromSDK(result)
+		var corrective *types.PaymentRequired
+		if paymentResponse == nil && result.IsError {
+			corrective = extractPaymentRequired(result)
+		}
+		recovered, err := client.handlePaidToolPaymentResponse(
+			ctx, paymentPayload, !result.IsError, paymentResponse, corrective,
+		)
+		return result, recovered && corrective != nil, err
 	}
 
-	// Retry with payment in _meta
-	params.Meta = mcp.Meta{
-		PaymentMetaKey: paymentPayload,
+	result, recovered, err := pay()
+	if err == nil && recovered {
+		result, _, err = pay()
 	}
-
-	result, err = mcpClient.CallTool(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("paid tool call failed: %w", err)
+		return nil, err
 	}
 
 	return buildResult(result, true), nil
