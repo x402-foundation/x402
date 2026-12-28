@@ -285,7 +285,7 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
   settlement outcome. The first objection or conceded-failure record
   stands: once `objected`, a further objection MUST be rejected
   (`escrowed_settlement_objected`) and MUST NOT overwrite the recorded
-  source or `decisionDigest`, including with an omitted digest.
+  `objectionSource` or `decisionDigest`, including with an omitted digest.
 - **Delivery failure conceded by the seller**: `payTo` MAY record a failed
   delivery inside the window (for example verify succeeded, then the
   server crashed before responding). This is equivalent to an arbiter
@@ -321,8 +321,9 @@ Facilitators report the extension outcome in `SettlementResponse.extensions`
 `state` is one of `locked`, `released`, `objected`, `refunded`.
 `releaseAfter` is the unix timestamp after which release is possible.
 When the agreement committed to acceptance criteria, the outcome SHOULD
-echo `criteriaDigest`; when an objection or conceded failure carried one,
-it SHOULD echo `decisionDigest`.
+echo `criteriaDigest`; when an objection or conceded failure was recorded,
+it SHOULD echo `objectionSource` (`"arbiter"` or `"payTo"`, who recorded
+it) and, when one was carried, `decisionDigest`.
 `transaction` is empty while `state` is `locked` and no transfer has been
 broadcast; it carries the release or refund transaction afterwards.
 

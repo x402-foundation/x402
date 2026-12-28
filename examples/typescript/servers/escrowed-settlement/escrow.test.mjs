@@ -498,6 +498,9 @@ test("second objection cannot overwrite first decisionDigest", async (t) => {
   assert.equal((await object("0x" + "ef".repeat(32))).error, "escrowed_settlement_objected");
   // Objecting again with no digest must not erase the recorded one.
   assert.equal((await object(null)).error, "escrowed_settlement_objected");
+  // State precedes digest format: malformed digest on a second objection
+  // still reports the standing record, not a binding mismatch.
+  assert.equal((await object("bad")).error, "escrowed_settlement_objected");
   const res = await fetch(`${base}/agreements/${body.id}/settle`, { method: "POST", body: "{}" });
   assert.equal((await res.json()).error, "escrowed_settlement_objected");
 });
@@ -517,9 +520,20 @@ test("objection after payTo conceded failure fails; source stays payTo", async (
     body: JSON.stringify({ caller: ARBITER, decisionDigest: "0x" + "ef".repeat(32) }),
   });
   assert.equal((await res.json()).error, "escrowed_settlement_objected");
-  const agreement = escrow.agreements?.get?.(body.id);
-  if (agreement) {
-    assert.equal(agreement.objectionSource, "payTo");
-    assert.equal(agreement.decisionDigest, DECISION);
-  }
+  const agreement = escrow.agreements.get(body.id);
+  assert.ok(agreement);
+  assert.equal(agreement.objectionSource, "payTo");
+  assert.equal(agreement.decisionDigest, DECISION);
+});
+
+test("objection after window reports window error, not objected", async (t) => {
+  const { base, advance } = await boot(t, 600);
+  const required = await get402(base);
+  const { body } = await lock(base, required);
+  advance(601);
+  const res = await fetch(`${base}/agreements/${body.id}/object`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ caller: ARBITER, decisionDigest: DECISION }),
+  });
+  assert.equal((await res.json()).error, "escrowed_settlement_window_not_over");
 });

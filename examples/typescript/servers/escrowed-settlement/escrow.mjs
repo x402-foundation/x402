@@ -114,12 +114,15 @@ export function createEscrow({ windowSeconds = 86400, criteriaDigest = null, now
     const a = agreements.get(id);
     if (!a) return { error: "escrowed_settlement_agreement_not_found" };
     if (lower(caller) !== lower(a.arbiter)) return { error: "escrowed_settlement_arbiter_mismatch" };
+    // Error precedence: window first (a refunded/released agreement only
+    // exists after the window, so that is the accurate reason), then
+    // state (first objection/failure record stands; a later object()
+    // must not overwrite objectionSource or decisionDigest, including
+    // with null), then digest format.
+    if (now() >= a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
+    if (a.state !== "locked") return { error: "escrowed_settlement_objected" };
     if (decisionDigest !== null && !DIGEST_RE.test(decisionDigest))
       return { error: "escrowed_settlement_binding_mismatch" };
-    // First objection/failure record stands: a later object() must not
-    // overwrite objectionSource or decisionDigest (including with null).
-    if (a.state !== "locked") return { error: "escrowed_settlement_objected" };
-    if (now() >= a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
     a.state = "objected";
     a.objectionSource = "arbiter";
     // Optional digest of the arbiter's signed decision statement naming
@@ -138,10 +141,11 @@ export function createEscrow({ windowSeconds = 86400, criteriaDigest = null, now
     const a = agreements.get(id);
     if (!a) return { error: "escrowed_settlement_agreement_not_found" };
     if (lower(caller) !== lower(a.payTo)) return { error: "escrowed_settlement_arbiter_mismatch" };
+    // Same precedence as object(): window, then state, then digest.
+    if (now() >= a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
+    if (a.state !== "locked") return { error: "escrowed_settlement_objected" };
     if (decisionDigest !== null && !DIGEST_RE.test(decisionDigest))
       return { error: "escrowed_settlement_binding_mismatch" };
-    if (a.state !== "locked") return { error: "escrowed_settlement_objected" };
-    if (now() >= a.releaseAfter) return { error: "escrowed_settlement_window_not_over" };
     a.state = "objected";
     a.objectionSource = "payTo";
     a.decisionDigest = decisionDigest;
