@@ -8,3 +8,7 @@ Curated set of third-party tools that provide alternatives to the official x402 
 - [Third-Party SDKs](/dev-tools/third-party-sdks) — Community maintained SDKs
 - [Third-Party Extensions](/dev-tools/third-party-extensions) — Interoperable protocol extensions and adjacent utilities from ecosystem partners
 - [Facilitators](/dev-tools/facilitators) — Production facilitator services
+
+## Request a listing
+
+Request a listing with the [form in the community-tools repository](https://github.com/x402-foundation/community-tools/issues/new/choose); pull requests that add one to these pages are closed. New listings are not shown here until these pages use that repository as their source.
