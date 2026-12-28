@@ -90,14 +90,14 @@ func (s *UptoSvmScheme) DynamicExtraFields() []string {
 	return []string{upto.ExtraRecentBlockhash, upto.ExtraLastValidBlockHeight, upto.ExtraRecentSlot}
 }
 
-// GetAssetDecimals implements AssetDecimalsProvider. Every registered stablecoin
-// shares one precision, so registered symbols and mints all resolve to it.
-//
-// TypeScript rejects unregistered assets outright so a caller cannot mis-price a
-// `$…` override, but this interface returns no error, so unregistered mints get
-// the same precision here, as they do for every Go scheme.
-func (s *UptoSvmScheme) GetAssetDecimals(_ string, _ x402.Network) int {
-	return svm.StablecoinDecimals
+// GetAssetDecimals implements AssetDecimalsProvider. Returns the decimal precision for a
+// known default asset. ok is false when the asset is unrecognized.
+func (s *UptoSvmScheme) GetAssetDecimals(asset string, network x402.Network) (int, bool) {
+	found := svm.FindDefaultAsset(asset, string(network))
+	if found == nil {
+		return 0, false
+	}
+	return found.Decimals, true
 }
 
 // ValidateFacilitatorSupport fails server startup when the facilitator does not

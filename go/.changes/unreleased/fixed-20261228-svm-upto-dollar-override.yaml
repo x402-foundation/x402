@@ -1,0 +1,3 @@
+kind: fixed
+body: 'The SVM `upto` server implements `AssetDecimalsProvider` again, so dollar settlement overrides such as `"$0.05"` settle instead of failing with `invalid_settlement_override`. `UptoSvmScheme.GetAssetDecimals` now returns `(int, bool)`, and `false` for an unregistered mint.'
+time: 2026-12-28T12:00:00Z
