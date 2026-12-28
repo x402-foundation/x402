@@ -27,6 +27,10 @@
       "required": false,
       "roles": ["facilitator"]
     },
+    "SVM_COMPUTE_UNIT_PRICE_MICROLAMPORTS": {
+      "required": false,
+      "roles": ["client", "facilitator"]
+    },
     "SVM_BATCH_SETTLEMENT_RECOVERY": {
       "required": false,
       "roles": ["client"]
@@ -57,7 +61,7 @@
       "price": { "usd": "$0.001" },
       "extensions": ["bazaar"],
       "requirementsExtra": {
-        "splits": [{ "payTo": "4AdS22kC7xzb4bcqg9JATuCfAMNcQYcZa1u5eWzs6cSJ", "amount": "100", "ataCreationRequired": true }]
+        "splits": [{ "payTo": "4AdS22kC7xzb4bcqg9JATuCfAMNcQYcZa1u5eWzs6cSJ", "amount": "100" }]
       }
     },
     "/exact/svm/upfront": {

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { COMPUTE_BUDGET_PROGRAM_ADDRESS } from "@solana-program/compute-budget";
 import {
+  AccountRole,
   generateKeyPairSigner,
   getBase64Codec,
   getCompiledTransactionMessageEncoder,
@@ -15,6 +16,7 @@ import {
   ADVERTISED_TRANSACTION_VERSIONS,
   LIGHTHOUSE_PROGRAM_ADDRESS,
   MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+  MEMO_PROGRAM_ADDRESS,
   TOKEN_2022_PROGRAM_ADDRESS,
 } from "../../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../../src/defaultAssets";
@@ -1104,6 +1106,132 @@ describe("ExactSvmSchemeV1", () => {
         } as never,
       );
       expect(result.isValid).toBe(true);
+    });
+
+    describe("fee-payer isolation", () => {
+      type BuildArgs = Parameters<typeof buildExactPaymentTransaction>[0];
+      type Layout = Pick<BuildArgs, "extraInstructions" | "includeMemo"> & {
+        mutate?: Parameters<typeof resignMutatedTransaction>[2];
+      };
+      const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
+      const lamportsAssertion = (account: Address) => ({
+        programAddress: LIGHTHOUSE_PROGRAM_ADDRESS as Address,
+        accounts: [{ address: account, role: AccountRole.READONLY }],
+        data: new Uint8Array([5, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4]),
+      });
+      const memoryWrite = (rentPayer: Address, memory: Address, source: Address) => ({
+        programAddress: LIGHTHOUSE_PROGRAM_ADDRESS as Address,
+        accounts: [
+          { address: LIGHTHOUSE_PROGRAM_ADDRESS as Address, role: AccountRole.READONLY },
+          { address: SYSTEM_PROGRAM, role: AccountRole.READONLY },
+          { address: rentPayer, role: AccountRole.WRITABLE_SIGNER },
+          { address: memory, role: AccountRole.WRITABLE },
+          { address: source, role: AccountRole.READONLY },
+        ],
+        data: new Uint8Array([0]),
+      });
+
+      type Accounts = { feePayer: Address; payer: Address; others: [Address, Address] };
+      const verifyV1 = async (build: (accounts: Accounts) => Layout) => {
+        const feePayer = await generateKeyPairSigner();
+        const payer = await generateKeyPairSigner();
+        const payTo = await generateKeyPairSigner();
+        const others: [Address, Address] = [
+          (await generateKeyPairSigner()).address,
+          (await generateKeyPairSigner()).address,
+        ];
+        const { mutate, ...layout } = build({
+          feePayer: feePayer.address,
+          payer: payer.address,
+          others,
+        });
+        const built = await buildExactPaymentTransaction({
+          amount: 100000n,
+          feePayer: feePayer.address,
+          mint: USDC_DEVNET_ADDRESS as Address,
+          payTo: payTo.address,
+          payer,
+          ...layout,
+        });
+        const transaction = mutate ? await resignMutatedTransaction(payer, built, mutate) : built;
+        mockSigner.getAddresses = vi.fn().mockReturnValue([feePayer.address]) as never;
+        mockSigner.simulateTransaction = vi.fn().mockResolvedValue(undefined) as never;
+        const facilitator = new ExactSvmSchemeV1(mockSigner);
+        return facilitator.verify(
+          {
+            x402Version: 1,
+            scheme: "exact",
+            network: "solana-devnet",
+            payload: { transaction },
+          } as never,
+          {
+            scheme: "exact",
+            network: "solana-devnet",
+            asset: USDC_DEVNET_ADDRESS,
+            maxAmountRequired: "100000",
+            payTo: payTo.address,
+            maxTimeoutSeconds: 3600,
+            extra: { feePayer: feePayer.address },
+          } as never,
+        );
+      };
+
+      it.each([
+        [
+          "a Lighthouse MemoryWrite-shaped instruction with the fee payer as rent payer",
+          ({ feePayer, others: [memory, source] }: Accounts): Layout => ({
+            extraInstructions: [memoryWrite(feePayer, memory, source)],
+          }),
+        ],
+        [
+          "a Lighthouse assertion naming the fee payer",
+          ({ feePayer }: Accounts): Layout => ({
+            extraInstructions: [lamportsAssertion(feePayer)],
+          }),
+        ],
+        [
+          "a Memo listing the fee payer as an account",
+          ({ feePayer }: Accounts): Layout => ({
+            includeMemo: false,
+            extraInstructions: [
+              {
+                programAddress: MEMO_PROGRAM_ADDRESS as Address,
+                accounts: [{ address: feePayer, role: AccountRole.READONLY_SIGNER }],
+                data: new TextEncoder().encode("nonce"),
+              },
+            ],
+          }),
+        ],
+        [
+          "a TransferChecked with the fee payer as an additional account",
+          ({ feePayer }: Accounts): Layout => ({
+            mutate: compiled => {
+              const transfer = compiled.instructions[2];
+              if (!transfer?.accountIndices || compiled.staticAccounts[0] !== feePayer) {
+                throw new Error(
+                  "expected TransferChecked at index 2 and the fee payer at account 0",
+                );
+              }
+              transfer.accountIndices.push(0);
+            },
+          }),
+        ],
+      ])("should reject %s", async (_name, build) => {
+        const result = await verifyV1(build);
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe(
+          "invalid_exact_svm_payload_transaction_fee_payer_transferring_funds",
+        );
+        expect(mockSigner.simulateTransaction).not.toHaveBeenCalled();
+      });
+
+      it("should accept the same Lighthouse assertion when it names the buyer", async () => {
+        const result = await verifyV1(({ payer }) => ({
+          extraInstructions: [lamportsAssertion(payer)],
+        }));
+        expect(result.isValid).toBe(true);
+        expect(mockSigner.simulateTransaction).toHaveBeenCalledTimes(1);
+      });
     });
 
     it("should settle a structurally valid transfer after verify succeeds", async () => {

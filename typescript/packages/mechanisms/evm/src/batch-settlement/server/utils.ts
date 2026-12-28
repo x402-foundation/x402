@@ -113,6 +113,31 @@ export function parseRefundSettlementSnapshot(
 }
 
 /**
+ * Keeps the larger of the stored and settled `totalClaimed`.
+ *
+ * @param stored - `totalClaimed` already on the channel record.
+ * @param settled - `totalClaimed` from the settle response, if present and canonical.
+ * @returns The larger value as a decimal string.
+ */
+export function maxTotalClaimed(stored: string, settled: string | undefined): string {
+  return settled !== undefined && BigInt(settled) > BigInt(stored) ? settled : stored;
+}
+
+/**
+ * Keeps the larger of the stored and settled counter.
+ *
+ * `deposit` does not clear a pending withdrawal, and a settle response can carry the
+ * verify-time nonce. Callers pass counters `parseRefundSettlementSnapshot` already checked.
+ *
+ * @param stored - Counter already on the channel record.
+ * @param settled - Counter from the settle response, if present.
+ * @returns The larger counter.
+ */
+export function maxSafeCount(stored: number, settled: number | undefined): number {
+  return settled !== undefined && settled > stored ? settled : stored;
+}
+
+/**
  * Reads a canonical uint string when the field is present.
  *
  * @param extra - Channel snapshot fields from the settle response.

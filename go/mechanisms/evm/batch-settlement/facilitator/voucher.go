@@ -152,6 +152,10 @@ func verifyVoucherFields(
 			fmt.Sprintf("channel %s not found or fully drained (balance=0)", voucher.ChannelId))
 	}
 
+	if !isRefund && state.WithdrawRequestedAt != 0 {
+		return withdrawalPendingResponse(voucher.ChannelId, channelConfig.Payer, state), nil
+	}
+
 	// Refund vouchers are zero-charge and may equal totalClaimed; non-refund
 	// vouchers must advance claimable by at least the route price above totalClaimed,
 	// and always strictly above it (even when the price is zero).
@@ -175,4 +179,14 @@ func verifyVoucherFields(
 		Payer:   channelConfig.Payer,
 		Extra:   BuildVerifyExtra(voucher.ChannelId, state),
 	}, nil
+}
+
+func withdrawalPendingResponse(channelId, payer string, state *batchsettlement.ChannelState) *x402.VerifyResponse {
+	return &x402.VerifyResponse{
+		IsValid:        false,
+		InvalidReason:  ErrWithdrawalPending,
+		InvalidMessage: fmt.Sprintf("channel %s has a pending withdrawal (withdrawRequestedAt=%d)", channelId, state.WithdrawRequestedAt),
+		Payer:          payer,
+		Extra:          BuildVerifyExtra(channelId, state),
+	}
 }

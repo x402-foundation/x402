@@ -144,10 +144,16 @@ In delegated mode the facilitator authenticates the caller. On the open it
 resolves a caller identity and records it, keyed by `(network, channelId)`,
 before broadcast. A missing identity MUST be rejected with
 `invalid_batch_settlement_svm_delegated_unauthenticated`. The first writer
-wins. On `seal` and cooperative `refund` the same identity MUST be presented
-again; `closeAuthorization` is then omitted. The identity is not onchain. If
-the facilitator loses it, those closes fail closed and the client falls back
-to `request_close`. A facilitator that did not opt into delegated
+wins. On `/verify` (`deposit`, `voucher`, `authorization`, `refund`) and on
+`/settle` (top-up `deposit`, retried open `deposit`, `claim`, `seal`, and
+cooperative `refund`), the same caller identity MUST be presented again;
+`closeAuthorization` is omitted on delegated closes. A brand-new `deposit`
+on `/verify` does not require an existing binding yet, and a self-managed
+channel (`receiverAuthorizer` other than the facilitator's delegated key) is
+allowed without an existing binding, though any existing conflicting binding
+MUST still be rejected. The identity is not onchain. If the facilitator loses
+it, delegated operations fail closed and the client falls back to
+`request_close` for closes. A facilitator that did not opt into delegated
 authorization MUST reject a close that omits `closeAuthorization`.
 
 The facilitator MUST be able to read the binding from at least one of:
@@ -2084,8 +2090,10 @@ Standard x402 codes apply. The facilitator reports verification failures in
   in section 3 does not match `extra.receiverAuthorizer`.
 - `invalid_batch_settlement_svm_receiver_binding_unavailable` - the binding in
   section 3 is unavailable.
-- `invalid_batch_settlement_svm_delegated_unauthenticated` - a delegated open,
-  seal, or cooperative refund has no caller identity, or the identity does not
+- `invalid_batch_settlement_svm_delegated_unauthenticated` - a delegated
+  `/verify` (`deposit`, `voucher`, `authorization`, `refund`) or `/settle`
+  (`deposit` open/replay/top-up, `claim`, `seal`, or cooperative `refund`) has
+  no caller identity, has no required channel binding, or the identity does not
   match the one bound at open.
 - `invalid_batch_settlement_svm_close_authorization` - close authorization is
   missing, malformed, expired, signed by a key other than the channel's bound

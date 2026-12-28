@@ -306,15 +306,16 @@ func (s *BatchSvmScheme) createPaymentPayload(
 			return types.PaymentPayload{}, err
 		}
 		topUp, err := paymentchannels.BuildTopUpPaymentChannelTransaction(paymentchannels.BuildTopUpArgs{
-			Payer:              s.signer.Address(),
-			ChannelID:          channelID,
-			Mint:               mint,
-			TokenProgram:       tokenProgram,
-			FeePayer:           feePayer,
-			Amount:             topUpAmount,
-			Blockhash:          blockhash,
-			Memo:               terms.memo,
-			TransactionVersion: transactionVersion,
+			Payer:                         s.signer.Address(),
+			ChannelID:                     channelID,
+			Mint:                          mint,
+			TokenProgram:                  tokenProgram,
+			FeePayer:                      feePayer,
+			Amount:                        topUpAmount,
+			Blockhash:                     blockhash,
+			Memo:                          terms.memo,
+			TransactionVersion:            transactionVersion,
+			ComputeUnitPriceMicroLamports: s.config.ComputeUnitPriceMicroLamports,
 		})
 		if err != nil {
 			return types.PaymentPayload{}, err
@@ -414,23 +415,24 @@ func (s *BatchSvmScheme) createPaymentPayload(
 		return types.PaymentPayload{}, err
 	}
 	built, err := BuildDepositPayload(ctx, BuildDepositArgs{
-		Payer:                  s.signer,
-		Receiver:               requirements.PayTo,
-		ReceiverAuthorizer:     terms.receiverAuthorizer,
-		Mint:                   requirements.Asset,
-		FeePayer:               terms.feePayer,
-		TokenProgram:           terms.tokenProgram,
-		Blockhash:              blockhash,
-		OpenSlot:               openSlot,
-		DepositAmount:          deposit,
-		FirstCharge:            charge,
-		WithdrawDelay:          terms.withdrawDelay,
-		Memo:                   terms.memo,
-		Salt:                   &salt,
-		VoucherSigner:          terms.voucherSigner,
-		Operator:               operator,
-		AuthorizationExpiresAt: expires,
-		TransactionVersion:     transactionVersion,
+		Payer:                         s.signer,
+		Receiver:                      requirements.PayTo,
+		ReceiverAuthorizer:            terms.receiverAuthorizer,
+		Mint:                          requirements.Asset,
+		FeePayer:                      terms.feePayer,
+		TokenProgram:                  terms.tokenProgram,
+		Blockhash:                     blockhash,
+		OpenSlot:                      openSlot,
+		DepositAmount:                 deposit,
+		FirstCharge:                   charge,
+		WithdrawDelay:                 terms.withdrawDelay,
+		Memo:                          terms.memo,
+		Salt:                          &salt,
+		VoucherSigner:                 terms.voucherSigner,
+		Operator:                      operator,
+		AuthorizationExpiresAt:        expires,
+		TransactionVersion:            transactionVersion,
+		ComputeUnitPriceMicroLamports: s.config.ComputeUnitPriceMicroLamports,
 	})
 	if err != nil {
 		return types.PaymentPayload{}, err

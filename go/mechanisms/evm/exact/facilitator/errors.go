@@ -42,6 +42,8 @@ const (
 	ErrTransactionFailed     = "invalid_exact_evm_transaction_failed"
 	ErrTransferEventMismatch = "invalid_exact_evm_transfer_event_mismatch"
 	ErrSettlementPending     = evm.ErrSettlementPending
+	// The facilitator's native balance cannot pay the gas for the settlement transaction.
+	ErrFacilitatorInsufficientBalance = "invalid_exact_evm_facilitator_insufficient_balance"
 
 	// Smart wallet errors (shared by EIP-3009 and Permit2)
 	ErrUndeployedSmartWallet       = "invalid_exact_evm_payload_undeployed_smart_wallet"

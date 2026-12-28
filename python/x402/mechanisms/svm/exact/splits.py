@@ -32,7 +32,7 @@ from ..constants import (
 from ..utils import derive_ata
 
 U64_MAX = (1 << 64) - 1
-_CANONICAL_AMOUNT = re.compile(r"[1-9][0-9]*")
+CANONICAL_AMOUNT = re.compile(r"[1-9][0-9]*")
 IX_CREATE_IDEMPOTENT = 1
 
 TOKEN_PROGRAMS = frozenset({TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS})
@@ -85,7 +85,7 @@ def uses_split_terms(requirements: PaymentRequirements) -> bool:
 
 def _parse_amount(value: object, field_name: str) -> int:
     """Parse a canonical positive u64 decimal string."""
-    if not isinstance(value, str) or not _CANONICAL_AMOUNT.fullmatch(value):
+    if not isinstance(value, str) or not CANONICAL_AMOUNT.fullmatch(value):
         raise SplitsError(ERR_SPLITS_INVALID, f"{field_name} must be a positive integer string")
     amount = int(value)
     if amount > U64_MAX:

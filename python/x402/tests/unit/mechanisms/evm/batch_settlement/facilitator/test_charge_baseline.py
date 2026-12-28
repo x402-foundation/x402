@@ -11,6 +11,7 @@ try:
         ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED,
         ERR_DEPOSIT_PAYLOAD,
         ERR_VOUCHER_PAYLOAD,
+        ERR_WITHDRAWAL_PENDING,
     )
     from x402.mechanisms.evm.batch_settlement.facilitator import deposit as deposit_mod
     from x402.mechanisms.evm.batch_settlement.facilitator import voucher as voucher_mod
@@ -74,14 +75,14 @@ def voucher_env(monkeypatch):
         voucher_mod, "verify_batch_settlement_voucher_typed_data", lambda *a, **k: True
     )
 
-    def set_state(balance: int, total_claimed: int) -> None:
+    def set_state(balance: int, total_claimed: int, withdraw_requested_at: int = 0) -> None:
         monkeypatch.setattr(
             voucher_mod,
             "read_channel_state",
             lambda *a, **k: ChannelState(
                 balance=balance,
                 total_claimed=total_claimed,
-                withdraw_requested_at=0,
+                withdraw_requested_at=withdraw_requested_at,
                 refund_nonce=0,
             ),
         )
@@ -181,14 +182,14 @@ def deposit_env(monkeypatch):
     )
     monkeypatch.setattr(deposit_mod, "get_evm_chain_id", lambda *_: 8453)
 
-    def set_state(channel_balance: int, total_claimed: int) -> None:
+    def set_state(channel_balance: int, total_claimed: int, withdraw_requested_at: int = 0) -> None:
         monkeypatch.setattr(
             deposit_mod,
             "multicall",
             lambda *a, **k: [
                 _Result((channel_balance, total_claimed)),
                 _Result(10**9),
-                _Result((0, 0)),
+                _Result((channel_balance, withdraw_requested_at)),
                 _Result(0),
             ],
         )
@@ -237,3 +238,57 @@ class TestDepositAdvancesByPrice:
         )
         assert getattr(out, "is_valid", True) is False
         assert out.invalid_reason == ERR_DEPOSIT_PAYLOAD
+
+
+PENDING_WITHDRAW_AT = 1_700_000_000
+
+
+class TestPendingWithdrawal:
+    def test_voucher_is_rejected_with_channel_snapshot(self, voucher_env):
+        voucher_env(balance=10_000, total_claimed=500, withdraw_requested_at=PENDING_WITHDRAW_AT)
+        out = _verify_voucher(500 + PRICE)
+        assert out.is_valid is False
+        assert out.invalid_reason == ERR_WITHDRAWAL_PENDING
+        assert out.extra["withdrawRequestedAt"] == PENDING_WITHDRAW_AT
+        assert out.extra["balance"] == "10000"
+
+    def test_refund_is_still_verified(self, voucher_env):
+        voucher_env(balance=10_000, total_claimed=500, withdraw_requested_at=PENDING_WITHDRAW_AT)
+        out = _verify_voucher(500, payload_type="refund")
+        assert out.is_valid is True
+        assert out.extra["withdrawRequestedAt"] == PENDING_WITHDRAW_AT
+
+    def test_deposit_is_rejected_with_channel_snapshot(self, deposit_env):
+        deposit_env(channel_balance=500, total_claimed=0, withdraw_requested_at=PENDING_WITHDRAW_AT)
+        out = deposit_mod._verify_shared_deposit_state(
+            SimpleNamespace(),
+            _deposit_payload(PRICE),
+            _requirements(),
+        )
+        assert getattr(out, "is_valid", True) is False
+        assert out.invalid_reason == ERR_WITHDRAWAL_PENDING
+        assert out.extra["withdrawRequestedAt"] == PENDING_WITHDRAW_AT
+
+    def test_deposit_settle_fails_with_channel_state_before_broadcast(self, monkeypatch):
+        payload = _deposit_payload(PRICE)
+        rejected = voucher_mod.withdrawal_pending_response(
+            payload.voucher.channel_id,
+            payload.channel_config.payer,
+            ChannelState(balance=500, total_claimed=0, withdraw_requested_at=PENDING_WITHDRAW_AT),
+        )
+        monkeypatch.setattr(deposit_mod, "verify_deposit", lambda *a, **k: rejected)
+
+        def no_execution(*_a, **_k):
+            raise AssertionError("a rejected deposit must not be executed")
+
+        monkeypatch.setattr(deposit_mod, "_resolve_deposit_execution", no_execution)
+
+        out = deposit_mod.settle_deposit(
+            SimpleNamespace(),
+            SimpleNamespace(),
+            payload,
+            _requirements(),
+        )
+        assert out.success is False
+        assert out.error_reason == ERR_WITHDRAWAL_PENDING
+        assert out.extra == {"channelState": rejected.extra}

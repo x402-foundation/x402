@@ -29,7 +29,12 @@ export type {
 
 // Export multi-payee split helpers (scheme_exact_svm.md §5)
 export { getSplitCapabilities, parsePaymentLegs, SplitsError } from "./exact/splits";
-export type { ExactSvmSplit, PaymentLeg, SplitCapabilities } from "./exact/splits";
+export type {
+  ExactSvmSplit,
+  ExactSvmSplitConfig,
+  PaymentLeg,
+  SplitCapabilities,
+} from "./exact/splits";
 
 // Export signer utilities and types
 export { toClientSvmSigner, toFacilitatorSvmSigner } from "./signer";

@@ -52,6 +52,7 @@ const (
 	ErrMaxClaimableTooLow     = batchsettlement.ErrCumulativeBelowClaimed
 	ErrMaxClaimableExceedsBal = batchsettlement.ErrCumulativeExceedsBalance
 	ErrInsufficientBalance    = "invalid_batch_settlement_evm_insufficient_balance"
+	ErrWithdrawalPending      = batchsettlement.ErrWithdrawalPending
 
 	// Permit2 deposit authorization errors.
 	ErrPermit2AuthorizationRequired = "invalid_batch_settlement_evm_permit2_authorization_required"
@@ -138,8 +139,7 @@ const (
 	ErrRefundAmountInvalid           = batchsettlement.ErrRefundAmountInvalid
 	ErrMissingChannel                = batchsettlement.ErrMissingChannel
 	ErrChargeExceedsSignedCumulative = batchsettlement.ErrChargeExceedsSignedCumulative
-	// ErrDelegatedSettleUnauthenticated rejects a delegated managed deposit
-	// whose caller identity cannot be resolved or conflicts with the durable
-	// channel binding. Returned before anything is submitted onchain.
+	// ErrDelegatedSettleUnauthenticated rejects a delegated verify or settle whose caller
+	// identity is missing, unbound when required, or different from the channel binding.
 	ErrDelegatedSettleUnauthenticated = "invalid_batch_settlement_evm_delegated_settle_unauthenticated"
 )

@@ -30,6 +30,8 @@ def register_exact_svm_client(
     networks: str | list[str] | None = None,
     policies: list | None = None,
     rpc_url: str | None = None,
+    transaction_versions: Sequence[int] | None = None,
+    compute_unit_price_micro_lamports: int | None = None,
 ) -> ClientT:
     """Register SVM exact payment schemes to x402Client.
 
@@ -43,6 +45,14 @@ def register_exact_svm_client(
         networks: Optional specific network(s) (default: wildcard).
         policies: Optional payment policies.
         rpc_url: Optional custom RPC URL.
+        transaction_versions: Transaction message versions these clients
+            build (``0`` and/or ``1``), applied to both the V2 and V1
+            schemes. Defaults to both.
+        compute_unit_price_micro_lamports: Compute-unit price, in
+            microlamports, of the payments these clients build, applied to
+            both the V2 and V1 schemes. ``None`` uses 1. ``0`` pays no
+            priority fee. Version 0 payments still include
+            ``SetComputeUnitPrice(0)``.
 
     Returns:
         Client for chaining.
@@ -50,7 +60,12 @@ def register_exact_svm_client(
     from .client import ExactSvmScheme as ExactSvmClientScheme
     from .v1.client import ExactSvmSchemeV1 as ExactSvmClientSchemeV1
 
-    scheme = ExactSvmClientScheme(signer, rpc_url)
+    scheme = ExactSvmClientScheme(
+        signer,
+        rpc_url,
+        transaction_versions=transaction_versions,
+        compute_unit_price_micro_lamports=compute_unit_price_micro_lamports,
+    )
 
     if networks:
         if isinstance(networks, str):
@@ -71,7 +86,12 @@ def register_exact_svm_client(
             )
         ]
 
-    v1_scheme = ExactSvmClientSchemeV1(signer, rpc_url)
+    v1_scheme = ExactSvmClientSchemeV1(
+        signer,
+        rpc_url,
+        transaction_versions=transaction_versions,
+        compute_unit_price_micro_lamports=compute_unit_price_micro_lamports,
+    )
     for network in v1_networks:
         client.register_v1(network, v1_scheme)
 

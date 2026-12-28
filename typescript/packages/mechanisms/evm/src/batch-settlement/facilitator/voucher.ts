@@ -104,6 +104,10 @@ export async function verifyVoucher(
     return { isValid: false, invalidReason: Errors.ErrChannelNotFound, payer: channelConfig.payer };
   }
 
+  if (!isRefund && state.withdrawRequestedAt !== 0) {
+    return withdrawalPendingResponse(channelId, channelConfig.payer, state);
+  }
+
   if (maxClaimableAmount > state.balance) {
     return {
       isValid: false,
@@ -128,6 +132,28 @@ export async function verifyVoucher(
   return {
     isValid: true,
     payer: channelConfig.payer,
+    extra: toChannelStateExtra(channelId, state),
+  };
+}
+
+/**
+ * Builds the rejection for a voucher or deposit against a channel with a pending withdrawal.
+ *
+ * @param channelId - The `bytes32` channel id.
+ * @param payer - Channel payer.
+ * @param state - Onchain channel state with a non-zero `withdrawRequestedAt`.
+ * @returns An invalid {@link VerifyResponse} carrying the channel snapshot in `extra`.
+ */
+export function withdrawalPendingResponse(
+  channelId: `0x${string}`,
+  payer: `0x${string}`,
+  state: ChannelState,
+): VerifyResponse {
+  return {
+    isValid: false,
+    invalidReason: Errors.ErrWithdrawalPending,
+    invalidMessage: `channel ${channelId} has a pending withdrawal (withdrawRequestedAt=${state.withdrawRequestedAt})`,
+    payer,
     extra: toChannelStateExtra(channelId, state),
   };
 }

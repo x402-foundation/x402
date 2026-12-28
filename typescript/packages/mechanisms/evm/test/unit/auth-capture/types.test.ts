@@ -41,8 +41,8 @@ describe("type guards", () => {
   const validPermit2 = {
     permit2Authorization: {
       from: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      permitted: { token: "0xeeee", amount: "1000000" },
-      spender: "0xdddd",
+      permitted: { token: "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", amount: "1000000" },
+      spender: "0xdddddddddddddddddddddddddddddddddddddddd",
       nonce: "12345",
       deadline: String(FUTURE),
     },

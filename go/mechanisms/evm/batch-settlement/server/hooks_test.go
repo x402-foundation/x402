@@ -17,6 +17,7 @@ import (
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
 	bsclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/client"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/facilitator"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/storage"
 	evmsigners "github.com/x402-foundation/x402/go/v2/signers/evm"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
@@ -958,6 +959,299 @@ func TestAfterVerifyHook_RefundReturnsSkipHandler(t *testing.T) {
 	}
 }
 
+const pendingWithdrawAt = 1700000000
+
+func withdrawalPendingExtra() map[string]interface{} {
+	return map[string]interface{}{
+		"balance": "900", "totalClaimed": "100", "withdrawRequestedAt": pendingWithdrawAt, "refundNonce": "0",
+	}
+}
+
+func TestAfterVerifyHook_WithdrawalPendingMirrorsAndReleases(t *testing.T) {
+	signedVoucher := func(t *testing.T) (string, map[string]interface{}) {
+		fx := newSignedVoucherFixture(t)
+		return fx.channelId, fx.payload(t, "110")
+	}
+	deposit := func(t *testing.T) (string, map[string]interface{}) {
+		id := testChannelId(t)
+		return id, depositPayloadFor(id, "110", "0xsig")
+	}
+	cases := map[string]struct {
+		payload   func(t *testing.T) (string, map[string]interface{})
+		result    *x402.VerifyResponse
+		wantAbort bool
+	}{
+		"voucher rejected by facilitator": {
+			payload: signedVoucher,
+			result:  &x402.VerifyResponse{IsValid: false, InvalidReason: batchsettlement.ErrWithdrawalPending, Extra: withdrawalPendingExtra()},
+		},
+		"voucher admitted by facilitator": {
+			payload:   signedVoucher,
+			result:    &x402.VerifyResponse{IsValid: true, Payer: "0xpayer", Extra: withdrawalPendingExtra()},
+			wantAbort: true,
+		},
+		"deposit admitted by facilitator": {
+			payload:   deposit,
+			result:    &x402.VerifyResponse{IsValid: true, Payer: "0xpayer", Extra: withdrawalPendingExtra()},
+			wantAbort: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+			id, raw := tc.payload(t)
+			seedSession(t, s, id, sampleSession(id, "100"))
+			stub := &stubPayload{data: raw}
+			if res := runBeforeVerify(t, s, stub); res != nil {
+				t.Fatalf("BeforeVerify: %+v", res)
+			}
+			res := runAfterVerify(t, s, stub, tc.result)
+			if tc.wantAbort != (res != nil && res.Abort && res.Reason == batchsettlement.ErrWithdrawalPending) {
+				t.Fatalf("got %+v", res)
+			}
+			got, _ := s.GetSession(id)
+			if got == nil || got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "100" {
+				t.Fatalf("expected only withdrawRequestedAt mirrored, got %+v", got)
+			}
+			if lockHeld(t, s, id, "") {
+				t.Fatal("admission lock must be released")
+			}
+		})
+	}
+}
+
+func TestOnSettleFailureHook_MirrorsPendingWithdrawalOnFailedDeposit(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	seedSession(t, s, id, sampleSession(id, "100"))
+	stub := &stubPayload{data: depositPayloadFor(id, "110", "0xsig")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+	_, err := s.OnSettleFailureHook()(x402.SettleFailureContext{
+		SettleContext: x402.SettleContext{
+			Ctx:          context.Background(),
+			Payload:      stub,
+			Requirements: batchedReqs(),
+		},
+		Error: x402.NewSettleError(batchsettlement.ErrWithdrawalPending, "0xpayer", x402.Network(batchedReqs().GetNetwork()), "", "pending"),
+		Result: &x402.SettleResponse{
+			Success:     false,
+			ErrorReason: batchsettlement.ErrWithdrawalPending,
+			Extra:       map[string]interface{}{"channelState": withdrawalPendingExtra()},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OnSettleFailure: %v", err)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.WithdrawRequestedAt != pendingWithdrawAt || got.ChargedCumulativeAmount != "100" {
+		t.Fatalf("expected withdrawRequestedAt mirrored, got %+v", got)
+	}
+	if s.ReadRequestContext(stub) != nil {
+		t.Fatal("expected request context cleared on settle failure")
+	}
+}
+
+func TestOnSettleFailureHook_MirrorsPendingWithdrawalFromSettleError(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	seedSession(t, s, id, sampleSession(id, "100"))
+	stub := &stubPayload{data: depositPayloadFor(id, "110", "0xsig")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+	settleErr := x402.NewSettleError(batchsettlement.ErrWithdrawalPending, "0xpayer", x402.Network(batchedReqs().GetNetwork()), "", "pending")
+	settleErr.Extra = map[string]interface{}{"channelState": withdrawalPendingExtra()}
+	_, err := s.OnSettleFailureHook()(x402.SettleFailureContext{
+		SettleContext: x402.SettleContext{
+			Ctx:          context.Background(),
+			Payload:      stub,
+			Requirements: batchedReqs(),
+		},
+		Error: settleErr,
+	})
+	if err != nil {
+		t.Fatalf("OnSettleFailure: %v", err)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.WithdrawRequestedAt != pendingWithdrawAt || got.OnchainSyncedAt == 0 {
+		t.Fatalf("expected withdrawRequestedAt mirrored with OnchainSyncedAt, got %+v", got)
+	}
+	if s.ReadRequestContext(stub) != nil {
+		t.Fatal("expected request context cleared on settle failure")
+	}
+}
+
+func TestBeforeSettle_FreshVerifyClearsFinalizedWithdrawalAndStaleDoesNot(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	id := fx.channelId
+	sess := sampleSession(id, "100")
+	sess.WithdrawRequestedAt = pendingWithdrawAt
+	sess.OnchainSyncedAt = time.Now().UnixMilli() - 10_000
+	seedSession(t, s, id, sess)
+
+	// Fresh remote verify after finalizeWithdraw returns withdrawRequestedAt=0.
+	stub := &stubPayload{data: fx.payload(t, "110")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{Ctx: context.Background(), Payload: stub, Requirements: batchedReqs()},
+		Result: &x402.VerifyResponse{
+			IsValid: true,
+			Payer:   "0xpayer",
+			Extra: map[string]interface{}{
+				"channelId":           id,
+				"balance":             "5000",
+				"totalClaimed":        "100",
+				"withdrawRequestedAt": 0,
+				"refundNonce":         "0",
+			},
+		},
+	}); err != nil || (res != nil && res.Abort) {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+	if res, err := s.BeforeSettleHook()(x402.SettleContext{
+		Ctx: context.Background(), Payload: stub, Requirements: batchedReqs(),
+	}); err != nil || (res != nil && res.Abort) {
+		t.Fatalf("BeforeSettle: res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.WithdrawRequestedAt != 0 {
+		t.Fatalf("expected withdrawRequestedAt cleared to 0, got %+v", got)
+	}
+
+	// Expire cache so the next verify goes remote, then mirror a new pending withdrawal
+	// while it is in flight and ensure the stale verify snapshot does not clear it.
+	_, _ = s.GetStorage().UpdateChannel(context.Background(), id, func(current *ChannelSession) *ChannelSession {
+		next := current.Clone()
+		next.OnchainSyncedAt = 1
+		return next
+	})
+	stub2 := &stubPayload{data: fx.payload(t, "120")}
+	if res := runBeforeVerify(t, s, stub2); res != nil {
+		t.Fatalf("BeforeVerify2: %+v", res)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := storage.RaiseWithdrawRequestedAt(context.Background(), s.GetStorage(), id, pendingWithdrawAt+10); err != nil {
+		t.Fatalf("RaiseWithdrawRequestedAt: %v", err)
+	}
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{Ctx: context.Background(), Payload: stub2, Requirements: batchedReqs()},
+		Result: &x402.VerifyResponse{
+			IsValid: true,
+			Payer:   "0xpayer",
+			Extra: map[string]interface{}{
+				"channelId":           id,
+				"balance":             "5000",
+				"totalClaimed":        "100",
+				"withdrawRequestedAt": 0,
+				"refundNonce":         "0",
+			},
+		},
+	}); err != nil || (res != nil && res.Abort) {
+		t.Fatalf("AfterVerify2: res=%+v err=%v", res, err)
+	}
+	if res, err := s.BeforeSettleHook()(x402.SettleContext{
+		Ctx: context.Background(), Payload: stub2, Requirements: batchedReqs(),
+	}); err != nil || (res != nil && res.Abort) {
+		t.Fatalf("BeforeSettle2: res=%+v err=%v", res, err)
+	}
+	got2, _ := s.GetSession(id)
+	if got2 == nil || got2.WithdrawRequestedAt != pendingWithdrawAt+10 {
+		t.Fatalf("expected stale verify not to clear mirrored withdrawRequestedAt, got %+v", got2)
+	}
+}
+
+func TestBeforeSettle_ConcurrentResyncDuringVerifyNotClobbered(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	id := fx.channelId
+	seedSession(t, s, id, sampleSession(id, "100"))
+	stub := &stubPayload{data: fx.payload(t, "110")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+
+	// Simulate a concurrent syncUnclaimableChannel (e.g. after finalizeWithdraw,
+	// refundNonce unchanged) landing while remote /verify is in flight.
+	time.Sleep(2 * time.Millisecond)
+	resyncedAt := time.Now().UnixMilli()
+	_, err := s.GetStorage().UpdateChannel(context.Background(), id, func(current *ChannelSession) *ChannelSession {
+		next := current.Clone()
+		next.Balance = "100"
+		next.OnchainSyncedAt = resyncedAt
+		return next
+	})
+	if err != nil {
+		t.Fatalf("UpdateChannel: %v", err)
+	}
+
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{
+			Ctx:          context.Background(),
+			Payload:      stub,
+			Requirements: batchedReqs(),
+		},
+		Result: &x402.VerifyResponse{
+			IsValid: true,
+			Payer:   "0xpayer",
+			Extra: map[string]interface{}{
+				"channelId":           id,
+				"balance":             "1000",
+				"totalClaimed":        "0",
+				"withdrawRequestedAt": 0,
+				"refundNonce":         "0",
+			},
+		},
+	}); err != nil || (res != nil && res.Abort) {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+
+	res, err := s.BeforeSettleHook()(x402.SettleContext{
+		Ctx:          context.Background(),
+		Payload:      stub,
+		Requirements: batchedReqs(),
+	})
+	if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrCumulativeExceedsBalance {
+		t.Fatalf("BeforeSettle: res=%+v err=%v, want abort %s", res, err, batchsettlement.ErrCumulativeExceedsBalance)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.Balance != "100" || got.ChargedCumulativeAmount != "100" {
+		t.Fatalf("stored session clobbered by stale verify snapshot: %+v", got)
+	}
+}
+
+func TestEvaluateVoucherAgainstCachedState_DisablesCacheWhenTtlNonPositive(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	s.onchainStateTtlMs = 0
+	fx := newSignedVoucherFixture(t)
+	now := int64(1_700_000_000_000)
+	session := sampleSession(fx.channelId, "100")
+	session.OnchainSyncedAt = now
+	if got := s.evaluateVoucherAgainstCachedState(batchedReqs(), fx.payload(t, "110"), session, now); got != nil {
+		t.Fatalf("expected nil (fall back to facilitator) when onchainStateTtlMs == 0, got %+v", got)
+	}
+}
+
+func TestAfterVerifyHook_RefundAllowedWithPendingWithdrawal(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	stub := &stubPayload{data: refundPayload(id, "100", "0xsig")}
+	if res := runBeforeVerify(t, s, stub); res != nil {
+		t.Fatalf("BeforeVerify: %+v", res)
+	}
+	res := runAfterVerify(t, s, stub, &x402.VerifyResponse{IsValid: true, Payer: "0xpayer", Extra: withdrawalPendingExtra()})
+	if res == nil || res.Abort || !res.SkipHandler {
+		t.Fatalf("got %+v", res)
+	}
+	if rc := s.ReadRequestContext(stub); rc == nil || rc.ChannelSnapshot == nil || rc.ChannelSnapshot.WithdrawRequestedAt != pendingWithdrawAt {
+		t.Fatalf("snapshot = %+v", rc)
+	}
+}
+
 func TestOnVerifyFailureHook_ClearsPendingRequest(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	id := testChannelId(t)
@@ -1095,7 +1389,7 @@ func TestBeforeSettleHook_DepositPassThrough(t *testing.T) {
 	}
 }
 
-func TestBeforeSettleHook_VoucherWithoutSessionAborts(t *testing.T) {
+func TestBeforeSettleHook_MissingSessionWithoutVerifyContextAbortsBusy(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	id := testChannelId(t)
 	res, err := s.BeforeSettleHook()(x402.SettleContext{
@@ -1105,7 +1399,7 @@ func TestBeforeSettleHook_VoucherWithoutSessionAborts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrMissingChannel {
+	if res == nil || !res.Abort || res.Reason != batchsettlement.ErrChannelBusy {
 		t.Fatalf("got %+v", res)
 	}
 }
@@ -1140,8 +1434,109 @@ func TestBeforeSettleHook_VoucherSkipsAndUpdates(t *testing.T) {
 	}
 }
 
+func TestBeforeSettleHook_RepeatedSettleDoesNotChargeTwice(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	sess := sampleSession(fx.channelId, "0")
+	sess.Balance = "100000"
+	seedSession(t, s, fx.channelId, sess)
+	stub := &stubPayload{data: fx.payload(t, "10000")}
+	verifyReqs := batchedReqs()
+	verifyReqs.amount = "10000"
+	if res, err := s.BeforeVerifyHook()(x402.VerifyContext{Payload: stub, Requirements: verifyReqs}); err != nil || res != nil {
+		t.Fatalf("BeforeVerify: res=%+v err=%v", res, err)
+	}
+	verified := validVerifyResult()
+	verified.Extra["balance"] = "100000"
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{Payload: stub, Requirements: verifyReqs},
+		Result:        verified,
+	}); err != nil || res != nil {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+
+	settleReqs := batchedReqs()
+	settleReqs.amount = "700"
+	res, err := s.BeforeSettleHook()(x402.SettleContext{Payload: stub, Requirements: settleReqs})
+	if err != nil || res == nil || !res.Skip {
+		t.Fatalf("first settle: res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(fx.channelId)
+	if got == nil || got.ChargedCumulativeAmount != "700" {
+		t.Fatalf("charged = %+v", got)
+	}
+
+	// A repeated settle of the same payload must not charge a second time.
+	repeat, err := s.BeforeSettleHook()(x402.SettleContext{Payload: stub, Requirements: settleReqs})
+	if err != nil || repeat == nil || !repeat.Abort || repeat.Reason != batchsettlement.ErrChannelBusy {
+		t.Fatalf("repeat: res=%+v err=%v", repeat, err)
+	}
+	after, _ := s.GetSession(fx.channelId)
+	if after == nil || after.ChargedCumulativeAmount != "700" {
+		t.Fatalf("charged after repeat = %+v", after)
+	}
+}
+
+func TestBeforeSettleHook_AbortsWithoutVerifyContext(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id := testChannelId(t)
+	sess := sampleSession(id, "0")
+	seedSession(t, s, id, sess)
+	res, err := s.BeforeSettleHook()(x402.SettleContext{
+		Payload:      &stubPayload{data: voucherPayload(id, "100", "0xsig")},
+		Requirements: batchedReqs(),
+	})
+	if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrChannelBusy {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(id)
+	if got == nil || got.ChargedCumulativeAmount != "0" {
+		t.Fatalf("charged = %+v", got)
+	}
+}
+
+func TestBeforeSettleHook_AbortsWhenChargedWatermarkChangedSinceVerify(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	fx := newSignedVoucherFixture(t)
+	sess := sampleSession(fx.channelId, "0")
+	sess.Balance = "10000"
+	seedSession(t, s, fx.channelId, sess)
+	stub := &stubPayload{data: fx.payload(t, "1000")}
+	verifyReqs := batchedReqs()
+	verifyReqs.amount = "1000"
+	if res, err := s.BeforeVerifyHook()(x402.VerifyContext{Payload: stub, Requirements: verifyReqs}); err != nil || res != nil {
+		t.Fatalf("BeforeVerify: res=%+v err=%v", res, err)
+	}
+	verified := validVerifyResult()
+	verified.Extra["balance"] = "10000"
+	if res, err := s.AfterVerifyHook()(x402.VerifyResultContext{
+		VerifyContext: x402.VerifyContext{Payload: stub, Requirements: verifyReqs},
+		Result:        verified,
+	}); err != nil || res != nil {
+		t.Fatalf("AfterVerify: res=%+v err=%v", res, err)
+	}
+
+	cur, _ := s.GetSession(fx.channelId)
+	if cur == nil {
+		t.Fatal("expected session after verify")
+	}
+	cur.ChargedCumulativeAmount = "500"
+	seedSession(t, s, fx.channelId, cur)
+
+	settleReqs := batchedReqs()
+	settleReqs.amount = "100"
+	res, err := s.BeforeSettleHook()(x402.SettleContext{Payload: stub, Requirements: settleReqs})
+	if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrCumulativeAmountMismatch {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	got, _ := s.GetSession(fx.channelId)
+	if got == nil || got.ChargedCumulativeAmount != "500" {
+		t.Fatalf("charged = %+v", got)
+	}
+}
+
 func TestBeforeSettleHook_VoucherExceedsSignedCapAborts(t *testing.T) {
-	// Simulate chargedCumulativeAmount changing after reservation.
+	// Settle amount exceeds the signed cap while the verified watermark still matches.
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	fx := newSignedVoucherFixture(t)
 	seedSession(t, s, fx.channelId, sampleSession(fx.channelId, "10"))
@@ -1152,15 +1547,11 @@ func TestBeforeSettleHook_VoucherExceedsSignedCapAborts(t *testing.T) {
 	if res := runAfterVerify(t, s, stub, validVerifyResult()); res != nil {
 		t.Fatalf("AfterVerify: %+v", res)
 	}
-	cur, _ := s.GetSession(fx.channelId)
-	if cur == nil {
-		t.Fatal("expected session after store")
-	}
-	cur.ChargedCumulativeAmount = "15"
-	seedSession(t, s, fx.channelId, cur)
+	settleReqs := batchedReqs()
+	settleReqs.amount = "11"
 	res, err := s.BeforeSettleHook()(x402.SettleContext{
 		Payload:      stub,
-		Requirements: batchedReqs(),
+		Requirements: settleReqs,
 	})
 	if err != nil {
 		t.Fatalf("err: %v", err)
@@ -1859,43 +2250,80 @@ func TestAfterSettleHook_RefundClearsWithdrawRequestedAt(t *testing.T) {
 	}
 }
 
-func TestAfterSettleHook_DepositKeepsWithdrawRequestedAt(t *testing.T) {
-	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+func TestAfterSettleHook_DepositClearsFinalizedWithdrawalUnlessStale(t *testing.T) {
 	id, _ := batchsettlement.ComputeChannelId(testConfig(), "eip155:8453")
-	sess := sampleSession(id, "100")
-	sess.ChannelConfig = testConfig()
-	sess.WithdrawRequestedAt = 77
-	sess.RefundNonce = 4
-	seedSession(t, s, id, sess)
-	reserveDepositPending(t, s, id, "p-deposit")
-	stub := &stubPayload{data: depositPayloadFor(id, "100", "0xsig")}
-	s.MergeRequestContext(stub, BatchSettlementRequestContext{
-		ChannelId:            id,
-		PendingId:            "p-deposit",
-		ReservationCommitted: reservationFlag(true),
-	})
-	err := s.AfterSettleHook()(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{
-			Payload:      stub,
-			Requirements: batchedReqs(),
+	cases := []struct {
+		name            string
+		storedSyncedAt  int64
+		verifyStartedAt int64
+		reportNonce     string
+		wantWithdraw    int
+	}{
+		{
+			name:            "fresh post-deposit read clears withdrawRequestedAt",
+			storedSyncedAt:  1000,
+			verifyStartedAt: 2000,
+			reportNonce:     "4",
+			wantWithdraw:    0,
 		},
-		Result: &x402.SettleResponse{
-			Success: true,
-			Extra: map[string]interface{}{
-				"channelState": map[string]interface{}{
-					"channelId":           id,
-					"balance":             "2500",
-					"withdrawRequestedAt": 0,
-				},
-			},
+		{
+			name:            "stale refundNonce keeps withdrawRequestedAt",
+			storedSyncedAt:  1000,
+			verifyStartedAt: 2000,
+			reportNonce:     "1",
+			wantWithdraw:    77,
 		},
-	})
-	if err != nil {
-		t.Fatalf("err: %v", err)
+		{
+			name:            "stale verifyStartedAt keeps withdrawRequestedAt",
+			storedSyncedAt:  2000,
+			verifyStartedAt: 1000,
+			reportNonce:     "4",
+			wantWithdraw:    77,
+		},
 	}
-	got, _ := s.GetSession(id)
-	if got == nil || got.WithdrawRequestedAt != 77 || got.Balance != "2500" || got.RefundNonce != 4 {
-		t.Fatalf("session = %+v", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+			sess := sampleSession(id, "100")
+			sess.ChannelConfig = testConfig()
+			sess.WithdrawRequestedAt = 77
+			sess.RefundNonce = 4
+			sess.OnchainSyncedAt = tc.storedSyncedAt
+			seedSession(t, s, id, sess)
+			reserveDepositPending(t, s, id, "p-deposit")
+			stub := &stubPayload{data: depositPayloadFor(id, "100", "0xsig")}
+			s.MergeRequestContext(stub, BatchSettlementRequestContext{
+				ChannelId:            id,
+				PendingId:            "p-deposit",
+				ReservationCommitted: reservationFlag(true),
+				VerifyStartedAt:      tc.verifyStartedAt,
+			})
+			err := s.AfterSettleHook()(x402.SettleResultContext{
+				SettleContext: x402.SettleContext{
+					Payload:      stub,
+					Requirements: batchedReqs(),
+				},
+				Result: &x402.SettleResponse{
+					Success: true,
+					Extra: map[string]interface{}{
+						"channelState": map[string]interface{}{
+							"channelId":           id,
+							"balance":             "2500",
+							"totalClaimed":        "100",
+							"withdrawRequestedAt": 0,
+							"refundNonce":         tc.reportNonce,
+						},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("err: %v", err)
+			}
+			got, _ := s.GetSession(id)
+			if got == nil || got.WithdrawRequestedAt != tc.wantWithdraw || got.Balance != "2500" || got.RefundNonce != 4 {
+				t.Fatalf("session = %+v, want withdrawRequestedAt=%d", got, tc.wantWithdraw)
+			}
+		})
 	}
 }
 

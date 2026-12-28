@@ -22,7 +22,7 @@ from ....evm.signer import ClientEvmSigner, ClientEvmSignerWithReadContract
 from ..abi import BATCH_SETTLEMENT_ABI
 from ..constants import BATCH_SETTLEMENT_ADDRESS, MIN_WITHDRAW_DELAY
 from ..types import ChannelConfig
-from ..utils import compute_channel_id
+from ..utils import compute_channel_id, pack_refund_authorizer_salt
 from .storage import BatchSettlementClientContext, ClientChannelStorage
 
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -69,11 +69,25 @@ def build_channel_config(
     deps: BatchSettlementClientDeps,
     requirements: PaymentRequirements,
 ) -> ChannelConfig:
-    """Build the immutable `ChannelConfig` from deps + payment requirements."""
+    """Build the immutable `ChannelConfig` from deps + payment requirements.
+
+    When `extra.voucherManager` is `"facilitator"` and a non-zero `extra.refundAuthorizer`
+    is present, the channel salt is `bytes12(entropy) || bytes20(refundAuthorizer)` so
+    recovery and refunds recompute the same `channelId`. Self-managed channels never pack.
+    """
     extra = requirements.extra or {}
     receiver_authorizer = extra.get("receiverAuthorizer")
     if not receiver_authorizer or to_checksum_address(receiver_authorizer) == ZERO_ADDRESS:
         raise ValueError("Payment requirements must include a non-zero extra.receiverAuthorizer")
+
+    refund_authorizer = extra.get("refundAuthorizer")
+    salt = (
+        pack_refund_authorizer_salt(deps.salt, refund_authorizer)
+        if extra.get("voucherManager") == "facilitator"
+        and isinstance(refund_authorizer, str)
+        and to_checksum_address(refund_authorizer) != ZERO_ADDRESS
+        else deps.salt
+    )
 
     if deps.payer_authorizer is not None:
         payer_authorizer = deps.payer_authorizer
@@ -93,7 +107,7 @@ def build_channel_config(
         receiver_authorizer=to_checksum_address(receiver_authorizer),
         token=to_checksum_address(requirements.asset),
         withdraw_delay=int(withdraw_delay),
-        salt=deps.salt,
+        salt=salt,
     )
 
 

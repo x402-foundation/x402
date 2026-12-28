@@ -52,6 +52,15 @@ The base64 header decodes to:
 }
 ```
 
+### Header Size
+
+Servers should keep the encoded `PAYMENT-REQUIRED` header at or under 8,190 bytes. Two different limits apply, and past either one common HTTP clients fail before the application can read the 402:
+
+- **One header value:** Python aiohttp rejects a single header value over 8,190 bytes.
+- **All response headers together:** Node.js `fetch` (undici) fails with `UND_ERR_HEADERS_OVERFLOW` once the names and values of all response headers reach 16 KB (16,384 bytes) in total. `Cache-Control`, CORS headers and cookies count as well, so a `PAYMENT-REQUIRED` header under 8,190 bytes does not by itself keep a response under this limit.
+
+Extensions count toward both limits. Keep extension examples short: for Bazaar, one representative item, not a full response.
+
 ## Payment Payload Transmission
 
 Clients send payment data using the `PAYMENT-SIGNATURE` HTTP header.

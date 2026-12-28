@@ -52,6 +52,7 @@ func TestExportedErrorReasonsAreStable(t *testing.T) {
 		"ErrMaxClaimableTooLow":      ErrMaxClaimableTooLow,
 		"ErrMaxClaimableExceedsBal":  ErrMaxClaimableExceedsBal,
 		"ErrInsufficientBalance":     ErrInsufficientBalance,
+		"ErrWithdrawalPending":       ErrWithdrawalPending,
 
 		// Channel state errors
 		"ErrChannelStateReadFailed": ErrChannelStateReadFailed,
@@ -143,7 +144,7 @@ func TestNoLegacyBatchSettlementEvmPrefix(t *testing.T) {
 		ErrValidBeforeExpired, ErrValidAfterInFuture, ErrErc3009SignatureInvalid,
 		ErrErc3009AuthorizationRequired, ErrMissingEip712Domain,
 		ErrVoucherSignatureInvalid, ErrMaxClaimableTooLow, ErrMaxClaimableExceedsBal,
-		ErrInsufficientBalance,
+		ErrInsufficientBalance, ErrWithdrawalPending,
 		ErrChannelStateReadFailed, ErrChannelNotFound, ErrRpcReadFailed,
 		ErrDepositTransactionFailed, ErrClaimTransactionFailed,
 		ErrSettleTransactionFailed, ErrRefundTransactionFailed,

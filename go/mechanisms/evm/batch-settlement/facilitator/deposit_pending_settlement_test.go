@@ -27,7 +27,7 @@ import (
 func pendingDepositPayload(t *testing.T) (string, *batchsettlement.BatchSettlementDepositPayload, types.PaymentRequirements) {
 	t.Helper()
 	payload, reqs := signedErc3009Deposit(t, testNetwork, "100", "100")
-	return payload.Deposit.Authorization.Erc3009Authorization.Signature, payload, reqs
+	return depositSettlementCacheKey(payload, batchsettlement.AssetTransferMethodEip3009, testNetwork), payload, reqs
 }
 
 func depositChannelStateReader(t *testing.T) func(functionName string, _ ...interface{}) (interface{}, error) {
@@ -658,5 +658,87 @@ func TestSettleDeposit_InvalidVerifyDoesNotBindOrBroadcast(t *testing.T) {
 	requireDelegatedBinding(t, auth, payload.Voucher.ChannelId, "")
 	if len(auth.boundTokens) != 0 {
 		t.Fatalf("invalid deposit must not bind, got %v", auth.boundTokens)
+	}
+}
+
+func TestSettleDeposit_PendingReconcileRejectsWrongDelegatedCaller(t *testing.T) {
+	sig, payload, reqs := pendingDepositPayload(t)
+	auth := newSpyDelegatedAuth()
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: payload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending := newRecordingPendingStore()
+	txHash := "0x" + strings.Repeat("ef", 32)
+	if err := pending.Set(context.Background(), sig, txHash); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls := 0
+	signer := delegatedDepositSigner(t,
+		func(string, ...interface{}) (string, error) { return txHash, nil },
+		func(string) (*evm.TransactionReceipt, error) {
+			waitCalls++
+			return nil, errors.New("should not reconcile for wrong caller")
+		},
+	)
+	wrongCaller := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
+	_, _, err := SettleDeposit(context.Background(), signer, payload, reqs, nil, nil, nil, nil, pending, wrongCaller)
+	requireSettleErrorReason(t, err, ErrDelegatedSettleUnauthenticated)
+	if waitCalls != 0 {
+		t.Fatalf("wrong caller reconciled pending tx: waitCalls=%d", waitCalls)
+	}
+	gotHash, hit, _ := pending.Get(context.Background(), sig)
+	if !hit || gotHash != txHash {
+		t.Fatalf("wrong caller must not delete pending entry, got hit=%v hash=%q", hit, gotHash)
+	}
+}
+
+func TestSettleDeposit_PendingReconcileCrossChannelSignatureDoesNotEvict(t *testing.T) {
+	ownerKey, ownerPayload, reqs := pendingDepositPayload(t)
+	auth := newSpyDelegatedAuth()
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: ownerPayload.Voucher.ChannelId, Network: testNetwork, CallerIdentity: "project-a", OpenToken: "open-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// project-b owns a different channel and submits a payload carrying project-a's ERC-3009 signature
+	// paired with its own channelId.
+	otherPayload := *ownerPayload
+	otherCfg := ownerPayload.ChannelConfig
+	otherCfg.Salt = "0x" + strings.Repeat("77", 32)
+	otherChan := mustChannelId(t, otherCfg)
+	otherPayload.ChannelConfig = otherCfg
+	otherPayload.Voucher.ChannelId = otherChan
+	if _, err := auth.InMemoryDelegatedAuthStore.Bind(context.Background(), storage.DelegatedAuthBinding{
+		ChannelId: otherChan, Network: testNetwork, CallerIdentity: "project-b", OpenToken: "open-b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pending := newRecordingPendingStore()
+	txHash := "0x" + strings.Repeat("ef", 32)
+	if err := pending.Set(context.Background(), ownerKey, txHash); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls := 0
+	signer := delegatedDepositSigner(t,
+		func(string, ...interface{}) (string, error) { return txHash, nil },
+		func(string) (*evm.TransactionReceipt, error) {
+			waitCalls++
+			return nil, errors.New("should not reconcile project-a's pending tx")
+		},
+	)
+	otherBinding := &DelegatedDepositBinding{Store: auth, CallerIdentity: "project-b"}
+	_, _, err := SettleDeposit(context.Background(), signer, &otherPayload, reqs, nil, nil, nil, nil, pending, otherBinding)
+	if err == nil {
+		t.Fatal("expected project-b deposit with project-a's signature to fail")
+	}
+	if waitCalls != 0 {
+		t.Fatalf("project-b reconciled project-a's pending tx: waitCalls=%d", waitCalls)
+	}
+	gotHash, hit, _ := pending.Get(context.Background(), ownerKey)
+	if !hit || gotHash != txHash {
+		t.Fatalf("project-b must not evict project-a's pending entry, got hit=%v hash=%q", hit, gotHash)
 	}
 }

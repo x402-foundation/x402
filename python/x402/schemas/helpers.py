@@ -417,3 +417,19 @@ def convert_to_token_amount(decimal_amount: str, decimals: int) -> str:
     int_part, _, dec_part = decimal_amount.partition(".")
     padded_dec = (dec_part + "0" * decimals)[:decimals]
     return (int_part + padded_dec).lstrip("0") or "0"
+
+
+def resolve_percent_amount(raw_amount: str, base: int) -> int | None:
+    """Resolve a percent string with up to two decimals to a floored share of ``base``.
+
+    Returns:
+        The floored share, or None when ``raw_amount`` is not a percent string.
+    """
+    percent_match = re.match(r"^(\d+(?:\.\d{0,2})?)%$", raw_amount)
+    if not percent_match:
+        return None
+    parts = percent_match.group(1).split(".")
+    int_part = parts[0]
+    dec_part = (parts[1] if len(parts) > 1 else "").ljust(2, "0")[:2]
+    scaled_percent = int(int_part) * 100 + int(dec_part)
+    return base * scaled_percent // 10000

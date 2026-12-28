@@ -46,6 +46,7 @@ export { createReceiverBindingHistoryReader } from "./receiverBindingHistoryRead
 export type {
   BatchDelegatedReceiverAuth,
   BatchDelegatedSettleContext,
+  BatchDelegatedSettleStep,
   BatchReceiverBindingHistoryReader,
   BatchReceiverBindingHistorySignature,
 } from "./types";

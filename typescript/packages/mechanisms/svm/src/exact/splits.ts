@@ -5,7 +5,7 @@
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { TOKEN_2022_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token-2022";
 import type { Address } from "@solana/kit";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { PaymentRequirements, Price } from "@x402/core/types";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
   MAX_SPLITS,
@@ -17,7 +17,7 @@ import { validateSvmAddress } from "../utils";
 import * as Errors from "./facilitator/errors";
 
 const U64_MAX = (1n << 64n) - 1n;
-const CANONICAL_AMOUNT = /^[1-9][0-9]*$/;
+export const CANONICAL_AMOUNT = /^[1-9][0-9]*$/;
 const IX_CREATE_IDEMPOTENT = 1;
 
 export const TOKEN_PROGRAMS: ReadonlySet<string> = new Set([
@@ -34,6 +34,11 @@ export type ExactSvmSplit = {
   memo?: string;
   ataCreationRequired?: boolean;
 };
+
+/**
+ * One split as configured on a route; the server resolves `amount` to base units.
+ */
+export type ExactSvmSplitConfig = Omit<ExactSvmSplit, "amount"> & { amount: Price };
 
 /**
  * One payment leg: the primary remainder to `payTo`, or one split.

@@ -26,7 +26,7 @@ const (
 
 const ixCreateIdempotent = 1
 
-var canonicalAmount = regexp.MustCompile(`^[1-9][0-9]*$`)
+var CanonicalAmount = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // SplitsError is a split rule violation carrying the reason code a
 // facilitator reports.
@@ -81,7 +81,7 @@ func isEmptyArray(value interface{}) bool {
 	case []map[string]interface{}:
 		return len(v) == 0
 	}
-	normalized, err := normalizeJSON(value)
+	normalized, err := NormalizeJSON(value)
 	if err != nil {
 		return false
 	}
@@ -89,9 +89,9 @@ func isEmptyArray(value interface{}) bool {
 	return ok && len(arr) == 0
 }
 
-// normalizeJSON converts a Go value (for example a typed slice set in code)
+// NormalizeJSON converts a Go value (for example a typed slice set in code)
 // into its generic JSON form so it can be validated like a decoded request.
-func normalizeJSON(value interface{}) (interface{}, error) {
+func NormalizeJSON(value interface{}) (interface{}, error) {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
@@ -105,7 +105,7 @@ func normalizeJSON(value interface{}) (interface{}, error) {
 
 func parseSplitAmount(value interface{}, field string) (uint64, error) {
 	s, ok := value.(string)
-	if !ok || !canonicalAmount.MatchString(s) {
+	if !ok || !CanonicalAmount.MatchString(s) {
 		return 0, splitsErr(ErrSplitsInvalid, "%s must be a positive integer string", field)
 	}
 	amount, err := strconv.ParseUint(s, 10, 64)
@@ -129,7 +129,7 @@ func ParsePaymentLegs(requirements types.PaymentRequirements) ([]PaymentLeg, err
 		case []interface{}:
 			rawSplits = v
 		default:
-			normalized, err := normalizeJSON(value)
+			normalized, err := NormalizeJSON(value)
 			arr, isArr := normalized.([]interface{})
 			if err != nil || !isArr {
 				return nil, splitsErr(ErrSplitsInvalid, "extra.splits must be an array")

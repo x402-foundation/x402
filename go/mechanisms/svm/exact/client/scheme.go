@@ -210,13 +210,13 @@ func (c *ExactSvmScheme) CreatePaymentPayload(
 	// (version 0 when absent). Version 0 carries the compute budget as
 	// ComputeBudget instructions; version 1 carries it in the message config.
 	instructions := append(append(createIxs, transferIxs...), memoIx)
-	tx, err := svm.BuildClientTransaction(
+	tx, err := svm.BuildClientTransactionWithPriceInstruction(
 		version,
 		feePayer,
 		recentBlockhash,
 		instructions,
 		computeUnitLimit,
-		svm.DefaultComputeUnitPriceMicrolamports,
+		c.config.ClientComputeUnitPrice(),
 	)
 	if err != nil {
 		return types.PaymentPayload{}, fmt.Errorf(ErrFailedToCreateTransaction+": %w", err)

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
 
@@ -500,9 +501,6 @@ func TestFixedBlockhashProducesDistinctTransactions(t *testing.T) {
 	})
 }
 
-// TestComputeBudgetUsesSchemeDefaults pins the ComputeBudget prefix the exact
-// client always emits. The prefix is not client-configurable: the facilitator
-// verifies instruction shape and priority fee against exactly these two.
 func TestComputeBudgetUsesSchemeDefaults(t *testing.T) {
 	server := httptest.NewServer(mockSolanaRPCHandler(t, func() string { return fixedBlockhash }))
 	defer server.Close()
@@ -535,6 +533,51 @@ func TestComputeBudgetUsesSchemeDefaults(t *testing.T) {
 	assert.Equal(
 		t, uint64(svm.DefaultComputeUnitPriceMicrolamports), binary.LittleEndian.Uint64(priceIx.Data[1:9]),
 	)
+}
+
+func TestComputeBudgetUsesTheConfiguredComputeUnitPrice(t *testing.T) {
+	server := httptest.NewServer(mockSolanaRPCHandler(t, func() string { return fixedBlockhash }))
+	defer server.Close()
+
+	requirements := types.PaymentRequirements{
+		Scheme:            "exact",
+		Network:           "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+		Asset:             "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+		Amount:            "100000",
+		PayTo:             solana.NewWallet().PublicKey().String(),
+		MaxTimeoutSeconds: 3600,
+		Extra:             map[string]interface{}{"feePayer": solana.NewWallet().PublicKey().String()},
+	}
+	price := uint64(10_000)
+	zero := uint64(0)
+	tests := []struct {
+		name      string
+		price     *uint64
+		wantPrice uint64
+	}{
+		{name: "configured price", price: &price, wantPrice: price},
+		{name: "zero keeps the price instruction, which the exact verifier requires", price: &zero},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			signer := &mockClientSigner{keypair: solana.NewWallet().PrivateKey}
+			client := NewExactSvmScheme(signer, &svm.ClientConfig{RPCURL: server.URL, ComputeUnitPriceMicroLamports: test.price})
+			payload, err := client.CreatePaymentPayload(context.Background(), requirements, x402.PaymentPayloadContext{})
+			require.NoError(t, err)
+			decoded, err := svm.DecodeTransaction(payload.Payload["transaction"].(string))
+			require.NoError(t, err)
+
+			var got uint64
+			found := false
+			for _, ix := range decoded.Message.Instructions {
+				if decoded.Message.AccountKeys[ix.ProgramIDIndex].Equals(solana.ComputeBudget) && len(ix.Data) == 9 && ix.Data[0] == paymentchannels.ComputeBudgetSetUnitPrice {
+					got, found = binary.LittleEndian.Uint64(ix.Data[1:9]), true
+				}
+			}
+			assert.True(t, found)
+			assert.Equal(t, test.wantPrice, got)
+		})
+	}
 }
 
 func TestFacilitatorInstructionCountConstraints(t *testing.T) {

@@ -1,6 +1,5 @@
 /* eslint-disable jsdoc/require-jsdoc */
 import { address, type Signature } from "@solana/kit";
-import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import type {
   FacilitatorContext,
   Network,
@@ -11,7 +10,6 @@ import type {
   VerifyResponse,
 } from "@x402/core/types";
 
-import { MEMO_PROGRAM_ADDRESS } from "../../constants";
 import { SLOT_COMMITMENT } from "../../payment-channels/commitments";
 import {
   discoverChannelsByRentPayer,
@@ -45,6 +43,7 @@ import type {
   FacilitatorSvmSigner,
 } from "../../signer";
 import {
+  assertComputeUnitPriceWithinCap,
   broadcastOpen,
   getChannelDistributionHash,
   simulateOpenSettleDistribute,
@@ -83,14 +82,11 @@ import {
   claimResponse,
   classifyError,
   depositResponse,
-  distributionStates,
   envelopeFailure,
   openDisposition,
   parseOptionalSlot,
-  parseStoredSlot,
   pendingSignatureOf,
   recoveredRefundResponse,
-  refreshDistributionReplay,
   refundResponse,
   settleFailure,
   settlementPending,
@@ -126,7 +122,6 @@ import {
   assertBindingSource,
   assertDelegatedReceiverAuth,
   type BatchSvmFacilitatorConfig,
-  delegatedIdentityForOpen,
   isDelegatedAuthorizer,
   assertTreasuryOwner,
   treasuryOwnerOf,
@@ -138,6 +133,8 @@ import {
   CHANNEL_READ_INITIAL_BACKOFF_MS,
   COMPLETED_BROADCAST_SUFFIX,
 } from "./constants";
+import { createDelegatedCallerGate, type DelegatedCallerGate } from "./delegatedAuth";
+import { distributeCurrent, type DistributionDependencies } from "./distribution";
 import { type RedemptionPolicy, redemptionPolicy, submitRedemptionTransaction } from "./redemption";
 import { assertSettlementAccounts } from "./settlementAccounts";
 import type {
@@ -146,7 +143,6 @@ import type {
   BatchTerms,
   DurableBroadcastResult,
   PreparedClaim,
-  PreparedDistribution,
   ProofAmountBound,
   ValidatedDeposit,
   VoucherModeBinding,
@@ -196,6 +192,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   private readonly maxIdleSecs: number;
   private readonly receiverBindingHistoryReader: BatchReceiverBindingHistoryReader | undefined;
   private readonly delegatedReceiverAuth: BatchDelegatedReceiverAuth | undefined;
+  private readonly callerGate: DelegatedCallerGate;
   private readonly redemption: RedemptionPolicy;
   private readonly transactionVersions: readonly (0 | 1)[];
 
@@ -204,6 +201,10 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     private readonly config: BatchSvmFacilitatorConfig = {},
   ) {
     assertBatchFacilitatorSigner(signer, "BatchSvmScheme");
+    assertComputeUnitPriceWithinCap(
+      config.computeUnitPriceMicroLamports,
+      config.maxPriorityFeeMicroLamports,
+    );
     if (signer.getAddresses().length === 0) {
       throw new Error("BatchSvmScheme requires at least one fee payer signer");
     }
@@ -211,6 +212,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     assertBindingSource(config.channelStorage, config.receiverBindingHistoryReader);
     this.delegatedReceiverAuth = assertDelegatedReceiverAuth(config.delegatedReceiverAuth);
     this.channelStorage = config.channelStorage ?? new InMemoryPaymentChannelStorage();
+    this.callerGate = createDelegatedCallerGate(this.delegatedReceiverAuth, this.channelStorage);
     this.pendingStore = config.pendingSettlementStore ?? new InMemoryBatchPendingSettlementStore();
     this.distributionPasses = distributionsForStore(this.pendingStore);
     this.maxIdleSecs = assertMaxIdleSecs(config.maxIdleSecs);
@@ -250,6 +252,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       signer: this.signer,
       storage: this.channelStorage,
       facilitatorTransactionVersion: this.redemption.version,
+      computeUnitPriceMicroLamports: this.config.computeUnitPriceMicroLamports,
       treasuryOwner: this.config.paymentChannelsTreasuryOwner,
     });
   }
@@ -272,16 +275,27 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
   async verify(
     payment: PaymentPayload,
     requirements: PaymentRequirements,
+    context?: FacilitatorContext,
   ): Promise<VerifyResponse> {
     const payload = payment.payload;
     if (!isBatchPayload(payload)) return verifyFailure(BatchError.PAYLOAD_TYPE, "");
     const envelope = envelopeFailure(payment.accepted, requirements);
     if (envelope) return verifyFailure(envelope, payload.channelConfig.payer);
+    const checkCaller = this.callerGate.forVerify(
+      payload.channelConfig.payer,
+      requirements.network,
+      context,
+    );
 
     try {
       switch (payload.type) {
         case "deposit": {
           const validated = await this.validateDeposit(payload, requirements, "exact");
+          await checkCaller(
+            validated.channelId,
+            validated.terms.receiverAuthorizer,
+            validated.isTopUp,
+          );
           return {
             isValid: true,
             payer: payload.channelConfig.payer,
@@ -298,6 +312,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
           if (payload.voucher.channelId !== channelId) {
             return verifyFailure(BatchError.CHANNEL_ID_MISMATCH, payload.channelConfig.payer);
           }
+          await checkCaller(channelId, terms.receiverAuthorizer, true);
           const channel = await this.validateVoucherOnly(payload, requirements, terms, channelId);
           return {
             isValid: true,
@@ -312,6 +327,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
             "requirements",
           );
           const channelId = await this.deriveChannelId(payload.channelConfig, terms.feePayer);
+          await checkCaller(channelId, terms.receiverAuthorizer, true);
           await this.assertServerModeProof(payload, channelId, requirements, "exact");
           const channel = await this.fetchChannel(requirements.network, channelId);
           assertNotClosing(channel, channelId);
@@ -340,6 +356,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
             "requirements",
           );
           const channelId = await this.deriveChannelId(payload.channelConfig, terms.feePayer);
+          await checkCaller(channelId, terms.receiverAuthorizer, true);
           const voucherSigner = voucherSignerFor(
             payload.channelConfig,
             requirements.extra ?? {},
@@ -401,7 +418,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
         case "refund":
           return await this.settleRefund(payment, payload, requirements, context);
         case "claim":
-          return await this.settleClaims(payment, payload, requirements);
+          return await this.settleClaims(payment, payload, requirements, context);
         case "settle":
           return await this.settleDistributions(payment, payload, requirements);
         case "seal":
@@ -428,6 +445,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     payment: PaymentPayload,
     payload: BatchClaimPayload,
     requirements: PaymentRequirements,
+    context?: FacilitatorContext,
   ): Promise<SettleResponse> {
     if (payload.claims.length > this.redemption.maxClaimChannels) {
       throw new Error(`${BatchError.PAYLOAD_TYPE}: claims exceed maxClaimChannels`);
@@ -459,6 +477,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     if (!feePayer || prepared.some(item => item.feePayer !== feePayer)) {
       throw new Error(BatchError.FEE_PAYER_MISMATCH);
     }
+    await this.callerGate.checkClaims(prepared, requirements, context);
     // Keyed by what this batch advances: a retry reconciles, a different claim proceeds.
     const claimKey = `batch:claim:${requirements.network}:${prepared
       .map(item => `${item.channelId}:${item.cumulative}`)
@@ -589,238 +608,18 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       .join(",")}`;
     const active = this.distributionPasses.get(key);
     if (active) return active;
-    const pass = this.distributeCurrent(payment, payload, requirements, key);
+    const pass = distributeCurrent(
+      this.distributionDependencies(),
+      payment,
+      payload,
+      requirements,
+      key,
+    );
     this.distributionPasses.set(key, pass);
     try {
       return await pass;
     } finally {
       if (this.distributionPasses.get(key) === pass) this.distributionPasses.delete(key);
-    }
-  }
-
-  private async distributeCurrent(
-    payment: PaymentPayload,
-    payload: BatchSettlePayload,
-    requirements: PaymentRequirements,
-    key: string,
-  ): Promise<SettleResponse> {
-    const prepared: PreparedDistribution[] = [];
-    for (const entry of payload.channels) {
-      const terms = await this.resolveTerms(entry.channelConfig, requirements, "payload");
-      const channelId = await this.deriveChannelId(entry.channelConfig, terms.feePayer);
-      if (channelId !== entry.channelId) throw new Error(BatchError.CHANNEL_ID_MISMATCH);
-      prepared.push({
-        channelConfig: entry.channelConfig,
-        channelId,
-        feePayer: terms.feePayer,
-        terms,
-      });
-    }
-    const feePayer = prepared[0]!.feePayer;
-    if (prepared.some(item => item.feePayer !== feePayer))
-      throw new Error(BatchError.FEE_PAYER_MISMATCH);
-    const pending = await this.pendingStore.get(key);
-    if (pending) {
-      const recovered = await this.reconcileBroadcast(key, pending, requirements.network, "");
-      if (!recovered.ok) return recovered.response;
-      return this.finishDistribution(key, recovered.signature, prepared, requirements, undefined);
-    }
-    const previous = await this.pendingStore.get(`${key}:result`);
-    const previousSlot = parseStoredSlot(await this.pendingStore.get(`${key}:slot`));
-    if (previousSlot !== undefined) this.rememberSlot(requirements.network, previousSlot);
-    const instructions: ServerInstruction[] = [];
-    const swept: PreparedDistribution[] = [];
-    const channels: (Channel | undefined)[] = [];
-    if (previous) {
-      for (const item of prepared) {
-        channels.push(await this.readChannel(requirements.network, item.channelId));
-      }
-    } else {
-      const batch = await readBatchOrClosed({
-        assertClaimChannel: this.assertClaimChannel.bind(this),
-        configOf: item => item.channelConfig,
-        fetchChannelOrClosed: this.fetchChannelOrClosed.bind(this),
-        network: requirements.network,
-        prepared,
-        requirements,
-      });
-      if ("response" in batch) return batch.response;
-      channels.push(...batch.channels);
-    }
-    for (let index = 0; index < prepared.length; index += 1) {
-      const item = prepared[index]!;
-      const channel = channels[index];
-      if (!channel && previous) continue; // The preceding payout may have closed it.
-      if (!channel) throw new Error(BatchError.CHANNEL_STATE);
-      this.assertClaimChannel(channel, item.channelConfig, item.terms, requirements, [
-        ChannelStatus.Open,
-        ChannelStatus.Sealed,
-        ChannelStatus.Distributed,
-      ]);
-      if (
-        channel.status === ChannelStatus.Distributed ||
-        (channel.status === ChannelStatus.Open &&
-          channel.settlement.payoutWatermark === channel.settlement.settled)
-      )
-        continue;
-      swept.push(item);
-      instructions.push(
-        await this.distributeInstruction(item.channelId, channel, item.terms, requirements),
-      );
-    }
-    if (instructions.length === 0) {
-      if (previous) {
-        const refreshed = refreshDistributionReplay(
-          JSON.parse(previous) as SettleResponse,
-          prepared,
-          channels,
-          previousSlot !== undefined,
-        );
-        const encoded = JSON.stringify(refreshed);
-        if (encoded !== previous) await this.pendingStore.set(`${key}:result`, encoded);
-        return refreshed;
-      }
-      // State alone cannot identify a previous payment or its amount.
-      return appliedFailure(requirements, "nothing to distribute onchain", prepared, channels);
-    }
-    // Different sweeps can share a recent blockhash. Give each new signed
-    // transaction its own identity; recovery always reuses these exact bytes.
-    instructions.push({
-      programAddress: address(MEMO_PROGRAM_ADDRESS),
-      accounts: [],
-      data: new TextEncoder().encode(`x402:batch:${crypto.randomUUID()}`),
-    });
-    await this.pendingStore.delete(this.completedBroadcastKey(key));
-    const submitted = await writeThenBroadcast({
-      kind: "activity",
-      onStorageError: (error, network, channelId) =>
-        reportStorageError(this.config.onStorageError, error, network, channelId),
-      records: swept.map(item =>
-        activityRecord({
-          channelId: item.channelId,
-          expiresAt: CLIENT_VOUCHER_EXPIRES_AT,
-          network: requirements.network,
-          payTo: requirements.payTo,
-          tokenProgram: item.terms.tokenProgram,
-        }),
-      ),
-      storage: this.channelStorage,
-      broadcast: async () => ({
-        disposition: "keep" as const,
-        value: await this.submitRedemption(feePayer, requirements.network, instructions, key, ""),
-      }),
-    });
-    if (!submitted.ok) return submitted.response;
-    return this.finishDistribution(key, submitted.signature, prepared, requirements, channels);
-  }
-
-  private async finishDistribution(
-    key: string,
-    signature: string,
-    prepared: PreparedDistribution[],
-    requirements: PaymentRequirements,
-    channelsBefore: readonly (Channel | undefined)[] | undefined,
-  ): Promise<SettleResponse> {
-    try {
-      // A cached result contains the actual transfer, including on its first
-      // successful recovery. Replaying an HTTP response does not change it.
-      const cached = await this.pendingStore.get(
-        `batch:transaction:${requirements.network}:${signature}:result`,
-      );
-      let response = cached ? (JSON.parse(cached) as SettleResponse) : undefined;
-      if (!response) {
-        const evidence = await this.confirmedEvidence(signature, requirements.network);
-        await this.pendingStore.set(`${key}:slot`, String(evidence.slot));
-        const keys = evidence.transaction.message.accountKeys.map(item =>
-          typeof item === "string" ? item : item.pubkey,
-        );
-        const amount = await ownerBalanceChange(
-          evidence,
-          requirements.payTo,
-          requirements.asset,
-          prepared[0]!.terms.tokenProgram,
-        );
-        // A sealed payout can also refund the payer or sweep treasury funds.
-        // Balance evidence cannot separate those legs when beneficiaries alias.
-        const swept: PreparedDistribution[] = [];
-        for (const item of prepared) {
-          const [escrow] = await findAssociatedTokenPda({
-            mint: address(requirements.asset),
-            owner: address(item.channelId),
-            tokenProgram: address(item.terms.tokenProgram),
-          });
-          const escrowIndex = keys.indexOf(escrow);
-          if (escrowIndex < 0) continue; // Already paid channel omitted from this sweep.
-          swept.push(item);
-          const closed = !evidence.meta.postTokenBalances.some(
-            balance => balance.accountIndex === escrowIndex,
-          );
-          if (
-            closed &&
-            (item.channelConfig.payer === requirements.payTo ||
-              treasuryOwnerOf(this.config, requirements.network) === requirements.payTo)
-          ) {
-            throw new PayoutAttributionAmbiguousError();
-          }
-        }
-        const channelStates = await distributionStates(prepared, channelsBefore, channelId =>
-          this.readChannel(requirements.network, channelId),
-        );
-        response = {
-          success: true,
-          network: requirements.network,
-          payer: "",
-          transaction: signature,
-          amount: amount.toString(),
-          extra: {
-            channels: prepared.map(item => item.channelId),
-            ...(channelStates ? { channelStates } : {}),
-          },
-        };
-        await this.pendingStore.set(
-          `batch:transaction:${requirements.network}:${signature}:result`,
-          JSON.stringify(response),
-        );
-      } else if (response.success && !response.extra?.channelStates) {
-        const cachedSlot = parseStoredSlot(await this.pendingStore.get(`${key}:slot`));
-        if (cachedSlot !== undefined) this.rememberSlot(requirements.network, cachedSlot);
-        const channelStates = await distributionStates(
-          prepared,
-          undefined,
-          channelId => this.readChannel(requirements.network, channelId),
-          cachedSlot !== undefined,
-        );
-        if (channelStates) {
-          response = { ...response, extra: { ...response.extra, channelStates } };
-          await this.pendingStore.set(
-            `batch:transaction:${requirements.network}:${signature}:result`,
-            JSON.stringify(response),
-          );
-        }
-      }
-      await this.config.onDistributionConfirmed?.(response, requirements);
-      await this.pendingStore.set(`${key}:result`, JSON.stringify(response));
-      await this.completeBroadcast(key, signature, requirements.network);
-      return response;
-    } catch (error) {
-      if (error instanceof PayoutAttributionAmbiguousError) {
-        // The sweep landed, so holding the queue pending would only block
-        // every later sweep of these channels. Release it and answer with an
-        // explicit reason an operator can reconcile by signature; the
-        // recording callback is skipped because no amount can be attributed.
-        const response: SettleResponse = {
-          errorMessage: error.message,
-          errorReason: BatchError.PAYOUT_ATTRIBUTION_AMBIGUOUS,
-          network: requirements.network,
-          payer: "",
-          success: false,
-          transaction: signature,
-        };
-        await this.pendingStore.set(`${key}:result`, JSON.stringify(response));
-        await this.completeBroadcast(key, signature, requirements.network);
-        return response;
-      }
-      return settlementPending(requirements.network, "", signature, String(error));
     }
   }
 
@@ -1013,10 +812,16 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       ? `batch:topup:${requirements.network}:${payload.deposit.transaction}`
       : `batch:deposit:${requirements.network}:${channelId}`;
     if ((await this.readChannel(requirements.network, channelId)) && !validated.isTopUp) {
+      await this.callerGate.checkDepositReplay(validated, requirements, context);
       const existing = await this.fetchChannel(requirements.network, channelId);
       this.assertDepositChannel(existing, validated, requirements);
       return depositResponse(channelId, existing, requirements.network, "", validated.deposit);
     }
+    const callerIdentity = await this.callerGate.checkDepositSettle(
+      validated,
+      requirements,
+      context,
+    );
     if (this.settlementCache.isDuplicate(key)) {
       return settleFailure(
         payment.accepted.network,
@@ -1062,16 +867,6 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       }
       throw new Error(`${BatchError.SETTLEMENT_SIMULATION}: ${String(error)}`);
     }
-    const callerIdentity = validated.isTopUp
-      ? undefined
-      : await delegatedIdentityForOpen(
-          this.delegatedReceiverAuth,
-          terms.receiverAuthorizer,
-          channelId,
-          payload.channelConfig.payer,
-          requirements,
-          context,
-        );
     const openRecord = activityRecord({
       channelId,
       expiresAt: payload.voucher?.expiresAt ?? CLIENT_VOUCHER_EXPIRES_AT,
@@ -1705,6 +1500,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
         instructions,
         this.redemption.version,
         onBroadcast,
+        this.config.computeUnitPriceMicroLamports,
       ),
     );
     return broadcast.ok
@@ -1944,6 +1740,33 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
       tokenProgram: terms.tokenProgram,
       treasuryOwner: treasuryOwnerOf(this.config, requirements.network),
     });
+  }
+
+  private distributionDependencies(): DistributionDependencies {
+    return {
+      assertClaimChannel: (channel, config, terms, requirements, allowed) =>
+        this.assertClaimChannel(channel, config, terms, requirements, allowed),
+      channelStorage: this.channelStorage,
+      completeBroadcast: (key, signature, network) =>
+        this.completeBroadcast(key, signature, network),
+      completedBroadcastKey: key => this.completedBroadcastKey(key),
+      config: this.config,
+      confirmedEvidence: (signature, network) => this.confirmedEvidence(signature, network),
+      deriveChannelId: (config, feePayer) => this.deriveChannelId(config, feePayer),
+      distributeInstruction: (channelId, channel, terms, requirements) =>
+        this.distributeInstruction(channelId, channel, terms, requirements),
+      fetchChannelOrClosed: (network, channelId, openSlot, slotCache) =>
+        this.fetchChannelOrClosed(network, channelId, openSlot, slotCache),
+      pendingStore: this.pendingStore,
+      readChannel: (network, channelId) => this.readChannel(network, channelId),
+      reconcileBroadcast: (key, signature, network, payer) =>
+        this.reconcileBroadcast(key, signature, network, payer),
+      rememberSlot: (network, slot) => this.rememberSlot(network, slot),
+      resolveTerms: (config, requirements, binding) =>
+        this.resolveTerms(config, requirements, binding),
+      submitRedemption: (feePayer, network, instructions, key, payer) =>
+        this.submitRedemption(feePayer, network, instructions, key, payer),
+    };
   }
 
   private sealDependencies(): SealDependencies {

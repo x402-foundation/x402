@@ -67,6 +67,14 @@ avm:
           - 'go/signers/avm/**'
           - 'python/x402/mechanisms/avm/**'
           - 'specs/schemes/**/scheme_*_avm.md'
+base:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'typescript/packages/mechanisms/base/**'
+          - 'go/mechanisms/base/**'
+          - 'go/signers/base/**'
+          - 'python/x402/mechanisms/base/**'
+          - 'specs/schemes/**/scheme_*_base.md'
 canton:
   - changed-files:
       - any-glob-to-any-file:
