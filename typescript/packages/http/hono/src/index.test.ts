@@ -227,7 +227,8 @@ function createMockContext(
       method: options.method || "GET",
       header: vi.fn((name: string) => headers[name.toLowerCase()]),
     },
-    res: undefined as Response | undefined,
+    // Hono's c.res getter always returns a Response, empty until a handler sets one
+    res: new Response(null) as Response | undefined,
     header: vi.fn((key: string, value: string) => {
       responseHeaders.set(key, value);
       context._headers[key] = value;
