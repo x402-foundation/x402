@@ -3,6 +3,8 @@ title: "Third-Party SDKs"
 description: "Community-maintained x402 SDKs."
 ---
 
+> These tools are built and maintained by third parties. The x402 Foundation does not review their code or endorse them. Check a tool yourself before you use it, especially with private keys.
+
 | Name | Description | Languages | Links |
 | ---- | ----------- | --------- | ----- |
 | [Mogami](https://mogami.gitbook.io/mogami) | Java x402 stack | Java | [GitHub](https://github.com/mogami-tech/) |
