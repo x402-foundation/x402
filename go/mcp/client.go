@@ -589,6 +589,7 @@ func CallPaidTool(
 		return nil, fmt.Errorf("failed to select payment requirements: %w", err)
 	}
 
+	// The recovery retry also signs from the first 402: a corrective 402 could name another payTo.
 	createPayment := func(requirements types.PaymentRequirements) (types.PaymentPayload, error) {
 		return x402Client.CreatePaymentPayload(
 			x402.WithPaymentRequired(ctx, *paymentRequired),

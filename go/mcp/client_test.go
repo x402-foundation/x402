@@ -1845,6 +1845,7 @@ func TestCallPaidTool_DispatchesPaymentResponse(t *testing.T) {
 			if len(caller.payments) != tt.wantPayments {
 				t.Fatalf("paid calls = %d, want %d", len(caller.payments), tt.wantPayments)
 			}
+			// The retry must keep the first 402's terms, not the corrective ones.
 			for _, payment := range caller.payments {
 				if !reflect.DeepEqual(payment.Accepted, approved) || payment.Resource.URL != "mcp://tool/approved" || payment.Extensions["offer"] != "approved" {
 					t.Fatalf("payment = %+v, want the terms of the first 402", payment)
