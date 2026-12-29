@@ -79,7 +79,7 @@ def create_payment_wrapper(
     Args:
         resource_server: An async ``x402ResourceServer`` instance configured
             with facilitator client and scheme registrations.
-        accepts: List of accepted ``PaymentRequirements``. The first entry is
+        accepts: List of accepted ``PaymentRequirements``. The matching entry is
             used for verification and settlement.
         resource: Optional ``ResourceInfo`` metadata (url, description, mimeType).
             Defaults to ``mcp://tool/{function_name}``.
@@ -95,14 +95,17 @@ def create_payment_wrapper(
         A decorator to apply to a FastMCP tool handler function.
     """
     # Lazy import mcp types so the module can be imported without mcp installed
-    from mcp.server.fastmcp import Context
+    try:
+        from mcp.server.mcpserver import Context
+    except ModuleNotFoundError:  # MCP 1.x
+        from mcp.server.fastmcp import Context
 
     from mcp.types import CallToolResult, TextContent
 
     if not accepts:
         raise ValueError("accepts must have at least one payment requirement")
 
-    from .utils import validate_payment_wrapper_accepts
+    from .utils import convert_mcp_result, validate_payment_wrapper_accepts
 
     validate_payment_wrapper_accepts(resource_server, accepts)
 
@@ -265,7 +268,7 @@ def create_payment_wrapper(
                         *base.content,
                         TextContent(type="text", text="Payment cancellation outcome unknown"),
                     ],
-                    structuredContent=base.structuredContent,
+                    structuredContent=convert_mcp_result(base).structured_content,
                     isError=True,
                     _meta=base.meta,
                 )
@@ -349,7 +352,7 @@ def create_payment_wrapper(
                     result_text = result.content[0].text if result.content else ""
                     if isinstance(result.meta, dict):
                         result_meta = result.meta.copy()
-                    is_handler_error = bool(result.isError)
+                    is_handler_error = convert_mcp_result(result).is_error
                 else:
                     result_text = str(result)
 
@@ -505,12 +508,14 @@ def create_payment_wrapper(
 def _extract_payment_from_context(ctx: Any) -> dict | None:
     """Extract x402/payment data from FastMCP Context.
 
-    FastMCP stores extra ``_meta`` fields in ``request_context.meta.model_extra``.
+    MCP 2.x exposes a dictionary. FastMCP 1.x stores extra fields in ``model_extra``.
     """
     if ctx is None:
         return None
     try:
         request_meta = ctx.request_context.meta
+        if isinstance(request_meta, dict):
+            return request_meta.get(MCP_PAYMENT_META_KEY)
         if request_meta is not None and request_meta.model_extra:
             return request_meta.model_extra.get(MCP_PAYMENT_META_KEY)
     except (ValueError, AttributeError):

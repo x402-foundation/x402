@@ -65,9 +65,8 @@ tvm = [
     "PyNaCl>=1.5.0",
 ]
 
-# MCP (Model Context Protocol) integration
-# Upper bound: mcp 2.x removed mcp.server.fastmcp, which x402.mcp.server imports.
-mcp = ["mcp>=1.30.0,<2"]
+# MCP (Model Context Protocol) integration. Support 1.30+ and 2.x starting at 2.3.
+mcp = ["mcp>=1.30.0,!=2.0.*,!=2.1.*,!=2.2.*,<3"]
 
 # Extensions - optional functionality
 extensions = [
@@ -115,7 +114,7 @@ dev = [
     "pytoniq-core>=0.1.36",
     "PyNaCl>=1.5.0",
     # MCP dependencies
-    "mcp>=1.30.0,<2",
+    "mcp>=1.30.0,!=2.0.*,!=2.1.*,!=2.2.*,<3",
     "nest-asyncio>=1.6.0",
     # Extensions dependencies
     "jsonschema>=4.0.0",

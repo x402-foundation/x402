@@ -13,14 +13,18 @@ import threading
 from contextlib import asynccontextmanager
 from typing import Any
 
-from mcp.server.fastmcp import Context
 from mcp.types import CallToolResult
+
+try:
+    from mcp.server.mcpserver import Context, MCPServer
+except ModuleNotFoundError:
+    from mcp.server.fastmcp import Context
+    from mcp.server.fastmcp import FastMCP as MCPServer
 
 
 def main() -> None:
     """Start the MCP server with x402 payment-wrapped tools."""
     import uvicorn
-    from mcp.server.fastmcp import FastMCP
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
     from starlette.routing import Route
@@ -50,7 +54,7 @@ def main() -> None:
 
     cfg = load_server_config()
 
-    mcp = FastMCP("x402 MCP E2E Server")
+    mcp = MCPServer("x402 MCP E2E Server")
 
     facilitator_client = HTTPFacilitatorClient(
         FacilitatorConfig(url=cfg.facilitator_url)
@@ -126,9 +130,11 @@ def main() -> None:
             async def paid_tool(ctx: Context) -> CallToolResult:
                 request_meta = ctx.request_context.meta
                 meta = (
-                    (request_meta.model_extra or {}) if request_meta is not None else {}
+                    request_meta
+                    if isinstance(request_meta, dict)
+                    else getattr(request_meta, "model_extra", None)
                 )
-                result = await wrapped({}, {"_meta": meta, "toolName": tool_name})
+                result = await wrapped({}, {"_meta": meta or {}, "toolName": tool_name})
                 return CallToolResult(
                     content=result.content,
                     isError=result.is_error,

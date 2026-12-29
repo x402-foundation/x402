@@ -14,9 +14,9 @@ import sys
 from typing import Any
 
 from dotenv import load_dotenv
-from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import CallToolResult
 
+from mcp_adapter import Context, call_paid_tool, create_server, run_sse
 from x402.http import FacilitatorConfig, HTTPFacilitatorClientSync
 from x402.mcp import (
     MCPToolResult,
@@ -50,35 +50,14 @@ def get_weather_data(city: str) -> dict[str, Any]:
     return {"city": city, "weather": weather, "temperature": temperature}
 
 
-def call_paid_tool(
-    paid_tool: Any,
-    tool_name: str,
-    arguments: dict[str, Any],
-    ctx: Context,
-) -> CallToolResult:
-    """Call a sync payment wrapper from a FastMCP tool.
-
-    ``extra["_meta"]`` carries the payment payload from the request metadata.
-    """
-    request_meta = ctx.request_context.meta
-    meta = dict(request_meta.model_extra or {}) if request_meta is not None else {}
-    result = paid_tool(arguments, {"_meta": meta, "toolName": tool_name})
-    return CallToolResult(
-        content=result.content,
-        isError=result.is_error,
-        structuredContent=result.structured_content,
-        _meta=result.meta,
-    )
-
-
 def run_simple() -> None:
     """Main entry point - demonstrates the payment wrapper API with REAL MCP SDK."""
     print("\n Using Payment Wrapper API with REAL MCP SDK\n")
 
     # ========================================================================
-    # STEP 1: Create REAL MCP server using FastMCP
+    # STEP 1: Create REAL MCP server using the MCP SDK
     # ========================================================================
-    mcp_server = FastMCP("x402-mcp-server", host="0.0.0.0", port=PORT)
+    mcp_server = create_server("x402-mcp-server", PORT)
 
     # ========================================================================
     # STEP 2: Set up x402 resource server for payment handling
@@ -121,7 +100,7 @@ def run_simple() -> None:
 
     paid_weather_tool = paid_weather(weather_handler)
 
-    # Paid tool - adapt the FastMCP context to the wrapper's (arguments, extra)
+    # Paid tool - adapt the MCP context to the wrapper's (arguments, extra)
     @mcp_server.tool()
     def get_weather(city: str, ctx: Context) -> CallToolResult:
         """Get current weather for a city. Requires payment of $0.001."""
@@ -140,4 +119,4 @@ def run_simple() -> None:
     print("   - ping (free)")
     print(f"\nConnect via SSE: http://localhost:{PORT}/sse\n")
 
-    mcp_server.run(transport="sse")
+    run_sse(mcp_server, PORT)

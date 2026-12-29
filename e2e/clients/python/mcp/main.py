@@ -87,8 +87,6 @@ async def main() -> None:
                 payment_header = headers.get("PAYMENT-SIGNATURE")
                 if not payment_header:
                     probe = await raw_session.call_tool(name=tool_name, arguments={})
-                    if not probe.isError:
-                        return _McpFetchResponse(status=200)
                     payment_required = extract_payment_required_from_result(
                         convert_mcp_result(probe)
                     )
@@ -124,10 +122,9 @@ async def main() -> None:
                         },
                     )
 
-                if result.isError:
-                    payment_required = extract_payment_required_from_result(
-                        convert_mcp_result(result)
-                    )
+                converted = convert_mcp_result(result)
+                if converted.is_error:
+                    payment_required = extract_payment_required_from_result(converted)
                     if payment_required is not None:
                         return _McpFetchResponse(
                             status=402,
@@ -138,7 +135,7 @@ async def main() -> None:
                             },
                         )
 
-                return _McpFetchResponse(status=500 if result.isError else 200)
+                return _McpFetchResponse(status=500 if converted.is_error else 200)
 
             future = asyncio.run_coroutine_threadsafe(do_fetch(), loop)
             return future.result()
