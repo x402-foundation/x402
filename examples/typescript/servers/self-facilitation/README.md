@@ -45,14 +45,14 @@ pnpm dev
 You can test with the existing client examples:
 
 ```bash
-cd ../clients/fetch
+cd ../../clients/fetch
 pnpm dev
 ```
 
 or
 
 ```bash
-cd ../clients/axios
+cd ../../clients/axios
 pnpm dev
 ```
 
