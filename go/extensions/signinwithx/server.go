@@ -277,20 +277,10 @@ func randomNonce() string {
 	return hex.EncodeToString(b[:])
 }
 
+// settledResourcePath uses the same HTTP request path as SIWX access checks.
+// Without that path, skip recording because the client supplies the payload URL.
 func settledResourcePath(ctx x402.SettleResultContext) (string, bool) {
-	if ctx.TransportContext != nil {
-		if path, ok := httpResourcePath(ctx.TransportContext); ok {
-			return path, true
-		}
-		switch ctx.TransportContext.(type) {
-		case *x402http.HTTPTransportContext, x402http.HTTPTransportContext:
-			return "", false
-		}
-	}
-	if resource, ok := resourcePathFromPayload(ctx.Payload); ok {
-		return resource, true
-	}
-	return resourcePathFromPayloadBytes(ctx.PayloadBytes)
+	return httpResourcePath(ctx.TransportContext)
 }
 
 func httpResourcePath(transport interface{}) (string, bool) {
@@ -309,40 +299,4 @@ func httpResourcePath(transport interface{}) (string, bool) {
 		return "", false
 	}
 	return request.Path, true
-}
-
-func resourcePathFromPayload(payload x402.PaymentPayloadView) (string, bool) {
-	switch p := payload.(type) {
-	case types.PaymentPayload:
-		return resourcePath(p.Resource)
-	case *types.PaymentPayload:
-		if p == nil {
-			return "", false
-		}
-		return resourcePath(p.Resource)
-	default:
-		return "", false
-	}
-}
-
-func resourcePathFromPayloadBytes(payloadBytes []byte) (string, bool) {
-	if len(payloadBytes) == 0 {
-		return "", false
-	}
-	payload, err := types.ToPaymentPayload(payloadBytes)
-	if err != nil {
-		return "", false
-	}
-	return resourcePath(payload.Resource)
-}
-
-func resourcePath(resource *types.ResourceInfo) (string, bool) {
-	if resource == nil || resource.URL == "" {
-		return "", false
-	}
-	parsed, err := url.Parse(resource.URL)
-	if err != nil || parsed.Path == "" {
-		return "", false
-	}
-	return parsed.Path, true
 }

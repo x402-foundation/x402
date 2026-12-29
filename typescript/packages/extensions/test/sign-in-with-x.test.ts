@@ -1231,6 +1231,7 @@ describe("SIWX Hooks", () => {
           payload: { authorization: { from: "0xABC123" } },
           resource: { url: "http://example.com/weather" },
         },
+        transportContext: { request: { path: "/weather" } },
         result: { success: true, payer: "0xABC123" },
       });
 
@@ -1247,6 +1248,7 @@ describe("SIWX Hooks", () => {
           payload: { transaction: "base64EncodedTransaction" },
           resource: { url: "http://example.com/data" },
         },
+        transportContext: { request: { path: "/data" } },
         result: { success: true, payer: "SolanaAddress123" },
       });
 
@@ -1266,6 +1268,7 @@ describe("SIWX Hooks", () => {
           payload: { authorization: { from: "0x123" } },
           resource: { url: "http://example.com/test" },
         },
+        transportContext: { request: { path: "/test" } },
         result: { success: true, payer: "0x123" },
       });
 
@@ -1287,6 +1290,7 @@ describe("SIWX Hooks", () => {
           payload: { transaction: "someTransaction" },
           resource: { url: "http://example.com/test" },
         },
+        transportContext: { request: { path: "/test" } },
         result: { success: true },
       });
 
@@ -1304,6 +1308,7 @@ describe("SIWX Hooks", () => {
           payload: { authorization: { from: "0xABC123" } },
           resource: { url: "http://example.com/weather" },
         },
+        transportContext: { request: { path: "/weather" } },
         result: { success: false, payer: "0xABC123" },
       });
 
@@ -2403,6 +2408,7 @@ describe("createSIWxResourceServerExtension", () => {
       },
       requirements: { scheme: "exact", network: "eip155:8453", payTo: "0x0", amount: "1000" },
       declaredExtensions: declareSIWxExtension(),
+      transportContext: { request: { path: "/weather" } },
       result: { success: true, payer: "0xABC123" },
     });
 
@@ -2437,11 +2443,18 @@ describe("createSIWxResourceServerExtension", () => {
     expect(await storage.hasPaid("/joke", "0xABC123")).toBe(false);
   });
 
-  it("does not fall back to the payload URL when the HTTP request has no path", async () => {
+  it.each([
+    undefined,
+    { toolName: "search", arguments: {} },
+    { request: undefined },
+    { request: { path: "" } },
+  ])("skips recording without an HTTP request path (%j)", async transportContext => {
     const storage = new InMemorySIWxStorage();
+    const onEvent = vi.fn();
     const extension = createSIWxResourceServerExtension({
       storage,
       origin: "https://api.example.com",
+      onEvent,
     });
 
     await extension.hooks!.onAfterSettle!(declareSIWxExtension(), {
@@ -2453,33 +2466,11 @@ describe("createSIWxResourceServerExtension", () => {
       declaredExtensions: declareSIWxExtension(),
       phase: "after-handler",
       result: { success: true, payer: "0xABC123" },
-      transportContext: { request: { path: "", method: "GET", adapter: {} } },
+      transportContext,
     });
 
-    expect(await storage.hasPaid("/joke", "0xABC123")).toBe(false);
-    expect(await storage.hasPaid("/weather", "0xABC123")).toBe(false);
-  });
-
-  it("records the payload pathname when the transport has no HTTP request", async () => {
-    const storage = new InMemorySIWxStorage();
-    const extension = createSIWxResourceServerExtension({
-      storage,
-      origin: "https://api.example.com",
-    });
-
-    await extension.hooks!.onAfterSettle!(declareSIWxExtension(), {
-      paymentPayload: {
-        payload: {},
-        resource: { url: "http://example.com/weather" },
-      },
-      requirements: { scheme: "exact", network: "eip155:8453", payTo: "0x0", amount: "1000" },
-      declaredExtensions: declareSIWxExtension(),
-      phase: "after-handler",
-      result: { success: true, payer: "0xABC123" },
-      transportContext: { toolName: "search", arguments: {} },
-    });
-
-    expect(await storage.hasPaid("/weather", "0xABC123")).toBe(true);
+    expect(storage.hasPaid("/joke", "0xABC123")).toBe(false);
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
   it("does not record failed settlements through the extension hook", async () => {
@@ -2496,6 +2487,7 @@ describe("createSIWxResourceServerExtension", () => {
       },
       requirements: { scheme: "exact", network: "eip155:8453", payTo: "0x0", amount: "1000" },
       declaredExtensions: declareSIWxExtension(),
+      transportContext: { request: { path: "/weather" } },
       result: { success: false, payer: "0xABC123" },
     });
 

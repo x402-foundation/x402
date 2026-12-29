@@ -405,6 +405,9 @@ func TestAfterSettleHookRecordsPayment(t *testing.T) {
 		SettleContext: x402.SettleContext{
 			Ctx:     ctx,
 			Payload: payload,
+			TransportContext: x402http.HTTPTransportContext{
+				Request: &x402http.HTTPRequestContext{Path: "/weather"},
+			},
 		},
 		Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
 	})
@@ -460,67 +463,45 @@ func TestAfterSettleHookPrefersServerPath(t *testing.T) {
 	}
 }
 
-func TestAfterSettleHookDoesNotFallBackWhenHTTPPathEmpty(t *testing.T) {
-	ctx := context.Background()
-	storage := NewInMemoryStorage()
-	ext := MustCreateResourceServerExtension(testServerOptions(storage))
+func TestAfterSettleHookSkipsWithoutHTTPPath(t *testing.T) {
 	payload := types.PaymentPayload{
 		X402Version: 2,
 		Resource:    &types.ResourceInfo{URL: "https://api.example.com/joke"},
 	}
-
-	err := ext.ResourceServerExtensionHooks().OnAfterSettle(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{
-			Ctx:     ctx,
-			Payload: payload,
-			TransportContext: &x402http.HTTPTransportContext{
-				Request: &x402http.HTTPRequestContext{Path: ""},
-			},
-		},
-		Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
-	})
+	raw, err := json.Marshal(payload)
 	if err != nil {
-		t.Fatalf("OnAfterSettle() error = %v", err)
+		t.Fatal(err)
 	}
-
-	for _, resource := range []string{"/joke", "/weather"} {
-		paid, err := storage.HasPaid(ctx, resource, "0xabc0000000000000000000000000000000000000")
-		if err != nil {
-			t.Fatalf("HasPaid(%s) error = %v", resource, err)
-		}
-		if paid {
-			t.Fatalf("payment recorded for %s", resource)
-		}
-	}
-}
-
-func TestAfterSettleHookFallsBackForNonHTTPTransport(t *testing.T) {
-	ctx := context.Background()
-	storage := NewInMemoryStorage()
-	ext := MustCreateResourceServerExtension(testServerOptions(storage))
-	payload := types.PaymentPayload{
-		X402Version: 2,
-		Resource:    &types.ResourceInfo{URL: "https://api.example.com/weather"},
-	}
-
-	err := ext.ResourceServerExtensionHooks().OnAfterSettle(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{
-			Ctx:              ctx,
-			Payload:          payload,
-			TransportContext: struct{ ToolName string }{ToolName: "search"},
-		},
-		Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
-	})
-	if err != nil {
-		t.Fatalf("OnAfterSettle() error = %v", err)
-	}
-
-	paid, err := storage.HasPaid(ctx, "/weather", "0xabc0000000000000000000000000000000000000")
-	if err != nil {
-		t.Fatalf("HasPaid(weather) error = %v", err)
-	}
-	if !paid {
-		t.Fatal("payload path was not recorded for a non-HTTP transport")
+	for _, tc := range []struct {
+		name      string
+		transport any
+	}{
+		{"no transport", nil},
+		{"non-HTTP", struct{ ToolName string }{ToolName: "search"}},
+		{"missing request", &x402http.HTTPTransportContext{}},
+		{"empty path", &x402http.HTTPTransportContext{Request: &x402http.HTTPRequestContext{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := NewInMemoryStorage()
+			opts := testServerOptions(storage)
+			opts.OnEvent = func(e HookEvent) { t.Errorf("unexpected event: %v", e) }
+			ext := MustCreateResourceServerExtension(opts)
+			err := ext.ResourceServerExtensionHooks().OnAfterSettle(x402.SettleResultContext{
+				SettleContext: x402.SettleContext{
+					Ctx:              context.Background(),
+					Payload:          payload,
+					PayloadBytes:     raw,
+					TransportContext: tc.transport,
+				},
+				Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
+			})
+			if err != nil {
+				t.Fatalf("OnAfterSettle() error = %v", err)
+			}
+			if len(storage.paid) != 0 {
+				t.Fatalf("unexpected payments: %v", storage.paid)
+			}
+		})
 	}
 }
 
@@ -529,16 +510,21 @@ func TestAfterSettleHookIgnoresUnsuccessfulOrMissingPayer(t *testing.T) {
 	storage := NewInMemoryStorage()
 	ext := MustCreateResourceServerExtension(testServerOptions(storage))
 	hook := ext.ResourceServerExtensionHooks().OnAfterSettle
-	payload := types.PaymentPayload{X402Version: 2, Resource: &types.ResourceInfo{URL: "https://api.example.com/weather"}}
+	settle := x402.SettleContext{
+		Ctx: ctx,
+		TransportContext: &x402http.HTTPTransportContext{
+			Request: &x402http.HTTPRequestContext{Path: "/weather"},
+		},
+	}
 
 	if err := hook(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{Ctx: ctx, Payload: payload},
+		SettleContext: settle,
 		Result:        &x402.SettleResponse{Success: false, Payer: "0xabc0000000000000000000000000000000000000"},
 	}); err != nil {
 		t.Fatalf("unsuccessful settle hook error = %v", err)
 	}
 	if err := hook(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{Ctx: ctx, Payload: payload},
+		SettleContext: settle,
 		Result:        &x402.SettleResponse{Success: true},
 	}); err != nil {
 		t.Fatalf("missing payer settle hook error = %v", err)

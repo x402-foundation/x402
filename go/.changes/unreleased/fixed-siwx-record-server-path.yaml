@@ -1,7 +1,10 @@
 kind: fixed
 body: >-
-  Sign-In-With-X records a successful settlement against the server request
-  path. A client-supplied payment resource URL is used only when the settlement
-  has no HTTP request, so paying one SIWX route can no longer be recorded as
-  access to another. HTTP settlement now passes its transport into settle hooks.
+  SIWX records successful settlements only for the HTTP request path and
+  ignores the client-supplied resource URL.
+
+  Breaking: Custom integrations must pass an HTTPTransportContext with a
+  nonempty Request.Path to ProcessSettlement or use WithSettleTransport
+  for direct calls. Otherwise SIWX records no access and buyers must pay
+  again on their next request.
 time: 2026-10-18T12:00:00Z

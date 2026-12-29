@@ -74,25 +74,12 @@ class CreateSIWxClientExtensionOptions:
 
 
 def _settled_resource_path(ctx: Any) -> str | None:
-    """Return the path SIWX should record for a successful settlement.
-
-    Access checks use the server request path. The payload resource URL is
-    client-supplied and is not authenticated by the payment, so it is used
-    only when this settlement has no HTTP request.
-    """
+    """Use the HTTP request path checked by SIWX, never the client-supplied payload URL."""
     transport = getattr(ctx, "transport_context", None)
-    if isinstance(transport, HTTPTransportContext):
-        request = transport.request
-        path = request.path if request is not None else None
-        if isinstance(path, str) and path:
-            return path
+    if not isinstance(transport, HTTPTransportContext):
         return None
-
-    resource = getattr(getattr(ctx, "payment_payload", None), "resource", None)
-    resource_url = getattr(resource, "url", None) if resource is not None else None
-    if not resource_url:
-        return None
-    return urlparse(resource_url).path or None
+    path = getattr(transport.request, "path", None)
+    return path if isinstance(path, str) and path else None
 
 
 def create_siwx_settle_hook(options: CreateSIWxSettleHookOptions):

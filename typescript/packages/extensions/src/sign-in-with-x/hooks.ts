@@ -94,39 +94,30 @@ export type SIWxHookEvent =
   | { type: "siwx_header_sent"; resource: string };
 
 interface SIWxSettlePathContext {
-  paymentPayload: { resource?: { url: string } };
   transportContext?: unknown;
 }
 
 /**
  * Returns the path recorded for a successful SIWX settlement.
  *
- * Access checks use the server request path. The payload resource URL is
- * client-supplied and is not authenticated by the payment, so it is used
- * only when this settlement has no HTTP request.
+ * SIWX access checks use the HTTP request path. Without it, skip recording.
+ * The client supplies the payload URL, so it cannot identify the paid route.
  *
  * @param ctx - Settle result context
  * @returns Resource path to record, or undefined when nothing should be recorded
  */
 function settledResourcePath(ctx: SIWxSettlePathContext): string | undefined {
   const transport = ctx.transportContext;
-  // An HTTP transport always carries `request`. Its path is the key later
-  // access checks use. Do not fall back to the client URL when that path is
-  // missing: the client can point resource.url at a different route.
   if (transport && typeof transport === "object" && "request" in transport) {
-    const request = (transport as { request?: unknown }).request;
+    const request = transport.request;
     if (request && typeof request === "object" && "path" in request) {
-      const path = (request as { path?: unknown }).path;
+      const path = request.path;
       if (typeof path === "string" && path.length > 0) {
         return path;
       }
     }
-    return undefined;
   }
-
-  const resourceUrl = ctx.paymentPayload.resource?.url;
-  if (!resourceUrl) return undefined;
-  return new URL(resourceUrl).pathname;
+  return undefined;
 }
 
 /**
