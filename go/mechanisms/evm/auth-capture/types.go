@@ -108,14 +108,18 @@ func isAnyCaseAddress(value interface{}) bool {
 	return ok && len(s) == 42 && common.IsHexAddress(s)
 }
 
-// isEncodableAddress reports whether value is an address ABI encoding accepts, which requires a
-// valid EIP-55 checksum when the address is mixed case.
+// isEncodableAddress reports whether value is an address ABI encoding accepts. All-lowercase
+// and all-uppercase hex carry no checksum. Mixed-case addresses must match EIP-55.
 func isEncodableAddress(value interface{}) bool {
 	if !isAnyCaseAddress(value) {
 		return false
 	}
 	s := value.(string)
-	return s == strings.ToLower(s) || s == common.HexToAddress(s).Hex()
+	hexPart := s[2:]
+	if hexPart == strings.ToLower(hexPart) || hexPart == strings.ToUpper(hexPart) {
+		return true
+	}
+	return s == common.HexToAddress(s).Hex()
 }
 
 func isHexString(value interface{}) bool {

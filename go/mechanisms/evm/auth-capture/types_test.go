@@ -2,6 +2,31 @@ package authcapture
 
 import "testing"
 
+func TestIsEncodableAddress(t *testing.T) {
+	checksummed := "0x209693BC6Afc0c5328Ba36Af03c514eF312287c0"
+	wrongChecksum := []rune(checksummed)
+	wrongChecksum[len(wrongChecksum)-1] = 'C'
+
+	tests := []struct {
+		name  string
+		value interface{}
+		want  bool
+	}{
+		{name: "lowercase", value: "0x209693bc6afc0c5328ba36af03c514ef312287c0", want: true},
+		{name: "uppercase", value: "0x209693BC6AFC0C5328BA36AF03C514EF312287C0", want: true},
+		{name: "valid checksum", value: checksummed, want: true},
+		{name: "bad mixed-case checksum", value: string(wrongChecksum), want: false},
+		{name: "malformed", value: "0x1234", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isEncodableAddress(test.value); got != test.want {
+				t.Fatalf("isEncodableAddress(%v) = %v, want %v", test.value, got, test.want)
+			}
+		})
+	}
+}
+
 func TestIsEip3009Payload(t *testing.T) {
 	future := "4102444800"
 	valid := map[string]interface{}{
