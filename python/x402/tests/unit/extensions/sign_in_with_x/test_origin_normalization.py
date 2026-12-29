@@ -37,6 +37,11 @@ from x402.extensions.sign_in_with_x.hooks import normalize_configured_origin
         ("https://1.2.3.４.", "https://1.2.3.4"),
         ("https://_dmarc.example.com", "https://_dmarc.example.com"),
         ("  https://api.example.com  ", "https://api.example.com"),
+        ("https:///api.example.com", "https://api.example.com"),
+        ("https:////api.example.com", "https://api.example.com"),
+        ("https:/api.example.com", "https://api.example.com"),
+        ("https:api.example.com", "https://api.example.com"),
+        ("https:\\\\api.example.com", "https://api.example.com"),
     ],
 )
 def test_normalize_configured_origin_matches_whatwg(configured: str, expected: str) -> None:
@@ -63,6 +68,8 @@ def test_normalize_configured_origin_matches_whatwg(configured: str, expected: s
         "https://xn--a.example",
         "https://xn--.example",
         "https://[v1.abc]",
+        "https://exa\x7fmple.com",
+        "https://exa%7Fmple.com",
         "https://api.example.com\\foo",
     ],
 )

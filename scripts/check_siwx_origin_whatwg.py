@@ -81,6 +81,12 @@ CORPUS = [
     "https://💩.example",
     "https://ẞ.example",
     "https://a_b.example.com",
+    "https:///example.com",
+    "https:////example.com",
+    "https:/example.com",
+    "https:example.com",
+    "https://exa\x7fmple.com",
+    "https://exa%7Fmple.com",
 ]
 
 # canonical_origin only accepts http(s); Node also canonicalizes other schemes.

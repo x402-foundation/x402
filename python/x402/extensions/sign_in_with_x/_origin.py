@@ -9,7 +9,7 @@ import idna
 
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 _FORBIDDEN_HOST_CHARS = frozenset(chr(code) for code in range(0x21)) | frozenset(
-    "#%/:<>?@[]^|" + chr(92)
+    "#%/:<>?@[]^|" + chr(92) + chr(0x7F)
 )
 
 
@@ -30,7 +30,13 @@ def parse_http_url(url: str) -> ParseResult:
     cleaned = cleaned.replace("\t", "").replace("\n", "").replace("\r", "")
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() in ("http", "https"):
-        parsed = urlparse(cleaned.replace("\\", "/"))
+        # WHATWG special URLs treat any run of slashes/backslashes after the
+        # scheme as the authority separator: "https:example.com",
+        # "https:/example.com", and "https:///example.com" all name
+        # https://example.com.
+        rest = cleaned.split(":", 1)[1] if ":" in cleaned else ""
+        rest = rest.lstrip("/\\").replace("\\", "/")
+        parsed = urlparse(f"{parsed.scheme}://{rest}")
     return parsed
 
 
