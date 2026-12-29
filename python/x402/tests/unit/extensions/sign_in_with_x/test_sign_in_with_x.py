@@ -919,6 +919,21 @@ class TestOriginBinding:
                 "[::ffff:127.0.0.1]",
                 "https://[::ffff:127.0.0.1]/resource",
             ),
+            (
+                "https://example.com\\@attacker.com",
+                "example.com",
+                "https://example.com/resource",
+            ),
+            (
+                "https://example.com\\foo",
+                "example.com",
+                "https://example.com/resource",
+            ),
+            (
+                "  https://API.Example.com/resource  ",
+                "api.example.com",
+                "https://api.example.com/resource",
+            ),
         ],
     )
     def test_assert_siwx_challenge_bound_to_origin_canonicalizes_hosts(

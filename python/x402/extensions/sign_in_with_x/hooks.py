@@ -16,7 +16,7 @@ from x402.schemas.hooks import (
     PaymentRequiredHeadersResult,
 )
 
-from ._origin import canonical_netloc
+from ._origin import canonical_netloc, parse_http_url
 from .client import create_siwx_payload
 from .encode import encode_siwx_header
 from .parse import parse_siwx_header
@@ -34,7 +34,7 @@ def normalize_configured_origin(origin: str) -> str:
     Mirrors the TypeScript SDK, which uses the WHATWG URL parser: the host is
     lowercased, a default port is dropped, and an IDN host becomes punycode.
     """
-    parsed = urlparse(origin)
+    parsed = parse_http_url(origin)
 
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         if parsed.scheme and parsed.scheme not in ("http", "https"):

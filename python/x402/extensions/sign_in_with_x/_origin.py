@@ -17,6 +17,23 @@ def _invalid(origin: str) -> ValueError:
     return ValueError(f'Invalid SIWX origin: "{origin}" is not a valid URL')
 
 
+_C0_AND_SPACE = "".join(chr(code) for code in range(0x21))
+
+
+def parse_http_url(url: str) -> ParseResult:
+    """Parse an http(s) URL the way the WHATWG URL parser splits it.
+
+    Leading/trailing C0 controls and spaces are stripped, ASCII tabs and
+    newlines are removed, and for http(s) backslashes act as slashes.
+    """
+    cleaned = url.strip(_C0_AND_SPACE)
+    cleaned = cleaned.replace("\t", "").replace("\n", "").replace("\r", "")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() in ("http", "https"):
+        parsed = urlparse(cleaned.replace("\\", "/"))
+    return parsed
+
+
 def _format_ipv6(addr: ipaddress.IPv6Address) -> str:
     """Serialize an IPv6 address the way the WHATWG URL parser does.
 
@@ -101,7 +118,12 @@ def _parse_ipv4(host: str) -> str | None:
 
 
 def _canonical_host(host: str, origin: str) -> str:
-    """Canonicalize a host the way the WHATWG URL parser does."""
+    """Canonicalize a host the way the WHATWG URL parser does.
+
+    Known divergence: the idna package's UTS#46 tables reject some symbols
+    that Node/ICU punycodes (for example U+2603), and may map a few uppercase
+    letters differently than a given ICU version.
+    """
     decoded = unquote(host)
     if ":" in decoded:
         if any(char in _FORBIDDEN_HOST_CHARS for char in decoded if char != ":"):
@@ -111,25 +133,37 @@ def _canonical_host(host: str, origin: str) -> str:
         except ValueError as exc:
             raise _invalid(origin) from exc
 
-    if any(char in _FORBIDDEN_HOST_CHARS for char in decoded):
+    if any(ord(char) > 127 for char in decoded):
+        try:
+            mapped = idna.encode(decoded, uts46=True, transitional=False).decode("ascii")
+        except idna.IDNAError as exc:
+            raise ValueError(f'Invalid SIWX origin: "{origin}" has an invalid host') from exc
+    else:
+        mapped = decoded
+
+    for label in mapped.split("."):
+        if label[:4].lower() == "xn--":
+            try:
+                idna.decode(label)
+            except idna.IDNAError as exc:
+                raise ValueError(f'Invalid SIWX origin: "{origin}" has an invalid host') from exc
+
+    if any(char in _FORBIDDEN_HOST_CHARS for char in mapped):
         raise _invalid(origin)
-    if _ends_in_number(decoded):
-        ipv4 = _parse_ipv4(decoded)
+    if _ends_in_number(mapped):
+        ipv4 = _parse_ipv4(mapped)
         if ipv4 is None:
             raise _invalid(origin)
         return ipv4
-    if any(ord(char) > 127 for char in decoded):
-        try:
-            return idna.encode(decoded, uts46=True, transitional=False).decode("ascii")
-        except idna.IDNAError as exc:
-            raise ValueError(f'Invalid SIWX origin: "{origin}" has an invalid host') from exc
-    return decoded.lower()
+    return mapped.lower()
 
 
 def canonical_netloc(parsed: ParseResult, origin: str) -> str:
     """Canonicalize the host and port the way the WHATWG URL parser does."""
     host = parsed.hostname
     if not host:
+        raise _invalid(origin)
+    if ("[" in parsed.netloc or "]" in parsed.netloc) and ":" not in host:
         raise _invalid(origin)
 
     netloc = _canonical_host(host, origin)
@@ -146,7 +180,7 @@ def canonical_netloc(parsed: ParseResult, origin: str) -> str:
 
 def canonical_netloc_from_domain(domain: str, scheme: str) -> str:
     """Canonicalize a declared SIWX domain, which must be a bare host[:port]."""
-    if not domain or any(char.isspace() for char in domain):
+    if not domain or any(char.isspace() for char in domain) or "\\" in domain:
         raise ValueError(f'Invalid SIWX domain: "{domain}" must be a bare host[:port]')
     parsed = urlparse(f"{scheme}://{domain}")
     if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -160,7 +194,7 @@ def canonical_origin(url: str) -> str:
     Path, query, and fragment are ignored; the scheme is lowercased and the host
     goes through :func:`canonical_netloc`.
     """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    parsed = parse_http_url(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ValueError(f'Invalid SIWX origin: "{url}" is not a valid URL')
     return f"{parsed.scheme.lower()}://{canonical_netloc(parsed, url)}"
