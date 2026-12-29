@@ -377,6 +377,43 @@ describe("AuthCaptureEvmScheme", () => {
       expect(result.payTo).toBe("0x1234567890123456789012345678901234567890");
     });
 
+    it("should convert a dotted amount for a default asset", async () => {
+      const scheme = new AuthCaptureEvmScheme();
+      const supportedKind = {
+        x402Version: 2,
+        scheme: "auth-capture",
+        network: "eip155:84532" as const,
+      };
+      const result = await scheme.enhancePaymentRequirements(
+        { ...baseRequirements, amount: "0.01" },
+        supportedKind,
+        [],
+      );
+
+      expect(result.amount).toBe("10000");
+    });
+
+    it("should reject a dotted amount for a non-default asset", async () => {
+      const scheme = new AuthCaptureEvmScheme();
+      const supportedKind = {
+        x402Version: 2,
+        scheme: "auth-capture",
+        network: "eip155:84532" as const,
+      };
+
+      await expect(
+        scheme.enhancePaymentRequirements(
+          {
+            ...baseRequirements,
+            asset: "0x00000000000000000000000000000000000000aa",
+            amount: "0.01",
+          },
+          supportedKind,
+          [],
+        ),
+      ).rejects.toThrow("not a registered asset");
+    });
+
     it("should declare captureDeadline and refundDeadline as dynamic extra fields", () => {
       const scheme = new AuthCaptureEvmScheme();
       expect(scheme.dynamicExtraFields).toEqual(["captureDeadline", "refundDeadline"]);

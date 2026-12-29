@@ -423,6 +423,42 @@ describe("ExactSvmScheme", () => {
       expect(result.invalidReason).toBe(Errors.ErrFeePayerTransferringFunds);
     });
 
+    it("should reject a TransferChecked carrying the fee payer as an extra signer account", async () => {
+      const feePayer = await generateKeyPairSigner();
+      const payer = await generateKeyPairSigner();
+      const payTo = await generateKeyPairSigner();
+      const transaction = await resignMutatedTransaction(
+        payer,
+        await buildExactPaymentTransaction({
+          amount: 100000n,
+          feePayer: feePayer.address,
+          mint: USDC_DEVNET_ADDRESS as Address,
+          payTo: payTo.address,
+          payer,
+        }),
+        compiled => {
+          const transfer = compiled.instructions[2];
+          if (!transfer?.accountIndices || compiled.staticAccounts[0] !== feePayer.address) {
+            throw new Error("expected TransferChecked at index 2 and the fee payer at account 0");
+          }
+          transfer.accountIndices.push(0);
+        },
+      );
+      mockSigner.getAddresses = vi.fn().mockReturnValue([feePayer.address]) as never;
+      mockSigner.simulateTransaction = vi.fn().mockResolvedValue(undefined) as never;
+      const facilitator = new ExactSvmScheme(mockSigner);
+      const result = await facilitator.verify(
+        v2Payment(transaction, {
+          extra: { feePayer: feePayer.address },
+          payTo: payTo.address,
+        }),
+        v2Requirements({ extra: { feePayer: feePayer.address }, payTo: payTo.address }),
+      );
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(Errors.ErrFeePayerTransferringFunds);
+      expect(mockSigner.simulateTransaction).not.toHaveBeenCalled();
+    });
+
     it("should reject when Memo appears before TransferChecked", async () => {
       // Identity-based classification enforces a fixed relative order among
       // protocol instructions: a Memo before the transfer it is meant to
@@ -826,6 +862,20 @@ describe("ExactSvmScheme", () => {
           extra: { memo: "one" },
         });
         expect(result.invalidReason).toBe(Errors.ErrMemoCount);
+      });
+
+      it("rejects a Memo instruction that lists the fee payer as an account", async () => {
+        const result = await verifyLayout(feePayer => ({
+          after: [
+            {
+              ...memoIx("nonce"),
+              accounts: [{ address: feePayer, role: AccountRole.READONLY_SIGNER }],
+            },
+          ],
+        }));
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe(Errors.ErrFeePayerTransferringFunds);
+        expect(mockSigner.simulateTransaction).not.toHaveBeenCalled();
       });
 
       describe("preflight/postflight allowlist", () => {

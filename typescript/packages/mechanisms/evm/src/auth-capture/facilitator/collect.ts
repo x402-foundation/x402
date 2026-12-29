@@ -11,6 +11,7 @@ import {
   encodeFunctionData,
   hexToBigInt,
   isAddressEqual,
+  maxUint120,
   parseEventLogs,
   size,
   type Log,
@@ -42,6 +43,7 @@ import {
   withPendingSettlementStore,
 } from "../../shared/settleReceipt";
 import { classifyErc6492Payer } from "../../shared/verifySignature";
+import { isUint256DecimalString } from "../../types";
 import { getEvmChainId, truncateErrorMessage } from "../../utils";
 import { paymentInfoToContractTuple, reconstructPaymentInfo, unpackForSettle } from "../utils";
 import { signCharge, verifyCharge, type ChargeDigest } from "../authorizerSigner";
@@ -113,6 +115,21 @@ function collectChargeAmount(payload: AuthCaptureCollectPayload): string | undef
  */
 function collectAuthorizerSignature(payload: AuthCaptureCollectPayload): `0x${string}` | undefined {
   return "authorizerSignature" in payload ? payload.authorizerSignature : undefined;
+}
+
+/**
+ * Whether the signed amount equals `accepted.amount` and fits the escrow's `uint120 maxAmount`.
+ *
+ * @param signedAmount - Amount from the client's authorization.
+ * @param acceptedAmount - `payload.accepted.amount`, which may be malformed.
+ * @returns True when the amounts match.
+ */
+function isAcceptedMaxAmount(signedAmount: bigint, acceptedAmount: string): boolean {
+  return (
+    signedAmount <= maxUint120 &&
+    isUint256DecimalString(acceptedAmount) &&
+    BigInt(acceptedAmount) === signedAmount
+  );
 }
 
 /**
@@ -277,8 +294,14 @@ export async function verifyCollect(
 
   // The canonical collectors strip the ERC-6492 wrapper onchain, so pre-verify checks the
   // inner signature while settlement forwards the wrapper untouched.
-  const { isCounterfactual, isDeployedAtPayer, innerSignature, eip6492Deployment } =
-    await classifyErc6492Payer(submitter, wirePayload.signature, payer);
+  // Classification only rejects when the ERC-6492 wrapper cannot be decoded.
+  const classification = await classifyErc6492Payer(submitter, wirePayload.signature, payer).catch(
+    () => undefined,
+  );
+  if (!classification) {
+    return { isValid: false, invalidReason: Errors.ErrInvalidAuthCaptureSignature, payer };
+  }
+  const { isCounterfactual, isDeployedAtPayer, innerSignature, eip6492Deployment } = classification;
 
   if (isCounterfactual) {
     // An undeployed wallet has no isValidSignature to call, so the simulation below is the
@@ -320,7 +343,7 @@ export async function verifyCollect(
   }
 
   const originalMax = payload.accepted.amount;
-  if (unpacked.amount !== BigInt(originalMax)) {
+  if (!isAcceptedMaxAmount(unpacked.amount, originalMax)) {
     return { isValid: false, invalidReason: Errors.ErrAmountMismatch, payer };
   }
 
@@ -644,6 +667,17 @@ async function buildCollectSettleExecution(
   const payer = (payerOverride ?? collectPayer(wirePayload)) as `0x${string}`;
   const unpacked = unpackForSettle(wirePayload, extra.assetTransferMethod, extra.deployment);
   const originalMax = payload.accepted.amount;
+  // A pending-settlement retry gets here without verifyCollect.
+  const amountMatches = isAcceptedMaxAmount(unpacked.amount, originalMax);
+  if (!amountMatches || unpacked.preApprovalExpiry > extra.captureDeadline) {
+    return {
+      success: false,
+      errorReason: amountMatches ? Errors.ErrInvalidDeadlineOrdering : Errors.ErrAmountMismatch,
+      transaction: "",
+      network: requirements.network,
+      payer,
+    };
+  }
   const paymentInfo = reconstructPaymentInfo(
     payer,
     unpacked.preApprovalExpiry,

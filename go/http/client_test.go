@@ -1405,6 +1405,88 @@ func TestPaymentRoundTripper_DispatchesOnPaymentResponseOnSuccess(t *testing.T) 
 	}
 }
 
+func TestPaymentRoundTripper_PassesDeliveredToPaymentResponseHooks(t *testing.T) {
+	accepts := []types.PaymentRequirements{{
+		Scheme:  "test-scheme",
+		Network: "eip155:1",
+		Asset:   "USDC",
+		Amount:  "100",
+		PayTo:   "0xrecipient",
+	}}
+
+	for _, tt := range []struct {
+		name          string
+		paidStatus    int
+		paidHeader    string
+		wantDelivered bool
+	}{
+		{
+			name:          "2xx settle response",
+			paidStatus:    http.StatusOK,
+			paidHeader:    "PAYMENT-RESPONSE",
+			wantDelivered: true,
+		},
+		{
+			name:          "non-2xx settle response",
+			paidStatus:    http.StatusInternalServerError,
+			paidHeader:    "PAYMENT-RESPONSE",
+			wantDelivered: false,
+		},
+		{
+			name:          "corrective 402",
+			paidStatus:    http.StatusPaymentRequired,
+			paidHeader:    "PAYMENT-REQUIRED",
+			wantDelivered: false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := &hookSchemeClient{scheme: "test-scheme"}
+			x402Client := x402.Newx402Client().DisableSpendControls()
+			x402Client.Register("eip155:1", scheme)
+			var delivered []*bool
+			x402Client.OnPaymentResponse(func(_ context.Context, prCtx x402.PaymentResponseContext) (x402.PaymentResponseResult, error) {
+				delivered = append(delivered, prCtx.Delivered)
+				return x402.PaymentResponseResult{}, nil
+			})
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("PAYMENT-SIGNATURE") == "" {
+					w.Header().Set("PAYMENT-REQUIRED", paymentRequiredHeader(t, accepts))
+					w.WriteHeader(http.StatusPaymentRequired)
+					return
+				}
+				switch tt.paidHeader {
+				case "PAYMENT-RESPONSE":
+					w.Header().Set(tt.paidHeader, paymentResponseHeader(t, x402.SettleResponse{
+						Success:     true,
+						Transaction: "0xtx",
+						Network:     "eip155:1",
+					}))
+				default:
+					w.Header().Set(tt.paidHeader, paymentRequiredHeader(t, accepts))
+				}
+				w.WriteHeader(tt.paidStatus)
+			}))
+			defer server.Close()
+
+			httpClient := WrapHTTPClientWithPayment(&http.Client{}, Newx402HTTPClient(x402Client))
+			req, _ := http.NewRequestWithContext(context.Background(), "GET", server.URL, nil)
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer resp.Body.Close()
+
+			if len(delivered) != 1 || delivered[0] == nil {
+				t.Fatalf("expected one hook call with Delivered set, got %v", delivered)
+			}
+			if *delivered[0] != tt.wantDelivered {
+				t.Fatalf("Delivered = %v, want %v", *delivered[0], tt.wantDelivered)
+			}
+		})
+	}
+}
+
 func TestPaymentRoundTripper_PropagatesPaymentResponseHookErrors(t *testing.T) {
 	accepts := []types.PaymentRequirements{{
 		Scheme:  "test-scheme",

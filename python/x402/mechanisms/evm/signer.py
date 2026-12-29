@@ -181,6 +181,35 @@ class FacilitatorEvmSigner(Protocol):
         ...
 
 
+class FacilitatorEvmSignerWithGasReads(Protocol):
+    """Optional reads that tell a relayer gas shortfall apart from other broadcast failures.
+
+    Exact EIP-3009 settlement uses them after an ambiguous broadcast failure.
+    The check needs exactly one address; an int `gas_limit` raises the compared gas.
+    """
+
+    def estimate_call_gas(self, from_address: str, to: str, data: bytes) -> int:
+        """Run ``eth_estimateGas`` for ``data`` sent from one address to another.
+
+        Must set no gas price and no fee cap, or the node caps gas at the sender's balance.
+        """
+        ...
+
+    def get_native_balance(self, address: str) -> int:
+        """Get the native balance of an address, in wei."""
+        ...
+
+    def estimate_fees_per_gas(self) -> tuple[int, int]:
+        """Get the fees the signer attaches to the next settlement transaction.
+
+        A gas shortfall is priced at ``maxFeePerGas``.
+
+        Returns:
+            Tuple of (maxFeePerGas, maxPriorityFeePerGas) in wei.
+        """
+        ...
+
+
 @runtime_checkable
 class ClientEvmSignerWithReadContract(Protocol):
     """Extension of ClientEvmSigner that adds on-chain read capability.

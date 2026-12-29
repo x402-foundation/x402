@@ -78,9 +78,31 @@ func acquireLockFile(lockPath string) (func(), error) {
 		return nil, err
 	}
 	return func() {
-		_ = lockFile.Close()
-		_ = os.Remove(lockPath)
+		defer lockFile.Close()
+		unlinkLockIfOwned(lockPath, lockFile)
 	}, nil
+}
+
+// unlinkLockIfOwned removes lockPath only when it is still the file held open
+// by lockFile. A displaced holder must not unlink the marker of whoever took
+// the lock over. The check and unlink run under the directory flock so a
+// contender cannot replace the marker between them.
+func unlinkLockIfOwned(lockPath string, lockFile *os.File) {
+	unlock, err := flockDir(filepath.Dir(lockPath))
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	held, err := lockFile.Stat()
+	if err != nil {
+		return
+	}
+	current, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(held, current) {
+		return
+	}
+	_ = os.Remove(lockPath)
 }
 
 // Get loads a persisted channel record, or the zero T when the file is missing.
@@ -345,40 +367,73 @@ func AcquireExclusiveFile(lockPath string, opts *ExclusiveFileOptions) (*os.File
 	staleAfter := time.Duration(cfg.StaleMs) * time.Millisecond
 	retryInterval := time.Duration(cfg.RetryIntervalMs) * time.Millisecond
 	for attempt := 0; attempt < cfg.MaxAttempts; attempt++ {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			// Best effort: the O_EXCL marker already serializes writers even if
-			// the owner payload cannot be persisted; steal decisions fall back
-			// to mtime.
-			if raw, marshalErr := json.Marshal(FileLockOwner{
-				Pid:       os.Getpid(),
-				Token:     newFileLockToken(),
-				CreatedAt: time.Now().UnixMilli(),
-			}); marshalErr == nil {
-				_, _ = f.Write(raw)
-				_ = f.Sync()
-			}
-			return f, nil
+		f, retry, err := tryAcquireExclusiveFile(lockPath, staleAfter)
+		if err != nil || f != nil {
+			return f, err
 		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("acquire lock %s: %w", lockPath, err)
+		if !retry {
+			time.Sleep(retryInterval)
 		}
-		stale, statErr := isStaleLock(lockPath, staleAfter)
-		if statErr != nil {
-			return nil, statErr
-		}
-		if stale {
-			_ = os.Remove(lockPath)
-			continue
-		}
-		time.Sleep(retryInterval)
 	}
 	return nil, fmt.Errorf("acquire lock %s: contended", lockPath)
 }
 
+// flockDir takes an exclusive flock on dir and returns the function releasing it.
+func flockDir(dir string) (unlock func(), err error) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		_ = d.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(d.Fd()), syscall.LOCK_UN)
+		_ = d.Close()
+	}, nil
+}
+
+// tryAcquireExclusiveFile makes one O_EXCL attempt under a directory flock so
+// a stale unlink cannot race a replacement.
+func tryAcquireExclusiveFile(lockPath string, staleAfter time.Duration) (f *os.File, retry bool, err error) {
+	unlock, err := flockDir(filepath.Dir(lockPath))
+	if err != nil {
+		return nil, false, fmt.Errorf("acquire lock %s: %w", lockPath, err)
+	}
+	defer unlock()
+
+	f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err == nil {
+		// O_EXCL serializes writers even when the owner JSON is not written.
+		// Unreadable markers fall back to mtime.
+		if raw, marshalErr := json.Marshal(FileLockOwner{
+			Pid:       os.Getpid(),
+			Token:     newFileLockToken(),
+			CreatedAt: time.Now().UnixMilli(),
+		}); marshalErr == nil {
+			_, _ = f.Write(raw)
+			_ = f.Sync()
+		}
+		return f, false, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return nil, false, fmt.Errorf("acquire lock %s: %w", lockPath, err)
+	}
+	stale, statErr := isStaleLock(lockPath, staleAfter)
+	if statErr != nil {
+		return nil, false, statErr
+	}
+	if stale {
+		_ = os.Remove(lockPath)
+	}
+	return nil, stale, nil
+}
+
 // isStaleLock reports whether lockPath may be unlinked and retried.
 //
-// A marker with a readable owner is stale only when its PID is provably gone.
+// A missing marker is not stale. A marker with a readable owner is stale only
+// when its PID is provably gone.
 // Legacy or unreadable markers (empty file from an older SDK, partial write
 // after a crash) fall back to mtime age so crash debris cannot pin the channel
 // forever.
@@ -386,7 +441,7 @@ func isStaleLock(lockPath string, staleAfter time.Duration) (bool, error) {
 	info, statErr := os.Stat(lockPath)
 	if statErr != nil {
 		if batchsettlement.IsNotExist(statErr) {
-			return true, nil
+			return false, nil
 		}
 		return false, fmt.Errorf("acquire lock %s: %w", lockPath, statErr)
 	}
@@ -394,7 +449,7 @@ func isStaleLock(lockPath string, staleAfter time.Duration) (bool, error) {
 	raw, readErr := os.ReadFile(lockPath)
 	if readErr != nil {
 		if batchsettlement.IsNotExist(readErr) {
-			return true, nil
+			return false, nil
 		}
 		return false, fmt.Errorf("acquire lock %s: %w", lockPath, readErr)
 	}

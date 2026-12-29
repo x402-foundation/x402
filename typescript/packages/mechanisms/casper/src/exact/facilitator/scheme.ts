@@ -67,7 +67,7 @@ export const ErrPreflightFailed = "invalid_exact_casper_facilitator_preflight_fa
 
 const TRANSFER_WITH_AUTHORIZATION_ENTRY_POINT = "transfer_with_authorization";
 const BALANCES_DICTIONARY = "balances";
-const AUTHORIZATION_STATE_DICTIONARY = "authorization_state";
+const USED_NONCES_DICTIONARY = "used_nonces";
 
 /**
  * Facilitator configuration for exact Casper.
@@ -536,6 +536,14 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
           `missing ${TRANSFER_WITH_AUTHORIZATION_ENTRY_POINT}`,
         );
       }
+      // CEP-18 balances and CEP-3009 used nonces live in these named dictionaries.
+      const namedKeys = new Set((tokenContract.namedKeys ?? []).map(namedKey => namedKey.name));
+      const missingDictionary = [BALANCES_DICTIONARY, USED_NONCES_DICTIONARY].find(
+        name => !namedKeys.has(name),
+      );
+      if (missingDictionary) {
+        return invalid(ErrUnsupportedAsset, payer, `missing ${missingDictionary} dictionary`);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const reason =
@@ -562,7 +570,7 @@ export class ExactCasperScheme implements SchemeNetworkFacilitator {
       const usedNonce = await readDictionaryBool(
         rpcClient,
         tokenContractHash,
-        AUTHORIZATION_STATE_DICTIONARY,
+        USED_NONCES_DICTIONARY,
         dictionaryKeyForUsedNonces(payer, payload.authorization.nonce),
       );
       if (usedNonce) {

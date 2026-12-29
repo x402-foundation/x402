@@ -38,6 +38,11 @@ export type ClientSvmConfig = {
    * (such as a wallet) that cannot sign version-1 transactions.
    */
   transactionVersions?: readonly (0 | 1)[];
+  /**
+   * Exact and upto price in microlamports. Default 1. At `0`, exact v0 sends it; upto omits it.
+   * Over max throws. A facilitator can still reject a price above `maxPriorityFeeMicroLamports`.
+   */
+  computeUnitPriceMicroLamports?: number;
 };
 
 /**

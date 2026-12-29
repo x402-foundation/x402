@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from x402.mechanisms.evm.constants import (
+    ERR_FACILITATOR_INSUFFICIENT_BALANCE,
+    ERR_TRANSACTION_FAILED,
+)
 from x402.mechanisms.evm.exact.eip3009_utils import (
     ERC20_TRANSFER_EVENT_TOPIC,
+    parse_eip3009_transfer_error,
     verify_eip3009_transfer_event,
 )
 from x402.mechanisms.evm.utils import normalize_address
@@ -95,3 +100,23 @@ def test_rejects_empty_or_missing_logs():
     assert not verify_eip3009_transfer_event(
         None, TOKEN, from_address=PAYER, to=RECEIVER, value=1000
     )
+
+
+def test_parse_error_maps_native_gas_shortfall_to_facilitator_reason():
+    error = Exception(
+        "insufficient funds for gas * price + value: balance 114239940140, "
+        "tx cost 600000000000, overshot 485760059860"
+    )
+
+    assert parse_eip3009_transfer_error(error) == ERR_FACILITATOR_INSUFFICIENT_BALANCE
+
+
+def test_parse_error_does_not_attribute_ambiguous_errors_to_facilitator_balance():
+    # The estimation cap can come from the node's RPC gas cap as well as from the sender balance.
+    for message in (
+        "Execution reverted with reason: gas required exceeds allowance (19039)",
+        "gas required exceeds allowance (50000000)",
+        "insufficient funds for transfer: balance 0",
+        "insufficient funds",
+    ):
+        assert parse_eip3009_transfer_error(Exception(message)) == ERR_TRANSACTION_FAILED

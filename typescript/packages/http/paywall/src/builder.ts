@@ -57,7 +57,12 @@ export class PaywallBuilder {
         for (const requirement of paymentRequired.accepts) {
           const handler = handlers.find(h => h.supports(requirement));
           if (handler) {
-            return handler.generateHtml(requirement, paymentRequired, finalConfig);
+            // The bundled paywall UIs render accepts[0], so put this requirement first.
+            const accepts = [
+              requirement,
+              ...paymentRequired.accepts.filter(r => r !== requirement),
+            ];
+            return handler.generateHtml(requirement, { ...paymentRequired, accepts }, finalConfig);
           }
         }
 

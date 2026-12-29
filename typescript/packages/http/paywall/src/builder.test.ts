@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createPaywall, PaywallBuilder } from "./builder";
-import type { PaymentRequired } from "./types";
+import type { PaymentRequired, PaywallNetworkHandler } from "./types";
 import { evmPaywall } from "./evm";
 import { svmPaywall } from "./svm";
 
@@ -190,6 +190,44 @@ describe("PaywallBuilder", () => {
 
       // Should match first requirement in accepts array (Solana)
       expect(html).toMatch(/SVM Paywall/);
+    });
+
+    describe("accepts order passed to the handler", () => {
+      const evm = mockPaymentRequired.accepts[0];
+      const solana = {
+        scheme: "exact",
+        network: "solana:5eykt",
+        asset: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        amount: "100000",
+        payTo: "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHEBg4",
+        maxTimeoutSeconds: 60,
+      };
+      const paymentRequired = { ...mockPaymentRequired, accepts: [solana, evm] };
+
+      const renderWith = (supports: PaywallNetworkHandler["supports"]) => {
+        const handler: PaywallNetworkHandler = {
+          supports,
+          generateHtml: vi.fn(() => "<html></html>"),
+        };
+        createPaywall().withNetwork(handler).build().generateHtml(paymentRequired);
+        return handler.generateHtml;
+      };
+
+      it("moves the requirement the handler was picked for to the front", () => {
+        const generateHtml = renderWith(req => req.network.startsWith("eip155:"));
+
+        expect(generateHtml).toHaveBeenCalledWith(
+          evm,
+          { ...paymentRequired, accepts: [evm, solana] },
+          {},
+        );
+      });
+
+      it("keeps the order when the first requirement has a handler", () => {
+        const generateHtml = renderWith(() => true);
+
+        expect(generateHtml).toHaveBeenCalledWith(solana, paymentRequired, {});
+      });
     });
 
     it("throws when no handler matches", () => {
