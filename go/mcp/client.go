@@ -242,6 +242,9 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 				// Not payload.Extensions: its signed data would override what the retry signs.
 				Extensions: corrective.Extensions,
 			}
+			if approved.Resource == nil {
+				approved.Resource = corrective.Resource
+			}
 		}
 		freshPayload, err := c.paymentClient.CreatePaymentPayload(
 			x402.WithPaymentRequired(ctx, *approved),
