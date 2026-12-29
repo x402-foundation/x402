@@ -140,15 +140,20 @@ request that discovered it. A server declares it in `resource.method` (see
   the resource. Declaring `resource.method` does not narrow this: it is the
   method a client uses when it has nothing better, not a list of the methods the
   server accepts. A server that refuses on method grounds MUST respond `405`
-  with an `Allow` header naming the methods it accepts, MUST NOT respond `400`,
-  and MUST NOT settle. The method check precedes payload verification, so a
+  with an `Allow` header naming the methods it accepts, MUST NOT respond `400`
+  or `404`, and MUST NOT settle. This covers the router's own refusal too: many
+  routers answer `404` to an unregistered method on a registered path unless
+  configured otherwise, which tells the client the resource is gone rather than
+  which methods it takes. The method check precedes payload verification, so a
   refused request costs the client the purchase and not the payment.
 - A `HEAD` response carries no content
   ([RFC 9110 §9.3.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.2)),
   so a server MUST NOT settle a payment presented on `HEAD` for a resource whose
   representation is its response body: the client would pay and receive nothing.
   A resource delivered entirely in response header fields MAY accept payment on
-  `HEAD`.
+  `HEAD`. The method that counts is the one the request carried on the wire: a
+  server that rewrites `HEAD` to `GET` before routing MUST carry the original
+  method to the payment check, which otherwise sees `GET` and settles.
 - Where `resource.method` and `extensions.bazaar.info.input.method` are both
   present in a 402 they MUST be equal, and where they differ `resource.method`
   is authoritative. A client uses the Bazaar value only from the 402 it
