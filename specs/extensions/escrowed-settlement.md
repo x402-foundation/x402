@@ -283,9 +283,13 @@ from client-supplied fields. A lock is valid only if **all** of these hold:
   (when one was advertised), and the result per criterion, so `objected`
   records why, not just that. Facilitators SHOULD surface it in the
   settlement outcome. The first objection or conceded-failure record
-  stands: once `objected`, a further objection MUST be rejected
-  (`escrowed_settlement_objected`) and MUST NOT overwrite the recorded
-  `objectionSource` or `decisionDigest`, including with an omitted digest.
+  stands: once `objected`, a further objection inside the window MUST be
+  rejected (`escrowed_settlement_objected`) and MUST NOT overwrite the
+  recorded `objectionSource` or `decisionDigest`, including with an
+  omitted digest. After the window ends, the window check comes first, so
+  a further objection or concession is rejected with
+  `escrowed_settlement_window_not_over` instead; the first record still
+  stands either way.
 - **Delivery failure conceded by the seller**: `payTo` MAY record a failed
   delivery inside the window (for example verify succeeded, then the
   server crashed before responding). This is equivalent to an arbiter
@@ -349,7 +353,7 @@ Verify/settle failures SHOULD use these machine-readable `invalidReason` /
 | `escrowed_settlement_nonce_reused`            | Nonce already consumed by another agreement          |
 | `escrowed_settlement_agreement_already_served` | Agreement already paired with one delivery (rule 7)  |
 | `escrowed_settlement_objected`                | Arbiter has objected; do not serve or release        |
-| `escrowed_settlement_window_not_over`         | Release attempted before the window ended            |
+| `escrowed_settlement_window_not_over`         | Release before, or objection/concession after, window |
 | `escrowed_settlement_expired`                 | Agreement expired before release could happen        |
 
 ## Security considerations
