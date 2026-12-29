@@ -52,7 +52,7 @@ and fill required environment variables:
 ```bash
 cd ../../
 pnpm install && pnpm build
-cd servers/express
+cd servers/builder-code
 ```
 
 3. Run the server
@@ -66,7 +66,7 @@ You can test the server using one of the example clients:
 
 ### Using the Builder Code Client
 ```bash
-cd ../clients/builder-code
+cd ../../clients/builder-code
 # Ensure .env is setup
 pnpm dev
 ```
