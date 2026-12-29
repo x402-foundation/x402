@@ -197,8 +197,8 @@ func (c *X402MCPClient) CallToolWithPayment(ctx context.Context, name string, ar
 	return c.callToolWithPayload(ctx, name, args, payload, nil)
 }
 
-// callToolWithPayload pays for a tool call. A recovery retry signs from approved, the 402 that
-// payload answers, because a corrective 402 could name another payTo. approved is nil if unknown.
+// callToolWithPayload pays for a tool call. A recovery retry signs from approved, the 402 being
+// paid, because a corrective 402 could name another payTo. It is nil when only a payload is known.
 func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, args map[string]interface{}, payload types.PaymentPayload, approved *types.PaymentRequired) (*MCPToolCallResult, error) {
 	params := &mcp.CallToolParams{
 		Name:      name,
