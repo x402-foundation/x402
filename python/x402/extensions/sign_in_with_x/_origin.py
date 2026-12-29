@@ -17,6 +17,89 @@ def _invalid(origin: str) -> ValueError:
     return ValueError(f'Invalid SIWX origin: "{origin}" is not a valid URL')
 
 
+def _format_ipv6(addr: ipaddress.IPv6Address) -> str:
+    """Serialize an IPv6 address the way the WHATWG URL parser does.
+
+    Prints all eight hextets in lowercase hex (so IPv4-mapped addresses stay
+    hextets rather than dotted quads) and compresses the leftmost longest run
+    of zero hextets to "::".
+    """
+    hextets = [int.from_bytes(addr.packed[i : i + 2], "big") for i in range(0, 16, 2)]
+    best_start = -1
+    best_len = 0
+    run_start = -1
+    for index, value in enumerate(hextets + [1]):
+        if value == 0:
+            if run_start == -1:
+                run_start = index
+        elif run_start != -1:
+            if index - run_start > best_len:
+                best_start, best_len = run_start, index - run_start
+            run_start = -1
+    if best_len < 2:
+        return ":".join(f"{hextet:x}" for hextet in hextets)
+    head = ":".join(f"{hextet:x}" for hextet in hextets[:best_start])
+    tail = ":".join(f"{hextet:x}" for hextet in hextets[best_start + best_len :])
+    return f"{head}::{tail}"
+
+
+def _parse_ipv4_number(part: str) -> int | None:
+    """Parse one WHATWG IPv4 number (decimal, 0x hex, or leading-0 octal)."""
+    if not part:
+        return None
+    radix = 10
+    if part[:2] in ("0x", "0X"):
+        radix = 16
+        part = part[2:]
+    elif len(part) >= 2 and part[0] == "0":
+        radix = 8
+        part = part[1:]
+    if not part:
+        return 0
+    digits = {10: "0123456789", 16: "0123456789abcdefABCDEF", 8: "01234567"}[radix]
+    if any(char not in digits for char in part):
+        return None
+    return int(part, radix)
+
+
+def _ends_in_number(host: str) -> bool:
+    """WHATWG "ends in a number" check that switches on the IPv4 parser."""
+    if not host:
+        return False
+    parts = host.split(".")
+    if parts[-1] == "":
+        if len(parts) == 1:
+            return False
+        parts = parts[:-1]
+    last = parts[-1]
+    if last and all(char in "0123456789" for char in last):
+        return True
+    return _parse_ipv4_number(last) is not None
+
+
+def _parse_ipv4(host: str) -> str | None:
+    """Parse a WHATWG IPv4 host into a dotted quad, or return None."""
+    if host.endswith("."):
+        host = host[:-1]
+    parts = host.split(".")
+    if len(parts) > 4 or any(part == "" for part in parts):
+        return None
+    numbers: list[int] = []
+    for part in parts:
+        number = _parse_ipv4_number(part)
+        if number is None:
+            return None
+        numbers.append(number)
+    if any(number > 255 for number in numbers[:-1]):
+        return None
+    if numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    ipv4 = numbers[-1]
+    for index, number in enumerate(numbers[:-1]):
+        ipv4 += number * 256 ** (3 - index)
+    return ".".join(str((ipv4 >> shift) & 0xFF) for shift in (24, 16, 8, 0))
+
+
 def _canonical_host(host: str, origin: str) -> str:
     """Canonicalize a host the way the WHATWG URL parser does."""
     decoded = unquote(host)
@@ -24,12 +107,17 @@ def _canonical_host(host: str, origin: str) -> str:
         if any(char in _FORBIDDEN_HOST_CHARS for char in decoded if char != ":"):
             raise _invalid(origin)
         try:
-            return f"[{ipaddress.IPv6Address(decoded).compressed}]"
+            return f"[{_format_ipv6(ipaddress.IPv6Address(decoded))}]"
         except ValueError as exc:
             raise _invalid(origin) from exc
 
     if any(char in _FORBIDDEN_HOST_CHARS for char in decoded):
         raise _invalid(origin)
+    if _ends_in_number(decoded):
+        ipv4 = _parse_ipv4(decoded)
+        if ipv4 is None:
+            raise _invalid(origin)
+        return ipv4
     if any(ord(char) > 127 for char in decoded):
         try:
             return idna.encode(decoded, uts46=True, transitional=False).decode("ascii")

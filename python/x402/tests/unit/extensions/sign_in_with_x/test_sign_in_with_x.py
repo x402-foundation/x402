@@ -909,6 +909,16 @@ class TestOriginBinding:
                 "xn--bcher-kva.example",
                 "https://bücher.example/resource",
             ),
+            (
+                "https://127.0.0.1/resource",
+                "0x7f.1",
+                "https://127.0.0.1/resource",
+            ),
+            (
+                "https://[::ffff:127.0.0.1]/resource",
+                "[::ffff:127.0.0.1]",
+                "https://[::ffff:127.0.0.1]/resource",
+            ),
         ],
     )
     def test_assert_siwx_challenge_bound_to_origin_canonicalizes_hosts(

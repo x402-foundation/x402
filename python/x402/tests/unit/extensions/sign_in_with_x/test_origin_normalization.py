@@ -23,6 +23,14 @@ from x402.extensions.sign_in_with_x.hooks import normalize_configured_origin
         ("https://[::1]:443", "https://[::1]"),
         ("https://[0:0:0:0:0:0:0:1]:443", "https://[::1]"),
         ("https://[::ffff:127.0.0.1]", "https://[::ffff:7f00:1]"),
+        ("https://[::ffff:0:0]", "https://[::ffff:0:0]"),
+        ("https://[0:0:0:0:0:0:0:0]", "https://[::]"),
+        ("https://[2001:db8:0:0:1:0:0:1]", "https://[2001:db8::1:0:0:1]"),
+        ("https://0x7f.1", "https://127.0.0.1"),
+        ("https://2130706433", "https://127.0.0.1"),
+        ("https://0177.0.0.1", "https://127.0.0.1"),
+        ("https://1.2.3.4.", "https://1.2.3.4"),
+        ("https://1.2.65535", "https://1.2.255.255"),
     ],
 )
 def test_normalize_configured_origin_matches_whatwg(configured: str, expected: str) -> None:
@@ -40,6 +48,10 @@ def test_normalize_configured_origin_matches_whatwg(configured: str, expected: s
         "https://api.example.com:99999",
         "https://exa mple.com",
         "https://api%2Fexample.com",
+        "https://example.1",
+        "https://1.2.3.4.5",
+        "https://1.2.3.256",
+        "https://09",
     ],
 )
 def test_normalize_configured_origin_rejects_invalid_origins(configured: str) -> None:
