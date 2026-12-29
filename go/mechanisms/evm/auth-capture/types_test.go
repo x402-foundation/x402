@@ -20,8 +20,8 @@ func TestIsEncodableAddress(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := isEncodableAddress(test.value); got != test.want {
-				t.Fatalf("isEncodableAddress(%v) = %v, want %v", test.value, got, test.want)
+			if got := IsEncodableAddress(test.value); got != test.want {
+				t.Fatalf("IsEncodableAddress(%v) = %v, want %v", test.value, got, test.want)
 			}
 		})
 	}

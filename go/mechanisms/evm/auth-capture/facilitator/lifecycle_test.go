@@ -548,77 +548,101 @@ func TestVerifyLifecycle_RejectsAMissingSignatureWhenNoDelegatedAuthorizerIsConf
 	assertVerifyReason(t, err, ErrAuthorizerSignature)
 }
 
-func TestLifecycle_UppercasePayToAndAssetSurviveAuthorizeCaptureAndVoid(t *testing.T) {
-	uppercasePayTo := "0x209693BC6AFC0C5328BA36AF03C514EF312287C0"
-	uppercaseAsset := "0x" + strings.Repeat("A", 40)
-
-	receiver := newKeySigner(t)
-	requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{
-		"receiverAuthorizer": receiver.Address(),
-	})
-	requirements.PayTo = uppercasePayTo
-	requirements.Asset = uppercaseAsset
-
-	payer := newKeySigner(t)
-	collectPayload := buildCollectPayload(t, requirements, payer, collectOpts{})
-	collectSigner := newMockFacSigner(facCaptureAuthorizer)
-	collectScheme := newScheme(collectSigner, AuthCaptureEvmSchemeConfig{})
-
-	verifyResp, err := collectScheme.Verify(context.Background(), collectPayload, requirements, nil)
-	require.NoError(t, err)
-	assert.True(t, verifyResp.IsValid)
-
-	settleResp, err := collectScheme.Settle(context.Background(), collectPayload, requirements, nil)
-	require.NoError(t, err)
-	assert.True(t, settleResp.Success)
-	assert.Equal(t, []string{"authorize"}, collectSigner.writtenFunctions)
-
-	extra, deployment, err := authcapture.ParseAuthCaptureExtra(requirements)
-	require.NoError(t, err)
-	chainID, err := evm.GetEvmChainId(requirements.Network)
-	require.NoError(t, err)
-
-	saltNonce := collectPayload.Payload["saltNonce"].(string)
-	salt := collectPayload.Payload["salt"].(string)
-	validBefore := collectPayload.Payload["authorization"].(map[string]interface{})["validBefore"].(string)
-	preApprovalExpiry, ok := new(big.Int).SetString(validBefore, 10)
-	require.True(t, ok)
-
-	paymentInfo := authcapture.ReconstructPaymentInfo(payer.Address(), preApprovalExpiry.Uint64(), salt, requirements, extra)
-	assert.Equal(t, uppercasePayTo, paymentInfo.Receiver)
-	assert.Equal(t, uppercaseAsset, paymentInfo.Token)
-
-	paymentHash, err := authcapture.ComputePaymentInfoHash(chainID, paymentInfo, paymentInfo.Payer, deployment.Escrow)
-	require.NoError(t, err)
-
-	fx := lifecycleFixture{
-		requirements: requirements,
-		extra:        extra,
-		deployment:   deployment,
-		chainID:      chainID,
-		paymentInfo:  paymentInfo,
-		receiver:     receiver,
-		saltNonce:    saltNonce,
-		paymentHash:  paymentHash,
+func TestLifecycle_UppercaseAndChecksummedRequirementAddressesSurviveAuthorizeCaptureAndVoid(t *testing.T) {
+	tests := []struct {
+		name              string
+		payTo             string
+		asset             string
+		captureAuthorizer string
+		feeRecipient      string
+	}{
+		{
+			name:              "uppercase",
+			payTo:             "0x209693BC6AFC0C5328BA36AF03C514EF312287C0",
+			asset:             "0x" + strings.Repeat("A", 40),
+			captureAuthorizer: "0x" + strings.Repeat("C", 40),
+			feeRecipient:      "0x" + strings.Repeat("D", 40),
+		},
+		{
+			name:              "checksummed",
+			payTo:             common.HexToAddress("0x209693bc6afc0c5328ba36af03c514ef312287c0").Hex(),
+			asset:             common.HexToAddress(facAsset).Hex(),
+			captureAuthorizer: common.HexToAddress(facCaptureAuthorizer).Hex(),
+			feeRecipient:      common.HexToAddress("0x" + strings.Repeat("d", 40)).Hex(),
+		},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			receiver := newKeySigner(t)
+			requirements := facBaseRequirements(test.captureAuthorizer, map[string]interface{}{
+				"receiverAuthorizer": receiver.Address(),
+				"feeRecipient":       test.feeRecipient,
+			})
+			requirements.PayTo = test.payTo
+			requirements.Asset = test.asset
 
-	captureSigner := fx.signer()
-	captureScheme := newScheme(captureSigner, AuthCaptureEvmSchemeConfig{})
-	capturePayload := fx.payload(fx.buildCapture(t, captureOpts{}))
-	captureVerify, err := captureScheme.Verify(context.Background(), capturePayload, requirements, nil)
-	require.NoError(t, err)
-	assert.True(t, captureVerify.IsValid)
-	captureSettle, err := captureScheme.Settle(context.Background(), capturePayload, requirements, nil)
-	require.NoError(t, err)
-	assert.True(t, captureSettle.Success)
+			payer := newKeySigner(t)
+			collectPayload := buildCollectPayload(t, requirements, payer, collectOpts{})
+			collectSigner := newMockFacSigner(test.captureAuthorizer)
+			collectScheme := newScheme(collectSigner, AuthCaptureEvmSchemeConfig{})
 
-	voidSigner := fx.signer()
-	voidScheme := newScheme(voidSigner, AuthCaptureEvmSchemeConfig{})
-	voidPayload := fx.payload(fx.buildVoid(t))
-	voidVerify, err := voidScheme.Verify(context.Background(), voidPayload, requirements, nil)
-	require.NoError(t, err)
-	assert.True(t, voidVerify.IsValid)
-	voidSettle, err := voidScheme.Settle(context.Background(), voidPayload, requirements, nil)
-	require.NoError(t, err)
-	assert.True(t, voidSettle.Success)
+			verifyResp, err := collectScheme.Verify(context.Background(), collectPayload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, verifyResp.IsValid)
+
+			settleResp, err := collectScheme.Settle(context.Background(), collectPayload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, settleResp.Success)
+			assert.Equal(t, []string{"authorize"}, collectSigner.writtenFunctions)
+
+			extra, deployment, err := authcapture.ParseAuthCaptureExtra(requirements)
+			require.NoError(t, err)
+			chainID, err := evm.GetEvmChainId(requirements.Network)
+			require.NoError(t, err)
+
+			saltNonce := collectPayload.Payload["saltNonce"].(string)
+			salt := collectPayload.Payload["salt"].(string)
+			validBefore := collectPayload.Payload["authorization"].(map[string]interface{})["validBefore"].(string)
+			preApprovalExpiry, ok := new(big.Int).SetString(validBefore, 10)
+			require.True(t, ok)
+
+			paymentInfo := authcapture.ReconstructPaymentInfo(payer.Address(), preApprovalExpiry.Uint64(), salt, requirements, extra)
+			assert.Equal(t, test.payTo, paymentInfo.Receiver)
+			assert.Equal(t, test.asset, paymentInfo.Token)
+			assert.Equal(t, test.captureAuthorizer, paymentInfo.Operator)
+			assert.Equal(t, test.feeRecipient, paymentInfo.FeeReceiver)
+
+			paymentHash, err := authcapture.ComputePaymentInfoHash(chainID, paymentInfo, paymentInfo.Payer, deployment.Escrow)
+			require.NoError(t, err)
+
+			fx := lifecycleFixture{
+				requirements: requirements,
+				extra:        extra,
+				deployment:   deployment,
+				chainID:      chainID,
+				paymentInfo:  paymentInfo,
+				receiver:     receiver,
+				saltNonce:    saltNonce,
+				paymentHash:  paymentHash,
+			}
+
+			captureScheme := newScheme(fx.signer(), AuthCaptureEvmSchemeConfig{})
+			capturePayload := fx.payload(fx.buildCapture(t, captureOpts{}))
+			captureVerify, err := captureScheme.Verify(context.Background(), capturePayload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, captureVerify.IsValid)
+			captureSettle, err := captureScheme.Settle(context.Background(), capturePayload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, captureSettle.Success)
+
+			voidScheme := newScheme(fx.signer(), AuthCaptureEvmSchemeConfig{})
+			voidPayload := fx.payload(fx.buildVoid(t))
+			voidVerify, err := voidScheme.Verify(context.Background(), voidPayload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, voidVerify.IsValid)
+			voidSettle, err := voidScheme.Settle(context.Background(), voidPayload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, voidSettle.Success)
+		})
+	}
 }

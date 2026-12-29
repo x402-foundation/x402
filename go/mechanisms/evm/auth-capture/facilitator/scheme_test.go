@@ -224,6 +224,46 @@ func TestVerifyCollect_Rejections(t *testing.T) {
 	}
 }
 
+func TestVerifyCollect_RejectsBadMixedCaseRequirementChecksums(t *testing.T) {
+	letteredFeeRecipient := "0x" + strings.Repeat("d", 40)
+	tests := []struct {
+		name   string
+		mutate func(requirements *types.PaymentRequirements)
+	}{
+		{name: "payTo", mutate: func(r *types.PaymentRequirements) {
+			r.PayTo = "0x209693bC6Afc0c5328Ba36Af03c514eF312287c0"
+		}},
+		{name: "asset", mutate: func(r *types.PaymentRequirements) {
+			r.Asset = wrongMixedCaseChecksum(r.Asset)
+		}},
+		{name: "captureAuthorizer", mutate: func(r *types.PaymentRequirements) {
+			r.Extra["captureAuthorizer"] = wrongMixedCaseChecksum(facCaptureAuthorizer)
+		}},
+		{name: "feeRecipient", mutate: func(r *types.PaymentRequirements) {
+			r.Extra["feeRecipient"] = wrongMixedCaseChecksum(letteredFeeRecipient)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{
+				"feeRecipient": letteredFeeRecipient,
+			})
+			test.mutate(&requirements)
+			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+			authorizer, _ := requirements.Extra["captureAuthorizer"].(string)
+			signer := newMockFacSigner(authorizer)
+			scheme := newScheme(signer, AuthCaptureEvmSchemeConfig{})
+
+			_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+			assertVerifyReason(t, err, ErrPayloadFormat)
+
+			_, err = scheme.Settle(context.Background(), payload, requirements, nil)
+			assertSettleReason(t, err, ErrPayloadFormat)
+			assert.Empty(t, signer.writtenFunctions)
+		})
+	}
+}
+
 func TestVerifyCollect_Permit2Rejections(t *testing.T) {
 	tests := []struct {
 		name   string

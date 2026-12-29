@@ -261,6 +261,23 @@ var (
 	facAsset             = "0x" + strings.Repeat("a", 40)
 )
 
+func wrongMixedCaseChecksum(address string) string {
+	checksummed := common.HexToAddress(address).Hex()
+	runes := []rune(checksummed)
+	for i := 2; i < len(runes); i++ {
+		c := runes[i]
+		if c >= 'a' && c <= 'f' {
+			runes[i] = c - 'a' + 'A'
+			return string(runes)
+		}
+		if c >= 'A' && c <= 'F' {
+			runes[i] = c - 'A' + 'a'
+			return string(runes)
+		}
+	}
+	panic("address has no letter to flip")
+}
+
 var allowAllCustomOperators = []OperatorAllowlistEntry{{Address: OperatorAddressWildcard, OperatorType: authcapture.OperatorTypeCustom}}
 
 const (

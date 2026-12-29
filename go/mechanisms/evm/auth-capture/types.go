@@ -108,9 +108,9 @@ func isAnyCaseAddress(value interface{}) bool {
 	return ok && len(s) == 42 && common.IsHexAddress(s)
 }
 
-// isEncodableAddress reports whether value is an address ABI encoding accepts. All-lowercase
+// IsEncodableAddress reports whether value is an address ABI encoding accepts. All-lowercase
 // and all-uppercase hex carry no checksum. Mixed-case addresses must match EIP-55.
-func isEncodableAddress(value interface{}) bool {
+func IsEncodableAddress(value interface{}) bool {
 	if !isAnyCaseAddress(value) {
 		return false
 	}
@@ -208,7 +208,7 @@ func IsEip3009Payload(value interface{}) bool {
 		return false
 	}
 	nonce, _ := auth["nonce"].(string)
-	if !isEncodableAddress(auth["from"]) ||
+	if !IsEncodableAddress(auth["from"]) ||
 		!isAnyCaseAddress(auth["to"]) ||
 		!isUint256DecimalString(auth["value"]) ||
 		!isUint256DecimalString(auth["validAfter"]) ||
@@ -229,7 +229,7 @@ func IsPermit2Payload(value interface{}) bool {
 	if !ok || auth == nil {
 		return false
 	}
-	if !isEncodableAddress(auth["from"]) ||
+	if !IsEncodableAddress(auth["from"]) ||
 		!isAnyCaseAddress(auth["spender"]) ||
 		!isUint256DecimalString(auth["nonce"]) ||
 		!isUint256DecimalString(auth["deadline"]) {
@@ -251,7 +251,7 @@ func isPaymentInfoStructMap(value interface{}) bool {
 		return false
 	}
 	for _, key := range []string{"operator", "payer", "receiver", "token", "feeReceiver"} {
-		if !isEncodableAddress(v[key]) {
+		if !IsEncodableAddress(v[key]) {
 			return false
 		}
 	}
