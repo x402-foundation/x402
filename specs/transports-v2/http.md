@@ -151,9 +151,10 @@ request that discovered it. A server declares it in `resource.method` (see
   so a server MUST NOT settle a payment presented on `HEAD` for a resource whose
   representation is its response body: the client would pay and receive nothing.
   A resource delivered entirely in response header fields MAY accept payment on
-  `HEAD`. The method that counts is the one the request carried on the wire: a
-  server that rewrites `HEAD` to `GET` before routing MUST carry the original
-  method to the payment check, which otherwise sees `GET` and settles.
+  `HEAD`. The method that counts is the one the request carried on the wire,
+  before any routing rewrite: a server that rewrites `HEAD` to `GET` before
+  routing MUST carry the original method to the payment check, which otherwise
+  sees `GET` and settles.
 - Where `resource.method` and `extensions.bazaar.info.input.method` are both
   present in a 402 they MUST be equal, and where they differ `resource.method`
   is authoritative. A client uses the Bazaar value only from the 402 it
@@ -306,14 +307,14 @@ Response bodies are a server implementation concern. All x402 protocol informati
 
 HTTP transport maps x402 errors to standard HTTP status codes:
 
-| x402 Error       | HTTP Status | Description                                     |
-| ---------------- | ----------- | ----------------------------------------------- |
-| Payment Required | 402         | Payment needed to access resource               |
-| Invalid Payment  | 400         | Malformed payment payload or requirements       |
-| Method Mismatch  | 405         | Payment sent on a method the resource rejects   |
-| Payment Failed   | 402         | Payment verification or settlement failed       |
-| Server Error     | 500         | Internal server error during payment processing |
-| Success          | 200         | Payment verified and settled successfully       |
+| x402 Error       | HTTP Status   | Description                                                                                                                               |
+| ---------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Payment Required | 402           | Payment needed to access resource                                                                                                         |
+| Invalid Payment  | 400           | Malformed payment payload or requirements                                                                                                 |
+| Method Mismatch  | 405 + `Allow` | Payment sent on a method the resource rejects; MUST NOT be `404`, which many routers send for an unregistered method on a registered path |
+| Payment Failed   | 402           | Payment verification or settlement failed                                                                                                 |
+| Server Error     | 500           | Internal server error during payment processing                                                                                           |
+| Success          | 200           | Payment verified and settled successfully                                                                                                 |
 
 ## References
 
