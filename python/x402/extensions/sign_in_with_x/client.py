@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from ._origin import canonical_netloc, canonical_origin
+from ._origin import canonical_netloc, canonical_netloc_from_domain, canonical_origin
 from .message import create_siwx_message
 from .sign import get_evm_address, get_solana_address, sign_evm_message, sign_solana_message
 from .types import SignatureType, SIWxExtensionInfo, SIWxPayload
@@ -37,7 +37,7 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
     try:
         origin_value = canonical_origin(response_url)
         origin_netloc = canonical_netloc(origin, response_url)
-        declared_netloc = canonical_netloc(urlparse(f"{origin.scheme}://{domain}"), domain)
+        declared_netloc = canonical_netloc_from_domain(domain, origin.scheme)
     except ValueError as exc:
         raise ValueError(
             f'SIWX challenge domain "{domain}" does not match response origin host "{origin.netloc}"'

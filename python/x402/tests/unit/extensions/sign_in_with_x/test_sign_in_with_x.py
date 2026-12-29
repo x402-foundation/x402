@@ -916,6 +916,24 @@ class TestOriginBinding:
     ) -> None:
         assert_siwx_challenge_bound_to_origin({"domain": domain, "uri": uri}, response_url)
 
+    @pytest.mark.parametrize(
+        "domain",
+        [
+            "api.example.com/evil",
+            "user@api.example.com",
+            "api.example.com?x=1",
+            "api.example.com#frag",
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_rejects_malformed_domain(
+        self, domain: str
+    ) -> None:
+        with pytest.raises(ValueError, match="domain.*does not match"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": domain, "uri": "https://api.example.com/resource"},
+                "https://api.example.com/resource",
+            )
+
     def test_assert_siwx_challenge_bound_to_origin_rejects_foreign_host(self) -> None:
         with pytest.raises(ValueError, match="domain.*does not match"):
             assert_siwx_challenge_bound_to_origin(
