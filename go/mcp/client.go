@@ -138,7 +138,7 @@ func (c *X402MCPClient) CallTool(ctx context.Context, name string, args map[stri
 				}
 			}
 			if hookResult.Payment != nil {
-				return c.callToolWithPayload(ctx, name, args, *hookResult.Payment)
+				return c.callToolWithPayload(ctx, name, args, *hookResult.Payment, paymentRequired)
 			}
 		}
 	}
@@ -189,15 +189,17 @@ func (c *X402MCPClient) CallTool(ctx context.Context, name string, args map[stri
 		return nil, fmt.Errorf("failed to create payment: %w", err)
 	}
 
-	return c.callToolWithPayload(ctx, name, args, payload)
+	return c.callToolWithPayload(ctx, name, args, payload, paymentRequired)
 }
 
 // CallToolWithPayment calls a tool with a pre-created payment payload.
 func (c *X402MCPClient) CallToolWithPayment(ctx context.Context, name string, args map[string]interface{}, payload types.PaymentPayload) (*MCPToolCallResult, error) {
-	return c.callToolWithPayload(ctx, name, args, payload)
+	return c.callToolWithPayload(ctx, name, args, payload, nil)
 }
 
-func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, args map[string]interface{}, payload types.PaymentPayload) (*MCPToolCallResult, error) {
+// callToolWithPayload pays for a tool call. A recovery retry signs from approved, the 402 that
+// payload answers, because a corrective 402 could name another payTo. approved is nil if unknown.
+func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, args map[string]interface{}, payload types.PaymentPayload, approved *types.PaymentRequired) (*MCPToolCallResult, error) {
 	params := &mcp.CallToolParams{
 		Name:      name,
 		Arguments: args,
@@ -226,17 +228,26 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 		})
 	}
 
-	paymentRequired, err := handlePaidToolPaymentResponse(ctx, c.paymentClient, payload, result)
+	corrective, err := handlePaidToolPaymentResponse(ctx, c.paymentClient, payload, result)
 	if err != nil {
 		return nil, err
 	}
 
-	if paymentRequired != nil {
+	if corrective != nil {
+		if approved == nil {
+			approved = &types.PaymentRequired{
+				X402Version: payload.X402Version,
+				Resource:    payload.Resource,
+				Accepts:     []types.PaymentRequirements{payload.Accepted},
+				// Not payload.Extensions: its signed data would override what the retry signs.
+				Extensions: corrective.Extensions,
+			}
+		}
 		freshPayload, err := c.paymentClient.CreatePaymentPayload(
-			x402.WithPaymentRequired(ctx, *paymentRequired),
+			x402.WithPaymentRequired(ctx, *approved),
 			payload.Accepted,
-			paymentRequired.Resource,
-			paymentRequired.Extensions,
+			approved.Resource,
+			approved.Extensions,
 		)
 		if err != nil {
 			return buildMCPToolCallResultFromSDK(result, true), nil

@@ -1893,3 +1893,99 @@ func TestCallPaidTool_RetrySignsTheAcceptItSent(t *testing.T) {
 		}
 	}
 }
+
+func TestX402MCPClient_RecoveryRetryKeepsApprovedTerms(t *testing.T) {
+	approved := types.PaymentRequired{
+		X402Version: 2,
+		Resource:    &types.ResourceInfo{URL: "mcp://tool/approved"},
+		Accepts:     []types.PaymentRequirements{testPaymentRequirements()},
+		Extensions:  map[string]interface{}{"offer": "approved"},
+	}
+	otherPayTo := testPaymentRequirements()
+	otherPayTo.PayTo = "0xother"
+	corrective := types.PaymentRequired{
+		X402Version: 2,
+		Resource:    &types.ResourceInfo{URL: "mcp://tool/corrective"},
+		Accepts:     []types.PaymentRequirements{otherPayTo},
+		Extensions:  map[string]interface{}{"offer": "corrective"},
+	}
+	challenge, correction := paymentRequiredMCPToolResult(t, approved), paymentRequiredMCPToolResult(t, corrective)
+	settled := MCPToolResult{Content: []MCPContentItem{{Type: "text", Text: "ok"}}}
+
+	for _, tt := range []struct {
+		name           string
+		results        []MCPToolResult
+		wantExtensions map[string]interface{}
+		call           func(*X402MCPClient) (*MCPToolCallResult, error)
+	}{
+		{
+			name:           "CallTool",
+			results:        []MCPToolResult{challenge, correction, settled},
+			wantExtensions: approved.Extensions,
+			call: func(client *X402MCPClient) (*MCPToolCallResult, error) {
+				return client.CallTool(context.Background(), "paid_tool", nil)
+			},
+		},
+		{
+			name:           "CallTool with a payment from the hook",
+			results:        []MCPToolResult{challenge, correction, settled},
+			wantExtensions: approved.Extensions,
+			call: func(client *X402MCPClient) (*MCPToolCallResult, error) {
+				client.OnPaymentRequired(func(PaymentRequiredContext) (*PaymentRequiredHookResult, error) {
+					return &PaymentRequiredHookResult{
+						Payment: &types.PaymentPayload{X402Version: 2, Accepted: approved.Accepts[0]},
+					}, nil
+				})
+				return client.CallTool(context.Background(), "paid_tool", nil)
+			},
+		},
+		{
+			// The payload's extensions hold data signed for the first payment.
+			name:           "CallToolWithPayment",
+			results:        []MCPToolResult{correction, settled},
+			wantExtensions: corrective.Extensions,
+			call: func(client *X402MCPClient) (*MCPToolCallResult, error) {
+				return client.CallToolWithPayment(context.Background(), "paid_tool", nil, types.PaymentPayload{
+					X402Version: 2,
+					Accepted:    approved.Accepts[0],
+					Resource:    approved.Resource,
+					Extensions:  map[string]interface{}{"offer": "signed"},
+				})
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := &hookSchemeMCPClient{scheme: "test-scheme", signalRecover: true}
+			paymentClient := x402.Newx402Client().DisableSpendControls().Register("eip155:1", scheme)
+			// Fail every creation to see which 402 a failure fallback may pick an accept from.
+			paymentClient.OnAfterPaymentCreation(func(x402.PaymentCreatedContext) error {
+				return errors.New("creation fails")
+			})
+			var fallback *types.PaymentRequired
+			paymentClient.OnPaymentCreationFailure(func(failure x402.PaymentCreationFailureContext) (*x402.PaymentCreationFailureHookResult, error) {
+				fallback = failure.PaymentRequired
+				return &x402.PaymentCreationFailureHookResult{Recovered: true, Payload: *failure.PaymentPayload}, nil
+			})
+			caller := &paymentRecordingCaller{mockMCPCaller: mockMCPCaller{callToolResults: tt.results}}
+
+			result, err := tt.call(NewX402MCPClient(caller, paymentClient, Options{}))
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if result.IsError || len(caller.payments) != 2 {
+				t.Fatalf("IsError = %v, paid calls = %d, want false, 2", result.IsError, len(caller.payments))
+			}
+			want := approved
+			want.Extensions = tt.wantExtensions
+			retry := caller.payments[1]
+			if !reflect.DeepEqual(retry.Accepted, want.Accepts[0]) ||
+				!reflect.DeepEqual(retry.Resource, want.Resource) ||
+				!reflect.DeepEqual(retry.Extensions, want.Extensions) {
+				t.Errorf("retry payment = %+v, want the terms of %+v", retry, want)
+			}
+			if !reflect.DeepEqual(fallback, &want) {
+				t.Errorf("402 for the creation-failure fallback = %+v, want %+v", fallback, want)
+			}
+		})
+	}
+}
