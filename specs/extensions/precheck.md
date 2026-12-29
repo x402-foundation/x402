@@ -9,7 +9,7 @@ This specification defines two binding modes:
 - **Mode 1 (`receipt_first_eip3009_nonce`) — Normative & Conformance-Frozen:** For EIP-3009 (`transferWithAuthorization`) settlements, the verifier signs the clearance receipt first and the payer commits to `receiptDigest` as the EIP-3009 authorization `nonce`. The onchain `AuthorizationUsed(authorizer, nonce)` event then permanently binds the settlement to a receipt that existed prior to signing.
 - **Mode 2 (Non-EIP-3009 / Smart-Account & Nonce-First Bindings) — Informative / Follow-Up:** Reserved for settlement rails without a payer-chosen 32-byte `nonce` (for example, ERC-7579 / smart-account hooks verifying an EVM ECDSA/EIP-712 clearance attestation prior to ordinary ERC-20 `transfer`). Mode 2 conformance vectors are follow-up work.
 
-All 93 conformance vectors pinned by this specification cover **Mode 1** only.
+All 99 conformance vectors pinned by this specification cover **Mode 1** only.
 
 ---
 
@@ -108,6 +108,10 @@ When attaching a Mode 1 clearance receipt to a `PaymentPayload`, the client incl
 }
 ```
 
+When the resource server advertised `precheck` in `PaymentRequired`, the client keeps the advertised `info` fields (`supportedModes`, `required`) and adds `receipt` alongside them, following the x402 v2 extension echo rule. The example above shows a client using `precheck` unilaterally. A resource server decides whether a receipt is required from its own configuration and MUST NOT rely on the echoed `required` value.
+
+The `schema` above lists only the required receipt fields. Field types and formats are defined by the normative text below, and a receipt that satisfies this `schema` alone has not been verified.
+
 ---
 
 ## Mode 1 Normative Specification (`receipt_first_eip3009_nonce`)
@@ -144,11 +148,13 @@ A Mode 1 receipt MUST contain all of the following non-empty fields:
 - `standing`: Evidence object `{ "outcome": "..." }`; `outcome` MUST equal `"pass"`.
 - `intentBinding`: Evidence object `{ "outcome": "...", "policyVersion": "sha256:<64-lowercase-hex>" }`; `outcome` MUST equal `"pass"` and `policyVersion` MUST equal `"sha256:" + lowercase_hex(SHA-256(JCS(policyObject)))`.
 - `payToProof`: Evidence object `{ "outcome": "..." }`; `outcome` MUST be one of `"verified"`, `"absent"`, `"unchecked"`, `"forwarded"`, or `"malformed"`. `"mismatch"` or any unknown outcome fails with `PAYTO_FAILED`. Outcomes are defined in the payout proof proposal (#4524), where a seller lists its payout addresses in a `_x402-payto` DNS TXT record and the quoted `payTo` is compared with it. Buyers MAY independently re-verify `payToProof` via public DNS lookup.
-- `checkedAt`: UNIX timestamp (seconds) when the check was executed.
-- `expiry`: UNIX timestamp (seconds) after which the receipt MUST NOT authorize settlement.
+- `checkedAt`: UNIX timestamp in seconds, as a JSON number with no fractional part, when the check was executed.
+- `expiry`: UNIX timestamp in seconds, as a JSON number with no fractional part, after which the receipt MUST NOT authorize settlement.
 - `keyId`: Identifier (`kid`) of the issuer's Ed25519 public key in `{issuer}/.well-known/jwks.json`.
 - `alg`: **REQUIRED.** MUST be explicitly present and equal `"Ed25519"`. Implementations MUST NOT apply an implicit default when `alg` is absent (`MISSING_ALGORITHM`); any other value fails closed (`WRONG_ALGORITHM`).
 - `signature`: `"0x"` + 128 lowercase hex characters containing the Ed25519 signature over the **raw 32-byte** `receiptDigest` (NOT over the ASCII hex string).
+
+"A JSON number with no fractional part" is judged on the parsed value, so `1798300000`, `1798300000.0` and `1.7983e9` are the same timestamp and all pass. The rule deliberately does not require the integer lexical form: RFC 8785 JCS writes `1000.0` as `1000`, so the receipt digest is identical either way, and a JavaScript verifier cannot tell `1000.0` from `1000` after `JSON.parse`. A lexical requirement would therefore be unenforceable in JavaScript and would reject receipts that every other implementation accepts. Strings (including strings of digits), booleans, arrays, objects and numbers with a fractional part are not accepted and fail with `MISSING_FIELD`; verifiers MUST NOT coerce or truncate them. A number whose absolute value is 2^53 or more, or a non-finite number, passes this check and fails later with `NOT_CANONICAL`.
 
 A Mode 1 receipt MUST NOT contain `"nonce"` or `"authorizationHash"`. Presence of either fails closed with `NONCE_IN_RECEIPT`.
 
@@ -160,9 +166,24 @@ The EIP-3009 `authorization` object MUST provide non-null, non-empty `from`, `to
 
 - `authorization.nonce` MUST be present and `lowercase(authorization.nonce)` MUST equal `receiptDigest` (`NONCE_NOT_RECEIPT_DIGEST`).
 - `authorization.from` MUST be present and `lowercase(receipt.payer)` MUST equal `lowercase(authorization.from)` (`PAYER_MISMATCH`).
-- `authorization.to` and `authorization.value` MUST be present, `lowercase(authorization.to)` MUST equal `lowercase(accepted.payTo)`, and `String(authorization.value)` MUST equal `String(accepted.amount)` (`PAYMENT_NOT_TERMS`).
-- `authorization.validBefore` MUST be present (non-`null`, non-empty) and less than or equal to `receipt.expiry` (`AUTHORIZATION_OUTLIVES_RECEIPT`).
+- `authorization.to` and `authorization.value` MUST be present, `lowercase(authorization.to)` MUST equal `lowercase(accepted.payTo)`, and `String(authorization.value)` MUST equal `String(accepted.amount)` (`PAYMENT_NOT_TERMS`). `accepted.payTo` and `accepted.amount` MUST also be present.
+- `authorization.validBefore` MUST be present (non-`null`, non-empty), MUST be a string of ASCII digits or a non-negative JSON integer, and MUST be less than or equal to `receipt.expiry` (`AUTHORIZATION_OUTLIVES_RECEIPT`).
 - Settlement time `settledAt` MUST fall within `[receipt.checkedAt, receipt.expiry]` (`OUTSIDE_RECEIPT_WINDOW`).
+
+**Verification context.** Besides the receipt, a verifier works from a context: `accepted`, `authorization`, `requestedUrl`, `jwks`, `policyObject`, `publicSuffixes`, and, after settlement, `settledAt`. `acceptedKeys` is optional. After settlement, the verifier supplies `settledAt` itself, read from the block that included the settlement transaction; it is a UNIX timestamp in seconds and a JSON number with no fractional part. These rules apply to the context:
+
+- After settlement, if `settledAt` is absent, `null`, or not a JSON number with no fractional part (for example `"soon"`, `"1798300060"`, `1798300060.5`, `true` or `[1798300060]`), the result is `MISSING_FIELD`. If any of `accepted`, `authorization`, `requestedUrl`, `jwks`, `policyObject` or `publicSuffixes` is absent, the result is also `MISSING_FIELD`. Verifiers MUST NOT coerce `settledAt`.
+- This context check runs before the result-code table, so a malformed context is reported as `MISSING_FIELD` whatever the receipt contains.
+- A context key that is present but `null` is not absent. `policyObject: null` means the policy could not be retrieved (`POLICY_UNAVAILABLE`), and a `null` or unusable `jwks` means the key is not published (`KEY_NOT_PUBLISHED`).
+- Before settlement there is no `settledAt`, and its absence is not `MISSING_FIELD`; the verifier uses its current time, as described below.
+
+In the comparisons of `nonce`, `from`, `to` and `value` above, each side MUST be a non-empty string or a JSON integer. Any other value, including an array, object, boolean or fractional number, matches nothing and fails with the result code of that comparison.
+
+**Time before and after settlement.** Before settlement, whether the buyer is checking before it signs or another party (such as a resource server or facilitator) is checking a signed authorization, the verifier runs every check in the order of the result code table, using its current time in place of `settledAt`. At that stage the lower bound is not applied to the current time: the current time and `receipt.checkedAt` MUST each be no later than `receipt.expiry` (`OUTSIDE_RECEIPT_WINDOW`).
+
+**Before signing.** Checking that the current time is not after `receipt.expiry` does not bound settlement: a buyer that signs at `expiry - 1` can settle after `expiry` and fail `OUTSIDE_RECEIPT_WINDOW` after the payment moved. Before signing, the buyer therefore requires `now + expected_settlement_latency <= receipt.expiry`, where `expected_settlement_latency` is at least one block time, or the chain's inclusion bound when that is longer. This is a client rule. It adds no result code and no tolerance to any result code.
+
+A verifier that reuses the post-settlement check MAY do this by passing the later of its current time and `receipt.checkedAt` as `settledAt`. After settlement, `settledAt` is the timestamp of the block that settled the payment, and the full `[receipt.checkedAt, receipt.expiry]` rule applies. No clock allowance is applied to either bound. Any margin for clock differences belongs to the issuer: an issuer whose clock may differ from block time sets `checkedAt` early enough to cover it.
 
 **Retries across receipts.** Binding `authorization.nonce` to `receiptDigest` prevents one receipt from paying twice. A new receipt yields a new `receiptDigest` and therefore a new nonce, so the following rules govern the client across receipts for the same purchase.
 
@@ -181,13 +202,15 @@ The wait is bounded because `authorization.validBefore` cannot exceed `receipt.e
 
 Issuers publish signing public keys as an RFC 7517 JWK Set at `{issuer}/.well-known/jwks.json`, with `kty: "OKP"` and `crv: "Ed25519"`.
 
+Issuers MUST serve each `policyObject` at `{issuer}/.well-known/precheck-policy/<64-lowercase-hex>.json`, where the hex is the digest in `intentBinding.policyVersion` without its `sha256:` prefix. The response body MUST be the `policyObject` itself as JSON, not wrapped in another object. Verifiers MUST validate `policyVersion` (`POLICY_NOT_PINNED`) before building this URL. To check a fetched object, the verifier parses the body and compares `SHA-256(JCS(policyObject))` with `policyVersion`; the bytes served need not be in canonical form. A `404`, any other non-success response, or a transport failure (DNS, connection, timeout) means the object is unavailable (`POLICY_UNAVAILABLE`). A `200` response whose body is not valid JSON, or whose parsed value has `SHA-256(JCS(parsed))` different from the hex in the path, fails with `POLICY_MISMATCH`. A body that parses to the JSON value `null` means the object is unavailable (`POLICY_UNAVAILABLE`), as in both reference checkers. A parsed value that cannot be canonicalized fails with `POLICY_MISMATCH`. The comparison uses the JCS form of the parsed value, never the raw bytes, so a pretty-printed body whose JCS digest matches is accepted even though the hash of its raw bytes differs. Because the location is content-addressed, verifiers MAY reuse a previously verified copy for the same digest.
+
 **Unified retention requirement:** Any `policyObject` referenced by `intentBinding.policyVersion` and any public key (`kid`) that signed a receipt MUST remain retrievable for at least **30 days** after the receipt's `expiry` (or longer when an issuer's or deployment's audit and dispute-resolution policy specifies a longer retention window):
 
 - Rotated signing keys MUST remain published (verify-only) in `{issuer}/.well-known/jwks.json` for the full retention window.
 - A `kid` MUST NOT be reused for different key material.
 - RFC 7638 SHA-256 JWK thumbprints (`base64url(SHA-256(JCS({ crv, kty, x })))`) provide content-addressed key identity without breaking standard RFC 7517 JWKS discovery.
 - If the referenced `kid` is absent, ambiguous, or not an `OKP`/`Ed25519` key, verification fails closed with `KEY_NOT_PUBLISHED`.
-- If the referenced `policyObject` is unavailable, verification fails closed with `POLICY_UNAVAILABLE`; if `SHA-256(JCS(policyObject))` does not match `intentBinding.policyVersion`, verification fails closed with `POLICY_MISMATCH`.
+- If the referenced `policyObject` is unavailable (404, another non-success response, or a transport failure), verification fails closed with `POLICY_UNAVAILABLE`; if the body is not valid JSON, or `SHA-256(JCS(policyObject))` does not match `intentBinding.policyVersion`, verification fails closed with `POLICY_MISMATCH`.
 
 ### 5. Self-Issuance Prevention (`ISSUER_IS_SELLER`)
 
@@ -213,7 +236,7 @@ Checks run in the order of this table, and the first failure is the result.
 |---|---|
 | `BOUND` | Receipt and authorization satisfy all normative Mode 1 checks (and `acceptedKeys`, if configured). |
 | `NONCE_IN_RECEIPT` | Receipt unlawfully contains `nonce` or `authorizationHash`. |
-| `MISSING_FIELD` | One or more required receipt fields other than `alg` are missing or empty. A receipt that lacks only `alg` returns `MISSING_ALGORITHM`. |
+| `MISSING_FIELD` | One or more required receipt fields other than `alg` are missing or empty, `checkedAt` or `expiry` is not a JSON number with no fractional part, `settledAt` is absent or not a JSON number with no fractional part, or a required context key (`accepted`, `authorization`, `requestedUrl`, `jwks`, `policyObject`, `publicSuffixes`) is absent. A receipt that lacks only `alg` returns `MISSING_ALGORITHM`. |
 | `WRONG_MODE` | `version` is not `"1"` or `mode` is not `"receipt_first_eip3009_nonce"`. |
 | `NOT_CANONICAL` | Receipt or accepted-terms JSON contains a non-finite number, a number whose absolute value is 2^53 or more, or a string with an unpaired surrogate. |
 | `NONCE_NOT_RECEIPT_DIGEST` | `authorization.nonce` is absent or does not match recomputed `receiptDigest`. |
@@ -222,32 +245,32 @@ Checks run in the order of this table, and the first failure is the result.
 | `WRONG_ALGORITHM` | `alg` is not `"Ed25519"`. |
 | `KEY_NOT_PUBLISHED` | `keyId` does not resolve uniquely to an `OKP`/`Ed25519` JWK in the issuer's JWKS. |
 | `BAD_SIGNATURE` | Signature format is invalid or Ed25519 verification over the 32-byte `receiptDigest` failed. |
-| `TERMS_MISMATCH` | `termsHash` does not match `0x + SHA-256(JCS(accepted))`. |
+| `TERMS_MISMATCH` | `termsHash` does not exactly equal `0x + lowercase_hex(SHA-256(JCS(accepted)))`. |
 | `RESOURCE_MISMATCH` | `resource` does not equal `requestedUrl`. |
 | `ISSUER_IS_SELLER` | `issuer` and `resource` share the same PSL registrable domain. |
 | `PAYER_MISMATCH` | `authorization.from` is absent or does not match `receipt.payer`. |
-| `PAYMENT_NOT_TERMS` | `authorization.to` or `authorization.value` is absent or does not match `accepted.payTo` / `accepted.amount`. |
+| `PAYMENT_NOT_TERMS` | `authorization.to`, `authorization.value`, `accepted.payTo` or `accepted.amount` is absent, or `authorization.to` / `authorization.value` does not match `accepted.payTo` / `accepted.amount`. |
 | `NOT_APPROVED` | `verdict` is not `"approve"`. |
 | `EVIDENCE_FAILED` | `standing.outcome` or `intentBinding.outcome` is not `"pass"`. |
 | `PAYTO_FAILED` | `payToProof.outcome` is `"mismatch"` or outside the allowed set. |
 | `POLICY_NOT_PINNED` | `intentBinding.policyVersion` is not a valid `sha256:<64-lowercase-hex>` digest. |
-| `POLICY_UNAVAILABLE` | Referenced `policyObject` is not retrievable. |
-| `POLICY_MISMATCH` | `SHA-256(JCS(policyObject))` does not match `intentBinding.policyVersion`. |
-| `AUTHORIZATION_OUTLIVES_RECEIPT` | `authorization.validBefore` is absent, `null`, empty (`""`), or exceeds `receipt.expiry`. |
-| `OUTSIDE_RECEIPT_WINDOW` | `settledAt` is outside `[receipt.checkedAt, receipt.expiry]`. |
+| `POLICY_UNAVAILABLE` | Referenced `policyObject` is not retrievable: `404`, another non-success response, a transport failure, or `policyObject: null` in the context. |
+| `POLICY_MISMATCH` | `SHA-256(JCS(policyObject))` does not match `intentBinding.policyVersion`, the fetched body is not valid JSON, or the parsed value cannot be canonicalized. |
+| `AUTHORIZATION_OUTLIVES_RECEIPT` | `authorization.validBefore` is absent, `null`, empty (`""`), not a valid unsigned integer, or exceeds `receipt.expiry`. |
+| `OUTSIDE_RECEIPT_WINDOW` | `settledAt` is outside `[receipt.checkedAt, receipt.expiry]`, or, before settlement, the verifier's current time or `receipt.checkedAt` is after `receipt.expiry`. |
 | `ISSUER_NOT_ALLOWED` | Configured `acceptedKeys` allowlist does not contain the signing key's RFC 7638 thumbprint (including an empty list). |
 
 ---
 
 ## Conformance Test Suite
 
-The Mode 1 normative specification is backed by a **93-case**, zero-network, cross-language conformance suite (81 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
+The Mode 1 normative specification is backed by a **99-case**, zero-network, cross-language conformance suite (87 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
 
-- **Pinned commit:** [`2935add86600de31d8b7d6bf069557557cdff085`](https://github.com/babyblueviper1/invinoveritas/tree/2935add86600de31d8b7d6bf069557557cdff085/examples/payment-receipt/receipt-first)
+- **Pinned commit:** [`04362439795421d05427385d180f68133335126b`](https://github.com/babyblueviper1/invinoveritas/tree/04362439795421d05427385d180f68133335126b/examples/payment-receipt/receipt-first)
 - **SHA-256 digests:**
-  - `vectors.json` (81 cases): `aa951402cd3a0a462e3997e01aa180ad1e24c5ce031d8f8c4288733d1f3fd431`
+  - `vectors.json` (87 cases): `b42656c4be6fbd89873c3eacee9a32411614e33f1931a41f826961cb05606016`
   - `buyer_list.json` (12 cases): `fc33a78a82adab436aef992344607e2dbaf1a44a4c8d5422f99adc794ed97792`
-- **Scope:** All 93 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
+- **Scope:** All 99 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
 - **Reference SDK:** [`TyFuGotchu/valid8tion-x402`](https://github.com/TyFuGotchu/valid8tion-x402) (MIT).
 
 ---
@@ -257,3 +280,4 @@ The Mode 1 normative specification is backed by a **93-case**, zero-network, cro
 - **Non-custodial:** `precheck` never holds, escrows, or routes buyer funds. Verification issuers produce signed risk evidence and authorization decisions only.
 - **Fail-closed verification:** Missing required fields (including `alg` and `authorization.validBefore`), unpublished keys, missing/mismatched policy objects, and configured empty `acceptedKeys` lists MUST fail closed.
 - **Issuer trust boundary:** Registrable-domain isolation (`ISSUER_IS_SELLER`) blocks obvious same-owner self-issuance, while `acceptedKeys` (RFC 7638 thumbprints) gives buyers cryptographic control over which verification issuers they trust across domain lookalikes and handovers.
+- **Fetching from an issuer:** `issuer` is chosen by whoever presents the receipt. Verifiers that fetch keys or policy objects SHOULD refuse private and internal addresses and SHOULD limit response size and time.
