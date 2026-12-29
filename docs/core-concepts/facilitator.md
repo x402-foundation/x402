@@ -63,7 +63,7 @@ While it is possible to implement verification and settlement locally, using a f
 
 ### Live Facilitators
 
-Multiple facilitators are live in production, supporting various networks including Base, Solana, Polygon, Avalanche, and more. See [Facilitators](/dev-tools/facilitators) for selected production options.
+Multiple facilitators are live in production, supporting various networks including Base, Solana, Polygon, Avalanche, and more. See [Facilitators](/dev-tools/facilitators) for production options.
 
 ### Interaction Flow
 

@@ -32,7 +32,7 @@ Nothing prevents you from implementing the spec in Rust, Java, or other language
 
 #### Who runs facilitators today?
 
-Multiple organizations operate production facilitators. The protocol is **permissionless**—anyone can run a facilitator. See [Facilitators](/dev-tools/facilitators) for selected options, including:
+Multiple organizations operate production facilitators. The protocol is **permissionless**—anyone can run a facilitator. See [Facilitators](/dev-tools/facilitators) for options, including:
 
 * Community‑run facilitators for various networks and assets
 * Private facilitators for enterprises that need custom KYT / KYC flows.
