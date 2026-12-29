@@ -66,21 +66,6 @@ interface RoutePaymentConfig extends ResourceConfig {
 }
 
 /**
- * Reason code safe to return when settlement throws.
- *
- * The thrown error can carry a facilitator message. That stays in the server log.
- *
- * @param error - Error thrown by settlement
- * @returns Reason code for the client
- */
-function settlementFailureReason(error: unknown): string {
-  if (error instanceof SettleError && error.errorReason) {
-    return error.errorReason;
-  }
-  return "settlement_failed";
-}
-
-/**
  * Express app that protects configured routes with the manual x402 flow.
  *
  * @param resourceServer - Server used to build, verify, and settle payments
@@ -249,7 +234,7 @@ export function createCustomApp(
           // SettleError is a definite facilitator response. Any other throw,
           // including a timeout, can mean the payment already settled.
           if (error instanceof SettleError) {
-            sendSettlementFailure(settlementFailureReason(error), error);
+            sendSettlementFailure(error.errorReason || "settlement_failed", error);
             return;
           }
           res.status(502);
