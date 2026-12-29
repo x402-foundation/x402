@@ -46,10 +46,13 @@ export async function processCorrectivePaymentRequired(
   const accept = paymentRequired.accepts.find(candidate => {
     if (candidate.scheme !== BATCH_SETTLEMENT_SCHEME) return false;
     if (!accepted) return true;
-    return (
-      candidate.network === accepted.network &&
-      computeChannelId(buildChannelConfig(deps, candidate), candidate.network) === channelId
-    );
+    if (candidate.network !== accepted.network) return false;
+    try {
+      return computeChannelId(buildChannelConfig(deps, candidate), candidate.network) === channelId;
+    } catch {
+      // A malformed alternative shouldn't prevent matching the paid channel.
+      return false;
+    }
   });
   if (!accept) {
     return false;
@@ -63,6 +66,21 @@ export async function processCorrectivePaymentRequired(
     voucherState.signature !== undefined;
 
   if (!hasSig) {
+    // Older servers only enriched the first option on the network. A misplaced
+    // snapshot isn't evidence that this channel has no outstanding voucher.
+    if (
+      !channelState &&
+      channelId &&
+      paymentRequired.accepts.some(
+        other =>
+          other.scheme === BATCH_SETTLEMENT_SCHEME &&
+          other.network === accept.network &&
+          (other.extra?.channelState as BatchSettlementChannelStateExtra | undefined)?.channelId ===
+            channelId,
+      )
+    ) {
+      return false;
+    }
     return recoverFromOnChainState(deps, accept);
   }
 
