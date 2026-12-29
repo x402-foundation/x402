@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
+
 from ._origin import (
     canonical_netloc,
     canonical_netloc_from_domain,
     canonical_origin,
-    parse_http_url,
 )
 from .message import create_siwx_message
 from .sign import get_evm_address, get_solana_address, sign_evm_message, sign_solana_message
@@ -33,7 +34,7 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
     Raises:
         ValueError: When domain or uri origin does not match.
     """
-    origin = parse_http_url(response_url)
+    origin = urlparse(response_url)
     domain = info.domain if hasattr(info, "domain") else info["domain"]
     uri = info.uri if hasattr(info, "uri") else info["uri"]
 
@@ -51,9 +52,13 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
             f'SIWX challenge domain "{domain}" does not match response origin host "{origin.netloc}"'
         )
 
-    uri_parsed = parse_http_url(uri)
+    uri_parsed = urlparse(uri)
     if not uri_parsed.scheme or not uri_parsed.netloc:
         raise ValueError(f'SIWX challenge uri "{uri}" is not a valid URL')
+    if "@" in uri_parsed.netloc or "\\" in uri_parsed.netloc:
+        raise ValueError(
+            f'SIWX challenge uri "{uri}" must not include credentials or a backslash in the host'
+        )
 
     try:
         uri_origin = canonical_origin(uri)

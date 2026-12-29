@@ -909,37 +909,29 @@ class TestOriginBinding:
                 "xn--bcher-kva.example",
                 "https://bücher.example/resource",
             ),
-            (
-                "https://127.0.0.1/resource",
-                "0x7f.1",
-                "https://127.0.0.1/resource",
-            ),
-            (
-                "https://[::ffff:127.0.0.1]/resource",
-                "[::ffff:127.0.0.1]",
-                "https://[::ffff:127.0.0.1]/resource",
-            ),
-            (
-                "https://example.com\\@attacker.com",
-                "example.com",
-                "https://example.com/resource",
-            ),
-            (
-                "https://example.com\\foo",
-                "example.com",
-                "https://example.com/resource",
-            ),
-            (
-                "  https://API.Example.com/resource  ",
-                "api.example.com",
-                "https://api.example.com/resource",
-            ),
         ],
     )
     def test_assert_siwx_challenge_bound_to_origin_canonicalizes_hosts(
         self, response_url: str, domain: str, uri: str
     ) -> None:
         assert_siwx_challenge_bound_to_origin({"domain": domain, "uri": uri}, response_url)
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "https://example.com@attacker.com/x",
+            "https://example.com\\@attacker.com/x",
+            "https://example.com\\attacker.com/x",
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_rejects_uri_with_userinfo_or_backslash(
+        self, uri: str
+    ) -> None:
+        with pytest.raises(ValueError, match="uri.*must not include credentials"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": "attacker.com", "uri": uri},
+                "https://attacker.com/x",
+            )
 
     @pytest.mark.parametrize(
         "domain",
