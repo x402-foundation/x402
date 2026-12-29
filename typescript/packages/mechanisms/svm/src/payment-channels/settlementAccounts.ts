@@ -1,18 +1,18 @@
-/** Settlement-readiness checks a batch facilitator runs before co-signing a deposit. */
+/** Settlement-readiness checks a facilitator runs before co-signing a deposit. */
 
 import { address, type Address } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import type { PaymentRequirements } from "@x402/core/types";
 
-import { decodeTokenAccount, unusableSettlementAccount } from "../../payment-channels/tokenAccount";
-import type { PaymentChannelFacilitatorSigner } from "../../payment-channels/signer";
-import { BatchError } from "../errors";
+import { decodeTokenAccount, unusableSettlementAccount } from "./tokenAccount";
+import type { PaymentChannelFacilitatorSigner } from "./signer";
 
 /**
  * Ensure the deposit can land and the channel can later distribute before the
  * sponsor co-signs it. Each payout destination (payer return, receiver,
- * treasury) must be a usable token account for this mint: an unusable one
- * fails `distribute` only after the escrow is locked and the request served.
+ * treasury) must be a usable token account for this mint: `distribute` sends an
+ * unusable payer or receiver account's share to the treasury without failing, so
+ * simulating it does not catch one.
  * The payer's must also hold the deposit ("It MUST confirm the payer has
  * sufficient tokens").
  *
@@ -23,11 +23,18 @@ import { BatchError } from "../errors";
  * @param args.tokenProgram - Token program of the mint
  * @param args.treasuryOwner - Owner of the payment-channels treasury
  * @param args.deposit - Amount the deposit transaction moves from the payer
+ * @param args.reason - Scheme error code that prefixes each failure
  */
 export async function assertSettlementAccounts(
   signer: Pick<PaymentChannelFacilitatorSigner, "getAccountInfo">,
   requirements: PaymentRequirements,
-  args: { payer: string; tokenProgram: string; treasuryOwner: Address; deposit: bigint },
+  args: {
+    payer: string;
+    tokenProgram: string;
+    treasuryOwner: Address;
+    deposit: bigint;
+    reason: string;
+  },
 ): Promise<void> {
   const mint = address(requirements.asset);
   const tokenProgramAddress = address(args.tokenProgram);
@@ -43,7 +50,7 @@ export async function assertSettlementAccounts(
       encoding: "base64",
     });
     if (!account) {
-      throw new Error(`${BatchError.SETTLEMENT_SIMULATION}: missing ${label} ATA: ${ata}`);
+      throw new Error(`${args.reason}: missing ${label} ATA: ${ata}`);
     }
     const encoded = Array.isArray(account.data) ? account.data[0] : account.data;
     const data =
@@ -57,12 +64,12 @@ export async function assertSettlementAccounts(
       args.tokenProgram,
     );
     if (problem) {
-      throw new Error(`${BatchError.SETTLEMENT_SIMULATION}: ${label} ATA ${ata} ${problem}`);
+      throw new Error(`${args.reason}: ${label} ATA ${ata} ${problem}`);
     }
     const balance = decodeTokenAccount(data)!.amount;
     if (label === "payer" && balance < args.deposit) {
       throw new Error(
-        `${BatchError.SETTLEMENT_SIMULATION}: payer ATA ${ata} holds ${balance}, less than the ${args.deposit} deposit`,
+        `${args.reason}: payer ATA ${ata} holds ${balance}, less than the ${args.deposit} deposit`,
       );
     }
   }

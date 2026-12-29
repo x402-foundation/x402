@@ -1,4 +1,4 @@
-import type { Address, MessagePartialSigner } from "@solana/kit";
+import { address, type Address, type MessagePartialSigner } from "@solana/kit";
 import type {
   FacilitatorContext,
   Network,
@@ -17,10 +17,12 @@ import { SLOT_COMMITMENT } from "../../payment-channels/commitments";
 import {
   buildDistributeInstruction,
   buildSettleAndSealInstructions,
+  getPaymentChannelsTreasuryOwner,
   type ServerInstruction,
 } from "../../payment-channels/onchain";
 import { parseU64, verifyOpenTransaction } from "../../payment-channels/open";
 import { resolveTokenProgram, resolveUptoSvmMemo } from "../../payment-channels/requirements";
+import { assertSettlementAccounts } from "../../payment-channels/settlementAccounts";
 import {
   accountFetchRpc,
   assertPaymentChannelFacilitatorSigner,
@@ -786,9 +788,19 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       decodeTransactionFromPayload({ transaction: p.openTransaction }),
     )}`;
 
-    // Simulate open + settle + distribute before broadcast so settlement-account
-    // failures reject without locking the deposit.
+    // Check the settlement accounts, then simulate open + settle + distribute,
+    // before broadcast so either failure rejects without locking the deposit.
+    // The simulation alone passes when payTo has no usable token account.
     try {
+      await assertSettlementAccounts(this.signer, requirements, {
+        deposit: maxAmount,
+        payer: p.from,
+        reason: "invalid_upto_svm_settlement_simulation",
+        tokenProgram,
+        treasuryOwner: address(
+          this.config.paymentChannelsTreasuryOwner ?? getPaymentChannelsTreasuryOwner(network),
+        ),
+      });
       await simulateOpenSettleDistribute(feePayerSigner, this.signer, network, {
         openTransactionBase64: p.openTransaction,
         acceptedTransactionVersions: this.transactionVersions,

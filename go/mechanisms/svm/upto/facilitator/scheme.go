@@ -596,6 +596,17 @@ func (f *UptoSvmScheme) settleDeposit(
 			"a deposit settlement for this channel is already in flight")
 	}
 
+	// The simulation alone passes when payTo has no usable token account.
+	if err := paymentchannels.StartSettlementAccountsRead(ctx, f.signer, requirements, paymentchannels.SettlementAccountsArgs{
+		Payer:         uptoPayload.From,
+		TokenProgram:  auth.tokenProgram.String(),
+		TreasuryOwner: f.config.PaymentChannelsTreasuryOwner,
+		Reason:        ErrSettlementSimulation,
+	}).Result(ctx, auth.maxAmount); err != nil {
+		f.settlementCache.Delete(depositKey)
+		return nil, x402.NewSettleError(ErrSettlementSimulation, uptoPayload.From, network, "", err.Error())
+	}
+
 	if err := paymentchannels.SimulateOpenSettleDistribute(
 		ctx, f.signer, auth.feePayer, uptoPayload.OpenTransaction, paymentchannels.SettlementSimChannel{
 			ChannelID:     auth.channelID,

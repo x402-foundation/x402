@@ -2,11 +2,9 @@ package facilitator
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	solana "github.com/gagliardetto/solana-go"
-	"github.com/gagliardetto/solana-go/rpc"
 
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/svm/batch-settlement"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels"
@@ -64,115 +62,14 @@ func (c *mintOwnerCache) remember(key string, now int64) {
 	c.verified[key] = now + mintOwnerTTLSeconds
 }
 
-type settlementAccountRead struct {
-	label   string
-	owner   solana.PublicKey
-	ata     solana.PublicKey
-	ataErr  error
-	account *rpc.GetAccountInfoResult
-	err     error
-}
-
-// settlementAccountsRead is the in-flight payer, recipient, and treasury ATA reads.
-// result reports them in that order, not in completion order.
-type settlementAccountsRead struct {
-	mint    solana.PublicKey
-	program solana.PublicKey
-	prepErr error
-	reads   []*settlementAccountRead
-	done    chan struct{}
-}
-
 // startSettlementAccountsRead reads the payer, recipient, and treasury ATAs before the sponsor co-signs.
-// An unusable destination fails distribute only after escrow is locked.
-func (f *BatchSvmScheme) startSettlementAccountsRead(ctx context.Context, requirements types.PaymentRequirements, payer, tokenProgram string) *settlementAccountsRead {
-	read := &settlementAccountsRead{done: make(chan struct{})}
-	mint, err := solana.PublicKeyFromBase58(requirements.Asset)
-	if err != nil {
-		return read.fail(err)
-	}
-	program, err := solana.PublicKeyFromBase58(tokenProgram)
-	if err != nil {
-		return read.fail(err)
-	}
-	read.mint, read.program = mint, program
-
-	for _, item := range []struct {
-		label string
-		value string
-	}{
-		{"payer", payer},
-		{"recipient", requirements.PayTo},
-		{"payment-channel treasury", paymentchannels.ResolveTreasuryOwner(f.config.PaymentChannelsTreasuryOwner, requirements.Network).String()},
-	} {
-		owner, err := solana.PublicKeyFromBase58(item.value)
-		if err != nil {
-			return read.fail(err)
-		}
-		read.reads = append(read.reads, &settlementAccountRead{label: item.label, owner: owner})
-	}
-
-	var wg sync.WaitGroup
-	for _, item := range read.reads {
-		item.ata, item.ataErr = paymentchannels.FindATA(item.owner, mint, program)
-		if item.ataErr != nil {
-			continue
-		}
-		wg.Add(1)
-		go func(item *settlementAccountRead) {
-			defer wg.Done()
-			item.account, item.err = f.signer.GetAccountInfo(ctx, item.ata, requirements.Network, &rpc.GetAccountInfoOpts{
-				Encoding:   solana.EncodingBase64,
-				Commitment: paymentchannels.StateCommitment,
-			})
-		}(item)
-	}
-	go func() {
-		wg.Wait()
-		close(read.done)
-	}()
-	return read
-}
-
-func (r *settlementAccountsRead) fail(err error) *settlementAccountsRead {
-	r.prepErr = err
-	close(r.done)
-	return r
-}
-
-// A cancelled ctx returns only while the reads are still running.
-func (r *settlementAccountsRead) result(ctx context.Context, deposit uint64) error {
-	select {
-	case <-r.done:
-	default:
-		select {
-		case <-r.done:
-		case <-ctx.Done():
-			return fmt.Errorf("%s: read settlement accounts: %w", batchsettlement.ErrSettlementSimulation, ctx.Err())
-		}
-	}
-	if r.prepErr != nil {
-		return r.prepErr
-	}
-	for _, item := range r.reads {
-		if item.ataErr != nil {
-			return item.ataErr
-		}
-		if item.err != nil || item.account == nil || item.account.Value == nil {
-			return fmt.Errorf("%s: missing %s ATA: %s", batchsettlement.ErrSettlementSimulation, item.label, item.ata)
-		}
-		data := item.account.GetBinary()
-		if problem := paymentchannels.UnusableSettlementAccount(item.account.Value.Owner, data, item.owner, r.mint, r.program); problem != "" {
-			return fmt.Errorf("%s: %s ATA %s %s", batchsettlement.ErrSettlementSimulation, item.label, item.ata, problem)
-		}
-		if item.label == "payer" {
-			decoded, _ := paymentchannels.DecodeTokenAccount(data)
-			if decoded.Amount < deposit {
-				return fmt.Errorf("%s: payer ATA %s holds %d, less than the %d deposit", batchsettlement.ErrSettlementSimulation, item.ata, decoded.Amount, deposit)
-			}
-		}
-	}
-	return nil
+func (f *BatchSvmScheme) startSettlementAccountsRead(ctx context.Context, requirements types.PaymentRequirements, payer, tokenProgram string) *paymentchannels.SettlementAccountsRead {
+	return paymentchannels.StartSettlementAccountsRead(ctx, f.signer, requirements, paymentchannels.SettlementAccountsArgs{
+		Payer:         payer,
+		TokenProgram:  tokenProgram,
+		TreasuryOwner: f.config.PaymentChannelsTreasuryOwner,
+		Reason:        batchsettlement.ErrSettlementSimulation,
+	})
 }
 
 type clusterSlotRead struct {

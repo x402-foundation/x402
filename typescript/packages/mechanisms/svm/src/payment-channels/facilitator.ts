@@ -90,11 +90,9 @@ export const DEFAULT_CHANNEL_READ_BACKOFF_STEP_MS = 200;
  * Default `SetComputeUnitLimit` for facilitator-submitted settlement
  * transactions: claim (`settle_and_seal` + optional Ed25519 precompile +
  * `distribute`), the zero-charge cancel, and rent-cleanup close/distribute.
- * A measured claim with a warm recipient ATA consumes ~21.6k CU; a distribute
- * that must recreate a closed recipient ATA adds ~25k. 100k keeps >2x
- * headroom over that worst case. Assumes standard SPL Token (or Token-2022
- * without execution extensions) behavior — mints with transfer hooks or other
- * compute-heavy extensions need an explicit
+ * A measured claim consumes ~21.6k CU; 100k leaves headroom over it. Assumes
+ * standard SPL Token (or Token-2022 without execution extensions) behavior —
+ * mints with transfer hooks or other compute-heavy extensions need an explicit
  * {@link SubmitSettleOptions.computeUnitLimit} override.
  */
 export const DEFAULT_SETTLE_COMPUTE_UNIT_LIMIT = 100_000;

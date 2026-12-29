@@ -675,6 +675,49 @@ func TestDepositSettleDoesNotBroadcastWhenSimulationFails(t *testing.T) {
 	assert.Empty(t, signer.sentTransactions(), "a failed simulation must not escrow the client's deposit")
 }
 
+func TestDepositSettleRefusesAnUnusablePayToTokenAccount(t *testing.T) {
+	tests := []struct {
+		name    string
+		breakIt func(signer *mockSigner, fixture *paymentFixture)
+		message string
+	}{
+		{"missing", func(signer *mockSigner, fixture *paymentFixture) {
+			delete(signer.tokenAccounts, signer.setTokenAccount(t, fixture.mint, fixture.payTo, 1))
+		}, "missing recipient ATA"},
+		{"frozen", func(signer *mockSigner, fixture *paymentFixture) {
+			signer.setTokenAccount(t, fixture.mint, fixture.payTo, 2)
+		}, "is frozen"},
+		{"unreadable", func(signer *mockSigner, _ *paymentFixture) {
+			signer.accountErr = errors.New("429 too many requests")
+		}, "429 too many requests"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			signer := newMockSigner(t, 1)
+			stub := newStubRPC(t)
+			fixture := newPaymentFixture(t, signer)
+			scheme := newScheme(signer, stub, nil)
+			signer.onSend = func(*solana.Transaction) {
+				stub.setAccount(fixture.channelID.String(), fixture.openChannel().encode(t))
+			}
+			test.breakIt(signer, fixture)
+
+			_, err := scheme.Settle(context.Background(), fixture.payload, fixture.requirements, nil)
+
+			assert.Equal(t, ErrSettlementSimulation, settleErrorReason(t, err))
+			assert.ErrorContains(t, err, test.message)
+			assert.Empty(t, signer.sentTransactions(), "the deposit must not be escrowed")
+
+			signer.accountErr = nil
+			signer.setTokenAccount(t, fixture.mint, fixture.payTo, 1)
+			_, err = scheme.Settle(context.Background(), fixture.payload, fixture.requirements, nil)
+			require.NoError(t, err, "the same payment settles once the account is usable")
+			assert.Len(t, signer.sentTransactions(), 1)
+		})
+	}
+}
+
 func TestDepositSettleReleasesTheCacheOnBroadcastFailure(t *testing.T) {
 	signer := newMockSigner(t, 1)
 	signer.sendErr = errors.New("blockhash not found")

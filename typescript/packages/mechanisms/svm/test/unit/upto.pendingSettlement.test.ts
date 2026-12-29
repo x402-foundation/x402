@@ -14,6 +14,8 @@ const channelMocks = vi.hoisted(() => ({
   submitChannelTransactionWithSigner: vi.fn(),
 }));
 
+const chain = vi.hoisted(() => ({ readAccount: vi.fn() }));
+
 vi.mock("../../src/payment-channels/facilitator", async () => {
   const actual = await vi.importActual<typeof import("../../src/payment-channels/facilitator")>(
     "../../src/payment-channels/facilitator",
@@ -39,6 +41,9 @@ vi.mock("../../src/utils", async () => {
           value: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 1n },
         }),
       }),
+      getAccountInfo: (account: string) => ({
+        send: async () => ({ value: await chain.readAccount(account) }),
+      }),
     }),
   };
 });
@@ -61,7 +66,7 @@ import {
   SettlementConfirmationTimeoutError,
 } from "../../src/payment-channels/facilitator";
 import type { UptoSvmPayloadV2 } from "../../src/types";
-import { challengeExpiresAt, MAX_TIMEOUT_SECONDS } from "./upto.testUtils";
+import { challengeExpiresAt, depositAtaReader, MAX_TIMEOUT_SECONDS } from "./upto.testUtils";
 
 const OPEN_SLOT = 123_456_789n;
 const WITHDRAW_DELAY = 900;
@@ -121,6 +126,7 @@ async function buildFixture(config: ConstructorParameters<typeof UptoSvmScheme>[
     accepted: requirements,
     payload: uptoPayload as unknown as Record<string, unknown>,
   };
+  chain.readAccount.mockImplementation(depositAtaReader(payer.address, receiverAuthorizer.address));
   channelMocks.fetchAndVerifyOpenChannel.mockResolvedValue({
     authorizedSigner: receiverAuthorizer.address,
     channelId: open.channelId,
@@ -403,6 +409,7 @@ describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
     const authorizerSigner = await generateKeyPairSigner();
     const payer = await generateKeyPairSigner();
     const feePayer = await generateKeyPairSigner();
+    chain.readAccount.mockImplementation(depositAtaReader(payer.address, authorizerSigner.address));
     const open = await buildOpenPaymentChannelTransaction({
       authorizedSigner: authorizerSigner.address,
       blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
@@ -502,6 +509,7 @@ describe("UptoSvmScheme delegated pending-settlement binding checks", () => {
     const authorizerSigner = await generateKeyPairSigner();
     const payer = await generateKeyPairSigner();
     const feePayer = await generateKeyPairSigner();
+    chain.readAccount.mockImplementation(depositAtaReader(payer.address, authorizerSigner.address));
     const open = await buildOpenPaymentChannelTransaction({
       authorizedSigner: authorizerSigner.address,
       blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },

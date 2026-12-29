@@ -30,6 +30,7 @@ import {
   verifyTopUpTransaction,
 } from "../../payment-channels/open";
 import { requireTokenProgramHint } from "../../payment-channels/requirements";
+import { assertSettlementAccounts } from "../../payment-channels/settlementAccounts";
 import { encodeVoucherMessageBytes, verifyVoucherSignature } from "../../payment-channels/voucher";
 import { SettlementCache } from "../../settlement-cache";
 import {
@@ -136,7 +137,6 @@ import {
 import { createDelegatedCallerGate, type DelegatedCallerGate } from "./delegatedAuth";
 import { distributeCurrent, type DistributionDependencies } from "./distribution";
 import { type RedemptionPolicy, redemptionPolicy, submitRedemptionTransaction } from "./redemption";
-import { assertSettlementAccounts } from "./settlementAccounts";
 import type {
   BatchDelegatedReceiverAuth,
   BatchReceiverBindingHistoryReader,
@@ -957,6 +957,7 @@ export class BatchSvmScheme implements SchemeNetworkFacilitator {
     await assertSettlementAccounts(this.signer, requirements, {
       deposit,
       payer,
+      reason: BatchError.SETTLEMENT_SIMULATION,
       tokenProgram,
       treasuryOwner: treasuryOwnerOf(this.config, requirements.network),
     });

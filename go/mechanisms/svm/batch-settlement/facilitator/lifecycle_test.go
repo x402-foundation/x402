@@ -196,7 +196,7 @@ func TestBatchFacilitatorLifecycle(t *testing.T) {
 	assertAccounts := func(ctx context.Context, scheme *BatchSvmScheme, deposit uint64) error {
 		readCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		return scheme.startSettlementAccountsRead(readCtx, requirements(), payer.Address().String(), svm.TokenProgramAddress).result(ctx, deposit)
+		return scheme.startSettlementAccountsRead(readCtx, requirements(), payer.Address().String(), svm.TokenProgramAddress).Result(ctx, deposit)
 	}
 
 	// settlementATA is the settlement token account of owner for the test mint.

@@ -608,13 +608,18 @@ The server/facilitator MUST, in order:
    facilitator MUST confirm that the expected settlement path can succeed for
    the challenge-bound mint, token program, payer, payee, treasury, and
    distribution recipients — so deposit fails without escrowing when
-   settlement accounts are unusable. This can be implemented through
-   - **Simulation:** a facilitator-built composite of `open`,
-     `settle_and_seal` with `has_voucher = 0`, and `distribute`; and/or
-   - **Targeted checks:** derive and inspect the settlement ATAs (payer
-     refund, payee, treasury, recipient tails) and other accounts the program
-     will require on `distribute`, rejecting when missing, wrong owner/mint,
-     frozen, or otherwise unusable per the program rules.
+   settlement accounts are unusable. This is implemented through
+   - **Simulation (optional):** a facilitator-built composite of `open`,
+     `settle_and_seal` with `has_voucher = 0`, and `distribute`.
+   - **Targeted checks (required for the payer and recipient ATAs):**
+     derive and inspect the settlement ATAs (payer refund, payee, treasury,
+     recipient tails) and other accounts the program will require on
+     `distribute`, rejecting when missing, wrong owner/mint, frozen, or
+     otherwise unusable per the program rules.
+
+   Simulation does not catch an unusable payer or recipient ATA: `distribute`
+   sends its share to the treasury without failing. The resource server MUST
+   provision the canonical `payTo` ATA before advertising these requirements.
 9. Co-sign, broadcast, and wait until the channel account is confirmed `Open`.
 10. Confirm the freshly opened channel binds the challenge:
     `channel.deposit == maxAmount` (exact, not `>=`: `top_up` can raise an open
@@ -954,8 +959,9 @@ Standard x402 codes apply. Scheme-specific:
   `voucherSignature` on deposit settle (claim-only field).
 - `invalid_upto_svm_payload_settlement_exceeds_amount` - actual amount exceeds
   the signed ceiling.
-- `invalid_upto_svm_settlement_simulation` - settlement-readiness simulation
-  (`open` + settle + distribute, or settle-only) failed before accepting the payment.
+- `invalid_upto_svm_settlement_simulation` - a settlement account was missing
+  or unusable, or the settlement-readiness simulation (`open` + settle +
+  distribute, or settle-only) failed, before accepting the payment.
 - `invalid_upto_svm_channel_broadcast` - co-sign, send, or confirm of the channel
   `open` transaction failed.
 - `invalid_upto_svm_channel_state` - confirmed channel account is missing or does
@@ -992,7 +998,10 @@ Standard x402 codes apply. Scheme-specific:
 - **No overcharge.** Capped by the onchain `deposit`; verifier requires
   `deposit == maxAmount`.
 - **No redirection.** The distribution fixed at `open` sends settled funds to
-  `payTo`, and the program re-checks `distribution_hash` at `distribute`.
+  `payTo`, and the program re-checks `distribution_hash` at `distribute`. The
+  program sends the share of a missing or unusable token account to the treasury
+  instead. The facilitator checks for this before escrowing (Phase 3), so the
+  resource server MUST keep its `payTo` ATA usable until the claim settles.
 - **Authenticated settlement.** A third-party facilitator is `feePayer` /
   `rent_payer` / zero-share `payee`. It cannot sign vouchers, so it cannot
   settle any nonzero amount; that requires the server-controlled
