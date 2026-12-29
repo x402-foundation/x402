@@ -11,7 +11,7 @@
 - `extensions/` — x402 extension documentation (Bazaar discovery, and future extensions)
 - `getting-started/` — Quickstart guides for buyers and sellers (MDX files with tabs)
 - `guides/` — How-to guides (MCP server, v1→v2 migration)
-- `dev-tools/` — Curated third-party SDKs, extensions, and facilitators
+- `dev-tools/` — Third-party SDKs, extensions, and facilitators
 - `introduction.md` — Welcome/landing page
 - `faq.md` — Frequently asked questions
 - `docs.json` — Mintlify navigation and configuration
@@ -59,7 +59,7 @@ The docs must not state or imply support that the repository does not contain.
 - `advanced-concepts/*.mdx` — Advanced topics (lifecycle hooks for custom workflows, etc.)
 - `getting-started/*.mdx` — Quickstart guides (MDX for tab components)
 - `guides/*.mdx` — How-to guides
-- `dev-tools/*.md` — Curated third-party SDKs, extensions, and facilitators
+- `dev-tools/*.md` — Third-party SDKs, extensions, and facilitators
 - `sdk-features.md` — Update when SDK capabilities change
 
 ## File Extensions
@@ -119,7 +119,7 @@ When triggered by GitHub Actions or other automated workflows:
 | Comment removal, formatting | NO update needed |
 | Test file changes | NO update needed |
 | Build/CI config changes | NO update needed |
-| Ecosystem partner metadata only | NO update needed (`partners-data/` is not the docs source of truth; curated listings live in `dev-tools/`) |
+| Ecosystem partner metadata only | NO update needed (`partners-data/` is not the docs source of truth; listings live in `dev-tools/`) |
 
 ### When to Skip (No PR)
 

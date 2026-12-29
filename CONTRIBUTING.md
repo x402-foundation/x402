@@ -299,4 +299,5 @@ When adding a new example, follow the patterns in the language-specific guide.
 
 - **Questions, discussions, and project showcases:** [Join Slack](http://slack.x402.org/)
 - **Bug reports and feature proposals:** search [GitHub issues](https://github.com/x402-foundation/x402/issues); open a new issue only for bugs or well-scoped proposals
+- **Listing a third-party tool or facilitator:** use the [form in the community-tools repository](https://github.com/x402-foundation/community-tools/issues/new/choose), not a PR in this repository
 - Check the language-specific guides for common patterns
