@@ -238,6 +238,10 @@ function createMockContext(
     status: vi.fn((code: number) => {
       context._status = code;
     }),
+    // Like Hono's c.newResponse: a new Response carrying the headers set so far
+    newResponse: vi.fn(
+      (body: string | null) => new Response(body, { headers: Object.fromEntries(responseHeaders) }),
+    ),
     html: vi.fn((body: string, status?: number) => {
       context._body = body;
       context._isHtml = true;

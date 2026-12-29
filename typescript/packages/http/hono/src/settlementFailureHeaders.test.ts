@@ -138,3 +138,26 @@ describe("hono: settlement failure after the handler ran", () => {
     expect(response.headers.get("X-Request-Id")).toBe("test-request-id");
   });
 });
+
+describe("hono: successful settlement", () => {
+  it("keeps the handler's value for a header that earlier middleware also set", async () => {
+    const httpServer = await createHttpServer(async () => ({
+      success: true,
+      transaction: "0xtx",
+      network: TEST_NETWORK,
+    }));
+    const app = new Hono();
+    app.use(async (c, next) => {
+      c.header("Cache-Control", "public");
+      await next();
+    });
+    app.use(paymentMiddlewareFromHTTPServer(httpServer, undefined, undefined, false));
+    app.get("/paid", c => c.text("paid content", 200, { "Cache-Control": "no-store" }));
+
+    const response = await payAndFetch(app);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("paid content");
+    expect(response.headers.get("Cache-Control")).toBe("no-store, private");
+  });
+});

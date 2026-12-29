@@ -248,7 +248,10 @@ export function paymentMiddlewareFromHTTPServer(
 
         // Snapshot the headers earlier middleware set (e.g. X-Request-Id) so
         // settlement error responses keep them but not the handler's headers.
-        const preHandlerHeaders = new Headers(c.res.headers);
+        // c.newResponse() copies them without reading c.res: reading c.res here
+        // would create the response early, and Hono would then copy these early
+        // headers over the ones the handler returns.
+        const preHandlerHeaders = new Headers(c.newResponse(null).headers);
 
         // Proceed to the next middleware or route handler
         try {
