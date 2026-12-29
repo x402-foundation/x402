@@ -33,7 +33,7 @@ pnpm install
 First, start the MCP server:
 
 ```bash
-cd ../../../servers/mcp
+cd ../../servers/mcp
 pnpm dev
 ```
 
