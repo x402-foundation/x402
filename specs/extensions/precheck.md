@@ -9,7 +9,7 @@ This specification defines two binding modes:
 - **Mode 1 (`receipt_first_eip3009_nonce`) — Normative & Conformance-Frozen:** For EIP-3009 (`transferWithAuthorization`) settlements, the verifier signs the clearance receipt first and the payer commits to `receiptDigest` as the EIP-3009 authorization `nonce`. The onchain `AuthorizationUsed(authorizer, nonce)` event then permanently binds the settlement to a receipt that existed prior to signing.
 - **Mode 2 (Non-EIP-3009 / Smart-Account & Nonce-First Bindings) — Informative / Follow-Up:** Reserved for settlement rails without a payer-chosen 32-byte `nonce` (for example, ERC-7579 / smart-account hooks verifying an EVM ECDSA/EIP-712 clearance attestation prior to ordinary ERC-20 `transfer`). Mode 2 conformance vectors are follow-up work.
 
-All 81 conformance vectors pinned by this specification cover **Mode 1** only.
+All 93 conformance vectors pinned by this specification cover **Mode 1** only.
 
 ---
 
@@ -164,6 +164,19 @@ The EIP-3009 `authorization` object MUST provide non-null, non-empty `from`, `to
 - `authorization.validBefore` MUST be present (non-`null`, non-empty) and less than or equal to `receipt.expiry` (`AUTHORIZATION_OUTLIVES_RECEIPT`).
 - Settlement time `settledAt` MUST fall within `[receipt.checkedAt, receipt.expiry]` (`OUTSIDE_RECEIPT_WINDOW`).
 
+**Retries across receipts.** Binding `authorization.nonce` to `receiptDigest` prevents one receipt from paying twice. A new receipt yields a new `receiptDigest` and therefore a new nonce, so the following rules govern the client across receipts for the same purchase.
+
+A purchase is one instance of the client's intent to obtain a resource. Any further attempt to fulfill that intent is the same purchase, even if the `PaymentRequired`, `accepted` terms, `payer`, `issuer`, facilitator, or transfer method differ. A separate, intentional purchase of the same resource is a different purchase.
+
+Once the client has released a signed `PaymentPayload` for a purchase and has not received the resource (for example after a timeout, an error, `settlement_pending`, or a new `402` response):
+
+- The client SHOULD retry with the same `PaymentPayload`.
+- The client MUST NOT sign another payment authorization for the same purchase, whether under a new receipt or through another payment method, until the first authorization has expired unused onchain. It has expired unused only when a block with `timestamp >= authorization.validBefore` exists on the `accepted.network` of the first payment and `authorizationState(authorization.from, authorization.nonce)` on the `accepted.asset` contract of that payment returns `false` as of that same block or a later one. The client's local clock, an error response, or a failed or inconclusive onchain read does not establish this.
+- If that `authorizationState` call returns `true` at any block, the client MUST treat the first payment as settled and MUST NOT pay again for the same purchase. The client SHOULD request the resource with the same `PaymentPayload`.
+- The client SHOULD read this state at a block with the confirmation depth its own policy requires, and SHOULD persist the released `PaymentPayload` before sending it, so that the same rules hold after a restart and across concurrent attempts.
+
+The wait is bounded because `authorization.validBefore` cannot exceed `receipt.expiry`. These rules bind the client across receipts. A verifier that sees one receipt and one authorization cannot detect a violation, so no result code is assigned to them.
+
 ### 4. Issuer Key Discovery & Unified Artifact Retention
 
 Issuers publish signing public keys as an RFC 7517 JWK Set at `{issuer}/.well-known/jwks.json`, with `kty: "OKP"` and `crv: "Ed25519"`.
@@ -200,7 +213,7 @@ Checks run in the order of this table, and the first failure is the result.
 |---|---|
 | `BOUND` | Receipt and authorization satisfy all normative Mode 1 checks (and `acceptedKeys`, if configured). |
 | `NONCE_IN_RECEIPT` | Receipt unlawfully contains `nonce` or `authorizationHash`. |
-| `MISSING_FIELD` | One or more required receipt fields are missing or empty. |
+| `MISSING_FIELD` | One or more required receipt fields other than `alg` are missing or empty. A receipt that lacks only `alg` returns `MISSING_ALGORITHM`. |
 | `WRONG_MODE` | `version` is not `"1"` or `mode` is not `"receipt_first_eip3009_nonce"`. |
 | `NOT_CANONICAL` | Receipt or accepted-terms JSON contains a non-finite number, a number whose absolute value is 2^53 or more, or a string with an unpaired surrogate. |
 | `NONCE_NOT_RECEIPT_DIGEST` | `authorization.nonce` is absent or does not match recomputed `receiptDigest`. |
@@ -228,13 +241,13 @@ Checks run in the order of this table, and the first failure is the result.
 
 ## Conformance Test Suite
 
-The Mode 1 normative specification is backed by an **81-case**, zero-network, cross-language conformance suite (69 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
+The Mode 1 normative specification is backed by a **93-case**, zero-network, cross-language conformance suite (81 core vectors in `vectors.json` + 12 buyer-allowlist vectors in `buyer_list.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
 
-- **Pinned commit:** [`0e150b912b7bdfe7c47b142d7235dd9ddd62bed9`](https://github.com/babyblueviper1/invinoveritas/tree/0e150b912b7bdfe7c47b142d7235dd9ddd62bed9/examples/payment-receipt/receipt-first)
+- **Pinned commit:** [`2935add86600de31d8b7d6bf069557557cdff085`](https://github.com/babyblueviper1/invinoveritas/tree/2935add86600de31d8b7d6bf069557557cdff085/examples/payment-receipt/receipt-first)
 - **SHA-256 digests:**
-  - `vectors.json` (69 cases): `47d59a04af66994c1e67450006f8c880b895c9770ad5e83c84fd885483346a41`
+  - `vectors.json` (81 cases): `aa951402cd3a0a462e3997e01aa180ad1e24c5ce031d8f8c4288733d1f3fd431`
   - `buyer_list.json` (12 cases): `fc33a78a82adab436aef992344607e2dbaf1a44a4c8d5422f99adc794ed97792`
-- **Scope:** All 81 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
+- **Scope:** All 93 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
 - **Reference SDK:** [`TyFuGotchu/valid8tion-x402`](https://github.com/TyFuGotchu/valid8tion-x402) (MIT).
 
 ---
