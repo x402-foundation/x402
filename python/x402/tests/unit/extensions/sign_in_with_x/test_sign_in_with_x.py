@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from eth_account import Account
 
-from x402 import x402ResourceServer
+from x402 import x402ResourceServer, x402ResourceServerSync
 from x402.extensions.sign_in_with_x import (
     SIGN_IN_WITH_X,
     SOLANA_DEVNET,
@@ -41,17 +43,22 @@ from x402.extensions.sign_in_with_x import (
     verify_siwx_signature,
     verify_solana_signature,
 )
-from x402.http.types import HTTPRequestContext, PaymentOption, RouteConfig
+from x402.http import x402HTTPResourceServer, x402HTTPResourceServerSync
+from x402.http.types import HTTPRequestContext, HTTPTransportContext, PaymentOption, RouteConfig
 from x402.schemas import (
     PaymentPayload,
     PaymentRequired,
     PaymentRequirements,
     ResourceInfo,
+    SettleResponse,
+    SupportedKind,
+    SupportedResponse,
 )
 from x402.schemas.hooks import (
     GrantAccessResult,
     PaymentRequiredContext,
     PaymentRequiredHeadersResult,
+    SettleResultContext,
 )
 from x402.server_base import ERR_EXTENSION_ECHO_MISMATCH
 
@@ -534,27 +541,107 @@ class TestStorage:
 
 
 class TestSettleHook:
+    @pytest.fixture
+    def settlement(self):
+        requirements = PaymentRequirements(
+            scheme="exact",
+            network="eip155:8453",
+            asset="0x",
+            amount="1",
+            pay_to="0x0",
+            max_timeout_seconds=300,
+        )
+        return SettleResultContext(
+            payment_payload=PaymentPayload(
+                payload={},
+                accepted=requirements,
+                resource=ResourceInfo(url=f"{API_ORIGIN}/joke"),
+            ),
+            requirements=requirements,
+            result=SettleResponse(
+                success=True, payer="0xABC123", transaction="0xmock", network=requirements.network
+            ),
+        )
+
     @pytest.mark.asyncio
-    async def test_records_payer(self):
+    async def test_records_payer(self, settlement):
         storage = InMemorySIWxStorage()
         hook = create_siwx_settle_hook(CreateSIWxSettleHookOptions(storage=storage))
+        settlement.transport_context = HTTPTransportContext(
+            request=HTTPRequestContext(adapter=object(), path="/weather", method="GET")
+        )
 
-        class _Ctx:
-            class _Payload:
-                class _Resource:
-                    url = "http://example.com/weather"
+        await hook(settlement)
 
-                resource = _Resource()
-
-            class _Result:
-                success = True
-                payer = "0xABC123"
-
-            payment_payload = _Payload()
-            result = _Result()
-
-        await hook(_Ctx())
         assert storage.has_paid("/weather", "0xABC123")
+        assert not storage.has_paid("/joke", "0xABC123")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "transport",
+        [
+            None,
+            {"toolName": "search", "arguments": {}},
+            HTTPTransportContext(
+                request=HTTPRequestContext(adapter=object(), path="", method="GET")
+            ),
+        ],
+    )
+    async def test_skips_without_http_path(self, settlement, transport):
+        storage = Mock()
+        on_event = Mock()
+        hook = create_siwx_settle_hook(
+            CreateSIWxSettleHookOptions(storage=storage, on_event=on_event)
+        )
+        settlement.transport_context = transport
+
+        await hook(settlement)
+
+        storage.record_payment.assert_not_called()
+        on_event.assert_not_called()
+
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize(
+        "explicit_path", [None, "/data"], ids=["context-only", "explicit-transport"]
+    )
+    def test_process_settlement_records_request_path(self, settlement, is_async, explicit_path):
+        storage = InMemorySIWxStorage()
+        hook = create_siwx_settle_hook(CreateSIWxSettleHookOptions(storage=storage))
+        facilitator = Mock()
+        facilitator.get_supported.return_value = SupportedResponse(
+            kinds=[SupportedKind(x402_version=2, scheme="exact", network="eip155:8453")]
+        )
+        facilitator.settle = (AsyncMock if is_async else Mock)(return_value=settlement.result)
+        context = HTTPRequestContext(adapter=object(), path="/weather", method="GET")
+        kwargs = {}
+        if explicit_path:
+            kwargs["transport_context"] = HTTPTransportContext(
+                request=HTTPRequestContext(adapter=object(), path=explicit_path, method="GET")
+            )
+
+        if is_async:
+            server = x402ResourceServer(facilitator).on_after_settle(hook)
+            server.initialize()
+            http = x402HTTPResourceServer(server, {})
+            result = asyncio.run(
+                http.process_settlement(
+                    settlement.payment_payload, settlement.requirements, context=context, **kwargs
+                )
+            )
+        else:
+            server = x402ResourceServerSync(facilitator)
+            server.on_after_settle(lambda ctx: asyncio.run(hook(ctx)))
+            server.initialize()
+            http = x402HTTPResourceServerSync(server, {})
+            result = http.process_settlement(
+                settlement.payment_payload, settlement.requirements, context=context, **kwargs
+            )
+
+        assert result.success
+        assert storage.has_paid(explicit_path or context.path, "0xABC123")
+        if explicit_path:
+            assert not storage.has_paid(context.path, "0xABC123")
+        assert not storage.has_paid("/joke", "0xABC123")
 
 
 class TestRequestHook:
