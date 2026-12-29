@@ -927,12 +927,18 @@ Common protocol-level mistakes include:
    the **last settled call** for that resource, not a live projection of your current
    `PaymentRequired`. Changing a description, a price, or service metadata does not
    propagate until another call settles through that resource, and that call may be
-   made by any paying client, not only by you. There is no seller-side "update" or
-   "delist" call to rely on, and no guarantee of a scheduled re-crawl: an entry whose
-   catalogued `resource` can no longer be constructed by a client cannot be paid
-   through at all and simply ages in place. If freshness matters, compare the
+   made by any paying client, not only by you. If freshness matters, compare the
    discovery entry's `lastUpdated` with the timestamp of your last settle and treat
    the difference as expected rather than as an indexing defect.
+
+   If a field did not update after a settled call, check three things in this order:
+   what your client echoed, whether the field sits in `resource` rather than in the
+   `bazaar` extension, and whether the value satisfies the service metadata rules
+   above. Those rules are applied per field and soft-drop the field that fails them,
+   so a value that is carried and placed correctly and still does not appear is most
+   often one that was dropped rather than one that was ignored: a `serviceName` longer
+   than 32 characters is discarded while the `tags` and description in the same
+   payload refresh normally.
 
 If your facilitator exposes optional discovery endpoints,
 `GET /discovery/resources?payTo=<address>` can confirm what that facilitator
