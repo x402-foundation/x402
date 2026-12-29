@@ -97,3 +97,30 @@ export {
 
 // DID resolution utilities
 export { extractPublicKeyFromKid } from "./did";
+
+// ML-DSA-65 JWS support (spec §3.3.1): AKP JWK handling, signer, did:web
+// key resolution and verification (bypasses jose, which has no AKP support)
+export {
+  ML_DSA_65_ALG,
+  ML_DSA_65_PUBLIC_KEY_LENGTH,
+  ML_DSA_65_SIGNATURE_LENGTH,
+  ML_DSA_65_SEED_LENGTH,
+  publicKeyToAkpJwk,
+  keyPairToAkpJwk,
+  assertPublicAkpJwk,
+  akpJwkToPublicKey,
+  createMlDsa65Signer,
+  generateMlDsa65KeyPair,
+  resolveAkpJwkFromDidWeb,
+  calculateAkpJwkThumbprint,
+  verifyMlDsa65JWS,
+  verifyMlDsa65JWSWithHeaderJwk,
+  verifyOfferMlDsa65,
+  verifyReceiptMlDsa65,
+  verifyOfferMlDsa65WithHeaderJwk,
+  verifyReceiptMlDsa65WithHeaderJwk,
+  type AkpJwk,
+  type MlDsa65SignerOptions,
+  type AkpKeyResolver,
+  type MlDsa65JWSVerificationResult,
+} from "./ml-dsa";

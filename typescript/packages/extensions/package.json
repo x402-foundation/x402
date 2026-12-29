@@ -65,6 +65,7 @@
   },
   "dependencies": {
     "@noble/curves": "^1.9.0",
+    "@noble/post-quantum": "0.8.0",
     "@scure/base": "^1.2.6",
     "@signinwithethereum/siwe": "^4.1.0",
     "@x402/core": "workspace:~",
