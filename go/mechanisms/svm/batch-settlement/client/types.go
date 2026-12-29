@@ -38,6 +38,9 @@ type BatchSvmClientConfig struct {
 	// signer that cannot sign version 1. Nil means
 	// svm.ClientSupportedTransactionVersions.
 	TransactionVersions []int
+	// ComputeUnitPriceMicroLamports prices open and top_up. Nil uses
+	// svm.DefaultComputeUnitPriceMicrolamports; 0 omits the price. request_close is unpriced.
+	ComputeUnitPriceMicroLamports *uint64
 }
 
 // PendingPayment is a payload the client built and has not yet heard back about.

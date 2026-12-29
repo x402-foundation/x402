@@ -1,6 +1,5 @@
 import { base58 } from "@scure/base";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
-import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import type { Network } from "@x402/core/types";
 import {
@@ -9,6 +8,7 @@ import {
 } from "@x402/evm/batch-settlement/server";
 import { FileChannelStorage } from "@x402/evm/batch-settlement/server/file-storage";
 import {
+  getVerifiedPayment,
   paymentMiddlewareFromHTTPServer,
   setSettlementOverrides,
   x402HTTPResourceServer,
@@ -150,55 +150,20 @@ async function main() {
     });
     resourceServer = resourceServer.register(SVM_NETWORK, batchedSvmScheme);
 
-    // The redemption worker claims accumulated vouchers and distributes what
-    // they settle. It redeems against the same terms the 402 advertises, so
-    // build them the way the resource server does: route requirements plus
-    // the facilitator's /supported kind (which carries feePayer and the idle
-    // window maxIdleSecs the server must claim inside).
-    const supported = await facilitatorClient.getSupported();
-    const svmKind = supported.kinds.find(
-      kind => kind.scheme === "batch-settlement" && kind.network === SVM_NETWORK,
-    );
-    if (svmKind) {
-      const svmRequirements = await batchedSvmScheme.enhancePaymentRequirements(
-        {
-          scheme: "batch-settlement",
-          network: SVM_NETWORK,
-          // $0.01 in USDC atomic units: the worker only reads network, asset,
-          // payTo and extra.feePayer from these terms.
-          amount: "10000",
-          asset: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
-          payTo: svmAddress,
-          maxTimeoutSeconds: 300,
-          extra: {},
-        },
-        svmKind,
-        [],
-      );
-      svmChannelManager = batchedSvmScheme.createChannelManager(
-        facilitatorClient,
-        svmRequirements,
-        {
-          onClaim: (r: { vouchers: number; transaction: string }) =>
-            console.log(`[SVM] Claimed ${r.vouchers} vouchers (tx: ${r.transaction})`),
-          onSettle: (r: { transaction: string }) =>
-            console.log(`[SVM] Settled to ${svmAddress} (tx: ${r.transaction})`),
-          onSeal: (r: { channel: string; transaction: string }) =>
-            console.log(`[SVM] Sealed channel ${r.channel} (tx: ${r.transaction})`),
-          onError: (e: unknown) => console.error("[SVM] Settlement error:", e),
-        },
-      );
-      const svmRedemptionIntervalSecs = 60;
-      // Well inside the facilitator's idle window (default seven days).
-      svmChannelManager.start(svmRedemptionIntervalSecs);
-      console.log(
-        `[SVM] Redeeming every ${svmRedemptionIntervalSecs}s; facilitator idle window: ${String(svmKind.extra?.maxIdleSecs ?? "none")}s`,
-      );
-    } else {
-      console.warn(
-        "[SVM] facilitator does not advertise batch-settlement; no redemption worker started",
-      );
-    }
+    svmChannelManager = batchedSvmScheme.createChannelManager(facilitatorClient, SVM_NETWORK, {
+      rpcUrl: process.env.SVM_RPC_URL?.trim() || undefined,
+      onClaim: (r: { vouchers: number; transaction: string }) =>
+        console.log(`[SVM] Claimed ${r.vouchers} vouchers (tx: ${r.transaction})`),
+      onSettle: (r: { transaction: string }) =>
+        console.log(`[SVM] Settled to ${svmAddress} (tx: ${r.transaction})`),
+      onSeal: (r: { channel: string; transaction: string }) =>
+        console.log(`[SVM] Sealed channel ${r.channel} (tx: ${r.transaction})`),
+      onError: (e: unknown) => console.error("[SVM] Settlement error:", e),
+    });
+    const svmRedemptionIntervalSecs = 60;
+    // Well inside the facilitator's idle window (default seven days).
+    svmChannelManager.start(svmRedemptionIntervalSecs);
+    console.log(`[SVM] Redeeming every ${svmRedemptionIntervalSecs}s`);
   }
 
   if (channelManager || svmChannelManager) {
@@ -256,9 +221,9 @@ async function main() {
   app.use(paymentMiddlewareFromHTTPServer(httpServer, undefined, undefined, false));
 
   app.get("/weather", (req, res) => {
-    const paymentHeader = req.header("payment-signature") ?? req.header("x-payment");
-    if (paymentHeader) {
-      const { accepted } = decodePaymentSignatureHeader(paymentHeader);
+    const payment = getVerifiedPayment(req);
+    if (payment) {
+      const { accepted } = payment.paymentPayload;
       // EVM batch-settlement supports charging less than the authorized max,
       // and so does an SVM server-signed channel (the operator signs the
       // actual charge). A client-signed SVM channel is fixed-price: the

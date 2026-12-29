@@ -23,13 +23,16 @@ import type {
 import type { PaymentRequirementsV1 } from "@x402/core/types/v1";
 import {
   DEFAULT_COMPUTE_UNIT_LIMIT,
-  DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
   MAX_MEMO_BYTES,
   MEMO_PROGRAM_ADDRESS,
 } from "../../../constants";
 import type { ClientSvmConfig, ClientSvmSigner } from "../../../signer";
 import type { ExactSvmPayloadV1 } from "../../../types";
-import { applyTransactionV1Config, computeBudgetInstructions } from "../../../transactionV1";
+import {
+  applyTransactionV1Config,
+  clientComputeUnitPrice,
+  computeBudgetInstructions,
+} from "../../../transactionV1";
 import { createRpcClient, resolveTransactionVersion } from "../../../utils";
 import { getCachedMintMetadata, type MintMetadataCache } from "../../../mint-cache";
 import { findDefaultAsset } from "../../../defaultAssets";
@@ -146,7 +149,10 @@ export class ExactSvmSchemeV1 implements SchemeNetworkClient {
     // version 1 carries it in the message config and has no such prefix.
     const budget = {
       computeUnitLimit: DEFAULT_COMPUTE_UNIT_LIMIT,
-      computeUnitPriceMicroLamports: DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config?.computeUnitPriceMicroLamports,
+      ),
+      emitZeroComputeUnitPrice: true,
     };
     const tx = pipe(
       createTransactionMessage({ version: transactionVersion }),

@@ -16,7 +16,7 @@ except ImportError as e:
 from .....schemas import Network, SettleResponse, VerifyResponse
 from .....schemas.v1 import PaymentPayloadV1, PaymentRequirementsV1
 from ...constants import (
-    ERR_AMOUNT_INSUFFICIENT,
+    ERR_AMOUNT_MISMATCH,
     ERR_DUPLICATE_SETTLEMENT,
     ERR_FEE_PAYER_MISSING,
     ERR_FEE_PAYER_NOT_MANAGED,
@@ -59,6 +59,7 @@ from ...utils import (
     transaction_message_hash,
     transaction_size_exceeded,
 )
+from ..instruction_layout import _is_fee_payer_isolated
 
 
 class ExactSvmSchemeV1:
@@ -235,6 +236,15 @@ class ExactSvmSchemeV1:
                 is_valid=False, invalid_reason=ERR_NO_TRANSFER_INSTRUCTION, payer=payer
             )
 
+        # A compiled message has no per-instruction signer flag: any instruction that
+        # lists the fee payer gets it as a writable signer, so no instruction may.
+        if not _is_fee_payer_isolated(
+            static_accounts, list(instructions), Pubkey.from_string(fee_payer_str)
+        ):
+            return VerifyResponse(
+                is_valid=False, invalid_reason=ERR_FEE_PAYER_TRANSFERRING, payer=payer
+            )
+
         # Verify optional instructions (if present)
         optional_instructions = instructions[transfer_index + 1 :]
         if optional_instructions:
@@ -323,10 +333,8 @@ class ExactSvmSchemeV1:
 
         # V1: Verify transfer amount meets maxAmountRequired
         required_amount = int(requirements.max_amount_required)
-        if amount < required_amount:
-            return VerifyResponse(
-                is_valid=False, invalid_reason=ERR_AMOUNT_INSUFFICIENT, payer=payer
-            )
+        if amount != required_amount:
+            return VerifyResponse(is_valid=False, invalid_reason=ERR_AMOUNT_MISMATCH, payer=payer)
 
         # Sign and Simulate Transaction
         try:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 try:
     from eth_utils import to_checksum_address
 except ImportError as e:
@@ -23,7 +25,8 @@ from ..errors import (
     ERR_CLAIM_TRANSACTION_FAILED,
 )
 from ..types import AuthorizerSigner, ClaimPayload, VoucherClaim
-from .utils import to_contract_channel_config
+from ..utils import compute_channel_id
+from .utils import read_channel_state, to_channel_state_extra, to_contract_channel_config
 
 
 def build_voucher_claim_args(claims: list[VoucherClaim]) -> list[tuple]:
@@ -39,6 +42,19 @@ def build_voucher_claim_args(claims: list[VoucherClaim]) -> list[tuple]:
         )
         for c in claims
     ]
+
+
+def _read_failed_claim_extra(
+    signer: FacilitatorEvmSigner, claims: list[VoucherClaim], network: str
+) -> dict[str, Any] | None:
+    if len(claims) != 1:
+        return None
+    try:
+        channel_id = compute_channel_id(claims[0].channel, network)
+        state = read_channel_state(signer, channel_id)
+    except Exception:
+        return None
+    return {"channelState": to_channel_state_extra(channel_id, state)}
 
 
 def execute_claim_with_signature(
@@ -87,6 +103,7 @@ def execute_claim_with_signature(
             error_message=truncate_error_message(str(e)),
             transaction="",
             network=network,
+            extra=_read_failed_claim_extra(signer, payload.claims, network),
         )
 
     try:

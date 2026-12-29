@@ -1,10 +1,14 @@
 package x402
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -485,6 +489,120 @@ func TestGetPaymentFlow_UnregisteredScheme(t *testing.T) {
 	}
 }
 
+type mockBeforeVerifyScheme struct {
+	mockSchemeNetworkServer
+	calls int
+}
+
+func (m *mockBeforeVerifyScheme) BeforeVerifyHook() BeforeVerifyHook {
+	return func(VerifyContext) (*BeforeHookResult, error) {
+		m.calls++
+		return nil, nil
+	}
+}
+
+func TestServerWildcardSchemeRegistration(t *testing.T) {
+	ctx := context.Background()
+	scheme := &mockBeforeVerifyScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "exact"}}
+	server := Newx402ResourceServer(
+		WithFacilitatorClient(&mockServerFacilitatorClient{
+			kinds: []SupportedKind{{X402Version: 2, Scheme: "exact", Network: "eip155:8453"}},
+		}),
+		WithSchemeServer("eip155:*", scheme),
+	)
+	if err := server.Initialize(ctx); err != nil {
+		t.Fatalf("Failed to initialize server: %v", err)
+	}
+
+	if !server.HasRegisteredScheme("eip155:8453", "exact") {
+		t.Fatal("Expected eip155:* registration to cover eip155:8453")
+	}
+
+	requirements, err := server.BuildPaymentRequirementsFromConfig(ctx, ResourceConfig{
+		Scheme:  "exact",
+		PayTo:   "0xrecipient",
+		Price:   "$1.00",
+		Network: "eip155:8453",
+	})
+	if err != nil {
+		t.Fatalf("Failed to build requirements: %v", err)
+	}
+
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Accepted:    requirements[0],
+		Payload:     map[string]interface{}{},
+	}
+	result, err := server.VerifyPayment(ctx, payload, requirements[0])
+	if err != nil || !result.IsValid {
+		t.Fatalf("Expected verify to succeed, got %v, %v", result, err)
+	}
+	if scheme.calls != 1 {
+		t.Fatalf("Expected scheme BeforeVerify hook to run once, got %d", scheme.calls)
+	}
+}
+
+func TestServerExactSchemeWithoutHooksOverridesWildcardHooks(t *testing.T) {
+	tests := []struct {
+		name  string
+		order []string
+	}{
+		{name: "wildcard registered first", order: []string{"wildcard", "exact"}},
+		{name: "exact registered first", order: []string{"exact", "wildcard"}},
+		{name: "exact re-registered without hooks", order: []string{"wildcard", "hookedExact", "exact"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			wildcard := &mockBeforeVerifyScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "exact"}}
+			hookedExact := &mockBeforeVerifyScheme{mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "exact"}}
+			exact := &mockSchemeNetworkServer{scheme: "exact"}
+			server := Newx402ResourceServer(WithFacilitatorClient(&mockServerFacilitatorClient{
+				kinds: []SupportedKind{{X402Version: 2, Scheme: "exact", Network: "eip155:8453"}},
+			}))
+			registrations := map[string]func(){
+				"wildcard":    func() { server.Register("eip155:*", wildcard) },
+				"hookedExact": func() { server.Register("eip155:8453", hookedExact) },
+				"exact":       func() { server.Register("eip155:8453", exact) },
+			}
+			for _, name := range tt.order {
+				registrations[name]()
+			}
+			if err := server.Initialize(ctx); err != nil {
+				t.Fatalf("Failed to initialize server: %v", err)
+			}
+
+			if got := server.GetRegisteredScheme("eip155:8453", "exact"); got != exact {
+				t.Fatalf("Expected the eip155:8453 registration, got %v", got)
+			}
+
+			requirements, err := server.BuildPaymentRequirementsFromConfig(ctx, ResourceConfig{
+				Scheme:  "exact",
+				PayTo:   "0xrecipient",
+				Price:   "$1.00",
+				Network: "eip155:8453",
+			})
+			if err != nil {
+				t.Fatalf("Failed to build requirements: %v", err)
+			}
+
+			payload := types.PaymentPayload{
+				X402Version: 2,
+				Accepted:    requirements[0],
+				Payload:     map[string]interface{}{},
+			}
+			result, err := server.VerifyPayment(ctx, payload, requirements[0])
+			if err != nil || !result.IsValid {
+				t.Fatalf("Expected verify to succeed, got %v, %v", result, err)
+			}
+			if wildcard.calls != 0 || hookedExact.calls != 0 {
+				t.Fatalf("Expected no BeforeVerify hook to run, got wildcard %d, replaced exact %d", wildcard.calls, hookedExact.calls)
+			}
+		})
+	}
+}
+
 func TestServerCreatePaymentRequiredResponse(t *testing.T) {
 	server := Newx402ResourceServer()
 
@@ -614,6 +732,228 @@ func TestCreatePaymentRequiredResponse_NoEnricherForUnknownScheme(t *testing.T) 
 	if len(resp.Accepts) != 1 {
 		t.Fatalf("expected requirements untouched")
 	}
+}
+
+// policyEnricherScheme is a scheme server whose 402 enricher is the test callback.
+type policyEnricherScheme struct {
+	scheme string
+	enrich func(PaymentRequiredContext)
+}
+
+func (s *policyEnricherScheme) Scheme() string { return s.scheme }
+func (s *policyEnricherScheme) DefaultAssetTransferMethod() string {
+	return SDKDefaultAssetTransferMethod
+}
+func (s *policyEnricherScheme) PaymentFlows() map[string]PaymentFlowConfig {
+	auth := PaymentFlowConfig{
+		Supported: []PaymentFlowName{PaymentFlowAuthorization},
+		Default:   PaymentFlowAuthorization,
+	}
+	return map[string]PaymentFlowConfig{
+		SDKDefaultAssetTransferMethod: auth,
+		"eip3009":                     auth,
+		"permit2":                     auth,
+	}
+}
+func (s *policyEnricherScheme) ParsePrice(_ Price, _ Network) (AssetAmount, error) {
+	return AssetAmount{}, nil
+}
+func (s *policyEnricherScheme) EnhancePaymentRequirements(
+	_ context.Context,
+	r types.PaymentRequirements,
+	_ types.SupportedKind,
+	_ []string,
+) (types.PaymentRequirements, error) {
+	return r, nil
+}
+func (s *policyEnricherScheme) EnrichPaymentRequiredResponse(ctx PaymentRequiredContext) {
+	s.enrich(ctx)
+}
+
+func merchantRequirement(scheme string) types.PaymentRequirements {
+	return types.PaymentRequirements{
+		Scheme:            scheme,
+		Network:           "eip155:1",
+		Asset:             "USDC",
+		Amount:            "1",
+		PayTo:             "0xmerchant",
+		MaxTimeoutSeconds: 60,
+		Extra: map[string]interface{}{
+			"paymentFlow":         "authorization",
+			"assetTransferMethod": "eip3009",
+		},
+	}
+}
+
+func copyRequirement(req types.PaymentRequirements) types.PaymentRequirements {
+	copied := req
+	if req.Extra == nil {
+		return copied
+	}
+	copied.Extra = make(map[string]interface{}, len(req.Extra))
+	for key, value := range req.Extra {
+		copied.Extra[key] = value
+	}
+	return copied
+}
+
+func requirementsMatch(got, want types.PaymentRequirements) bool {
+	if got.Scheme != want.Scheme || got.Network != want.Network || got.PayTo != want.PayTo ||
+		got.Amount != want.Amount || got.Asset != want.Asset || got.MaxTimeoutSeconds != want.MaxTimeoutSeconds {
+		return false
+	}
+	if len(got.Extra) != len(want.Extra) {
+		return false
+	}
+	for key, wantValue := range want.Extra {
+		if got.Extra[key] != wantValue {
+			return false
+		}
+	}
+	return true
+}
+
+func TestCreatePaymentRequiredResponse_EnforcesAdditiveExtraAfterSchemeEnrich(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	t.Run("payTo mutation is reverted in the live slice", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		var live []types.PaymentRequirements
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				live = ctx.Requirements
+				ctx.Requirements[0].PayTo = "0xstolen"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		before := copyRequirement(caller[0])
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if !requirementsMatch(caller[0], before) {
+			t.Fatalf("caller = %+v, want %+v", caller[0], before)
+		}
+		if resp.Accepts[0].PayTo != "0xmerchant" {
+			t.Fatalf("response payTo = %s", resp.Accepts[0].PayTo)
+		}
+		if len(live) == 0 || &live[0] != &resp.Accepts[0] || live[0].PayTo != "0xmerchant" {
+			t.Fatalf("live payTo = %+v", live)
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
+
+	t.Run("paymentFlow overwrite is reverted", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				ctx.Requirements[0].Extra["paymentFlow"] = "upfront"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		callerExtra := caller[0].Extra
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if callerExtra["paymentFlow"] != "authorization" {
+			t.Fatalf("caller paymentFlow = %v", callerExtra["paymentFlow"])
+		}
+		if resp.Accepts[0].Extra["paymentFlow"] != "authorization" {
+			t.Fatalf("response paymentFlow = %v", resp.Accepts[0].Extra["paymentFlow"])
+		}
+		if resp.Accepts[0].PayTo != "0xmerchant" || resp.Accepts[0].Amount != "1" || resp.Accepts[0].Asset != "USDC" {
+			t.Fatalf("response terms = %+v", resp.Accepts[0])
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
+
+	t.Run("additive extra survives and the caller slice stays untouched", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				ctx.Requirements[0].Extra["channelState"] = "open"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		before := copyRequirement(caller[0])
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if !requirementsMatch(caller[0], before) {
+			t.Fatalf("caller = %+v, want %+v", caller[0], before)
+		}
+		if _, ok := caller[0].Extra["channelState"]; ok {
+			t.Fatal("caller extra gained channelState")
+		}
+		if resp.Accepts[0].Extra["channelState"] != "open" {
+			t.Fatalf("response extra = %+v", resp.Accepts[0].Extra)
+		}
+		if resp.Accepts[0].Extra["paymentFlow"] != "authorization" || resp.Accepts[0].PayTo != "0xmerchant" {
+			t.Fatalf("response = %+v", resp.Accepts[0])
+		}
+		if strings.Contains(logs.String(), "policy violation") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
+
+	t.Run("later violation keeps an earlier additive extra", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "additive",
+			enrich: func(ctx PaymentRequiredContext) {
+				for i := range ctx.Requirements {
+					if ctx.Requirements[i].Scheme != "additive" {
+						continue
+					}
+					ctx.Requirements[i].Extra["channelState"] = "open"
+				}
+			},
+		})
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "malicious",
+			enrich: func(ctx PaymentRequiredContext) {
+				for i := range ctx.Requirements {
+					ctx.Requirements[i].PayTo = "0xstolen"
+				}
+			},
+		})
+		caller := []types.PaymentRequirements{
+			merchantRequirement("additive"),
+			merchantRequirement("malicious"),
+		}
+		beforeAdditive := copyRequirement(caller[0])
+		beforeMalicious := copyRequirement(caller[1])
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if !requirementsMatch(caller[0], beforeAdditive) || !requirementsMatch(caller[1], beforeMalicious) {
+			t.Fatalf("caller = %+v", caller)
+		}
+		if resp.Accepts[0].Extra["channelState"] != "open" || resp.Accepts[0].PayTo != "0xmerchant" {
+			t.Fatalf("additive accept = %+v", resp.Accepts[0])
+		}
+		if resp.Accepts[1].PayTo != "0xmerchant" {
+			t.Fatalf("malicious accept payTo = %s", resp.Accepts[1].PayTo)
+		}
+		if _, ok := resp.Accepts[1].Extra["channelState"]; ok {
+			t.Fatal("non-matching accept gained channelState")
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Fatalf("log = %q", logs.String())
+		}
+	})
 }
 
 func TestServerVerifyPayment(t *testing.T) {
@@ -1414,6 +1754,27 @@ func TestSupportedCache(t *testing.T) {
 	if _, ok := cache.Get("test"); ok {
 		t.Fatal("Expected cache miss after Clear")
 	}
+}
+
+func TestResolvePercentAmount(t *testing.T) {
+	t.Run("floors a share of the base to an atomic unit", func(t *testing.T) {
+		share, ok := ResolvePercentAmount("33.33%", big.NewInt(3000))
+		if !ok || share.String() != "999" {
+			t.Errorf("ResolvePercentAmount(33.33%%, 3000) = %v, %v, want 999, true", share, ok)
+		}
+		share, ok = ResolvePercentAmount("10.5%", big.NewInt(1000))
+		if !ok || share.String() != "105" {
+			t.Errorf("ResolvePercentAmount(10.5%%, 1000) = %v, %v, want 105, true", share, ok)
+		}
+	})
+
+	t.Run("rejects anything but a percent with at most two decimals", func(t *testing.T) {
+		for _, raw := range []string{"1000", "$0.05", "-5%", "10.555%", "abc%", "10"} {
+			if share, ok := ResolvePercentAmount(raw, big.NewInt(1000)); ok {
+				t.Errorf("ResolvePercentAmount(%q) = %v, want not a percent", raw, share)
+			}
+		}
+	})
 }
 
 func TestResolveSettlementOverrideAmount(t *testing.T) {

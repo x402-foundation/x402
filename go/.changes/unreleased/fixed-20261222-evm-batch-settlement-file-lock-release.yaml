@@ -1,0 +1,8 @@
+kind: fixed
+body: >-
+  Fixed batch-settlement file storage releasing a channel lock it no longer
+  owned. Release now unlinks the lock marker only when it is still the file
+  this holder created, so a displaced holder cannot remove a successor's
+  marker. A missing marker is no longer treated as stale during contention
+  checks.
+time: 2026-12-22T08:30:00Z

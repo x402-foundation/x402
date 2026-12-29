@@ -529,7 +529,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
       isError: true,
       _meta: {
         ...(reported._meta as Record<string, unknown> | undefined),
-        [MCP_PAYMENT_RESPONSE_META_KEY]: failureReceipt,
+        [MCP_PAYMENT_RESPONSE_META_KEY]: buyerFacingReceipt(failureReceipt),
       },
     };
   }
@@ -583,7 +583,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
     return {
       content: [{ type: "text", text: "Internal Server Error" }],
       isError: true,
-      _meta: { [MCP_PAYMENT_RESPONSE_META_KEY]: failureReceipt },
+      _meta: { [MCP_PAYMENT_RESPONSE_META_KEY]: buyerFacingReceipt(failureReceipt) },
     };
   }
   transportContext.result = result;
@@ -660,6 +660,18 @@ function createSkipHandlerResult(body: unknown): WrappedToolResult {
 }
 
 /**
+ * Keep facilitator extension responses on the server (x402 §7.2.1).
+ *
+ * @param settlement - Full settlement available to server hooks.
+ * @returns The receipt for the MCP client.
+ */
+function buyerFacingReceipt(settlement: SettleResponse): SettleResponse {
+  const receipt = { ...settlement };
+  delete receipt.extensionResponses;
+  return receipt;
+}
+
+/**
  * Settles payment after tool execution and attaches settlement metadata to the tool result.
  *
  * @param resourceServer - x402 resource server used to perform settlement.
@@ -715,7 +727,7 @@ async function settlePaymentResult(
         ...result,
         _meta: {
           ...(result._meta as Record<string, unknown> | undefined),
-          [MCP_PAYMENT_RESPONSE_META_KEY]: settleResult,
+          [MCP_PAYMENT_RESPONSE_META_KEY]: buyerFacingReceipt(settleResult),
         },
       };
     }
@@ -752,7 +764,7 @@ async function settlePaymentResult(
       ...result,
       _meta: {
         ...(result._meta as Record<string, unknown> | undefined),
-        [MCP_PAYMENT_RESPONSE_META_KEY]: settleResult,
+        [MCP_PAYMENT_RESPONSE_META_KEY]: buyerFacingReceipt(settleResult),
       },
     };
   } catch (settleError) {
@@ -873,6 +885,6 @@ async function createSettlementFailedResult(
   }
   return {
     ...failedResult,
-    _meta: { [MCP_PAYMENT_RESPONSE_META_KEY]: failedSettlement },
+    _meta: { [MCP_PAYMENT_RESPONSE_META_KEY]: buyerFacingReceipt(failedSettlement) },
   };
 }

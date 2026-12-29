@@ -87,6 +87,9 @@ func handleManagedAfterVerify(s *BatchSettlementEvmScheme, ctx x402.VerifyResult
 	if !ok {
 		return verificationStateUnavailableAfter(), nil
 	}
+	if !batchsettlement.IsRefundPayload(raw) && state.WithdrawRequestedAt != 0 {
+		return withdrawalPendingAbortAfter(), nil
+	}
 	snapshot := toChannelView(raw, state, ctx.Requirements.GetNetwork())
 	s.MergeRequestContext(ctx.Payload, BatchSettlementRequestContext{ChannelSnapshot: &snapshot})
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"log"
 	"net/http"
 	"net/url"
@@ -395,6 +394,19 @@ func (s *x402HTTPResourceServer) Initialize(ctx context.Context) error {
 
 	// Then validate route configuration against registered schemes and facilitator support
 	return s.validateRouteConfiguration()
+}
+
+// hasRouteFacilitatorSupport reports whether a facilitator supports any route's
+// payment option.
+func (s *x402HTTPResourceServer) hasRouteFacilitatorSupport() bool {
+	for _, route := range s.compiledRoutes {
+		for _, option := range route.Config.Accepts {
+			if s.HasFacilitatorSupport(option.Network, option.Scheme) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validateRouteConfiguration checks that all configured routes have matching scheme registrations
@@ -970,9 +982,8 @@ func (s *x402HTTPResourceServer) ProcessSettlement(
 		return s.buildSettlementFailureResult(err.Error(), x402.Network(requirements.Network), "", nil)
 	}
 
-	// Overrides only apply when a settle runs below, and the internal header must
-	// never reach the client. Read it before the early return so the echo-only path
-	// strips it too.
+	// When overrides is nil, read and delete Settlement-Overrides so a skipped
+	// settle cannot send the internal header to the client.
 	resolved := overrides
 	if resolved == nil && transportContext != nil && transportContext.ResponseHeaders != nil {
 		if val := transportContext.ResponseHeaders.Get(SettlementOverridesHeader); val != "" {
@@ -1321,10 +1332,15 @@ func (s *x402HTTPResourceServer) createHTTPResponseV2(paymentRequired types.Paym
 		return nil, fmt.Errorf("failed to encode payment required header: %w", err)
 	}
 
+	status := 402
+	if paymentRequired.Error == "permit2_allowance_required" {
+		status = 412
+	}
+
 	if isWebBrowser {
 		html := s.generatePaywallHTMLV2(paymentRequired, paywallConfig, customHTML)
 		return &HTTPResponseInstructions{
-			Status: 402,
+			Status: status,
 			Headers: map[string]string{
 				"Content-Type":     "text/html",
 				"PAYMENT-REQUIRED": encodedHeader,
@@ -1348,7 +1364,7 @@ func (s *x402HTTPResourceServer) createHTTPResponseV2(paymentRequired types.Paym
 	}
 
 	return &HTTPResponseInstructions{
-		Status: 402,
+		Status: status,
 		Headers: map[string]string{
 			"Content-Type":     contentType,
 			"PAYMENT-REQUIRED": encodedHeader,
@@ -1372,27 +1388,21 @@ func (s *x402HTTPResourceServer) CreateSettlementHeaders(response *x402.SettleRe
 // generatePaywallHTMLV2 generates HTML paywall for V2 PaymentRequired.
 // Fallback chain: 1) customHTML, 2) registered PaywallProvider, 3) built-in templates.
 func (s *x402HTTPResourceServer) generatePaywallHTMLV2(paymentRequired types.PaymentRequired, config *PaywallConfig, customHTML string) string {
-	// Tier 1: Per-route custom HTML (highest priority)
 	if customHTML != "" {
 		return customHTML
 	}
 
-	// Tier 2: Registered PaywallProvider
 	if s.paywallProvider != nil {
 		return s.paywallProvider.GenerateHTML(paymentRequired, config)
 	}
 
-	// Tier 3: Built-in EVM/SVM templates (default fallback)
-	// Convert V2 to generic format to reuse existing HTML generation
+	// Built-in templates marshal Resource without ServiceName, Tags, or IconUrl.
 	genericRequired := x402.PaymentRequired{
 		X402Version: paymentRequired.X402Version,
 		Error:       paymentRequired.Error,
-		Resource:    nil,                          // Will convert
-		Accepts:     []x402.PaymentRequirements{}, // Will convert
+		Accepts:     append([]x402.PaymentRequirements{}, paymentRequired.Accepts...),
 		Extensions:  paymentRequired.Extensions,
 	}
-
-	// Convert resource
 	if paymentRequired.Resource != nil {
 		genericRequired.Resource = &x402.ResourceInfo{
 			URL:         paymentRequired.Resource.URL,
@@ -1401,74 +1411,7 @@ func (s *x402HTTPResourceServer) generatePaywallHTMLV2(paymentRequired types.Pay
 		}
 	}
 
-	// Convert accepts
-	for _, reqV2 := range paymentRequired.Accepts {
-		genericRequired.Accepts = append(genericRequired.Accepts, x402.PaymentRequirements(reqV2))
-	}
-
-	// Reuse existing HTML generation
-	return s.generatePaywallHTML(genericRequired, config, customHTML)
-}
-
-// generatePaywallHTML generates HTML paywall for browsers
-func (s *x402HTTPResourceServer) generatePaywallHTML(paymentRequired x402.PaymentRequired, config *PaywallConfig, customHTML string) string {
-	if customHTML != "" {
-		return customHTML
-	}
-
-	// Calculate display amount (assuming USDC with 6 decimals)
-	displayAmount := s.getDisplayAmount(paymentRequired)
-
-	appName := ""
-	appLogo := ""
-	testnet := false
-	currentURL := ""
-	var faucetURLs, rpcURLs map[string]string
-
-	if config != nil {
-		appName = config.AppName
-		appLogo = config.AppLogo
-		testnet = config.Testnet
-		currentURL = config.CurrentURL
-		faucetURLs = config.FaucetURLs
-		rpcURLs = config.RPCURLs
-	}
-
-	// Use resource URL as currentUrl if not explicitly configured
-	if currentURL == "" && paymentRequired.Resource != nil {
-		currentURL = paymentRequired.Resource.URL
-	}
-
-	requirementsJSON, _ := json.Marshal(paymentRequired)
-
-	// Inject configuration into the template
-	configScript := fmt.Sprintf(`<script>
-		window.x402 = {
-			paymentRequired: %s,
-			appName: "%s",
-			appLogo: "%s",
-			amount: %.6f,
-			testnet: %t,
-			displayAmount: %.2f,
-			currentUrl: "%s",
-			faucetUrls: %s,
-			rpcUrls: %s
-		};
-	</script>`,
-		string(requirementsJSON),
-		html.EscapeString(appName),
-		html.EscapeString(appLogo),
-		displayAmount,
-		testnet,
-		displayAmount,
-		html.EscapeString(currentURL),
-		marshalURLMap(faucetURLs),
-		marshalURLMap(rpcURLs),
-	)
-
-	// Select template based on network
-	template := s.selectPaywallTemplate(paymentRequired)
-	return strings.Replace(template, "</head>", configScript+"\n</head>", 1)
+	return injectPaywallConfig(s.selectPaywallTemplate(genericRequired), genericRequired, config)
 }
 
 // selectPaywallTemplate chooses the appropriate paywall template based on the network
@@ -1538,28 +1481,34 @@ func injectPaywallConfig(template string, paymentRequired types.PaymentRequired,
 	configScript := fmt.Sprintf(`<script>
 		window.x402 = {
 			paymentRequired: %s,
-			appName: "%s",
-			appLogo: "%s",
+			appName: %s,
+			appLogo: %s,
 			amount: %.6f,
 			testnet: %t,
 			displayAmount: %.2f,
-			currentUrl: "%s",
+			currentUrl: %s,
 			faucetUrls: %s,
 			rpcUrls: %s
 		};
 	</script>`,
 		string(requirementsJSON),
-		html.EscapeString(appName),
-		html.EscapeString(appLogo),
+		marshalJSString(appName),
+		marshalJSString(appLogo),
 		displayAmount,
 		testnet,
 		displayAmount,
-		html.EscapeString(currentURL),
+		marshalJSString(currentURL),
 		marshalURLMap(faucetURLs),
 		marshalURLMap(rpcURLs),
 	)
 
 	return strings.Replace(template, "</head>", configScript+"\n</head>", 1)
+}
+
+// marshalJSString renders s as a JS string literal; json.Marshal escapes <, > and & so it cannot close the <script>.
+func marshalJSString(s string) string {
+	encoded, _ := json.Marshal(s)
+	return string(encoded)
 }
 
 // marshalURLMap renders a CAIP-2 keyed URL map (FaucetURLs, RPCURLs) as a JS literal: a JSON object or `undefined`.

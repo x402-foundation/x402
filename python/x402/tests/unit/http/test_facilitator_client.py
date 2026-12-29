@@ -21,7 +21,7 @@ from x402.http.facilitator_client_base import (
     FacilitatorResponseError,
 )
 from x402.http.utils import MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError
-from x402.schemas import PaymentPayload, PaymentRequirements
+from x402.schemas import PaymentPayload, PaymentRequirements, SettleError
 
 
 def make_payment_requirements() -> PaymentRequirements:
@@ -357,3 +357,62 @@ def test_http_facilitator_client_rejects_oversized_responses() -> None:
             call(client)
         assert stream.closed, name
         assert attempts == 1, name
+
+
+@pytest.mark.asyncio
+async def test_async_settle_http_400_structured_raises_settle_error_with_extra() -> None:
+    channel_state = {"balance": "110000", "totalClaimed": "110000"}
+    response = _make_http_response(
+        400,
+        json_data={
+            "success": False,
+            "errorReason": "invalid_batch_settlement_evm_claim_simulation_failed",
+            "errorMessage": "ClaimExceedsBalance()",
+            "transaction": "",
+            "network": "eip155:8453",
+            "extra": {"channelState": channel_state},
+        },
+    )
+    client = HTTPFacilitatorClient(
+        FacilitatorConfig(
+            url="https://facilitator.example.com",
+            http_client=_async_http_client(response),
+        )
+    )
+
+    with pytest.raises(SettleError) as exc:
+        await client.settle(make_v2_payload(), make_payment_requirements())
+
+    assert exc.value.error_reason == "invalid_batch_settlement_evm_claim_simulation_failed"
+    assert exc.value.error_message == "ClaimExceedsBalance()"
+    assert exc.value.network == "eip155:8453"
+    assert exc.value.extra == {"channelState": channel_state}
+
+
+def test_sync_settle_http_400_structured_raises_settle_error_with_extra() -> None:
+    channel_state = {"balance": "110000", "totalClaimed": "110000"}
+    response = _make_http_response(
+        400,
+        json_data={
+            "success": False,
+            "errorReason": "invalid_batch_settlement_evm_claim_simulation_failed",
+            "errorMessage": "ClaimExceedsBalance()",
+            "transaction": "",
+            "network": "eip155:8453",
+            "extra": {"channelState": channel_state},
+        },
+    )
+    client = HTTPFacilitatorClientSync(
+        FacilitatorConfig(
+            url="https://facilitator.example.com",
+            http_client=_sync_http_client(response),
+        )
+    )
+
+    with pytest.raises(SettleError) as exc:
+        client.settle(make_v2_payload(), make_payment_requirements())
+
+    assert exc.value.error_reason == "invalid_batch_settlement_evm_claim_simulation_failed"
+    assert exc.value.error_message == "ClaimExceedsBalance()"
+    assert exc.value.network == "eip155:8453"
+    assert exc.value.extra == {"channelState": channel_state}

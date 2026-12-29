@@ -42,7 +42,11 @@ type CommitVoucherChargeInput[T ChannelRecord[T]] struct {
 	RecoverFromSnapshot *bool
 	Now                 int64
 	LocalVerify         bool
-	Map                 func(T) T
+	// GuardBalance rejects a charge above the channel balance with CommitBalanceExceeded.
+	// A snapshot older than the stored refundNonce is then ignored, so only set it when
+	// snapshots always come from a full onchain read.
+	GuardBalance bool
+	Map          func(T) T
 }
 
 // CommitVoucherChargeStatus is the CAS outcome of CommitVoucherCharge.
@@ -51,6 +55,7 @@ type CommitVoucherChargeStatus string
 const (
 	CommitMissing           CommitVoucherChargeStatus = "missing"
 	CommitCapExceeded       CommitVoucherChargeStatus = "cap_exceeded"
+	CommitBalanceExceeded   CommitVoucherChargeStatus = "balance_exceeded"
 	CommitWatermarkMismatch CommitVoucherChargeStatus = "watermark_mismatch"
 	CommitCommitted         CommitVoucherChargeStatus = "committed"
 	CommitConflict          CommitVoucherChargeStatus = "conflict"
@@ -256,15 +261,35 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 			return current
 		}
 
+		mirror := !input.LocalVerify && !isZeroRecord(resolved)
+		if input.GuardBalance {
+			mirror = mirror && !snapshotStale(resolved.Base(), base.Base())
+			balance := base.Base().Balance
+			if mirror {
+				balance = resolved.Base().Balance
+			}
+			if cmp, ok := Uint256Cmp(newCharged.String(), balance); !ok || cmp > 0 {
+				outcome = &CommitVoucherChargeResult[T]{Status: CommitBalanceExceeded, Charged: newCharged.String()}
+				return current
+			}
+		}
+
 		updated := base.Clone()
 		ub := updated.Base()
-		if !input.LocalVerify && !isZeroRecord(resolved) {
+		if mirror {
 			snap := resolved.Base()
 			ub.Balance = snap.Balance
-			// Deposit snapshots mirror escrow; the claimed watermark only moves forward.
+			// Claimed and refund nonce only move forward. A non-stale onchain read
+			// can clear WithdrawRequestedAt back to 0 (e.g. after finalizeWithdraw).
 			ub.TotalClaimed = MaxUint256String(ub.TotalClaimed, snap.TotalClaimed)
-			ub.WithdrawRequestedAt = snap.WithdrawRequestedAt
-			ub.RefundNonce = snap.RefundNonce
+			if !snapshotStale(snap, base.Base()) {
+				ub.WithdrawRequestedAt = snap.WithdrawRequestedAt
+			} else if snap.WithdrawRequestedAt > ub.WithdrawRequestedAt {
+				ub.WithdrawRequestedAt = snap.WithdrawRequestedAt
+			}
+			if snap.RefundNonce > ub.RefundNonce {
+				ub.RefundNonce = snap.RefundNonce
+			}
 			// The stamp is the read time of the escrow fields; zero is no observation.
 			if snap.OnchainSyncedAt > ub.OnchainSyncedAt {
 				ub.OnchainSyncedAt = snap.OnchainSyncedAt
@@ -283,13 +308,18 @@ func CommitVoucherCharge[T ChannelRecord[T]](ctx context.Context, store ChannelS
 	if err != nil {
 		return nil, err
 	}
-	if outcome != nil && (outcome.Status == CommitMissing || outcome.Status == CommitCapExceeded || outcome.Status == CommitWatermarkMismatch) {
+	if outcome != nil && (outcome.Status == CommitMissing || outcome.Status == CommitCapExceeded || outcome.Status == CommitBalanceExceeded || outcome.Status == CommitWatermarkMismatch) {
 		return outcome, nil
 	}
 	if updateResult.Status != ChannelUpdated || outcome == nil || outcome.Status != CommitCommitted {
 		return &CommitVoucherChargeResult[T]{Status: CommitConflict}, nil
 	}
 	return outcome, nil
+}
+
+func snapshotStale(snapshot, stored *Channel) bool {
+	return snapshot.RefundNonce < stored.RefundNonce ||
+		(snapshot.OnchainSyncedAt != 0 && stored.OnchainSyncedAt > snapshot.OnchainSyncedAt)
 }
 
 // MaxUint256String returns the greater decimal uint256.
