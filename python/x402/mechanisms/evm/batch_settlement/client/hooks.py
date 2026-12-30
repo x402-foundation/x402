@@ -69,7 +69,9 @@ def create_batch_settlement_client_hooks(
             return None
 
         if ctx.payment_required is not None:
-            recovered = process_corrective_payment_required(deps, ctx.payment_required)
+            recovered = process_corrective_payment_required(
+                deps, ctx.payment_required, ctx.requirements
+            )
             return RecoveredResponseResult() if recovered else None
         return None
 
