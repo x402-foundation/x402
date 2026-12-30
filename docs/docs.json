@@ -68,7 +68,8 @@
           "schemes/overview",
           "schemes/exact",
           "schemes/upto",
-          "schemes/batch-settlement"
+          "schemes/batch-settlement",
+          "schemes/clearing"
         ]
       },
       {
@@ -95,6 +96,7 @@
         "group": "Guides",
         "pages": [
           "guides/mcp-server-with-x402",
+          "guides/testing-your-x402-resource",
           "guides/migration-v1-to-v2"
         ]
       },
@@ -121,5 +123,27 @@
   },
   "search": {
     "prompt": "Search x402 docs..."
-  }
+  },
+  "redirects": [
+    {
+      "source": "/core-concepts/bazaar-discovery-layer",
+      "destination": "/extensions/bazaar"
+    },
+    {
+      "source": "/core-concepts/batch-settlement",
+      "destination": "/schemes/batch-settlement"
+    },
+    {
+      "source": "/developer-tools/facilitators",
+      "destination": "/dev-tools/facilitators"
+    },
+    {
+      "source": "/faqs",
+      "destination": "/faq"
+    },
+    {
+      "source": "/core-concepts/networks-and-token-support",
+      "destination": "/core-concepts/network-and-token-support"
+    }
+  ]
 }

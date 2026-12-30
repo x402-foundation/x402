@@ -173,6 +173,114 @@ class TestX402ClientSyncRegistration:
 
 
 # =============================================================================
+# Wildcard Scheme Lookup Tests
+# =============================================================================
+
+
+class _MarkedSchemeClient(MockSchemeClient):
+    """Mock scheme client whose payload names the instance that created it."""
+
+    def __init__(self, scheme: str, marker: str):
+        super().__init__(scheme)
+        self.marker = marker
+
+    def create_payment_payload(self, requirements, context=None):
+        return {"marker": self.marker}
+
+
+class _RecordingSchemeHooks:
+    """Scheme hook container that counts payment-response calls."""
+
+    def __init__(self):
+        self.payment_response_calls = 0
+
+    def on_payment_response(self, ctx):
+        self.payment_response_calls += 1
+
+
+class TestWildcardSchemeOnNetworkWithOtherRegistration:
+    """A wildcard scheme stays reachable when another scheme has an exact registration."""
+
+    network = "eip155:1"
+    asset = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+
+    def _req(self, scheme: str = "upto") -> PaymentRequirements:
+        return PaymentRequirements(
+            scheme=scheme,
+            network=self.network,
+            asset=self.asset,
+            amount="1000",
+            pay_to="0xpay",
+            max_timeout_seconds=60,
+        )
+
+    def test_sync_client_selects_wildcard_scheme(self):
+        client = (
+            x402ClientSync()
+            .register("eip155:*", MockSchemeClient("exact"))
+            .register("eip155:*", MockSchemeClient("upto"))
+            .register("eip155:1", MockSchemeClient("exact"))
+        )
+        req = self._req()
+
+        payload = client.create_payment_payload(PaymentRequired(x402_version=2, accepts=[req]))
+
+        assert payload.accepted.scheme == "upto"
+
+    @pytest.mark.asyncio
+    async def test_async_client_selects_wildcard_scheme(self):
+        client = (
+            x402Client()
+            .register("eip155:*", MockSchemeClient("exact"))
+            .register("eip155:*", MockSchemeClient("upto"))
+            .register("eip155:1", MockSchemeClient("exact"))
+        )
+        req = self._req()
+
+        payload = await client.create_payment_payload(
+            PaymentRequired(x402_version=2, accepts=[req])
+        )
+
+        assert payload.accepted.scheme == "upto"
+
+    def test_exact_registration_still_wins_for_its_scheme(self):
+        client = (
+            x402ClientSync()
+            .register("eip155:*", _MarkedSchemeClient("exact", "wildcard-exact"))
+            .register("eip155:1", _MarkedSchemeClient("exact", "network-exact"))
+        )
+        req = self._req("exact")
+
+        payload = client.create_payment_payload(PaymentRequired(x402_version=2, accepts=[req]))
+
+        assert payload.payload["marker"] == "network-exact"
+
+    @pytest.mark.asyncio
+    async def test_runs_wildcard_scheme_payment_response_hook(self):
+        upto = MockSchemeClient("upto")
+        upto.scheme_hooks = _RecordingSchemeHooks()
+        wildcard_exact = MockSchemeClient("exact")
+        wildcard_exact.scheme_hooks = _RecordingSchemeHooks()
+        network_exact = MockSchemeClient("exact")
+        network_exact.scheme_hooks = _RecordingSchemeHooks()
+        client = (
+            x402Client()
+            .register("eip155:*", wildcard_exact)
+            .register("eip155:*", upto)
+            .register("eip155:1", network_exact)
+        )
+        req = self._req("upto")
+        payload = PaymentPayload(x402_version=2, payload={}, accepted=req)
+
+        await client.handle_payment_response(
+            PaymentResponseContext(payment_payload=payload, requirements=req)
+        )
+
+        assert upto.scheme_hooks.payment_response_calls == 1
+        assert network_exact.scheme_hooks.payment_response_calls == 0
+
+
+# =============================================================================
 # Policy Tests
 # =============================================================================
 
@@ -383,6 +491,70 @@ class TestPaymentCreationFailureHooks:
 
         assert failure_errors == [after_error]
 
+    @pytest.mark.asyncio
+    async def test_failure_context_has_no_payload_when_scheme_creation_fails(self):
+        class FailingScheme(MockSchemeClient):
+            def create_payment_payload(self, requirements, context=None):
+                raise RuntimeError("scheme threw")
+
+        client = x402Client().register("eip155:8453", FailingScheme("exact"))
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+        )
+        failure_payloads: list[PaymentPayload | None] = []
+        client.on_payment_creation_failure(lambda ctx: failure_payloads.append(ctx.payment_payload))
+
+        with pytest.raises(RuntimeError, match="scheme threw"):
+            await client.create_payment_payload(payment_required)
+
+        assert failure_payloads == [None]
+
+    @pytest.mark.asyncio
+    async def test_failure_context_has_payload_when_after_hook_fails(self):
+        client = x402Client().register("eip155:8453", MockSchemeClient("exact"))
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+        )
+        created: list[PaymentPayload] = []
+        failure_payloads: list[PaymentPayload | None] = []
+
+        def after_hook(ctx):
+            created.append(ctx.payment_payload)
+            raise RuntimeError("after hook failed")
+
+        client.on_after_payment_creation(after_hook)
+        client.on_payment_creation_failure(lambda ctx: failure_payloads.append(ctx.payment_payload))
+
+        with pytest.raises(RuntimeError, match="after hook failed"):
+            await client.create_payment_payload(payment_required)
+
+        assert failure_payloads == created
+        assert failure_payloads[0] is not None
+
+    def test_sync_failure_context_has_payload_when_after_hook_fails(self):
+        client = x402ClientSync().register("eip155:8453", MockSchemeClient("exact"))
+        payment_required = PaymentRequired(
+            x402_version=2,
+            accepts=[_make_payment_requirements()],
+        )
+        created: list[PaymentPayload] = []
+        failure_payloads: list[PaymentPayload | None] = []
+
+        def after_hook(ctx):
+            created.append(ctx.payment_payload)
+            raise RuntimeError("after hook failed")
+
+        client.on_after_payment_creation(after_hook)
+        client.on_payment_creation_failure(lambda ctx: failure_payloads.append(ctx.payment_payload))
+
+        with pytest.raises(RuntimeError, match="after hook failed"):
+            client.create_payment_payload(payment_required)
+
+        assert failure_payloads == created
+        assert failure_payloads[0] is not None
+
 
 class _LoopGatedSchemeClient(MockSchemeClient):
     """Scheme whose payload creation blocks until the event loop releases it.
@@ -588,6 +760,53 @@ class TestHandlePaymentResponse:
 
         assert isinstance(result, RecoveredResponseResult)
         assert order == [1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "returned",
+        [True, "logged", 0, {}, {"recovered": False}, {"recovered": "yes"}, object()],
+    )
+    async def test_non_recovery_return_values_are_ignored(self, returned):
+        client = x402Client()
+        order: list[int] = []
+
+        client.on_payment_response(lambda ctx: order.append(1) or returned)
+        client.on_payment_response(lambda ctx: order.append(2) or None)
+
+        result = await client.handle_payment_response(_make_payment_response_context())
+
+        assert result is None
+        assert order == [1, 2]
+
+    @pytest.mark.parametrize("returned", [True, "logged", {}, {"recovered": False}])
+    def test_sync_non_recovery_return_values_are_ignored(self, returned):
+        client = x402ClientSync()
+        order: list[int] = []
+
+        client.on_payment_response(lambda ctx: order.append(1) or returned)
+        client.on_payment_response(lambda ctx: order.append(2) or None)
+
+        result = client.handle_payment_response(_make_payment_response_context())
+
+        assert result is None
+        assert order == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_mapping_with_recovered_true_counts_as_recovery(self):
+        client = x402Client()
+        client.on_payment_response(lambda ctx: {"recovered": True})
+
+        result = await client.handle_payment_response(_make_payment_response_context())
+
+        assert isinstance(result, RecoveredResponseResult)
+
+    def test_sync_mapping_with_recovered_true_counts_as_recovery(self):
+        client = x402ClientSync()
+        client.on_payment_response(lambda ctx: {"recovered": True})
+
+        result = client.handle_payment_response(_make_payment_response_context())
+
+        assert isinstance(result, RecoveredResponseResult)
 
 
 class TestRegisterExtension:

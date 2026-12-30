@@ -1,5 +1,10 @@
 import { x402Version } from "..";
-import { SettleResponse, VerifyResponse } from "../types/facilitator";
+import {
+  SettleResponse,
+  SupportedKind,
+  SupportedResponse,
+  VerifyResponse,
+} from "../types/facilitator";
 import { FacilitatorExtension } from "../types/extensions";
 import { SchemeNetworkFacilitator, FacilitatorContext } from "../types/mechanisms";
 import { PaymentPayload, PaymentRequirements } from "../types/payments";
@@ -216,31 +221,15 @@ export class x402Facilitator {
    *
    * @returns Supported response with kinds as array (with version in each element), extensions, and signers
    */
-  getSupported(): {
-    kinds: Array<{
-      x402Version: number;
-      scheme: string;
-      network: string;
-      extra?: Record<string, unknown>;
-    }>;
-    extensions: string[];
-    signers: Record<string, string[]>;
-  } {
-    const kinds: Array<{
-      x402Version: number;
-      scheme: string;
-      network: string;
-      extra?: Record<string, unknown>;
-    }> = [];
+  getSupported(): SupportedResponse {
+    const kinds: SupportedKind[] = [];
     const signersByFamily: Record<string, Set<string>> = {};
 
-    // Iterate over registered scheme data (array supports multiple facilitators per version)
     for (const [version, schemeDataArray] of this.registeredFacilitatorSchemes) {
       for (const schemeData of schemeDataArray) {
         const { facilitator, networks } = schemeData;
         const scheme = facilitator.scheme;
 
-        // Iterate over stored concrete networks
         for (const network of networks) {
           const extra = facilitator.getExtra(network);
           kinds.push({
@@ -250,7 +239,6 @@ export class x402Facilitator {
             ...(extra && { extra }),
           });
 
-          // Collect signers by CAIP family for this network
           const family = facilitator.caipFamily;
           if (!signersByFamily[family]) {
             signersByFamily[family] = new Set();
@@ -260,7 +248,6 @@ export class x402Facilitator {
       }
     }
 
-    // Convert signer sets to arrays
     const signers: Record<string, string[]> = {};
     for (const [family, signerSet] of Object.entries(signersByFamily)) {
       signers[family] = Array.from(signerSet);
@@ -303,36 +290,10 @@ export class x402Facilitator {
     }
 
     try {
-      const schemeDataArray = this.registeredFacilitatorSchemes.get(paymentPayload.x402Version);
-      if (!schemeDataArray) {
-        throw new Error(
-          `No facilitator registered for x402 version: ${paymentPayload.x402Version}`,
-        );
-      }
-
-      // Find matching facilitator from array
-      let schemeNetworkFacilitator: SchemeNetworkFacilitator | undefined;
-      for (const schemeData of schemeDataArray) {
-        if (schemeData.facilitator.scheme === paymentRequirements.scheme) {
-          // Check if network matches
-          if (schemeData.networks.has(paymentRequirements.network)) {
-            schemeNetworkFacilitator = schemeData.facilitator;
-            break;
-          }
-          // Try pattern matching
-          if (networkMatchesPattern(schemeData.pattern, paymentRequirements.network)) {
-            schemeNetworkFacilitator = schemeData.facilitator;
-            break;
-          }
-        }
-      }
-
-      if (!schemeNetworkFacilitator) {
-        throw new Error(
-          `No facilitator registered for scheme: ${paymentRequirements.scheme} and network: ${paymentRequirements.network}`,
-        );
-      }
-
+      const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
+        paymentPayload.x402Version,
+        paymentRequirements,
+      );
       const facilitatorContext = this.buildFacilitatorContext();
       const verifyResult = await schemeNetworkFacilitator.verify(
         paymentPayload,
@@ -360,7 +321,6 @@ export class x402Facilitator {
         error: error as Error,
       };
 
-      // Execute onVerifyFailure hooks
       for (const hook of this.onVerifyFailureHooks) {
         try {
           const result = await hook(failureContext);
@@ -407,36 +367,10 @@ export class x402Facilitator {
     }
 
     try {
-      const schemeDataArray = this.registeredFacilitatorSchemes.get(paymentPayload.x402Version);
-      if (!schemeDataArray) {
-        throw new Error(
-          `No facilitator registered for x402 version: ${paymentPayload.x402Version}`,
-        );
-      }
-
-      // Find matching facilitator from array
-      let schemeNetworkFacilitator: SchemeNetworkFacilitator | undefined;
-      for (const schemeData of schemeDataArray) {
-        if (schemeData.facilitator.scheme === paymentRequirements.scheme) {
-          // Check if network matches
-          if (schemeData.networks.has(paymentRequirements.network)) {
-            schemeNetworkFacilitator = schemeData.facilitator;
-            break;
-          }
-          // Try pattern matching
-          if (networkMatchesPattern(schemeData.pattern, paymentRequirements.network)) {
-            schemeNetworkFacilitator = schemeData.facilitator;
-            break;
-          }
-        }
-      }
-
-      if (!schemeNetworkFacilitator) {
-        throw new Error(
-          `No facilitator registered for scheme: ${paymentRequirements.scheme} and network: ${paymentRequirements.network}`,
-        );
-      }
-
+      const schemeNetworkFacilitator = this.resolveSchemeNetworkFacilitator(
+        paymentPayload.x402Version,
+        paymentRequirements,
+      );
       const facilitatorContext = this.buildFacilitatorContext();
       const settleResult = await schemeNetworkFacilitator.settle(
         paymentPayload,
@@ -444,7 +378,6 @@ export class x402Facilitator {
         facilitatorContext,
       );
 
-      // Execute afterSettle hooks
       const resultContext: FacilitatorSettleResultContext = {
         ...context,
         result: settleResult,
@@ -468,7 +401,6 @@ export class x402Facilitator {
         error: error as Error,
       };
 
-      // Execute onSettleFailure hooks
       for (const hook of this.onSettleFailureHooks) {
         try {
           const result = await hook(failureContext);
@@ -482,6 +414,40 @@ export class x402Facilitator {
 
       throw error;
     }
+  }
+
+  /**
+   * Returns the first facilitator for this version whose scheme matches and whose
+   * network is listed or matches that registration's pattern.
+   *
+   * @param x402Version - Payment payload version
+   * @param requirements - Scheme and network to match
+   * @returns The registered facilitator
+   */
+  private resolveSchemeNetworkFacilitator(
+    x402Version: PaymentPayload["x402Version"],
+    requirements: PaymentRequirements,
+  ): SchemeNetworkFacilitator {
+    const schemeDataArray = this.registeredFacilitatorSchemes.get(x402Version);
+    if (!schemeDataArray) {
+      throw new Error(`No facilitator registered for x402 version: ${x402Version}`);
+    }
+
+    for (const schemeData of schemeDataArray) {
+      if (schemeData.facilitator.scheme !== requirements.scheme) {
+        continue;
+      }
+      if (
+        schemeData.networks.has(requirements.network) ||
+        networkMatchesPattern(schemeData.pattern, requirements.network)
+      ) {
+        return schemeData.facilitator;
+      }
+    }
+
+    throw new Error(
+      `No facilitator registered for scheme: ${requirements.scheme} and network: ${requirements.network}`,
+    );
   }
 
   /**
@@ -542,7 +508,7 @@ export class x402Facilitator {
     // `networks` is scoped to its OWN namespace's networks (not the full,
     // possibly mixed-namespace set): every network is still found in its
     // own namespace's entry, so exact matching (checked first in
-    // verify()/settle()'s dispatch loop, before pattern matching) stays
+    // resolveSchemeNetworkFacilitator, before pattern matching) stays
     // correct, and getSupported() no longer walks the same network once
     // per namespace entry and advertises duplicate kinds for it.
     const networksByNamespace = new Map<string, Network[]>();
@@ -579,16 +545,13 @@ export class x402Facilitator {
     if (networks.length === 0) return "" as Network;
     if (networks.length === 1) return networks[0];
 
-    // Extract namespaces (e.g., "eip155" from "eip155:84532")
     const namespaces = networks.map(n => n.split(":")[0]);
     const uniqueNamespaces = new Set(namespaces);
 
-    // If all same namespace, use wildcard
     if (uniqueNamespaces.size === 1) {
       return `${namespaces[0]}:*` as Network;
     }
 
-    // Mixed namespaces - use first network for exact matching
     return networks[0];
   }
 }

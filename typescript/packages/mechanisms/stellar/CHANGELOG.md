@@ -1,5 +1,56 @@
 # @x402/stellar Changelog
 
+## 2.35.0
+
+### Minor Changes
+
+- Updated dependencies [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7)
+- Updated dependencies [0bab090](https://github.com/x402-foundation/x402/commit/0bab090)
+- Updated dependencies [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57)
+- Updated dependencies [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24)
+- Updated dependencies [4732af1](https://github.com/x402-foundation/x402/commit/4732af1)
+- Updated dependencies [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f)
+  - @x402/core@2.35.0
+
+### Patch Changes
+
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
+## 2.34.0
+
+### Minor Changes
+
+- Updated dependencies [d3b0ef0](https://github.com/x402-foundation/x402/commit/d3b0ef0)
+  - @x402/core@2.34.0
+
+### Patch Changes
+
+- [b7755df](https://github.com/x402-foundation/x402/commit/b7755df): `ClientStellarSigner` accepts an optional `authorizeEntry`, forwarded to `signAuthEntries`. Contract (C) accounts can now sign their own auth entries; the SDK's default resolves signers through `Keypair.fromPublicKey`, which rejects a contract address. Keypair signers are unaffected. ([#3860](https://github.com/x402-foundation/x402/pull/3860)) - Thanks [@tolgayayci](https://github.com/tolgayayci)!
+
+## 2.33.0
+
+### Minor Changes
+
+- Updated dependencies [e014e31](https://github.com/x402-foundation/x402/commit/e014e31)
+  - @x402/core@2.33.0
+
+## 2.32.0
+
+### Minor Changes
+
+- [4cc2ce4](https://github.com/x402-foundation/x402/commit/4cc2ce4): The Stellar exact client and facilitator accept an optional `rpcConfig.horizonUrl` for the ledger close time estimate. They used to always read the public SDF Horizon (`horizon.stellar.org` on pubnet) even when `rpcConfig.url` pointed at a custom RPC. Without `horizonUrl` the default Horizon URLs are used as before. ([#4288](https://github.com/x402-foundation/x402/pull/4288)) - Thanks [@kzmttkc](https://github.com/kzmttkc) and [@claude](https://github.com/claude)!
+- [e2b5bcb](https://github.com/x402-foundation/x402/commit/e2b5bcb): Upgrade `@stellar/stellar-sdk` from `^16.4.1` to `^17.4.0`. SDK 17 rebuilds the `xdr` namespace on `@stellar/js-xdr` v5: union arms and struct fields are now properties (`.switch()` becomes `.type`), and `toXDR()`/`fromXDR()` become `toXdr()`/`fromXdr()`. The client, facilitator and shared helpers are migrated, and the wire format is unchanged. Callers that pass `xdr` values into exported helpers such as `getAddressCredentials` must build them with SDK 17. SDK 17 also signs CAP-71 V2 (`sorobanCredentialsAddressV2`) auth entries by default. The facilitator already accepts V2 entries, and the network accepts them from Protocol 28. `engines.node` is raised to `>=22.12.0` to match the SDK, whose CommonJS build needs unflagged `require(esm)`. ([#4229](https://github.com/x402-foundation/x402/pull/4229)) - Thanks [@jeesunikim](https://github.com/jeesunikim) and [@claude](https://github.com/claude)!
+- Updated dependencies [4e12019](https://github.com/x402-foundation/x402/commit/4e12019)
+  - @x402/core@2.32.0
+
+## 2.31.0
+
+### Minor Changes
+
+- Updated dependencies [d3eb19d](https://github.com/x402-foundation/x402/commit/d3eb19d)
+- Updated dependencies [cfbfe65](https://github.com/x402-foundation/x402/commit/cfbfe65)
+  - @x402/core@2.31.0
+
 ## 2.30.0
 
 ### Minor Changes

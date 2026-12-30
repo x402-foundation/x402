@@ -554,7 +554,7 @@ func TestManagedAfterSettle_CancelDoesNotUpsertReplica(t *testing.T) {
 func TestManagedAfterVerify_RecordsSnapshot(t *testing.T) {
 	s := buildManagedServer(t, nil, false)
 	id := testChannelId(t)
-	pp := managedPayload(voucherPayload(id, "1000", "0xdeadbeef"))
+	pp := managedPayload(refundPayload(id, "4000", "0xdeadbeef"))
 	res, err := handleManagedAfterVerify(s, x402.VerifyResultContext{
 		VerifyContext: x402.VerifyContext{Payload: pp, Requirements: managedReqs()},
 		Result: &x402.VerifyResponse{
@@ -564,7 +564,7 @@ func TestManagedAfterVerify_RecordsSnapshot(t *testing.T) {
 			}),
 		},
 	})
-	if err != nil || res != nil {
+	if err != nil || res == nil || res.Abort || !res.SkipHandler {
 		t.Fatalf("got res=%+v err=%v", res, err)
 	}
 	rc := s.ReadRequestContext(pp)
@@ -578,6 +578,32 @@ func TestManagedAfterVerify_RecordsSnapshot(t *testing.T) {
 	}
 	if snap.Network != "eip155:8453" {
 		t.Fatalf("expected snapshot bound to the request network, got %q", snap.Network)
+	}
+}
+
+func TestManagedAfterVerify_AbortsVoucherAndDepositWithPendingWithdrawal(t *testing.T) {
+	id := testChannelId(t)
+	for name, raw := range map[string]map[string]interface{}{
+		"voucher": voucherPayload(id, "2000", "0xdeadbeef"),
+		"deposit": depositPayloadFor(id, "2000", "0xdeadbeef"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := buildManagedServer(t, nil, false)
+			pp := managedPayload(raw)
+			res, err := handleManagedAfterVerify(s, x402.VerifyResultContext{
+				VerifyContext: x402.VerifyContext{Payload: pp, Requirements: managedReqs()},
+				Result: &x402.VerifyResponse{
+					IsValid: true, Payer: "0xpayer",
+					Extra: managedVerifyExtra(map[string]interface{}{"withdrawRequestedAt": pendingWithdrawAt}),
+				},
+			})
+			if err != nil || res == nil || !res.Abort || res.Reason != batchsettlement.ErrWithdrawalPending {
+				t.Fatalf("got res=%+v err=%v", res, err)
+			}
+			if rc := s.ReadRequestContext(pp); rc == nil || rc.PendingId != "0xpending" || rc.ChannelSnapshot != nil {
+				t.Fatalf("got request context %+v", rc)
+			}
+		})
 	}
 }
 

@@ -274,8 +274,8 @@ type FacilitatorSvmSigner interface {
 	// Returns transaction signature or error if send fails
 	SendTransaction(ctx context.Context, tx *solana.Transaction, network string) (solana.Signature, error)
 
-	// ConfirmTransaction waits for transaction confirmation
-	// Returns error if confirmation fails or times out
+	// ConfirmTransaction waits for confirmation. Return *TransactionOnchainFailureError
+	// when the chain confirmed an execution error; any other error is settlement_pending.
 	ConfirmTransaction(ctx context.Context, signature solana.Signature, network string) error
 }
 
@@ -355,10 +355,9 @@ type FacilitatorConfirmedTransaction struct {
 	AccountKeys []string
 }
 
-// FacilitatorConfirmedTransactionReader is the optional read a facilitator
-// signer provides so batch payout accounting can attribute a landed sweep.
-// Assert it the same way as SmartWalletRPCCapabilities: present when the
-// facilitator settles distributions, absent on exact-only signers.
+// FacilitatorConfirmedTransactionReader is the read batch-settlement facilitator
+// signers provide so payout accounting can attribute a landed sweep, seal or
+// cooperative refund. ConfirmedTransactionEvidence builds it from an rpc.Client.
 type FacilitatorConfirmedTransactionReader interface {
 	// GetConfirmedTransaction returns the confirmed transaction, or (nil, nil)
 	// when the signature is unknown.
@@ -394,9 +393,8 @@ type FacilitatorConfirmWithOptions interface {
 	) (*FacilitatorConfirmationStatus, error)
 }
 
-// TransactionOnchainFailureError is a transaction that reached the chain and
-// failed there. Callers treat it as terminal: release any pending-settlement
-// record and report a failure. Any other confirmation error may still land.
+// TransactionOnchainFailureError is a confirmed onchain execution failure.
+// Callers treat it as terminal; any other confirmation error may still land.
 type TransactionOnchainFailureError struct {
 	Message string
 }
@@ -443,13 +441,27 @@ type AssetInfo struct {
 	Decimals int    // Token decimals
 }
 
-// ClientConfig contains optional client configuration
+// ClientConfig contains optional client configuration.
+// Valid splits distribute the quoted total among multiple recipients by default.
+// Applications can screen recipients with x402Client.OnBeforePaymentCreation.
 type ClientConfig struct {
 	RPCURL string // Custom RPC URL
 	// TransactionVersions narrows the transaction message versions this client
 	// builds (entries 0 and/or 1), for a signer that cannot sign version 1.
 	// Nil means ClientSupportedTransactionVersions.
 	TransactionVersions []int
+	// ComputeUnitPriceMicroLamports prices exact payments and upto opens.
+	// Nil uses DefaultComputeUnitPriceMicrolamports. Exact version 0 still emits SetComputeUnitPrice(0).
+	ComputeUnitPriceMicroLamports *uint64
+}
+
+// ClientComputeUnitPrice returns the configured compute-unit price, or
+// DefaultComputeUnitPriceMicrolamports when unset.
+func (c *ClientConfig) ClientComputeUnitPrice() uint64 {
+	if c == nil || c.ComputeUnitPriceMicroLamports == nil {
+		return DefaultComputeUnitPriceMicrolamports
+	}
+	return *c.ComputeUnitPriceMicroLamports
 }
 
 // ClientTransactionVersions returns the configured client version set, or nil

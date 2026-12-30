@@ -7,6 +7,7 @@ import { findDefaultAsset } from "../../defaultAssets";
 import { buildOpenPaymentChannelTransaction } from "../../payment-channels/open";
 import { parseTokenProgramHint, resolveUptoSvmMemo } from "../../payment-channels/requirements";
 import type { ClientSvmConfig, ClientSvmSigner } from "../../signer";
+import { clientComputeUnitPrice } from "../../transactionV1";
 import { type UptoSvmPayloadV2 } from "../../types";
 import {
   createRpcClient,
@@ -92,6 +93,9 @@ export class UptoSvmScheme implements SchemeNetworkClient {
       payer: this.signer,
       recipients: channelConfig.splits,
       tokenProgram,
+      computeUnitPriceMicroLamports: clientComputeUnitPrice(
+        this.config?.computeUnitPriceMicroLamports,
+      ),
       transactionVersion: resolveTransactionVersion(
         paymentRequirements.extra,
         this.config?.transactionVersions,

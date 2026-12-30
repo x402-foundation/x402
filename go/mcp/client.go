@@ -231,7 +231,7 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 		paymentRequired = extractPaymentRequired(result)
 	}
 
-	recovered, err := c.handlePaidToolPaymentResponse(ctx, payload, paymentResponse, paymentRequired)
+	recovered, err := c.handlePaidToolPaymentResponse(ctx, payload, !result.IsError, paymentResponse, paymentRequired)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 		if retryPaymentResponse == nil && retryResult.IsError {
 			retryPaymentRequired = extractPaymentRequired(retryResult)
 		}
-		if _, err := c.handlePaidToolPaymentResponse(ctx, freshPayload, retryPaymentResponse, retryPaymentRequired); err != nil {
+		if _, err := c.handlePaidToolPaymentResponse(ctx, freshPayload, !retryResult.IsError, retryPaymentResponse, retryPaymentRequired); err != nil {
 			return nil, err
 		}
 
@@ -289,6 +289,7 @@ func (c *X402MCPClient) callToolWithPayload(ctx context.Context, name string, ar
 func (c *X402MCPClient) handlePaidToolPaymentResponse(
 	ctx context.Context,
 	payload types.PaymentPayload,
+	delivered bool,
 	settleResponse *x402.SettleResponse,
 	paymentRequired *types.PaymentRequired,
 ) (bool, error) {
@@ -299,6 +300,7 @@ func (c *X402MCPClient) handlePaidToolPaymentResponse(
 	prCtx := x402.PaymentResponseContext{
 		PaymentPayload:  payload,
 		Requirements:    payload.Accepted,
+		Delivered:       &delivered,
 		SettleResponse:  settleResponse,
 		PaymentRequired: paymentRequired,
 	}
@@ -441,12 +443,16 @@ func buildMCPToolCallResultFromSDK(result *mcp.CallToolResult, paymentMade bool)
 		}
 	}
 
-	return &MCPToolCallResult{
+	built := &MCPToolCallResult{
 		Content:         content,
 		IsError:         result.IsError,
 		PaymentResponse: paymentResponse,
 		PaymentMade:     paymentMade,
 	}
+	if sc, ok := result.StructuredContent.(map[string]interface{}); ok {
+		built.StructuredContent = sc
+	}
+	return built
 }
 
 // callToolResultToMCPToolResult converts *mcp.CallToolResult to MCPToolResult for hooks.

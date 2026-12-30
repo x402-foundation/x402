@@ -85,9 +85,12 @@ export interface BatchDelegatedReceiverAuth {
   ): Promise<string | undefined> | string | undefined;
 }
 
+/** Facilitator step passed to {@link BatchDelegatedReceiverAuth.resolveCallerIdentity}. */
+export type BatchDelegatedSettleStep = "deposit" | "seal" | "refund" | "verify" | "claim";
+
 /** Context passed to {@link BatchDelegatedReceiverAuth.resolveCallerIdentity}. */
 export interface BatchDelegatedSettleContext {
-  step: "deposit" | "seal" | "refund";
+  step: BatchDelegatedSettleStep;
   channelId: string;
   network: Network;
   payer: string;
