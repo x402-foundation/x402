@@ -281,7 +281,6 @@ func (s *realFacilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context
 				TxHash:      receipt.TxHash.Hex(),
 				Logs:        receipt.Logs,
 			}
-			out.SetMinedGas(receipt.GasUsed, receipt.EffectiveGasPrice)
 			return out, nil
 		}
 
@@ -985,7 +984,6 @@ func (s *permit2FacilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Cont
 				TxHash:      receipt.TxHash.Hex(),
 				Logs:        receipt.Logs,
 			}
-			out.SetMinedGas(receipt.GasUsed, receipt.EffectiveGasPrice)
 			return out, nil
 		}
 

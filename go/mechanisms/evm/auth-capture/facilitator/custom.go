@@ -248,29 +248,42 @@ func (out *collectOutcome) checkState(after *customSnapshot) *outcomeViolation {
 	return nil
 }
 
-// checkTransition requires the authorize or charge state and the expected balance deltas, allowing the submitter a gas-token fee.
+// checkTransition requires the authorize or charge state and the expected balance deltas.
+// After confirmation, a gas-token payment checks the submitter from this receipt's Transfer logs.
 func (f *AuthCaptureEvmScheme) checkTransition(out *collectOutcome, expected map[string]*big.Int, before, after *customSnapshot, receipt *evm.TransactionReceipt) *outcomeViolation {
 	if v := out.checkState(after); v != nil {
 		return v
 	}
 	submitter := addressKey(f.submitterAddress())
-	allowance := gasTokenFeeAllowance(string(out.network), out.paymentInfo.Token, receipt)
+	useLogs := receipt != nil && isGasTokenPayment(string(out.network), out.paymentInfo.Token)
 	for address, balanceBefore := range before.balances {
-		delta := new(big.Int).Sub(after.balances[address], balanceBefore)
 		want := expected[address]
 		if want == nil {
 			want = new(big.Int)
 		}
 		if address == submitter {
-			limit := want
-			if allowance != nil {
-				limit = new(big.Int).Sub(want, allowance)
+			if useLogs {
+				tokenNet, systemOut := facilitatorLogMovement(receipt.Logs, out.paymentInfo.Token, submitter)
+				if tokenNet.Cmp(want) < 0 {
+					return violation(ErrUnexpectedPaymentState, "custom operator call reduced the facilitator's token balance")
+				}
+				allowed := new(big.Int)
+				if want.Sign() < 0 {
+					allowed.Neg(want)
+					allowed.Mul(allowed, big.NewInt(1_000_000_000_000))
+				}
+				if systemOut.Cmp(allowed) > 0 {
+					return violation(ErrUnexpectedPaymentState, "custom operator call reduced the facilitator's token balance")
+				}
+				continue
 			}
-			if delta.Cmp(limit) < 0 {
+			delta := new(big.Int).Sub(after.balances[address], balanceBefore)
+			if delta.Cmp(want) < 0 {
 				return violation(ErrUnexpectedPaymentState, "custom operator call reduced the facilitator's token balance")
 			}
 			continue
 		}
+		delta := new(big.Int).Sub(after.balances[address], balanceBefore)
 		if delta.Cmp(want) != 0 {
 			return violation(ErrUnexpectedPaymentState, "token balance of %s moved by %s, expected %s", address, delta, want)
 		}
@@ -278,20 +291,47 @@ func (f *AuthCaptureEvmScheme) checkTransition(out *collectOutcome, expected map
 	return nil
 }
 
-func gasTokenFeeAllowance(network, token string, receipt *evm.TransactionReceipt) *big.Int {
-	if receipt == nil || receipt.GasUsed == nil || receipt.EffectiveGasPrice == nil || receipt.EffectiveGasPrice.Sign() <= 0 {
-		return nil
-	}
+func isGasTokenPayment(network, token string) bool {
 	gasToken, ok := evm.NativeGasTokens[network]
-	if !ok || !strings.EqualFold(gasToken, token) {
-		return nil
+	return ok && strings.EqualFold(gasToken, token)
+}
+
+var (
+	transferTopic    = common.HexToHash("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")
+	arcSystemEmitter = common.HexToAddress("0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE")
+)
+
+func facilitatorLogMovement(logs []*gethtypes.Log, token, facilitator string) (*big.Int, *big.Int) {
+	tokenNet := new(big.Int)
+	systemOut := new(big.Int)
+	tokenAddr := common.HexToAddress(token)
+	facilitatorAddr := common.HexToAddress(facilitator)
+	for _, log := range logs {
+		from, to, value, ok := parseTransferLog(log)
+		if !ok {
+			continue
+		}
+		if log.Address == tokenAddr {
+			if to == facilitatorAddr {
+				tokenNet.Add(tokenNet, value)
+			}
+			if from == facilitatorAddr {
+				tokenNet.Sub(tokenNet, value)
+			}
+			continue
+		}
+		if log.Address == arcSystemEmitter && from == facilitatorAddr {
+			systemOut.Add(systemOut, value)
+		}
 	}
-	const nativeDecimals = 18
-	const gasTokenDecimals = 6
-	fee := new(big.Int).Mul(new(big.Int).SetUint64(*receipt.GasUsed), receipt.EffectiveGasPrice)
-	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(nativeDecimals-gasTokenDecimals), nil)
-	fee.Add(fee, new(big.Int).Sub(scale, big.NewInt(1)))
-	return fee.Div(fee, scale)
+	return tokenNet, systemOut
+}
+
+func parseTransferLog(log *gethtypes.Log) (common.Address, common.Address, *big.Int, bool) {
+	if log == nil || len(log.Topics) < 3 || log.Topics[0] != transferTopic || len(log.Data) < 32 {
+		return common.Address{}, common.Address{}, nil, false
+	}
+	return common.BytesToAddress(log.Topics[1].Bytes()), common.BytesToAddress(log.Topics[2].Bytes()), new(big.Int).SetBytes(log.Data[:32]), true
 }
 
 func (f *AuthCaptureEvmScheme) customTokenStore(ctx context.Context, out *collectOutcome) (string, error) {

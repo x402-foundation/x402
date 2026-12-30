@@ -481,21 +481,17 @@ func TestSettleCustomCollect(t *testing.T) {
 		assert.Empty(t, run.signer.writtenFunctions)
 	})
 
-	price, ok := new(big.Int).SetString("58215299998", 10)
-	require.True(t, ok)
-	gasUsed := uint64(390572)
 	const (
 		arcToken       = "0x3600000000000000000000000000000000000000"
 		arcGasFeeUnits = 22738
 	)
 
-	t.Run("a gas-token fee within the receipt allowance settles", func(t *testing.T) {
+	t.Run("a gas-token fee with no transfer out of the facilitator settles", func(t *testing.T) {
 		for _, network := range []string{"eip155:5042", "eip155:5042002"} {
 			t.Run(network, func(t *testing.T) {
 				run := newCustomRunOn(t, network, arcToken)
 				arm(run)
 				run.debitSubmitter(arcGasFeeUnits)
-				run.setReceiptGas(&gasUsed, price)
 
 				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
 				require.NoError(t, err)
@@ -504,11 +500,33 @@ func TestSettleCustomCollect(t *testing.T) {
 		}
 	})
 
-	t.Run("a gas-token debit above the receipt allowance is rejected", func(t *testing.T) {
+	t.Run("another facilitator fee between the balance reads still settles", func(t *testing.T) {
 		run := newCustomRunOn(t, "eip155:5042", arcToken)
 		arm(run)
-		run.debitSubmitter(arcGasFeeUnits + 1)
-		run.setReceiptGas(&gasUsed, price)
+		run.debitSubmitter(arcGasFeeUnits * 2)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.True(t, resp.Success, resp.ErrorReason+" "+resp.ErrorMessage)
+	})
+
+	t.Run("a gas-token receipt that transfers the payment token out of the facilitator is rejected", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		run.debitSubmitter(arcGasFeeUnits)
+		run.signer.receipt.Logs = append(run.signer.receipt.Logs, transferLog(arcToken, customSubmitter, run.pre.paymentInfo.Receiver, 1))
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a gas-token receipt that sends native USDC out of the facilitator is rejected", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		run.debitSubmitter(arcGasFeeUnits)
+		run.signer.receipt.Logs = append(run.signer.receipt.Logs, transferLog("0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE", customSubmitter, run.pre.paymentInfo.Receiver, 1))
 
 		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
 		require.NoError(t, err)
@@ -520,44 +538,17 @@ func TestSettleCustomCollect(t *testing.T) {
 		run := newCustomRun(t, false)
 		arm(run)
 		run.debitSubmitter(1)
-		run.setReceiptGas(&gasUsed, price)
 
 		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
 		require.NoError(t, err)
 		assert.False(t, resp.Success)
 		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
-	})
-
-	t.Run("a gas-token debit without receipt gas is rejected", func(t *testing.T) {
-		cases := []struct {
-			name  string
-			used  *uint64
-			price *big.Int
-		}{
-			{name: "neither field"},
-			{name: "gas used only", used: &gasUsed},
-			{name: "price only", price: price},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				run := newCustomRunOn(t, "eip155:5042", arcToken)
-				arm(run)
-				run.debitSubmitter(arcGasFeeUnits)
-				run.setReceiptGas(tc.used, tc.price)
-
-				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
-				require.NoError(t, err)
-				assert.False(t, resp.Success)
-				assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
-			})
-		}
 	})
 
 	t.Run("an Arc payment in another token rejects a facilitator debit", func(t *testing.T) {
 		run := newCustomRunOn(t, "eip155:5042", facAsset)
 		arm(run)
 		run.debitSubmitter(1)
-		run.setReceiptGas(&gasUsed, price)
 
 		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
 		require.NoError(t, err)
@@ -565,7 +556,7 @@ func TestSettleCustomCollect(t *testing.T) {
 		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
 	})
 
-	t.Run("a payer debit off by one is rejected inside the gas-token fee", func(t *testing.T) {
+	t.Run("a payer debit off by one is rejected on a gas-token payment", func(t *testing.T) {
 		run := newCustomRunOn(t, "eip155:5042", arcToken)
 		arm(run)
 		write := run.signer.afterWrite
@@ -575,7 +566,6 @@ func TestSettleCustomCollect(t *testing.T) {
 			run.signer.balances[key].Sub(run.signer.balances[key], big.NewInt(1))
 		}
 		run.debitSubmitter(arcGasFeeUnits)
-		run.setReceiptGas(&gasUsed, price)
 
 		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
 		require.NoError(t, err)
@@ -593,11 +583,17 @@ func (r *customRun) debitSubmitter(units int64) {
 	}
 }
 
-func (r *customRun) setReceiptGas(used *uint64, price *big.Int) {
-	r.signer.receipt.GasUsed = used
-	r.signer.receipt.EffectiveGasPrice = nil
-	if price != nil {
-		r.signer.receipt.EffectiveGasPrice = new(big.Int).Set(price)
+func transferLog(token, from, to string, value int64) *gethtypes.Log {
+	data := make([]byte, 32)
+	big.NewInt(value).FillBytes(data)
+	return &gethtypes.Log{
+		Address: common.HexToAddress(token),
+		Topics: []common.Hash{
+			common.HexToHash("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"),
+			common.BytesToHash(common.HexToAddress(from).Bytes()),
+			common.BytesToHash(common.HexToAddress(to).Bytes()),
+		},
+		Data: data,
 	}
 }
 
