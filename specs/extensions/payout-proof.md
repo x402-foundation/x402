@@ -15,6 +15,11 @@ be in the domain's record.
 The extension is opt-in for sellers and for clients. It needs no change to the payment flow, no registry and no
 transaction. A seller that publishes nothing is unaffected, and an absent proof is never a verdict against it.
 
+**What it doesn't prove.** `verified` means the domain declares this address, and nothing more. It doesn't say who
+the business is, whether it is entitled to the money, or that a payment is approved. Those are separate checks (seller
+onboarding, an approved beneficiary, the payer's own limits and compliance rules). This extension sits beside them and
+replaces none of them.
+
 ---
 
 ## Proof locations
@@ -85,6 +90,10 @@ exact host of the paid resource:
   family, with the same rules as `n`; without one, the family is the part of `network` before the colon, and a
   `namespace` that disagrees with `network` makes the entry `malformed`.
 - Clients MUST NOT follow redirects and SHOULD cap the response at 64 KB.
+- On a platform's subdomain (`<name>.onrender.com`) the file is the only option, because only the platform can create
+  the DNS label. A seller there that wants a DNS proof needs its own domain.
+- The file MUST be free to read. A client that gets a 402, a 429 or a 5xx for it, or no answer, hasn't learned
+  whether the seller publishes one: with no DNS proof the outcome is `unchecked`, never `absent`.
 - **DNS decides when it exists.** If a domain publishes any DNS proof, only DNS addresses count and file entries
   for other addresses are ignored: whoever takes over the web server can rewrite the file and sign it with a
   wallet of their own, but can't change the domain's DNS.
@@ -115,6 +124,9 @@ proves:
 - A relay SHOULD re-sign the list when its membership changes. The age rule (Client verification, step 5) applies to lists as to
   proofs: never ignored for age alone, and past a client's own maximum age the listed addresses read `absent`,
   never `mismatch`.
+- `forwarded` says the host's signer declared this address as one it pays on someone's behalf. It doesn't say that the
+  seller behind it was vetted, is owed the money or is still approved. A marketplace stays responsible for checking its
+  sellers and for keeping the list current.
 - There is no host-wide relay flag: the relay's own routes keep the full check, and only listed addresses are
   treated differently.
 
@@ -168,7 +180,15 @@ treat its absence as anything.
 
 ## Client verification
 
-Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
+Given an `accepts` entry with `payTo = P` and its `network`, for a resource on host `H`:
+
+The input is one `accepts` entry, not the whole 402. A document that offers several networks or addresses gets one
+outcome for each entry the client is willing to pay. A `verified` on one entry says nothing about another, and a
+`mismatch` on an entry the client won't use doesn't block the one it will.
+
+`H` is the host the client sent its request to. It MUST NOT be taken from the 402 itself (`resource.url` or anything
+else in the response): whoever swapped `payTo` on a hijacked server can also name a host that publishes no proof. When
+the request was redirected, `H` is the host it was first sent to, and clients SHOULD also check the host that answered.
 
 1. Collect the proofs for `H` (DNS, and the well-known file only if no DNS proof exists). "No DNS proof" means
    every name looked up gave a clean answer with no `x402payto1` record (NOERROR with no matching record, or
@@ -181,11 +201,11 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
 
 | Outcome | When | Client action |
 |---|---|---|
-| `verified` | A proof that counts for the quote lists `P`. A verifier that keeps history adds `held` while `P` is inside the hold (see Rotation and the hold for new addresses) | Pay, unless `held`: then SHOULD NOT pay without explicit confirmation. MAY show the level and `Issued` date |
+| `verified` | A proof that counts for the quote lists `P`. A verifier that keeps history adds `held` while `P` is inside the hold (see Rotation and the hold for new addresses) | This check doesn't stop the payment, unless `held`: then SHOULD NOT pay without explicit confirmation. MAY show the level and `Issued` date |
 | `mismatch` | Proofs in `P`'s chain family exist and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3). A listed address inside the hold is never a `mismatch` | SHOULD NOT pay without explicit confirmation |
 | `forwarded` | `P` isn't one of the host's own addresses but is in its validly signed forwarded list | Normal policy, as for `absent`. MUST NOT be shown as `verified` |
 | `malformed` | An `x402payto1` record or file exists but can't be parsed or names another domain | Decide as if `absent`; MAY report to the seller |
-| `absent` | No proof published, or none in `P`'s chain family | Normal policy. MUST NOT be treated as `mismatch` |
+| `absent` | No proof published, or none that counts for this quote (another family or network). Reported with `uncovered` when the domain has proofs | Normal policy, except `uncovered: network` (below). MUST NOT be treated as `mismatch` |
 | `unchecked` | The check didn't run or couldn't finish | Normal policy. MUST NOT be reported as `absent` or `verified` |
 
    **Chain family.** Only proofs in `P`'s family count toward a `mismatch`. `P`'s family is the namespace of the
@@ -199,6 +219,18 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
    On any other network it is as if not published: it doesn't verify `P` there, even though it lists `P`, and it
    never counts toward a `mismatch` there. A quote whose only proofs are scoped to other networks reads `absent`.
 
+   **Uncovered quotes.** When the domain publishes proofs but none counts for the quote, the outcome is `absent` and
+   a verifier SHOULD report `uncovered` beside it. `network`: a proof in the quote's family exists, scoped to
+   another network (`c`). The buyer's key can sign on every network of its family, so a hijacked server can quote
+   its own address on a network the proof leaves out, and any buyer can pay it. A client SHOULD NOT pay without
+   confirmation. It isn't a `mismatch`: the seller said nothing about this network. `family`: the proofs are all for
+   other families. Normal policy, and a client MUST NOT treat the seller worse than one that published nothing. When
+   both apply, report `network`. `uncovered` changes no outcome, so a verifier that doesn't report it still agrees
+   on the outcome.
+
+   **Confirmation** means a person, or a rule the client's operator set in advance for this case, says yes. When
+   there is no one to ask and no such rule, as with an agent running unattended, it means don't pay.
+
    Every result also reports `history`, the verifier's mode: `none` (no record of the domain's earlier
    addresses to consult), `local` (its own record) or `monitor` (a monitor's). `held` only appears with `local`
    or `monitor`, so a consumer comparing two results can tell "the address is in a hold" from "this verifier had
@@ -210,12 +242,14 @@ Given a `PaymentRequired` with `payTo = P` for a resource on host `H`:
    `history`, it changes no outcome: it lets a consumer weigh a `dns` result resting on a signed zone differently
    from one resting on an unsigned zone.
 
-3. **Caching.** Clients SHOULD cache a domain's proof set for min(record TTL, 24 h). The well-known file has no
-   TTL: cache it for at most 24 h, revalidate only with a strong `ETag` (`If-None-Match`), never by date, and
-   record when it was last fetched successfully. When `P` is in the cached set, no lookup is needed. When it
-   isn't, clients SHOULD re-check DNS live before deciding, rate-limited per domain (for example once a
-   minute), so a hostile server quoting random addresses can't make them hammer DNS. A failed lookup is
-   `unchecked`, never `mismatch`.
+3. **Caching.** Clients SHOULD cache a domain's proof set for min(record TTL, 24 h). The well-known file has no TTL:
+   cache it for at most 24 h, revalidate only with a strong `ETag` (`If-None-Match`), never by date, and record when
+   it was last fetched successfully. When the server sends no strong `ETag`, fetch the whole file again: it is at
+   most 64 KB. A seller that wants cheaper revalidation has to serve one. When `P` is in the cached set, no lookup
+   is needed. When it isn't, clients SHOULD re-check DNS live before deciding, rate-limited per domain (for example
+   once a minute), so a hostile server quoting random addresses can't make them hammer DNS. A failed lookup is
+   `unchecked`, never `mismatch`. A failed lookup is never stored as `absent`: the next payment looks again, or one
+   bad resolver answer would hide the seller's proof.
 
 4. **Signature status** is reported beside the outcome, not as one: `valid`, `invalid`, `unverifiable` (a
    contract wallet without chain access) or `none`. The outcome is decided on the address list, because the
@@ -230,6 +264,16 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
    from its last successful fetch (never from `Issued`); past it the proof is treated as `absent`, never as
    `mismatch`. In the other direction, age MUST NOT soften a `mismatch`: a stale-looking rotation and a hijack
    look the same, and the hold below is what lets honest rotations pass.
+
+6. **Tie the result to the payment.** An outcome is for one `payTo` on one `network`. Clients MUST rely on it only
+   for a payment to that address on that network: compare both with the payment about to be signed or sent, and
+   check again if either has changed since (a new 402, a retry with fresh requirements, an intermediary that
+   supplies the destination). The proof doesn't cover the amount. A client that approves an amount SHOULD tie that
+   approval to the same payment.
+
+7. **An outcome isn't an approval.** When software such as an AI agent drives the payment, an outcome SHOULD NOT by
+   itself add a payee to an approved list or change one already on it. That stays with whoever set the agent's
+   limits.
 
 ---
 
@@ -254,6 +298,11 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   history.
 - A domain's first proof SHOULD be held the same way when it names an address the endpoint wasn't already
   quoting, since a hijacker could swap the address and publish a "first" proof in one move.
+- **The hold buys time. It doesn't prove the address is right.** It gives a seller or a monitor the chance to notice
+  a wrong one. On a domain taken over before any verifier had history, the first address seen may already be the
+  wrong one, and staying published for the length of the hold doesn't change that. A payer that onboarded the seller
+  SHOULD check the first payout address against the details it collected then, and rely on the hold for later
+  changes.
 
 ---
 
@@ -268,14 +317,14 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   A relay that keeps that wallet on the server gets nothing from it, the same limit as any site-signed proof.
   Binding each publisher's address to its own domain is the end state; the signed list keeps `mismatch` working on
   the relay's own routes until then.
-- **Unproven chain families:** a quote in a family the seller hasn't proven reads `absent`, so an attacker with the
-  server can move a route to such a family. Sellers close this by proving every family they quote; verifiers with
-  history SHOULD alert when a host starts quoting a new family.
+- **Unproven chain families:** a quote in a family the seller hasn't proven reads `absent` (`uncovered: family`), so
+  an attacker with the server can move a route to such a family. Sellers close this by proving every family they
+  quote; verifiers with history SHOULD alert when a host starts quoting a new family.
 - **Contract wallets across chains:** an EOA's key controls its address on every chain of the family; a contract
   wallet's address on another chain can be undeployed, or deployed by someone else. Without `c`, a hijacked server
   that moves a route to another chain can quote the seller's own proven address and read `verified`. A
-  network-scoped proof reads `absent` there instead, and verifiers with history SHOULD alert when a proven address
-  starts being quoted on a new network.
+  network-scoped proof reads `absent` with `uncovered: network` there instead, and verifiers with history SHOULD
+  alert when a proven address starts being quoted on a new network.
 - **Replay across domains:** the signed message names the domain.
 - **Lookalike domains:** a proof binds an address to a domain, not to a brand.
 - **Addresses copied from transaction history:** a proof protects a client that checks the quoted `payTo` against
@@ -300,6 +349,10 @@ Levels, strongest first: `dns_signed`, `site_signed`, `dns`, `site`.
   address retired because its key leaked. A client that remembers a domain's addresses catches a restore it has
   already seen superseded; a client with no prior state can't. A signed manifest with a sequence floor, proposed
   as a separate profile in #4320, addresses this.
+- **A valid signature isn't a current one.** It shows that the key holder signed, not that this is the latest
+  address the seller approved. A verifier with no history can't tell the two apart, so on a first check `verified`
+  means the address is bound to the domain in the record as served now. `history: none` is how a consumer sees that
+  this is all it has.
 
 ---
 
