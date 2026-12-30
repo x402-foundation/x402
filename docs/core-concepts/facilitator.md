@@ -150,9 +150,11 @@ In TypeScript, pass `confirmationTimeoutMs` to `toFacilitatorEvmSigner` to set t
 ```typescript
 import { toFacilitatorEvmSigner } from "@x402/evm";
 
-const evmSigner = toFacilitatorEvmSigner(walletClient, {
-  confirmationTimeoutMs: 25_000, // set a few seconds below your platform deadline
-});
+// The wallet client has a configured account and is extended with public actions.
+const evmSigner = toFacilitatorEvmSigner(
+  { ...walletClient, address: walletClient.account.address },
+  { confirmationTimeoutMs: 25_000 }, // set a few seconds below your platform deadline
+);
 ```
 
 The default is `180_000` ms (3 minutes), matching viem's own default. In Python, pass `confirmation_timeout_seconds` to `FacilitatorWeb3Signer` (default `120`).
