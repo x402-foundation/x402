@@ -18,6 +18,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   createRequestContext,
   handlePaymentError,
+  handleHandlerError,
   handleSettlement,
   createFacilitatorErrorResponse,
   createInternalErrorResponse,
@@ -366,26 +367,13 @@ export function withX402FromHTTPServer<T = unknown, Args extends unknown[] = []>
         try {
           handlerResponse = await routeHandler(request, ...args);
         } catch (error) {
-          const cancelSettlement = await result.cancellationDispatcher.cancel({
-            reason: "handler_threw",
+          return (await handleHandlerError(
+            httpServer,
             error,
-          });
-          if (!result.beforeHandlerSettlement && !cancelSettlement) {
-            throw error;
-          }
-          const response = createInternalErrorResponse(error);
-          const failureHeaders = httpServer.createFailurePathSettlementHeaders(
-            cancelSettlement,
-            result.beforeHandlerSettlement,
             result.paymentPayload,
-            response.headers.get("Cache-Control"),
-          );
-          if (failureHeaders) {
-            Object.entries(failureHeaders).forEach(([key, value]) => {
-              response.headers.set(key, value);
-            });
-          }
-          return response as NextResponse<T>;
+            result.cancellationDispatcher,
+            result.beforeHandlerSettlement,
+          )) as NextResponse<T>;
         }
         return handleSettlement(
           httpServer,

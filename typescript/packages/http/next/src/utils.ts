@@ -149,6 +149,45 @@ export function handlePaymentError(response: HTTPResponseInstructions): NextResp
 }
 
 /**
+ * Cancels the payment of a route handler that threw, or whose response body failed
+ *
+ * @param httpServer - The x402 HTTP resource server instance
+ * @param error - The error from the route handler or its response body
+ * @param paymentPayload - The payment payload from the client
+ * @param cancellationDispatcher - Cancels payments that should not settle after the handler
+ * @param beforeHandlerSettlement - Optional before-handler settle for PAYMENT-RESPONSE echo
+ * @returns A 500 response with the receipt. Rethrows the error when there is no receipt to return.
+ */
+export async function handleHandlerError(
+  httpServer: x402HTTPResourceServer,
+  error: unknown,
+  paymentPayload: PaymentPayload,
+  cancellationDispatcher: PaymentCancellationDispatcher,
+  beforeHandlerSettlement?: CompletedSettlement,
+): Promise<NextResponse> {
+  const cancelSettlement = await cancellationDispatcher.cancel({
+    reason: "handler_threw",
+    error,
+  });
+  if (!beforeHandlerSettlement && !cancelSettlement) {
+    throw error;
+  }
+  const response = createInternalErrorResponse(error);
+  const failureHeaders = httpServer.createFailurePathSettlementHeaders(
+    cancelSettlement,
+    beforeHandlerSettlement,
+    paymentPayload,
+    response.headers.get("Cache-Control"),
+  );
+  if (failureHeaders) {
+    Object.entries(failureHeaders).forEach(([key, value]) => {
+      response.headers.set(key, value);
+    });
+  }
+  return response;
+}
+
+/**
  * Handles settlement after a successful response
  *
  * @param httpServer - The x402 HTTP resource server instance
@@ -192,10 +231,21 @@ export async function handleSettlement(
     return response;
   }
 
+  // Get response body for extensions
+  let responseBody: Buffer;
   try {
-    // Get response body for extensions
-    const responseBody = Buffer.from(await response.arrayBuffer());
+    responseBody = Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    return handleHandlerError(
+      httpServer,
+      error,
+      paymentPayload,
+      cancellationDispatcher,
+      beforeHandlerSettlement,
+    );
+  }
 
+  try {
     const responseHeaders: Record<string, string> = {};
     response.headers.forEach((value, key) => {
       responseHeaders[key] = value;

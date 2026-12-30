@@ -1375,6 +1375,24 @@ describe("HonoAdapter", () => {
 });
 
 /**
+ * Creates a response body that fails after its first chunk.
+ *
+ * @returns Failing body stream
+ */
+function brokenBody(): ReadableStream<Uint8Array> {
+  let chunks = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (chunks++ === 0) {
+        controller.enqueue(new TextEncoder().encode("part"));
+      } else {
+        controller.error(new Error("body exploded"));
+      }
+    },
+  });
+}
+
+/**
  * Real Hono app.fetch probes: whether the middleware's `handler_threw` catch or
  * its `status >= 400` branch runs is decided by Hono's `compose`.
  */
@@ -1441,6 +1459,10 @@ describe("before-handler receipt survives a failing handler", () => {
     });
     app.get("/api/status-503", c => c.json({ error: "upstream unavailable" }, 503));
     app.get("/api/ok", c => c.json({ data: "protected" }));
+    app.get("/api/broken-body", c => {
+      c.header("Set-Cookie", "session=handler");
+      return c.body(brokenBody());
+    });
   });
 
   it("echoes the receipt when the handler throws an Error", async () => {
@@ -1488,6 +1510,78 @@ describe("before-handler receipt survives a failing handler", () => {
     expect(response.status).toBe(500);
     expect(response.headers.get(RECEIPT_HEADER)).toBeNull();
     expect(mockCreateCompletedSettlementHeaders).not.toHaveBeenCalled();
+  });
+
+  it("echoes the receipt when the response body fails", async () => {
+    const response = await app.fetch(new Request("http://localhost/api/broken-body"));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Internal Server Error" });
+    expect(response.headers.get(RECEIPT_HEADER)).toBe(BEFORE_HANDLER_RECEIPT);
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(mockProcessSettlement).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith({
+      reason: "handler_threw",
+      error: new Error("body exploded"),
+    });
+  });
+
+  it("keeps the receipt private when earlier middleware allows caching", async () => {
+    const outer = new Hono();
+    outer.use("*", async (c, next) => {
+      c.header("Cache-Control", "public, max-age=60");
+      await next();
+    });
+    outer.route("/", app);
+
+    const response = await outer.fetch(new Request("http://localhost/api/broken-body"));
+
+    expect(response.headers.get(RECEIPT_HEADER)).toBe(BEFORE_HANDLER_RECEIPT);
+    expect(response.headers.get("Cache-Control")).toBe("private");
+    expect(mockCreateFailurePathSettlementHeaders).toHaveBeenCalledWith(
+      undefined,
+      upfrontSettlement,
+      mockPaymentPayload,
+      "public, max-age=60",
+    );
+  });
+
+  it("cancels and rethrows when the response body fails and nothing settled", async () => {
+    beforeHandlerSettlement = undefined;
+    const onError = vi.fn((_error: Error, c: Context) => c.text("handled", 500));
+    app.onError(onError);
+
+    const response = await app.fetch(new Request("http://localhost/api/broken-body"));
+
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("handled");
+    expect(response.headers.get(RECEIPT_HEADER)).toBeNull();
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(onError).toHaveBeenCalledWith(new Error("body exploded"), expect.anything());
+    expect(mockProcessSettlement).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["with a receipt", () => upfrontSettlement],
+    ["without a receipt", () => undefined],
+  ])("keeps earlier middleware headers when the response body fails, %s", async (_, settled) => {
+    beforeHandlerSettlement = settled();
+    const outer = new Hono();
+    outer.use("*", async (c, next) => {
+      c.res.headers.set("Access-Control-Allow-Origin", "https://app.example");
+      c.header("Set-Cookie", "session=middleware");
+      await next();
+    });
+    outer.route("/", app);
+    outer.onError((_error, c) => c.text("handled", 500));
+
+    const response = await outer.fetch(new Request("http://localhost/api/broken-body"));
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe("https://app.example");
+    expect(response.headers.getSetCookie()).toEqual(["session=middleware"]);
   });
 
   it("echoes the receipt when the handler throws a non-Error", async () => {
