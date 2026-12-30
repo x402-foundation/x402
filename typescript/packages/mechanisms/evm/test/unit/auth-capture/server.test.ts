@@ -1434,9 +1434,23 @@ describe("AuthCaptureEvmScheme", () => {
       };
       await storage.update(hash, () => sampleRecord({ paymentInfo }));
       const { lifecycle, settle } = lifecycleScheme(storage);
-      const feeReceiver = "0x5555555555555555555555555555555555555555";
-      await lifecycle.capture(hash, { amount: "500000", feeReceiver, ...fee });
-      expect(settle.mock.calls[0][0].payload).toMatchObject({ feeAmount, feeReceiver });
+      await lifecycle.capture(hash, { amount: "500000", ...fee });
+      expect(settle.mock.calls[0][0].payload).toMatchObject({
+        feeAmount,
+        feeReceiver: paymentInfo.feeReceiver,
+      });
+    });
+
+    it("should not settle a capture with feeAmount on a v1.0 deployment", async () => {
+      const storage = new InMemoryAuthorizedPaymentStorage();
+      await storage.update(hash, () =>
+        sampleRecord({ authCaptureEscrow: AUTH_CAPTURE_ESCROW_V1_0_ADDRESS }),
+      );
+      const { lifecycle, settle } = lifecycleScheme(storage);
+      await expect(lifecycle.capture(hash, { feeAmount: "0" })).rejects.toThrow(
+        "invalid_auth_capture_evm_payload_format: ",
+      );
+      expect(settle).not.toHaveBeenCalled();
     });
 
     it("should attach voidAuthorizerSignature and zero capturable on voidRemainder", async () => {

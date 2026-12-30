@@ -2,7 +2,13 @@ import type { PaymentRequirements } from "@x402/core/types";
 import { feeAmountFromBps, resolveAuthCaptureDeployment } from "./constants";
 import { computePaymentInfoHash } from "./nonce";
 import { signCapture, signCharge, signRefund, signVoid } from "./authorizerSigner";
-import { defaultSubmittedFee, type NormalizedAuthCaptureExtra, type SubmittedFee } from "./extra";
+import * as Errors from "./errors";
+import {
+  defaultSubmittedFee,
+  validateSubmittedFee,
+  type NormalizedAuthCaptureExtra,
+  type SubmittedFee,
+} from "./extra";
 import { reconstructPaymentInfo, unpackForSettle } from "./utils";
 import type {
   AuthCaptureCollectPayload,
@@ -118,7 +124,20 @@ export async function buildCaptureFields(params: {
   const feeBps = params.feeBps ?? params.extra.minFeeBps;
   const isV1_0 = params.extra.deployment.version === "v1.0";
   if (isV1_0 && params.feeAmount !== undefined) {
-    throw new Error("AuthCapture: a v1.0 deployment takes feeBps, not feeAmount");
+    throw new Error(
+      `${Errors.ErrInvalidPayloadFormat}: a v1.0 deployment takes feeBps, not feeAmount`,
+    );
+  }
+  // Checked as requested, before feeBps is converted, so a fee that cannot settle is never signed.
+  const invalidFee = validateSubmittedFee(
+    params.extra,
+    params.amount,
+    params.feeAmount !== undefined
+      ? { version: "v1.1", feeAmount: params.feeAmount, feeReceiver }
+      : { version: "v1.0", feeBps, feeReceiver },
+  );
+  if (invalidFee) {
+    throw new Error(`${invalidFee}: the route does not allow the requested capture fee`);
   }
   const fee: SubmittedFee = isV1_0
     ? { version: "v1.0", feeBps, feeReceiver }
