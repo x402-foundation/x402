@@ -229,7 +229,8 @@ function createMockContext(
       method: options.method || "GET",
       header: vi.fn((name: string) => headers[name.toLowerCase()]),
     },
-    res: undefined as Response | undefined,
+    // Hono's c.res getter always returns a Response, empty until a handler sets one
+    res: new Response(null) as Response | undefined,
     header: vi.fn((key: string, value: string) => {
       responseHeaders.set(key, value);
       context._headers[key] = value;
@@ -237,6 +238,10 @@ function createMockContext(
     status: vi.fn((code: number) => {
       context._status = code;
     }),
+    // Like Hono's c.newResponse: a new Response carrying the headers set so far
+    newResponse: vi.fn(
+      (body: string | null) => new Response(body, { headers: Object.fromEntries(responseHeaders) }),
+    ),
     html: vi.fn((body: string, status?: number) => {
       context._body = body;
       context._isHtml = true;
@@ -853,7 +858,8 @@ describe("paymentMiddleware", () => {
 
     await middleware(context, next);
 
-    expect(context.json).toHaveBeenCalledWith({}, 402);
+    expect(context.res?.status).toBe(402);
+    await expect(context.res?.json()).resolves.toEqual({});
   });
 
   it("retries initialization after a facilitator init failure", async () => {
@@ -1032,10 +1038,10 @@ describe("paymentMiddleware", () => {
 
     await middleware(context, next);
 
-    expect(context.json).toHaveBeenCalledWith(
-      { error: 'Facilitator settle returned invalid data: {"success":true}' },
-      502,
-    );
+    expect(context.res?.status).toBe(502);
+    await expect(context.res?.json()).resolves.toEqual({
+      error: 'Facilitator settle returned invalid data: {"success":true}',
+    });
   });
 
   it("rethrows when the handler throws and nothing settled before the handler", async () => {

@@ -455,6 +455,7 @@ func TestVerifyUptoPermit2_WithEIP2612Extension_Valid_SimSucceeds(t *testing.T) 
 
 func TestSettleUptoPermit2_ZeroSettlement(t *testing.T) {
 	signer := newMockSigner()
+	signer.readContractResult = [4]byte{0x16, 0x26, 0xba, 0x7e} // EIP-1271: signature accepted
 	p := buildValidUptoPayload(testFacilitatorAddr)
 	payload := buildValidPayload(testFacilitatorAddr)
 
@@ -813,6 +814,7 @@ func TestSettleUptoPermit2_VerifyFails_EOAPayer(t *testing.T) {
 func TestSettleUptoPermit2_WithEIP2612_ZeroSettlement(t *testing.T) {
 	// EIP-2612 extension present but settlement is zero — should skip on-chain tx
 	signer := newMockSigner()
+	signer.readContractResult = [4]byte{0x16, 0x26, 0xba, 0x7e} // EIP-1271: signature accepted
 	p := buildValidUptoPayload(testFacilitatorAddr)
 	payload := buildValidPayload(testFacilitatorAddr)
 	payload.Extensions = map[string]interface{}{

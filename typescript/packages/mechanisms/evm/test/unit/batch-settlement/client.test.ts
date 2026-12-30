@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { getAddress } from "viem";
 import { x402HTTPClient } from "@x402/core/client";
+import { x402ResourceServer } from "@x402/core/server";
+import { BatchSettlementEvmScheme as BatchSettlementServer } from "../../../src/batch-settlement/server/scheme";
 import { BatchSettlementEvmScheme } from "../../../src/batch-settlement/client/scheme";
 import {
   type BatchSettlementClientDeps,
@@ -1672,7 +1674,140 @@ describe("processCorrectivePaymentRequired", () => {
     expect(ok).toBe(false);
   });
 
-  it("schemeHooks.onPaymentResponse returns { recovered: true } on a successful corrective", async () => {
+  it.each([
+    ["another network", makeRequirements({ network: "eip155:11155111" })],
+    ["another asset", makeRequirements({ asset: "0x2222222222222222222222222222222222222222" })],
+  ] as const)("recovers the paid channel when %s comes first", async (_, other) => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const client = new BatchSettlementEvmScheme(signer, { storage });
+    const accepted = makeRequirements();
+    const channelConfig = client.buildChannelConfig(accepted);
+    const channelId = computeChannelId(channelConfig);
+    const otherId = computeChannelIdForNetwork(client.buildChannelConfig(other), other.network);
+    const cached = { balance: "7500", chargedCumulativeAmount: "2000" };
+    await storage.set(otherId, cached);
+    await storage.set(channelId, { balance: "10000", chargedCumulativeAmount: "2000" });
+
+    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+    const scheme = new BatchSettlementServer(RECEIVER_ADDRESS);
+    await scheme.getStorage().updateChannel(channelId, () => ({
+      channelId,
+      channelConfig,
+      chargedCumulativeAmount: "3000",
+      signedMaxClaimable: signed.maxClaimableAmount,
+      signature: signed.signature,
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      onchainSyncedAt: Date.now(),
+      lastRequestTimestamp: Date.now(),
+    }));
+    const server = new x402ResourceServer().register(NETWORK, scheme);
+    const paymentPayload = { ...(await client.createPaymentPayload(2, accepted)), accepted };
+    const verification = await server.verifyPayment(paymentPayload, accepted);
+    expect(verification.invalidReason).toBe(Errors.ErrCumulativeAmountMismatch);
+    const exact = makeRequirements({ scheme: "exact", extra: {} });
+    const paymentRequired = await server.createPaymentRequiredResponse(
+      [other, accepted, exact],
+      { url: "https://example.test/data" },
+      verification.invalidReason,
+      undefined,
+      undefined,
+      paymentPayload,
+    );
+    const [first, paid, unrelated] = paymentRequired.accepts;
+    expect(unrelated).toEqual(exact);
+    expect(paid.extra.channelState).toMatchObject({ channelId, chargedCumulativeAmount: "3000" });
+    expect(paid.extra.voucherState).toMatchObject({ signature: signed.signature });
+    if (other.network === NETWORK) {
+      expect(first.extra.channelState).toEqual(paid.extra.channelState);
+      expect(first.extra.voucherState).toEqual(paid.extra.voucherState);
+    } else {
+      expect(first.extra).toEqual(other.extra);
+    }
+
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload,
+      requirements: accepted,
+      paymentRequired,
+    });
+
+    expect(result).toEqual({ recovered: true });
+    expect(readContract).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ args: [channelId] }),
+    );
+    expect(await storage.get(otherId)).toEqual(cached);
+    expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("3000");
+    const retry = await client.createPaymentPayload(2, accepted);
+    expect(retry.payload).toMatchObject({
+      type: "voucher",
+      voucher: { channelId, maxClaimableAmount: "4000" },
+    });
+    const verified = await server.verifyPayment({ ...retry, accepted }, accepted);
+    expect(verified.isValid).toBe(true);
+  });
+
+  it("preserves the cached charge when an older server puts the paid channel state only on another asset", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const client = new BatchSettlementEvmScheme(signer, { storage });
+    const accepted = makeRequirements();
+    const channelId = computeChannelId(client.buildChannelConfig(accepted));
+    const cached = { balance: "10000", chargedCumulativeAmount: "2000" };
+    await storage.set(channelId, cached);
+    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+    const first = makeAccept(
+      { channelId, chargedCumulativeAmount: "3000" },
+      { signedMaxClaimable: signed.maxClaimableAmount, signature: signed.signature },
+    );
+    first.asset = "0x2222222222222222222222222222222222222222";
+
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements: accepted,
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://example.test/data" },
+        error: Errors.ErrCumulativeAmountMismatch,
+        accepts: [first, accepted],
+      },
+    });
+
+    expect(await storage.get(channelId)).toEqual(cached);
+    expect(result).toBeUndefined();
+    expect(readContract).not.toHaveBeenCalled();
+  });
+
+  it("skips recovery when the corrective 402 omits the paid channel", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const client = new BatchSettlementEvmScheme(
+      buildSignerWithRead(PAYER_PRIVATE_KEY, readContract),
+    );
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements: makeRequirements(),
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://example.test/data" },
+        error: Errors.ErrCumulativeAmountMismatch,
+        accepts: [makeRequirements({ payTo: "0x2222222222222222222222222222222222222222" })],
+      },
+    });
+
+    expect(result).toBeUndefined();
+    expect(readContract).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the paid option is the only option", [makeRequirements()]],
+    ["a malformed option comes first", [makeRequirements({ extra: {} }), makeRequirements()]],
+  ] as const)("recovers the paid channel when %s", async (_, accepts) => {
     const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
     const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
     const client = new BatchSettlementEvmScheme(signer);
@@ -1683,9 +1818,10 @@ describe("processCorrectivePaymentRequired", () => {
       paymentRequired: {
         x402Version: 2,
         error: Errors.ErrCumulativeAmountMismatch,
-        accepts: [makeRequirements()],
-      } as unknown as PaymentRequired,
-    } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
+        resource: { url: "https://example.test/data" },
+        accepts: [...accepts],
+      },
+    });
 
     expect(result).toEqual({ recovered: true });
   });
