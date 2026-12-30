@@ -125,7 +125,11 @@ class x402HTTPAdapter(HTTPAdapter):
 
         def _finalize_response(resp: requests.Response) -> requests.Response:
             if not caller_wants_stream:
-                _ = resp.content
+                try:
+                    _ = resp.content
+                except BaseException:
+                    _close_on_error(resp)
+                    raise
             return resp
 
         def _read_capped_body(resp: requests.Response) -> bytes:

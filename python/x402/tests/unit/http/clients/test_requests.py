@@ -183,6 +183,53 @@ class TestX402HTTPAdapter:
             adapter.send(mock_request)
             assert content_reads == 1
 
+    def test_non_402_content_read_error_closes_stream(self) -> None:
+        """A failed body buffer on a non-402 response closes the stream."""
+        raw = _RaisingReadRaw(5)
+        response = _response(200, {}, raw)
+        adapter = x402HTTPAdapter(MockX402ClientSync())
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", return_value=response):
+            with pytest.raises(OSError, match="body read boom"):
+                adapter.send(_adapter_request())
+        assert raw.closed
+
+    def test_hook_non_402_content_read_error_closes_stream(self) -> None:
+        """A failed body buffer on a hook non-402 response closes the stream."""
+        encoded_required = encode_payment_required_header(
+            PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        )
+        hook_raw = _RaisingReadRaw(5)
+        initial_402 = _response(402, {"PAYMENT-REQUIRED": encoded_required}, io.BytesIO(b"{}"))
+        hook_ok = _response(200, {}, hook_raw)
+
+        http_client = x402HTTPClientSync(MockX402ClientSync())
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"Authorization": "Bearer x"})
+        )
+        adapter = x402HTTPAdapter(http_client)
+
+        def mock_send(req, **kwargs):
+            if req.headers.get("Authorization"):
+                return hook_ok
+            return initial_402
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=mock_send):
+            with pytest.raises(PaymentError, match="body read boom"):
+                adapter.send(_adapter_request())
+        assert hook_raw.closed
+
+    def test_non_402_content_read_error_preserved_if_close_raises(self) -> None:
+        """A close error must not replace the original body-read error."""
+        raw = _RaisingReadAndCloseRaw(5)
+        response = _response(200, {}, raw)
+        adapter = x402HTTPAdapter(MockX402ClientSync())
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", return_value=response):
+            with pytest.raises(OSError, match="body read boom"):
+                adapter.send(_adapter_request())
+        assert raw.closed
+
     def test_send_402_triggers_payment_retry(self):
         """Test that 402 response triggers payment creation and retry."""
         mock_client = MockX402ClientSync()
@@ -900,6 +947,20 @@ class _TrackingRaw:
 
 
 class _RaisingCloseRaw(_TrackingRaw):
+    def close(self) -> None:
+        self.closed = True
+        raise RuntimeError("close boom")
+
+
+class _RaisingReadRaw(_TrackingRaw):
+    def read(self, amt: int = -1, decode_content: bool = False) -> bytes:
+        raise OSError("body read boom")
+
+    def stream(self, amt: int = 65536, decode_content: bool = True):
+        raise OSError("body read boom")
+
+
+class _RaisingReadAndCloseRaw(_RaisingReadRaw):
     def close(self) -> None:
         self.closed = True
         raise RuntimeError("close boom")
