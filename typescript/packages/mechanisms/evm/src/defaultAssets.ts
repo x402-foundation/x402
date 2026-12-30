@@ -463,7 +463,6 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
 
 /**
  * ERC-20 address of the native gas token, by CAIP-2 network.
- * `balanceOf` on these tokens uses 6 decimals. The native fee uses 18.
  */
 export const NATIVE_GAS_TOKENS = {
   "eip155:5042": "0x3600000000000000000000000000000000000000",

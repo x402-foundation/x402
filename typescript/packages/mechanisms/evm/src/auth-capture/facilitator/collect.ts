@@ -585,11 +585,11 @@ async function awaitCollectSettlement(
                 functionName,
                 settleAmount,
                 fee,
-                gasTokenBalanceDropAllowance(
+                gasTokenReceiptMovement(
                   network,
                   paymentInfo.token,
-                  receipt.gasUsed,
-                  receipt.effectiveGasPrice,
+                  customBalanceCheck.facilitator,
+                  receipt.logs,
                 ),
               )
             ) {
@@ -1457,32 +1457,76 @@ function isGasTokenNetwork(network: string): network is keyof typeof NATIVE_GAS_
   return Object.prototype.hasOwnProperty.call(NATIVE_GAS_TOKENS, network);
 }
 
+const TRANSFER_EVENT_ABI = [
+  {
+    type: "event",
+    name: "Transfer",
+    inputs: [
+      { name: "from", type: "address", indexed: true },
+      { name: "to", type: "address", indexed: true },
+      { name: "value", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+/** Arc EIP-7708 emitter. Native USDC sends log here; gas fees do not. */
+const ARC_SYSTEM_LOG_EMITTER = "0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE" as const;
+
+type GasTokenReceiptMovement = {
+  tokenNet: bigint;
+  systemOut: bigint;
+};
+
 /**
- * Atomic units the facilitator may lose when the payment token is that network's gas token.
- * The receipt fee is 18-decimal wei and `balanceOf` is 6 decimals, so the allowance is
- * `ceil(gasUsed * effectiveGasPrice / 10^12)`. Any other token, or a receipt missing either
- * gas field, allows no drop.
+ * Payment-token movement of `facilitator` in this receipt.
+ * Gas fees emit no Transfer, so they are absent from both nets.
  *
  * @param network - CAIP-2 network of the payment.
  * @param token - Payment token.
- * @param gasUsed - Gas used by the confirmed transaction.
- * @param effectiveGasPrice - Effective price per gas from the receipt.
- * @returns Maximum facilitator balance drop, in token atomic units.
+ * @param facilitator - Facilitator submitter.
+ * @param logs - Confirmed receipt logs.
+ * @returns Log movement, or undefined when the payment token is not the gas token.
  */
-function gasTokenBalanceDropAllowance(
+function gasTokenReceiptMovement(
   network: string,
   token: `0x${string}`,
-  gasUsed: bigint | undefined,
-  effectiveGasPrice: bigint | undefined,
-): bigint {
-  if (!isGasTokenNetwork(network) || gasUsed === undefined || effectiveGasPrice === undefined) {
-    return 0n;
+  facilitator: `0x${string}`,
+  logs: readonly Log[] | undefined,
+): GasTokenReceiptMovement | undefined {
+  if (!isGasTokenNetwork(network) || !isAddressEqual(token, NATIVE_GAS_TOKENS[network])) {
+    return undefined;
   }
-  if (!isAddressEqual(token, NATIVE_GAS_TOKENS[network])) {
-    return 0n;
+  let tokenNet = 0n;
+  let systemOut = 0n;
+  const parsed = parseEventLogs({
+    abi: TRANSFER_EVENT_ABI,
+    eventName: "Transfer",
+    logs: [...(logs ?? [])],
+  });
+  for (const event of parsed) {
+    const from = event.args.from;
+    const to = event.args.to;
+    const value = event.args.value;
+    if (from === undefined || to === undefined || value === undefined) {
+      continue;
+    }
+    if (isAddressEqual(event.address, token)) {
+      if (isAddressEqual(to, facilitator)) {
+        tokenNet += value;
+      }
+      if (isAddressEqual(from, facilitator)) {
+        tokenNet -= value;
+      }
+      continue;
+    }
+    if (
+      isAddressEqual(event.address, ARC_SYSTEM_LOG_EMITTER) &&
+      isAddressEqual(from, facilitator)
+    ) {
+      systemOut += value;
+    }
   }
-  const weiPerAtomicUnit = 10n ** 12n;
-  return (gasUsed * effectiveGasPrice + weiPerAtomicUnit - 1n) / weiPerAtomicUnit;
+  return { tokenNet, systemOut };
 }
 
 /**
@@ -1494,8 +1538,8 @@ function gasTokenBalanceDropAllowance(
  * @param functionName - Collect operation.
  * @param amount - Settled amount.
  * @param fee - Submitted fee for charge (`feeBps` or `feeAmount` per deployment).
- * @param maxFacilitatorDrop - Atomic units the facilitator may lose beyond its
- *   expected movement.
+ * @param facilitatorLogs - When set, the facilitator address is checked from this
+ *   receipt's Transfer logs instead of the latest-block balance delta.
  * @returns True when every address matches.
  */
 function hasExpectedCollectBalanceChanges(
@@ -1505,7 +1549,7 @@ function hasExpectedCollectBalanceChanges(
   functionName: "authorize" | "charge",
   amount: bigint,
   fee: SubmittedFee,
-  maxFacilitatorDrop = 0n,
+  facilitatorLogs?: GasTokenReceiptMovement,
 ): boolean {
   const feeAmount = functionName === "charge" ? submittedFeeAmount(fee, amount) : 0n;
   const roles: {
@@ -1584,9 +1628,18 @@ function hasExpectedCollectBalanceChanges(
   }
 
   for (const entry of byAddress.values()) {
+    if (entry.facilitator && facilitatorLogs) {
+      if (facilitatorLogs.tokenNet < entry.expected) {
+        return false;
+      }
+      const debit = entry.expected < 0n ? -entry.expected : 0n;
+      if (facilitatorLogs.systemOut > debit * 10n ** 12n) {
+        return false;
+      }
+      continue;
+    }
     const moved = entry.after - entry.before;
-    const lowest = entry.facilitator ? entry.expected - maxFacilitatorDrop : entry.expected;
-    if (moved < lowest) {
+    if (moved < entry.expected) {
       return false;
     }
     if (!entry.facilitator && moved !== entry.expected) {
