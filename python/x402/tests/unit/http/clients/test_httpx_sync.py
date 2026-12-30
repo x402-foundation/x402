@@ -289,6 +289,87 @@ class TestX402SyncTransport:
         assert exc_info.value.__cause__ is not None
         assert client.create_calls == []
 
+    def test_hook_retry_402_pays_v1_body_requirements(self):
+        client = MockX402ClientSync()
+        http_client = x402HTTPClientSync(client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+        v1_body = {
+            "x402Version": 1,
+            "error": "X-PAYMENT header is required",
+            "accepts": [
+                {
+                    "scheme": "exact",
+                    "network": "base-sepolia",
+                    "maxAmountRequired": "2000",
+                    "resource": "https://example.com/paid",
+                    "description": "",
+                    "mimeType": "application/json",
+                    "payTo": "0x1234567890123456789012345678901234567890",
+                    "maxTimeoutSeconds": 300,
+                    "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                }
+            ],
+        }
+        server = Server(
+            payment_required_response(),
+            httpx.Response(402, content=json.dumps(v1_body).encode()),
+            httpx.Response(200),
+        )
+
+        with make_http(http_client, server) as http:
+            response = http.get("https://example.com/paid")
+
+        assert response.status_code == 200
+        assert len(client.create_calls) == 1
+        assert client.create_calls[0].x402_version == 1
+        assert client.create_calls[0].accepts[0].max_amount_required == "2000"
+
+    def test_hook_retry_402_header_wins_over_conflicting_body(self):
+        client = MockX402ClientSync()
+        http_client = x402HTTPClientSync(client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+        updated_requirements = make_payment_requirements()
+        updated_requirements.amount = "2000000"
+        updated = PaymentRequired(x402_version=2, accepts=[updated_requirements])
+        v1_body = {
+            "x402Version": 1,
+            "error": "X-PAYMENT header is required",
+            "accepts": [
+                {
+                    "scheme": "exact",
+                    "network": "base-sepolia",
+                    "maxAmountRequired": "1000",
+                    "resource": "https://example.com/paid",
+                    "description": "",
+                    "mimeType": "application/json",
+                    "payTo": "0x1234567890123456789012345678901234567890",
+                    "maxTimeoutSeconds": 300,
+                    "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                }
+            ],
+        }
+        server = Server(
+            payment_required_response(),
+            httpx.Response(
+                402,
+                headers={"PAYMENT-REQUIRED": encode_payment_required_header(updated)},
+                content=json.dumps(v1_body).encode(),
+            ),
+            httpx.Response(200),
+        )
+
+        with make_http(http_client, server) as http:
+            response = http.get("https://example.com/paid")
+
+        assert response.status_code == 200
+        assert len(client.create_calls) == 1
+        assert client.create_calls[0].x402_version == 2
+        assert client.create_calls[0].accepts[0].amount == "2000000"
+
     def test_recovery_retries_with_fresh_payload(self):
         client = MockRecoveringClientSync()
         settle = SettleResponse(
