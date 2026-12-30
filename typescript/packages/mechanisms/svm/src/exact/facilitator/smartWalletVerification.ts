@@ -558,7 +558,8 @@ export type SmartWalletVerifyResult = VerifyResponse & {
 /**
  * Resolves the wallet whose tokens a transfer spends: the owner of its source
  * token account. The transfer authority differs from it when the owner has
- * delegated the account, e.g. to an allowance program.
+ * delegated the account, e.g. to an allowance program. This is the
+ * owner at verification time, not at transfer time.
  *
  * @param signer - Facilitator signer whose RPC reads the source account
  * @param transfer - Matched transfer
