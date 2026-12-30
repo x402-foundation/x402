@@ -37,6 +37,14 @@ func TestBuildClientTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, v0NoBudget.Message.Instructions, 1, "zero values omit both ComputeBudget instructions")
 
+	v0ZeroPrice, err := BuildClientTransactionWithPriceInstruction(solana.MessageVersionV0, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, 0)
+	require.NoError(t, err)
+	require.Len(t, v0ZeroPrice.Message.Instructions, 3, "SetComputeUnitLimit + SetComputeUnitPrice(0) + memo")
+	priceData := v0ZeroPrice.Message.Instructions[1].Data
+	require.Len(t, priceData, 9)
+	assert.Equal(t, byte(3), priceData[0])
+	assert.Equal(t, make([]byte, 8), []byte(priceData[1:]))
+
 	v1, err := BuildClientTransaction(solana.MessageVersionV1, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, 1)
 	require.NoError(t, err)
 	assert.Equal(t, solana.MessageVersionV1, v1.Message.GetVersion())
@@ -61,6 +69,15 @@ func TestBuildClientTransaction(t *testing.T) {
 
 	_, err = BuildClientTransaction(solana.MessageVersionLegacy, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, 1)
 	require.ErrorContains(t, err, ErrUnsupportedTransactionVersion, "clients never build legacy")
+
+	for _, version := range []solana.MessageVersion{solana.MessageVersionV0, solana.MessageVersionV1} {
+		atCeiling, err := BuildClientTransaction(version, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, MaxComputeUnitPriceMicrolamports)
+		require.NoError(t, err)
+		require.NotNil(t, atCeiling)
+
+		_, err = BuildClientTransaction(version, feePayer, blockhash, []solana.Instruction{memoTestInstruction()}, 20_000, MaxComputeUnitPriceMicrolamports+1)
+		require.ErrorContains(t, err, "computeUnitPriceMicroLamports must be in", "version %d", version)
+	}
 }
 
 func TestPriorityFeeLamports(t *testing.T) {

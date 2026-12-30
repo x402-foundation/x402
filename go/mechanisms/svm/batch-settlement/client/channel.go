@@ -196,6 +196,9 @@ type BuildDepositArgs struct {
 	// TransactionVersion is the open message version; the zero value builds
 	// version 0.
 	TransactionVersion solana.MessageVersion
+	// ComputeUnitPriceMicroLamports is the open compute-unit price; nil uses
+	// the default and 0 omits it.
+	ComputeUnitPriceMicroLamports *uint64
 }
 
 // BuiltDeposit is a signed deposit payload and the tracker that produced it.
@@ -255,21 +258,22 @@ func BuildDepositPayload(ctx context.Context, args BuildDepositArgs) (*BuiltDepo
 	}
 	binding := batchsettlement.EncodeReceiverBindingMemo(args.ReceiverAuthorizer)
 	open, err := paymentchannels.BuildOpenTransaction(paymentchannels.BuildOpenArgs{
-		Payer:              args.Payer.Address(),
-		Payee:              feePayer,
-		Mint:               mint,
-		AuthorizedSigner:   authorizer,
-		FeePayer:           feePayer,
-		TokenProgram:       tokenProgram,
-		Deposit:            args.DepositAmount,
-		Blockhash:          args.Blockhash,
-		OpenSlot:           args.OpenSlot,
-		GracePeriod:        uint32(args.WithdrawDelay),
-		Recipients:         []paymentchannels.Split{{Recipient: args.Receiver, BPS: batchsettlement.FullSplitBPS}},
-		Salt:               args.Salt,
-		Memo:               args.Memo,
-		BindingMemo:        &binding,
-		TransactionVersion: args.TransactionVersion,
+		Payer:                         args.Payer.Address(),
+		Payee:                         feePayer,
+		Mint:                          mint,
+		AuthorizedSigner:              authorizer,
+		FeePayer:                      feePayer,
+		TokenProgram:                  tokenProgram,
+		Deposit:                       args.DepositAmount,
+		Blockhash:                     args.Blockhash,
+		OpenSlot:                      args.OpenSlot,
+		GracePeriod:                   uint32(args.WithdrawDelay),
+		Recipients:                    []paymentchannels.Split{{Recipient: args.Receiver, BPS: batchsettlement.FullSplitBPS}},
+		Salt:                          args.Salt,
+		Memo:                          args.Memo,
+		BindingMemo:                   &binding,
+		TransactionVersion:            args.TransactionVersion,
+		ComputeUnitPriceMicroLamports: args.ComputeUnitPriceMicroLamports,
 	})
 	if err != nil {
 		return nil, err

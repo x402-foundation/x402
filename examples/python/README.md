@@ -30,10 +30,6 @@ uv run python main.py
 ### Facilitator
 - **[facilitator/](./facilitator/)** - Payment facilitator service
 
-## Legacy SDK
-
-- **[legacy/](./legacy/)** - V1 SDK examples (for backward compatibility)
-
 ## Learn More
 
 - [Python SDK](../../python/x402/)

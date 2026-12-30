@@ -1,0 +1,10 @@
+kind: fixed
+body: >-
+  SIWX records successful settlements only for the HTTP request path and
+  ignores the client-supplied resource URL.
+
+  Breaking: Custom integrations must pass an HTTPTransportContext with a
+  nonempty Request.Path to ProcessSettlement or use WithSettleTransport
+  for direct calls. Otherwise SIWX records no access and buyers must pay
+  again on their next request.
+time: 2026-10-18T12:00:00Z

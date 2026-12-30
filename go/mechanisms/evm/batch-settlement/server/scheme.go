@@ -25,6 +25,7 @@ type BatchSettlementRequestContext struct {
 	PendingId              string
 	ChannelSnapshot        *ChannelSession
 	LocalVerify            bool
+	VerifyStartedAt        int64
 	ReservationCommitted   *bool
 	CorrectiveChannelState *batchsettlement.BatchSettlementChannelStateExtra
 	CorrectiveVoucherState *batchsettlement.BatchSettlementVoucherStateExtra
@@ -298,6 +299,9 @@ func (s *BatchSettlementEvmScheme) MergeRequestContext(
 	}
 	if partial.LocalVerify {
 		merged.LocalVerify = true
+	}
+	if partial.VerifyStartedAt != 0 {
+		merged.VerifyStartedAt = partial.VerifyStartedAt
 	}
 	if partial.ReservationCommitted != nil {
 		merged.ReservationCommitted = partial.ReservationCommitted
@@ -1106,8 +1110,6 @@ func bigOrZero(value string) *big.Int {
 	}
 	return new(big.Int)
 }
-
-// Helper functions
 
 func defaultMoneyConversion(amount string, network x402.Network, symbol string) (x402.AssetAmount, error) {
 	assetInfo, tokenAmount, err := evm.ConvertDefaultMoney(amount, string(network), symbol)

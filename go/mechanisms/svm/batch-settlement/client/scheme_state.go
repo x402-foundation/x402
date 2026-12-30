@@ -340,6 +340,15 @@ func (s *BatchSvmScheme) discoverChannel(
 	if err != nil {
 		return nil, err
 	}
+	// A facilitator can sponsor channels for many payees, so only a channel
+	// that pays this route's payTo is reusable.
+	distributionHash, err := paymentchannels.GetChannelDistributionHash([]paymentchannels.Split{{
+		Recipient: requirements.PayTo,
+		BPS:       batchsettlement.FullSplitBPS,
+	}})
+	if err != nil {
+		return nil, err
+	}
 	authorized := s.signer.Address().String()
 	if terms.operator != "" {
 		authorized = terms.operator
@@ -356,7 +365,7 @@ func (s *BatchSvmScheme) discoverChannel(
 		if channel.AuthorizedSigner.String() != authorized || int(channel.GracePeriod) != terms.withdrawDelay {
 			continue
 		}
-		if channel.Salt != salt {
+		if channel.Salt != salt || channel.DistributionHash != distributionHash {
 			continue
 		}
 		usable = append(usable, candidate)

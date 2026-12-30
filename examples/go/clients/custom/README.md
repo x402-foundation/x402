@@ -81,7 +81,7 @@ import (
 evmSigner, _ := evmsigners.NewClientSignerFromPrivateKey(os.Getenv("EVM_PRIVATE_KEY"))
 
 client := x402.Newx402Client().
-    Register("eip155:*", evm.NewExactEvmScheme(evmSigner))
+    Register("eip155:*", evm.NewExactEvmScheme(evmSigner, nil))
 ```
 
 ### 2. Detecting Payment Required

@@ -26,6 +26,7 @@ from catalog import (
     catalog_network_ids,
     mcp_tool_name,
     network_caip2_pattern,
+    network_caip2,
     resolve_routes,
     route_discovery_output,
     server_address_env_key,
@@ -67,15 +68,67 @@ def load_server_config() -> ServerConfig:
     )
 
 
-def configure_resource_server(server: Any, cfg: ServerConfig) -> None:
-    """Register schemes for configured catalog networks + bazaar on a resource server."""
-    from x402.mechanisms.evm.exact import register_exact_evm_server
-    from x402.mechanisms.evm.upto import UptoEvmServerScheme
+def _batch_settlement_voucher_store_mode() -> str:
+    """Custody mode: explicit override, else facilitator for the managed-batch server role."""
+    raw = os.getenv("EVM_BATCH_SETTLEMENT_VOUCHER_STORE_MODE", "").strip().lower()
+    if not raw:
+        role = os.getenv("E2E_BATCH_SERVER_ROLE", "").strip().lower()
+        return "facilitator" if role == "managed-batch" else "self"
+    if raw not in ("self", "facilitator"):
+        print(f'EVM_BATCH_SETTLEMENT_VOUCHER_STORE_MODE must be "self" or "facilitator", got "{raw}"')
+        sys.exit(1)
+    return raw
+
+
+def _batch_settlement_server_scheme(pay_to: str) -> Any:
     from x402.mechanisms.evm.batch_settlement.authorizer_signer import LocalAuthorizerSigner
     from x402.mechanisms.evm.batch_settlement.server import (
         BatchSettlementEvmScheme as BatchSettlementServerScheme,
         BatchSettlementEvmSchemeServerConfig,
     )
+
+    receiver_authorizer_pk = os.getenv("SERVER_EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY", "").strip()
+
+    if _batch_settlement_voucher_store_mode() == "facilitator":
+        if receiver_authorizer_pk:
+            print(
+                "EVM_BATCH_SETTLEMENT_VOUCHER_STORE_MODE=facilitator cannot be combined with "
+                "SERVER_EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY"
+            )
+            sys.exit(1)
+        refund_pk = os.getenv("SERVER_EVM_BATCH_SETTLEMENT_REFUND_AUTHORIZER_PRIVATE_KEY", "").strip()
+        refund_signer = LocalAuthorizerSigner(refund_pk) if refund_pk else None
+        if refund_signer is not None:
+            print(f"Batch-settlement refund authorizer (facilitator-managed): {refund_signer.address}")
+        else:
+            print(
+                "Batch-settlement refund authorizer: facilitator delegatedRefund "
+                "(no local signer, 402 omits refundAuthorizer)"
+            )
+        print("Batch-settlement voucher custody: facilitator-managed (pass-through verify/settle)")
+        return BatchSettlementServerScheme(
+            pay_to,
+            BatchSettlementEvmSchemeServerConfig(
+                voucher_store_mode="facilitator",
+                refund_authorizer_signer=refund_signer,
+                enforce_min_deposit=False,
+            ),
+        )
+
+    return BatchSettlementServerScheme(
+        pay_to,
+        BatchSettlementEvmSchemeServerConfig(
+            receiver_authorizer_signer=(
+                LocalAuthorizerSigner(receiver_authorizer_pk) if receiver_authorizer_pk else None
+            ),
+        ),
+    )
+
+
+def configure_resource_server(server: Any, cfg: ServerConfig) -> None:
+    """Register schemes for configured catalog networks + bazaar on a resource server."""
+    from x402.mechanisms.evm.exact import register_exact_evm_server
+    from x402.mechanisms.evm.upto import UptoEvmServerScheme
     from x402.mechanisms.svm.exact import register_exact_svm_server
     from x402.mechanisms.tvm.exact import ExactTvmServerScheme
     from x402.extensions.bazaar import bazaar_resource_server_extension
@@ -84,25 +137,24 @@ def configure_resource_server(server: Any, cfg: ServerConfig) -> None:
         evm_pattern = network_caip2_pattern("evm")
         register_exact_evm_server(server, evm_pattern)
         server.register(evm_pattern, UptoEvmServerScheme())
-        receiver_authorizer_pk = os.environ.get("SERVER_EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY")
-        batch_settlement_authorizer_signer = (
-            LocalAuthorizerSigner(receiver_authorizer_pk) if receiver_authorizer_pk else None
-        )
-        server.register(
-            evm_pattern,
-            BatchSettlementServerScheme(
-                cfg.payee("evm"),
-                BatchSettlementEvmSchemeServerConfig(
-                    receiver_authorizer_signer=batch_settlement_authorizer_signer,
-                ),
-            ),
-        )
+        server.register(evm_pattern, _batch_settlement_server_scheme(cfg.payee("evm")))
 
     if cfg.payee("svm"):
         register_exact_svm_server(server, network_caip2_pattern("svm"))
 
     if cfg.payee("tvm"):
         server.register(network_caip2_pattern("tvm"), ExactTvmServerScheme())
+
+    if cfg.payee("cardano"):
+        from x402.mechanisms.cardano import MasumiIssuerConfig, to_masumi_seller_signer
+        from x402.mechanisms.cardano.exact import ExactCardanoServerScheme
+
+        mnemonic = os.getenv("SERVER_CARDANO_SELLER_MNEMONIC")
+        masumi = (
+            MasumiIssuerConfig(to_masumi_seller_signer(mnemonic, network_caip2("cardano")))
+            if mnemonic else None
+        )
+        server.register(network_caip2_pattern("cardano"), ExactCardanoServerScheme(masumi=masumi))
 
     server.register_extension(bazaar_resource_server_extension)
 
@@ -143,6 +195,8 @@ def build_resolved_route_config(route: ResolvedRoute, transport: str = "http") -
         "network": route.network,
         "price": route.price,
     }
+    if route.max_timeout_seconds is not None:
+        accepts["maxTimeoutSeconds"] = route.max_timeout_seconds
     if route.extra:
         accepts["extra"] = route.extra
 

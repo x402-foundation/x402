@@ -294,7 +294,10 @@ describe("createPaymentWrapper", () => {
     it("should echo before-handler settlement when tool returns error under upfront", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
       // verify is skipped for upfront; settle runs before handler
-      mockResourceServer.settlePayment.mockResolvedValue(mockSettleResponse);
+      mockResourceServer.settlePayment.mockResolvedValue({
+        ...mockSettleResponse,
+        extensionResponses: { bazaar: { status: "success" } },
+      });
 
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
@@ -660,7 +663,10 @@ describe("createPaymentWrapper", () => {
 
     it("should echo before-handler settlement when tool handler throws under upfront", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
-      mockResourceServer.settlePayment.mockResolvedValue(mockSettleResponse);
+      mockResourceServer.settlePayment.mockResolvedValue({
+        ...mockSettleResponse,
+        extensionResponses: { bazaar: { status: "success" } },
+      });
 
       const paid = createPaymentWrapper(
         mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
@@ -679,7 +685,9 @@ describe("createPaymentWrapper", () => {
 
       expect(result.isError).toBe(true);
       expect(result.content).toEqual([{ type: "text", text: "Internal Server Error" }]);
-      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(mockSettleResponse);
+      const receipt = result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY];
+      expect(receipt).toEqual(mockSettleResponse);
+      expect(receipt).not.toHaveProperty("extensionResponses");
       expect(mockResourceServer.settlePayment).toHaveBeenCalledTimes(1);
       const dispatcher = mockResourceServer.createPaymentCancellationDispatcher.mock.results[0]
         .value as { cancel: ReturnType<typeof vi.fn> };
@@ -773,6 +781,29 @@ describe("createPaymentWrapper", () => {
       expect(mockResourceServer.settlePayment).not.toHaveBeenCalled();
       expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
     });
+
+    it.each(["authorization", "upfront"])(
+      "keeps extension responses available to hooks but out of %s receipts",
+      async flow => {
+        mockResourceServer.getPaymentFlow.mockReturnValue(flow);
+        const receipt = { ...mockSettleResponse, extensions: { example: { id: "123" } } };
+        const extensionResponses = { bazaar: { status: "success" } };
+        mockResourceServer.settlePayment.mockResolvedValue({ ...receipt, extensionResponses });
+        const settlementHook = vi.fn();
+        const paid = createPaymentWrapper(
+          mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+          { accepts: [mockPaymentRequirements], hooks: { onAfterSettlement: settlementHook } },
+        );
+        const handler = paid(async () => ({ content: [{ type: "text", text: "success" }] }));
+
+        const result = await handler({}, { _meta: { "x402/payment": mockPaymentPayload } });
+
+        expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual(receipt);
+        expect(settlementHook).toHaveBeenCalledWith(
+          expect.objectContaining({ settlement: { ...receipt, extensionResponses } }),
+        );
+      },
+    );
 
     it("should call onAfterSettlement after a successful upfront payment", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
@@ -1397,6 +1428,7 @@ describe("createPaymentWrapper", () => {
           amount: "1000",
           network: "x402:cash",
           payer: "test-payer",
+          extensionResponses: { bazaar: { status: "success" } },
         }),
         getSupported: async () => ({
           kinds: [{ x402Version: 2, scheme: "cash", network: "x402:cash" }],
@@ -1442,11 +1474,13 @@ describe("createPaymentWrapper", () => {
       const result = await wrappedHandler({}, { _meta: { [MCP_PAYMENT_META_KEY]: payload } });
 
       expect(result.isError).toBe(true);
-      expect(result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toMatchObject({
+      const receipt = result._meta?.[MCP_PAYMENT_RESPONSE_META_KEY];
+      expect(receipt).toMatchObject({
         success: false,
         transaction: "0xdeposit",
         errorReason: "voucher_store_unavailable",
       });
+      expect(receipt).not.toHaveProperty("extensionResponses");
     });
 
     it("attaches the receipt when the server and abort come from another bundled copy of core", async () => {

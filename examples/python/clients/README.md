@@ -68,5 +68,4 @@ register_exact_evm_client(client, EthAccountSigner(account))
 ## Learn More
 
 - [x402 Python SDK](../../../python/x402/)
-- [Legacy examples](../legacy/clients/) - Examples using the legacy API
 - [x402 Protocol](https://x402.org)

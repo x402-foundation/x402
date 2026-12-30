@@ -3,6 +3,9 @@ contact_links:
   - name: My service is not indexed in the Bazaar catalog
     url: https://docs.x402.org/extensions/bazaar#troubleshooting-catalog-visibility
     about: Catalog indexing is handled by your facilitator, an external service provider. Read the troubleshooting guide and contact your facilitator operator directly — please do not open an issue here.
+  - name: List a third-party tool or facilitator
+    url: https://github.com/x402-foundation/community-tools/issues/new/choose
+    about: Listings are requested in the community-tools repository. Please do not open an issue or a pull request here.
   - name: Questions & community
     url: http://slack.x402.org/
     about: Ask questions, discuss ideas, or share what you're building on x402.

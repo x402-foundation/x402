@@ -5,6 +5,7 @@ export {
   queryByScan,
   queryChannels,
   querySettleTargets,
+  raiseWithdrawRequestedAt,
   settleQueryByScan,
   rethrowLockImplementationError,
   sortChannels,
@@ -30,3 +31,5 @@ export type {
   RedisScanOptions,
   RedisSetOptions,
 } from "./redisStorage";
+export { DelegatedAuthIdentityConflictError, InMemoryDelegatedAuthStore } from "./delegatedAuth";
+export type { DelegatedAuthBinding, DelegatedAuthStore } from "./delegatedAuth";

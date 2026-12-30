@@ -2,7 +2,7 @@
 
 Express server that protects a resource with the **auth-capture** EVM scheme (v1.1). Three entry scripts demonstrate the main operator and capture-mode combinations.
 
-See the [v1.1 proposed specification](../../../../specs/proposed/scheme_auth_capture_evm.md) and the [scheme README](../../../../typescript/packages/mechanisms/evm/src/auth-capture/README.md).
+See the [auth-capture EVM specification](../../../../specs/schemes/auth-capture/scheme_auth_capture_evm.md) and the [scheme README](../../../../typescript/packages/mechanisms/evm/src/auth-capture/README.md).
 
 ## Flows
 

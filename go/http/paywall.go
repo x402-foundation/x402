@@ -24,6 +24,7 @@ type PaywallNetworkHandler interface {
 	Supports(requirement types.PaymentRequirements) bool
 
 	// GenerateHTML generates the paywall HTML for the given requirement.
+	// PaywallBuilder puts that requirement in Accepts[0], then the other options in their original order.
 	GenerateHTML(requirement types.PaymentRequirements, paymentRequired types.PaymentRequired, config *PaywallConfig) string
 }
 
@@ -106,11 +107,19 @@ func (p *compositePaywallProvider) GenerateHTML(paymentRequired types.PaymentReq
 		effectiveConfig = p.config
 	}
 
-	for _, req := range paymentRequired.Accepts {
+	for i, req := range paymentRequired.Accepts {
 		for _, handler := range p.handlers {
-			if handler.Supports(req) {
-				return handler.GenerateHTML(req, paymentRequired, effectiveConfig)
+			if !handler.Supports(req) {
+				continue
 			}
+			// The built-in paywall templates render Accepts[0], so put this requirement first.
+			if i > 0 {
+				accepts := make([]types.PaymentRequirements, 0, len(paymentRequired.Accepts))
+				accepts = append(accepts, req)
+				accepts = append(accepts, paymentRequired.Accepts[:i]...)
+				paymentRequired.Accepts = append(accepts, paymentRequired.Accepts[i+1:]...)
+			}
+			return handler.GenerateHTML(req, paymentRequired, effectiveConfig)
 		}
 	}
 

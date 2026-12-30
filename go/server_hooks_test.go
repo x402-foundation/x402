@@ -217,6 +217,56 @@ func TestAfterVerifyHook(t *testing.T) {
 	}
 }
 
+func TestAfterVerifyHook_ThrowIsIsolated(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	laterCalled := false
+	cancelCalled := false
+	server := Newx402ResourceServer()
+	registerExactEvmScheme(server)
+	server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+		return nil, errors.New("after fail")
+	})
+	server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+		laterCalled = true
+		return nil, nil
+	})
+	server.OnVerifiedPaymentCanceled(func(ctx VerifiedPaymentCanceledContext) error {
+		cancelCalled = true
+		return nil
+	})
+	server.facilitatorClients[Network("eip155:8453")] = map[string]FacilitatorClient{
+		"exact": &mockFacilitatorClient{
+			verify: func(ctx context.Context, payload []byte, reqs []byte) (*VerifyResponse, error) {
+				return &VerifyResponse{IsValid: true, Payer: "0xpayer"}, nil
+			},
+		},
+	}
+
+	result, err := server.VerifyPayment(
+		context.Background(),
+		types.PaymentPayload{X402Version: 2, Payload: map[string]interface{}{}},
+		types.PaymentRequirements{Scheme: "exact", Network: "eip155:8453"},
+	)
+	if err != nil {
+		t.Fatalf("verify error = %v", err)
+	}
+	if result == nil || !result.IsValid {
+		t.Fatalf("result = %+v", result)
+	}
+	if !laterCalled {
+		t.Fatal("later afterVerify hook should run")
+	}
+	if cancelCalled {
+		t.Fatal("afterVerify hook error canceled the payment")
+	}
+	if !strings.Contains(logs.String(), "[x402] Resource server afterVerify hook threw (manual afterVerify hook #0): after fail") {
+		t.Fatalf("log = %q", logs.String())
+	}
+}
+
 // Test OnVerifyFailure hook - recovery
 func TestOnVerifyFailureHook_Recover(t *testing.T) {
 	server := Newx402ResourceServer()
@@ -873,6 +923,51 @@ func TestAfterSettleHook(t *testing.T) {
 	// Check hook captured the transaction hash
 	if capturedTxHash != "0xabc123" {
 		t.Errorf("Expected hook to capture tx hash '0xabc123', got '%s'", capturedTxHash)
+	}
+}
+
+type settleParentKey struct{}
+
+func TestWithSettleTransportReachesAfterSettleHook(t *testing.T) {
+	server := Newx402ResourceServer()
+	transport := &struct{ Path string }{Path: "/weather"}
+	var seen interface{}
+	var parent interface{}
+	server.OnAfterSettle(func(ctx SettleResultContext) error {
+		seen = ctx.TransportContext
+		if ctx.Ctx != nil {
+			parent = ctx.Ctx.Value(settleParentKey{})
+		}
+		return nil
+	})
+	server.facilitatorClients[Network("eip155:8453")] = map[string]FacilitatorClient{
+		"exact": &mockFacilitatorClient{
+			settle: func(ctx context.Context, payload []byte, reqs []byte) (*SettleResponse, error) {
+				return &SettleResponse{
+					Success:     true,
+					Transaction: "0xabc123",
+					Network:     "eip155:8453",
+					Payer:       "0xpayer",
+				}, nil
+			},
+		},
+	}
+
+	ctx := WithSettleTransport(context.WithValue(context.Background(), settleParentKey{}, "kept"), transport)
+	_, err := server.SettlePayment(
+		ctx,
+		types.PaymentPayload{X402Version: 2, Payload: map[string]interface{}{}},
+		types.PaymentRequirements{Scheme: "exact", Network: "eip155:8453"},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("SettlePayment() error = %v", err)
+	}
+	if seen != transport {
+		t.Fatalf("TransportContext = %#v, want the HTTP transport", seen)
+	}
+	if parent != "kept" {
+		t.Fatalf("parent context value = %#v, want kept", parent)
 	}
 }
 

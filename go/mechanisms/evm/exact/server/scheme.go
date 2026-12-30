@@ -88,7 +88,8 @@ func (s *ExactEvmScheme) RegisterMoneyParser(parser x402.MoneyParser) *ExactEvmS
 }
 
 // ParsePrice parses a price string and converts it to an asset amount (V2)
-// If price is already an AssetAmount, returns it directly.
+// If price is already an AssetAmount, an atomic amount must be a uint256 decimal string.
+// A dotted amount is left unchanged.
 // If price is Money (string | number), parses to decimal and tries custom parsers.
 // Falls back to default conversion if all custom parsers return nil.
 //
@@ -101,7 +102,7 @@ func (s *ExactEvmScheme) RegisterMoneyParser(parser x402.MoneyParser) *ExactEvmS
 //
 //	AssetAmount with amount, asset, and optional extra fields
 func (s *ExactEvmScheme) ParsePrice(price x402.Price, network x402.Network) (x402.AssetAmount, error) {
-	// If already an AssetAmount (map with "amount" and "asset"), return it directly
+	// If already an AssetAmount (map with "amount" and "asset"), validate an atomic amount and return it
 	if priceMap, ok := price.(map[string]interface{}); ok {
 		if amountVal, hasAmount := priceMap["amount"]; hasAmount {
 			amountStr, ok := amountVal.(string)
@@ -127,11 +128,15 @@ func (s *ExactEvmScheme) ParsePrice(price x402.Price, network x402.Network) (x40
 				}
 			}
 
-			return x402.AssetAmount{
+			parsed := x402.AssetAmount{
 				Amount: amountStr,
 				Asset:  asset,
 				Extra:  extra,
-			}, nil
+			}
+			if err := uint256AmountErrorUnlessDecimal(parsed.Amount); err != nil {
+				return x402.AssetAmount{}, err
+			}
+			return parsed, nil
 		}
 	}
 
@@ -149,14 +154,37 @@ func (s *ExactEvmScheme) ParsePrice(price x402.Price, network x402.Network) (x40
 			continue
 		}
 		if result != nil {
-			// Parser handled the conversion
+			if err := uint256AmountErrorUnlessDecimal(result.Amount); err != nil {
+				return x402.AssetAmount{}, err
+			}
 			return *result, nil
 		}
 		// Parser returned nil, try next one
 	}
 
 	// All custom parsers returned nil, use default conversion
-	return s.defaultMoneyConversion(decimalAmount, network, symbol)
+	parsed, err := s.defaultMoneyConversion(decimalAmount, network, symbol)
+	if err != nil {
+		return x402.AssetAmount{}, err
+	}
+	if err := uint256AmountErrorUnlessDecimal(parsed.Amount); err != nil {
+		return x402.AssetAmount{}, err
+	}
+	return parsed, nil
+}
+
+func uint256AmountErrorUnlessDecimal(amount string) error {
+	if strings.Contains(amount, ".") {
+		return nil
+	}
+	return uint256AmountError(amount)
+}
+
+func uint256AmountError(amount string) error {
+	if _, ok := evm.ParseUint256String(amount); ok {
+		return nil
+	}
+	return fmt.Errorf("%s: amount must be a uint256 decimal string, got %q", ErrAmountNotUint256, amount)
 }
 
 // defaultMoneyConversion converts a decimal amount to an AssetAmount using the default token.
@@ -192,27 +220,23 @@ func (s *ExactEvmScheme) EnhancePaymentRequirements(
 ) (types.PaymentRequirements, error) {
 	networkStr := string(requirements.Network)
 
-	// Get asset info - if no asset specified, GetAssetInfo will try to use the default
-	var assetInfo *evm.AssetInfo
-	var err error
-	if requirements.Asset != "" {
-		assetInfo, err = evm.GetAssetInfo(networkStr, requirements.Asset)
-		if err != nil {
-			return requirements, err
-		}
-	} else {
-		// Try to get default asset for this network
-		assetInfo, err = evm.GetAssetInfo(networkStr, "")
+	if requirements.Asset == "" {
+		assetInfo, err := evm.GetAssetInfo(networkStr, "")
 		if err != nil {
 			return requirements, fmt.Errorf(ErrNoAssetSpecified+": %w", err)
 		}
 		requirements.Asset = assetInfo.Address
 	}
 
+	// Decimals and EIP-712 domain are only known for default assets; other tokens are left as configured.
+	defaultAsset := evm.FindDefaultAsset(requirements.Asset, networkStr)
+
 	// Ensure amount is in the correct format (smallest unit)
 	if requirements.Amount != "" && strings.Contains(requirements.Amount, ".") {
-		// Convert decimal to smallest unit
-		amount, err := evm.ParseAmount(requirements.Amount, assetInfo.Decimals)
+		if defaultAsset == nil {
+			return requirements, fmt.Errorf("%s: token %s is not a registered asset for network %s; provide amount in atomic units", ErrFailedToParseAmount, requirements.Asset, networkStr)
+		}
+		amount, err := evm.ParseAmount(requirements.Amount, defaultAsset.Decimals)
 		if err != nil {
 			return requirements, fmt.Errorf(ErrFailedToParseAmount+": %w", err)
 		}
@@ -225,13 +249,12 @@ func (s *ExactEvmScheme) EnhancePaymentRequirements(
 	}
 
 	// EIP-3009 tokens always need name/version; permit2 tokens only if they support EIP-2612
-	includeEip712Domain := assetInfo.AssetTransferMethod == "" || assetInfo.SupportsEip2612
-	if includeEip712Domain {
+	if defaultAsset != nil && (defaultAsset.AssetTransferMethod == "" || defaultAsset.SupportsEip2612) {
 		if _, ok := requirements.Extra["name"]; !ok {
-			requirements.Extra["name"] = assetInfo.Name
+			requirements.Extra["name"] = defaultAsset.Name
 		}
 		if _, ok := requirements.Extra["version"]; !ok {
-			requirements.Extra["version"] = assetInfo.Version
+			requirements.Extra["version"] = defaultAsset.Version
 		}
 	}
 
@@ -244,5 +267,5 @@ func (s *ExactEvmScheme) EnhancePaymentRequirements(
 		}
 	}
 
-	return requirements, nil
+	return requirements, uint256AmountError(requirements.Amount)
 }

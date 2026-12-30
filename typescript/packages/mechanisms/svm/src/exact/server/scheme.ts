@@ -7,9 +7,18 @@ import type {
   SchemeNetworkServer,
   MoneyParser,
 } from "@x402/core/types";
+import { resolvePercentAmount } from "@x402/core/server";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
 import { createRpcClient } from "../../utils";
+import {
+  assertWithinCapabilities,
+  CANONICAL_AMOUNT,
+  type ExactSvmSplitConfig,
+  getSplitCapabilities,
+  parsePaymentLegs,
+  usesSplitTerms,
+} from "../splits";
 
 /** Options for the server-side {@link ExactSvmScheme}. */
 export interface ExactSvmServerOptions {
@@ -141,6 +150,22 @@ export class ExactSvmScheme implements SchemeNetworkServer {
       extra.transactionVersions = Array.isArray(versions) ? [...versions] : versions;
     }
 
+    const splits = paymentRequirements.extra?.splits;
+    if (Array.isArray(splits)) {
+      extra.splits = await this.resolveSplitAmounts(splits, paymentRequirements);
+    }
+
+    // A server MUST NOT issue splits the selected facilitator does not
+    // advertise (§5.5), so a misconfigured route fails here rather than as a
+    // verify rejection after the client has signed.
+    const resolvedRequirements = { ...paymentRequirements, extra };
+    if (usesSplitTerms(resolvedRequirements)) {
+      assertWithinCapabilities(
+        parsePaymentLegs(resolvedRequirements),
+        getSplitCapabilities(supportedKind.extra),
+      );
+    }
+
     // When an RPC is configured, embed a fresh blockhash in the challenge so
     // the client can build its transaction without its own RPC round-trip and
     // against the same RPC that will settle it. The client reads it via
@@ -158,6 +183,54 @@ export class ExactSvmScheme implements SchemeNetworkServer {
     }
 
     return { ...paymentRequirements, extra };
+  }
+
+  /**
+   * Resolves each split amount to base units. Malformed entries pass through
+   * for `parsePaymentLegs` to reject.
+   *
+   * @param splits - The route's configured splits
+   * @param requirements - Requirements whose `amount` is the total the splits carve from
+   * @returns The splits with base-unit amounts
+   */
+  private resolveSplitAmounts(
+    splits: Array<Partial<ExactSvmSplitConfig> | null>,
+    requirements: PaymentRequirements,
+  ): Promise<unknown[]> {
+    return Promise.all(
+      splits.map(async split => {
+        if (split?.amount === undefined) return split;
+        return { ...split, amount: await this.resolveSplitAmount(split.amount, requirements) };
+      }),
+    );
+  }
+
+  /**
+   * Resolves one split amount to base units. A price must be in the requirements' asset.
+   *
+   * @param amount - Configured split amount
+   * @param requirements - Requirements carrying the total amount, asset and network
+   * @returns The amount in base units
+   */
+  private async resolveSplitAmount(
+    amount: ExactSvmSplitConfig["amount"],
+    requirements: PaymentRequirements,
+  ): Promise<string> {
+    if (typeof amount === "string" && CANONICAL_AMOUNT.test(amount)) return amount;
+
+    const percentAmount =
+      typeof amount === "string"
+        ? resolvePercentAmount(amount, BigInt(requirements.amount))
+        : undefined;
+    if (percentAmount !== undefined) return percentAmount.toString();
+
+    const parsed = await this.parsePrice(amount, requirements.network);
+    if (parsed.asset !== requirements.asset) {
+      throw new Error(
+        `Split amount asset ${parsed.asset} does not match the payment asset ${requirements.asset}`,
+      );
+    }
+    return parsed.amount;
   }
 
   /**

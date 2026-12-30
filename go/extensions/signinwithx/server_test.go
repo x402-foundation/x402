@@ -405,6 +405,9 @@ func TestAfterSettleHookRecordsPayment(t *testing.T) {
 		SettleContext: x402.SettleContext{
 			Ctx:     ctx,
 			Payload: payload,
+			TransportContext: x402http.HTTPTransportContext{
+				Request: &x402http.HTTPRequestContext{Path: "/weather"},
+			},
 		},
 		Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
 	})
@@ -421,21 +424,107 @@ func TestAfterSettleHookRecordsPayment(t *testing.T) {
 	}
 }
 
+func TestAfterSettleHookPrefersServerPath(t *testing.T) {
+	ctx := context.Background()
+	storage := NewInMemoryStorage()
+	ext := MustCreateResourceServerExtension(testServerOptions(storage))
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Resource:    &types.ResourceInfo{URL: "https://api.example.com/joke"},
+	}
+
+	err := ext.ResourceServerExtensionHooks().OnAfterSettle(x402.SettleResultContext{
+		SettleContext: x402.SettleContext{
+			Ctx:     ctx,
+			Payload: payload,
+			TransportContext: &x402http.HTTPTransportContext{
+				Request: &x402http.HTTPRequestContext{Path: "/weather"},
+			},
+		},
+		Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
+	})
+	if err != nil {
+		t.Fatalf("OnAfterSettle() error = %v", err)
+	}
+
+	paid, err := storage.HasPaid(ctx, "/weather", "0xabc0000000000000000000000000000000000000")
+	if err != nil {
+		t.Fatalf("HasPaid(weather) error = %v", err)
+	}
+	if !paid {
+		t.Fatal("server path was not recorded")
+	}
+	paid, err = storage.HasPaid(ctx, "/joke", "0xabc0000000000000000000000000000000000000")
+	if err != nil {
+		t.Fatalf("HasPaid(joke) error = %v", err)
+	}
+	if paid {
+		t.Fatal("client resource URL was recorded")
+	}
+}
+
+func TestAfterSettleHookSkipsWithoutHTTPPath(t *testing.T) {
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Resource:    &types.ResourceInfo{URL: "https://api.example.com/joke"},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		transport any
+	}{
+		{"no transport", nil},
+		{"non-HTTP", struct{ ToolName string }{ToolName: "search"}},
+		{"missing request", &x402http.HTTPTransportContext{}},
+		{"empty path", &x402http.HTTPTransportContext{Request: &x402http.HTTPRequestContext{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := NewInMemoryStorage()
+			opts := testServerOptions(storage)
+			opts.OnEvent = func(e HookEvent) { t.Errorf("unexpected event: %v", e) }
+			ext := MustCreateResourceServerExtension(opts)
+			err := ext.ResourceServerExtensionHooks().OnAfterSettle(x402.SettleResultContext{
+				SettleContext: x402.SettleContext{
+					Ctx:              context.Background(),
+					Payload:          payload,
+					PayloadBytes:     raw,
+					TransportContext: tc.transport,
+				},
+				Result: &x402.SettleResponse{Success: true, Payer: "0xabc0000000000000000000000000000000000000"},
+			})
+			if err != nil {
+				t.Fatalf("OnAfterSettle() error = %v", err)
+			}
+			if len(storage.paid) != 0 {
+				t.Fatalf("unexpected payments: %v", storage.paid)
+			}
+		})
+	}
+}
+
 func TestAfterSettleHookIgnoresUnsuccessfulOrMissingPayer(t *testing.T) {
 	ctx := context.Background()
 	storage := NewInMemoryStorage()
 	ext := MustCreateResourceServerExtension(testServerOptions(storage))
 	hook := ext.ResourceServerExtensionHooks().OnAfterSettle
-	payload := types.PaymentPayload{X402Version: 2, Resource: &types.ResourceInfo{URL: "https://api.example.com/weather"}}
+	settle := x402.SettleContext{
+		Ctx: ctx,
+		TransportContext: &x402http.HTTPTransportContext{
+			Request: &x402http.HTTPRequestContext{Path: "/weather"},
+		},
+	}
 
 	if err := hook(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{Ctx: ctx, Payload: payload},
+		SettleContext: settle,
 		Result:        &x402.SettleResponse{Success: false, Payer: "0xabc0000000000000000000000000000000000000"},
 	}); err != nil {
 		t.Fatalf("unsuccessful settle hook error = %v", err)
 	}
 	if err := hook(x402.SettleResultContext{
-		SettleContext: x402.SettleContext{Ctx: ctx, Payload: payload},
+		SettleContext: settle,
 		Result:        &x402.SettleResponse{Success: true},
 	}); err != nil {
 		t.Fatalf("missing payer settle hook error = %v", err)
