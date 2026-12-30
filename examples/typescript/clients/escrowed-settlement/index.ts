@@ -45,8 +45,46 @@ function sameAddress(a: unknown, b: unknown): boolean {
   );
 }
 
-// Every advertised condition must be present on the agreement at at least
-// the advertised strength; missing condition data aborts.
+// Every advertised condition must be present on the agreement with every
+// advertised field matching exactly — e.g. a panel threshold, an arbiter
+// address, or a proof verifierId/inputCommitment. Matching on type alone
+// would accept a weaker condition set (panel 1-of-n for advertised 2-of-n,
+// a different arbiter). The only at-least comparison is windowSeconds,
+// where a longer dispute/veto window is unambiguously stronger. A field
+// the agreement read does not return is a mismatch (fail-closed), never a
+// skipped check: if a provider cannot surface a field (e.g. a threshold
+// that only exists in calldata), decode it or refuse to fund.
+function conditionFieldMatches(key: string, want: any, got: any): boolean {
+  if (got === undefined) return false;
+  if (key === "windowSeconds") {
+    const window = Number(got ?? NaN);
+    return Number.isFinite(window) && window >= Number(want);
+  }
+  if (typeof want === "string" && typeof got === "string") {
+    // Addresses and hashes compare case-insensitively; other strings exact.
+    return /^0x[0-9a-fA-F]+$/.test(want)
+      ? want.toLowerCase() === got.toLowerCase()
+      : want === got;
+  }
+  if (Array.isArray(want)) {
+    return (
+      Array.isArray(got) &&
+      want.length === got.length &&
+      want.every((item, i) => conditionFieldMatches(key, item, got[i]))
+    );
+  }
+  if (want && typeof want === "object") {
+    return (
+      got !== null &&
+      typeof got === "object" &&
+      Object.entries(want).every(([k, v]) =>
+        conditionFieldMatches(k, v, got[k]),
+      )
+    );
+  }
+  return want === got;
+}
+
 function conditionsMatch(advertised: any, agreement: any): boolean {
   if (!Array.isArray(advertised) || advertised.length === 0) return true;
   const actual = agreement.conditions ?? agreement.condition;
@@ -55,9 +93,14 @@ function conditionsMatch(advertised: any, agreement: any): boolean {
   return advertised.every((want: any) =>
     list.some((got: any) => {
       if (!got || got.type !== want.type) return false;
-      if (want.windowSeconds === undefined) return true;
-      const window = Number(got.windowSeconds ?? got.vetoWindowSeconds ?? NaN);
-      return Number.isFinite(window) && window >= want.windowSeconds;
+      return Object.entries(want).every(([key, value]) => {
+        if (key === "type") return true;
+        const actualValue =
+          key === "windowSeconds"
+            ? (got.windowSeconds ?? got.vetoWindowSeconds)
+            : got[key];
+        return conditionFieldMatches(key, value, actualValue);
+      });
     }),
   );
 }

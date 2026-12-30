@@ -238,7 +238,14 @@ channel), that:
 4. Its conditions and `expiresAt` match what was advertised — in
    particular, the client must not be able to substitute an agreement with
    a weaker condition set (e.g. instant self-release) or a shorter dispute
-   window than advertised.
+   window than advertised. Every advertised condition field MUST be present
+   on the agreement and match exactly (e.g. a panel `threshold`, an arbiter
+   address, a proof condition's `verifierId`/`inputCommitment`); matching
+   on condition `type` alone is not sufficient. An at-least comparison is
+   only permitted where this spec defines what "stronger" means (a dispute
+   or veto window no shorter than advertised). If a field cannot be read
+   back from the provider or the chain, verification MUST fail closed
+   rather than skip that field.
 5. The echoed `nonce` is one the server issued for this purchase and has
    not accepted before, and the agreement has not already been consumed.
    One funded agreement pays for one delivery: after the first delivery,

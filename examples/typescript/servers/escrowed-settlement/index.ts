@@ -41,10 +41,9 @@ const OFFER = {
   amount: "5000000", // 5 USDC, smallest unit
   payTo: process.env.PAY_TO ?? "0x1111111111111111111111111111111111111111",
   escrowContract: "0x09B8a527bb6a9f1bee5f5334acd849011e9067bF",
-  conditions: [{ type: "optimistic", windowSeconds: 86400 }] as Array<{
-    type: string;
-    windowSeconds?: number;
-  }>,
+  conditions: [{ type: "optimistic", windowSeconds: 86400 }] as Array<
+    Record<string, any>
+  >,
   // Set AGREEMENT_EXPIRES_AT (unix seconds) to advertise + enforce expiry.
   expiresAt: process.env.AGREEMENT_EXPIRES_AT
     ? Number(process.env.AGREEMENT_EXPIRES_AT)
@@ -154,8 +153,45 @@ function sameAddress(a: unknown, b: string): boolean {
   return typeof a === "string" && a.toLowerCase() === b.toLowerCase();
 }
 
-// Advertised conditions must be present on the agreement with at least the
-// advertised strength (e.g. veto window no shorter than advertised).
+// Advertised conditions must be present on the agreement with every
+// advertised field matching exactly — e.g. a panel threshold, an arbiter
+// address, or a proof verifierId/inputCommitment. Matching on type alone
+// would accept a weaker condition set (panel 1-of-n for advertised 2-of-n,
+// a different arbiter). The only at-least comparison is windowSeconds,
+// where a longer dispute/veto window is unambiguously stronger. A field
+// the agreement read does not return is a mismatch (fail-closed), never a
+// skipped check. Mirrors the client helper.
+function conditionFieldMatches(key: string, want: any, got: any): boolean {
+  if (got === undefined) return false;
+  if (key === "windowSeconds") {
+    const window = Number(got ?? NaN);
+    return Number.isFinite(window) && window >= Number(want);
+  }
+  if (typeof want === "string" && typeof got === "string") {
+    // Addresses and hashes compare case-insensitively; other strings exact.
+    return /^0x[0-9a-fA-F]+$/.test(want)
+      ? want.toLowerCase() === got.toLowerCase()
+      : want === got;
+  }
+  if (Array.isArray(want)) {
+    return (
+      Array.isArray(got) &&
+      want.length === got.length &&
+      want.every((item, i) => conditionFieldMatches(key, item, got[i]))
+    );
+  }
+  if (want && typeof want === "object") {
+    return (
+      got !== null &&
+      typeof got === "object" &&
+      Object.entries(want).every(([k, v]) =>
+        conditionFieldMatches(k, v, got[k]),
+      )
+    );
+  }
+  return want === got;
+}
+
 function conditionsMatch(agreement: any): boolean {
   const actual = agreement.conditions ?? agreement.condition;
   const list = Array.isArray(actual) ? actual : actual ? [actual] : null;
@@ -163,13 +199,14 @@ function conditionsMatch(agreement: any): boolean {
   return OFFER.conditions.every(want =>
     list.some((got: any) => {
       if (!got || got.type !== want.type) return false;
-      // Window-less conditions (arbiter, panel, ...) match on type alone,
-      // mirroring the client helper.
-      if (want.windowSeconds === undefined) return true;
-      const window = Number(
-        got.windowSeconds ?? got.vetoWindowSeconds ?? NaN,
-      );
-      return Number.isFinite(window) && window >= want.windowSeconds;
+      return Object.entries(want).every(([key, value]) => {
+        if (key === "type") return true;
+        const actualValue =
+          key === "windowSeconds"
+            ? (got.windowSeconds ?? got.vetoWindowSeconds)
+            : got[key];
+        return conditionFieldMatches(key, value, actualValue);
+      });
     }),
   );
 }
