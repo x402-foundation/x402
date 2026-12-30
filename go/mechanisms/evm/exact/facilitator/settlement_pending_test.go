@@ -21,10 +21,8 @@ const (
 )
 
 // plainEIP3009Payload builds a payment payload + requirements signed by a deployed smart
-// wallet whose signature the mock signer cannot directly verify (EIP-1271 always reports
-// invalid), so classification falls through to the "smart wallet, verified via simulation"
-// path used by real ERC-1271 wallets. Simulation stays disabled (SimulateInSettle: false),
-// so settle proceeds straight to broadcast — no ERC-6492 deployment step involved.
+// wallet. Simulation stays disabled (SimulateInSettle: false), so settle proceeds straight
+// to broadcast after the EIP-1271 check accepts the signature.
 func plainEIP3009Payload(t *testing.T) (types.PaymentPayload, types.PaymentRequirements) {
 	t.Helper()
 	p := &evm.ExactEIP3009Payload{

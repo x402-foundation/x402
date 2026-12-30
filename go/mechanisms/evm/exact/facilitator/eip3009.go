@@ -130,6 +130,10 @@ func (f *ExactEvmScheme) verifyEIP3009(
 		return nil, nil, x402.NewVerifyError(ErrFailedToVerifySignature, evmPayload.Authorization.From, evm.RPCReadFailureMessage(err))
 	}
 
+	if !classification.Valid && classification.SigData != nil && classification.SigData.CodeDeployed {
+		return nil, nil, x402.NewVerifyError(ErrInvalidSignature, evmPayload.Authorization.From, "invalid signature")
+	}
+
 	if !classification.Valid && classification.IsUndeployed && !HasEIP6492Deployment(classification.SigData) {
 		return nil, nil, x402.NewVerifyError(ErrUndeployedSmartWallet, evmPayload.Authorization.From, "")
 	}

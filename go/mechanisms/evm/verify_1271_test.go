@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math/big"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 // mockFacilitatorSigner implements FacilitatorEvmSigner for testing
@@ -160,5 +162,12 @@ func TestVerifyEIP1271Signature(t *testing.T) {
 				t.Errorf("VerifyEIP1271Signature() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsEIP1271SignatureRejectionHTTPErrorIsNotRejection(t *testing.T) {
+	err := rpc.HTTPError{StatusCode: 429, Status: "429 Too Many Requests", Body: []byte(`{"jsonrpc":"2.0","id":1,"error":{"code":3,"message":"execution reverted"}}`)}
+	if IsEIP1271SignatureRejection(err) {
+		t.Fatalf("HTTP 429 with a revert body classified as a signature rejection: %v", err)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 // eip1271ABI is the minimal ABI for EIP-1271's isValidSignature function
@@ -91,6 +93,10 @@ var urlInText = regexp.MustCompile(`https?://\S+`)
 // isValidSignature and did not accept: a revert, JSON-RPC code 3, or an empty
 // or undecodable return. Any other read failure is a transport/RPC error.
 func IsEIP1271SignatureRejection(err error) bool {
+	var httpErr rpc.HTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode < 200 || httpErr.StatusCode >= 300) {
+		return false
+	}
 	for err != nil {
 		if coder, ok := err.(interface{ ErrorCode() int }); ok && coder.ErrorCode() == 3 {
 			return true

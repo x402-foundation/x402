@@ -201,6 +201,30 @@ class TestVerifyCounterfactual:
         assert resp.invalid_message is not None
         assert "https://" not in resp.invalid_message
 
+    def test_deployed_is_valid_signature_value_error_is_rpc_read_failed(self):
+        payload = _counterfactual_payload()
+        payload.deposit.authorization.erc3009_authorization.signature = "0x" + "11" * 65
+        signer = _MockSigner(
+            code=b"\x01",
+            is_valid_signature_error=ValueError("invalid hex"),
+        )
+        _, resp = verify_eip3009_deposit_authorization(signer, payload, _requirements(), 8453)
+        assert resp is not None
+        assert resp.invalid_reason == ERR_RPC_READ_FAILED
+
+    def test_deployed_is_valid_signature_unicode_decode_error_is_rpc_read_failed(self):
+        payload = _counterfactual_payload()
+        payload.deposit.authorization.erc3009_authorization.signature = "0x" + "11" * 65
+        signer = _MockSigner(
+            code=b"\x01",
+            is_valid_signature_error=UnicodeDecodeError(
+                "utf-8", b"\xff", 0, 1, "invalid start byte"
+            ),
+        )
+        _, resp = verify_eip3009_deposit_authorization(signer, payload, _requirements(), 8453)
+        assert resp is not None
+        assert resp.invalid_reason == ERR_RPC_READ_FAILED
+
     def test_deployed_is_valid_signature_json_decode_error_is_rpc_read_failed(self):
         payload = _counterfactual_payload()
         payload.deposit.authorization.erc3009_authorization.signature = "0x" + "11" * 65

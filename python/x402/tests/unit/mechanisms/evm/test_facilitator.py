@@ -533,7 +533,7 @@ class TestVerify:
 
     def test_reports_name_mismatch_from_simulation_diagnostic(self):
         signer = MockFacilitatorSigner(
-            typed_data_valid=False,
+            typed_data_valid=True,
             code=b"\x01",
             transfer_simulation_should_revert=True,
             multicall_results=make_diagnostic_results(name="Wrong Coin"),
@@ -550,7 +550,7 @@ class TestVerify:
 
     def test_reports_version_mismatch_from_simulation_diagnostic(self):
         signer = MockFacilitatorSigner(
-            typed_data_valid=False,
+            typed_data_valid=True,
             code=b"\x01",
             transfer_simulation_should_revert=True,
             multicall_results=make_diagnostic_results(version="3"),
@@ -565,10 +565,11 @@ class TestVerify:
         assert result.is_valid is False
         assert result.invalid_reason == ERR_TOKEN_VERSION_MISMATCH
 
-    def test_deployed_erc1271_falls_back_to_simulation(self):
+    def test_deployed_erc1271_wrong_magic_is_invalid_signature(self):
         signer = MockFacilitatorSigner(
             typed_data_valid=False,
             code=b"\x01",
+            is_valid_signature_result=bytes.fromhex("ffffffff"),
         )
         facilitator = ExactEvmFacilitatorScheme(signer)
 
@@ -577,9 +578,9 @@ class TestVerify:
             make_requirements(),
         )
 
-        assert result.is_valid is True
-        assert result.payer == PAYER
-        assert signer.transfer_simulation_calls == 1
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_INVALID_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
 
     def test_deployed_erc1271_revert_is_invalid_signature(self):
         signer = MockFacilitatorSigner(
@@ -788,7 +789,7 @@ class TestVerify:
 
     def test_reports_nonce_used_from_simulation_diagnostic(self):
         signer = MockFacilitatorSigner(
-            typed_data_valid=False,
+            typed_data_valid=True,
             code=b"\x01",
             transfer_simulation_should_revert=True,
             multicall_results=make_diagnostic_results(nonce_used=True),
@@ -805,7 +806,7 @@ class TestVerify:
 
     def test_reports_insufficient_balance_from_simulation_diagnostic(self):
         signer = MockFacilitatorSigner(
-            typed_data_valid=False,
+            typed_data_valid=True,
             code=b"\x01",
             transfer_simulation_should_revert=True,
             multicall_results=make_diagnostic_results(balance=1),
@@ -935,6 +936,22 @@ class TestVerify:
 
 
 class TestSettle:
+    def test_deployed_erc1271_wrong_magic_does_not_broadcast(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            is_valid_signature_result=bytes.fromhex("ffffffff"),
+        )
+        result = ExactEvmFacilitatorScheme(signer).settle(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+
+        assert result.success is False
+        assert result.error_reason == ERR_INVALID_SIGNATURE
+        assert signer.write_calls == 0
+        assert signer.transfer_simulation_calls == 0
+
     def test_fails_settlement_if_verification_fails(self):
         signer = MockFacilitatorSigner()
         facilitator = ExactEvmFacilitatorScheme(signer)

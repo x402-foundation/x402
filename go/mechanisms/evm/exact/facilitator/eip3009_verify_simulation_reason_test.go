@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
@@ -270,6 +271,60 @@ func TestVerifyEIP3009_IsValidSignatureEmptyUnpackErrorIsInvalidSignature(t *tes
 	}
 	if sims != 0 {
 		t.Fatalf("simulation ran %d time(s) after an empty ABI unpack error", sims)
+	}
+}
+
+func TestVerifyEIP3009_IsValidSignatureWrongMagicIsInvalidSignature(t *testing.T) {
+	reason, _, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return []byte{0xff, 0xff, 0xff, 0xff}, nil
+	})
+	if reason != ErrInvalidSignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrInvalidSignature)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after a wrong isValidSignature magic value", sims)
+	}
+}
+
+func TestSettleEIP3009_IsValidSignatureWrongMagicDoesNotBroadcast(t *testing.T) {
+	payload, requirements := contractPayerPayload(t)
+	signer := &isValidSignatureOutcomeSigner{read: func() (interface{}, error) {
+		return []byte{0xff, 0xff, 0xff, 0xff}, nil
+	}}
+	scheme := NewExactEvmScheme(signer, &ExactEvmSchemeConfig{})
+
+	_, err := scheme.Settle(context.Background(), payload, requirements, nil)
+	if err == nil {
+		t.Fatal("expected settle to reject a wrong isValidSignature magic value")
+	}
+	se := &x402.SettleError{}
+	if !errors.As(err, &se) {
+		t.Fatalf("expected *x402.SettleError, got %T: %v", err, err)
+	}
+	if se.ErrorReason != ErrInvalidSignature {
+		t.Fatalf("reason = %q, want %q", se.ErrorReason, ErrInvalidSignature)
+	}
+	if signer.simulations != 0 {
+		t.Fatalf("simulation ran %d time(s) during settle", signer.simulations)
+	}
+}
+
+func TestVerifyEIP3009_IsValidSignatureHTTP429IsRetryable(t *testing.T) {
+	reason, message, sims := verifyContractPayer1271(t, func() (interface{}, error) {
+		return nil, rpc.HTTPError{
+			StatusCode: 429,
+			Status:     "429 Too Many Requests",
+			Body:       []byte(`{"jsonrpc":"2.0","id":1,"error":{"code":3,"message":"execution reverted"}}`),
+		}
+	})
+	if reason != ErrFailedToVerifySignature {
+		t.Fatalf("reason = %q, want %q", reason, ErrFailedToVerifySignature)
+	}
+	if strings.Contains(message, "https://") {
+		t.Fatalf("retryable message still contains a URL: %q", message)
+	}
+	if sims != 0 {
+		t.Fatalf("simulation ran %d time(s) after an HTTP 429 isValidSignature read", sims)
 	}
 }
 

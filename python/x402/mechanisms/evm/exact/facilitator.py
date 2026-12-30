@@ -318,7 +318,7 @@ class ExactEvmScheme:
                 payer_code,
                 distinguish_reads=True,
             )
-            if classification.signature_rejected:
+            if not classification.valid and classification.sig_data.code_deployed:
                 return (
                     VerifyResponse(
                         is_valid=False, invalid_reason=ERR_INVALID_SIGNATURE, payer=payer
