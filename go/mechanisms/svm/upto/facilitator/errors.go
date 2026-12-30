@@ -78,7 +78,7 @@ const (
 	// both cases nothing has reached the chain and the deposit is safe to retry.
 	ErrChannelBroadcast = "invalid_upto_svm_channel_broadcast"
 	// ErrSettlementSimulation is returned when a settlement account is unusable
-	// or the pre-broadcast simulation fails, so the deposit is never escrowed.
+	// or the pre-broadcast simulation fails, on a deposit or a claim. Nothing is broadcast.
 	ErrSettlementSimulation = "invalid_upto_svm_settlement_simulation"
 	// ErrPaymentRequirements is returned when the requirements are unusable.
 	ErrPaymentRequirements = "invalid_upto_svm_payment_requirements"

@@ -615,6 +615,7 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
   it.each([
     ["missing", null, /missing recipient ATA/],
     ["frozen", { state: 2 }, /recipient ATA \w+ is frozen/],
+    ["unreadable", "429", /read recipient ATA \w+: 429/],
   ])(
     "refuses the deposit while the payTo token account is %s, then accepts it once usable",
     async (_label, override, message) => {
@@ -625,12 +626,14 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
         owner: address(requirements.payTo),
         tokenProgram: TOKEN_PROGRAM_ADDRESS,
       });
-      chain.readAccount.mockImplementation(async (account: string) =>
-        account === payToAta
-          ? override &&
-            tokenAccountInfo({ mint: requirements.asset, owner: requirements.payTo, ...override })
-          : healthy(account),
-      );
+      chain.readAccount.mockImplementation(async (account: string) => {
+        if (account !== payToAta) return healthy(account);
+        if (typeof override === "string") throw new Error(override);
+        return (
+          override &&
+          tokenAccountInfo({ mint: requirements.asset, owner: requirements.payTo, ...override })
+        );
+      });
 
       await expect(facilitator.settle(payload, requirements)).resolves.toMatchObject({
         success: false,
@@ -759,6 +762,73 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
     ).resolves.toMatchObject({ success: true, amount: "0" });
     // Zero-charge path: no voucher is submitted onchain (has_voucher = 0).
     expect(channelMocks.submitChannelTransactionWithSigner).toHaveBeenCalled();
+  });
+
+  describe("payout accounts at claim", () => {
+    async function claimFixture(amount: bigint) {
+      const fixture = await buildFixture();
+      const { payload, receiverAuthorizer, requirements, uptoPayload } = fixture;
+      const voucherSignature = await signVoucher(receiverAuthorizer, {
+        channelId: uptoPayload.channelId,
+        cumulativeAmount: amount,
+        expiresAt: BigInt(uptoPayload.expiresAt),
+      });
+      const claim = () =>
+        fixture.facilitator.settle(
+          { ...payload, payload: { ...uptoPayload, voucherSignature } },
+          { ...requirements, amount: amount.toString() },
+        );
+      const healthy = chain.readAccount.getMockImplementation()!;
+      const breakAccount = async (owner: string, override: { state: number } | string | null) => {
+        const [ata] = await findAssociatedTokenPda({
+          mint: address(requirements.asset),
+          owner: address(owner),
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        });
+        chain.readAccount.mockImplementation(async (account: string) => {
+          if (account !== ata) return healthy(account);
+          if (typeof override === "string") throw new Error(override);
+          return override && tokenAccountInfo({ mint: requirements.asset, owner, ...override });
+        });
+      };
+      const repair = () => chain.readAccount.mockImplementation(healthy);
+      return { ...fixture, breakAccount, claim, repair };
+    }
+
+    it.each([
+      ["missing", null, /missing recipient ATA/],
+      ["frozen", { state: 2 }, /recipient ATA \w+ is frozen/],
+      ["unreadable", "429", /read recipient ATA \w+: 429/],
+    ])(
+      "refuses the claim while the payTo token account is %s, then settles it once usable",
+      async (_label, override, message) => {
+        const { breakAccount, claim, repair, requirements } = await claimFixture(1858n);
+        await breakAccount(requirements.payTo, override);
+
+        await expect(claim()).resolves.toMatchObject({
+          success: false,
+          errorReason: "invalid_upto_svm_settlement_simulation",
+          errorMessage: expect.stringMatching(message),
+        });
+        expect(channelMocks.submitChannelTransactionWithSigner).not.toHaveBeenCalled();
+
+        repair();
+        await expect(claim()).resolves.toMatchObject({ success: true, amount: "1858" });
+        expect(channelMocks.submitChannelTransactionWithSigner).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("settles the claim when the payer has closed their own token account", async () => {
+      const { breakAccount, claim, uptoPayload } = await claimFixture(1858n);
+      await breakAccount(uptoPayload.from, null);
+      await expect(claim()).resolves.toMatchObject({ success: true, amount: "1858" });
+    });
+
+    it("refunds a zero charge without a usable payTo token account", async () => {
+      const { breakAccount, claim, requirements } = await claimFixture(0n);
+      await breakAccount(requirements.payTo, null);
+      await expect(claim()).resolves.toMatchObject({ success: true, amount: "0" });
+    });
   });
 
   describe("duplicate settlement cache", () => {

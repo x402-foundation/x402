@@ -21,8 +21,8 @@ type settlementAccountRead struct {
 	err     error
 }
 
-// SettlementAccountsRead is the in-flight payer, recipient, and treasury ATA reads.
-// Result reports them in that order, not in completion order.
+// SettlementAccountsRead is a set of in-flight payout ATA reads.
+// Result reports them in the order they were requested, not in completion order.
 type SettlementAccountsRead struct {
 	reason  string
 	mint    solana.PublicKey
@@ -46,25 +46,40 @@ type SettlementAccountsArgs struct {
 // Distribute sends an unusable payer or recipient account's share to the
 // treasury without failing, so simulating it does not catch one.
 func StartSettlementAccountsRead(ctx context.Context, signer PaymentChannelFacilitatorSigner, requirements types.PaymentRequirements, args SettlementAccountsArgs) *SettlementAccountsRead {
-	read := &SettlementAccountsRead{reason: args.Reason, done: make(chan struct{})}
+	return startAccountsRead(ctx, signer, requirements, args.TokenProgram, args.Reason, []accountOwner{
+		{"payer", args.Payer},
+		{"recipient", requirements.PayTo},
+		{"payment-channel treasury", ResolveTreasuryOwner(args.TreasuryOwner, requirements.Network).String()},
+	})
+}
+
+// StartRecipientAccountRead reads only the payTo ATA, before a claim pays it.
+// The payer's is left out on purpose: a payer who closes it loses their own
+// refund, and refusing the claim for it would let them block the payment.
+func StartRecipientAccountRead(ctx context.Context, signer PaymentChannelFacilitatorSigner, requirements types.PaymentRequirements, tokenProgram, reason string) *SettlementAccountsRead {
+	return startAccountsRead(ctx, signer, requirements, tokenProgram, reason, []accountOwner{
+		{"recipient", requirements.PayTo},
+	})
+}
+
+type accountOwner struct {
+	label string
+	value string
+}
+
+func startAccountsRead(ctx context.Context, signer PaymentChannelFacilitatorSigner, requirements types.PaymentRequirements, tokenProgram, reason string, owners []accountOwner) *SettlementAccountsRead {
+	read := &SettlementAccountsRead{reason: reason, done: make(chan struct{})}
 	mint, err := solana.PublicKeyFromBase58(requirements.Asset)
 	if err != nil {
 		return read.fail(err)
 	}
-	program, err := solana.PublicKeyFromBase58(args.TokenProgram)
+	program, err := solana.PublicKeyFromBase58(tokenProgram)
 	if err != nil {
 		return read.fail(err)
 	}
 	read.mint, read.program = mint, program
 
-	for _, item := range []struct {
-		label string
-		value string
-	}{
-		{"payer", args.Payer},
-		{"recipient", requirements.PayTo},
-		{"payment-channel treasury", ResolveTreasuryOwner(args.TreasuryOwner, requirements.Network).String()},
-	} {
+	for _, item := range owners {
 		owner, err := solana.PublicKeyFromBase58(item.value)
 		if err != nil {
 			return read.fail(err)
@@ -100,7 +115,8 @@ func (r *SettlementAccountsRead) fail(err error) *SettlementAccountsRead {
 	return r
 }
 
-// Result returns the first unusable account in payer, recipient, treasury order.
+// Result returns the first unusable account, in the order they were requested.
+// Deposit is the balance the payer's account must hold, when it was read.
 // A cancelled ctx returns only while the reads are still running.
 func (r *SettlementAccountsRead) Result(ctx context.Context, deposit uint64) error {
 	select {

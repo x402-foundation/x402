@@ -1,4 +1,4 @@
-/** Settlement-readiness checks a facilitator runs before co-signing a deposit. */
+/** Payout-account checks a facilitator runs before co-signing a deposit or a claim. */
 
 import { address, type Address } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
@@ -36,41 +36,127 @@ export async function assertSettlementAccounts(
     reason: string;
   },
 ): Promise<void> {
-  const mint = address(requirements.asset);
-  const tokenProgramAddress = address(args.tokenProgram);
   const required = [
-    { label: "payer", owner: address(args.payer) },
-    { label: "recipient", owner: address(requirements.payTo) },
-    { label: "payment-channel treasury", owner: args.treasuryOwner },
-  ] as const;
-  for (const { label, owner } of required) {
-    const [ata] = await findAssociatedTokenPda({ mint, owner, tokenProgram: tokenProgramAddress });
-    const account = await signer.getAccountInfo(ata, requirements.network, {
+    { label: "payer", minimum: args.deposit, owner: address(args.payer) },
+    { label: "recipient", minimum: 0n, owner: address(requirements.payTo) },
+    { label: "payment-channel treasury", minimum: 0n, owner: args.treasuryOwner },
+  ];
+  // Derived first, so the reads start in this order and run at once.
+  const atas = await Promise.all(
+    required.map(({ owner }) => payoutAta(requirements, owner, args.tokenProgram)),
+  );
+  const results = await Promise.allSettled(
+    required.map((account, index) =>
+      assertPayoutAccount(signer, requirements, { ...args, ...account, ata: atas[index] }),
+    ),
+  );
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+/**
+ * Ensure `payTo` has a usable token account before a claim pays it. The payer's
+ * is left out on purpose: a payer who closes it loses their own refund, and
+ * refusing the claim for it would let them block the payment.
+ *
+ * @param signer - Facilitator signer whose RPC reads the account
+ * @param requirements - Route requirements (mint, network, payTo)
+ * @param args - The mint's token program and the failure prefix
+ * @param args.tokenProgram - Token program of the mint
+ * @param args.reason - Scheme error code that prefixes each failure
+ */
+export async function assertRecipientAccount(
+  signer: Pick<PaymentChannelFacilitatorSigner, "getAccountInfo">,
+  requirements: PaymentRequirements,
+  args: { tokenProgram: string; reason: string },
+): Promise<void> {
+  const owner = address(requirements.payTo);
+  const ata = await payoutAta(requirements, owner, args.tokenProgram);
+  await assertPayoutAccount(signer, requirements, {
+    ...args,
+    ata,
+    label: "recipient",
+    minimum: 0n,
+    owner,
+  });
+}
+
+/**
+ * Derive one owner's associated token account for the route's mint.
+ *
+ * @param requirements - Route requirements (mint)
+ * @param owner - Owner of the account
+ * @param tokenProgram - Token program of the mint
+ * @returns The associated token account's address
+ */
+async function payoutAta(
+  requirements: PaymentRequirements,
+  owner: Address,
+  tokenProgram: string,
+): Promise<Address> {
+  const [ata] = await findAssociatedTokenPda({
+    mint: address(requirements.asset),
+    owner,
+    tokenProgram: address(tokenProgram),
+  });
+  return ata;
+}
+
+/**
+ * Read one owner's associated token account and throw unless it is usable.
+ *
+ * @param signer - Facilitator signer whose RPC reads the account
+ * @param requirements - Route requirements (mint, network)
+ * @param args - The account to check
+ * @param args.ata - The owner's associated token account
+ * @param args.label - Role named in the failure
+ * @param args.minimum - Balance the account must hold
+ * @param args.owner - Owner of the account
+ * @param args.reason - Scheme error code that prefixes each failure
+ * @param args.tokenProgram - Token program of the mint
+ */
+async function assertPayoutAccount(
+  signer: Pick<PaymentChannelFacilitatorSigner, "getAccountInfo">,
+  requirements: PaymentRequirements,
+  args: {
+    ata: Address;
+    label: string;
+    minimum: bigint;
+    owner: Address;
+    reason: string;
+    tokenProgram: string;
+  },
+): Promise<void> {
+  const { ata, label, minimum, owner, reason, tokenProgram } = args;
+  let account: Awaited<ReturnType<typeof signer.getAccountInfo>>;
+  try {
+    account = await signer.getAccountInfo(ata, requirements.network, {
       commitment: "confirmed",
       encoding: "base64",
     });
-    if (!account) {
-      throw new Error(`${args.reason}: missing ${label} ATA: ${ata}`);
-    }
-    const encoded = Array.isArray(account.data) ? account.data[0] : account.data;
-    const data =
-      typeof encoded === "string"
-        ? new Uint8Array(Buffer.from(encoded, "base64"))
-        : new Uint8Array();
-    const problem = unusableSettlementAccount(
-      { data, programOwner: account.owner.toString() },
-      owner,
-      requirements.asset,
-      args.tokenProgram,
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${reason}: read ${label} ATA ${ata}: ${message}`);
+  }
+  if (!account) {
+    throw new Error(`${reason}: missing ${label} ATA: ${ata}`);
+  }
+  const encoded = Array.isArray(account.data) ? account.data[0] : account.data;
+  const data =
+    typeof encoded === "string" ? new Uint8Array(Buffer.from(encoded, "base64")) : new Uint8Array();
+  const problem = unusableSettlementAccount(
+    { data, programOwner: account.owner.toString() },
+    owner,
+    requirements.asset,
+    tokenProgram,
+  );
+  if (problem) {
+    throw new Error(`${reason}: ${label} ATA ${ata} ${problem}`);
+  }
+  const balance = decodeTokenAccount(data)!.amount;
+  if (balance < minimum) {
+    throw new Error(
+      `${reason}: ${label} ATA ${ata} holds ${balance}, less than the ${minimum} deposit`,
     );
-    if (problem) {
-      throw new Error(`${args.reason}: ${label} ATA ${ata} ${problem}`);
-    }
-    const balance = decodeTokenAccount(data)!.amount;
-    if (label === "payer" && balance < args.deposit) {
-      throw new Error(
-        `${args.reason}: payer ATA ${ata} holds ${balance}, less than the ${args.deposit} deposit`,
-      );
-    }
   }
 }

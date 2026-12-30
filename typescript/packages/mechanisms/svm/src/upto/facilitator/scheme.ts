@@ -22,7 +22,10 @@ import {
 } from "../../payment-channels/onchain";
 import { parseU64, verifyOpenTransaction } from "../../payment-channels/open";
 import { resolveTokenProgram, resolveUptoSvmMemo } from "../../payment-channels/requirements";
-import { assertSettlementAccounts } from "../../payment-channels/settlementAccounts";
+import {
+  assertRecipientAccount,
+  assertSettlementAccounts,
+} from "../../payment-channels/settlementAccounts";
 import {
   accountFetchRpc,
   assertPaymentChannelFacilitatorSigner,
@@ -86,6 +89,9 @@ export const ERR_UNEXPECTED_VOUCHER = "invalid_upto_svm_payload_unexpected_vouch
 
 /** Deposit settle when the channel PDA already exists (one request, one open). */
 export const ERR_CHANNEL_ALREADY_OPEN = "invalid_upto_svm_channel_already_open";
+
+/** A settlement account is unusable, or the simulation failed. Nothing was broadcast. */
+export const ERR_SETTLEMENT_SIMULATION = "invalid_upto_svm_settlement_simulation";
 
 /**
  * Returned when the open transaction fails to broadcast, or when the
@@ -795,7 +801,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       await assertSettlementAccounts(this.signer, requirements, {
         deposit: maxAmount,
         payer: p.from,
-        reason: "invalid_upto_svm_settlement_simulation",
+        reason: ERR_SETTLEMENT_SIMULATION,
         tokenProgram,
         treasuryOwner: address(
           this.config.paymentChannelsTreasuryOwner ?? getPaymentChannelsTreasuryOwner(network),
@@ -822,7 +828,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         success: false,
         network: payload.accepted.network,
         transaction: "",
-        errorReason: openTransactionFailureReason(error, "invalid_upto_svm_settlement_simulation"),
+        errorReason: openTransactionFailureReason(error, ERR_SETTLEMENT_SIMULATION),
         errorMessage: error instanceof Error ? error.message : String(error),
         payer: p.from,
       };
@@ -1134,6 +1140,15 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
       this.resolveChannelReadPolicy(),
     );
     const blockhashPromise = this.signer.getLatestBlockhash(network);
+    // Distribute sends the payment to the treasury when payTo has no usable token
+    // account, and simulating it still passes. A zero charge pays payTo nothing.
+    const recipientPromise: Promise<unknown> =
+      actual > 0n
+        ? assertRecipientAccount(this.signer, requirements, {
+            reason: ERR_SETTLEMENT_SIMULATION,
+            tokenProgram,
+          }).catch((error: unknown) => error)
+        : Promise.resolve(undefined);
 
     let channel: Awaited<ReturnType<typeof fetchAndVerifyOpenChannel>>;
     let prefetchedBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
@@ -1146,6 +1161,19 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
         transaction: "",
         errorReason: "invalid_upto_svm_channel_state",
         errorMessage: error instanceof Error ? error.message : String(error),
+        payer: p.from,
+      };
+    }
+
+    const recipientError = await recipientPromise;
+    if (recipientError) {
+      return {
+        success: false,
+        network: payload.accepted.network,
+        transaction: "",
+        errorReason: ERR_SETTLEMENT_SIMULATION,
+        errorMessage:
+          recipientError instanceof Error ? recipientError.message : String(recipientError),
         payer: p.from,
       };
     }
@@ -1235,7 +1263,7 @@ export class UptoSvmScheme implements SchemeNetworkFacilitator {
           success: false,
           network: payload.accepted.network,
           transaction: "",
-          errorReason: "invalid_upto_svm_settlement_simulation",
+          errorReason: ERR_SETTLEMENT_SIMULATION,
           errorMessage: error.message,
           payer: p.from,
         };

@@ -516,6 +516,16 @@ describe("settlement-readiness checks", () => {
     expect(getAccountInfo).toHaveBeenCalledTimes(3);
   });
 
+  it("reads the accounts at once and reports the first failure in order", async () => {
+    const pending: Array<(account: null) => void> = [];
+    const getAccountInfo = vi.fn(() => new Promise<null>(resolve => pending.push(resolve)));
+    const check = assertSettlementAccounts({ getAccountInfo }, requirements(), args());
+    const refused = expect(check).rejects.toThrow(/missing payer ATA/);
+    await vi.waitFor(() => expect(getAccountInfo).toHaveBeenCalledTimes(3));
+    pending.reverse().forEach(resolve => resolve(null));
+    await refused;
+  });
+
   it.each([
     ["frozen", { state: 2 }, /payer ATA \w+ is frozen/],
     ["uninitialized", { state: 0 }, /payer ATA \w+ is in account state 0/],

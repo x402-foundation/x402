@@ -849,6 +849,12 @@ func (f *UptoSvmScheme) settleClaim(
 		blockhashErr   error
 		wg             sync.WaitGroup
 	)
+	// Distribute sends the payment to the treasury when payTo has no usable token
+	// account, and simulating it still passes. A zero charge pays payTo nothing.
+	var recipientRead *paymentchannels.SettlementAccountsRead
+	if actual > 0 {
+		recipientRead = paymentchannels.StartRecipientAccountRead(ctx, f.signer, requirements, tokenProgram.String(), ErrSettlementSimulation)
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -866,6 +872,12 @@ func (f *UptoSvmScheme) settleClaim(
 	}
 	if blockhashErr != nil {
 		return nil, x402.NewSettleError(ErrPaymentRequirements, uptoPayload.From, network, "", blockhashErr.Error())
+	}
+
+	if recipientRead != nil {
+		if err := recipientRead.Result(ctx, 0); err != nil {
+			return nil, x402.NewSettleError(ErrSettlementSimulation, uptoPayload.From, network, "", err.Error())
+		}
 	}
 
 	if !hasVoucher {

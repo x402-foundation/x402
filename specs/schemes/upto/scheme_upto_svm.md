@@ -606,16 +606,17 @@ The server/facilitator MUST, in order:
    MUST NOT run before `expiresAt`.
 8. Confirm settlement readiness before co-signing/broadcasting `open`. The
    facilitator MUST confirm that the expected settlement path can succeed for
-   the challenge-bound mint, token program, payer, payee, treasury, and
+   the challenge-bound mint, token program, payer, treasury, and
    distribution recipients — so deposit fails without escrowing when
    settlement accounts are unusable. This is implemented through
    - **Simulation (optional):** a facilitator-built composite of `open`,
      `settle_and_seal` with `has_voucher = 0`, and `distribute`.
    - **Targeted checks (required for the payer and recipient ATAs):**
-     derive and inspect the settlement ATAs (payer refund, payee, treasury,
+     derive and inspect the settlement ATAs (payer refund, treasury,
      recipient tails) and other accounts the program will require on
      `distribute`, rejecting when missing, wrong owner/mint, frozen, or
-     otherwise unusable per the program rules.
+     otherwise unusable. The `payee` ATA needs no such check: its share is
+     zero, so the program validates only its address.
 
    Simulation does not catch an unusable payer or recipient ATA: `distribute`
    sends its share to the treasury without failing. The resource server MUST
@@ -772,7 +773,13 @@ On a `settle` request the facilitator MUST:
    authenticated caller does not match that binding. A failure to read that
    binding from the store MUST reject with
    `invalid_upto_svm_delegated_auth_store` and MUST NOT broadcast.
-4. Sign as transaction `feePayer` and channel `payee`, broadcast the final
+4. For `actual > 0`, confirm again that the `payTo` ATA is usable, and reject
+   with `invalid_upto_svm_settlement_simulation` without broadcasting when it
+   is not. The server can retry the same claim once the ATA is usable, while
+   the channel is still `Open` and before `expiresAt`. An unusable payer ATA
+   MUST NOT block the claim: only the payer's own refund is at stake, and
+   rejecting would let a payer withhold the payment.
+5. Sign as transaction `feePayer` and channel `payee`, broadcast the final
    transaction, and confirm a successful `distribute`. The usual bundle is
    Ed25519 precompile (for nonzero actual), `settle_and_seal`, then
    `distribute`.
@@ -961,7 +968,7 @@ Standard x402 codes apply. Scheme-specific:
   the signed ceiling.
 - `invalid_upto_svm_settlement_simulation` - a settlement account was missing
   or unusable, or the settlement-readiness simulation (`open` + settle +
-  distribute, or settle-only) failed, before accepting the payment.
+  distribute, or settle-only) failed. Nothing was broadcast.
 - `invalid_upto_svm_channel_broadcast` - co-sign, send, or confirm of the channel
   `open` transaction failed.
 - `invalid_upto_svm_channel_state` - confirmed channel account is missing or does
@@ -1000,8 +1007,10 @@ Standard x402 codes apply. Scheme-specific:
 - **No redirection.** The distribution fixed at `open` sends settled funds to
   `payTo`, and the program re-checks `distribution_hash` at `distribute`. The
   program sends the share of a missing or unusable token account to the treasury
-  instead. The facilitator checks for this before escrowing (Phase 3), so the
-  resource server MUST keep its `payTo` ATA usable until the claim settles.
+  instead. The facilitator checks for this before escrowing (Phase 3) and again
+  before the claim (Phase 4). An account that becomes unusable after the second
+  check can still be redirected, so the resource server MUST keep its `payTo`
+  ATA usable until the claim settles.
 - **Authenticated settlement.** A third-party facilitator is `feePayer` /
   `rent_payer` / zero-share `payee`. It cannot sign vouchers, so it cannot
   settle any nonzero amount; that requires the server-controlled
