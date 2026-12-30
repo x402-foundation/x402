@@ -18,6 +18,7 @@ import (
 
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels/generated"
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 // DecodeOpenArgs deserializes open arguments, rejecting truncated data and
@@ -1325,12 +1326,9 @@ func ParseU64(value any, name string) (uint64, error) {
 		}
 		return parsed, nil
 	case json.Number:
-		if !unsignedDecimal.MatchString(typed.String()) {
+		parsed, ok := types.JSONNumberUint64(typed)
+		if !ok {
 			return 0, fmt.Errorf("%s must be an unsigned integer", name)
-		}
-		parsed, err := strconv.ParseUint(typed.String(), 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("%s must fit in u64", name)
 		}
 		return parsed, nil
 	default:

@@ -1609,8 +1609,7 @@ func asRequirementInt(value any) (int64, bool) {
 		}
 		return int64(typed), true
 	case json.Number:
-		parsed, err := typed.Int64()
-		return parsed, err == nil
+		return types.JSONNumberInt64(typed)
 	default:
 		return 0, false
 	}

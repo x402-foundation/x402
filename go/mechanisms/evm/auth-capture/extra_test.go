@@ -45,6 +45,19 @@ func TestParseAuthCaptureExtra(t *testing.T) {
 	assert.Equal(t, "0x5555555555555555555555555555555555555555", extra.ReceiverAuthorizer)
 }
 
+func TestParseAuthCaptureExtraAcceptsIntegralDecimalDeadlines(t *testing.T) {
+	body := `{"scheme":"auth-capture","network":"eip155:8453","asset":"0x1","amount":"1","payTo":"0x2","maxTimeoutSeconds":60,"extra":{"name":"USDC","version":"2","captureAuthorizer":"0x3","feeRecipient":"0x4","captureDeadline":1900000000.0,"refundDeadline":1900000000,"minFeeBps":0,"maxFeeBps":100}}`
+	requirements, err := types.ToPaymentRequirements([]byte(body))
+	require.NoError(t, err)
+	extra, _, err := ParseAuthCaptureExtra(*requirements)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1900000000), extra.CaptureDeadline)
+
+	requirements.Extra["captureDeadline"] = json.Number("1.25")
+	_, _, err = ParseAuthCaptureExtra(*requirements)
+	require.Error(t, err)
+}
+
 func TestParseAuthCaptureExtra_Permit2DoesNotNeedTokenDomain(t *testing.T) {
 	extra := validExtra()
 	delete(extra, "name")
@@ -123,6 +136,7 @@ func TestJSONNumberToUint64(t *testing.T) {
 	valid := map[string]interface{}{
 		"float64": float64(7), "int": 7, "int32": int32(7), "int64": int64(7),
 		"uint16": uint16(7), "uint32": uint32(7), "uint64": uint64(7), "json.Number": json.Number("7"),
+		"integral decimal json.Number": json.Number("7.0"),
 	}
 	for name, value := range valid {
 		n, ok := JSONNumberToUint64(value)
@@ -134,7 +148,8 @@ func TestJSONNumberToUint64(t *testing.T) {
 		"fractional": 1.5, "negative float": float64(-1), "overflow": math.Pow(2, 70), "2^64": math.Pow(2, 64),
 		"negative int": -1, "negative int32": int32(-1), "negative int64": int64(-1),
 		"negative json.Number": json.Number("-1"), "fractional json.Number": json.Number("1.5"),
-		"string": "7", "nil": nil,
+		"non-integral json.Number": json.Number("1.25"),
+		"string":                   "7", "nil": nil,
 	}
 	for name, value := range invalid {
 		_, ok := JSONNumberToUint64(value)

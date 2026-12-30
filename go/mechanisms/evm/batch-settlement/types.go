@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 // AuthorizerSigner is the interface for a dedicated key that provides EIP-712
@@ -332,8 +334,8 @@ func ChannelConfigFromMap(data map[string]interface{}) (ChannelConfig, error) {
 	case float64:
 		config.WithdrawDelay = int(v)
 	case json.Number:
-		parsed, err := v.Float64()
-		if err != nil {
+		parsed, ok := types.JSONNumberInt64(v)
+		if !ok {
 			return config, fmt.Errorf("missing or invalid channelConfig.withdrawDelay")
 		}
 		config.WithdrawDelay = int(parsed)
@@ -735,8 +737,8 @@ func ExtraInt(v interface{}) (int, bool) {
 	case float64:
 		return int(n), true
 	case json.Number:
-		parsed, err := n.Float64()
-		if err != nil {
+		parsed, ok := types.JSONNumberInt64(n)
+		if !ok || parsed != int64(int(parsed)) {
 			return 0, false
 		}
 		return int(parsed), true
@@ -837,8 +839,7 @@ func ChannelStateRequirementsFromMap(data map[string]interface{}) *BatchSettleme
 	case float64:
 		cs.WithdrawRequestedAt = int(v)
 	case json.Number:
-		parsed, err := v.Float64()
-		if err == nil {
+		if parsed, ok := types.JSONNumberInt64(v); ok {
 			cs.WithdrawRequestedAt = int(parsed)
 		}
 	case int:

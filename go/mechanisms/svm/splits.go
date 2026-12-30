@@ -283,12 +283,7 @@ func integerValue(value interface{}) (int64, bool) {
 	case float64:
 		return floatInteger(v)
 	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			return n, true
-		}
-		if f, err := v.Float64(); err == nil {
-			return floatInteger(f)
-		}
+		return types.JSONNumberInt64(v)
 	}
 	return 0, false
 }

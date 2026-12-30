@@ -357,8 +357,7 @@ func (c *BatchSettlementEvmScheme) BuildChannelConfig(requirements types.Payment
 		case float64:
 			withdrawDelay = int(v)
 		case json.Number:
-			parsed, err := v.Float64()
-			if err == nil {
+			if parsed, ok := types.JSONNumberInt64(v); ok {
 				withdrawDelay = int(parsed)
 			}
 		case int:

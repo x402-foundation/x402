@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"regexp"
 )
 
@@ -183,6 +184,43 @@ func unmarshalV2(data []byte, dest interface{}) error {
 		return err
 	}
 	return fmt.Errorf("invalid character after top-level value")
+}
+
+func integralJSONRat(n json.Number) (*big.Rat, bool) {
+	r, ok := new(big.Rat).SetString(n.String())
+	if !ok || !r.IsInt() {
+		return nil, false
+	}
+	return r, true
+}
+
+// JSONNumberInt64 reports n as an int64 when it is an integer, including
+// integral decimals such as 60.0.
+func JSONNumberInt64(n json.Number) (int64, bool) {
+	r, ok := integralJSONRat(n)
+	if !ok || !r.Num().IsInt64() {
+		return 0, false
+	}
+	return r.Num().Int64(), true
+}
+
+// JSONNumberUint64 reports n as a uint64 when it is a non-negative integer,
+// including integral decimals such as 60.0.
+func JSONNumberUint64(n json.Number) (uint64, bool) {
+	r, ok := integralJSONRat(n)
+	if !ok || r.Sign() < 0 || !r.Num().IsUint64() {
+		return 0, false
+	}
+	return r.Num().Uint64(), true
+}
+
+// CanonicalIntegralJSONNumber rewrites an integral json.Number to integer text.
+func CanonicalIntegralJSONNumber(n json.Number) (json.Number, bool) {
+	r, ok := integralJSONRat(n)
+	if !ok {
+		return n, false
+	}
+	return json.Number(r.Num().String()), true
 }
 
 // Unmarshal helpers

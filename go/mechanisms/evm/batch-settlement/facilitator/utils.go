@@ -401,8 +401,7 @@ func ValidateChannelConfig(
 		case float64:
 			expectedDelay = int(v)
 		case json.Number:
-			parsed, err := v.Float64()
-			if err == nil {
+			if parsed, ok := types.JSONNumberInt64(v); ok {
 				expectedDelay = int(parsed)
 			}
 		case int:

@@ -135,11 +135,8 @@ func JSONNumberToUint64(value interface{}) (uint64, bool) {
 	case uint64:
 		return v, true
 	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return 0, false
-		}
-		return nonNegative(n)
+		n, ok := types.JSONNumberUint64(v)
+		return n, ok
 	default:
 		return 0, false
 	}

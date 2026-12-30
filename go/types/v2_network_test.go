@@ -305,24 +305,24 @@ func TestV2UnmarshalRejectsTrailingBytes(t *testing.T) {
 			name: "requirements",
 			body: requirementsJSON,
 			decode: func(data []byte) error {
-				_, err := ToPaymentRequirements(data)
-				return err
+				var requirements PaymentRequirements
+				return requirements.UnmarshalJSON(data)
 			},
 		},
 		{
 			name: "payload",
 			body: `{"x402Version":2,"accepted":` + requirementsJSON + `,"payload":{"counter":` + exactJSONInteger + `}}`,
 			decode: func(data []byte) error {
-				_, err := ToPaymentPayload(data)
-				return err
+				var payload PaymentPayload
+				return payload.UnmarshalJSON(data)
 			},
 		},
 		{
 			name: "payment required",
 			body: `{"x402Version":2,"accepts":[` + requirementsJSON + `]}`,
 			decode: func(data []byte) error {
-				_, err := ToPaymentRequired(data)
-				return err
+				var required PaymentRequired
+				return required.UnmarshalJSON(data)
 			},
 		},
 	}
@@ -335,5 +335,30 @@ func TestV2UnmarshalRejectsTrailingBytes(t *testing.T) {
 				t.Fatal("expected trailing data rejection")
 			}
 		})
+	}
+}
+
+func TestV2MapKeepsIntegralDecimalText(t *testing.T) {
+	body := `{"scheme":"exact","network":"eip155:8453","amount":"1","asset":"0x1","payTo":"0x2","maxTimeoutSeconds":60,"extra":{"delay":60.0,"frac":1.25}}`
+	requirements, err := ToPaymentRequirements([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delay, ok := requirements.Extra["delay"].(json.Number)
+	if !ok || delay.String() != "60.0" {
+		t.Fatalf("delay: got %T %v", requirements.Extra["delay"], requirements.Extra["delay"])
+	}
+	frac, ok := requirements.Extra["frac"].(json.Number)
+	if !ok || frac.String() != "1.25" {
+		t.Fatalf("frac: got %T %v", requirements.Extra["frac"], requirements.Extra["frac"])
+	}
+	if n, ok := JSONNumberInt64(delay); !ok || n != 60 {
+		t.Fatalf("integral decimal %d %v", n, ok)
+	}
+	if _, ok := JSONNumberInt64(frac); ok {
+		t.Fatal("expected 1.25 to be rejected as an integer")
+	}
+	if n, ok := JSONNumberUint64(json.Number(exactJSONInteger)); !ok || n != 9007199254740993 {
+		t.Fatalf("exact integer %d %v", n, ok)
 	}
 }

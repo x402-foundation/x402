@@ -1610,8 +1610,8 @@ func extraNumber(v interface{}) (int, bool) {
 	case float64:
 		return int(n), true
 	case json.Number:
-		parsed, err := n.Float64()
-		if err != nil {
+		parsed, ok := types.JSONNumberInt64(n)
+		if !ok || parsed != int64(int(parsed)) {
 			return 0, false
 		}
 		return int(parsed), true

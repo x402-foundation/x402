@@ -1,6 +1,7 @@
 package upto
 
 import (
+	"encoding/json"
 	"testing"
 
 	solana "github.com/gagliardetto/solana-go"
@@ -133,8 +134,11 @@ func TestParseExtraUint64(t *testing.T) {
 		{name: "decimal string", value: "341000000", want: 341_000_000, wantOK: true},
 		{name: "json number", value: float64(341000000), want: 341_000_000, wantOK: true},
 		{name: "uint64", value: uint64(7), want: 7, wantOK: true},
+		{name: "integral decimal json.Number", value: json.Number("60.0"), want: 60, wantOK: true},
+		{name: "exact json.Number", value: json.Number("9007199254740993"), want: 9007199254740993, wantOK: true},
 		{name: "negative", value: -1},
 		{name: "fractional", value: 1.5},
+		{name: "non-integral json.Number", value: json.Number("1.25")},
 		{name: "non-numeric string", value: "soon"},
 		{name: "absent", value: nil},
 	}

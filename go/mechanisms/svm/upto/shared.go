@@ -160,11 +160,7 @@ func ParseExtraUint64(value interface{}) (uint64, bool) {
 		}
 		return uint64(typed), true
 	case json.Number:
-		parsed, err := typed.Float64()
-		if err != nil || parsed < 0 || parsed != float64(uint64(parsed)) {
-			return 0, false
-		}
-		return uint64(parsed), true
+		return types.JSONNumberUint64(typed)
 	case int:
 		if typed < 0 {
 			return 0, false

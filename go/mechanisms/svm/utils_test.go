@@ -2,6 +2,7 @@ package svm
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -227,4 +228,17 @@ func TestDecodeTransactionRejectsUnknownMessageVersions(t *testing.T) {
 
 	_, err = DecodeTransaction(base64.StdEncoding.EncodeToString(raw))
 	require.ErrorContains(t, err, "unsupported message version: 2")
+}
+
+func TestParseHintUint64JSONNumber(t *testing.T) {
+	got, ok := parseHintUint64(json.Number("9007199254740993"))
+	require.True(t, ok)
+	assert.Equal(t, uint64(9007199254740993), got)
+
+	got, ok = parseHintUint64(json.Number("60.0"))
+	require.True(t, ok)
+	assert.Equal(t, uint64(60), got)
+
+	_, ok = parseHintUint64(json.Number("1.25"))
+	assert.False(t, ok)
 }

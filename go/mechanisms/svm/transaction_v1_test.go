@@ -234,7 +234,7 @@ func TestUptoOpenSlotAcceptsTheSpecNumberForm(t *testing.T) {
 		}
 		return out
 	}
-	for _, slot := range []interface{}{"341000000", float64(341000000), int64(341000000), json.Number("341000000")} {
+	for _, slot := range []interface{}{"341000000", float64(341000000), int64(341000000), json.Number("341000000"), json.Number("341000000.0")} {
 		assert.True(t, IsUptoSvmPayload(with(slot)), "%T", slot)
 		payload, err := UptoPayloadFromMap(with(slot))
 		assert.NoError(t, err)
