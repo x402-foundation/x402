@@ -5,7 +5,7 @@ import type {
   VerifyResultContext,
 } from "@x402/core/server";
 import type { VerifyResponse } from "@x402/core/types";
-import type { SchemePaymentRequiredContext } from "@x402/core/types";
+import type { Network, PaymentRequirements, SchemePaymentRequiredContext } from "@x402/core/types";
 import {
   type BatchSettlementChannelStateExtra,
   type BatchSettlementPayload,
@@ -316,16 +316,9 @@ export async function handleEnrichPaymentRequiredResponse(
     return;
   }
 
-  const accept = ctx.requirements.find(
-    req =>
-      req.scheme === BATCH_SETTLEMENT_SCHEME && req.network === paymentPayload.accepted.network,
-  );
-  if (!accept) {
-    return;
-  }
-
   writeCorrectiveAcceptExtra(
-    accept,
+    ctx.requirements,
+    paymentPayload.accepted.network,
     {
       channelId: channel.channelId as `0x${string}`,
       balance: channel.balance,
@@ -436,23 +429,24 @@ export function skipHandlerForRefund(channelId: string): {
 }
 
 /**
- * Writes corrective channel and voucher state to a payment requirement.
+ * Writes corrective state to every batch-settlement option on the paid network.
  *
- * @param accept - Payment requirement to enrich.
- * @param accept.extra - Existing extra fields.
+ * @param requirements - Payment options in the corrective 402.
+ * @param network - Network of the original payment.
  * @param channelState - Corrective channel state.
  * @param voucherState - Corrective voucher state.
  */
 export function writeCorrectiveAcceptExtra(
-  accept: { extra?: Record<string, unknown> },
+  requirements: PaymentRequirements[],
+  network: Network,
   channelState: BatchSettlementChannelStateExtra,
   voucherState: BatchSettlementVoucherStateExtra,
 ): void {
-  accept.extra = {
-    ...accept.extra,
-    channelState,
-    voucherState,
-  };
+  for (const accept of requirements) {
+    if (accept.scheme === BATCH_SETTLEMENT_SCHEME && accept.network === network) {
+      accept.extra = { ...accept.extra, channelState, voucherState };
+    }
+  }
 }
 
 /**
