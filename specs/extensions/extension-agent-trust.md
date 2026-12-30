@@ -1,7 +1,7 @@
 # x402 Agent Trust Extension — Draft Proposal
 
-**Status:** Draft v0.5
-**Date:** December 26, 2026
+**Status:** Draft v0.6
+**Date:** December 30, 2026
 **Author:** Hello Hub
 **Extension Key:** `agent-trust`
 
@@ -52,6 +52,8 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
       "required": false,
       "minReputation": 0,
       "acceptedReputationProviders": ["agent-trust", "dominion-observatory", "eas"],
+      "minAssuranceLevel": 2,
+      "acceptedProviders": ["world-id", "coinbase-verifications", "concordium-cis-8004"],
       "requireDeliveryProof": true,
       "criteriaHash": "0x...",
       "disputeProvider": "kleros",
@@ -80,6 +82,17 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
           "items": { "type": "string" },
           "description": "Accepted reputation data sources"
         },
+        "minAssuranceLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4,
+          "description": "0 = nothing found; 1 = controls its wallet (key control); 2 = key control plus a verified operator domain; 3 = key control plus an independent identity attestation; 4 = a named human reviewer's signed sign-off. 'Could not evaluate' is not a level, and clients MUST fail closed on it."
+        },
+        "acceptedProviders": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional allow-list for humanDelegation.provider in PaymentPayload. Values are open strings. When present, a server MUST reject a delegation whose provider is not listed."
+        },
         "requireDeliveryProof": {
           "type": "boolean",
           "description": "If true, server must provide signed delivery proof"
@@ -106,6 +119,18 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
   }
 }
 ```
+
+**Assurance levels (`minAssuranceLevel`).** A 0–100 reputation score is not comparable across providers; the assurance level is the floor a server can state once and have mean the same thing everywhere. Each level names the evidence it needs and what it does not prove.
+
+| Level | What it requires | What it does not prove |
+|---|---|---|
+| 0 | Nothing found — the trust provider was reached and no evidence vouches for this agent | Not an error and not an outage. Level 0 is a definite answer; it is never retryable as `could_not_evaluate` |
+| 1 | Key control — the agent signs with a key it holds | Nothing about the operator. Anyone can generate a key |
+| 2 | Key control plus a verified operator domain binding the wallet (e.g. a well-known file, DNS record, or TLS-bound endpoint) | Not a legal identity. The domain operator is the only link, and a domain can change hands |
+| 3 | Key control plus an attestation from an independent party that anyone can verify (for example World ID, Coinbase Verifications, or Self). A self-registered ERC-8004 record is useful evidence, but a self-registration does not reach 3 on its own | Not uniqueness, not solvency, not that the agent will deliver |
+| 4 | A named human reviewer's signed sign-off | Not a guarantee of performance — it is one person's judgment at a point in time |
+
+**"Could not evaluate" is not a level.** When the trust provider cannot be reached, the result is `could_not_evaluate` (see §3.4). A server with `minAssuranceLevel` of 1 or higher MUST fail closed on it — refusing or deferring the request — and MUST NOT treat it as level 0 or as a low score. Only `could_not_evaluate` is retryable; a level of 0 means a check was made.
 
 ### 3.2 PaymentPayload.extensions
 
@@ -163,7 +188,7 @@ The client presents its reputation data and optional stake. Identity credentials
         "humanDelegation": {
           "type": "object",
           "properties": {
-            "provider": { "type": "string", "enum": ["world-id"] },
+            "provider": { "type": "string", "description": "Open string naming the human-delegation source. Known values: 'world-id', 'coinbase-verifications' (EAS on Base), 'concordium-cis-8004' (CIS-8 key bindings), or any open Know-Your-Agent register. Servers MAY restrict the accepted values with acceptedProviders in PaymentRequired." },
             "proof": { "type": "string" }
           }
         },
@@ -198,7 +223,9 @@ The server provides delivery proof and opens the dispute window.
         "attester": "did:key:z6Mk...",
         "criteriaHash": "0x...",
         "attestationResult": "met",
-        "attesterSignature": "0x..."
+        "attesterSignature": "0x...",
+        "settleTx": "0x...",
+        "requestNonce": "0x..."
       },
       "dispute": {
         "windowEnds": 1740672154,
@@ -220,7 +247,9 @@ The server provides delivery proof and opens the dispute window.
             "attester": { "type": "string", "description": "DID or address of the entity that signed the attestation. When type is 'attestation', this SHOULD be an independent third party — clients MUST NOT count self-attestations (attester is the server or payTo address) as independent verification." },
             "criteriaHash": { "type": "string", "description": "MUST equal the criteriaHash in PaymentRequired. Enables jurors and attesters to verify delivery against the terms fixed before payment." },
             "attestationResult": { "type": "string", "enum": ["met", "not-met", "not-evaluated"], "description": "The attester's finding against the criteria. not-evaluated when a criterion could not be checked." },
-            "attesterSignature": { "type": "string", "description": "Signature by the attester's key over the RFC 8785 form of {attestationResult, attester, contentHash, criteriaHash, interactionId}." }
+            "attesterSignature": { "type": "string", "description": "Signature by the attester's key over the RFC 8785 form of {attestationResult, attester, contentHash, criteriaHash, interactionId, requestNonce, settleTx}." },
+            "settleTx": { "type": "string", "description": "Transaction hash of the settle step this proof belongs to. Lets a third party re-verify the payment ↔ request ↔ delivery triangle without trusting either endpoint." },
+            "requestNonce": { "type": "string", "description": "The payment authorization nonce from the request (e.g. the EIP-3009 nonce for exact on EVM). Together with settleTx and interactionId it binds this proof to exactly one request." }
           }
         },
         "dispute": {
@@ -240,29 +269,59 @@ The server provides delivery proof and opens the dispute window.
 
 **Attestation verification rules.** When `deliveryProof.type` is `"attestation"`:
 
-- `attesterSignature` MUST verify under the key identified by `attester`, over the RFC 8785 canonical form of the object `{attestationResult, attester, contentHash, criteriaHash, interactionId}` with the values given in this response.
+- `attesterSignature` MUST verify under the key identified by `attester`, over the RFC 8785 canonical form of the object `{attestationResult, attester, contentHash, criteriaHash, interactionId, requestNonce, settleTx}` with the values given in this response.
 - A client MUST treat the attestation as unusable if `criteriaHash` is missing from `PaymentRequired`, or differs from the value there. Otherwise the criteria could have been chosen after delivery.
 - A client MUST treat the attestation as unusable if `interactionId` is not the one for this payment. This prevents one attestation being replayed on another payment.
 - An unusable attestation is not evidence that delivery failed. It is the absence of a check.
+
+**Binding triangle (payment ↔ request ↔ delivered bytes).** A valid signature proves that a payment happened, not that it was made for *this* delivery. `deliveryProof` therefore carries `settleTx` and `requestNonce` alongside `interactionId` and `contentHash`, so a third party (a juror, an auditor) can re-verify the whole triangle without trusting either endpoint:
+
+- `settleTx` MUST be the settle transaction for this payment, and `requestNonce` MUST be the nonce of the request being paid. A proof whose binding fields refer to a different payment or a different request is unusable for dispute.
+- `interactionId` MUST be the identifier issued for this exchange; where the server advertised one before payment (in `PaymentRequired`), it MUST match.
+- On EVM `exact`, a third party re-checks the triangle by reading `authorizationState(payer, requestNonce)` and matching the settled event to `settleTx`.
+- Without the triangle a dispute provider can be handed a valid receipt for a delivery the buyer never requested.
 
 ### 3.4 Facilitator extensionResponses
 
 The facilitator reports verification outcomes for the extension.
 
-`deliveryVerified` is true when `signatureValid` and `hashMatchesResponse` are both true. It says nothing about the acceptance criteria. A client that needs "criteria met" MUST read `criteriaMet`, where `null` means the criteria were not checked.
+**Every check reports a state, not a boolean.** A missing check is never coerced into a pass. Each check in `deliveryChecks` carries one of four states:
+
+| State | Meaning |
+|---|---|
+| `verified` | The check ran and the evidence establishes the claim |
+| `unverified` | The check ran and the evidence does not establish the claim (a failed signature, a mismatched hash, or an attestation that did not verify) |
+| `verifier_absent` | A verifier could have run this check and did not — e.g. no `criteriaHash` was published in `PaymentRequired`. This is a fact about what was checked, not a verdict about the delivery. It is the named state for "criteria check skipped" |
+| `could_not_evaluate` | The check was attempted but the evidence source was unreachable. Fail-closed: never a pass, and the only state a retry can change |
+
+The standard checks:
+
+- `signature` — `serverSignature` verifies over the response, and when present `attesterSignature` verifies over its canonical form
+- `contentHash` — the hash of the delivered bytes equals `contentHash`
+- `criteria` — the acceptance criteria fixed by `criteriaHash` in `PaymentRequired` were met (`attestation` proofs carry `attestationResult`)
+- `binding` — `settleTx`, `requestNonce`, and `interactionId` refer to this payment and this request
+
+**Aggregation rules.**
+
+- `deliveryVerified` is true only when `signature` and `contentHash` are both `verified`. It says nothing about the acceptance criteria.
+- No aggregate may turn `verifier_absent` or `could_not_evaluate` into a pass. A `content-hash`-only proof with a dispute window is *conditional on criteria hash availability* — never a bare pass on criteria.
+- A client that needs "criteria met" MUST read `deliveryChecks.criteria`.
+- **Fail closed on trust-provider outages.** `reputation` is `verified | unverified | could_not_evaluate`. An unreachable trust provider MUST produce `could_not_evaluate` (with `assuranceLevelFound: null`), never a low score and never a pass: an outage must not read as a bad agent. A server with `minReputation` or `minAssuranceLevel` MUST refuse or defer on `could_not_evaluate`; only `could_not_evaluate` is retryable. Level 0 (`assuranceLevelFound: 0`) is a definite "nothing found" answer and is not retried.
 
 ```json
 {
   "agent-trust": {
-    "reputationVerified": true,
+    "reputation": "verified",
+    "assuranceLevelFound": 2,
     "deliveryVerified": true,
     "deliveryChecks": {
-      "signatureValid": true,
-      "hashMatchesResponse": true,
-      "criteriaMet": null
+      "signature": "verified",
+      "contentHash": "verified",
+      "criteria": "verifier_absent",
+      "binding": "verified"
     },
     "stakeVerified": false,
-    "details": "Reputation score 85 verified via Agent Trust. Delivery proof: signature valid, content hash matches response body. No criteria hash in PaymentRequired (criteria check skipped). No stake detected."
+    "details": "Reputation score 85 verified via Agent Trust at assurance level 2. Delivery proof: signature verified, content hash verified, binding verified. Criteria: verifier_absent — no criteriaHash in PaymentRequired. No stake detected."
   }
 }
 ```
@@ -286,17 +345,20 @@ The facilitator reports verification outcomes for the extension.
 
 4. Server verifies:
    ├── VCX identity verification (4-step: credential JWS → revocation → trust list → binding)
-   ├── Trust-provider query (onBeforeSettle hook): behavioral score
-   └── Reputation ≥ minimum? → proceed
+   ├── Trust-provider query (onBeforeSettle hook): behavioral score and assurance level
+   ├── Reputation ≥ minimum, assurance level ≥ minAssuranceLevel? → proceed
+   └── Trust provider unreachable? → could_not_evaluate → fail closed (refuse or defer)
 
 5. Server delivers resource
 
 6. Server calls facilitator /settle
    └── SettlementResponse.extensions: { deliveryProof, dispute }
 
-7. Client verifies delivery proof
-   ├── Match? → close
-   └── Mismatch? → file dispute within window
+7. Client verifies delivery proof (see §3.4 states)
+   ├── signature and contentHash both verified → close
+   ├── criteria verifier_absent → close; the criteria were not checked (never a pass on criteria)
+   ├── could_not_evaluate → retry the check; never counts as a pass
+   └── failed or binding mismatch → file dispute within window
 ```
 
 ### 4.2 Escrow Flow (for dispute resolution)
@@ -448,6 +510,12 @@ The original reputation extension proposal (Jan 2026). Never shipped. This propo
 
 An independent trust registry with 2,462 registered services, 1.4M probes, and 272 paid USDC spot-checks. The finding that 5 services passed every pre-payment check and still failed to deliver is the core evidence for this extension's thesis.
 
+### 7.6 Offline test fixtures — DustFlow
+
+Three synthetic offline fixtures contributed by DustFlow / Steve Woods (CC0-1.0), one per uncertain case: a lost response and retry of the same payment commitment, a settled payment whose delivery is not independently verified, and a verified delivery whose final payment is unresolved. Each carries a deterministic event sequence, an expected verdict (`passed` / `incomplete`), a checkable cause, and a reason. The cases are written in the fixture format DSHCorrectover proposed for a replayable verifier-divergence corpus and are intended to test the verdict semantics in §3.4. Gist: `https://gist.github.com/StevieWouldGo/81c144a93fc9609cc576f7583bf125f3`.
+
+The three fixtures map to the states above: case 01 is `deliveryVerified` + replay resolved to one settlement (`passed`); case 02 is settled payment with delivery `unverified` (`incomplete`, open); case 03 is delivery `verified` with payment unresolved (`incomplete`, open).
+
 ---
 
 ## 8. Commercial Model
@@ -495,7 +563,7 @@ Hello Hub (hello-hub.otion.solutions) is the reference directory of extension-co
 1. **Composition boundary** — Where does VCX end and agent-trust begin? The current design puts identity in VCX and everything else in agent-trust. Is that the right split?
 2. **Required vs optional** — Should the extension be required for all agents, or opt-in? (Recommendation: opt-in, with server-enforced minimums)
 3. **Dispute economics** — At $3.30 per Kleros case, how do we handle disputes for sub-cent transactions? Batch dispute model? Insurance pool?
-4. **Reputation portability** — Should reputation scores be portable across providers, or should each provider maintain its own namespace?
+4. **Reputation portability** — Should reputation scores be portable across providers, or should each provider maintain its own namespace? `minAssuranceLevel` gives a comparable floor, but the evidence behind a given level can still vary by provider.
 5. **Governance** — Who maintains the extension after submission? Hello Hub? A working group?
 
 ---
