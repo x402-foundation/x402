@@ -115,63 +115,17 @@ describe("buildCaptureFields", () => {
     );
   });
 
-  it("derives v1.1 feeAmount from feeBps when feeAmount is omitted", async () => {
-    const signer = mockSigner();
-    const extra = normalizedExtra();
-    const fields = await buildCaptureFields({
-      signer,
-      chainId: CHAIN_ID,
-      extra,
-      paymentInfoHash: "0x" + "ff".repeat(32),
-      amount: "1000000",
-      capturable: "1000000",
-      refundable: "0",
-      feeBps: 150,
-      feeReceiver: extra.feeRecipient,
-    });
-    expect(fields.feeAmount).toBe("15000");
-    expect(fields.feeBps).toBeUndefined();
-  });
-
-  it("honors explicit v1.1 feeAmount override", async () => {
-    const signer = mockSigner();
-    const extra = normalizedExtra();
-    const fields = await buildCaptureFields({
-      signer,
-      chainId: CHAIN_ID,
-      extra,
-      paymentInfoHash: "0x" + "cc".repeat(32),
-      amount: "1000000",
-      capturable: "1000000",
-      refundable: "0",
-      feeAmount: "12345",
-      feeReceiver: extra.feeRecipient,
-    });
-    expect(fields.feeAmount).toBe("12345");
-    expect(fields.feeBps).toBeUndefined();
-  });
-
   it.each([
-    [
-      "feeBps on v1.0",
-      AUTH_CAPTURE_ESCROW_V1_0_ADDRESS,
-      { feeBps: 150 },
-      { feeBps: 150 },
-      { feeBps: 150 },
-    ],
-    ["feeBps on v1.1", undefined, { feeBps: 150 }, { feeAmount: "15000" }, { feeAmount: 15000n }],
-    [
-      "feeAmount on v1.1",
-      undefined,
-      { feeAmount: "12345" },
-      { feeAmount: "12345" },
-      { feeAmount: 12345n },
-    ],
-  ])(
-    "signs an explicit %s with the route's feeRecipient",
-    async (_, authCaptureEscrow, fee, wireFee, signedFee) => {
+    ["feeBps on v1.0", AUTH_CAPTURE_ESCROW_V1_0_ADDRESS, { feeBps: 150 }, { feeBps: 150 }],
+    ["feeBps on v1.1", undefined, { feeBps: 150 }, { feeAmount: "15000" }],
+    ["feeAmount on v1.1", undefined, { feeAmount: "12345" }, { feeAmount: "12345" }],
+    ["no fee", undefined, {}, { feeAmount: "10000" }],
+  ])("signs the requested fee and receiver: %s", async (_, authCaptureEscrow, fee, expected) => {
+    const extra = normalizedExtra({ authCaptureEscrow });
+    const otherReceiver = "0x5555555555555555555555555555555555555555" as const;
+
+    for (const feeReceiver of [undefined, otherReceiver]) {
       const signer = mockSigner();
-      const extra = normalizedExtra({ authCaptureEscrow });
       const fields = await buildCaptureFields({
         signer,
         chainId: CHAIN_ID,
@@ -181,14 +135,33 @@ describe("buildCaptureFields", () => {
         capturable: "1000000",
         refundable: "0",
         ...fee,
+        feeReceiver,
       });
-      expect(fields).toMatchObject({ ...wireFee, feeReceiver: extra.feeRecipient });
-      expect(signer.signTypedData.mock.calls[0][0].message).toMatchObject({
-        ...signedFee,
-        feeReceiver: extra.feeRecipient,
+      const { feeBps, feeAmount, feeReceiver: receiver } = fields;
+      expect({ feeBps, feeAmount, receiver }).toEqual({
+        ...expected,
+        receiver: feeReceiver ?? extra.feeRecipient,
       });
-    },
-  );
+      const { message } = signer.signTypedData.mock.calls[0][0];
+      expect(message.feeBps).toBe(feeBps);
+      expect(message.feeAmount?.toString()).toBe(feeAmount);
+      expect(message.feeReceiver).toBe(receiver);
+    }
+  });
+
+  it("rejects feeAmount on a v1.0 deployment", async () => {
+    await expect(
+      buildCaptureFields({
+        chainId: CHAIN_ID,
+        extra: normalizedExtra({ authCaptureEscrow: AUTH_CAPTURE_ESCROW_V1_0_ADDRESS }),
+        paymentInfoHash: "0x" + "dd".repeat(32),
+        amount: "1000000",
+        capturable: "1000000",
+        refundable: "0",
+        feeAmount: "12345",
+      }),
+    ).rejects.toThrow(/takes feeBps/);
+  });
 });
 
 describe("lifecycle payload builders", () => {
