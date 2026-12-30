@@ -49,10 +49,14 @@ The HTTP transport returns three kinds of payment error, and the extension trave
 | Response | When | Diagnostic |
 |----------|------|------------|
 | 402 Payment Required | No payment was supplied | In the `PAYMENT-REQUIRED` header, as above |
-| 402 Payment Failed | A payment was supplied but verification or settlement failed | A server that emits a diagnostic MUST carry it in a fresh `PAYMENT-REQUIRED` header, alongside any `PAYMENT-RESPONSE` header. The fresh challenge is also what the client signs for its one permitted retry |
+| 402 Payment Failed | A payment was supplied but verification or settlement failed | On a verification failure, a server that emits a diagnostic MUST carry it in a fresh `PAYMENT-REQUIRED` header. The fresh challenge is also what the client signs for its one permitted retry. A settlement failure carries no diagnostic (see "Settlement failures" below) |
 | 400 Invalid Payment | The payment payload or requirements were malformed | Not defined by this extension |
 
 A Payment Failed response without a fresh `PAYMENT-REQUIRED` header carries no diagnostic. Clients handle it as ordinary x402 failure handling and MUST NOT start another payment on the strength of this extension.
+
+### Settlement failures
+
+This extension defines diagnostics for verification failures only. A settlement failure is answered as the core specification describes, with a `PAYMENT-RESPONSE` header, and servers MUST NOT add a fresh `PAYMENT-REQUIRED` header or a diagnostic to it. A fresh challenge after a failed settlement is hazardous. A `settlement_pending` result is non-terminal and the original payment may still confirm on chain, so a newly signed payload, which carries a new nonce, could settle a second time. On `invalid_exact_evm_facilitator_insufficient_balance` the payment itself was valid, and the specification says clients SHOULD NOT re-sign it (specification §9). An authorization that passes verification and expires before settlement is likewise a settlement failure and carries no diagnostic.
 
 ### Echo in `PaymentPayload`
 
@@ -174,7 +178,7 @@ Other `invalidReason` values SHOULD map to `PAYMENT_UNVERIFIED` only where a new
 ### Code semantics
 
 **`PAYMENT_REQUIRED`**
-The ordinary payment challenge. No actionable failure diagnosis is being reported, although the client may have failed before. The client proceeds with the normal payment flow. Servers MAY omit `diagnostic` entirely in this case; including it gives clients that always parse the extension a consistent shape.
+The ordinary payment challenge. No actionable failure diagnosis is being reported, although the client may have failed before. The client proceeds with the normal payment flow. Servers MAY omit `diagnostic` entirely in this case; including it gives clients that always parse the extension a consistent shape. A server that declares `diagnostic` as a route extension cannot omit it, because the declaration is copied into every `PaymentRequired`; see "Where the tracker runs" below.
 
 **`AUTHORIZATION_EXPIRED`**
 The client attempted payment but the authorization expired before settlement; for the `exact` scheme on EVM this is an EIP-3009 authorization past its `validBefore`. The client should take the fresh `PaymentRequired` in this response, sign a new payload and retry once. If that attempt also expires, the cause is probably slow processing or clock skew on the client, and escalation is recommended.
@@ -186,7 +190,7 @@ A `PAYMENT-SIGNATURE` header was present but verification failed. Some causes ar
 The server has received many requests from this client for this resource since its last successful payment. The code counts requests, not only payment attempts: a client whose payment stack can no longer construct a payment at all sends no payment header, and that is the failure most in need of a signal. The client's payment handler is probably broken, or its wallet is empty and not being refilled. The client should stop its retry loop and alert its operator. Repeated unpaid requests from monitors and crawlers may also reach this threshold. Where the server uses IP fallback, unrelated clients behind a shared address may contribute to the same counter. Clients should therefore treat the diagnostic as an advisory signal, not proof that their own payment handler is broken.
 
 **`WALLET_INSUFFICIENT_FUNDS`**
-Verification reported that the payer's balance cannot cover the payment. The client should stop and surface the wallet balance to its operator. This code says nothing about the client's intent and servers SHOULD NOT treat it as abuse.
+Verification reported that the payer's balance cannot cover the payment. The client should stop and tell its operator, including the wallet balance when it can read it reliably. This code says nothing about the client's intent and servers SHOULD NOT treat it as abuse.
 
 **`OPERATOR_ALERT`**
 A general escalation code for persistent failures whose cause the server cannot determine. The code alone is sufficient: clients treat it like `PAYMENT_ATTEMPTS_EXCEEDED`, stopping and emitting an escalation event whether or not `escalate` is set.
@@ -204,7 +208,7 @@ When `escalate` is `true`, the client SHOULD stop the current retry loop and emi
 
 Whether, and for how long, the client then avoids the endpoint is local policy. A client MAY suspend requests to the endpoint, but any suspension MUST be bounded by a local time-to-live or retry budget, and MUST NOT be indefinite on the strength of a diagnostic alone. A client SHOULD give more weight to escalations from servers it has paid successfully before than from servers it has never paid.
 
-A server MAY set `escalate: true` with any code, not only those marked "Escalate: Yes"; the codes carry meaning and the flag carries the behavioural hint.
+A server MAY set `escalate: true` with any code, not only those marked "Escalate: Yes"; the codes carry meaning and the flag carries the behavioural hint. The flag keeps this effect on every response, including one whose code does not fit it, such as `PAYMENT_UNVERIFIED` on an ordinary challenge. The one rule that takes precedence over it is the rule for a retry sent without a payment (see "Reading the diagnostic").
 
 ---
 
@@ -220,15 +224,15 @@ Clients SHOULD decode the `PAYMENT-REQUIRED` header, validate it as a v2 `Paymen
 | `AUTHORIZATION_EXPIRED` | Sign a new payload against the fresh challenge and retry once; if it expires again, stop and emit an escalation event |
 | `PAYMENT_UNVERIFIED` | Sign a new payload against the fresh challenge and retry once; if verification fails again, stop and emit an escalation event |
 | `PAYMENT_ATTEMPTS_EXCEEDED` | Stop the retry loop and emit an escalation event; any endpoint suspension is local and time-limited |
-| `WALLET_INSUFFICIENT_FUNDS` | Stop the retry loop and emit an escalation event with the wallet balance |
+| `WALLET_INSUFFICIENT_FUNDS` | Stop the retry loop and emit an escalation event; include the wallet balance when the client can read it reliably |
 | `OPERATOR_ALERT` | Stop the retry loop and emit an escalation event |
 | any other code | Ignore the diagnostic and continue the normal payment flow, unless `escalate` is `true` |
 
 New codes may be added in later versions. A client MUST NOT give a code it does not recognise any stronger meaning than its `escalate` flag carries.
 
-On a Payment Failed response, `PAYMENT_REQUIRED` and unrecognised codes do not authorise another payment attempt. A client retries a payment only when the diagnostic code explicitly defines a recoverable retry, and then only once.
+`AUTHORIZATION_EXPIRED` and `PAYMENT_UNVERIFIED` describe a payment that failed verification, so they have meaning only on a Payment Failed response; a client that sent no payment treats a response carrying either code as an ordinary challenge. On a Payment Failed response, `PAYMENT_REQUIRED` and unrecognised codes do not authorise another payment attempt. A client retries a payment only when the diagnostic code explicitly defines a recoverable retry, and then only once.
 
-A client knows whether its own request carried a payment, and SHOULD use that, not the presence of particular response headers, to tell a Payment Failed response from an ordinary challenge. A client that retries SHOULD remember the code that caused the retry; if the retry carried a payment and is answered with another 402, the retry has failed and the client emits an escalation event on that remembered code, even when the second response carries no diagnostic. A retry that went out without a payment is a client-side failure to construct or attach one, not a second failed payment: the client stops the retry loop and reports a local error, and does not emit an escalation event attributing the failure to the server. This rule takes precedence over `escalate: true` in the response to such a retry.
+A client knows whether its own request carried a payment, and SHOULD use that, not the presence of particular response headers, to tell a Payment Failed response from an ordinary challenge. A client that retries SHOULD remember the code that caused the retry; if the retry carried a payment and is answered with another 402, the retry has failed and the client emits an escalation event. The event carries the second response's diagnostic when that diagnostic has a code other than `PAYMENT_REQUIRED`, since it is the more specific diagnosis, and otherwise the remembered code, including when the second response carries no diagnostic. A retry that went out without a payment is a client-side failure to construct or attach one, not a second failed payment: the client stops the retry loop and reports a local error, and does not emit an escalation event attributing the failure to the server. This rule takes precedence over `escalate: true` in the response to such a retry.
 
 ### Escalation event
 
@@ -252,7 +256,7 @@ Client SDKs SHOULD emit a structured event to the operator's notification surfac
 }
 ```
 
-`amount`, `asset` and `network` are optional and included when the client knows them from the accepted payment requirements. `correlation_id` ties the event to the client's own request chain, which makes it actionable for the operator rather than merely informational.
+`amount`, `asset` and `network` are optional and included when the client knows them from the accepted payment requirements. `correlation_id` ties the event to the client's own request chain, which makes it actionable for the operator rather than merely informational. A client that can read its wallet balance reliably MAY add it to the event; this extension does not require clients to read balances.
 
 ### Graceful degradation
 
@@ -289,11 +293,15 @@ These are suggestions. Servers MAY lower the threshold for high-value endpoints 
 Servers that emit `PAYMENT_ATTEMPTS_EXCEEDED` SHOULD track attempts:
 
 - **per resource and per client**, not per client alone, so a failure on one endpoint does not colour another;
-- **with a verified client identifier where one exists**: the `payer` reported in a `VerifyResponse`, which a facilitator derives from the signature, rather than an address read from an unverified header. Where there is no verified payer, which includes every request without a payment, the client IP is the fallback, with the usual caveats about shared addresses behind NAT. Requests with no usable identifier SHOULD NOT be tracked; servers MUST NOT pool unidentified clients into one shared counter;
+- **with a verified client identifier where one exists**: the `payer` reported in a `VerifyResponse` with `isValid: true`, rather than an address read from an unverified header. A facilitator also reports a `payer` when verification fails, but that value is read from the caller-supplied payload before the signature is checked (for the `exact` scheme on EVM, `authorization.from`), so a failing client chooses it: it could put a fresh address in each invalid payload to keep every counter at 1, or name another payer to push that payer past the threshold. Servers MUST NOT key failure counters on the `payer` of a `VerifyResponse` with `isValid: false`. Where there is no verified payer, which includes every request without a payment and every failed verification, the client IP is the fallback, with the usual caveats about shared addresses behind NAT. The client IP is the transport peer address, or a forwarded address only when it comes from a proxy the server trusts. Requests with no usable identifier SHOULD NOT be tracked; servers MUST NOT pool unidentified clients into one shared counter;
 - **in bounded state**: cap the number of tracked keys and expire entries after a period without failures;
 - **resetting on success**: a successful payment ends the failure sequence for that client and resource. Because unpaid requests are counted under the IP and paid ones under the verified payer, servers SHOULD clear both the payer's counter and the counter for the request's IP on success. Clearing the IP counter can also reset the count of unrelated clients behind the same address, which errs towards fewer escalations;
-- **with capacity limits understood**: when the key limit is reached, older entries may be evicted before their expiry, and many distinct keys can displace legitimate counters. Servers SHOULD monitor eviction rates and size the store accordingly; threshold detection is best-effort under capacity pressure;
+- **with capacity limits understood**: when the key limit is reached, older entries may be evicted before their expiry, and many distinct keys can displace legitimate counters. Servers SHOULD monitor eviction rates and size the store accordingly; threshold detection is best-effort under capacity pressure. Concurrency has a similar limit: a failure still in flight when a payment by the same client for the same resource succeeds can be recorded after the reset, so the new failure sequence overcounts by the number of such requests. Because counters are kept per resource and per client, that number depends on one client's concurrent requests to one resource, not on total traffic. The threshold is therefore best-effort and not an exact count. Servers that need strict sequence boundaries SHOULD coordinate success resets and failure increments, for example with an atomic generation number; other servers MAY accept the approximation;
 - **in a shared store in production**: a counter held in one process misses requests served by other workers or instances. Production deployments SHOULD use a shared store with atomic increments and expiry; the in-process tracker below is a reference for a single process only.
+
+### Where the tracker runs
+
+In this revision the tracker lives in the server's HTTP middleware or application code, which adds `diagnostic` to the `PaymentRequired` it sends. It cannot yet be built as a resource-server extension: the tracker needs the client's transport address, the verify result for the request and the ability to leave `diagnostic` out below the threshold, and the current extension interface provides none of these together. The HTTP adapter exposes no peer address, the context passed when a `PaymentRequired` is enriched carries no payment payload or verify result, and a route-declared extension key is copied into every `PaymentRequired` whether or not the extension adds data. A later revision may define an extension-layer tracker once the core interface exposes those inputs.
 
 ### Security considerations
 
@@ -303,7 +311,7 @@ Servers that emit `PAYMENT_ATTEMPTS_EXCEEDED` SHOULD track attempts:
 
 **Spoofing.** The extension is advisory. Clients MUST NOT use diagnostic codes for security-critical decisions, and a malicious server can emit misleading codes. For this reason the `escalate` flag can end a retry loop but cannot, by itself, disable an endpoint beyond the client's local policy (see "The `escalate` flag").
 
-**State exhaustion.** Attempt counters keyed on client-supplied values can be inflated by arbitrary requests. Keying on verified identifiers, capping the number of keys and expiring entries bound the cost.
+**State exhaustion.** Attempt counters keyed on client-supplied values can be inflated by arbitrary requests. Keying on verified identifiers, capping the number of keys and expiring entries bound the cost. A `payer` from a failed verification is client-supplied for this purpose (see "Attempt tracking").
 
 ---
 
@@ -370,6 +378,14 @@ class AttemptTracker:
             self._entries.popitem(last=False)
 
     def record_failure(self, key: tuple) -> tuple[int, float]:
+        if not (
+            isinstance(key, tuple)
+            and len(key) == 2
+            and isinstance(key[0], str) and key[0]
+            and isinstance(key[1], str) and key[1]
+        ):
+            # Unidentified clients are never pooled into one shared counter.
+            raise ValueError("key must be (non-empty resource string, non-empty client string)")
         with self._lock:
             now = time.time()
             entry = self._entries.pop(key, None)
@@ -391,11 +407,18 @@ tracker = AttemptTracker()
 
 
 def client_key(resource_url: str, verified_payer: str | None, client_ip: str | None) -> tuple | None:
-    """Facilitator-verified payer if any; otherwise the client IP; never a shared bucket."""
+    """Facilitator-verified payer if any; otherwise the client IP; never a shared bucket.
+
+    verified_payer is VerifyResponse.payer only when isValid is true. After a failed
+    verification pass None: that payer was read from the payload, not the signature.
+    """
     client = verified_payer or client_ip
     return (resource_url, client) if client else None
 
 
+# Facilitator invalidReason values from a failed VERIFICATION only. A settlement
+# failure carries no diagnostic, including an authorization that passed
+# verification and expired before settlement.
 SPECIFIC = {
     "insufficient_funds": ("WALLET_INSUFFICIENT_FUNDS", "Top up the wallet and retry.", True),
     "invalid_exact_evm_payload_authorization_valid_before":
@@ -406,7 +429,12 @@ SPECIFIC = {
 
 
 def get_diagnostic(key: tuple | None, invalid_reason: str | None) -> dict | None:
-    """Call for every request answered without a successful payment.
+    """Call for unpaid requests and failed verifications only.
+
+    Never call it for a settlement failure: that response carries no fresh
+    PAYMENT-REQUIRED header and no diagnostic. To count a settlement failure
+    towards the threshold, call tracker.record_failure(key) directly, and only
+    when key is not None.
 
     invalid_reason is the facilitator's invalidReason, or None when no payment
     was supplied. Every such request counts towards the threshold first.
@@ -425,6 +453,7 @@ def get_diagnostic(key: tuple | None, invalid_reason: str | None) -> dict | None
                 "suggestion": "Check payment handler configuration and wallet balance.",
                 "escalate": True}
 
+    # A specific diagnosis needs no tracking key: it is returned even when key is None.
     if invalid_reason in SPECIFIC:
         code, suggestion, escalate = SPECIFIC[invalid_reason]
         return {"code": code, "suggestion": suggestion, "escalate": escalate}
@@ -458,8 +487,8 @@ def record_payment_success(resource_url: str, verified_payer: str | None, client
     """
     keys = [(resource_url, c) for c in (verified_payer, client_ip) if c]
     tracker.record_success(*keys)
-# For a failed payment (402 Payment Failed), send this PAYMENT-REQUIRED header
-# alongside any PAYMENT-RESPONSE header.
+# For a failed verification (402 Payment Failed), send this PAYMENT-REQUIRED header.
+# Never send it, or a diagnostic, on a settlement failure.
 ```
 
 ### Client (TypeScript)
@@ -514,6 +543,8 @@ function readPaymentRequired(response: Response): any | undefined {
   return header ? decodeBase64Json(header) : undefined;
 }
 
+// This function is not a conforming validator. Production clients must perform
+// the full validation described above before acting on a diagnostic.
 function readDiagnostic(pr: any): DiagnosticInfo | undefined {
   const raw = pr?.extensions?.diagnostic?.info;
   if (!raw || typeof raw.code !== 'string') return undefined;
@@ -565,6 +596,10 @@ function handle402(
   switch (d.code) {
     case 'AUTHORIZATION_EXPIRED':
     case 'PAYMENT_UNVERIFIED':
+      // These describe a failed payment. With no payment sent there is nothing to
+      // re-sign, so treat the response as an ordinary challenge. Escalation codes
+      // below are not guarded: attempt counts include unpaid requests.
+      if (!ctx.sentPayment) return { action: 'pay' };
       return {
         action: 'resign_and_retry_once',
         retry: { code: d.code, endpoint, correlationId: ctx.correlationId },
@@ -585,4 +620,4 @@ function handle402(
 
 ## Acknowledgements
 
-This extension grew out of production experience operating a pay-per-query oracle (myceliasignal.com) and was refined through discussion in issue #1860. Thanks to @0xAxiom for the first spec PR (#1866), which demonstrated the extension format; to @hermesnousagent for the receipt trail and `correlation_id` additions; to @up2itnow0822 (agentwallet-sdk) for the code-to-behaviour mapping behind the client guidance; and to @minia2auk for the review of the v2 carrier, the `escalate` semantics and the reference implementation.
+This extension grew out of production experience operating a pay-per-query oracle (myceliasignal.com) and was refined through discussion in issue #1860. Thanks to @0xAxiom for the first spec PR (#1866), which demonstrated the extension format; to @hermesnousagent for the receipt trail and `correlation_id` additions; to @up2itnow0822 (agentwallet-sdk) for the code-to-behaviour mapping behind the client guidance; and to @minia2auk for the review of the v2 carrier, the `escalate` semantics, the reference implementation, tracker identity, settlement responses and the extension surface.
