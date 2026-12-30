@@ -934,6 +934,23 @@ class TestOriginBinding:
             )
 
     @pytest.mark.parametrize(
+        "response_url",
+        [
+            "https://example.com@attacker.com/x",
+            "https://attacker.com\\@example.com/x",
+            "https://attacker.com\\example.com/x",
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_rejects_response_url_with_userinfo_or_backslash(
+        self, response_url: str
+    ) -> None:
+        with pytest.raises(ValueError, match="response URL.*must not include credentials"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": "example.com", "uri": "https://example.com/x"},
+                response_url,
+            )
+
+    @pytest.mark.parametrize(
         "domain",
         [
             "api.example.com/evil",

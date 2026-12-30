@@ -38,6 +38,11 @@ def assert_siwx_challenge_bound_to_origin(info: Any, response_url: str) -> None:
     domain = info.domain if hasattr(info, "domain") else info["domain"]
     uri = info.uri if hasattr(info, "uri") else info["uri"]
 
+    if "@" in origin.netloc or "\\" in origin.netloc:
+        raise ValueError(
+            f'SIWX response URL "{response_url}" must not include credentials or a backslash in the host'
+        )
+
     try:
         origin_value = canonical_origin(response_url)
         origin_netloc = canonical_netloc(origin, response_url)
