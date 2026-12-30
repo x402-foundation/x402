@@ -58,6 +58,10 @@ app.add_middleware(
 )
 ```
 
+Use the class for routes that stream their response. If the handler raises while streaming, the class cancels the payment and answers 500. The function form cannot see that exception, so it settles and returns the partial body.
+
+Starlette's `BaseHTTPMiddleware` and `@app.middleware("http")` hide the exception too. Keep them outside `PaymentMiddlewareASGI`: with `app.add_middleware` and `@app.middleware("http")`, register them after it.
+
 ### Accessing Payment Info
 
 ```python
