@@ -212,18 +212,21 @@ def payment_middleware(
         FastAPI middleware function.
 
     Example:
+        This example requires the `fastapi` and `evm` extras.
+
         ```python
         from fastapi import FastAPI
         from x402 import x402ResourceServer
         from x402.http import HTTPFacilitatorClient
         from x402.http.middleware import fastapi_payment_middleware
+        from x402.mechanisms.evm.exact import ExactEvmServerScheme
 
         app = FastAPI()
 
         # Configure server
         facilitator = HTTPFacilitatorClient()
         server = x402ResourceServer(facilitator)
-        # ... register schemes ...
+        server.register("eip155:*", ExactEvmServerScheme())
 
         # Define routes
         routes = {
@@ -237,10 +240,8 @@ def payment_middleware(
             }
         }
 
-        # Add middleware
-        @app.middleware("http")
-        async def x402_middleware(request, call_next):
-            return await fastapi_payment_middleware(routes, server)(request, call_next)
+        # Create the middleware once to avoid fetching /supported on every request.
+        app.middleware("http")(fastapi_payment_middleware(routes, server))
         ```
     """
     # Auto-register bazaar extension if routes declare it
