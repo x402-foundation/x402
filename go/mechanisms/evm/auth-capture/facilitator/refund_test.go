@@ -125,6 +125,13 @@ func TestVerifyRefund_Rejections(t *testing.T) {
 			reason: ErrPayloadFormat,
 		},
 		{
+			name: "voidAuthorizerSignature must not appear",
+			mutate: func(_ *lifecycleFixture, wire map[string]interface{}, _ *mockFacSigner) {
+				wire["voidAuthorizerSignature"] = "0xdead"
+			},
+			reason: ErrVoidAuthorizerSignature,
+		},
+		{
 			name: "payment never collected",
 			mutate: func(_ *lifecycleFixture, _ map[string]interface{}, signer *mockFacSigner) {
 				signer.paymentStateHasCollected = false

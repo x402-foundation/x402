@@ -379,6 +379,20 @@ func TestDelegatedLifecycle(t *testing.T) {
 		assert.Empty(t, h.signer.writtenFunctions)
 	})
 
+	t.Run("rejects a delegated void that carries voidAuthorizerSignature before resolving the caller", func(t *testing.T) {
+		fx, h := newDelegatedLifecycle(t, delegatedOpts{})
+		h.bindRow(t, fx.paymentHash, delegatedCaller, fx.extra.RefundDeadline)
+		wire := fx.buildVoid(t)
+		delete(wire, "authorizerSignature")
+		wire["voidAuthorizerSignature"] = "0xdead"
+
+		_, err := h.scheme.Settle(context.Background(), fx.payload(wire), fx.requirements, nil)
+		assertSettleReason(t, err, ErrVoidAuthorizerSignature)
+		assert.Empty(t, h.settles)
+		assert.Empty(t, h.authorizer.primaryTypes)
+		assert.Empty(t, h.signer.writtenFunctions)
+	})
+
 	t.Run("treats an expired binding as absent", func(t *testing.T) {
 		fx, h := newDelegatedLifecycle(t, delegatedOpts{})
 		h.bindRow(t, fx.paymentHash, delegatedCaller, 1)

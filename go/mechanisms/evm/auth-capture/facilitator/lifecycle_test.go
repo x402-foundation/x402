@@ -574,8 +574,12 @@ func TestLifecycle_UppercaseAndChecksummedRequirementAddressesSurviveAuthorizeCa
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			receiver := newKeySigner(t)
+			receiverAuthorizer := receiver.Address()
+			if test.name == "uppercase" {
+				receiverAuthorizer = "0x" + strings.ToUpper(receiverAuthorizer[2:])
+			}
 			requirements := facBaseRequirements(test.captureAuthorizer, map[string]interface{}{
-				"receiverAuthorizer": receiver.Address(),
+				"receiverAuthorizer": receiverAuthorizer,
 				"feeRecipient":       test.feeRecipient,
 			})
 			requirements.PayTo = test.payTo

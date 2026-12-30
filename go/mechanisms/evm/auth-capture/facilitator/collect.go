@@ -213,6 +213,17 @@ func isAcceptedMaxAmount(signedAmount, acceptedAmount string) bool {
 	return signedOK && acceptedOK && signed.BitLen() <= 120 && signed.Cmp(accepted) == 0
 }
 
+func acceptedMaxAmountError(signedAmount, acceptedAmount, payer string) error {
+	if isAcceptedMaxAmount(signedAmount, acceptedAmount) {
+		return nil
+	}
+	signed, signedOK := evm.ParseUint256String(signedAmount)
+	if signedOK && signed.BitLen() > 120 {
+		return x402.NewVerifyError(ErrAmountMismatch, payer, "amount exceeds uint120")
+	}
+	return x402.NewVerifyError(ErrAmountMismatch, payer, fmt.Sprintf("amount mismatch: %s != %s", signedAmount, acceptedAmount))
+}
+
 // checkBindings requires the collector, token and amount to match the requirements. The amount
 // is the one the payer was offered: on a charge settle requirements.Amount carries the charge.
 func checkBindings(acceptedAmount string, requirements types.PaymentRequirements, auth *collectAuth) error {
@@ -222,8 +233,8 @@ func checkBindings(acceptedAmount string, requirements types.PaymentRequirements
 	if auth.token != "" && !strings.EqualFold(auth.token, requirements.Asset) {
 		return x402.NewVerifyError(ErrTokenMismatch, auth.payer, "permitted token mismatch")
 	}
-	if !isAcceptedMaxAmount(auth.amount, acceptedAmount) {
-		return x402.NewVerifyError(ErrAmountMismatch, auth.payer, fmt.Sprintf("amount mismatch: %s != %s", auth.amount, acceptedAmount))
+	if err := acceptedMaxAmountError(auth.amount, acceptedAmount, auth.payer); err != nil {
+		return err
 	}
 	return nil
 }
@@ -375,8 +386,8 @@ func reconstructCollectOutcome(payload types.PaymentPayload, requirements types.
 	if err != nil {
 		return nil, err
 	}
-	if !isAcceptedMaxAmount(auth.amount, payload.Accepted.Amount) {
-		return nil, x402.NewVerifyError(ErrAmountMismatch, auth.payer, "signed amount does not match the accepted amount")
+	if err := acceptedMaxAmountError(auth.amount, payload.Accepted.Amount, auth.payer); err != nil {
+		return nil, err
 	}
 	if auth.validBefore > rc.extra.CaptureDeadline {
 		return nil, x402.NewVerifyError(ErrDeadlineOrdering, auth.payer, "authorization expires after captureDeadline")

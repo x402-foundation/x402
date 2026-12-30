@@ -187,14 +187,14 @@ func isCollectEnvelope(v map[string]interface{}) bool {
 	if !isHexString(v["salt"]) {
 		return false
 	}
-	saltNonce := v["saltNonce"]
-	if saltNonce != nil && !isHexString(saltNonce) {
+	saltNonce, saltNoncePresent := v["saltNonce"]
+	if saltNoncePresent && !isHexString(saltNonce) {
 		return false
 	}
 	if !hasChargeFields(v) {
 		return true
 	}
-	return saltNonce != nil && isCompleteCharge(v)
+	return saltNoncePresent && isCompleteCharge(v)
 }
 
 // IsEip3009Payload reports whether value is an EIP-3009-shaped auth-capture collect payload.
@@ -332,10 +332,12 @@ func IsVoidPayload(value interface{}) bool {
 	if !ok || !IsLifecyclePayload(value) || v["type"] != "void" {
 		return false
 	}
+	_, hasVoidSig := v["voidAuthorizerSignature"]
 	_, hasVoidRemainder := v["voidRemainder"]
 	return isPaymentInfoStructMap(v["paymentInfo"]) &&
 		isHexString(v["saltNonce"]) &&
 		isOptionalString(v, "authorizerSignature") &&
+		!hasVoidSig &&
 		!hasVoidRemainder
 }
 
@@ -353,6 +355,7 @@ func IsRefundPayload(value interface{}) bool {
 			return false
 		}
 	}
+	_, hasVoidSig := v["voidAuthorizerSignature"]
 	_, hasVoidRemainder := v["voidRemainder"]
-	return isOptionalString(v, "authorizerSignature") && !hasVoidRemainder
+	return isOptionalString(v, "authorizerSignature") && !hasVoidSig && !hasVoidRemainder
 }

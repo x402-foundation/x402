@@ -50,6 +50,9 @@ func checkRequest(payload types.PaymentPayload, requirements types.PaymentRequir
 			return nil, x402.NewVerifyError(ErrPayloadFormat, payer, "payTo, asset, captureAuthorizer and feeRecipient must be encodable addresses")
 		}
 	}
+	if extra.ReceiverAuthorizer != "" && !authcapture.IsEncodableAddress(extra.ReceiverAuthorizer) {
+		return nil, x402.NewVerifyError(ErrPayloadFormat, payer, "receiverAuthorizer must be an encodable address")
+	}
 	if extra.MinFeeBps > extra.MaxFeeBps || extra.MaxFeeBps > authcapture.BpsDenominator {
 		return nil, x402.NewVerifyError(ErrExtra, payer, "fee bounds must satisfy minFeeBps <= maxFeeBps <= 10000")
 	}

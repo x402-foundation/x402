@@ -70,6 +70,12 @@ func TestIsEip3009Payload(t *testing.T) {
 		t.Fatal("expected bound payload with saltNonce")
 	}
 
+	nullSaltNonce := copyMap(valid)
+	nullSaltNonce["saltNonce"] = nil
+	if IsEip3009Payload(nullSaltNonce) {
+		t.Fatal("expected saltNonce null to be rejected")
+	}
+
 	lifecycle := copyMap(valid)
 	lifecycle["type"] = "capture"
 	if IsEip3009Payload(lifecycle) {
@@ -97,6 +103,12 @@ func TestIsPermit2Payload(t *testing.T) {
 	delete(noSalt, "salt")
 	if IsPermit2Payload(noSalt) {
 		t.Fatal("expected missing salt to be rejected")
+	}
+
+	nullSaltNonce := copyMap(valid)
+	nullSaltNonce["saltNonce"] = nil
+	if IsPermit2Payload(nullSaltNonce) {
+		t.Fatal("expected saltNonce null to be rejected")
 	}
 
 	badFrom := copyMap(valid)
@@ -230,6 +242,12 @@ func TestIsVoidPayload(t *testing.T) {
 	if IsVoidPayload(capture) || IsVoidPayload("void") {
 		t.Fatal("expected malformed void payloads to be rejected")
 	}
+
+	withVoidSig := copyMap(valid)
+	withVoidSig["voidAuthorizerSignature"] = "0xdead"
+	if IsVoidPayload(withVoidSig) {
+		t.Fatal("expected voidAuthorizerSignature on a void payload to be rejected")
+	}
 }
 
 func TestIsLifecyclePayload_AcceptsUnsignedPayloadsForADelegatedAuthorizer(t *testing.T) {
@@ -337,6 +355,12 @@ func TestIsRefundPayload(t *testing.T) {
 	capture["type"] = "capture"
 	if IsRefundPayload(capture) || IsRefundPayload("refund") {
 		t.Fatal("expected a non-refund payload to be rejected")
+	}
+
+	withVoidSig := copyMap(valid)
+	withVoidSig["voidAuthorizerSignature"] = "0xdead"
+	if IsRefundPayload(withVoidSig) {
+		t.Fatal("expected voidAuthorizerSignature on a refund payload to be rejected")
 	}
 }
 

@@ -226,6 +226,7 @@ func TestVerifyCollect_Rejections(t *testing.T) {
 
 func TestVerifyCollect_RejectsBadMixedCaseRequirementChecksums(t *testing.T) {
 	letteredFeeRecipient := "0x" + strings.Repeat("d", 40)
+	letteredReceiverAuthorizer := "0x" + strings.Repeat("e", 40)
 	tests := []struct {
 		name   string
 		mutate func(requirements *types.PaymentRequirements)
@@ -242,11 +243,15 @@ func TestVerifyCollect_RejectsBadMixedCaseRequirementChecksums(t *testing.T) {
 		{name: "feeRecipient", mutate: func(r *types.PaymentRequirements) {
 			r.Extra["feeRecipient"] = wrongMixedCaseChecksum(letteredFeeRecipient)
 		}},
+		{name: "receiverAuthorizer", mutate: func(r *types.PaymentRequirements) {
+			r.Extra["receiverAuthorizer"] = wrongMixedCaseChecksum(letteredReceiverAuthorizer)
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{
-				"feeRecipient": letteredFeeRecipient,
+				"feeRecipient":       letteredFeeRecipient,
+				"receiverAuthorizer": letteredReceiverAuthorizer,
 			})
 			test.mutate(&requirements)
 			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
@@ -260,6 +265,31 @@ func TestVerifyCollect_RejectsBadMixedCaseRequirementChecksums(t *testing.T) {
 			_, err = scheme.Settle(context.Background(), payload, requirements, nil)
 			assertSettleReason(t, err, ErrPayloadFormat)
 			assert.Empty(t, signer.writtenFunctions)
+		})
+	}
+}
+
+func TestVerifyCollect_AcceptsLowerUpperAndChecksummedReceiverAuthorizer(t *testing.T) {
+	receiver := "0x" + strings.Repeat("e", 40)
+	tests := []struct {
+		name               string
+		receiverAuthorizer string
+	}{
+		{name: "lowercase", receiverAuthorizer: receiver},
+		{name: "uppercase", receiverAuthorizer: "0x" + strings.Repeat("E", 40)},
+		{name: "checksummed", receiverAuthorizer: common.HexToAddress(receiver).Hex()},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{
+				"receiverAuthorizer": test.receiverAuthorizer,
+			})
+			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+			scheme := newScheme(newMockFacSigner(facCaptureAuthorizer), AuthCaptureEvmSchemeConfig{})
+
+			resp, err := scheme.Verify(context.Background(), payload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, resp.IsValid)
 		})
 	}
 }
@@ -564,6 +594,11 @@ func TestVerifyAndSettle_RejectsMalformedPayloadFields(t *testing.T) {
 		{"permit2 deadline", permit2(map[string]interface{}{"deadline": "9999999999.5"})},
 		{"collect salt", charge(map[string]interface{}{"salt": "0xnope"})},
 		{"collect saltNonce", charge(map[string]interface{}{"saltNonce": "0x" + strings.Repeat("22", 33)})},
+		{"collect saltNonce null", func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+			requirements, payload := eip3009(nil)(t)
+			payload.Payload["saltNonce"] = nil
+			return requirements, payload
+		}},
 		{"charge amount", charge(map[string]interface{}{"amount": "abc"})},
 		{"charge feeAmount", charge(map[string]interface{}{"feeAmount": "abc"})},
 		{"charge feeReceiver", charge(map[string]interface{}{"feeReceiver": "0x1234"})},
@@ -639,6 +674,12 @@ func TestSettleCollect_PendingSettlementRevalidatesAcceptedAmount(t *testing.T) 
 
 			_, err := scheme.Verify(context.Background(), payload, requirements, nil)
 			assertVerifyReason(t, err, test.reason)
+			if test.name == "an amount above uint120" {
+				ve := &x402.VerifyError{}
+				require.ErrorAs(t, err, &ve)
+				assert.NotContains(t, ve.InvalidMessage, test.amount+" != "+test.amount)
+				assert.Contains(t, ve.InvalidMessage, "uint120")
+			}
 
 			signature := payload.Payload["signature"].(string)
 			require.NoError(t, store.Set(context.Background(), signature, signer.writeTx))
