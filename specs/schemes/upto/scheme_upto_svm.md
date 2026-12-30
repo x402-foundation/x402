@@ -611,7 +611,7 @@ The server/facilitator MUST, in order:
    settlement accounts are unusable. This is implemented through
    - **Simulation (optional):** a facilitator-built composite of `open`,
      `settle_and_seal` with `has_voucher = 0`, and `distribute`.
-   - **Targeted checks (required for the payer and recipient ATAs):**
+   - **Targeted checks (required for the payer, treasury and recipient ATAs):**
      derive and inspect the settlement ATAs (payer refund, treasury,
      recipient tails) and other accounts the program will require on
      `distribute`, rejecting when missing, wrong owner/mint, frozen, or
