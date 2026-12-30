@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   AUTH_CAPTURE_ESCROW_V1_0_ADDRESS,
   CAPTURE_TYPES_V1_0,
+  CAPTURE_TYPES_V1_1,
   EIP3009_TOKEN_COLLECTOR_ADDRESS,
 } from "../../../src/auth-capture/constants";
 import { parseAuthCaptureExtra } from "../../../src/auth-capture/extra";
@@ -94,27 +95,6 @@ describe("buildCaptureFields", () => {
     expect(full.voidAuthorizerSignature).toBeUndefined();
   });
 
-  it("uses v1.0 feeBps wire when deployment is pinned to v1.0", async () => {
-    const signer = mockSigner();
-    const extra = normalizedExtra({ authCaptureEscrow: AUTH_CAPTURE_ESCROW_V1_0_ADDRESS });
-    const fields = await buildCaptureFields({
-      signer,
-      chainId: CHAIN_ID,
-      extra,
-      paymentInfoHash: "0x" + "bb".repeat(32),
-      amount: "1000000",
-      capturable: "1000000",
-      refundable: "0",
-      feeBps: 50,
-      feeReceiver: extra.feeRecipient,
-    });
-    expect(fields.feeBps).toBe(50);
-    expect(fields.feeAmount).toBeUndefined();
-    expect(signer.signTypedData).toHaveBeenCalledWith(
-      expect.objectContaining({ types: CAPTURE_TYPES_V1_0, primaryType: "Capture" }),
-    );
-  });
-
   it.each([
     ["feeBps on v1.0", AUTH_CAPTURE_ESCROW_V1_0_ADDRESS, { feeBps: 150 }, { feeBps: 150 }],
     ["feeBps on v1.1", undefined, { feeBps: 150 }, { feeAmount: "15000" }],
@@ -142,7 +122,8 @@ describe("buildCaptureFields", () => {
         ...expected,
         receiver: feeReceiver ?? extra.feeRecipient,
       });
-      const { message } = signer.signTypedData.mock.calls[0][0];
+      const { message, types } = signer.signTypedData.mock.calls[0][0];
+      expect(types).toBe(authCaptureEscrow ? CAPTURE_TYPES_V1_0 : CAPTURE_TYPES_V1_1);
       expect(message.feeBps).toBe(feeBps);
       expect(message.feeAmount?.toString()).toBe(feeAmount);
       expect(message.feeReceiver).toBe(receiver);

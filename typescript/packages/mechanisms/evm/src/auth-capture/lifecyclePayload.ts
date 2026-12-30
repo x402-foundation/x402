@@ -92,7 +92,7 @@ function captureFieldsFromFee(
  * @param params.refundable - Expected refundable balance before capture.
  * @param params.feeBps - Optional fee in basis points, converted to `feeAmount` on v1.1. Defaults
  *   to the route's `minFeeBps`.
- * @param params.feeAmount - Optional submitted absolute fee (v1.1).
+ * @param params.feeAmount - Optional absolute fee (v1.1 only); takes precedence over `feeBps`.
  * @param params.feeReceiver - Optional fee recipient address. Defaults to the route's `feeRecipient`.
  * @param params.voidRemainder - When true, sign a void digest for the remaining hold.
  * @param params.voidOnPartialCapture - When true and amount is below capturable, sign void.
@@ -117,7 +117,7 @@ export async function buildCaptureFields(params: {
   const feeReceiver = params.feeReceiver ?? params.extra.feeRecipient;
   const feeBps = params.feeBps ?? params.extra.minFeeBps;
   const isV1_0 = params.extra.deployment.version === "v1.0";
-  if (isV1_0 && params.feeAmount !== undefined && params.feeBps === undefined) {
+  if (isV1_0 && params.feeAmount !== undefined) {
     throw new Error("AuthCapture: a v1.0 deployment takes feeBps, not feeAmount");
   }
   const fee: SubmittedFee = isV1_0
@@ -240,7 +240,7 @@ export async function buildCaptureEnrichment(params: {
  * @param params.amount - Atomic capture amount.
  * @param params.feeBps - Optional fee in basis points, converted to `feeAmount` on v1.1. Defaults
  *   to the route's `minFeeBps`.
- * @param params.feeAmount - Optional submitted absolute fee (v1.1).
+ * @param params.feeAmount - Optional absolute fee (v1.1 only); takes precedence over `feeBps`.
  * @param params.feeReceiver - Optional fee recipient address. Defaults to the route's `feeRecipient`.
  * @param params.voidRemainder - When true, void the remaining hold after capture.
  * @returns Capture payload ready for facilitator `/settle`.
