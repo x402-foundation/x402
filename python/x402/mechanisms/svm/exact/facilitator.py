@@ -445,7 +445,10 @@ class ExactSvmScheme:
         if expected_memo and isinstance(expected_memo, str):
             if partitioned.memo_ix is None or partitioned.memo_count != 1:
                 return VerifyResponse(is_valid=False, invalid_reason=ERR_MEMO_COUNT, payer=payer)
-            actual_memo = bytes(partitioned.memo_ix.data).decode("utf-8")
+            try:
+                actual_memo = bytes(partitioned.memo_ix.data).decode("utf-8")
+            except UnicodeDecodeError:
+                return VerifyResponse(is_valid=False, invalid_reason=ERR_MEMO_MISMATCH, payer=payer)
             if actual_memo != expected_memo:
                 return VerifyResponse(is_valid=False, invalid_reason=ERR_MEMO_MISMATCH, payer=payer)
 

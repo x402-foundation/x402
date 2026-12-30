@@ -27,6 +27,7 @@ from x402.mechanisms.svm import (
 from x402.mechanisms.svm.constants import (
     ERR_FEE_PAYER_TRANSFERRING,
     ERR_MEMO_COUNT,
+    ERR_MEMO_MISMATCH,
     ERR_PREFLIGHT_POSTFLIGHT_FEE_PAYER_NOT_ISOLATED,
 )
 from x402.mechanisms.svm.exact import ExactSvmFacilitatorScheme, InstructionIdentity
@@ -203,6 +204,30 @@ class TestVerifyPath1InstructionLayout:
                 id="several-memos-with-extra-memo",
             ),
             pytest.param(
+                [],
+                [_memo_instruction(b"one")],
+                {},
+                "one",
+                None,
+                id="memo-equal-to-extra-memo",
+            ),
+            pytest.param(
+                [],
+                [_memo_instruction(b"two")],
+                {},
+                "one",
+                ERR_MEMO_MISMATCH,
+                id="memo-different-from-extra-memo",
+            ),
+            pytest.param(
+                [],
+                [_memo_instruction(b"\xff\xfe")],
+                {},
+                "one",
+                ERR_MEMO_MISMATCH,
+                id="memo-not-utf8-with-extra-memo",
+            ),
+            pytest.param(
                 [_memo_instruction(b"early")],
                 [],
                 {},
@@ -291,6 +316,41 @@ class TestVerifyPath1InstructionLayout:
         )
 
         result = facilitator.verify(payload, requirements)
+
+        assert result.is_valid is (reason is None)
+        assert result.invalid_reason == reason
+
+    @pytest.mark.parametrize(
+        ("memo_data", "reason"),
+        [
+            pytest.param(b"one", None, id="equal-to-extra-memo"),
+            pytest.param(b"two", ERR_MEMO_MISMATCH, id="different-from-extra-memo"),
+            pytest.param(b"\xff\xfe", ERR_MEMO_MISMATCH, id="not-utf8"),
+        ],
+    )
+    def test_x402_v1_memo(self, memo_data, reason):
+        from x402.mechanisms.svm.exact.v1.facilitator import ExactSvmSchemeV1
+        from x402.schemas.v1 import PaymentPayloadV1, PaymentRequirementsV1
+
+        payload, requirements, facilitator_addr = _build_exact_fixture(
+            after=[_memo_instruction(memo_data)]
+        )
+        v1_payload = PaymentPayloadV1(
+            scheme="exact", network="solana-devnet", payload=payload.payload
+        )
+        v1_requirements = PaymentRequirementsV1(
+            scheme="exact",
+            network="solana-devnet",
+            asset=requirements.asset,
+            max_amount_required=requirements.amount,
+            pay_to=requirements.pay_to,
+            max_timeout_seconds=3600,
+            resource="https://example.com",
+            extra={"feePayer": facilitator_addr, "memo": "one"},
+        )
+        facilitator = ExactSvmSchemeV1(MockFacilitatorSigner([facilitator_addr]))
+
+        result = facilitator.verify(v1_payload, v1_requirements)
 
         assert result.is_valid is (reason is None)
         assert result.invalid_reason == reason

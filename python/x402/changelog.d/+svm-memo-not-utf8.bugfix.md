@@ -1,0 +1,1 @@
+The exact SVM facilitator (V1 and V2) now rejects a transaction whose memo is not valid UTF-8 with `invalid_exact_svm_payload_memo_mismatch` when the seller requires a memo. Previously `verify` and `settle` raised `UnicodeDecodeError`.
