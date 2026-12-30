@@ -96,7 +96,8 @@ exact host of the paid resource:
   whether the seller publishes one: with no DNS proof the outcome is `unchecked`, never `absent`.
 - **DNS decides when it exists.** If a domain publishes any DNS proof, only DNS addresses count and file entries
   for other addresses are ignored: whoever takes over the web server can rewrite the file and sign it with a
-  wallet of their own, but can't change the domain's DNS.
+  wallet of their own, but can't change the domain's DNS. The file's `forwarded` list (below) is still read: it
+  counts only when a DNS-proven address signed it, so taking over the server isn't enough to forge one.
 
 #### Forwarded addresses
 
@@ -202,7 +203,7 @@ the request was redirected, `H` is the host it was first sent to, and clients SH
 | Outcome | When | Client action |
 |---|---|---|
 | `verified` | A proof that counts for the quote lists `P`. A verifier that keeps history adds `held` while `P` is inside the hold (see Rotation and the hold for new addresses) | This check doesn't stop the payment, unless `held`: then SHOULD NOT pay without explicit confirmation. MAY show the level and `Issued` date |
-| `mismatch` | Proofs in `P`'s chain family exist and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3). A listed address inside the hold is never a `mismatch` | SHOULD NOT pay without explicit confirmation |
+| `mismatch` | Proofs that count for the quote exist (same family, and unscoped or scoped to the quote's network) and `P` is neither in them nor in a valid forwarded list, after a live re-check (step 3). A listed address inside the hold is never a `mismatch` | SHOULD NOT pay without explicit confirmation |
 | `forwarded` | `P` isn't one of the host's own addresses but is in its validly signed forwarded list | Normal policy, as for `absent`. MUST NOT be shown as `verified` |
 | `malformed` | An `x402payto1` record or file exists but can't be parsed or names another domain | Decide as if `absent`; MAY report to the seller |
 | `absent` | No proof published, or none that counts for this quote (another family or network). Reported with `uncovered` when the domain has proofs | Normal policy, except `uncovered: network` (below). MUST NOT be treated as `mismatch` |
@@ -220,13 +221,13 @@ the request was redirected, `H` is the host it was first sent to, and clients SH
    never counts toward a `mismatch` there. A quote whose only proofs are scoped to other networks reads `absent`.
 
    **Uncovered quotes.** When the domain publishes proofs but none counts for the quote, the outcome is `absent` and
-   a verifier SHOULD report `uncovered` beside it. `network`: a proof in the quote's family exists, scoped to
-   another network (`c`). The buyer's key can sign on every network of its family, so a hijacked server can quote
-   its own address on a network the proof leaves out, and any buyer can pay it. A client SHOULD NOT pay without
-   confirmation. It isn't a `mismatch`: the seller said nothing about this network. `family`: the proofs are all for
-   other families. Normal policy, and a client MUST NOT treat the seller worse than one that published nothing. When
-   both apply, report `network`. `uncovered` changes no outcome, so a verifier that doesn't report it still agrees
-   on the outcome.
+   a verifier SHOULD report `uncovered` beside it. `network`: a proof in the quote's family exists, but it is
+   scoped (`c`, or a file entry's `network`) and the quote names another network or none. The buyer's key can sign
+   on every network of its family, so a hijacked server can quote its own address on a network the proof leaves out,
+   and any buyer can pay it. A client SHOULD NOT pay without confirmation. It isn't a `mismatch`: the seller said
+   nothing about this network. `family`: the proofs are all for other families. Normal policy, and a client MUST NOT
+   treat the seller worse than one that published nothing. When both apply, report `network`. `uncovered` changes no
+   outcome, so a verifier that doesn't report it still agrees on the outcome.
 
    **Confirmation** means a person, or a rule the client's operator set in advance for this case, says yes. When
    there is no one to ask and no such rule, as with an agent running unattended, it means don't pay.
@@ -244,7 +245,8 @@ the request was redirected, `H` is the host it was first sent to, and clients SH
 
 3. **Caching.** Clients SHOULD cache a domain's proof set for min(record TTL, 24 h). The well-known file has no TTL:
    cache it for at most 24 h, revalidate only with a strong `ETag` (`If-None-Match`), never by date, and record when
-   it was last fetched successfully. When the server sends no strong `ETag`, fetch the whole file again: it is at
+   it was last fetched successfully; a `304 Not Modified` counts as a successful fetch, here and for a client's
+   maximum age (step 5). When the server sends no strong `ETag`, fetch the whole file again: it is at
    most 64 KB. A seller that wants cheaper revalidation has to serve one. When `P` is in the cached set, no lookup
    is needed. When it isn't, clients SHOULD re-check DNS live before deciding, rate-limited per domain (for example
    once a minute), so a hostile server quoting random addresses can't make them hammer DNS. A failed lookup is
