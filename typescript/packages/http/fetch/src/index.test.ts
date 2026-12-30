@@ -170,6 +170,79 @@ describe("wrapFetchWithPayment()", () => {
     expect(mockClient.createPaymentPayload).not.toHaveBeenCalledWith(validPaymentRequired);
   });
 
+  it.each([
+    ["a header-only", ""],
+    ["an invalid JSON", "not-json"],
+  ])(
+    "re-decodes %s hook retry 402 from its headers alone (#3582)",
+    async (_label, hookBodyText) => {
+      const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+
+      const updatedPaymentRequired: PaymentRequired = {
+        ...validPaymentRequired,
+        accepts: [{ ...validPaymentRequired.accepts[0], amount: "3000000" } as PaymentRequirements],
+      };
+
+      (MockX402HTTPClient.prototype.getPaymentRequiredResponse as ReturnType<typeof vi.fn>)
+        .mockReturnValueOnce(validPaymentRequired)
+        .mockImplementationOnce(
+          (getHeader: (name: string) => string | null, body: PaymentRequired | undefined) => {
+            expect(getHeader("PAYMENT-REQUIRED")).toBe("second");
+            expect(body).toBeUndefined();
+            return updatedPaymentRequired;
+          },
+        );
+      (
+        MockX402HTTPClient.prototype.handlePaymentRequired as ReturnType<typeof vi.fn>
+      ).mockResolvedValue({ "X-Alt-Auth": "token" });
+
+      const successResponse = createResponse(200, { data: "success" });
+      mockFetch
+        .mockResolvedValueOnce(
+          createResponse(402, validPaymentRequired, { "PAYMENT-REQUIRED": "first" }),
+        )
+        .mockResolvedValueOnce(
+          new Response(hookBodyText, {
+            status: 402,
+            statusText: "Payment Required",
+            headers: new Headers({ "PAYMENT-REQUIRED": "second" }),
+          }),
+        )
+        .mockResolvedValueOnce(successResponse);
+
+      const result = await wrappedFetch("https://api.example.com", { method: "GET" });
+
+      expect(result).toBe(successResponse);
+      expect(MockX402HTTPClient.prototype.getPaymentRequiredResponse).toHaveBeenCalledTimes(2);
+      expect(mockClient.createPaymentPayload).toHaveBeenCalledWith(updatedPaymentRequired);
+    },
+  );
+
+  it("names an unknown error when a non-Error is thrown parsing the hook retry 402 (#3582)", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    (MockX402HTTPClient.prototype.getPaymentRequiredResponse as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(validPaymentRequired)
+      .mockImplementationOnce(() => {
+        throw "String error"; // Non-Error thrown
+      });
+    (
+      MockX402HTTPClient.prototype.handlePaymentRequired as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({ "X-Alt-Auth": "token" });
+    mockFetch
+      .mockResolvedValueOnce(
+        createResponse(402, validPaymentRequired, { "PAYMENT-REQUIRED": "first" }),
+      )
+      .mockResolvedValueOnce(
+        createResponse(402, validPaymentRequired, { "PAYMENT-REQUIRED": "second" }),
+      );
+
+    const caught = await wrappedFetch("https://api.example.com", { method: "GET" }).catch(e => e);
+
+    expect(caught.message).toBe("Failed to parse payment requirements: Unknown error");
+    expect(caught.cause).toBe("String error");
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+  });
+
   it("should return the original response for non-402 status codes", async () => {
     const successResponse = createResponse(200, { data: "success" });
     mockFetch.mockResolvedValue(successResponse);
