@@ -395,6 +395,78 @@ class TestX402HTTPAdapter:
         assert len(mock_client.create_calls) == 0
         assert call_count[0] == 2
 
+    def test_hook_retry_402_pays_updated_requirements(self):
+        """A 402 from the hook retry replaces the first offer used for payment."""
+        mock_client = MockX402ClientSync()
+        http_client = x402HTTPClientSync(mock_client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+        adapter = x402HTTPAdapter(http_client)
+
+        first = PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        updated_requirements = make_payment_requirements()
+        updated_requirements.amount = "2000000"
+        updated = PaymentRequired(x402_version=2, accepts=[updated_requirements])
+
+        mock_request = MagicMock(spec=requests.PreparedRequest)
+        mock_request.headers = {}
+        mock_request.url = "https://example.com/api"
+
+        responses = []
+        for status, required in ((402, first), (402, updated), (200, None)):
+            response = MagicMock(spec=requests.Response)
+            response.status_code = status
+            response.headers = (
+                {"PAYMENT-REQUIRED": encode_payment_required_header(required)} if required else {}
+            )
+            response.url = "https://example.com/api"
+            _attach_raw(response, b"{}")
+            responses.append(response)
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=responses):
+            result = adapter.send(mock_request)
+
+        assert result == responses[2]
+        assert len(mock_client.create_calls) == 1
+        assert mock_client.create_calls[0].accepts[0].amount == "2000000"
+
+    def test_hook_retry_402_parse_failure_keeps_cause(self):
+        """An unparseable 402 from the hook retry surfaces the parse error as the cause."""
+        mock_client = MockX402ClientSync()
+        http_client = x402HTTPClientSync(mock_client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+        adapter = x402HTTPAdapter(http_client)
+
+        first = PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+
+        mock_request = MagicMock(spec=requests.PreparedRequest)
+        mock_request.headers = {}
+        mock_request.url = "https://example.com/api"
+
+        first_response = MagicMock(spec=requests.Response)
+        first_response.status_code = 402
+        first_response.headers = {"PAYMENT-REQUIRED": encode_payment_required_header(first)}
+        first_response.url = "https://example.com/api"
+        _attach_raw(first_response, b"{}")
+
+        bad_response = MagicMock(spec=requests.Response)
+        bad_response.status_code = 402
+        bad_response.headers = {}
+        bad_response.url = "https://example.com/api"
+        _attach_raw(bad_response, b"not-json")
+
+        with patch.object(
+            requests.adapters.HTTPAdapter, "send", side_effect=[first_response, bad_response]
+        ):
+            with pytest.raises(PaymentError, match="Failed to handle payment") as exc_info:
+                adapter.send(mock_request)
+
+        assert exc_info.value.__cause__ is not None
+        assert len(mock_client.create_calls) == 0
+
     def test_recovery_calls_create_payment_payload_twice(self):
         """Recovery retry creates a fresh payload after hook signals recovered."""
         mock_client = MockRecoveringClientSync()

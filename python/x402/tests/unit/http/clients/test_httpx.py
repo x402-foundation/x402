@@ -392,6 +392,69 @@ class TestX402AsyncTransport:
         assert len(mock_client.create_calls) == 0
 
     @pytest.mark.asyncio
+    async def test_hook_retry_402_pays_updated_requirements(self):
+        """A 402 from the hook retry replaces the first offer used for payment."""
+        mock_client = MockX402Client()
+        http_client = x402HTTPClient(mock_client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+
+        first = PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        updated_requirements = make_payment_requirements()
+        updated_requirements.amount = "2000000"
+        updated = PaymentRequired(x402_version=2, accepts=[updated_requirements])
+
+        responses = [
+            httpx.Response(
+                402, headers={"PAYMENT-REQUIRED": encode_payment_required_header(first)}
+            ),
+            httpx.Response(
+                402, headers={"PAYMENT-REQUIRED": encode_payment_required_header(updated)}
+            ),
+            httpx.Response(200),
+        ]
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(side_effect=responses)
+
+        transport = x402AsyncTransport(http_client, mock_transport)
+        response = await transport.handle_async_request(
+            httpx.Request("GET", "https://example.com/api")
+        )
+
+        assert response is responses[2]
+        assert len(mock_client.create_calls) == 1
+        assert mock_client.create_calls[0].accepts[0].amount == "2000000"
+        assert mock_client.create_calls[0] != first
+
+    @pytest.mark.asyncio
+    async def test_hook_retry_402_parse_failure_keeps_cause(self):
+        """An unparseable 402 from the hook retry surfaces the parse error as the cause."""
+        mock_client = MockX402Client()
+        http_client = x402HTTPClient(mock_client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+
+        first = PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        mock_transport = AsyncMock()
+        mock_transport.handle_async_request = AsyncMock(
+            side_effect=[
+                httpx.Response(
+                    402, headers={"PAYMENT-REQUIRED": encode_payment_required_header(first)}
+                ),
+                httpx.Response(402, content=b"not-json"),
+            ]
+        )
+
+        transport = x402AsyncTransport(http_client, mock_transport)
+        with pytest.raises(PaymentError, match="Failed to handle payment") as exc_info:
+            await transport.handle_async_request(httpx.Request("GET", "https://example.com/api"))
+
+        assert exc_info.value.__cause__ is not None
+        assert len(mock_client.create_calls) == 0
+
+    @pytest.mark.asyncio
     async def test_recovery_calls_create_payment_payload_twice(self):
         """Recovery retry creates a fresh payload after hook signals recovered."""
         mock_client = MockRecoveringClient()

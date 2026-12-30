@@ -366,6 +366,13 @@ class PaymentRoundTripper:
             if getattr(hook_result, "status_code", 402) != 402:
                 self._retry_counts.pop(request_id, None)
                 return hook_result
+            get_header, body_data = self._x402_client._handle_402_common(
+                dict(getattr(hook_result, "headers", None) or {}),
+                getattr(hook_result, "content", None),
+            )
+            payment_required = self._x402_client.get_payment_required_response(
+                get_header, body_data
+            )
 
         # Create payment payload and encode headers
         payment_payload = self._x402_client.create_payment_payload(payment_required)

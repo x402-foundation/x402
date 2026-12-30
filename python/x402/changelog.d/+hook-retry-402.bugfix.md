@@ -1,0 +1,1 @@
+Fixed the httpx async and sync transports, the requests adapter and `PaymentRoundTripper` paying against the superseded first offer when an `on_payment_required` hook retry returns another 402. The payment is now created from the requirements in the hook retry's 402, and a hook retry 402 that cannot be parsed raises instead of falling back to the first offer.

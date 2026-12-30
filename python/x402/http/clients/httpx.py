@@ -249,9 +249,12 @@ class x402AsyncTransport(AsyncBaseTransport):
                 if hook_response.status_code != 402:
                     return hook_response
                 try:
-                    await aread_limited_body(hook_response.aiter_bytes())
+                    hook_body_bytes = await aread_limited_body(hook_response.aiter_bytes())
                 finally:
                     await hook_response.aclose()
+                payment_required = self._http_client.get_payment_required_response(
+                    hook_response.headers.get, _parse_json_body(hook_body_bytes)
+                )
 
             # Create payment payload
             payment_payload = await self._client.create_payment_payload(payment_required)
@@ -420,9 +423,12 @@ class x402SyncTransport(BaseTransport):
                 if hook_response.status_code != 402:
                     return hook_response
                 try:
-                    read_limited_body(hook_response.iter_bytes())
+                    hook_body_bytes = read_limited_body(hook_response.iter_bytes())
                 finally:
                     hook_response.close()
+                payment_required = self._http_client.get_payment_required_response(
+                    hook_response.headers.get, _parse_json_body(hook_body_bytes)
+                )
 
             payment_payload = self._client.create_payment_payload(payment_required)
             payment_headers = self._http_client.encode_payment_signature_header(payment_payload)
