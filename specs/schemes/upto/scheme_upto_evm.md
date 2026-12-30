@@ -443,7 +443,7 @@ The verifier must execute these checks in order:
 
 10. **Simulation:**
 
-    - _Standard:_ Simulate `x402UptoPermit2Proxy.settle` with the full `amount` (worst case).
+    - _Standard:_ Simulate `x402UptoPermit2Proxy.settle` with the full `amount` (worst case). At settle time this is the actual settlement amount, see [Settle-Time Verification](#settle-time-verification).
     - _With "Sponsored ERC20 Approval" (Extension):_ Simulate batch `transfer` -> `approve` -> `settle`.
     - _With "EIP2612 Permit" (Extension):_ Simulate `x402UptoPermit2Proxy.settleWithPermit`.
 
@@ -470,6 +470,8 @@ The facilitator MUST handle this case as follows:
 2.  **Validate** `paymentRequirements.amount <= permit2Authorization.permitted.amount` — The actual settlement amount must not exceed the authorized maximum.
 
 3.  **Execute the on-chain transfer for `paymentRequirements.amount`** — The `x402UptoPermit2Proxy.settle` call uses the actual settlement amount, not the ceiling.
+
+If the facilitator repeats the Phase 3 simulation and balance checks (steps 6 and 10) at settle time, it MUST run them with `paymentRequirements.amount` (the actual settlement amount), not the ceiling: the payer only needs to cover what is settled. A settlement amount of `0` needs no simulation and no on-chain transfer.
 
 > **Conformance note**: A facilitator that enforces `paymentRequirements.amount === permit2Authorization.permitted.amount` at settle time will reject all partial settlements, breaking the core `upto` value proposition. The Phase 3 step 7 equality check (`permitted.amount === requirements.amount`) applies only to the `/verify` endpoint, where `requirements.amount` carries the ceiling.
 
