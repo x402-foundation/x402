@@ -570,6 +570,8 @@ def settle_upto_permit2(
 
     try:
         permitted_amount = int(permit2_payload.permit2_authorization.permitted.amount)
+        if permitted_amount < 0:
+            raise ValueError("negative permitted amount")
     except (ValueError, TypeError):
         return SettleResponse(
             success=False,

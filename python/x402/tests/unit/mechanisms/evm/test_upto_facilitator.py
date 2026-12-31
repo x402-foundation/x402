@@ -46,6 +46,7 @@ from x402.mechanisms.evm.types import (
     UptoPermit2Witness,
 )
 from x402.mechanisms.evm.upto import UptoEvmFacilitatorScheme, UptoEvmSchemeConfig
+from x402.mechanisms.evm.upto.permit2_utils import settle_upto_permit2
 from x402.schemas import PaymentPayload, PaymentRequirements, ResourceInfo, SettleResponse
 
 NETWORK = "eip155:8453"
@@ -1465,3 +1466,15 @@ class TestUptoSettleSimulationAmount:
         assert result.success is False
         assert result.error_reason == ERR_UPTO_INVALID_PAYLOAD
         assert signer.write_calls == []
+
+    def test_negative_ceiling_is_rejected(self):
+        """Called directly, because the facilitator already rejects this payload."""
+        auth = make_upto_permit2_authorization(amount="-1")
+        payload = make_payment_payload(payload_dict=make_upto_payload_dict(auth))
+
+        result = settle_upto_permit2(
+            MockFacilitatorSigner(), payload, make_requirements(amount="0")
+        )
+
+        assert result.success is False
+        assert result.error_reason == ERR_UPTO_INVALID_PAYLOAD
