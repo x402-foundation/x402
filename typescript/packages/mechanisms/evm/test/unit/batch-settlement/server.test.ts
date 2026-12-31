@@ -33,6 +33,7 @@ import {
 } from "@x402/core/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { MIN_WITHDRAW_DELAY } from "../../../src/batch-settlement/constants";
+import { DEFAULT_ASSETS } from "../../../src/defaultAssets";
 import * as Errors from "../../../src/batch-settlement/errors";
 
 function buildManager(scheme: BatchSettlementEvmScheme): BatchSettlementChannelManager {
@@ -497,6 +498,71 @@ describe("BatchSettlementEvmScheme — enhancePaymentRequirements", () => {
     expect(enhanced.extra?.version).toBe("2");
     expect(enhanced.extra?.receiverAuthorizer).toBe(RECEIVER_AUTHORIZER);
     expect(enhanced.extra?.withdrawDelay).toBe(1800);
+  });
+
+  describe("default asset extra", () => {
+    const permit2Default = Object.entries(DEFAULT_ASSETS)
+      .flatMap(([network, assets]) => assets.map(asset => ({ network, asset })))
+      .find(({ asset }) => asset.assetTransferMethod === "permit2" && !asset.supportsEip2612)!;
+
+    const enhance = (
+      server: BatchSettlementEvmScheme,
+      requirements: Partial<PaymentRequirements>,
+      supportedExtra: Record<string, unknown> = {},
+    ) =>
+      server.enhancePaymentRequirements(
+        makeRequirements(requirements),
+        {
+          x402Version: 2,
+          scheme: "batch-settlement",
+          network: requirements.network ?? NETWORK,
+          extra: { receiverAuthorizer: RECEIVER_AUTHORIZER, ...supportedExtra },
+        },
+        [],
+      );
+
+    it("fills the EIP-712 domain in self-managed mode", async () => {
+      const [asset] = DEFAULT_ASSETS[NETWORK]!;
+      const { extra } = await enhance(new BatchSettlementEvmScheme(RECEIVER), { extra: {} });
+
+      expect(extra).toMatchObject({ name: asset!.name, version: asset!.version });
+    });
+
+    it("fills the EIP-712 domain in facilitator-managed mode", async () => {
+      const [asset] = DEFAULT_ASSETS[NETWORK]!;
+      const { extra } = await enhance(
+        new BatchSettlementEvmScheme(RECEIVER, { voucherStoreMode: "facilitator" }),
+        { extra: {} },
+        { voucherManager: ["facilitator"], withdrawDelay: 900, delegatedRefund: true },
+      );
+
+      expect(extra).toMatchObject({ name: asset!.name, version: asset!.version });
+    });
+
+    it("keeps extra values the caller set", async () => {
+      const [asset] = DEFAULT_ASSETS[NETWORK]!;
+      const { extra } = await enhance(new BatchSettlementEvmScheme(RECEIVER), {
+        extra: { name: "Custom", assetTransferMethod: "permit2" },
+      });
+
+      expect(extra).toMatchObject({
+        name: "Custom",
+        version: asset!.version,
+        assetTransferMethod: "permit2",
+      });
+    });
+
+    it("sets only assetTransferMethod for a permit2 asset without EIP-2612", async () => {
+      const { extra } = await enhance(new BatchSettlementEvmScheme(RECEIVER), {
+        network: permit2Default.network as Network,
+        asset: permit2Default.asset.asset,
+        extra: {},
+      });
+
+      expect(extra?.assetTransferMethod).toBe("permit2");
+      expect(extra).not.toHaveProperty("name");
+      expect(extra).not.toHaveProperty("version");
+    });
   });
 
   it("throws when neither server nor facilitator provides receiverAuthorizer", async () => {

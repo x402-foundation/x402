@@ -171,8 +171,8 @@ export type MCPToolCallback<TArgs = Record<string, unknown>> = (
  * const paid = createPaymentWrapper(resourceServer, {
  *   accepts,
  *   hooks: {
- *     onBeforeExecution: async ({ paymentPayload }) => {
- *       if (await isRateLimited(paymentPayload.payer)) return false;
+ *     onBeforeExecution: async ({ payer }) => {
+ *       if (!payer || (await isRateLimited(payer))) return false;
  *     },
  *     onAfterSettlement: async ({ settlement }) => {
  *       await sendReceipt(settlement.transaction);
@@ -394,7 +394,7 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
       resourceServer,
       toolName,
       config,
-      hookContext,
+      { ...hookContext, payer: verifyResult.payer },
       paymentPayload,
       paymentRequirements,
       extMap,
@@ -442,6 +442,10 @@ async function processPaidToolCall<TArgs extends Record<string, unknown>>(
       );
     }
   }
+
+  const payer = verifyResult.payer ?? beforeHandlerSettlement?.result.payer;
+  hookContext.payer = payer;
+  context.payer = payer;
 
   const cancellationDispatcher = resourceServer.createPaymentCancellationDispatcher(
     paymentPayload,

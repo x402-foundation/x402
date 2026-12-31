@@ -13,7 +13,6 @@ import type {
   BatchSettlementPayload,
   BatchSettlementVoucherStateExtra,
 } from "../types";
-import { BATCH_SETTLEMENT_SCHEME } from "../constants";
 import * as Errors from "../errors";
 import { requestContextTtlMs } from "../voucherStore";
 import type { Channel } from "./storage";
@@ -168,7 +167,7 @@ export async function handleManagedAfterVerify(
 }
 
 /**
- * Copies facilitator-supplied corrective extras onto the matching 402 accept.
+ * Copies facilitator-supplied corrective extras onto matching 402 accepts.
  *
  * @param scheme - Owning scheme.
  * @param ctx - Payment-required response context.
@@ -188,14 +187,12 @@ export async function handleManagedEnrichPaymentRequiredResponse(
     return;
   }
 
-  for (const accept of ctx.requirements) {
-    if (
-      accept.scheme === BATCH_SETTLEMENT_SCHEME &&
-      accept.network === ctx.paymentPayload.accepted.network
-    ) {
-      writeCorrectiveAcceptExtra(accept, channelState, voucherState);
-    }
-  }
+  writeCorrectiveAcceptExtra(
+    ctx.requirements,
+    ctx.paymentPayload.accepted.network,
+    channelState,
+    voucherState,
+  );
 }
 
 /** Managed mode has no local admission lock or settle short-circuit. */

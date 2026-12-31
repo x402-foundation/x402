@@ -1166,6 +1166,46 @@ class TestEnrichPaymentRequiredResponse:
         assert "voucherState" in extra
         assert extra["voucherState"]["signedMaxClaimable"] == "500"
 
+    def test_mismatch_enriches_every_matching_accept_on_paid_network(self):
+        scheme = _scheme()
+        _seed_channel(
+            scheme,
+            charged_cumulative_amount="500",
+            balance="2000",
+            total_claimed="100",
+            signed_max_claimable="500",
+            signature="0xabcd",
+        )
+        paid = _requirements()
+        same_network_other_asset = paid.model_copy(deep=True)
+        same_network_other_asset.asset = "0x2222222222222222222222222222222222222222"
+        other_network = paid.model_copy(deep=True)
+        other_network.network = "eip155:84532"
+        exact = PaymentRequirements(
+            scheme="exact",
+            network=NETWORK,
+            asset="0x1",
+            amount="1",
+            pay_to=RECEIVER,
+            max_timeout_seconds=60,
+            extra={},
+        )
+        original_other_network_extra = dict(other_network.extra)
+
+        class _Ctx:
+            error = ERR_CUMULATIVE_AMOUNT_MISMATCH
+            payment_payload = _voucher_payload()
+            requirements = [other_network, exact, same_network_other_asset, paid]
+
+        out = handle_enrich_payment_required_response(scheme, _Ctx())  # type: ignore[arg-type]
+        assert out is not None and len(out) == 4
+        for requirement in (same_network_other_asset, paid):
+            extra = requirement.extra or {}
+            assert extra["channelState"]["chargedCumulativeAmount"] == "500"
+            assert extra["voucherState"]["signedMaxClaimable"] == "500"
+        assert other_network.extra == original_other_network_extra
+        assert exact.extra == {}
+
 
 class TestHandleBeforeSettle:
     def test_resolved_percent_override_increments_charged_total(self):
