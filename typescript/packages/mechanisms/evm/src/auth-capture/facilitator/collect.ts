@@ -37,6 +37,7 @@ import {
   verifyERC3009Signature,
   verifyPermit2Signature,
 } from "../nonce";
+import { NATIVE_GAS_TOKENS } from "../../defaultAssets";
 import { appendDataSuffix, resolveDataSuffix } from "../../shared/extensions";
 import {
   waitAndReturnSettleResponse,
@@ -551,7 +552,7 @@ async function awaitCollectSettlement(
           }
           return undefined;
         },
-        onSuccess: async () => {
+        onSuccess: async receipt => {
           const { state, readFailed } = await readPaymentStateForBalances(
             submitter,
             paymentInfoHash,
@@ -597,9 +598,22 @@ async function awaitCollectSettlement(
               !hasExpectedCollectBalanceChanges(
                 customBalanceCheck.before,
                 after,
+                {
+                  payer,
+                  tokenStore: customBalanceCheck.tokenStore,
+                  facilitator: customBalanceCheck.facilitator,
+                  receiver: paymentInfo.receiver,
+                  feeReceiver: fee.feeReceiver,
+                },
                 functionName,
                 settleAmount,
                 fee,
+                gasTokenReceiptMovement(
+                  network,
+                  paymentInfo.token,
+                  customBalanceCheck.facilitator,
+                  receipt.logs,
+                ),
               )
             ) {
               return {
@@ -1339,7 +1353,14 @@ async function simulateCollect(
       !postState.hasCollectedPayment ||
       postState.capturableAmount !== amount ||
       postState.refundableAmount !== 0n ||
-      !hasExpectedCollectBalanceChanges(beforeBalances, afterBalances, functionName, amount, fee)
+      !hasExpectedCollectBalanceChanges(
+        beforeBalances,
+        afterBalances,
+        { payer, tokenStore, facilitator },
+        functionName,
+        amount,
+        fee,
+      )
     ) {
       return Errors.ErrSimulationFailed;
     }
@@ -1370,7 +1391,14 @@ async function simulateCollect(
     !postState.hasCollectedPayment ||
     postState.capturableAmount !== 0n ||
     postState.refundableAmount !== amount ||
-    !hasExpectedCollectBalanceChanges(beforeBalances, afterBalances, functionName, amount, fee)
+    !hasExpectedCollectBalanceChanges(
+      beforeBalances,
+      afterBalances,
+      { payer, tokenStore, facilitator, receiver, feeReceiver },
+      functionName,
+      amount,
+      fee,
+    )
   ) {
     return Errors.ErrSimulationFailed;
   }
@@ -1384,6 +1412,14 @@ type CollectBalanceSnapshot = {
   facilitator: bigint;
   receiver?: bigint;
   feeReceiver?: bigint;
+};
+
+type CollectBalanceParties = {
+  payer: `0x${string}`;
+  tokenStore: `0x${string}`;
+  facilitator: `0x${string}`;
+  receiver?: `0x${string}`;
+  feeReceiver?: `0x${string}`;
 };
 
 /**
@@ -1446,42 +1482,205 @@ async function readCollectBalanceSnapshot(
 }
 
 /**
- * Check actual payment-token balance changes against the simulated collect invariants.
+ * Whether `network` pays gas in a mapped ERC-20.
+ *
+ * @param network - CAIP-2 network id.
+ * @returns True when {@link NATIVE_GAS_TOKENS} has an entry.
+ */
+function isGasTokenNetwork(network: string): network is keyof typeof NATIVE_GAS_TOKENS {
+  return Object.prototype.hasOwnProperty.call(NATIVE_GAS_TOKENS, network);
+}
+
+const TRANSFER_EVENT_ABI = [
+  {
+    type: "event",
+    name: "Transfer",
+    inputs: [
+      { name: "from", type: "address", indexed: true },
+      { name: "to", type: "address", indexed: true },
+      { name: "value", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+/** Arc EIP-7708 emitter. Native USDC sends log here; gas fees do not. */
+const ARC_SYSTEM_LOG_EMITTER = "0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE" as const;
+
+type GasTokenReceiptMovement = {
+  tokenNet: bigint;
+  systemOut: bigint;
+};
+
+/**
+ * Payment-token movement of `facilitator` in this receipt.
+ * Gas fees emit no Transfer, so they are absent from both nets.
+ *
+ * @param network - CAIP-2 network of the payment.
+ * @param token - Payment token.
+ * @param facilitator - Facilitator submitter.
+ * @param logs - Confirmed receipt logs.
+ * @returns Log movement, or undefined when the payment token is not the gas token.
+ */
+function gasTokenReceiptMovement(
+  network: string,
+  token: `0x${string}`,
+  facilitator: `0x${string}`,
+  logs: readonly Log[] | undefined,
+): GasTokenReceiptMovement | undefined {
+  if (!isGasTokenNetwork(network) || !isAddressEqual(token, NATIVE_GAS_TOKENS[network])) {
+    return undefined;
+  }
+  let tokenNet = 0n;
+  let systemOut = 0n;
+  const parsed = parseEventLogs({
+    abi: TRANSFER_EVENT_ABI,
+    eventName: "Transfer",
+    logs: [...(logs ?? [])],
+  });
+  for (const event of parsed) {
+    const from = event.args.from;
+    const to = event.args.to;
+    const value = event.args.value;
+    if (from === undefined || to === undefined || value === undefined) {
+      continue;
+    }
+    if (isAddressEqual(event.address, token)) {
+      if (isAddressEqual(to, facilitator)) {
+        tokenNet += value;
+      }
+      if (isAddressEqual(from, facilitator)) {
+        tokenNet -= value;
+      }
+      continue;
+    }
+    if (
+      isAddressEqual(event.address, ARC_SYSTEM_LOG_EMITTER) &&
+      isAddressEqual(from, facilitator)
+    ) {
+      systemOut += value;
+    }
+  }
+  return { tokenNet, systemOut };
+}
+
+/**
+ * Check payment-token balance changes for a collect.
  *
  * @param before - Balances immediately before submission.
  * @param after - Balances after the transaction confirms.
+ * @param parties - Addresses the balances belong to.
  * @param functionName - Collect operation.
  * @param amount - Settled amount.
  * @param fee - Submitted fee for charge (`feeBps` or `feeAmount` per deployment).
- * @returns True when all expected deltas match.
+ * @param facilitatorLogs - When set, the facilitator address is checked from this
+ *   receipt's Transfer logs instead of the latest-block balance delta.
+ * @returns True when every address matches.
  */
 function hasExpectedCollectBalanceChanges(
   before: CollectBalanceSnapshot,
   after: CollectBalanceSnapshot,
+  parties: CollectBalanceParties,
   functionName: "authorize" | "charge",
   amount: bigint,
   fee: SubmittedFee,
+  facilitatorLogs?: GasTokenReceiptMovement,
 ): boolean {
-  if (after.facilitator < before.facilitator || after.payer !== before.payer - amount) {
-    return false;
+  const feeAmount = functionName === "charge" ? submittedFeeAmount(fee, amount) : 0n;
+  const roles: {
+    address: `0x${string}`;
+    before: bigint;
+    after: bigint;
+    delta: bigint;
+  }[] = [
+    { address: parties.payer, before: before.payer, after: after.payer, delta: -amount },
+    {
+      address: parties.tokenStore,
+      before: before.tokenStore,
+      after: after.tokenStore,
+      delta: functionName === "authorize" ? amount : 0n,
+    },
+    {
+      address: parties.facilitator,
+      before: before.facilitator,
+      after: after.facilitator,
+      delta: 0n,
+    },
+  ];
+  if (functionName === "charge") {
+    const receiverBefore = before.receiver;
+    const feeReceiverBefore = before.feeReceiver;
+    const receiverAfter = after.receiver;
+    const feeReceiverAfter = after.feeReceiver;
+    const receiver = parties.receiver;
+    const feeReceiver = parties.feeReceiver;
+    if (
+      receiverBefore === undefined ||
+      feeReceiverBefore === undefined ||
+      receiverAfter === undefined ||
+      feeReceiverAfter === undefined ||
+      receiver === undefined ||
+      feeReceiver === undefined
+    ) {
+      return false;
+    }
+    roles.push(
+      {
+        address: receiver,
+        before: receiverBefore,
+        after: receiverAfter,
+        delta: amount - feeAmount,
+      },
+      {
+        address: feeReceiver,
+        before: feeReceiverBefore,
+        after: feeReceiverAfter,
+        delta: feeAmount,
+      },
+    );
   }
-  if (functionName === "authorize") {
-    return after.tokenStore === before.tokenStore + amount;
+
+  const byAddress = new Map<
+    string,
+    { before: bigint; after: bigint; expected: bigint; facilitator: boolean }
+  >();
+  for (const role of roles) {
+    const key = role.address.toLowerCase();
+    const existing = byAddress.get(key);
+    if (!existing) {
+      byAddress.set(key, {
+        before: role.before,
+        after: role.after,
+        expected: role.delta,
+        facilitator: isAddressEqual(role.address, parties.facilitator),
+      });
+      continue;
+    }
+    if (existing.before !== role.before || existing.after !== role.after) {
+      return false;
+    }
+    existing.expected += role.delta;
   }
-  if (
-    before.receiver === undefined ||
-    before.feeReceiver === undefined ||
-    after.receiver === undefined ||
-    after.feeReceiver === undefined
-  ) {
-    return false;
+
+  for (const entry of byAddress.values()) {
+    if (entry.facilitator && facilitatorLogs) {
+      if (facilitatorLogs.tokenNet < entry.expected) {
+        return false;
+      }
+      const debit = entry.expected < 0n ? -entry.expected : 0n;
+      if (facilitatorLogs.systemOut > debit * 10n ** 12n) {
+        return false;
+      }
+      continue;
+    }
+    const moved = entry.after - entry.before;
+    if (moved < entry.expected) {
+      return false;
+    }
+    if (!entry.facilitator && moved !== entry.expected) {
+      return false;
+    }
   }
-  const feeAmount = submittedFeeAmount(fee, amount);
-  return (
-    after.tokenStore === before.tokenStore &&
-    after.receiver === before.receiver + (amount - feeAmount) &&
-    after.feeReceiver === before.feeReceiver + feeAmount
-  );
+  return true;
 }
 
 /**

@@ -194,20 +194,29 @@ describe("AuthCaptureEvmScheme", () => {
     feeReceiver?: `0x${string}`;
     receiptLogs?: Log[];
     rejectDataSuffix?: `0x${string}`;
+    chainId?: number;
   }) {
     const amount = opts.amount ?? BigInt("1000000");
     const tokenCollector = opts.tokenCollector ?? EIP3009_TOKEN_COLLECTOR_ADDRESS;
     const functionName = opts.functionName ?? "authorize";
+    const chainId = opts.chainId ?? 84532;
     const feeAmount = opts.feeAmount ?? 0;
     const feeReceiver = opts.feeReceiver ?? FEE_RECIPIENT;
     const logs =
       opts.logs ??
       (functionName === "charge"
         ? [
-            makeEscrowEventLog("PaymentCharged", opts.paymentInfo, amount, tokenCollector, 84532, {
-              feeAmount,
-              feeReceiver,
-            }),
+            makeEscrowEventLog(
+              "PaymentCharged",
+              opts.paymentInfo,
+              amount,
+              tokenCollector,
+              chainId,
+              {
+                feeAmount,
+                feeReceiver,
+              },
+            ),
           ]
         : [
             makeEscrowEventLog(
@@ -215,7 +224,7 @@ describe("AuthCaptureEvmScheme", () => {
               opts.paymentInfo,
               amount,
               tokenCollector,
-              84532,
+              chainId,
             ),
           ]);
 
@@ -365,6 +374,158 @@ describe("AuthCaptureEvmScheme", () => {
         operatorType: "custom" as const,
       },
     };
+  }
+
+  const ARC_TESTNET = "eip155:5042002";
+  const ARC_GAS_TOKEN = "0x3600000000000000000000000000000000000000" as `0x${string}`;
+  const ARC_SYSTEM_LOG_EMITTER = "0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE" as `0x${string}`;
+  // Observed Arc collect fee, used only as an unrelated balance drop.
+  const ARC_TX_FEE_UNITS = 22738n;
+
+  const TRANSFER_EVENT_ABI = [
+    {
+      type: "event",
+      name: "Transfer",
+      inputs: [
+        { name: "from", type: "address", indexed: true },
+        { name: "to", type: "address", indexed: true },
+        { name: "value", type: "uint256", indexed: false },
+      ],
+    },
+  ] as const;
+
+  function makeTransferLog(
+    token: `0x${string}`,
+    from: `0x${string}`,
+    to: `0x${string}`,
+    value: bigint,
+  ): Log {
+    return {
+      address: token,
+      topics: encodeEventTopics({
+        abi: TRANSFER_EVENT_ABI,
+        eventName: "Transfer",
+        args: { from, to },
+      }),
+      data: encodeAbiParameters([{ type: "uint256" }], [value]),
+      blockHash: "0x1111111111111111111111111111111111111111111111111111111111111111",
+      blockNumber: 1n,
+      transactionHash: "0x2222222222222222222222222222222222222222222222222222222222222222",
+      transactionIndex: 0,
+      logIndex: 1,
+      removed: false,
+    };
+  }
+
+  function arcGasTokenCollect(opts: {
+    network?: "eip155:5042" | "eip155:5042002";
+    token?: `0x${string}`;
+    facilitatorDelta?: bigint;
+    settledFacilitatorDelta: bigint;
+    settledPayerDelta?: bigint;
+    receiptLogs?: Log[];
+  }) {
+    const network = opts.network ?? ARC_TESTNET;
+    const chainId = Number(network.slice("eip155:".length));
+    const token = opts.token ?? ARC_GAS_TOKEN;
+    const paymentInfo = { ...buildPaymentInfo(CUSTOM_OPERATOR), token };
+    const nonce = computePayerAgnosticPaymentInfoHash(chainId, paymentInfo);
+    const requirements = {
+      ...customOperatorRequirements(),
+      network,
+      asset: token,
+    };
+    installCustomOperatorSimulation({
+      paymentInfo,
+      chainId,
+      facilitatorDelta: opts.facilitatorDelta,
+      settledFacilitatorDelta: opts.settledFacilitatorDelta,
+      settledPayerDelta: opts.settledPayerDelta,
+      receiptLogs: opts.receiptLogs,
+    });
+    return {
+      payload: {
+        x402Version: 2,
+        scheme: "auth-capture",
+        resource: { url: "https://example.com/weather", method: "GET" },
+        accepted: requirements,
+        payload: {
+          authorization: {
+            from: PAYER,
+            to: EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            value: "1000000",
+            validAfter: "0",
+            validBefore: String(futureSeconds),
+            nonce,
+          },
+          signature: "0xabcd" as `0x${string}`,
+          salt: SALT,
+        },
+      },
+      requirements,
+    };
+  }
+
+  const COLLECT_AMOUNT = 1_000_000n;
+
+  function arcGasTokenCharge(opts: {
+    facilitatorAddress: `0x${string}`;
+    facilitatorDelta?: bigint;
+    settledFacilitatorDelta?: bigint;
+    tokenStoreDelta?: bigint;
+    settledTokenStoreDelta?: bigint;
+    receiptLogs?: Log[];
+  }) {
+    const network = ARC_TESTNET;
+    const chainId = Number(network.slice("eip155:".length));
+    const token = ARC_GAS_TOKEN;
+    const paymentInfo = { ...boundPaymentInfo(CUSTOM_OPERATOR), token };
+    const nonce = computePayerAgnosticPaymentInfoHash(chainId, paymentInfo);
+    const requirements = {
+      ...customOperatorRequirements(),
+      network,
+      asset: token,
+      extra: {
+        ...customOperatorRequirements().extra,
+        receiverAuthorizer: RECEIVER_AUTHORIZER,
+        paymentFlow: "authorization" as const,
+      },
+    };
+    installCustomOperatorSimulation({
+      paymentInfo,
+      chainId,
+      functionName: "charge",
+      facilitatorAddress: opts.facilitatorAddress,
+      facilitatorDelta: opts.facilitatorDelta,
+      settledFacilitatorDelta: opts.settledFacilitatorDelta,
+      tokenStoreDelta: opts.tokenStoreDelta,
+      settledTokenStoreDelta: opts.settledTokenStoreDelta,
+      receiptLogs: opts.receiptLogs,
+    });
+    const payload = {
+      x402Version: 2 as const,
+      scheme: "auth-capture" as const,
+      resource: { url: "https://example.com/weather", method: "GET" as const },
+      accepted: requirements,
+      payload: {
+        authorization: {
+          from: PAYER,
+          to: EIP3009_TOKEN_COLLECTOR_ADDRESS,
+          value: "1000000",
+          validAfter: "0",
+          validBefore: String(futureSeconds),
+          nonce,
+        },
+        signature: "0xabcd" as `0x${string}`,
+        salt: BOUND_SALT,
+        saltNonce: SALT_NONCE,
+        amount: "1000000",
+        feeAmount: "0",
+        feeReceiver: FEE_RECIPIENT,
+        authorizerSignature: "0xabcd" as `0x${string}`,
+      },
+    };
+    return { payload, requirements };
   }
 
   beforeEach(() => {
@@ -2396,6 +2557,18 @@ describe("AuthCaptureEvmScheme", () => {
       expect(result.invalidReason).toBe("invalid_auth_capture_evm_simulation_failed");
     });
 
+    it("should reject a simulated gas-token facilitator drop", async () => {
+      const { payload, requirements } = arcGasTokenCollect({
+        facilitatorDelta: -1n,
+        settledFacilitatorDelta: 0n,
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.verify(payload, requirements);
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
     it("should reject when facilitator balance decreases", async () => {
       const paymentInfo = buildPaymentInfo(CUSTOM_OPERATOR);
       installCustomOperatorSimulation({
@@ -2464,6 +2637,256 @@ describe("AuthCaptureEvmScheme", () => {
 
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
+    it("should settle a gas-token facilitator drop with no transfer out of the facilitator", async () => {
+      for (const network of ["eip155:5042", "eip155:5042002"] as const) {
+        const { payload, requirements } = arcGasTokenCollect({
+          network,
+          settledFacilitatorDelta: -ARC_TX_FEE_UNITS,
+        });
+        const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+        const result = await scheme.settle(payload, requirements);
+
+        expect(result.success).toBe(true);
+        expect(result.transaction).toBe(MOCK_TX_HASH);
+      }
+    });
+
+    it("should settle when another facilitator fee lands between the balance reads", async () => {
+      const { payload, requirements } = arcGasTokenCollect({
+        settledFacilitatorDelta: -(ARC_TX_FEE_UNITS * 2n),
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+    });
+
+    it("should reject a gas-token receipt that transfers the payment token out of the facilitator", async () => {
+      const paymentInfo = { ...buildPaymentInfo(CUSTOM_OPERATOR), token: ARC_GAS_TOKEN };
+      const chainId = 5042002;
+      const { payload, requirements } = arcGasTokenCollect({
+        settledFacilitatorDelta: -ARC_TX_FEE_UNITS,
+        receiptLogs: [
+          makeEscrowEventLog(
+            "PaymentAuthorized",
+            paymentInfo,
+            COLLECT_AMOUNT,
+            EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            chainId,
+          ),
+          makeTransferLog(ARC_GAS_TOKEN, FACILITATOR_EOA, PAY_TO, 1n),
+        ],
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
+    it("should reject a gas-token receipt that sends native USDC out of the facilitator", async () => {
+      const paymentInfo = { ...buildPaymentInfo(CUSTOM_OPERATOR), token: ARC_GAS_TOKEN };
+      const chainId = 5042002;
+      const { payload, requirements } = arcGasTokenCollect({
+        settledFacilitatorDelta: -ARC_TX_FEE_UNITS,
+        receiptLogs: [
+          makeEscrowEventLog(
+            "PaymentAuthorized",
+            paymentInfo,
+            COLLECT_AMOUNT,
+            EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            chainId,
+          ),
+          makeTransferLog(ARC_SYSTEM_LOG_EMITTER, FACILITATOR_EOA, PAY_TO, 1n),
+        ],
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
+    it("should reject a non-gas token drop on a gas-token network", async () => {
+      const { payload, requirements } = arcGasTokenCollect({
+        token: ASSET,
+        settledFacilitatorDelta: -1n,
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
+    it("should reject any facilitator drop on a network with no gas token", async () => {
+      const paymentInfo = buildPaymentInfo(CUSTOM_OPERATOR);
+      installCustomOperatorSimulation({
+        paymentInfo,
+        settledFacilitatorDelta: -1n,
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(
+        buildEip3009Payload(CUSTOM_OPERATOR),
+        customOperatorRequirements(),
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
+    it("should keep the exact payer debit when the gas-token fee is allowed", async () => {
+      const { payload, requirements } = arcGasTokenCollect({
+        settledFacilitatorDelta: -ARC_TX_FEE_UNITS,
+        settledPayerDelta: -1000001n,
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+    });
+
+    it("should settle a shared payer balance that drops by the payment plus an unrelated fee", async () => {
+      mockSigner = createMockSigner([PAYER]);
+      const { payload, requirements } = arcGasTokenCollect({
+        settledFacilitatorDelta: 0n,
+        settledPayerDelta: -(COLLECT_AMOUNT + ARC_TX_FEE_UNITS),
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+    });
+
+    it("should reject a shared payer receipt that transfers more than the payment", async () => {
+      mockSigner = createMockSigner([PAYER]);
+      const paymentInfo = { ...buildPaymentInfo(CUSTOM_OPERATOR), token: ARC_GAS_TOKEN };
+      const { payload, requirements } = arcGasTokenCollect({
+        settledFacilitatorDelta: 0n,
+        settledPayerDelta: -(COLLECT_AMOUNT + ARC_TX_FEE_UNITS),
+        receiptLogs: [
+          makeEscrowEventLog(
+            "PaymentAuthorized",
+            paymentInfo,
+            COLLECT_AMOUNT,
+            EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            5042002,
+          ),
+          makeTransferLog(ARC_GAS_TOKEN, PAYER, TOKEN_STORE, COLLECT_AMOUNT + 1n),
+        ],
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+    });
+
+    it("should settle a shared token-store balance that drops by an unrelated fee", async () => {
+      mockSigner = createMockSigner([TOKEN_STORE]);
+      const { payload, requirements } = arcGasTokenCharge({
+        facilitatorAddress: TOKEN_STORE,
+        settledTokenStoreDelta: -ARC_TX_FEE_UNITS,
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+    });
+
+    it("should reject a shared token-store receipt that transfers the payment token out", async () => {
+      mockSigner = createMockSigner([TOKEN_STORE]);
+      const paymentInfo = { ...boundPaymentInfo(CUSTOM_OPERATOR), token: ARC_GAS_TOKEN };
+      const { payload, requirements } = arcGasTokenCharge({
+        facilitatorAddress: TOKEN_STORE,
+        settledTokenStoreDelta: -ARC_TX_FEE_UNITS,
+        receiptLogs: [
+          makeEscrowEventLog(
+            "PaymentCharged",
+            paymentInfo,
+            COLLECT_AMOUNT,
+            EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            5042002,
+            {
+              feeAmount: 0,
+              feeReceiver: FEE_RECIPIENT,
+            },
+          ),
+          makeTransferLog(ARC_GAS_TOKEN, TOKEN_STORE, PAY_TO, 1n),
+        ],
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+    });
+
+    it("should settle a shared receiver balance that keeps the credit minus an unrelated fee", async () => {
+      mockSigner = createMockSigner([PAY_TO]);
+      const paymentInfo = { ...boundPaymentInfo(CUSTOM_OPERATOR), token: ARC_GAS_TOKEN };
+      const { payload, requirements } = arcGasTokenCharge({
+        facilitatorAddress: PAY_TO,
+        facilitatorDelta: COLLECT_AMOUNT,
+        settledFacilitatorDelta: COLLECT_AMOUNT - ARC_TX_FEE_UNITS,
+        receiptLogs: [
+          makeEscrowEventLog(
+            "PaymentCharged",
+            paymentInfo,
+            COLLECT_AMOUNT,
+            EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            5042002,
+            {
+              feeAmount: 0,
+              feeReceiver: FEE_RECIPIENT,
+            },
+          ),
+          makeTransferLog(ARC_GAS_TOKEN, TOKEN_STORE, PAY_TO, COLLECT_AMOUNT),
+        ],
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(true);
+      expect(result.transaction).toBe(MOCK_TX_HASH);
+    });
+
+    it("should reject a shared receiver receipt that credits less than the charge", async () => {
+      mockSigner = createMockSigner([PAY_TO]);
+      const paymentInfo = { ...boundPaymentInfo(CUSTOM_OPERATOR), token: ARC_GAS_TOKEN };
+      const { payload, requirements } = arcGasTokenCharge({
+        facilitatorAddress: PAY_TO,
+        facilitatorDelta: COLLECT_AMOUNT,
+        settledFacilitatorDelta: COLLECT_AMOUNT - ARC_TX_FEE_UNITS,
+        receiptLogs: [
+          makeEscrowEventLog(
+            "PaymentCharged",
+            paymentInfo,
+            COLLECT_AMOUNT,
+            EIP3009_TOKEN_COLLECTOR_ADDRESS,
+            5042002,
+            {
+              feeAmount: 0,
+              feeReceiver: FEE_RECIPIENT,
+            },
+          ),
+          makeTransferLog(ARC_GAS_TOKEN, TOKEN_STORE, PAY_TO, COLLECT_AMOUNT - 1n),
+        ],
+      });
+      const scheme = new AuthCaptureEvmScheme(mockSigner, customOperatorConfig());
+      const result = await scheme.settle(payload, requirements);
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("invalid_auth_capture_evm_simulation_failed");
+      expect(result.transaction).toBe(MOCK_TX_HASH);
     });
   });
 

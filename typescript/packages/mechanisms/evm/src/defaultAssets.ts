@@ -509,6 +509,14 @@ export const DEFAULT_ASSETS: DefaultAssetTable<ExactDefaultAssetInfo> = {
 };
 
 /**
+ * ERC-20 address of the native gas token, by CAIP-2 network.
+ */
+export const NATIVE_GAS_TOKENS = {
+  "eip155:5042": "0x3600000000000000000000000000000000000000",
+  "eip155:5042002": "0x3600000000000000000000000000000000000000",
+} as const satisfies Record<string, `0x${string}`>;
+
+/**
  * Map CAIP-2 or v1 legacy name to a {@link DEFAULT_ASSETS} key.
  *
  * @param network - CAIP-2 or legacy EVM network id
