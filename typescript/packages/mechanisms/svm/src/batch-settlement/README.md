@@ -238,7 +238,23 @@ rentCleanup.start({
 
 `channelStorage` defaults to an in-memory store. The same channel row holds the lifecycle index, the receiver-authorizer binding, and the delegated caller identity. Opens, top-ups, claims, and distributions record that row before broadcast and do not send if the write fails. A failed open reverts a row that call created; activity writes are kept. `receiverBindingHistoryReader` is an optional fallback for a row with no binding, used only when set here and not taken from the signer. A binding read from history is written back when the row is absent. `delegatedReceiverAuth` requires `resolveCallerIdentity`; that identity is stored on the channel row.
 
-`getExtra()` advertises `feePayer` (channel `rent_payer` and zero-share `payee`) and, when idle cleanup is enabled, `maxIdleSecs`. It advertises `receiverAuthorizer` only when `delegatedReceiverAuth` is set. `withdrawDelay` comes from the server. Production deployments should use a durable `pendingSettlementStore` and a shared `channelStorage` when running multiple replicas.
+`getExtra()` advertises `feePayer` (channel `rent_payer` and zero-share `payee`) and, when idle cleanup is enabled, `maxIdleSecs`. It advertises `receiverAuthorizer` only when `delegatedReceiverAuth` is set. `withdrawDelay` comes from the server. Share `channelStorage` across replicas.
+
+### Facilitator storage and upgrades
+
+Each `BatchSvmScheme` instance uses in-memory stores by default. A restart loses those records. In a deployment with multiple workers, give every worker the same backing stores and serialize overlapping distribution batches.
+
+| Option | What it holds | Storage requirements |
+| --- | --- | --- |
+| `duplicateSettlementStore` | Short-lived reservations for in-flight operations | Implement `DuplicateSettlementStore`. Atomically acquire an absent or expired key with `reserve(key, token, ttlMs)`. Atomically remove it with `release(key, token)` only if the token still matches. The facilitator requests a three-minute TTL. |
+| `pendingSettlementStore` | Transactions awaiting reconciliation | Implement `PendingSettlementStore` from `@x402/core/facilitator`. Persist opaque strings through the retry window. Values may contain signed transaction bytes. The core in-memory default expires after five minutes. |
+| `payoutStore` | Confirmed payouts awaiting `onDistributionConfirmed` | Use the same `get`, `set` and `delete` interface. Retain records until delivery and deletion succeed, even if the pending transaction TTL has elapsed. This store is only needed when using the hook. |
+
+The hook can run again after a crash or failed delete. Make the ledger update idempotent per transaction. A retry that finds a payout record completes the hook without sending a new transaction.
+
+Before upgrading, stop accepting new settlements and drain outstanding payout callbacks on the old version. Stop the old workers before starting the new ones. If a worker crashed during delivery, reconcile the old `:result` and `:recorded` entries against the ledger by transaction. The new hook queue uses `:payout` and does not import completed results.
+
+Existing pending signatures and their separately stored signed bytes are still readable. The deprecated `BatchPendingSettlementStore` and `InMemoryBatchPendingSettlementStore` exports remain available, but `setIfAbsent` and `deleteIfEquals` on a shared pending store alone no longer coordinate replicas. Configure the shared reservation store before starting the new workers.
 
 ## Supported Networks
 

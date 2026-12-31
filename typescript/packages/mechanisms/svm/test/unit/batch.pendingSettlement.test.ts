@@ -5,12 +5,17 @@ import {
   getTransactionDecoder,
   getBase64Codec,
 } from "@solana/kit";
+import type { SettleResponse } from "@x402/core/types";
 import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { BatchSvmScheme as BatchFacilitatorScheme } from "../../src/batch-settlement/facilitator/scheme";
 import { InMemoryPaymentChannelStorage } from "../../src/payment-channels/storage";
-import { broadcastOpen } from "../../src/payment-channels/facilitator";
+import { InMemoryDuplicateSettlementStore } from "../../src/batch-settlement/facilitator/recovery";
+import {
+  ChannelBroadcastConfirmationError,
+  broadcastOpen,
+} from "../../src/payment-channels/facilitator";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
 import { SOLANA_DEVNET_CAIP2, MEMO_PROGRAM_ADDRESS } from "../../src/constants";
 import { toFacilitatorSvmSigner } from "../../src/signer";
@@ -24,9 +29,15 @@ type Durable = {
     key: string,
     network: string,
     payer: string,
-    broadcast: (onBroadcast: (signature: string) => Promise<void>) => Promise<string>,
-  ): Promise<{ ok: true; replayed: boolean; signature: string } | { ok: false; response: unknown }>;
-  completeBroadcast(key: string, signature: string): Promise<void>;
+    broadcast: (onBroadcast: (signature: string, wire: string) => Promise<void>) => Promise<string>,
+  ): Promise<{ ok: true; signature: string } | { ok: false; response: unknown }>;
+  settleDurably(options: {
+    key: string;
+    network: string;
+    payer: string;
+    send: ReturnType<typeof vi.fn>;
+    postcondition: ReturnType<typeof vi.fn>;
+  }): Promise<SettleResponse | { signature: string; channel: string }>;
 };
 
 describe("batch-settlement pending settlement", () => {
@@ -42,7 +53,10 @@ describe("batch-settlement pending settlement", () => {
    * @param store - The pending-settlement store to use
    * @returns The facilitator, reached through its durable broadcast path
    */
-  async function facilitator(store: InMemoryPendingSettlementStore): Promise<Durable> {
+  async function facilitator(
+    store: InMemoryPendingSettlementStore,
+    duplicates = new InMemoryDuplicateSettlementStore(),
+  ): Promise<Durable> {
     const signer = toFacilitatorSvmSigner(await generateKeyPairSigner(), {
       defaultRpcUrl: "http://127.0.0.1:9",
     });
@@ -51,6 +65,7 @@ describe("batch-settlement pending settlement", () => {
       {
         channelStorage: new InMemoryPaymentChannelStorage(),
         pendingSettlementStore: store,
+        duplicateSettlementStore: duplicates,
       },
     );
     return scheme as unknown as Durable;
@@ -120,104 +135,103 @@ describe("batch-settlement pending settlement", () => {
     },
   );
 
-  it("reconciles a recorded broadcast instead of repeating it", async () => {
+  it("reconciles a pending signature once across workers and removes it only after observation", async () => {
     const store = new InMemoryPendingSettlementStore();
+    const duplicates = new InMemoryDuplicateSettlementStore();
+    const first = await facilitator(store, duplicates);
+    const second = await facilitator(store, duplicates);
     await store.set(KEY, "recorded-signature");
-    const durable = await facilitator(store);
-    let broadcasts = 0;
-
-    const result = await durable.broadcastDurably(KEY, NETWORK, payer, async () => {
-      broadcasts += 1;
-      return "fresh-signature";
+    const send = vi.fn();
+    const postcondition = vi.fn(async () => {
+      expect(await store.get(KEY)).toBe("recorded-signature");
+      return { ok: true, channel: "observed" };
     });
-
-    expect(result).toMatchObject({ ok: true, signature: "recorded-signature" });
-    expect(broadcasts, "the recorded transaction is confirmed, never resent").toBe(0);
-    // Confirmation alone is not the operation outcome: its identity remains
-    // recoverable until the claim/distribution/close postcondition is visible.
-    expect(await store.get(KEY)).toBe("recorded-signature");
+    const args = { key: KEY, network: NETWORK, payer, send, postcondition };
+    const results = await Promise.all([first.settleDurably(args), second.settleDurably(args)]);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        { signature: "recorded-signature", channel: "observed" },
+        expect.objectContaining({ success: false, errorReason: "duplicate_settlement" }),
+      ]),
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(postcondition).toHaveBeenCalledOnce();
+    expect(store.entriesSnapshot()).toEqual({});
   });
 
-  it("keeps the record until the reconcile knows the outcome", async () => {
-    // The property a concurrent retry depends on. Dropping the record first
-    // would leave a racing retry reading nothing and broadcasting the work a
-    // second time — and the in-memory duplicate cache that would otherwise
-    // catch it is empty after a restart, which is exactly when a pending
-    // record is being reconciled.
+  it("reserves atomically across replicas before send and leaves the happy path out of pending storage", async () => {
     const store = new InMemoryPendingSettlementStore();
-    await store.set(KEY, "recorded-signature");
-    const signer = toFacilitatorSvmSigner(await generateKeyPairSigner(), {
-      defaultRpcUrl: "http://127.0.0.1:9",
-    });
-    let recordDuringConfirm: string | undefined;
-    const scheme = new BatchFacilitatorScheme(
-      {
-        ...signer,
-        confirmTransaction: async () => {
-          // A racing retry reads the store at exactly this point.
-          recordDuringConfirm = await store.get(KEY);
-        },
-      },
-      {
-        channelStorage: new InMemoryPaymentChannelStorage(),
-        pendingSettlementStore: store,
-      },
-    );
-    let broadcasts = 0;
-
-    const result = await (scheme as unknown as Durable).broadcastDurably(
-      KEY,
-      NETWORK,
+    const duplicates = new InMemoryDuplicateSettlementStore();
+    const first = await facilitator(store, duplicates);
+    const second = await facilitator(store, duplicates);
+    const get = vi.spyOn(store, "get");
+    const set = vi.spyOn(store, "set");
+    const sent = vi.fn();
+    const args = {
+      key: KEY,
+      network: NETWORK,
       payer,
-      async () => {
-        broadcasts += 1;
-        return "fresh-signature";
-      },
+      send: vi.fn(async prepare => {
+        await prepare("signature", "wire");
+        sent();
+        return "signature";
+      }),
+      postcondition: vi.fn().mockResolvedValue({ ok: true, channel: "observed" }),
+    };
+    const results = await Promise.all([first.settleDurably(args), second.settleDurably(args)]);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        { signature: "signature", channel: "observed" },
+        expect.objectContaining({ success: false, errorReason: "duplicate_settlement" }),
+      ]),
     );
-
-    expect(recordDuringConfirm, "a racing retry must still find the record").toBe(
-      "recorded-signature",
-    );
-    expect(result).toMatchObject({ ok: true, signature: "recorded-signature" });
-    expect(broadcasts).toBe(0);
-    expect(await store.get(KEY)).toBe("recorded-signature");
-    await (scheme as unknown as Durable).completeBroadcast(KEY, "recorded-signature");
-    expect(await store.get(KEY)).toBeUndefined();
-    expect(await store.get(`${KEY}:completed`)).toBe("recorded-signature");
+    expect(sent).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(set).not.toHaveBeenCalled();
   });
 
-  it("has both concurrent retries reconcile rather than rebroadcast", async () => {
-    const store = new InMemoryPendingSettlementStore();
-    await store.set(KEY, "recorded-signature");
-    const durable = await facilitator(store);
-    let broadcasts = 0;
-    const attempt = () =>
-      durable.broadcastDurably(KEY, NETWORK, payer, async () => {
-        broadcasts += 1;
-        return "fresh-signature";
-      });
-
-    const [first, second] = await Promise.all([attempt(), attempt()]);
-
-    expect(broadcasts).toBe(0);
-    expect(first).toMatchObject({ ok: true, signature: "recorded-signature" });
-    expect(second).toMatchObject({ ok: true, signature: "recorded-signature" });
-  });
-
-  it("records a broadcast before its confirmation is awaited", async () => {
-    // A process that dies waiting must leave the signature behind, or the
-    // retry has nothing to reconcile against and broadcasts afresh.
+  it("records only a timeout and returns only its signature, never signed bytes", async () => {
     const store = new InMemoryPendingSettlementStore();
     const durable = await facilitator(store);
-    let recordedMidFlight: string | undefined;
-
-    await durable.broadcastDurably(KEY, NETWORK, payer, async onBroadcast => {
-      await onBroadcast("in-flight-signature");
-      recordedMidFlight = await store.get(KEY);
-      return "in-flight-signature";
+    const result = await durable.broadcastDurably(KEY, NETWORK, payer, async prepare => {
+      await prepare("in-flight-signature", "signed-wire");
+      expect(await store.get(KEY)).toBeUndefined();
+      throw new ChannelBroadcastConfirmationError("in-flight-signature", new Error("timeout"));
     });
+    expect(result).toMatchObject({
+      ok: false,
+      response: { errorReason: "settlement_pending", transaction: "in-flight-signature" },
+    });
+    expect(JSON.stringify(result)).not.toContain("signed-wire");
+    expect(JSON.parse((await store.get(KEY))!)).toMatchObject({
+      signature: "in-flight-signature",
+      wire: "signed-wire",
+      reservation: KEY,
+    });
+  });
 
-    expect(recordedMidFlight).toBe("in-flight-signature");
-    expect(await store.get(KEY)).toBe("in-flight-signature");
+  it("releases a failed send but never a successor's reservation after expiry", async () => {
+    const store = new InMemoryPendingSettlementStore();
+    const duplicates = new InMemoryDuplicateSettlementStore();
+    const durable = await facilitator(store, duplicates);
+    await expect(
+      durable.broadcastDurably(KEY, NETWORK, payer, async prepare => {
+        await prepare("not-sent", "wire");
+        throw new Error("not sent");
+      }),
+    ).rejects.toThrow("not sent");
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      expect(await duplicates.reserve(KEY, "first", 10)).toBe(true);
+      expect(await duplicates.reserve(KEY, "second", 10)).toBe(false);
+      now.mockReturnValue(10);
+      expect(await duplicates.reserve(KEY, "second", 10)).toBe(true);
+      await duplicates.release(KEY, "first");
+      expect(await duplicates.reserve(KEY, "third", 10)).toBe(false);
+      await duplicates.release(KEY, "second");
+      expect(await duplicates.reserve(KEY, "third", 10)).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
   });
 });

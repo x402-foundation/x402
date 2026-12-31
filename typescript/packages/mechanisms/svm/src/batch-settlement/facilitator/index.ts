@@ -40,8 +40,8 @@ export type {
   RentDiscoveryResult,
 } from "./rentCleanupManager";
 
-export { InMemoryBatchPendingSettlementStore } from "./recovery";
-export type { BatchPendingSettlementStore } from "./recovery";
+export { InMemoryBatchPendingSettlementStore, InMemoryDuplicateSettlementStore } from "./recovery";
+export type { BatchPendingSettlementStore, DuplicateSettlementStore } from "./recovery";
 export { createReceiverBindingHistoryReader } from "./receiverBindingHistoryReader";
 export type {
   BatchDelegatedReceiverAuth,

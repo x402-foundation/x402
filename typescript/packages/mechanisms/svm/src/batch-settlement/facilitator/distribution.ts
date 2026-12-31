@@ -20,7 +20,7 @@ import {
   PayoutAttributionAmbiguousError,
   ownerBalanceChange,
   readBatchOrClosed,
-  type BatchPendingSettlementStore,
+  type BatchRecovery,
   type ConfirmedEvidence,
 } from "./recovery";
 import {
@@ -41,7 +41,7 @@ import type { BatchChannelConfig, BatchSettlePayload } from "../types";
 export interface DistributionDependencies {
   config: BatchSvmFacilitatorConfig;
   channelStorage: PaymentChannelStorage;
-  pendingStore: BatchPendingSettlementStore;
+  recovery: BatchRecovery;
   resolveTerms(
     config: BatchChannelConfig,
     requirements: PaymentRequirements,
@@ -83,9 +83,8 @@ export interface DistributionDependencies {
     instructions: readonly ServerInstruction[],
     key: string,
     payer: string,
+    reservation: string,
   ): Promise<DurableBroadcastResult>;
-  completeBroadcast(key: string, signature: string, network: string): Promise<void>;
-  completedBroadcastKey(key: string): string;
 }
 
 /**
@@ -93,7 +92,7 @@ export interface DistributionDependencies {
  * Reuse a broadcast stored under `key`, or build, record, and broadcast a new one.
  *
  * @param deps - Scheme internals the pass borrows
- * @param payment - Payment payload the request arrived with
+ * @param _payment - Payment payload the request arrived with
  * @param payload - The channels to distribute
  * @param requirements - Payment requirements the sweep settles against
  * @param key - Deterministic key for this sweep queue
@@ -101,7 +100,7 @@ export interface DistributionDependencies {
  */
 export async function distributeCurrent(
   deps: DistributionDependencies,
-  payment: PaymentPayload,
+  _payment: PaymentPayload,
   payload: BatchSettlePayload,
   requirements: PaymentRequirements,
   key: string,
@@ -121,38 +120,38 @@ export async function distributeCurrent(
   const feePayer = prepared[0]!.feePayer;
   if (prepared.some(item => item.feePayer !== feePayer))
     throw new Error(BatchError.FEE_PAYER_MISMATCH);
-  const pending = await deps.pendingStore.get(key);
-  if (pending) {
-    const recovered = await deps.reconcileBroadcast(key, pending, requirements.network, "");
+  const previous = await deps.recovery.retryPayout(key, requirements, async (response, rawSlot) => {
+    const slot = parseStoredSlot(rawSlot);
+    if (slot !== undefined) deps.rememberSlot(requirements.network, slot);
+    const channels = await Promise.all(
+      prepared.map(item => deps.readChannel(requirements.network, item.channelId)),
+    ).catch(() => undefined);
+    return channels
+      ? refreshDistributionReplay(response, prepared, channels, slot !== undefined)
+      : response;
+  });
+  if (previous) return previous;
+  const pending = await deps.recovery.recover(key, requirements.network, "", async record => {
+    const recovered = await deps.reconcileBroadcast(key, record, requirements.network, "");
     if (!recovered.ok) return recovered.response;
     return finishDistribution(deps, key, recovered.signature, prepared, requirements, undefined);
-  }
-  const previous = await deps.pendingStore.get(`${key}:result`);
-  const previousSlot = parseStoredSlot(await deps.pendingStore.get(`${key}:slot`));
-  if (previousSlot !== undefined) deps.rememberSlot(requirements.network, previousSlot);
+  });
+  if (pending) return pending;
   const instructions: ServerInstruction[] = [];
   const swept: PreparedDistribution[] = [];
-  const channels: (Channel | undefined)[] = [];
-  if (previous) {
-    for (const item of prepared) {
-      channels.push(await deps.readChannel(requirements.network, item.channelId));
-    }
-  } else {
-    const batch = await readBatchOrClosed({
-      assertClaimChannel: deps.assertClaimChannel,
-      configOf: item => item.channelConfig,
-      fetchChannelOrClosed: deps.fetchChannelOrClosed,
-      network: requirements.network,
-      prepared,
-      requirements,
-    });
-    if ("response" in batch) return batch.response;
-    channels.push(...batch.channels);
-  }
+  const batch = await readBatchOrClosed({
+    assertClaimChannel: deps.assertClaimChannel,
+    configOf: item => item.channelConfig,
+    fetchChannelOrClosed: deps.fetchChannelOrClosed,
+    network: requirements.network,
+    prepared,
+    requirements,
+  });
+  if ("response" in batch) return batch.response;
+  const { channels } = batch;
   for (let index = 0; index < prepared.length; index += 1) {
     const item = prepared[index]!;
     const channel = channels[index];
-    if (!channel && previous) continue; // The preceding payout may have closed it.
     if (!channel) throw new Error(BatchError.CHANNEL_STATE);
     deps.assertClaimChannel(channel, item.channelConfig, item.terms, requirements, [
       ChannelStatus.Open,
@@ -171,17 +170,6 @@ export async function distributeCurrent(
     );
   }
   if (instructions.length === 0) {
-    if (previous) {
-      const refreshed = refreshDistributionReplay(
-        JSON.parse(previous) as SettleResponse,
-        prepared,
-        channels,
-        previousSlot !== undefined,
-      );
-      const encoded = JSON.stringify(refreshed);
-      if (encoded !== previous) await deps.pendingStore.set(`${key}:result`, encoded);
-      return refreshed;
-    }
     // State alone cannot identify a previous payment or its amount.
     return appliedFailure(requirements, "nothing to distribute onchain", prepared, channels);
   }
@@ -192,7 +180,11 @@ export async function distributeCurrent(
     accounts: [],
     data: new TextEncoder().encode(`x402:batch:${crypto.randomUUID()}`),
   });
-  await deps.pendingStore.delete(deps.completedBroadcastKey(key));
+  // Keep a stable pending key across later claims, but let new earnings start a new pass.
+  const reservation = `${key}:pass:${prepared
+    .map((item, i) => `${item.channelId}:${channels[i]!.settlement.settled}`)
+    .sort()
+    .join(",")}`;
   const submitted = await writeThenBroadcast({
     kind: "activity",
     onStorageError: (error, network, channelId) =>
@@ -209,7 +201,14 @@ export async function distributeCurrent(
     storage: deps.channelStorage,
     broadcast: async () => ({
       disposition: "keep" as const,
-      value: await deps.submitRedemption(feePayer, requirements.network, instructions, key, ""),
+      value: await deps.submitRedemption(
+        feePayer,
+        requirements.network,
+        instructions,
+        key,
+        "",
+        reservation,
+      ),
     }),
   });
   if (!submitted.ok) return submitted.response;
@@ -237,84 +236,55 @@ export async function finishDistribution(
   channelsBefore: readonly (Channel | undefined)[] | undefined,
 ): Promise<SettleResponse> {
   try {
-    // A cached result contains the actual transfer, including on its first
-    // successful recovery. Replaying an HTTP response does not change it.
-    const cached = await deps.pendingStore.get(
-      `batch:transaction:${requirements.network}:${signature}:result`,
+    const evidence = await deps.confirmedEvidence(signature, requirements.network);
+    const keys = evidence.transaction.message.accountKeys.map(item =>
+      typeof item === "string" ? item : item.pubkey,
     );
-    let response = cached ? (JSON.parse(cached) as SettleResponse) : undefined;
-    if (!response) {
-      const evidence = await deps.confirmedEvidence(signature, requirements.network);
-      await deps.pendingStore.set(`${key}:slot`, String(evidence.slot));
-      const keys = evidence.transaction.message.accountKeys.map(item =>
-        typeof item === "string" ? item : item.pubkey,
+    const amount = await ownerBalanceChange(
+      evidence,
+      requirements.payTo,
+      requirements.asset,
+      prepared[0]!.terms.tokenProgram,
+    );
+    // A sealed payout can also refund the payer or sweep treasury funds.
+    // Balance evidence cannot separate those legs when beneficiaries alias.
+    for (const item of prepared) {
+      const [escrow] = await findAssociatedTokenPda({
+        mint: address(requirements.asset),
+        owner: address(item.channelId),
+        tokenProgram: address(item.terms.tokenProgram),
+      });
+      const escrowIndex = keys.indexOf(escrow);
+      if (escrowIndex < 0) continue; // Already paid channel omitted from this sweep.
+      const closed = !evidence.meta.postTokenBalances.some(
+        balance => balance.accountIndex === escrowIndex,
       );
-      const amount = await ownerBalanceChange(
-        evidence,
-        requirements.payTo,
-        requirements.asset,
-        prepared[0]!.terms.tokenProgram,
-      );
-      // A sealed payout can also refund the payer or sweep treasury funds.
-      // Balance evidence cannot separate those legs when beneficiaries alias.
-      for (const item of prepared) {
-        const [escrow] = await findAssociatedTokenPda({
-          mint: address(requirements.asset),
-          owner: address(item.channelId),
-          tokenProgram: address(item.terms.tokenProgram),
-        });
-        const escrowIndex = keys.indexOf(escrow);
-        if (escrowIndex < 0) continue; // Already paid channel omitted from this sweep.
-        const closed = !evidence.meta.postTokenBalances.some(
-          balance => balance.accountIndex === escrowIndex,
-        );
-        if (
-          closed &&
-          (item.channelConfig.payer === requirements.payTo ||
-            treasuryOwnerOf(deps.config, requirements.network) === requirements.payTo)
-        ) {
-          throw new PayoutAttributionAmbiguousError();
-        }
-      }
-      const channelStates = await distributionStates(prepared, channelsBefore, channelId =>
-        deps.readChannel(requirements.network, channelId),
-      );
-      response = {
-        success: true,
-        network: requirements.network,
-        payer: "",
-        transaction: signature,
-        amount: amount.toString(),
-        extra: {
-          channels: prepared.map(item => item.channelId),
-          ...(channelStates ? { channelStates } : {}),
-        },
-      };
-      await deps.pendingStore.set(
-        `batch:transaction:${requirements.network}:${signature}:result`,
-        JSON.stringify(response),
-      );
-    } else if (response.success && !response.extra?.channelStates) {
-      const cachedSlot = parseStoredSlot(await deps.pendingStore.get(`${key}:slot`));
-      if (cachedSlot !== undefined) deps.rememberSlot(requirements.network, cachedSlot);
-      const channelStates = await distributionStates(
-        prepared,
-        undefined,
-        channelId => deps.readChannel(requirements.network, channelId),
-        cachedSlot !== undefined,
-      );
-      if (channelStates) {
-        response = { ...response, extra: { ...response.extra, channelStates } };
-        await deps.pendingStore.set(
-          `batch:transaction:${requirements.network}:${signature}:result`,
-          JSON.stringify(response),
-        );
+      if (
+        closed &&
+        (item.channelConfig.payer === requirements.payTo ||
+          treasuryOwnerOf(deps.config, requirements.network) === requirements.payTo)
+      ) {
+        throw new PayoutAttributionAmbiguousError();
       }
     }
-    await deps.config.onDistributionConfirmed?.(response, requirements);
-    await deps.pendingStore.set(`${key}:result`, JSON.stringify(response));
-    await deps.completeBroadcast(key, signature, requirements.network);
-    return response;
+    const channelStates = await distributionStates(prepared, channelsBefore, channelId =>
+      deps.readChannel(requirements.network, channelId),
+    );
+    const response: SettleResponse = {
+      success: true,
+      network: requirements.network,
+      payer: "",
+      transaction: signature,
+      amount: amount.toString(),
+      extra: {
+        channels: prepared.map(item => item.channelId),
+        ...(channelStates ? { channelStates } : {}),
+      },
+    };
+    return deps.recovery.deliver(key, requirements, response, {
+      recovered: channelsBefore === undefined,
+      slot: String(evidence.slot),
+    });
   } catch (error) {
     if (error instanceof PayoutAttributionAmbiguousError) {
       // The sweep already landed. Release the queue so later sweeps are not stuck.
@@ -327,10 +297,12 @@ export async function finishDistribution(
         success: false,
         transaction: signature,
       };
-      await deps.pendingStore.set(`${key}:result`, JSON.stringify(response));
-      await deps.completeBroadcast(key, signature, requirements.network);
+      if (!channelsBefore)
+        await deps.recovery.forget(key, signature, requirements.network).catch(() => undefined);
       return response;
     }
-    return settlementPending(requirements.network, "", signature, String(error));
+    return channelsBefore
+      ? deps.recovery.record(key, { signature }, requirements.network, "", error)
+      : settlementPending(requirements.network, "", signature, String(error));
   }
 }
