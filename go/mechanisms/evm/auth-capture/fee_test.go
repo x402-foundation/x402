@@ -8,7 +8,7 @@ import (
 )
 
 func TestValidateSubmittedFee(t *testing.T) {
-	const feeRecipient = "0x3333333333333333333333333333333333333333"
+	const feeRecipient = "0xabababababababababababababababababababab"
 	extra := AuthCaptureExtra{FeeRecipient: feeRecipient, MinFeeBps: 10, MaxFeeBps: 100}
 	amount := big.NewInt(1_000_000)
 	bps := func(v uint16) CaptureFee { return CaptureFee{Bps: &v} }
@@ -25,7 +25,7 @@ func TestValidateSubmittedFee(t *testing.T) {
 		{name: "bps at the upper bound", extra: extra, fee: bps(100), receiver: feeRecipient},
 		{name: "amount at the lower bound", extra: extra, fee: flat(1000), receiver: feeRecipient},
 		{name: "amount at the upper bound", extra: extra, fee: flat(10000), receiver: feeRecipient},
-		{name: "receiver compared case-insensitively", extra: extra, fee: bps(50), receiver: "0x" + "3333333333333333333333333333333333333333"},
+		{name: "receiver compared case-insensitively", extra: extra, fee: bps(50), receiver: "0xABABABABABABABABABABABABABABABABABABABAB"},
 		{name: "bps below the range", extra: extra, fee: bps(9), receiver: feeRecipient, want: ErrFeeBpsOutOfRange},
 		{name: "bps above the range", extra: extra, fee: bps(101), receiver: feeRecipient, want: ErrFeeBpsOutOfRange},
 		{name: "amount below the range", extra: extra, fee: flat(999), receiver: feeRecipient, want: ErrFeeBpsOutOfRange},

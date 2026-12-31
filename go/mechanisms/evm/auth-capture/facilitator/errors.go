@@ -8,7 +8,7 @@ const (
 	ErrInvalidScheme                  = "invalid_auth_capture_evm_scheme"
 	ErrNetworkMismatch                = "invalid_auth_capture_evm_network_mismatch"
 	ErrInvalidNetwork                 = "invalid_network"
-	ErrPayloadFormat                  = "invalid_auth_capture_evm_payload_format"
+	ErrPayloadFormat                  = authcapture.ErrPayloadFormat
 	ErrPayloadType                    = "invalid_auth_capture_evm_payload_type"
 	ErrExtra                          = "invalid_auth_capture_evm_extra"
 	ErrUnsupportedOperatorType        = "invalid_auth_capture_evm_unsupported_operator_type"

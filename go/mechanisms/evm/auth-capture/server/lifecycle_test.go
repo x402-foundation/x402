@@ -15,7 +15,6 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	authcapture "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture"
-	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/facilitator"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
 
@@ -487,7 +486,7 @@ func TestLifecycleManager_Capture(t *testing.T) {
 func TestLifecycleManager_CaptureRejectsAnInvalidFeeBeforeSigning(t *testing.T) {
 	const otherReceiver = "0x5555555555555555555555555555555555555555"
 	v1_0 := map[string]interface{}{"authCaptureEscrow": authcapture.AuthCaptureEscrowV1_0Address}
-	openRecipient := map[string]interface{}{"feeRecipient": authcapture.ZeroAddress}
+	openRecipient := map[string]interface{}{"feeRecipient": authcapture.ZeroAddress, "minFeeBps": float64(0), "maxFeeBps": float64(0)}
 	bps := func(v uint16) *authcapture.CaptureFee { return &authcapture.CaptureFee{Bps: &v} }
 	flat := func(v int64) *authcapture.CaptureFee { return &authcapture.CaptureFee{Amount: big.NewInt(v)} }
 	both := &authcapture.CaptureFee{Bps: bps(50).Bps, Amount: big.NewInt(5000)}
@@ -499,17 +498,16 @@ func TestLifecycleManager_CaptureRejectsAnInvalidFeeBeforeSigning(t *testing.T) 
 		opts   CaptureOptions
 		reason string
 	}{
-		{name: "amount above the captured amount's maximum", opts: CaptureOptions{Fee: flat(5001)}, reason: facilitator.ErrFeeBpsOutOfRange},
-		{name: "negative amount", opts: CaptureOptions{Fee: flat(-1)}, reason: facilitator.ErrFeeBpsOutOfRange},
-		{name: "bps above the maximum on v1.0", extra: v1_0, opts: CaptureOptions{Fee: bps(101)}, reason: facilitator.ErrFeeBpsOutOfRange},
-		{name: "receiver other than the route's", opts: CaptureOptions{FeeReceiver: otherReceiver}, reason: facilitator.ErrFeeReceiver},
-		{name: "malformed receiver", extra: openRecipient, opts: CaptureOptions{FeeReceiver: "nope"}, reason: facilitator.ErrFeeReceiver},
-		{name: "fee without a receiver", extra: openRecipient, opts: CaptureOptions{Fee: flat(1)}, reason: facilitator.ErrZeroFeeReceiver},
-		{name: "bps on v1.1", opts: CaptureOptions{Fee: bps(50)}, reason: ErrInvalidFeeTerms},
-		{name: "amount on v1.0", extra: v1_0, opts: CaptureOptions{Fee: flat(5000)}, reason: ErrInvalidFeeTerms},
-		{name: "both encodings on v1.1", opts: CaptureOptions{Fee: both}, reason: ErrInvalidFeeTerms},
-		{name: "both encodings on v1.0", extra: v1_0, opts: CaptureOptions{Fee: both}, reason: ErrInvalidFeeTerms},
-		{name: "empty fee", opts: CaptureOptions{Fee: &authcapture.CaptureFee{}}, reason: ErrInvalidFeeTerms},
+		{name: "amount above the captured amount's maximum", opts: CaptureOptions{Fee: flat(5001)}, reason: authcapture.ErrFeeBpsOutOfRange},
+		{name: "negative amount", opts: CaptureOptions{Fee: flat(-1)}, reason: authcapture.ErrFeeBpsOutOfRange},
+		{name: "bps above the maximum on v1.0", extra: v1_0, opts: CaptureOptions{Fee: bps(101)}, reason: authcapture.ErrFeeBpsOutOfRange},
+		{name: "receiver other than the route's", opts: CaptureOptions{FeeReceiver: otherReceiver}, reason: authcapture.ErrFeeReceiver},
+		{name: "malformed receiver", extra: openRecipient, opts: CaptureOptions{FeeReceiver: "nope"}, reason: authcapture.ErrFeeReceiver},
+		{name: "bps on v1.1", opts: CaptureOptions{Fee: bps(50)}, reason: authcapture.ErrPayloadFormat},
+		{name: "amount on v1.0", extra: v1_0, opts: CaptureOptions{Fee: flat(5000)}, reason: authcapture.ErrPayloadFormat},
+		{name: "both encodings on v1.1", opts: CaptureOptions{Fee: both}, reason: authcapture.ErrPayloadFormat},
+		{name: "both encodings on v1.0", extra: v1_0, opts: CaptureOptions{Fee: both}, reason: authcapture.ErrPayloadFormat},
+		{name: "empty fee", opts: CaptureOptions{Fee: &authcapture.CaptureFee{}}, reason: authcapture.ErrPayloadFormat},
 	}
 	for _, mode := range []struct {
 		name   string
@@ -544,35 +542,36 @@ func TestLifecycleManager_CaptureAcceptsAFeeWithinTheRouteTerms(t *testing.T) {
 	const receiver = "0x5555555555555555555555555555555555555555"
 	bps := uint16(100)
 	tests := []struct {
-		name  string
-		extra map[string]interface{}
-		opts  CaptureOptions
-		field string
-		want  interface{}
+		name   string
+		extra  map[string]interface{}
+		opts   CaptureOptions
+		sent   map[string]interface{}
+		signed map[string]interface{}
 	}{
 		{
-			name:  "bps on v1.0",
-			extra: map[string]interface{}{"authCaptureEscrow": authcapture.AuthCaptureEscrowV1_0Address},
-			opts:  CaptureOptions{Fee: &authcapture.CaptureFee{Bps: &bps}},
-			field: "feeBps",
-			want:  float64(100),
+			name:   "bps on v1.0",
+			extra:  map[string]interface{}{"authCaptureEscrow": authcapture.AuthCaptureEscrowV1_0Address},
+			opts:   CaptureOptions{Fee: &authcapture.CaptureFee{Bps: &bps}},
+			sent:   map[string]interface{}{"feeBps": float64(100), "feeReceiver": testFeeRecipient},
+			signed: map[string]interface{}{"feeBps": big.NewInt(100), "feeReceiver": testFeeRecipient},
 		},
 		{
-			name:  "a receiver of the caller's choice on an open route",
-			extra: map[string]interface{}{"feeRecipient": authcapture.ZeroAddress},
-			opts:  CaptureOptions{Fee: &authcapture.CaptureFee{Amount: big.NewInt(10000)}, FeeReceiver: receiver},
-			field: "feeReceiver",
-			want:  receiver,
+			name:   "a receiver of the caller's choice on an open route",
+			extra:  map[string]interface{}{"feeRecipient": authcapture.ZeroAddress, "minFeeBps": float64(0), "maxFeeBps": float64(0)},
+			opts:   CaptureOptions{FeeReceiver: receiver},
+			sent:   map[string]interface{}{"feeAmount": "0", "feeReceiver": receiver},
+			signed: map[string]interface{}{"feeAmount": new(big.Int), "feeReceiver": receiver},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			extra := maps.Clone(deferredExtra)
 			maps.Copy(extra, test.extra)
-			manager, client, _, hash := newManager(t, extra)
+			manager, client, signer, hash := newManager(t, extra)
 			_, err := manager.Capture(context.Background(), hash, &test.opts)
 			require.NoError(t, err)
-			assert.Equal(t, test.want, client.sent(t).Payload[test.field])
+			assert.Subset(t, client.sent(t).Payload, test.sent)
+			assert.Subset(t, signer.lastMessage, test.signed)
 		})
 	}
 }

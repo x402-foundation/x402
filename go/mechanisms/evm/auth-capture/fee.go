@@ -7,8 +7,9 @@ import (
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 )
 
-// Reasons ValidateSubmittedFee reports.
+// Reasons for a submitted fee that the server refuses to send and the facilitator refuses to settle.
 const (
+	ErrPayloadFormat    = "invalid_auth_capture_evm_payload_format"
 	ErrFeeBpsOutOfRange = "invalid_auth_capture_evm_fee_bps_out_of_range"
 	ErrZeroFeeReceiver  = "invalid_auth_capture_evm_zero_fee_receiver"
 	ErrFeeReceiver      = "invalid_auth_capture_evm_fee_receiver"

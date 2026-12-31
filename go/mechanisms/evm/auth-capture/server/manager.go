@@ -207,7 +207,7 @@ func (m *LifecycleManager) Capture(ctx context.Context, paymentInfoHash string, 
 	feeReceiver := firstNonEmpty(opts.FeeReceiver, call.extra.FeeRecipient)
 	isV1_0 := call.deployment.Version == authcapture.AuthCaptureDeploymentV1_0
 	if (fee.Bps != nil) != isV1_0 || (fee.Amount != nil) == isV1_0 {
-		return nil, fmt.Errorf("%s: the fee must be Bps only on v1.0 deployments and Amount only on v1.1", ErrInvalidFeeTerms)
+		return nil, fmt.Errorf("%s: the fee must be Bps only on v1.0 deployments and Amount only on v1.1", authcapture.ErrPayloadFormat)
 	}
 	if reason := authcapture.ValidateSubmittedFee(call.extra, amount, fee, feeReceiver); reason != "" {
 		return nil, fmt.Errorf("%s: the route does not allow the capture fee or fee receiver", reason)
