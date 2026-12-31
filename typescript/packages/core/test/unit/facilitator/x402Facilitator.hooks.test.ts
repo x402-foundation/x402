@@ -246,6 +246,22 @@ describe("x402Facilitator - Lifecycle Hooks", () => {
       expect(onVerifyFailure).not.toHaveBeenCalled();
     });
 
+    it("runs afterVerify, not onVerifyFailure, for an unregistered network", async () => {
+      const facilitator = new x402Facilitator();
+      facilitator.register("eip155:1", new MockSchemeFacilitator());
+
+      const onVerifyFailure = vi.fn();
+      const onAfterVerify = vi.fn();
+      facilitator.onAfterVerify(onAfterVerify);
+      facilitator.onVerifyFailure(onVerifyFailure);
+
+      const result = await facilitator.verify(buildPaymentPayload(), buildPaymentRequirements());
+
+      expect(result).toMatchObject({ isValid: false, invalidReason: "unsupported_scheme" });
+      expect(onAfterVerify).toHaveBeenCalledWith(expect.objectContaining({ result }));
+      expect(onVerifyFailure).not.toHaveBeenCalled();
+    });
+
     it("should execute hook when verification fails", async () => {
       const facilitator = new x402Facilitator();
 
@@ -393,6 +409,26 @@ describe("x402Facilitator - Lifecycle Hooks", () => {
       ).rejects.toThrow("Settlement failed");
 
       expect(hookCalled).toBe(true);
+    });
+
+    it("runs afterSettle, not onSettleFailure, for an unregistered network", async () => {
+      const facilitator = new x402Facilitator();
+      facilitator.register("eip155:1", new MockSchemeFacilitator());
+
+      const onSettleFailure = vi.fn();
+      const onAfterSettle = vi.fn();
+      facilitator.onAfterSettle(onAfterSettle);
+      facilitator.onSettleFailure(onSettleFailure);
+
+      const result = await facilitator.settle(buildPaymentPayload(), buildPaymentRequirements());
+
+      expect(result).toMatchObject({
+        success: false,
+        errorReason: "unsupported_scheme",
+        transaction: "",
+      });
+      expect(onAfterSettle).toHaveBeenCalledWith(expect.objectContaining({ result }));
+      expect(onSettleFailure).not.toHaveBeenCalled();
     });
 
     it("should recover from failure when hook returns recovered", async () => {

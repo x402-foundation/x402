@@ -308,20 +308,24 @@ describe("x402Facilitator", () => {
       // as any single-network namespace, mixed registration or not)
       // it earns no wildcard of its own: an unlisted eip155 network must
       // still fail closed, not be swept in by stellar's wildcard.
-      await expect(
-        facilitator.verify(
-          buildPaymentPayload({ x402Version: 2 }),
-          buildPaymentRequirements({ scheme: "exact", network: "eip155:11155111" as Network }),
-        ),
-      ).rejects.toThrow("No facilitator registered for scheme: exact and network: eip155:11155111");
+      const unlistedEvmResult = await facilitator.verify(
+        buildPaymentPayload({ x402Version: 2 }),
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:11155111" as Network }),
+      );
+      expect(unlistedEvmResult).toMatchObject({
+        isValid: false,
+        invalidReason: "unsupported_scheme",
+      });
 
       // A namespace never registered at all must still fail closed too.
-      await expect(
-        facilitator.verify(
-          buildPaymentPayload({ x402Version: 2 }),
-          buildPaymentRequirements({ scheme: "exact", network: "solana:mainnet" as Network }),
-        ),
-      ).rejects.toThrow("No facilitator registered for scheme: exact and network: solana:mainnet");
+      const unknownNamespaceResult = await facilitator.verify(
+        buildPaymentPayload({ x402Version: 2 }),
+        buildPaymentRequirements({ scheme: "exact", network: "solana:mainnet" as Network }),
+      );
+      expect(unknownNamespaceResult).toMatchObject({
+        isValid: false,
+        invalidReason: "unsupported_scheme",
+      });
     });
 
     it("derives independent wildcards for two namespaces registered together, each with multiple networks", async () => {
@@ -366,14 +370,17 @@ describe("x402Facilitator", () => {
         network: "chainXv1:3" as Network,
       });
 
-      await expect(async () => await facilitator.verify(payload, requirements)).rejects.toThrow(
-        "No facilitator registered for scheme: exact and network: chainXv1:3",
-      );
+      const result = await facilitator.verify(payload, requirements);
+
+      expect(result).toMatchObject({ isValid: false, invalidReason: "unsupported_scheme" });
       expect(testFacilitator.verifyCalls.length).toBe(0);
     });
 
-    it("should throw if no facilitator registered for version", async () => {
+    it("returns invalid_x402_version if only v1 is registered and the payload is v2", async () => {
       const facilitator = new x402Facilitator();
+      const testFacilitator = new TestFacilitator("exact");
+
+      facilitator.registerV1(["eip155:8453" as Network], testFacilitator);
 
       const payload = buildPaymentPayload({ x402Version: 2 });
       const requirements = buildPaymentRequirements({
@@ -381,12 +388,64 @@ describe("x402Facilitator", () => {
         network: "eip155:8453" as Network,
       });
 
-      await expect(async () => await facilitator.verify(payload, requirements)).rejects.toThrow(
-        "No facilitator registered for x402 version: 2",
-      );
+      const result = await facilitator.verify(payload, requirements);
+
+      expect(result).toEqual({
+        isValid: false,
+        invalidReason: "invalid_x402_version",
+        invalidMessage: "No facilitator registered for x402 version: 2",
+      });
+      expect(testFacilitator.verifyCalls.length).toBe(0);
     });
 
-    it("should throw if no facilitator registered for network/scheme", async () => {
+    it("returns invalid_x402_version for x402 version 3", async () => {
+      const facilitator = new x402Facilitator();
+      const testFacilitator = new TestFacilitator("exact");
+
+      facilitator.register(["eip155:8453" as Network], testFacilitator);
+
+      const requirements = buildPaymentRequirements({
+        scheme: "exact",
+        network: "eip155:8453" as Network,
+      });
+      const payload = buildPaymentPayload({ x402Version: 3, accepted: requirements });
+
+      const result = await facilitator.verify(payload, requirements);
+
+      expect(result).toEqual({
+        isValid: false,
+        invalidReason: "invalid_x402_version",
+        invalidMessage: "No facilitator registered for x402 version: 3",
+      });
+      expect(testFacilitator.verifyCalls.length).toBe(0);
+    });
+
+    it("routes by the requirements' scheme, not the payload's accepted scheme", async () => {
+      const facilitator = new x402Facilitator();
+      const testFacilitator = new TestFacilitator("exact");
+
+      facilitator.register(["eip155:8453" as Network], testFacilitator);
+
+      const payload = buildPaymentPayload({
+        accepted: buildPaymentRequirements({ scheme: "exact", network: "eip155:8453" as Network }),
+      });
+      const requirements = buildPaymentRequirements({
+        scheme: "upto",
+        network: "eip155:8453" as Network,
+      });
+
+      const result = await facilitator.verify(payload, requirements);
+
+      expect(result).toEqual({
+        isValid: false,
+        invalidReason: "unsupported_scheme",
+        invalidMessage:
+          "No facilitator registered for x402 version: 2, scheme: upto and network: eip155:8453",
+      });
+      expect(testFacilitator.verifyCalls.length).toBe(0);
+    });
+
+    it("returns unsupported_scheme if no facilitator registered for network/scheme", async () => {
       const facilitator = new x402Facilitator();
       const testFacilitator = new TestFacilitator("exact");
 
@@ -398,9 +457,15 @@ describe("x402Facilitator", () => {
         network: "solana:mainnet" as Network, // Different network
       });
 
-      await expect(async () => await facilitator.verify(payload, requirements)).rejects.toThrow(
-        "No facilitator registered for scheme: exact and network: solana:mainnet",
-      );
+      const result = await facilitator.verify(payload, requirements);
+
+      expect(result).toEqual({
+        isValid: false,
+        invalidReason: "unsupported_scheme",
+        invalidMessage:
+          "No facilitator registered for x402 version: 2, scheme: exact and network: solana:mainnet",
+      });
+      expect(testFacilitator.verifyCalls.length).toBe(0);
     });
 
     it("should propagate errors from scheme facilitator", async () => {
@@ -467,7 +532,7 @@ describe("x402Facilitator", () => {
       expect(testFacilitator.settleCalls.length).toBe(1);
     });
 
-    it("should throw if no facilitator registered for version", async () => {
+    it("returns invalid_x402_version if no facilitator registered for version", async () => {
       const facilitator = new x402Facilitator();
 
       const payload = buildPaymentPayload({ x402Version: 2 });
@@ -476,26 +541,43 @@ describe("x402Facilitator", () => {
         network: "eip155:8453" as Network,
       });
 
-      await expect(async () => await facilitator.settle(payload, requirements)).rejects.toThrow(
-        "No facilitator registered for x402 version: 2",
-      );
+      const result = await facilitator.settle(payload, requirements);
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "invalid_x402_version",
+        errorMessage: "No facilitator registered for x402 version: 2",
+        transaction: "",
+        network: "eip155:8453",
+      });
     });
 
-    it("should throw if no facilitator registered for network/scheme", async () => {
+    it("returns unsupported_scheme if the scheme and network are registered but not together", async () => {
       const facilitator = new x402Facilitator();
-      const testFacilitator = new TestFacilitator("exact");
+      const exactFacilitator = new TestFacilitator("exact");
+      const uptoFacilitator = new TestFacilitator("upto");
 
-      facilitator.register(["eip155:8453" as Network], testFacilitator);
+      facilitator.register(["eip155:8453" as Network], exactFacilitator);
+      facilitator.register(["eip155:84532" as Network], uptoFacilitator);
 
       const payload = buildPaymentPayload({ x402Version: 2 });
       const requirements = buildPaymentRequirements({
-        scheme: "intent", // Different scheme
-        network: "eip155:8453" as Network,
+        scheme: "exact",
+        network: "eip155:84532" as Network,
       });
 
-      await expect(async () => await facilitator.settle(payload, requirements)).rejects.toThrow(
-        "No facilitator registered for scheme: intent and network: eip155:8453",
-      );
+      const result = await facilitator.settle(payload, requirements);
+
+      expect(result).toEqual({
+        success: false,
+        errorReason: "unsupported_scheme",
+        errorMessage:
+          "No facilitator registered for x402 version: 2, scheme: exact and network: eip155:84532",
+        transaction: "",
+        network: "eip155:84532",
+      });
+      expect(exactFacilitator.settleCalls.length).toBe(0);
+      expect(uptoFacilitator.settleCalls.length).toBe(0);
     });
 
     it("should propagate errors from scheme facilitator", async () => {
@@ -619,12 +701,11 @@ describe("x402Facilitator", () => {
 
       mixedFacilitator.verifyCalls.length = 0;
 
-      await expect(
-        facilitator.verify(
-          payload,
-          buildPaymentRequirements({ scheme: "exact", network: "eip155:1" as Network }),
-        ),
-      ).rejects.toThrow("No facilitator registered for scheme: exact and network: eip155:1");
+      const result = await facilitator.verify(
+        payload,
+        buildPaymentRequirements({ scheme: "exact", network: "eip155:1" as Network }),
+      );
+      expect(result).toMatchObject({ isValid: false, invalidReason: "unsupported_scheme" });
       expect(mixedFacilitator.verifyCalls).toHaveLength(0);
     });
 

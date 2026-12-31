@@ -137,7 +137,6 @@ class x402Facilitator(x402FacilitatorBase):
             VerifyResponse with is_valid=True or is_valid=False.
 
         Raises:
-            SchemeNotFoundError: If no facilitator registered for scheme/network.
             VerifyError: If a before hook aborts.
         """
         return await self._drive_hooks(
@@ -170,7 +169,6 @@ class x402Facilitator(x402FacilitatorBase):
             SettleResponse with success=True or success=False.
 
         Raises:
-            SchemeNotFoundError: If no facilitator registered for scheme/network.
             SettleError: If a before hook aborts.
         """
         return await self._drive_hooks(
@@ -298,7 +296,6 @@ class x402FacilitatorSync(x402FacilitatorBase):
             VerifyResponse with is_valid=True or is_valid=False.
 
         Raises:
-            SchemeNotFoundError: If no facilitator registered for scheme/network.
             VerifyError: If a before hook aborts.
         """
         return self._drive_hooks_sync(
@@ -331,7 +328,6 @@ class x402FacilitatorSync(x402FacilitatorBase):
             SettleResponse with success=True or success=False.
 
         Raises:
-            SchemeNotFoundError: If no facilitator registered for scheme/network.
             SettleError: If a before hook aborts.
         """
         return self._drive_hooks_sync(
