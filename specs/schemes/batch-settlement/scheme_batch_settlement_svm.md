@@ -144,10 +144,16 @@ In delegated mode the facilitator authenticates the caller. On the open it
 resolves a caller identity and records it, keyed by `(network, channelId)`,
 before broadcast. A missing identity MUST be rejected with
 `invalid_batch_settlement_svm_delegated_unauthenticated`. The first writer
-wins. On `seal` and cooperative `refund` the same identity MUST be presented
-again; `closeAuthorization` is then omitted. The identity is not onchain. If
-the facilitator loses it, those closes fail closed and the client falls back
-to `request_close`. A facilitator that did not opt into delegated
+wins. On `/verify` (`deposit`, `voucher`, `authorization`, `refund`) and on
+`/settle` (top-up `deposit`, retried open `deposit`, `claim`, `seal`, and
+cooperative `refund`), the same caller identity MUST be presented again;
+`closeAuthorization` is omitted on delegated closes. A brand-new `deposit`
+on `/verify` does not require an existing binding yet, and a self-managed
+channel (`receiverAuthorizer` other than the facilitator's delegated key) is
+allowed without an existing binding, though any existing conflicting binding
+MUST still be rejected. The identity is not onchain. If the facilitator loses
+it, delegated operations fail closed and the client falls back to
+`request_close` for closes. A facilitator that did not opt into delegated
 authorization MUST reject a close that omits `closeAuthorization`.
 
 The facilitator MUST be able to read the binding from at least one of:
@@ -196,7 +202,8 @@ onchain `payee` signature or the close voucher the server supplies at settle
 (client-signed in client mode, operator-signed after server enrichment in
 server mode). The server MUST
 reject an open whose binding Memo is not its own key before forwarding the
-deposit. A refund for a channel that is already `Closing` reports that close.
+deposit. A refund for a channel that is already `Closing` MUST fail with
+`invalid_batch_settlement_svm_close_state`.
 
 A refund is a cooperative close by default: the facilitator applies the
 server's accepted voucher with `settle_and_seal` and a sealed `distribute` on
@@ -248,16 +255,22 @@ and `SettlementResponse` types are defined in
 | `tokenProgram` | string | yes | SPL Token (`Tokenkeg...`) or Token-2022 (`TokenzQ...`) program that owns `asset`. The client and facilitator MUST verify it against the onchain mint owner. |
 | `memo` | string | no | Seller-defined UTF-8 payment reference for the setup transaction's Memo instruction. Maximum 256 bytes. |
 | `recentBlockhash` | string | no | Pre-fetched blockhash the client MAY use to build an `open` or `top_up` transaction without an RPC round trip. The client MUST refresh it if it is no longer valid. |
+| `lastValidBlockHeight` | string | no | Last block height at which `recentBlockhash` is valid, as a decimal string. Informational; MAY be ignored by the client. Ignored when `recentBlockhash` is absent. |
 | `recentSlot` | number | no | Recent slot the client MAY use as `channelConfig.openSlot` when it does not fetch its own slot. The program still enforces the open-slot window. |
 | `minDeposit` | string | no | Atomic deposit target. When present, MUST be a positive integer greater than or equal to `amount`. |
 | `maxIdleSecs` | number | no | Facilitator idle window in seconds, copied from the facilitator's `/supported` `extra`. After this long with no facilitator-visible lifecycle activity on an `Open` channel, the facilitator MAY abandon-close it at the onchain `settled` watermark (see Phase 4). Absent means the facilitator does not idle-close. |
+| `transactionVersions` | array | no | Transaction message versions the facilitator accepts, as an array of `0` and/or `1`, copied from the facilitator's `/supported` `extra`. Absent means `[0]`. See [Transaction versions](#transaction-versions). |
+| `maxClaimChannels` | number | no | Most `claims[]` entries the facilitator redeems in one `claim` transaction, copied from the facilitator's `/supported` `extra`. Absent means `4`. Not part of requirements matching (section 4.5). See [Facilitator-built transactions](#facilitator-built-transactions-and-batching-capacity). |
+| `maxSettleChannels` | number | no | Most `channels[]` entries the facilitator distributes in one `settle` transaction, copied from the facilitator's `/supported` `extra`. Absent means `4`. Not part of requirements matching (section 4.5). |
 | `channelState` | object | no | Corrective-only server channel snapshot for cumulative amount resynchronization. |
 | `voucherState` | object | no | Corrective-only signed voucher proof for cumulative amount resynchronization. |
 
-`recentBlockhash` and `recentSlot` are
+`recentBlockhash`, `lastValidBlockHeight` and `recentSlot` are
 transaction-construction hints only. They are not persistent channel
 configuration and are not included in the voucher message. A client MAY ignore
-the hints and obtain fresher values from an RPC.
+the hints and obtain fresher values from an RPC. A server MAY regenerate them
+for every `PaymentRequired`, so they are not part of requirements matching
+(section 4.5).
 
 Clients SHOULD use a conforming `extra.minDeposit` as the deposit target and
 SHOULD enforce a local maximum deposit so a 402 cannot lock unbounded escrow.
@@ -492,7 +505,7 @@ current request:
 | `voucher` | `BatchVoucher` | REQUIRED in client mode and absent in server mode. Cumulative authorization for the current request. |
 | `authorization` | `BatchAuthorization` | REQUIRED in server mode and absent in client mode. Expiring payer proof. |
 | `deposit.amount` | string | Amount to deposit or top up in atomic units. |
-| `deposit.transaction` | string | Base64 client-signed `open` or `top_up` transaction for the facilitator to validate, co-sign, and broadcast. |
+| `deposit.transaction` | string | Base64 client-signed `open` or `top_up` transaction for the facilitator to validate, co-sign, and broadcast. Its message version MUST be one advertised in `extra.transactionVersions` (see [Transaction versions](#transaction-versions)). |
 
 ```json
 {
@@ -633,7 +646,7 @@ so the resource handler MUST be bypassed, and the payload MUST NOT contain an
 | `channelConfig` | `ChannelConfig` | Full channel configuration. |
 | `voucher` | `BatchVoucher` | REQUIRED in client mode. The server's accepted cumulative amount (`expiresAt` MUST be `0`). MUST be absent in server mode on the client-authored payload. |
 | `authorization` | `BatchAuthorization` | REQUIRED in server mode. `authorizedAmount` MUST be `"0"` (close intent). MUST be absent in client mode. |
-| `transaction` | string | Omitted unless retrying after `invalid_batch_settlement_svm_receiver_binding_unavailable` (section 3). Base64 payer-signed `request_close` with `extra.feePayer` as the Solana fee payer. |
+| `transaction` | string | Omitted unless retrying after `invalid_batch_settlement_svm_receiver_binding_unavailable` (section 3). Base64 payer-signed `request_close` with `extra.feePayer` as the Solana fee payer. Its message version MUST be one advertised in `extra.transactionVersions`. |
 
 ```json
 {
@@ -725,7 +738,11 @@ A successful voucher-only response is:
 
 The standard x402 `POST /verify` and `POST /settle` request envelope contains
 `x402Version`, `paymentPayload`, and `paymentRequirements`. For every request,
-`paymentPayload.accepted` MUST equal `paymentRequirements`.
+`paymentPayload.accepted` MUST equal `paymentRequirements`, ignoring the
+transaction-construction hints `extra.recentBlockhash`,
+`extra.lastValidBlockHeight` and `extra.recentSlot` (section 4.1) and the
+redemption capacity `extra.maxClaimChannels` and `extra.maxSettleChannels`. The
+server leaves the same fields out when it matches a payment to its accepts.
 
 | Request field | Type | Required | Notes |
 |---|---|---|---|
@@ -801,19 +818,20 @@ The `deposit` settle payload is the client variant from section 4.3. A `voucher`
 is stored and answered by the server without a facilitator settlement. Every
 server-authored payload identifies a channel by the same entry shape,
 `channelId` plus `channelConfig`, and carries vouchers as `BatchVoucher`
-objects; `claim` and `settle` wrap one to four such entries in an array, while
+objects; `claim` and `settle` wrap one or more such entries in an array (up to the
+facilitator's advertised capacity, four when it advertises none), while
 `seal` acts on one channel. The server-authored or server-enriched variants
 are:
 
 | Payload | Field | Type | Notes |
 |---|---|---|---|
 | Claim | `type` | string | `"claim"` |
-| Claim | `claims` | array | One to four channels to claim in one transaction. |
+| Claim | `claims` | array | One to `extra.maxClaimChannels` (four when absent) channels to claim in one transaction. |
 | Claim | `claims[].channelId` | string | Channel PDA. |
 | Claim | `claims[].channelConfig` | `ChannelConfig` | Full channel configuration. |
 | Claim | `claims[].voucher` | `BatchVoucher` | Latest accepted voucher; its `maxClaimableAmount` becomes the new onchain `settled` watermark. `expiresAt` MUST be `0`. |
 | Settle | `type` | string | `"settle"` |
-| Settle | `channels` | array | One to four channels to distribute in one transaction. |
+| Settle | `channels` | array | One to `extra.maxSettleChannels` (four when absent) channels to distribute in one transaction. |
 | Settle | `channels[].channelId` | string | Channel PDA. |
 | Settle | `channels[].channelConfig` | `ChannelConfig` | Full configuration used to derive accounts, validate the channel, and reconstruct the distribution. |
 | Seal | `type` | string | `"seal"` |
@@ -945,10 +963,12 @@ precompile instruction:
 }
 ```
 
-`claims[]` MUST contain between one and four entries so the instruction pairs
-fit in a legacy Solana transaction without address lookup tables. The
-facilitator MUST process every entry or fail the request; it MUST NOT silently
-truncate a batch. For each claim it emits an Ed25519
+`claims[]` MUST contain at least one entry and at most `extra.maxClaimChannels`
+entries, or four when the facilitator advertises no `maxClaimChannels`, so the
+instruction pairs fit in one transaction without address lookup tables. A
+facilitator MUST reject a `claims[]` longer than the capacity it advertises
+with `invalid_batch_settlement_svm_payload_type`. The facilitator MUST process
+every entry or fail the request; it MUST NOT silently truncate a batch. For each claim it emits an Ed25519
 precompile instruction immediately followed by the program `settle`
 instruction.
 
@@ -989,8 +1009,10 @@ a `settle` payload:
 }
 ```
 
-`channels[]` MUST contain between one and four entries, the same
-transaction-size bound as `claims[]`. The facilitator invokes `distribute` for
+`channels[]` MUST contain at least one entry and at most `extra.maxSettleChannels`
+entries, or four when the facilitator advertises no `maxSettleChannels`. A
+facilitator MUST reject a longer `channels[]` with
+`invalid_batch_settlement_svm_payload_type`. The facilitator invokes `distribute` for
 every `channels[]` entry in one transaction and MUST process every entry or
 fail the request; it MUST NOT silently truncate a batch. It MUST confirm the
 transaction onchain before returning success.
@@ -1077,10 +1099,54 @@ A facilitator MAY add per-channel confirmation under `extra`: for a claim,
 `extra.accepts[]` entries of `{ "channelId", "totalClaimed" }` giving the
 confirmed onchain `settled` value the claim advanced each channel to; for a
 settle, `extra.channels[]` listing the channel PDAs the transaction paid. A
-server MUST NOT require either field. When they are absent, it reconciles the
-`settled` and `payout_watermark` values by reading the channel account after
-the transaction confirms; when they are present, it MAY use them only if they
-name exactly the channels it submitted.
+settle response MAY also carry `extra.channelStates[]`, and a facilitator
+SHOULD attach it to the redemption rejections listed under Phase 5. Each entry
+is the channel's confirmed onchain state:
+
+```json
+{
+  "channelId": "<channel-pda>",
+  "status": "open",
+  "balance": "100000",
+  "totalClaimed": "5000",
+  "payoutWatermark": "5000",
+  "withdrawRequestedAt": 0
+}
+```
+
+`status` is one of `open`, `closing`, `sealed`, `distributed`, or `closed`.
+`balance` is the deposit, `totalClaimed` is `settled`, and `payoutWatermark` is
+`payout_watermark`. `closed` means the channel PDA is absent onchain and
+permanently terminal (either closed and deallocated, or past
+`open_slot + OPEN_SLOT_WINDOW` so it can never be opened); a `closed` entry
+carries `"0"` for `balance`, `totalClaimed`, and `payoutWatermark` and `0` for
+`withdrawRequestedAt`. On a successful settle the entries describe the channels
+after the transaction: `payoutWatermark` equals `totalClaimed`, and a sealed
+channel is reported as `distributed`. A settle answered from a remembered
+broadcast (section 6) reports the channels as read after its recovery instead:
+a claim that landed since may have advanced `totalClaimed` past
+`payoutWatermark`, and the unpaid difference stays payable, while a channel
+account already absent at or past the confirmation slot is reported as `closed`.
+
+A server MUST NOT require any of these fields. It adopts `extra.accepts[]` or
+`extra.channelStates[]` only if the response is bound to the requested network,
+the entries name exactly the channels it submitted with no duplicates, and
+every entry satisfies `payoutWatermark <= totalClaimed <= balance` (with
+`closed` entries carrying all zeroed fields); otherwise it ignores the field.
+When adopting a `closed` entry, the server records the channel as paid out
+(`distributed`) up to its already-known `settled` watermark (since the program
+forbids deallocating a channel before `distribute` pays `settled` to `payTo`),
+MUST NOT raise `settled` to unclaimed vouchers, and reports any unclaimed
+voucher delta. When the fields are absent or ignored, the server MAY infer
+the confirmed state from the values it submitted: a confirmed claim advanced
+`settled` to each voucher's `maxClaimableAmount`. It MUST NOT infer that a
+confirmed settle advanced `payout_watermark` to `settled`, since the settle may
+be answered from a remembered broadcast that a later claim has passed; it leaves
+the channel payable for its next settle instead. It MAY instead read the channel
+account, but only through a reader it was explicitly configured with. A server
+MUST NOT fall back to an implicit public RPC endpoint. When a rejection carries
+no usable state and no reader is configured, the server reports the failure and
+leaves its state unchanged.
 
 Seal (`amount` is the delta paid to the receiver; `extra.channelState`
 carries the final watermark, and `balance - totalClaimed` went back to the
@@ -1159,12 +1225,19 @@ A cooperative refund (section 3) instead returns the close signature and
 
 #### `GET /supported`
 
-The facilitator advertises its SVM transaction fee payer and, when it runs
+The facilitator advertises its SVM transaction fee payer, the transaction
+message versions it accepts, the most channels it redeems in one `claim` and
+one `settle` transaction (`maxClaimChannels`, `maxSettleChannels`; see
+[Facilitator-built transactions](#facilitator-built-transactions-and-batching-capacity)),
+and, when it runs
 idle rent cleanup, the idle window `maxIdleSecs` (a positive integer number of
 seconds; the reference implementation defaults to `604800`, seven days). A
 facilitator that accepts delegated closes also advertises
 `extra.receiverAuthorizer`, the key it binds into those channels. The server
-MUST copy `feePayer` and `maxIdleSecs` into `PaymentRequirements.extra`, then
+MUST copy `feePayer`, `transactionVersions`, `maxClaimChannels`,
+`maxSettleChannels`, and `maxIdleSecs` into `PaymentRequirements.extra`, MUST
+NOT author a `claim` or `settle` request with more entries than the copied
+capacity (four when absent), then
 set `extra.tokenProgram` from the selected asset's verified mint owner. A
 server SHOULD claim every channel well inside `maxIdleSecs`, because the
 facilitator may close an idle channel at its onchain `settled` watermark and
@@ -1184,6 +1257,9 @@ advertised key:
       "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
       "extra": {
         "feePayer": "<facilitator-fee-payer>",
+        "transactionVersions": [0, 1],
+        "maxClaimChannels": 18,
+        "maxSettleChannels": 13,
         "maxIdleSecs": 604800
       }
     }
@@ -1288,11 +1364,75 @@ not supported by this version of the scheme.
 
 #### Client-supplied transaction acceptance policy
 
+##### Transaction versions
+
+Solana defines three transaction message formats: legacy, version `0` (adds
+Address Lookup Tables), and version `1` ([SIMD-0385](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0385-transaction-v1.md): 4096-byte transactions that
+carry the compute budget in the message header). The facilitator advertises
+the versions it accepts as `extra.transactionVersions` in `/supported`, and the
+server MUST copy that value into `PaymentRequirements.extra.transactionVersions`.
+Entries MUST be the JSON integers `0` and `1` only. Unlike Wallet Standard
+`supportedTransactionVersions`, the field never contains `legacy`, and a
+string such as `"1"` is not a valid entry. A client or server MUST treat a field
+containing any non-integer entry (a string, `null`, or `"legacy"`) or any
+integer other than `0` or `1` as invalid and fail closed with
+`unsupported_transaction_version`. When the field is absent, the accepted set
+is `[0]`.
+
+Legacy (unversioned) messages are deprecated. They are never advertised in
+`extra.transactionVersions` and clients MUST NOT build them. A facilitator MAY
+keep accepting legacy messages from existing clients for backward
+compatibility; that tolerance will be removed in a future revision of this
+scheme.
+
+- The client MUST intersect the advertised versions (`[0]` when the field is
+  absent) with the versions it and its signer support, then build the highest
+  version in that intersection. It MUST fail with
+  `unsupported_transaction_version` when the intersection is empty.
+  The client MUST NOT use Address Lookup Tables.
+- The facilitator MUST reject a message whose version is outside the set it
+  accepts, before inspecting any instruction, with
+  `unsupported_transaction_version`. The facilitator enforces its own accepted
+  set; it does not read `PaymentRequirements.extra.transactionVersions`.
+- A legacy or version-0 transaction MUST NOT exceed 1232 serialized bytes; a version-1
+  transaction MUST NOT exceed 4096 serialized bytes.
+- A version-1 transaction carries its compute budget in the message's
+  `TransactionConfigMask` and the config values that follow it
+  ([SIMD-0385](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0385-transaction-v1.md#transactionconfigmask)).
+  This spec names the values by the bits that carry them:
+  - bits 0 and 1: `priorityFee`, the total priority fee in lamports (u64). The
+    two bits are set together; a transaction with only one set is invalid.
+  - bit 2: `computeUnitLimit` (u32).
+  - bit 3: `loadedAccountsDataSizeLimit` (u32).
+  - bit 4: the requested heap size (u32).
+
+  SDKs expose these as a config object (for example `config` on a
+  `@solana/kit` message or `TransactionConfig` in solana-go). An unset value
+  takes its minimum: an unset `priorityFee` is 0, an unset `computeUnitLimit`
+  requests 0 compute units, and an unset `loadedAccountsDataSizeLimit` requests
+  0 bytes of loaded account data. (The cost model still reserves 32 KiB of
+  loaded account data for scheduling, but the transaction's own budget is 0.)
+  A transaction that leaves bit 2 or bit 3 unset therefore cannot execute its
+  instructions, so a client-built version-1 transaction MUST set both.
+- The runtime ignores Compute Budget program instructions in a version-1
+  transaction: they configure nothing and execute as no-ops that still consume
+  compute units. As an x402 sponsor rule, a client-built version-1 transaction
+  MUST NOT contain them, and the sponsor MUST reject one that does.
+- A version-1 `priorityFee` is evaluated against a per-compute-unit cap as
+  `priorityFee * 1000000 <= maxPriorityFeeMicroLamports * computeUnitLimit`. Here `maxPriorityFeeMicroLamports` is the maximum
+  compute-unit price that applies to `SetComputeUnitPrice` in a legacy or
+  version-0 transaction: `5000000` microlamports per compute unit, or a
+  stricter local sponsor policy. Both sides of the inequality MUST be evaluated
+  with arbitrary-precision integers (or at least 128-bit unsigned integers), so
+  that an oversized `priorityFee` cannot wrap and pass the check.
+
 ##### Message and signer rules
 
-- The message MAY be legacy or version `0`, but it MUST NOT contain Address
-  Lookup Table lookups. The canonical `open` and `top_up` forms fit in static
-  account keys.
+- The message version MUST be one advertised in `extra.transactionVersions`
+  (`0` when the field is absent; see
+  [Transaction versions](#transaction-versions)), and the message MUST NOT
+  contain Address Lookup Table lookups. The canonical `open` and `top_up` forms
+  fit in static account keys.
 - The transaction fee payer MUST equal `extra.feePayer`.
 - The complete required-signer set MUST equal the distinct addresses in
   `{ channelConfig.payer, extra.feePayer }`. No other signature may be required.
@@ -1312,9 +1452,11 @@ not supported by this version of the scheme.
 
 The top-level instructions MUST consist only of the following ordered regions:
 
-1. An optional Compute Budget prefix containing at most one
-   `SetComputeUnitLimit` instruction and at most one `SetComputeUnitPrice`
-   instruction. If both are present, the limit MUST precede the price.
+1. In a legacy or version-0 transaction, an optional Compute Budget prefix
+   containing at most one `SetComputeUnitLimit` instruction and at most one
+   `SetComputeUnitPrice` instruction. If both are present, the limit MUST
+   precede the price. A version-1 transaction carries its compute budget in the
+   message config and MUST NOT contain this prefix.
 2. Exactly one canonical payment-channels `open` or `top_up` instruction,
    matching the payload form selected by the decoded channel state.
 3. A suffix containing exactly one SPL Memo instruction
@@ -1322,8 +1464,8 @@ The top-level instructions MUST consist only of the following ordered regions:
    instructions (`L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95`). The Memo data
    MUST be `extra.memo` as UTF-8 when supplied, or otherwise a random nonce of
    at least 16 bytes encoded as hexadecimal text. An `open` suffix also carries
-   exactly one binding Memo from section 3. The signed `open` transaction MUST
-   be at most 1232 bytes.
+   exactly one binding Memo from section 3. The signed transaction is subject
+   to the version-specific size limit above.
 
 No other top-level instruction or program is allowed. In particular, a
 top-level associated-token-account instruction, arbitrary wallet program,
@@ -1342,6 +1484,15 @@ When present, Compute Budget instructions:
 
 A sponsor MAY apply stricter local compute-unit, priority-fee, or
 required-signature caps, but MUST NOT relax the absolute maxima above.
+
+In a version-1 transaction the same caps apply to the message config values
+instead (see [Transaction versions](#transaction-versions)): `computeUnitLimit`
+(bit 2) MUST be set and MUST NOT exceed `400000`, `loadedAccountsDataSizeLimit`
+(bit 3) MUST be set, and `priorityFee` (bits 0 and 1, total lamports) MUST
+satisfy `priorityFee * 1000000 <= 5000000 * computeUnitLimit`, evaluated without
+overflow. A version-1 transaction that contains a Compute Budget instruction
+MUST be rejected (an x402 sponsor rule; the runtime treats such instructions as
+no-ops).
 Lighthouse and Memo instructions are allowed only in the final suffix and
 MUST NOT reference `extra.feePayer` as an account or as the invoked program. If
 `extra.memo` is present, the facilitator MUST require exactly one Memo besides
@@ -1461,8 +1612,8 @@ reject a failed simulation, sign and broadcast it, and confirm that the channel
 entered `Closing` before returning success. An expired blockhash or
 out-of-window `openSlot` MUST be rejected; the client must rebuild and re-sign
 with fresh values. If the channel is already `Closing`, the facilitator MUST
-NOT rebroadcast; after revalidating the channel bindings, it returns the
-observed initiation state as the idempotent result.
+NOT rebroadcast and MUST fail with `invalid_batch_settlement_svm_close_state`;
+only the call that broadcast reports the initiation.
 
 ### Phase 2 - Steady-State Request
 
@@ -1544,9 +1695,11 @@ request, the server MUST:
 6. Enforce replay protection. Reject stale or already accepted client vouchers,
    and atomically create at most one server-mode operation for each
    `(channelId, requestId)`. Any duplicate operation, whether running or
-   completed, MUST be rejected with `duplicate_settlement` and MUST NOT execute
-   the handler. The scheme does not replay either the settlement response or
-   the application resource body.
+   completed, MUST be rejected with `duplicate_settlement` (or
+   `invalid_batch_settlement_svm_operation_ceiling_changed` when its ceiling
+   differs from the recorded one) and MUST NOT execute the handler. The scheme
+   does not replay either the settlement response or the application resource
+   body.
 7. Execute the resource handler. In client mode, the actual charge is the
    advertised amount. In server mode, after metering completes, choose an actual
    charge satisfying `0 <= chargedAmount <= PaymentRequirements.amount` and set
@@ -1591,9 +1744,11 @@ the request path:
 
 - **Claim (`type: "claim"`).** For each channel, build an Ed25519 precompile
   instruction for the latest stored voucher followed by program `settle`. Pack
-  no more than four channels into one transaction and do not silently drop
-  channels from a full batch. Program `settle` advances onchain `settled` to
-  the voucher's exact `maxClaimableAmount`.
+  as many channels as the facilitator's advertised `maxClaimChannels` allows
+  (four in a legacy or version-0 transaction, eighteen in version 1, see
+  [Facilitator-built transactions](#facilitator-built-transactions-and-batching-capacity))
+  and do not silently drop channels from a full batch. Program `settle`
+  advances onchain `settled` to the voucher's exact `maxClaimableAmount`.
 - **Settle (`type: "settle"`).** Call program `distribute` to pay the newly
   claimed delta to `payTo` and advance `payout_watermark`. The channel remains
   open.
@@ -1608,6 +1763,75 @@ the request path:
 - **Rent cleanup.** If final `distribute` leaves the channel in `Distributed`,
   anyone can later call `reclaim` after the open-slot window to return remaining
   PDA rent to `rent_payer`.
+
+#### Facilitator-built transactions and batching capacity
+
+`extra.transactionVersions` governs only the client-supplied `open`, `top_up`
+and `request_close` messages. The redemption transactions above are built and
+signed by the facilitator alone, so their message version is the facilitator's
+choice:
+
+- The facilitator MAY build any message version the network supports. A
+  version-1 transaction it builds MUST set both `computeUnitLimit` (bit 2) and
+  `loadedAccountsDataSizeLimit` (bit 3) of its `TransactionConfigMask` (an
+  unset value requests 0). It SHOULD set them to
+  values sized for the batch rather than the runtime maxima.
+- Batch size MUST be derived from the serialized transaction (1232 bytes for
+  legacy and version 0, 4096 bytes for version 1), the 64 static account keys
+  a message may carry, and the 64 top-level instruction limit, never from a
+  fixed count. A batch that does not fit is split, never truncated.
+- The facilitator advertises the `claim` and `settle` capacity of the message
+  version it builds redemptions in as `extra.maxClaimChannels` and
+  `extra.maxSettleChannels`: positive integers no greater than what fits that
+  version for every channel shape it accepts. A facilitator that builds
+  redemptions as legacy or version 0 MUST NOT advertise more than `4` (it MAY
+  omit the fields, which means `4`); one that builds them as version 1 MAY
+  advertise up to the version-1 capacities in the table below. The facilitator
+  checks a request's length against the capacity it advertises, not against
+  `PaymentRequirements.extra`. If a request within that capacity still does
+  not fit (an unusual channel shape), the facilitator MUST fail it rather than
+  truncate it.
+
+`maxClaimChannels` and `maxSettleChannels` are not part of requirements
+matching (section 4.5): no message the payer signs includes them, and a server
+whose processes copy `/supported` at different times may hold different values.
+
+The table is informative. Per-channel costs are the bytes a further channel
+adds to the message once the shared accounts (fee payer, programs, sysvars,
+mint, payee and treasury token accounts) are already present; the shared
+overhead is about 230 bytes for the claim shape and about 400 bytes for
+`distribute`. Capacities are the binding limit of size, accounts and
+instruction count. The `distribute` capacity assumes every channel in a
+`settle` request pays the route's `payTo`, as the facilitator requires: 14 fit
+then, so 13 leaves a channel of margin. Were each channel to pay its own
+recipient, only 11 would fit.
+
+| Instruction | Per channel | Legacy / v0 (1232 B) | Version 1 (4096 B) | Binding limit for v1 |
+|---|---|---|---|---|
+| `settle` claim: Ed25519 precompile + `settle` | 1 account, 2 instructions, ~205 B | 4 | 18 | size |
+| `distribute` (open or sealed) | 3 accounts with the shared `payTo`, 1 instruction, ~143 B | 5 | 13 | 64 account keys |
+| `reclaim` | 1 account, 1 instruction, ~38 B | ~26 | 62 | 64 account keys |
+| `settle_and_seal` + sealed `distribute` (refund) | one channel per transaction | 1 | 1 | not batched |
+| `open`, `top_up`, `request_close` | client-built, one channel per transaction | 1 | 1 | not batched |
+
+In a devnet measurement, a four-channel claim serializes to 1,046 bytes as a
+legacy message and 1,070 bytes as version 1, executes in 1,696 compute units
+(Ed25519 verification is charged separately by the precompile), and costs
+25,000 lamports. The [base fee](https://solana.com/docs/core/fees/fee-structure#base-fee)
+includes both transaction signatures and Ed25519 precompile signatures, so
+each additional channel adds a signature fee.
+
+A read-only devnet `getFeeForMessage` check at slot `508336903` returned
+25,000 lamports for four-channel v0 and v1 claims (one transaction signature
+and four Ed25519 precompile signatures), and 95,000 lamports for an
+18-channel v1 claim (one transaction signature and 18 precompile signatures).
+These fee probes were not live settlement executions. At those full batch
+sizes, packing 18 channels instead of 4 reduces transaction count by a factor
+of 4.5, but reduces the base fee per channel from 6,250 to about 5,278
+lamports, roughly 15.6%, excluding priority fees. Larger batches reduce
+RPC/submission overhead and amortize the transaction-signature fee; the
+per-channel precompile-signature fee remains. A version-1 batch packed at
+4 channels has the same base fee as version 0.
 
 The close authorization does not remove the facilitator's independent
 permissionless lifecycle authority to finalize a forced close at the current
@@ -1644,34 +1868,62 @@ duplicate request from executing but is not an HTTP response-recovery protocol:
 
 - **Server-mode paid requests.** The operation record is the authoritative
   replay defense. Reuse of a running or completed `(channelId, requestId)` MUST
-  return `duplicate_settlement`; it MUST NOT replay a settlement response or
+  return `duplicate_settlement`, or
+  `invalid_batch_settlement_svm_operation_ceiling_changed` when the reuse
+  carries a different ceiling; it MUST NOT replay a settlement response or
   execute the handler. Applications that need to recover a resource body after
   a lost response SHOULD use the payment identifier extension.
 - **Client-mode paid requests.** The per-channel lock and charged watermark are
   the authoritative replay defense. The same authorization MUST NOT execute the
   resource handler more than once.
 - **Client-supplied transactions.** For `deposit` and `refund`, the facilitator
-  SHOULD maintain a short-lived in-flight cache keyed by the exact serialized
-  transaction or its first signature. Concurrent `/settle` calls for the same
-  transaction MUST be coalesced to one broadcast and one result or rejected
-  with `duplicate_settlement`; they MUST NOT produce independent successful
-  settlements. The entry MAY be evicted once the transaction's blockhash is no
-  longer valid. A refund retry after `request_close` confirms MUST return the
-  observed `Closing` state rather than attempt a second transition.
+  SHOULD maintain a short-lived in-flight cache keyed by the transaction's
+  message hash, which is stable across signature variants of the same message.
+  Concurrent `/settle` calls for the same
+  transaction MUST be rejected with `duplicate_settlement`; only the call that
+  broadcast reports the settlement. The entry MAY be evicted once the
+  transaction's blockhash is no longer valid. A refund retry after
+  `request_close` confirms MUST fail with `invalid_batch_settlement_svm_close_state`
+  rather than attempt a second transition.
 - **Claims.** Program `settle` requires a strictly increasing watermark, so the
-  same claim cannot advance accounting twice. A facilitator MAY coalesce
-  in-flight `(channelId, maxClaimableAmount)` claims to avoid a predictable
-  second transaction failure; no durable duplicate cache is required.
+  same claim cannot advance accounting twice. A claim whose `maxClaimableAmount`
+  is at or below the observed `settled` watermark MUST be rejected with
+  `invalid_batch_settlement_svm_cumulative_amount_mismatch`, and a concurrent
+  duplicate in-flight claim MUST be rejected with `duplicate_settlement`; no
+  durable duplicate cache is required. The rejection is how a server learns
+  that a claim whose response was lost already confirmed, so the facilitator
+  SHOULD attach `extra.channelStates[]` for every channel of the batch, and the
+  server SHOULD resync the channels whose `totalClaimed` is at least their
+  voucher and re-claim the rest once, rather than resubmit the whole batch.
+  Similarly, if a `claim`, `seal`, or `settle` finds a channel account absent
+  onchain past `open_slot + OPEN_SLOT_WINDOW`, the facilitator SHOULD reject
+  with `invalid_batch_settlement_svm_channel_state` carrying
+  `extra.channelStates[]` with `status: "closed"` for absent channels and live
+  states for present channels, so the server retires closed channels and
+  retries any remaining live channels in a batch once rather than looping.
 - **Open-channel distributions.** `distribute` advances `payout_watermark` to
-  `settled`; a repeat cannot pay the same delta again. A facilitator MAY
-  coalesce concurrent distributions for the same channel and observed
-  watermark.
-- **Refunds.** The facilitator MUST coalesce retries of the same
-  `request_close` transaction into one broadcast and one initiation result.
-  Once `Closing`, later retries return the observed channel state. A `seal` or
+  `settled`; a repeat cannot pay the same delta again. A concurrent duplicate
+  distribution for the same channel and observed watermark MUST be rejected with
+  `duplicate_settlement`. A distribution that finds nothing left to pay is
+  rejected with `invalid_batch_settlement_svm_cumulative_amount_mismatch`; the
+  facilitator SHOULD attach `extra.channelStates[]` for the channels it read,
+  and the server SHOULD adopt their `payoutWatermark` instead of resubmitting.
+- **Refunds.** The facilitator MUST reject concurrent retries of the same
+  `request_close` transaction with `duplicate_settlement`, so one broadcast
+  produces one initiation result. Once `Closing`, a later retry fails with
+  `invalid_batch_settlement_svm_close_state`. A `seal` or
   server-enriched refund occupies the `("close", channelId, maxClaimableAmount)`
-  namespace; the server and facilitator MUST cache that result through
-  `closeAuthorization.validBefore`.
+  namespace; the server MUST cache that result through
+  `closeAuthorization.validBefore`. The facilitator keeps no close result
+  (section 6.3): it rejects a concurrent duplicate with `duplicate_settlement`
+  and fails a retry after the close confirmed with
+  `invalid_batch_settlement_svm_close_state`. A `seal` rejected with that code
+  because the channel is no longer `Closing`, or because the voucher is below
+  `settled`, SHOULD carry `extra.channelStates[]` with the channel. The server
+  SHOULD record a `distributed` channel as paid out, and a `sealed` one by its
+  `settled` value and `sealed` status (so a later `distribute` still pays its
+  unpaid `settled - payoutWatermark`), instead of sealing again; none of these is
+  a new seal.
 - **Reclaim.** A channel can transition from `Distributed` to deallocated only
   once. Concurrent reclaim attempts require no additional replay mitigation;
   later attempts observe an absent account or invalid status.
@@ -1777,6 +2029,44 @@ provided reservation and completion invariants survive process failure and
 concurrent workers. Retention, sharding, monitoring, and application-result
 storage are implementation concerns.
 
+Facilitator `/settle` needs no durable result store: it rejects concurrent
+duplicates and remembers broadcasts whose confirmation timed out, and the chain
+answers for everything else. A `/settle` call succeeds only when it broadcast
+and confirmed the transaction itself, or when it finished a remembered
+`settlement_pending` record found at its start. A concurrent duplicate for one
+transaction MUST be rejected with `duplicate_settlement`, not coalesced into a
+shared success, and MUST NOT report the other call's signature. A retry is valid
+only for `settlement_pending`: a retry of a completed claim, `seal`, refund, or
+`distribute` MUST fail rather than be answered from channel status. A remembered
+broadcast whose blockhash is no longer valid and that the network has no record
+of MUST be dropped, so a retry broadcasts afresh instead of staying
+`settlement_pending`. A retry of a `seal` or cooperative refund whose broadcast
+timed out and has since landed MUST be answered from its remembered broadcast,
+with the payout and refund read from the confirmed transaction, before the
+channel's status is read: the channel no longer has the status a new close
+needs, but the retry is not a new close. Once a remembered transaction is
+confirmed, a channel read that fails or lags MUST NOT keep the retry
+`settlement_pending`: a recovered `distribute` omits `extra.channelStates[]`
+on RPC read failure and reports `status: "closed"` for any channel account
+absent onchain at or past the confirmation slot. A confirmed transaction whose payout cannot be
+attributed is answered with
+`invalid_batch_settlement_svm_payout_attribution_ambiguous` and its signature,
+and its remembered broadcast is dropped. A retry of a deposit whose `open` timed
+out and has since landed MUST be answered only from its remembered broadcast,
+once, and only for the caller that opened a delegated channel, and fails closed
+when the facilitator holds no row for that channel naming the caller; without a
+remembered broadcast it is judged as a `top_up`. A facilitator that exposes a
+payout hook MUST instead keep the
+confirmed payout record, from the moment it observes the confirmation, until
+the hook has run, and delete it then. A `/settle` retry that finds the record
+finishes the hook, deletes the record, and returns the payout; if the hook or the
+delete fails it returns `settlement_pending` and keeps the record. The hook runs
+at least once for every payout whose confirmation the facilitator observed, or
+that a retry reconciles from a remembered broadcast, and MUST be idempotent per
+transaction. A payout that confirms after the facilitator stopped without
+observing it or remembering its broadcast does not reach the hook; the
+transaction stays onchain for out-of-band reconciliation.
+
 ## 7. Error Codes
 
 Standard x402 codes apply. The facilitator reports verification failures in
@@ -1800,8 +2090,10 @@ Standard x402 codes apply. The facilitator reports verification failures in
   in section 3 does not match `extra.receiverAuthorizer`.
 - `invalid_batch_settlement_svm_receiver_binding_unavailable` - the binding in
   section 3 is unavailable.
-- `invalid_batch_settlement_svm_delegated_unauthenticated` - a delegated open,
-  seal, or cooperative refund has no caller identity, or the identity does not
+- `invalid_batch_settlement_svm_delegated_unauthenticated` - a delegated
+  `/verify` (`deposit`, `voucher`, `authorization`, `refund`) or `/settle`
+  (`deposit` open/replay/top-up, `claim`, `seal`, or cooperative `refund`) has
+  no caller identity, has no required channel binding, or the identity does not
   match the one bound at open.
 - `invalid_batch_settlement_svm_close_authorization` - close authorization is
   missing, malformed, expired, signed by a key other than the channel's bound
@@ -1811,7 +2103,8 @@ Standard x402 codes apply. The facilitator reports verification failures in
   full unused escrow.
 - `invalid_batch_settlement_svm_close_state` - the channel cannot be closed, or
   a cooperative voucher does not equal server state or is behind the
-  channel's onchain `settled` value.
+  channel's onchain `settled` value. A `seal` rejection SHOULD carry
+  `extra.channelStates[]` (section 4.4, Phase 5).
 - `invalid_batch_settlement_svm_channel_closing` - the payer has started a
   forced close, so program `settle` is unavailable: a `claim`, `voucher`, or
   `authorization` for the channel is refused and the server retries with a
@@ -1821,7 +2114,9 @@ Standard x402 codes apply. The facilitator reports verification failures in
 - `invalid_batch_settlement_svm_withdraw_delay_out_of_range` - `withdrawDelay`
   is outside `900..=2592000` seconds or is shorter than `maxTimeoutSeconds`.
 - `invalid_batch_settlement_svm_cumulative_amount_mismatch` - corrective 402:
-  client's cumulative voucher does not match server state.
+  client's cumulative voucher does not match server state. For a server-authored
+  `claim` or `settle`, the redemption is already onchain and the rejection
+  SHOULD carry `extra.channelStates[]` (section 4.4, Phase 5).
 - `invalid_batch_settlement_svm_cumulative_exceeds_deposit` - voucher exceeds
   escrowed deposit.
 - `invalid_batch_settlement_svm_voucher_expiry` - voucher `expiresAt` is
@@ -1834,19 +2129,27 @@ Standard x402 codes apply. The facilitator reports verification failures in
   a local minimum-deposit policy and rejected a deposit below the advertised
   `extra.minDeposit` target.
 - `invalid_batch_settlement_svm_channel_state` - confirmed channel state does
-  not match the payload and challenge-bound requirements.
+  not match the payload and challenge-bound requirements, or the channel account
+  is absent onchain. When a server-authored `claim`, `seal`, or `settle` finds
+  an absent channel past `open_slot + OPEN_SLOT_WINDOW`, the rejection SHOULD
+  carry `extra.channelStates[]` (section 4.4, Phase 5).
 - `invalid_batch_settlement_svm_refund_transaction` - refund transaction is not
   a valid payer-signed `request_close` for the derived channel or contains an
   unauthorized instruction.
-- `invalid_batch_settlement_svm_payout_attribution_ambiguous` - a `settle`
-  transaction confirmed, but the receiver's token-balance delta cannot be
-  attributed to the batch because a sealed payout in the same transaction
-  returned escrow to a payer or treasury that aliases `payTo`. The facilitator
+- `invalid_batch_settlement_svm_payout_attribution_ambiguous` - a `settle`,
+  `seal`, or cooperative refund transaction confirmed, but the receiver's
+  token-balance delta cannot be attributed: a payer or treasury that received
+  escrow in the same transaction aliases `payTo`, or the confirmed transaction
+  does not carry the token balances the payout is read from. The facilitator
   returns the confirmed signature with this reason instead of an `amount`;
-  the server reconciles from onchain state.
+  the server reconciles as in section 4.4.
+- `invalid_batch_settlement_svm_operation_ceiling_changed` - a server-mode
+  `requestId` was already reserved or completed with a different ceiling. The
+  reuse is a duplicate operation: the handler did not run, and the earlier
+  request's outcome is not reported.
 - `duplicate_settlement` - a server-mode `requestId` was already reserved or
-  completed, or the same client-supplied setup or refund transaction is already
-  being settled.
+  completed with the same ceiling, or the same client-supplied setup or refund
+  transaction is already being settled.
 
 ## 8. Security Properties
 
@@ -1918,7 +2221,8 @@ Standard x402 codes apply. The facilitator reports verification failures in
   `settled` monotonicity reject old vouchers. Server-mode request identifiers
   are single use; duplicates are rejected rather than replayed. Clients keep
   one request in flight per channel and only advance from their local confirmed
-  watermark. A sponsored `request_close` is idempotent by that transaction.
+  watermark. A sponsored `request_close` is single use by that transaction: a
+  concurrent duplicate is rejected and a retry once `Closing` fails.
   Cooperative closes use a separate operation namespace and a terminal onchain
   transition.
 - **Bounded sponsor exposure.** Client-supplied transactions have a static

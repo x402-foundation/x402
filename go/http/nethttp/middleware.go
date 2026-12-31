@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,7 +49,8 @@ type MiddlewareConfig struct {
 	// Custom settlement handler
 	SettlementHandler func(w http.ResponseWriter, r *http.Request, resp *x402.SettleResponse)
 
-	// Context timeout for payment operations
+	// Timeout for the payment work before the route handler and, counted again
+	// from zero, for the payment work after it
 	Timeout time.Duration
 }
 
@@ -105,7 +108,9 @@ func WithSettlementHandler(handler func(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-// WithTimeout sets the context timeout for payment operations.
+// WithTimeout sets the timeout for the payment work before the route handler and,
+// counted again from zero, for the payment work after it. The time the handler
+// takes does not count.
 func WithTimeout(timeout time.Duration) MiddlewareOption {
 	return func(c *MiddlewareConfig) {
 		c.Timeout = timeout
@@ -133,15 +138,12 @@ func PaymentMiddleware(routes x402http.RoutesConfig, server *x402.X402ResourceSe
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
 	bazaar.ValidateBazaarRouteExtensions(routes)
 
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromConfig creates net/http middleware for x402 payment handling.
@@ -173,15 +175,12 @@ func PaymentMiddlewareFromConfig(routes x402http.RoutesConfig, opts ...Middlewar
 		httpServer.Register(scheme.Network, scheme.Server)
 	}
 
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromHTTPServer creates net/http middleware using a pre-configured HTTPServer.
@@ -210,19 +209,16 @@ func PaymentMiddlewareFromHTTPServer(httpServer *x402http.HTTPServer, opts ...Mi
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
 	bazaar.ValidateBazaarRouteExtensionsFromServer(httpServer)
 
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // createMiddlewareHandler creates the actual http.Handler middleware function.
-func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig) func(http.Handler) http.Handler {
+func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig, startup *x402http.StartupInitializer) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			adapter := NewNetHTTPAdapter(r)
@@ -245,6 +241,14 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 			ctx, cancel := context.WithTimeout(r.Context(), config.Timeout)
 			defer cancel()
 
+			if err := startup.Ensure(ctx); err != nil {
+				log.Printf("[x402] facilitator initialization failed: %v", err)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "Internal Server Error"})
+				return
+			}
+
 			result := server.ProcessHTTPRequest(ctx, reqCtx, config.PaywallConfig)
 
 			switch result.Type {
@@ -255,7 +259,7 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 				handlePaymentError(w, result.Response)
 
 			case x402http.ResultPaymentVerified:
-				handlePaymentVerified(w, r, next, server, ctx, reqCtx, result, config)
+				handlePaymentVerified(w, r, next, server, r.Context(), reqCtx, result, config)
 			}
 		})
 	}
@@ -267,10 +271,20 @@ func handlePaymentError(w http.ResponseWriter, response *x402http.HTTPResponseIn
 		w.Header().Set(key, value)
 	}
 
+	contentType := response.Headers["Content-Type"]
+	if contentType == "" {
+		contentType = response.Headers["content-type"]
+	}
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+
 	if response.IsHTML {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(response.Status)
 		fmt.Fprint(w, response.Body)
+	} else if text, ok := response.Body.(string); ok && mediaType == "text/plain" {
+		w.WriteHeader(response.Status)
+		fmt.Fprint(w, text)
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(response.Status)
@@ -290,6 +304,7 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		body:           &bytes.Buffer{},
 		statusCode:     http.StatusOK,
 	}
+	preHandlerHeaders := w.Header().Clone()
 
 	// Set payment data in request context for downstream handlers
 	if result.PaymentPayload != nil {
@@ -319,26 +334,25 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		func() {
 			defer func() {
 				if rec := recover(); rec != nil {
-					var cancelSettlement *x402.SettleResponse
-					if result.CancellationDispatcher != nil {
-						err, ok := rec.(error)
-						if !ok {
-							err = fmt.Errorf("%v", rec)
-						}
-						cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+					err, ok := rec.(error)
+					if !ok {
+						err = fmt.Errorf("%v", rec)
+					}
+					cancelCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+					defer cancel()
+					headers := server.ResolveCancelledSettlement(
+						result.CancellationDispatcher,
+						x402.VerifiedPaymentCancelOptions{
+							Ctx:    cancelCtx,
 							Reason: x402.CancellationReasonHandlerThrew,
 							Err:    err,
-						})
-					}
-					if headers := server.CreateFailurePathSettlementHeaders(
-						cancelSettlement,
+						},
 						result.BeforeHandlerSettlement,
 						result.PaymentPayload,
-						w.Header().Get("Cache-Control"),
-					); headers != nil {
-						for key, value := range headers {
-							w.Header().Set(key, value)
-						}
+						w.Header(),
+					)
+					for key, value := range headers {
+						w.Header().Set(key, value)
 					}
 					panic(rec)
 				}
@@ -347,24 +361,25 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		}()
 	}
 
+	// The handler may outlast the timeout, so the payment work after it gets its own.
+	settleCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+	defer cancel()
+
 	// Don't settle if response failed
 	if capture.statusCode >= 400 {
-		var cancelSettlement *x402.SettleResponse
-		if result.CancellationDispatcher != nil {
-			cancelSettlement = result.CancellationDispatcher.Cancel(x402.VerifiedPaymentCancelOptions{
+		headers := server.ResolveCancelledSettlement(
+			result.CancellationDispatcher,
+			x402.VerifiedPaymentCancelOptions{
+				Ctx:            settleCtx,
 				Reason:         x402.CancellationReasonHandlerFailed,
 				ResponseStatus: capture.statusCode,
-			})
-		}
-		if headers := server.CreateFailurePathSettlementHeaders(
-			cancelSettlement,
+			},
 			result.BeforeHandlerSettlement,
 			result.PaymentPayload,
-			capture.Header().Get("Cache-Control"),
-		); headers != nil {
-			for key, value := range headers {
-				w.Header().Set(key, value)
-			}
+			capture.Header(),
+		)
+		for key, value := range headers {
+			w.Header().Set(key, value)
 		}
 		w.WriteHeader(capture.statusCode)
 		_, _ = w.Write(capture.body.Bytes())
@@ -372,7 +387,7 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 	}
 
 	settleResult := server.ProcessSettlement(
-		ctx,
+		settleCtx,
 		*result.PaymentPayload,
 		*result.PaymentRequirements,
 		nil,
@@ -387,6 +402,7 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 	)
 
 	if !settleResult.Success {
+		x402http.RestoreHeaders(w.Header(), preHandlerHeaders)
 		// Always set PAYMENT-RESPONSE header on settlement failure
 		for key, value := range settleResult.Headers {
 			w.Header().Set(key, value)
@@ -403,7 +419,7 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusPaymentRequired)
-			_ = json.NewEncoder(w).Encode(map[string]any{})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": x402.ErrCodeSettlementFailed})
 		}
 		return
 	}

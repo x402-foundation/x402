@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { getAddress } from "viem";
 import { x402HTTPClient } from "@x402/core/client";
+import { x402ResourceServer } from "@x402/core/server";
+import { BatchSettlementEvmScheme as BatchSettlementServer } from "../../../src/batch-settlement/server/scheme";
 import { BatchSettlementEvmScheme } from "../../../src/batch-settlement/client/scheme";
 import {
   type BatchSettlementClientDeps,
@@ -15,14 +17,31 @@ import {
 } from "../../../src/batch-settlement/client/channel";
 import { processCorrectivePaymentRequired } from "../../../src/batch-settlement/client/recovery";
 import { InMemoryClientChannelStorage } from "../../../src/batch-settlement/client/storage";
-import { computeChannelId as computeChannelIdForNetwork } from "../../../src/batch-settlement/utils";
+import { _resetSponsoringWarnings } from "../../../src/shared/extensions/gasSponsoring";
+import {
+  computeChannelId as computeChannelIdForNetwork,
+  packRefundAuthorizerSalt,
+  unpackRefundAuthorizer,
+} from "../../../src/batch-settlement/utils";
 import { PERMIT2_ADDRESS } from "../../../src/constants";
-import { PERMIT2_DEPOSIT_COLLECTOR_ADDRESS } from "../../../src/batch-settlement/constants";
+import {
+  MIN_WITHDRAW_DELAY,
+  PERMIT2_DEPOSIT_COLLECTOR_ADDRESS,
+} from "../../../src/batch-settlement/constants";
 import {
   isBatchSettlementDepositPayload,
   isBatchSettlementVoucherPayload,
 } from "../../../src/batch-settlement/types";
 import { createBatchSettlementClientHooks } from "../../../src/batch-settlement/client/hooks";
+import {
+  applyMaxDeposit,
+  depositAmountForRequest,
+  maxDepositFromSpendCap,
+  parseAnnouncedMinDeposit,
+  resolveClientOptions,
+  validateDepositPolicy,
+} from "../../../src/batch-settlement/client/config";
+import type { BatchSettlementDepositPolicy } from "../../../src/batch-settlement/client/config";
 import type { ClientEvmSigner } from "../../../src/signer";
 import type {
   PaymentPayload,
@@ -31,12 +50,6 @@ import type {
   PaymentRequired,
 } from "@x402/core/types";
 import * as Errors from "../../../src/batch-settlement/errors";
-import {
-  applyMaxDeposit,
-  depositAmountForRequest,
-  maxDepositFromSpendCap,
-  parseAnnouncedMinDeposit,
-} from "../../../src/batch-settlement/client/config";
 
 const PAYER_PRIVATE_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 const VOUCHER_PRIVATE_KEY = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
@@ -275,7 +288,7 @@ describe("buildChannelConfig", () => {
     expect(config.payerAuthorizer).toBe(getAddress(signer.address));
     expect(config.receiver).toBe(RECEIVER_ADDRESS);
     expect(config.token).toBe(ASSET);
-    expect(config.withdrawDelay).toBe(900);
+    expect(config.withdrawDelay).toBe(MIN_WITHDRAW_DELAY);
     expect(config.salt).toBe("0x0000000000000000000000000000000000000000000000000000000000000000");
   });
 
@@ -327,7 +340,7 @@ describe("buildChannelConfig", () => {
       makeDeps({ signer }),
       makeRequirements({ extra: { receiverAuthorizer: RECEIVER_AUTHORIZER } }),
     );
-    expect(cfg.withdrawDelay).toBe(900);
+    expect(cfg.withdrawDelay).toBe(MIN_WITHDRAW_DELAY);
   });
 
   it("respects custom salt from options", () => {
@@ -336,6 +349,73 @@ describe("buildChannelConfig", () => {
       "0xabc1230000000000000000000000000000000000000000000000000000000099" as `0x${string}`;
     const cfg = buildChannelConfig(makeDeps({ signer, salt }), makeRequirements());
     expect(cfg.salt).toBe(salt);
+  });
+
+  it("packs extra.refundAuthorizer into salt for facilitator-managed 402s", () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const salt =
+      "0xabc1230000000000000000000000000000000000000000000000000000000099" as `0x${string}`;
+    const refundAuthorizer = "0xaaaabbbbccccddddeeeeffffaaaabbbbccccdddd" as `0x${string}`;
+    const cfg = buildChannelConfig(
+      makeDeps({ signer, salt }),
+      makeRequirements({
+        extra: {
+          receiverAuthorizer: RECEIVER_AUTHORIZER,
+          withdrawDelay: 900,
+          voucherManager: "facilitator",
+          refundAuthorizer,
+        },
+      }),
+    );
+    expect(cfg.salt).toBe(packRefundAuthorizerSalt(salt, refundAuthorizer));
+    expect(unpackRefundAuthorizer(cfg.salt)).toBe(getAddress(refundAuthorizer));
+  });
+
+  it("never packs the salt for self-managed 402s, keeping the channelId stable", () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const salt =
+      "0xabc1230000000000000000000000000000000000000000000000000000000099" as `0x${string}`;
+    const refundAuthorizer = "0xaaaabbbbccccddddeeeeffffaaaabbbbccccdddd" as `0x${string}`;
+    const base = buildChannelConfig(
+      makeDeps({ signer, salt }),
+      makeRequirements({ extra: { receiverAuthorizer: RECEIVER_AUTHORIZER, withdrawDelay: 900 } }),
+    );
+    const extras: Record<string, unknown>[] = [
+      { refundAuthorizer },
+      { voucherManager: "server", refundAuthorizer },
+      { voucherManager: "facilitator" },
+    ];
+    for (const extra of extras) {
+      const cfg = buildChannelConfig(
+        makeDeps({ signer, salt }),
+        makeRequirements({
+          extra: { receiverAuthorizer: RECEIVER_AUTHORIZER, withdrawDelay: 900, ...extra },
+        }),
+      );
+      expect(cfg.salt).toBe(salt);
+      expect(computeChannelId(cfg)).toBe(computeChannelId(base));
+    }
+  });
+
+  it("packs increment-style salts to distinct channel ids when refundAuthorizer is set", () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const refundAuthorizer = "0xaaaabbbbccccddddeeeeffffaaaabbbbccccdddd" as `0x${string}`;
+    const requirements = makeRequirements({
+      extra: {
+        receiverAuthorizer: RECEIVER_AUTHORIZER,
+        withdrawDelay: 900,
+        voucherManager: "facilitator",
+        refundAuthorizer,
+      },
+    });
+    const saltA =
+      "0x0000000000000000000000000000000000000000000000000000000000000011" as `0x${string}`;
+    const saltB =
+      "0x0000000000000000000000000000000000000000000000000000000000000012" as `0x${string}`;
+    const a = buildChannelConfig(makeDeps({ signer, salt: saltA }), requirements);
+    const b = buildChannelConfig(makeDeps({ signer, salt: saltB }), requirements);
+    expect(a.salt).not.toBe(b.salt);
+    expect(computeChannelId(a)).not.toBe(computeChannelId(b));
   });
 });
 
@@ -736,6 +816,39 @@ describe("BatchSettlementEvmScheme — createPaymentPayload", () => {
     expect(auth.witness.channelId).toBe(payload.voucher.channelId);
   });
 
+  it("warns once, and skips the sponsored permit, when the signer cannot read the chain (#3458)", async () => {
+    _resetSponsoringWarnings();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const storage = new InMemoryClientChannelStorage();
+      const baseSigner = buildSigner(PAYER_PRIVATE_KEY); // no readContract, no rpcUrl
+      const config = buildChannelConfig(
+        makeDeps({ signer: baseSigner, storage }),
+        makeRequirements(),
+      );
+      await storage.set(computeChannelId(config).toLowerCase(), {});
+      const client = new BatchSettlementEvmScheme(baseSigner, { storage });
+      const result = await client.createPaymentPayload(
+        2,
+        makeRequirements({
+          extra: {
+            name: "USDC",
+            version: "2",
+            receiverAuthorizer: RECEIVER_AUTHORIZER,
+            assetTransferMethod: "permit2",
+          },
+        }),
+        { extensions: { eip2612GasSponsoring: {} }, maxAmountPerPayment: "1000000" } as never,
+      );
+      const extensions = result.extensions as Record<string, unknown> | undefined;
+      expect(extensions?.eip2612GasSponsoring).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toMatch(/cannot read the chain/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("signs EIP-2612 Permit2 approval for deposit.amount", async () => {
     const storage = new InMemoryClientChannelStorage();
     const baseSigner = buildSigner(PAYER_PRIVATE_KEY);
@@ -861,6 +974,27 @@ describe("updateChannelFromSettle / schemeHooks", () => {
     );
 
     expect(await storage.get(channelId)).toBeUndefined();
+  });
+
+  it("does not reconcile local state after a failed voucher settle in hooks", async () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const storage = new InMemoryClientChannelStorage();
+    const deps = makeDeps({ signer, storage });
+    const requirements = makeRequirements({ amount: "1000" });
+    const channelId = computeChannelId(buildChannelConfig(deps, requirements));
+    const previous = {
+      chargedCumulativeAmount: "500",
+      balance: "9000",
+      totalClaimed: "0",
+    };
+    await storage.set(channelId.toLowerCase(), previous);
+    const hooks = createBatchSettlementClientHooks(deps);
+    await hooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements,
+      settleResponse: makeFailedSettle(signer.address, { chargedAmount: "1000" }),
+    });
+    expect(await storage.get(channelId.toLowerCase())).toEqual(previous);
   });
 
   it("does nothing when PAYMENT-RESPONSE is absent", async () => {
@@ -1540,7 +1674,140 @@ describe("processCorrectivePaymentRequired", () => {
     expect(ok).toBe(false);
   });
 
-  it("schemeHooks.onPaymentResponse returns { recovered: true } on a successful corrective", async () => {
+  it.each([
+    ["another network", makeRequirements({ network: "eip155:11155111" })],
+    ["another asset", makeRequirements({ asset: "0x2222222222222222222222222222222222222222" })],
+  ] as const)("recovers the paid channel when %s comes first", async (_, other) => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const client = new BatchSettlementEvmScheme(signer, { storage });
+    const accepted = makeRequirements();
+    const channelConfig = client.buildChannelConfig(accepted);
+    const channelId = computeChannelId(channelConfig);
+    const otherId = computeChannelIdForNetwork(client.buildChannelConfig(other), other.network);
+    const cached = { balance: "7500", chargedCumulativeAmount: "2000" };
+    await storage.set(otherId, cached);
+    await storage.set(channelId, { balance: "10000", chargedCumulativeAmount: "2000" });
+
+    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+    const scheme = new BatchSettlementServer(RECEIVER_ADDRESS);
+    await scheme.getStorage().updateChannel(channelId, () => ({
+      channelId,
+      channelConfig,
+      chargedCumulativeAmount: "3000",
+      signedMaxClaimable: signed.maxClaimableAmount,
+      signature: signed.signature,
+      balance: "10000",
+      totalClaimed: "0",
+      withdrawRequestedAt: 0,
+      refundNonce: 0,
+      onchainSyncedAt: Date.now(),
+      lastRequestTimestamp: Date.now(),
+    }));
+    const server = new x402ResourceServer().register(NETWORK, scheme);
+    const paymentPayload = { ...(await client.createPaymentPayload(2, accepted)), accepted };
+    const verification = await server.verifyPayment(paymentPayload, accepted);
+    expect(verification.invalidReason).toBe(Errors.ErrCumulativeAmountMismatch);
+    const exact = makeRequirements({ scheme: "exact", extra: {} });
+    const paymentRequired = await server.createPaymentRequiredResponse(
+      [other, accepted, exact],
+      { url: "https://example.test/data" },
+      verification.invalidReason,
+      undefined,
+      undefined,
+      paymentPayload,
+    );
+    const [first, paid, unrelated] = paymentRequired.accepts;
+    expect(unrelated).toEqual(exact);
+    expect(paid.extra.channelState).toMatchObject({ channelId, chargedCumulativeAmount: "3000" });
+    expect(paid.extra.voucherState).toMatchObject({ signature: signed.signature });
+    if (other.network === NETWORK) {
+      expect(first.extra.channelState).toEqual(paid.extra.channelState);
+      expect(first.extra.voucherState).toEqual(paid.extra.voucherState);
+    } else {
+      expect(first.extra).toEqual(other.extra);
+    }
+
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload,
+      requirements: accepted,
+      paymentRequired,
+    });
+
+    expect(result).toEqual({ recovered: true });
+    expect(readContract).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ args: [channelId] }),
+    );
+    expect(await storage.get(otherId)).toEqual(cached);
+    expect((await storage.get(channelId))?.chargedCumulativeAmount).toBe("3000");
+    const retry = await client.createPaymentPayload(2, accepted);
+    expect(retry.payload).toMatchObject({
+      type: "voucher",
+      voucher: { channelId, maxClaimableAmount: "4000" },
+    });
+    const verified = await server.verifyPayment({ ...retry, accepted }, accepted);
+    expect(verified.isValid).toBe(true);
+  });
+
+  it("preserves the cached charge when an older server puts the paid channel state only on another asset", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
+    const storage = new InMemoryClientChannelStorage();
+    const client = new BatchSettlementEvmScheme(signer, { storage });
+    const accepted = makeRequirements();
+    const channelId = computeChannelId(client.buildChannelConfig(accepted));
+    const cached = { balance: "10000", chargedCumulativeAmount: "2000" };
+    await storage.set(channelId, cached);
+    const { signVoucher } = await import("../../../src/batch-settlement/client/voucher");
+    const signed = await signVoucher(signer, channelId, "3000", NETWORK);
+    const first = makeAccept(
+      { channelId, chargedCumulativeAmount: "3000" },
+      { signedMaxClaimable: signed.maxClaimableAmount, signature: signed.signature },
+    );
+    first.asset = "0x2222222222222222222222222222222222222222";
+
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements: accepted,
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://example.test/data" },
+        error: Errors.ErrCumulativeAmountMismatch,
+        accepts: [first, accepted],
+      },
+    });
+
+    expect(await storage.get(channelId)).toEqual(cached);
+    expect(result).toBeUndefined();
+    expect(readContract).not.toHaveBeenCalled();
+  });
+
+  it("skips recovery when the corrective 402 omits the paid channel", async () => {
+    const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
+    const client = new BatchSettlementEvmScheme(
+      buildSignerWithRead(PAYER_PRIVATE_KEY, readContract),
+    );
+    const result = await client.schemeHooks.onPaymentResponse!({
+      paymentPayload: makePaymentPayload({ type: "voucher" }),
+      requirements: makeRequirements(),
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://example.test/data" },
+        error: Errors.ErrCumulativeAmountMismatch,
+        accepts: [makeRequirements({ payTo: "0x2222222222222222222222222222222222222222" })],
+      },
+    });
+
+    expect(result).toBeUndefined();
+    expect(readContract).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the paid option is the only option", [makeRequirements()]],
+    ["a malformed option comes first", [makeRequirements({ extra: {} }), makeRequirements()]],
+  ] as const)("recovers the paid channel when %s", async (_, accepts) => {
     const readContract = vi.fn().mockResolvedValue([10000n, 0n]);
     const signer = buildSignerWithRead(PAYER_PRIVATE_KEY, readContract);
     const client = new BatchSettlementEvmScheme(signer);
@@ -1551,9 +1818,10 @@ describe("processCorrectivePaymentRequired", () => {
       paymentRequired: {
         x402Version: 2,
         error: Errors.ErrCumulativeAmountMismatch,
-        accepts: [makeRequirements()],
-      } as unknown as PaymentRequired,
-    } as Parameters<NonNullable<typeof client.schemeHooks.onPaymentResponse>>[0]);
+        resource: { url: "https://example.test/data" },
+        accepts: [...accepts],
+      },
+    });
 
     expect(result).toEqual({ recovered: true });
   });
@@ -1753,6 +2021,17 @@ describe("BatchSettlementEvmScheme — refund()", () => {
     );
   });
 
+  it("throws when no fetch implementation is available", async () => {
+    const signer = buildSigner(PAYER_PRIVATE_KEY);
+    const client = new BatchSettlementEvmScheme(signer);
+    const originalFetch = globalThis.fetch;
+    Object.defineProperty(globalThis, "fetch", { value: undefined, configurable: true });
+
+    await expect(client.refund(REFUND_URL)).rejects.toThrow(/fetch implementation/);
+
+    Object.defineProperty(globalThis, "fetch", { value: originalFetch, configurable: true });
+  });
+
   it("fails fast (no retry) when server returns 402 with refund no balance error", async () => {
     const signer = buildSigner(PAYER_PRIVATE_KEY);
     const storage = new InMemoryClientChannelStorage();
@@ -1912,6 +2191,79 @@ describe("BatchSettlementEvmScheme — refund()", () => {
     ]);
     await expect(client.refund(REFUND_URL, { fetch: fetchImpl })).rejects.toThrow(
       /missing PAYMENT-RESPONSE/,
+    );
+  });
+});
+
+describe("resolveClientOptions", () => {
+  it("maps rpcUrl to extensionRpcOptions for gas sponsoring reads", () => {
+    const opts = resolveClientOptions({ rpcUrl: "https://rpc.example" });
+    expect(opts.extensionRpcOptions).toEqual({ rpcUrl: "https://rpc.example" });
+  });
+
+  it("leaves extensionRpcOptions undefined when rpcUrl is omitted", () => {
+    expect(resolveClientOptions({}).extensionRpcOptions).toBeUndefined();
+  });
+
+  it("defaults storage and salt when options are omitted", () => {
+    const opts = resolveClientOptions(undefined);
+    expect(opts.storage).toBeDefined();
+    expect(opts.salt).toMatch(/^0x[a-fA-F0-9]{64}$/);
+  });
+
+  it("accepts a deposit policy as the second constructor argument", () => {
+    const policy = { minimumBalance: "100" } as BatchSettlementDepositPolicy;
+    const opts = resolveClientOptions(policy);
+    expect(opts.depositPolicy).toBe(policy);
+    expect(opts.storage).toBeDefined();
+  });
+
+  it("coerces numeric and short-hex salt to the same left-padded bytes32", () => {
+    const padded =
+      "0x0000000000000000000000000000000000000000000000000000000000000001" as `0x${string}`;
+    expect(resolveClientOptions({ salt: 1 }).salt).toBe(padded);
+    expect(resolveClientOptions({ salt: 1n }).salt).toBe(padded);
+    expect(resolveClientOptions({ salt: "0x1" }).salt).toBe(padded);
+    expect(resolveClientOptions({ salt: padded }).salt).toBe(padded);
+  });
+});
+
+describe("deposit policy helpers", () => {
+  it("validateDepositPolicy rejects multipliers below 3", () => {
+    expect(() => validateDepositPolicy({ depositMultiplier: 2 })).toThrow(/depositMultiplier/);
+  });
+
+  it("parseAnnouncedMinDeposit ignores targets below the request amount", () => {
+    expect(parseAnnouncedMinDeposit("500", 1000n)).toBeUndefined();
+  });
+
+  it("parseAnnouncedMinDeposit accepts a valid target above the request amount", () => {
+    expect(parseAnnouncedMinDeposit("5000", 1000n)).toBe(5000n);
+  });
+
+  it("parseAnnouncedMinDeposit rejects non-numeric wire values", () => {
+    expect(parseAnnouncedMinDeposit("10.5", 1n)).toBeUndefined();
+  });
+
+  it("maxDepositFromSpendCap returns undefined for invalid spend caps", () => {
+    expect(maxDepositFromSpendCap("0")).toBeUndefined();
+    expect(maxDepositFromSpendCap("not-a-number")).toBeUndefined();
+    expect(maxDepositFromSpendCap("2000", 4)).toBe(8000n);
+  });
+
+  it("applyMaxDeposit clamps deposits and rejects gaps above the ceiling", () => {
+    expect(applyMaxDeposit(10_000n, 5000n, 8000n)).toBe("8000");
+    expect(applyMaxDeposit(9000n, 5000n)).toBe("9000");
+    expect(() => applyMaxDeposit(10_000n, 9000n, 8000n)).toThrow(/exceeds depositMultiplier/);
+  });
+
+  it("depositAmountForRequest prefers the voucher gap when it exceeds the policy target", () => {
+    expect(depositAmountForRequest(undefined, 1000n, 8000n, undefined, 50_000n)).toBe("8000");
+  });
+
+  it("depositAmountForRequest honors server minDeposit hints", () => {
+    expect(depositAmountForRequest(undefined, 1000n, 2000n, { minDeposit: "6000" }, 50_000n)).toBe(
+      "6000",
     );
   });
 });

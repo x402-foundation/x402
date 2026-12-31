@@ -60,6 +60,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	voucherStoreMode := batchedserver.VoucherStoreModeSelf
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("VOUCHER_STORE_MODE")), "facilitator") {
+		voucherStoreMode = batchedserver.VoucherStoreModeFacilitator
+	}
+
 	withdrawDelay := 86400
 	if v := strings.TrimSpace(os.Getenv("DEFERRED_WITHDRAW_DELAY_SECONDS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -72,75 +77,96 @@ func main() {
 	})
 
 	var (
-		err                  error
-		evmManager           *batchedserver.BatchSettlementChannelManager
-		svmManager           *batchsvmserver.BatchChannelManager
-		schemes              []nethttpmw.SchemeConfig
-		accepts              x402http.PaymentOptions
+		err                   error
+		evmManager            *batchedserver.BatchSettlementChannelManager
+		svmManager            *batchsvmserver.BatchChannelManager
+		schemes               []nethttpmw.SchemeConfig
+		accepts               x402http.PaymentOptions
 		svmReceiverAuthorizer svm.ReceiverAuthorizerSigner
-		svmOperator          svm.ReceiverAuthorizerSigner
+		svmOperator           svm.ReceiverAuthorizerSigner
 	)
 
 	if evmAddress != "" && evmAddressPattern.MatchString(evmAddress) {
 		receiverAuthKey := strings.TrimSpace(os.Getenv("EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY"))
 		storageDir := strings.TrimSpace(os.Getenv("STORAGE_DIR"))
 
-		cfg := &batchedserver.BatchSettlementEvmSchemeServerConfig{
-			WithdrawDelay:     withdrawDelay,
-			EnforceMinDeposit: false,
+		refundAuthKey := strings.TrimSpace(os.Getenv("EVM_REFUND_AUTHORIZER_PRIVATE_KEY"))
+
+		if voucherStoreMode == batchedserver.VoucherStoreModeFacilitator && receiverAuthKey != "" {
+			fmt.Println("VOUCHER_STORE_MODE=facilitator cannot be combined with EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY")
+			os.Exit(1)
 		}
-		if receiverAuthKey != "" {
-			signer, err := newReceiverAuthorizerSigner(receiverAuthKey)
+
+		cfg := &batchedserver.BatchSettlementEvmSchemeServerConfig{
+			EnforceMinDeposit: false,
+			VoucherStoreMode:  voucherStoreMode,
+		}
+		if voucherStoreMode == batchedserver.VoucherStoreModeSelf {
+			cfg.WithdrawDelay = withdrawDelay
+			if receiverAuthKey != "" {
+				signer, err := newReceiverAuthorizerSigner(receiverAuthKey)
+				if err != nil {
+					fmt.Printf("Invalid EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY: %v\n", err)
+					os.Exit(1)
+				}
+				cfg.ReceiverAuthorizerSigner = signer
+			}
+		} else if refundAuthKey != "" {
+			signer, err := newReceiverAuthorizerSigner(refundAuthKey)
 			if err != nil {
-				fmt.Printf("Invalid EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY: %v\n", err)
+				fmt.Printf("Invalid EVM_REFUND_AUTHORIZER_PRIVATE_KEY: %v\n", err)
 				os.Exit(1)
 			}
-			cfg.ReceiverAuthorizerSigner = signer
+			cfg.RefundAuthorizerSigner = signer
 		}
 		if storageDir != "" {
 			cfg.Storage = batchedserver.NewFileChannelStorage(evmbatch.FileChannelStorageOptions{
 				Directory: storageDir,
 			})
+			// LockStorage is inferred from FileChannelStorage in self-managed mode.
+			// Hosts that do not share STORAGE_DIR need an explicit LockStorage;
+			// otherwise each host admits independently and only the charge CAS
+			// protects revenue. Facilitator-managed Storage is a post-settle
+			// replica only.
 		}
 
 		evmScheme := batchedserver.NewBatchSettlementEvmScheme(evmAddress, cfg)
 		schemes = append(schemes, nethttpmw.SchemeConfig{Network: evmNetwork, Server: evmScheme})
 
-		evmManager = evmScheme.CreateChannelManager(facilitator, evmNetwork)
-		evmManager.Start(batchedserver.AutoSettlementConfig{
-			ClaimIntervalSecs:  60,
-			SettleIntervalSecs: 120,
-			RefundIntervalSecs: 180,
-			MaxClaimsPerBatch:  100,
-			SelectRefundChannels: func(channels []*batchedserver.ChannelSession, ctx batchedserver.AutoSettlementContext) ([]*batchedserver.ChannelSession, error) {
-				out := make([]*batchedserver.ChannelSession, 0, len(channels))
-				for _, c := range channels {
-					if c.Balance == "" || c.Balance == "0" {
-						continue
+		if voucherStoreMode == batchedserver.VoucherStoreModeSelf {
+			evmManager = evmScheme.CreateChannelManager(facilitator, evmNetwork)
+			evmManager.Start(batchedserver.AutoSettlementConfig{
+				ClaimIntervalSecs:  60,
+				SettleIntervalSecs: 120,
+				RefundIntervalSecs: 180,
+				MaxClaimsPerBatch:  100,
+				SelectRefundChannels: func(channels []*batchedserver.ChannelSession, ctx batchedserver.AutoSettlementContext) ([]*batchedserver.ChannelSession, error) {
+					out := make([]*batchedserver.ChannelSession, 0, len(channels))
+					for _, c := range channels {
+						if c.Balance == "" || c.Balance == "0" {
+							continue
+						}
+						if ctx.Now-c.LastRequestTimestamp < 180_000 {
+							continue
+						}
+						out = append(out, c)
 					}
-					if c.PendingRequest != nil && c.PendingRequest.ExpiresAt > ctx.Now {
-						continue
-					}
-					if ctx.Now-c.LastRequestTimestamp < 180_000 {
-						continue
-					}
-					out = append(out, c)
-				}
-				return out, nil
-			},
-			OnClaim: func(r batchedserver.ClaimResult) {
-				fmt.Printf("[EVM] Claimed %d vouchers (tx: %s)\n", r.Vouchers, r.Transaction)
-			},
-			OnSettle: func(r batchedserver.SettleResult) {
-				fmt.Printf("[EVM] Settled to %s (tx: %s)\n", evmAddress, r.Transaction)
-			},
-			OnRefund: func(r batchedserver.RefundResult) {
-				fmt.Printf("[EVM] Refunded channel %s (tx: %s)\n", r.Channel, r.Transaction)
-			},
-			OnError: func(err error) {
-				fmt.Printf("[EVM] Settlement error: %v\n", err)
-			},
-		})
+					return out, nil
+				},
+				OnClaim: func(r batchedserver.ClaimResult) {
+					fmt.Printf("[EVM] Claimed %d vouchers (tx: %s)\n", r.Vouchers, r.Transaction)
+				},
+				OnSettle: func(r batchedserver.SettleResult) {
+					fmt.Printf("[EVM] Settled to %s (tx: %s)\n", evmAddress, r.Transaction)
+				},
+				OnRefund: func(r batchedserver.RefundResult) {
+					fmt.Printf("[EVM] Refunded channel %s (tx: %s)\n", r.Channel, r.Transaction)
+				},
+				OnError: func(err error) {
+					fmt.Printf("[EVM] Settlement error: %v\n", err)
+				},
+			})
+		}
 
 		accepts = append(accepts, x402http.PaymentOption{
 			Scheme:  evmbatch.SchemeBatched,
@@ -182,66 +208,24 @@ func main() {
 		svmScheme := batchsvmserver.NewBatchSvmScheme(svmCfg)
 		schemes = append(schemes, nethttpmw.SchemeConfig{Network: svmNetwork, Server: svmScheme})
 
-		initCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		supported, err := facilitator.GetSupported(initCtx)
-		if err != nil {
-			fmt.Printf("Failed to fetch facilitator /supported: %v\n", err)
-			os.Exit(1)
-		}
-		var svmKind *types.SupportedKind
-		for i := range supported.Kinds {
-			kind := supported.Kinds[i]
-			if kind.Scheme == svmbatch.Scheme && kind.Network == string(svmNetwork) {
-				svmKind = &supported.Kinds[i]
-				break
-			}
-		}
-		if svmKind != nil {
-			baseRequirements := types.PaymentRequirements{
-				Scheme:            svmbatch.Scheme,
-				Network:           string(svmNetwork),
-				Amount:            "10000",
-				Asset:             svm.USDCDevnetAddress,
-				PayTo:             svmAddress,
-				MaxTimeoutSeconds: 300,
-				Extra:             map[string]interface{}{},
-			}
-			svmRequirements, err := svmScheme.EnhancePaymentRequirements(initCtx, baseRequirements, *svmKind, nil)
-			if err != nil {
-				fmt.Printf("Failed to enhance SVM payment requirements: %v\n", err)
-				os.Exit(1)
-			}
-			svmRPCURL := strings.TrimSpace(os.Getenv("SVM_RPC_URL"))
-			svmManager, err = svmScheme.CreateChannelManager(facilitator, svmRequirements, batchsvmserver.BatchChannelManagerConfig{
-				RPCURL: svmRPCURL,
-				OnClaim: func(r batchsvmserver.ClaimResult) {
-					fmt.Printf("[SVM] Claimed %d vouchers (tx: %s)\n", r.Vouchers, r.Transaction)
-				},
-				OnSettle: func(r batchsvmserver.SettleResult) {
-					fmt.Printf("[SVM] Settled to %s (tx: %s)\n", svmAddress, r.Transaction)
-				},
-				OnSeal: func(r batchsvmserver.SealResult) {
-					fmt.Printf("[SVM] Sealed channel %s (tx: %s)\n", r.Channel, r.Transaction)
-				},
-				OnError: func(err error) {
-					fmt.Printf("[SVM] Settlement error: %v\n", err)
-				},
-			})
-			if err != nil {
-				fmt.Printf("Failed to create SVM channel manager: %v\n", err)
-				os.Exit(1)
-			}
-			const svmRedemptionIntervalSecs = 60
-			svmManager.Start(svmRedemptionIntervalSecs)
-			maxIdle := svmKind.Extra[svmbatch.ExtraMaxIdleSecs]
-			fmt.Printf(
-				"[SVM] Redeeming every %ds; facilitator idle window: %vs\n",
-				svmRedemptionIntervalSecs, formatAny(maxIdle),
-			)
-		} else {
-			fmt.Println("[SVM] facilitator does not advertise batch-settlement; no redemption worker started")
-		}
+		svmManager = svmScheme.CreateChannelManager(facilitator, svmNetwork, batchsvmserver.BatchChannelManagerConfig{
+			RPCURL: strings.TrimSpace(os.Getenv("SVM_RPC_URL")),
+			OnClaim: func(r batchsvmserver.ClaimResult) {
+				fmt.Printf("[SVM] Claimed %d vouchers (tx: %s)\n", r.Vouchers, r.Transaction)
+			},
+			OnSettle: func(r batchsvmserver.SettleResult) {
+				fmt.Printf("[SVM] Settled to %s (tx: %s)\n", svmAddress, r.Transaction)
+			},
+			OnSeal: func(r batchsvmserver.SealResult) {
+				fmt.Printf("[SVM] Sealed channel %s (tx: %s)\n", r.Channel, r.Transaction)
+			},
+			OnError: func(err error) {
+				fmt.Printf("[SVM] Settlement error: %v\n", err)
+			},
+		})
+		const svmRedemptionIntervalSecs = 60
+		svmManager.Start(svmRedemptionIntervalSecs)
+		fmt.Printf("[SVM] Redeeming every %ds\n", svmRedemptionIntervalSecs)
 
 		accepts = append(accepts, x402http.PaymentOption{
 			Scheme:  svmbatch.Scheme,
@@ -331,9 +315,17 @@ func main() {
 	fmt.Printf("Batch-settlement server listening at http://localhost:%s\n", port)
 	fmt.Printf("  GET /weather (%s)\n", strings.Join(enabled, ", "))
 	if evmAddress != "" && evmAddressPattern.MatchString(evmAddress) {
-		if strings.TrimSpace(os.Getenv("EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY")) != "" {
+		switch {
+		case voucherStoreMode == batchedserver.VoucherStoreModeFacilitator:
+			fmt.Println("  EVM voucher custody: facilitator-managed (pass-through verify/settle)")
+			if strings.TrimSpace(os.Getenv("EVM_REFUND_AUTHORIZER_PRIVATE_KEY")) != "" {
+				fmt.Println("  EVM refund authorizer: local signer configured")
+			} else {
+				fmt.Println("  EVM refund authorizer: facilitator delegatedRefund (402 omits refundAuthorizer)")
+			}
+		case strings.TrimSpace(os.Getenv("EVM_RECEIVER_AUTHORIZER_PRIVATE_KEY")) != "":
 			fmt.Println("  EVM receiver authorizer: local signer configured")
-		} else {
+		default:
 			fmt.Println("  EVM receiver authorizer: facilitator")
 		}
 	}
@@ -393,11 +385,4 @@ func decodePaymentSignatureHeader(r *http.Request) (*types.PaymentPayload, error
 		return nil, fmt.Errorf("only v2 payment signatures are supported")
 	}
 	return types.ToPaymentPayload(jsonBytes)
-}
-
-func formatAny(v interface{}) string {
-	if v == nil {
-		return "none"
-	}
-	return fmt.Sprint(v)
 }

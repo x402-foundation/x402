@@ -245,6 +245,8 @@ export interface x402MCPToolCallResult {
   content: MCPContentItem[];
   /** Whether the tool returned an error */
   isError?: boolean;
+  /** Structured tool output, forwarded from the MCP SDK when present */
+  structuredContent?: Record<string, unknown>;
   /** Payment settlement response if payment was made */
   paymentResponse?: SettleResponse;
   /** Whether payment was required and submitted */
@@ -650,6 +652,7 @@ export class x402MCPClient {
       return {
         content: result.content,
         isError: result.isError,
+        structuredContent: result.structuredContent,
         paymentMade: false,
       };
     }
@@ -670,7 +673,14 @@ export class x402MCPClient {
         }
         if (hookResult.payment) {
           // Use the hook-provided payment
-          return this.paidCall(name, args, committedArgs, hookResult.payment, options);
+          return this.paidCall(
+            name,
+            args,
+            committedArgs,
+            hookResult.payment,
+            options,
+            paymentRequired,
+          );
         }
       }
     }
@@ -711,7 +721,7 @@ export class x402MCPClient {
     });
 
     // Retry with payment
-    return this.paidCall(name, args, committedArgs, paymentPayload, options);
+    return this.paidCall(name, args, committedArgs, paymentPayload, options, paymentRequired);
   }
 
   /**
@@ -727,6 +737,7 @@ export class x402MCPClient {
    * @param options.timeout - Request timeout in milliseconds (overrides accept `maxTimeoutSeconds`)
    * @param options.signal - AbortSignal for cancellation
    * @param options.resetTimeoutOnProgress - If true, progress notifications reset the timeout
+   * @param approvedPaymentRequired - Offer already approved for this payload. A corrective retry signs this offer. When omitted, the payload's accepted requirements are used.
    * @returns The tool result with payment metadata
    */
   async callToolWithPayment(
@@ -734,8 +745,16 @@ export class x402MCPClient {
     args: Record<string, unknown>,
     paymentPayload: PaymentPayload,
     options?: { timeout?: number; signal?: AbortSignal; resetTimeoutOnProgress?: boolean },
+    approvedPaymentRequired?: PaymentRequired,
   ): Promise<x402MCPToolCallResult> {
-    return this.paidCall(name, args, snapshotToolArguments(name, args), paymentPayload, options);
+    return this.paidCall(
+      name,
+      args,
+      snapshotToolArguments(name, args),
+      paymentPayload,
+      options,
+      approvedPaymentRequired,
+    );
   }
 
   /**
@@ -808,6 +827,7 @@ export class x402MCPClient {
    * @param options.timeout - Request timeout in milliseconds
    * @param options.signal - AbortSignal for cancellation
    * @param options.resetTimeoutOnProgress - If true, progress notifications reset the timeout
+   * @param approvedPaymentRequired - Payment-required response the payload was created for
    * @returns The tool result with payment metadata
    */
   private async paidCall(
@@ -816,6 +836,7 @@ export class x402MCPClient {
     committedArgs: Readonly<Record<string, unknown>>,
     paymentPayload: PaymentPayload,
     options?: { timeout?: number; signal?: AbortSignal; resetTimeoutOnProgress?: boolean },
+    approvedPaymentRequired?: PaymentRequired,
   ): Promise<x402MCPToolCallResult> {
     const paidOptions = {
       ...options,
@@ -869,52 +890,49 @@ export class x402MCPClient {
       ? await this._paymentClient.handlePaymentResponse({
         paymentPayload,
         requirements: paymentPayload.accepted,
+        delivered: !result.isError,
         ...(paymentResponse ? { settleResponse: paymentResponse } : {}),
         ...(paymentRequired ? { paymentRequired } : {}),
       })
       : undefined;
 
-    // A paid attempt can return a corrective 402. Scheme hooks recover local
-    // state from it, then we retry once with a fresh payload from that response.
-    // Corrective terms (amount/asset/payTo) are server-controlled — re-run the
-    // same approval / abort gates used for the first payment before signing again.
     if (recoveryResult?.recovered && paymentRequired) {
-      const correctiveRequiredContext: PaymentRequiredContext = {
+      const approvedRequired: PaymentRequired = approvedPaymentRequired ?? {
+        x402Version: paymentPayload.x402Version,
+        accepts: [paymentPayload.accepted],
+        resource: paymentPayload.resource ?? { url: "" },
+        ...(paymentPayload.extensions ? { extensions: paymentPayload.extensions } : {}),
+      };
+      const approvedContext: PaymentRequiredContext = {
         toolName: name,
         arguments: args,
-        paymentRequired,
+        paymentRequired: approvedRequired,
       };
-      let correctivePayload: PaymentPayload | undefined;
+      let retryPayload: PaymentPayload | undefined;
       for (const hook of this.paymentRequiredHooks) {
-        const hookResult = await hook(correctiveRequiredContext);
+        const hookResult = await hook(approvedContext);
         if (hookResult?.abort) {
           throw new Error("Payment aborted by hook");
         }
         if (hookResult?.payment) {
-          correctivePayload = hookResult.payment;
+          retryPayload = hookResult.payment;
           break;
         }
       }
-      if (!correctivePayload) {
-        const correctiveRequestedContext: PaymentRequestedContext = {
-          toolName: name,
-          arguments: args,
-          paymentRequired,
-        };
-        const correctiveApproved =
-          await this.options.onPaymentRequested(correctiveRequestedContext);
-        if (!correctiveApproved) {
+      if (!retryPayload) {
+        const approved = await this.options.onPaymentRequested(approvedContext);
+        if (!approved) {
           throw new Error("Payment request denied");
         }
         for (const hook of this.beforePaymentHooks) {
-          await hook(correctiveRequestedContext);
+          await hook(approvedContext);
         }
-        correctivePayload = await this._paymentClient.createPaymentPayload(paymentRequired, {
+        retryPayload = await this._paymentClient.createPaymentPayload(approvedRequired, {
           call: { kind: "mcp", toolName: name, arguments: committedArgs },
         });
       }
 
-      const freshPayload = correctivePayload;
+      const freshPayload = retryPayload;
       const retryCallParams = {
         name,
         arguments: committedArgs,
@@ -957,6 +975,7 @@ export class x402MCPClient {
         await this._paymentClient.handlePaymentResponse({
           paymentPayload: freshPayload,
           requirements: freshPayload.accepted,
+          delivered: !retryResult.isError,
           ...(retryPaymentResponse ? { settleResponse: retryPaymentResponse } : {}),
           ...(retryCorrectivePaymentRequired
             ? { paymentRequired: retryCorrectivePaymentRequired }
@@ -967,6 +986,7 @@ export class x402MCPClient {
       return {
         content: retryResult.content,
         isError: retryResult.isError,
+        structuredContent: retryResult.structuredContent,
         paymentResponse: retryPaymentResponse ?? undefined,
         paymentMade: true,
       };
@@ -976,6 +996,7 @@ export class x402MCPClient {
     return {
       content: result.content,
       isError: result.isError,
+      structuredContent: result.structuredContent,
       paymentResponse: paymentResponse ?? undefined,
       paymentMade: true,
     };

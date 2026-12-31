@@ -11,6 +11,7 @@ This directory contains TypeScript client examples demonstrating how to make HTT
 | [`advanced/`](./advanced/) | Advanced patterns: lifecycle hooks, network preferences, spend controls |
 | [`custom/`](./custom/) | Manual implementation without `@x402/fetch` or `@x402/axios` |
 | [`batch-settlement/`](./batch-settlement/) | Pays a sequence of requests over one payment channel using cumulative vouchers |
+| [`clearing/`](./clearing/) | Pays for requests offchain using the Base clearing scheme, with deposit and withdraw helpers |
 | [`builder-code/`](./builder-code/) | Verifies ERC-8021 builder-code attribution on the settlement transaction |
 | [`erc7702/`](./erc7702/) | Paying from an ERC-7702 delegated EOA |
 | [`offer-receipt/`](./offer-receipt/) | Extracts and verifies signed offers and receipts |

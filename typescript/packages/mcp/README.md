@@ -112,13 +112,14 @@ const paid = createPaymentWrapper(resourceServer, {
   hooks: {
     // Called after payment verification, before tool execution
     // Return false to abort execution
-    onBeforeExecution: async ({ toolName, paymentPayload, paymentRequirements }) => {
-      console.log(`Executing ${toolName} for ${paymentPayload.payer}`);
+    onBeforeExecution: async ({ toolName, payer, paymentRequirements }) => {
+      console.log(`Executing ${toolName} for ${payer}`);
       
-      // Rate limiting example
-      if (await isRateLimited(paymentPayload.payer)) {
+      // Rate limiting example. `payer` is undefined if the facilitator did not report one.
+      // Normalize EVM addresses before using them as a key: their letter case can vary.
+      if (!payer || (await isRateLimited(payer))) {
         console.log("Rate limit exceeded");
-        return false; // Abort execution, don't charge
+        return false; // Abort execution. Not charged, unless the flow settles before the handler
       }
       
       return true; // Continue
@@ -131,20 +132,22 @@ const paid = createPaymentWrapper(resourceServer, {
     },
 
     // Called after successful settlement
-    onAfterSettlement: async ({ toolName, settlement, paymentPayload }) => {
+    onAfterSettlement: async ({ toolName, settlement }) => {
       // Send receipt to user
-      await sendReceipt(paymentPayload.payer, {
-        tool: toolName,
-        transaction: settlement.transaction,
-        network: settlement.network,
-      });
+      if (settlement.payer) {
+        await sendReceipt(settlement.payer, {
+          tool: toolName,
+          transaction: settlement.transaction,
+          network: settlement.network,
+        });
+      }
     },
   },
 });
 
-// All tools using this wrapper inherit the hooks
+// All tools using this wrapper inherit the hooks. The handler gets `payer` too.
 mcpServer.tool("search", "Premium search", { query: z.string() },
-  paid(async (args) => ({ content: [...] }))
+  paid(async (args, { payer }) => ({ content: [...] }))
 );
 ```
 
@@ -274,6 +277,8 @@ For tool results, the client checks `result.structuredContent` first, then falls
 | `autoPayment` | `boolean` | `true` | Automatically retry with payment when payment is required |
 | `onPaymentRequested` | `function` | `() => true` | Hook for human-in-the-loop approval when payment is requested |
 | `maxRequestTimeoutSeconds` | `number` | `600` | Cap on derived MCP waits from accept `maxTimeoutSeconds` |
+
+The server sets `amount`, `asset`, `network` and `payTo`. With these defaults the client pays any request that passes the payment client's spend controls (default assets only, `$1` per payment unless `spendControls` is set on `createx402MCPClient`). Schemes that resync after a corrective 402 (e.g. batch-settlement) sign once more for the new terms; `onPaymentRequested` runs again first. To pin terms, compare them in `onPaymentRequested` and return `false` on a mismatch.
 
 ### MCPToolPaymentConfig
 

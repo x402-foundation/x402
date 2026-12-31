@@ -37,7 +37,21 @@ export type FacilitatorNearSignerConfig = {
   relayers: FacilitatorRelayerConfig[];
   /** Optional per-network RPC endpoint overrides. */
   rpcUrls?: RpcUrlOverrides;
+  /**
+   * Longest time in milliseconds a settlement waits for its relayer before it is
+   * rejected with `relayer_queue_timeout`. A submission that has started is never cut
+   * off. Defaults to 30_000 (30 seconds).
+   */
+  queueTimeoutMs?: number;
+  /**
+   * Most settlements that can wait for one relayer. Further ones are rejected with
+   * `relayer_queue_full`. Defaults to 20.
+   */
+  maxQueuedSettlements?: number;
 };
+
+const DEFAULT_QUEUE_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_QUEUED_SETTLEMENTS = 20;
 
 /**
  * Best-effort classification of "account/key/method does not exist" errors so
@@ -176,6 +190,49 @@ export function createFacilitatorNearSigner(
   }));
   const relayerById = new Map(relayers.map(relayer => [relayer.accountId, relayer]));
 
+  const queueTimeoutMs = config.queueTimeoutMs ?? DEFAULT_QUEUE_TIMEOUT_MS;
+  const maxQueuedSettlements = config.maxQueuedSettlements ?? DEFAULT_MAX_QUEUED_SETTLEMENTS;
+
+  // A relayer's access-key nonce advances when its transaction is included, but it is
+  // read here at `final` finality, so a new submission only sees the new nonce once the
+  // previous transaction is final. Submissions on one relayer therefore run one at a
+  // time; otherwise two concurrent settlements would both sign the same nonce.
+  // A relayer has an entry while a submission is in flight; it holds the waiting ones.
+  const relayerQueues = new Map<string, Array<() => void>>();
+  const serializeByRelayer = async <T>(relayerId: string, task: () => Promise<T>): Promise<T> => {
+    const waiting = relayerQueues.get(relayerId) ?? [];
+    if (!relayerQueues.has(relayerId)) {
+      relayerQueues.set(relayerId, waiting);
+    } else if (waiting.length >= maxQueuedSettlements) {
+      throw new Error("relayer_queue_full");
+    } else {
+      // Only the wait is bounded. Cutting off a started submission would let the next one
+      // reuse its nonce while its transaction can still land.
+      await new Promise<void>((resolve, reject) => {
+        const start = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          waiting.splice(waiting.indexOf(start), 1);
+          reject(new Error("relayer_queue_timeout"));
+        }, queueTimeoutMs);
+        waiting.push(start);
+      });
+    }
+
+    try {
+      return await task();
+    } finally {
+      const startNext = waiting.shift();
+      if (startNext) {
+        startNext();
+      } else {
+        relayerQueues.delete(relayerId);
+      }
+    }
+  };
+
   return {
     getRelayerIds(): readonly string[] {
       return relayers.map(relayer => relayer.accountId);
@@ -252,39 +309,49 @@ export function createFacilitatorNearSigner(
       if (!relayer) {
         throw new Error(`unknown_relayer:${relayerId}`);
       }
-      const provider = getProvider(network);
 
-      // Decode the client SignedDelegate to wrap it and to address the outer
-      // transaction to the delegate sender (NEP-366).
-      const decoded = deserialize(SCHEMA.SignedDelegate, fromBase64(signedDelegateAction)) as {
-        delegateAction: { receiverId: string; senderId: string };
-      } & SignedDelegate;
-      const tokenContractId = decoded.delegateAction.receiverId;
-      const senderId = decoded.delegateAction.senderId;
+      return serializeByRelayer(relayerId, async (): Promise<NearSettlementOutcome> => {
+        const provider = getProvider(network);
 
-      const publicKey = await relayer.signer.getPublicKey();
-      const [accessKey, block] = await Promise.all([
-        provider.viewAccessKey(relayer.accountId, publicKey, { finality: "final" }),
-        provider.block({ finality: "final" }),
-      ]);
+        // Decode the client SignedDelegate to wrap it and to address the outer
+        // transaction to the delegate sender (NEP-366).
+        const decoded = deserialize(SCHEMA.SignedDelegate, fromBase64(signedDelegateAction)) as {
+          delegateAction: { receiverId: string; senderId: string; maxBlockHeight: bigint };
+        } & SignedDelegate;
+        const tokenContractId = decoded.delegateAction.receiverId;
+        const senderId = decoded.delegateAction.senderId;
 
-      const delegateActionWrapper: Action = actionCreators.signedDelegate(decoded);
-      const transaction = createTransaction(
-        relayer.accountId,
-        publicKey,
-        senderId,
-        BigInt(accessKey.nonce) + 1n,
-        [delegateActionWrapper],
-        baseDecode(block.header.hash),
-      );
+        const publicKey = await relayer.signer.getPublicKey();
+        const [accessKey, block] = await Promise.all([
+          provider.viewAccessKey(relayer.accountId, publicKey, { finality: "final" }),
+          provider.block({ finality: "final" }),
+        ]);
 
-      const [, signedTransaction] = await relayer.signer.signTransaction(transaction);
-      const outcome = await provider.sendTransactionUntil(signedTransaction, "FINAL");
+        // A settlement can wait in the queue behind slower ones. If the delegate action
+        // has expired meanwhile, sending it would only cost the relayer gas for a
+        // DelegateActionExpired failure. Same boundary as verification (§5).
+        if (BigInt(decoded.delegateAction.maxBlockHeight) <= BigInt(block.header.height)) {
+          throw new Error("delegate_action_expired");
+        }
 
-      return {
-        transaction: outcome.transaction_outcome.id,
-        innerReceipt: interpretSettlementOutcome(outcome, tokenContractId),
-      };
+        const delegateActionWrapper: Action = actionCreators.signedDelegate(decoded);
+        const transaction = createTransaction(
+          relayer.accountId,
+          publicKey,
+          senderId,
+          BigInt(accessKey.nonce) + 1n,
+          [delegateActionWrapper],
+          baseDecode(block.header.hash),
+        );
+
+        const [, signedTransaction] = await relayer.signer.signTransaction(transaction);
+        const outcome = await provider.sendTransactionUntil(signedTransaction, "FINAL");
+
+        return {
+          transaction: outcome.transaction_outcome.id,
+          innerReceipt: interpretSettlementOutcome(outcome, tokenContractId),
+        };
+      });
     },
   };
 }

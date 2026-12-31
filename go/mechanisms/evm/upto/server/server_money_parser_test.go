@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
+	evm "github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 )
 
 func decimalGreaterThan(amount string, n int64) bool {
@@ -13,7 +14,7 @@ func decimalGreaterThan(amount string, n int64) bool {
 	return ok && rat.Cmp(big.NewRat(n, 1)) > 0
 }
 
-const baseMainnetUSDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+var baseMainnetUSDC = evm.DefaultAssets["eip155:8453"][0].Asset
 
 func TestParsePrice_DefaultNoCustomParsers(t *testing.T) {
 	server := NewUptoEvmScheme()
@@ -183,5 +184,32 @@ func TestEnhancePaymentRequirements_SetsPermit2(t *testing.T) {
 	}
 	if enhanced.Extra["version"] == nil {
 		t.Error("Expected version in extra")
+	}
+}
+
+func TestEnhancePaymentRequirements_UnregisteredToken(t *testing.T) {
+	server := NewUptoEvmScheme()
+	requirements := x402.PaymentRequirements{
+		Scheme:  "upto",
+		Network: "eip155:84532",
+		Amount:  "1000",
+		Asset:   "0x1111111111111111111111111111111111111111",
+		PayTo:   "0x1234567890123456789012345678901234567890",
+	}
+
+	enhanced, err := server.EnhancePaymentRequirements(context.TODO(), requirements, x402.SupportedKind{}, nil)
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+	if _, ok := enhanced.Extra["name"]; ok {
+		t.Errorf("Expected no name in extra, got %v", enhanced.Extra["name"])
+	}
+	if _, ok := enhanced.Extra["version"]; ok {
+		t.Errorf("Expected no version in extra, got %v", enhanced.Extra["version"])
+	}
+
+	requirements.Amount = "0.01"
+	if _, err := server.EnhancePaymentRequirements(context.TODO(), requirements, x402.SupportedKind{}, nil); err == nil {
+		t.Error("Expected error for dotted amount on unregistered token")
 	}
 }

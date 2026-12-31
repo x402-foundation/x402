@@ -157,9 +157,10 @@ describe("x402MCPClient per-call payment context", () => {
     const result = await pending;
 
     expect(result.paymentMade).toBe(true);
+    // Recovery signs the offer that was already approved, not the corrective one.
     expect(seen).toEqual([
       { toolName: "paid_tool", article: "committed", amount: "1000" },
-      { toolName: "paid_tool", article: "committed", amount: "2000" },
+      { toolName: "paid_tool", article: "committed", amount: "1000" },
     ]);
     expect(rpc).toEqual([
       { phase: "unpaid", name: "paid_tool", article: "committed" },
