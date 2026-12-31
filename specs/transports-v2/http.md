@@ -177,6 +177,7 @@ The base64 response header decodes to:
 | `PAYMENT-REQUIRED` | Server → Client | Base64-encoded `PaymentRequired` object |
 | `PAYMENT-SIGNATURE` | Client → Server | Base64-encoded `PaymentPayload` object |
 | `PAYMENT-RESPONSE` | Server → Client | Base64-encoded `SettlementResponse` object |
+| `PAYMENT-STREAM` | Client → Server | Metered streaming opt-in (`v1`, paid open request only) |
 
 ### Browser clients
 
@@ -255,8 +256,119 @@ HTTP transport maps x402 errors to standard HTTP status codes:
 | Server Error     | 500         | Internal server error during payment processing |
 | Success          | 200         | Payment verified and settled successfully       |
 
+## Metered Streaming
+
+This section defines the HTTP binding for [Metered Streaming](streaming.md). The chunk payment model, `extra.stream`, control-message payloads, refill validation, failure handling, and non-resumability rules are specified there.
+
+### Opt-In and Open Response
+
+- **Discovery and `mimeType`**: clients MUST detect metered streaming from `accepts[].extra.stream`, not `resource.mimeType`. Servers SHOULD set `resource.mimeType` to `"text/event-stream"` for SSE text or JSON streams (including SSE streams carrying encoded binary payloads), and to the payload or negotiated framing's media type (for example, `application/octet-stream` or `audio/mpeg`) for non-SSE binary data streams.
+- **Open opt-in**: on the paid open request, the client MUST send `PAYMENT-STREAM: v1` alongside `PAYMENT-SIGNATURE`. The unpaid initial request needs no `PAYMENT-STREAM` header.
+- **Legacy rejection**: a paid open request for a metered streaming offer without `PAYMENT-STREAM: v1` MUST be rejected with HTTP `402` and `PaymentRequired.error: "streaming_not_supported"` before verifying or settling.
+- **Open response**: `200 OK` using a streaming `Content-Type` negotiated via standard HTTP `Accept` / `Content-Type` headers. `PAYMENT-RESPONSE` is included on the `200` headers only when chunk 1 settled before delivery (`upfront` or `escrow`); on `authorization` it arrives in the stream when chunk 1 closes.
+
+### SSE Framing (`text/event-stream`)
+
+When the stream uses Server-Sent Events (`Content-Type: text/event-stream`), application events keep their own event names (default `message`) and binary application payloads are encoded inside `data:` fields (for example, base64). Protocol control messages from [Metered Streaming](streaming.md#control-messages) use UTF-8 JSON `data` with these SSE event names:
+
+| Control Message | SSE `event:` Name |
+| --------------- | ----------------- |
+| `payment-required` | `x402-payment-required` |
+| `payment-response` | `x402-payment-response` |
+| `stream-end` | `x402-stream-end` |
+
+Clients MUST ignore unknown `x402-*` events. Servers MUST NOT emit SSE `id:` fields on `x402-*` frames (streams are not resumable via `Last-Event-ID`).
+
+Other streaming media types (such as binary or chunked framings) MAY be used over HTTP when a framing specification defines how to carry `payment-required`, `payment-response`, and `stream-end` alongside application data.
+
+### Refill Requests and Responses
+
+- **Request**: `POST` with an empty body to the **original request URL** used to open the stream, with redirects disabled (`redirect: "error"`). The client MUST NOT send refills to `resource.url` or any other server-supplied URL, and MUST send refills through a raw request path that bypasses 402 auto-pay middleware.
+- **Headers**: `PAYMENT-SIGNATURE` only (`PAYMENT-STREAM` is omitted because `accepted.extra.stream.id` identifies the request as a refill). The server intercepts refills on the endpoint path regardless of the original request's HTTP method and MUST NOT invoke the application handler.
+- **Responses**: status code only; receipts always arrive in the SSE stream as `x402-payment-response`. A `402 Payment Required` refill response MUST NOT carry `PAYMENT-REQUIRED` or a challenge body (any re-offer is sent only as an `x402-payment-required` SSE frame):
+
+| Outcome | HTTP Status |
+| ------- | ----------- |
+| `granted` | `204 No Content` |
+| `rejected` | `402 Payment Required` |
+| `conflict` | `409 Conflict` |
+| `gone` | `410 Gone` |
+
+### Framing, Proxies, and CORS
+
+- The `200` SSE response MUST include `Cache-Control: no-store, no-transform` and SHOULD include `X-Accel-Buffering: no`.
+- Servers MUST flush each `x402-*` frame immediately and SHOULD send SSE comment keepalives (`: keepalive`) while paused for a refill.
+- Servers proxying an upstream SSE stream MUST strip or reject upstream `x402-*` events.
+- SSE clients MUST parse multi-line `data:` fields, CRLF line endings, and SSE comments per the [HTML Living Standard: Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
+- Browser `EventSource` cannot send custom headers (`PAYMENT-SIGNATURE`, `PAYMENT-STREAM`), so browser clients SHOULD use `fetch()` with `response.body.getReader()` (preferring HTTP/2+ to avoid HTTP/1.1's per-host connection limit).
+- Browser-accessible streaming routes MUST allow `POST` and `PAYMENT-STREAM` in `Access-Control-Allow-Headers` and send CORS headers on every status (`200`, `204`, `402`, `409`, `410`).
+
+### Example Transcript (`authorization` Flow)
+
+Endpoint `POST /chat` sells 100-token chunks at max `1000` atomic units (`$0.001` USDC) and delivers 137 tokens.
+
+1. Unpaid `POST /chat` returns `402` with `PAYMENT-REQUIRED` whose `accepts[]` entries carry `extra.stream: { "chunk": 1, "unit": "token", "unitsPerChunk": 100 }`.
+
+2. Client opens the stream:
+
+```http
+POST /chat HTTP/1.1
+Host: api.example.com
+Accept: text/event-stream
+PAYMENT-STREAM: v1
+PAYMENT-SIGNATURE: <base64 PaymentPayload for chunk 1>
+Content-Type: application/json
+
+{"prompt":"Write a haiku"}
+```
+
+3. Server verifies chunk 1 and responds `200 OK` (`Content-Type: text/event-stream`, `Cache-Control: no-store, no-transform`). After delivering tokens 1..100, token 101 triggers chunk-1 settlement and a refill offer:
+
+```text
+event: message
+data: {"delta":"Silent"}
+
+... tokens 2..100 ...
+
+event: x402-payment-response
+data: {"chunk":1,"unitsCharged":100,"settlementResponse":{"success":true,"transaction":"","network":"eip155:8453","payer":"0x857b06519E91e3A54538791bDbb0E22373e36b66","amount":"1000"}}
+
+event: x402-payment-required
+data: {"x402Version":2,"resource":{"url":"https://api.example.com/chat","mimeType":"text/event-stream"},"accepts":[{"scheme":"batch-settlement","network":"eip155:8453","amount":"1000","asset":"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913","payTo":"0x209693Bc6afc0C5328bA36FaF03C514EF312287C","maxTimeoutSeconds":600,"extra":{"name":"USDC","version":"2","stream":{"id":"ms_9f3c7e2a81b44d0e9c6f1a2b3c4d5e6f","chunk":2}}}]}
+
+: keepalive
+```
+
+4. Client sends the refill to its original URL, echoing `accepted.extra.stream` unchanged:
+
+```http
+POST /chat HTTP/1.1
+Host: api.example.com
+PAYMENT-SIGNATURE: <base64 PaymentPayload echoing accepted.extra.stream>
+```
+
+5. Server verifies chunk 2, returns `204 No Content`, and delivers tokens 101..137. Generation ends, so chunk 2 settles for 37 tokens (`370` atomic units):
+
+```text
+event: x402-payment-response
+data: {"chunk":2,"unitsCharged":37,"settlementResponse":{"success":true,"transaction":"","network":"eip155:8453","payer":"0x857b06519E91e3A54538791bDbb0E22373e36b66","amount":"370"}}
+
+event: x402-stream-end
+data: {"chunksPurchased":2,"unitsDelivered":137,"totalCharged":"1370","reason":"complete"}
+```
+
+On an `upfront` flow, chunk 1 settles before the `200` headers (which carry `PAYMENT-RESPONSE`, repeated as the first `x402-payment-response` event), each refill settles before returning `204`, and the 137-token response bills two full chunks (`2000`).
+
 ## References
 
 - [Core x402 Specification](../x402-specification-v2.md)
 - [HTTP/1.1 Specification (RFC 7231)](https://tools.ietf.org/html/rfc7231)
 - [HTTP 402 Status Code](https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/402)
+- [HTML Living Standard: Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+
+## Version History
+
+| Version | Date       | Changes                                                                                    | Authors                   |
+| ------- | ---------- | ------------------------------------------------------------------------------------------ | ------------------------- |
+| v1.1    | 2026-12-16 | Metered streaming HTTP binding ([#4759](https://github.com/x402-foundation/x402/pull/4759)) | @patnir @phdargen        |
+| v1.0    | 2025-12-11 | Initial v2 HTTP transport ([#705](https://github.com/x402-foundation/x402/pull/705))       | @CarsonRoscoe @ethanniser |
