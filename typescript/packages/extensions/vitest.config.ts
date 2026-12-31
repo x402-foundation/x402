@@ -14,7 +14,10 @@ export default defineConfig(({ mode }) => ({
         ssr: { resolve: { conditions: ["workerd"] } },
         test: {
           name: "webcrypto",
-          include: ["test/offer-receipt-header-jwk-webcrypto.test.ts"],
+          include: [
+            "test/offer-receipt-header-jwk-webcrypto.test.ts",
+            "test/offer-receipt-jws-verification.test.ts",
+          ],
           server: { deps: { inline: ["jose"] } },
         },
       },

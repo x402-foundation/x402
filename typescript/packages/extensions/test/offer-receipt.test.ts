@@ -58,6 +58,7 @@ import {
 } from "../src/offer-receipt";
 
 import {
+  encodeMultibaseKey,
   createES256Signer,
   generateES256KeyPair,
   createES256KSigner,
@@ -2074,6 +2075,28 @@ describe("extractPublicKeyFromKid", () => {
 
       const extractedKey = await extractPublicKeyFromKid(kid);
       expect(extractedKey).toBeDefined();
+    });
+
+    it("should verify an offer signed by a secp256k1 did:key", async () => {
+      const keyPair = await generateES256KKeyPair();
+      const kid = `did:key:${encodeMultibaseKey(keyPair.publicKey)}`;
+      const signer = await createES256KSigner(keyPair.privateKey, kid);
+
+      const offer = await createOfferJWS(
+        "https://api.example.com/resource",
+        {
+          acceptIndex: 0,
+          scheme: "exact",
+          network: "eip155:8453",
+          asset: "native",
+          payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+          amount: "7500",
+        },
+        signer,
+      );
+
+      const payload = await verifyOfferSignatureJWS(offer);
+      expect(payload.amount).toBe("7500");
     });
   });
 
