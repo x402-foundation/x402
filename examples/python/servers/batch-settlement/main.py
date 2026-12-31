@@ -154,9 +154,7 @@ routes = {
 }
 
 
-@app.middleware("http")
-async def x402_payment_middleware(request, call_next):
-    return await payment_middleware(routes, server)(request, call_next)
+app.middleware("http")(payment_middleware(routes, server))
 
 
 @app.get("/weather")

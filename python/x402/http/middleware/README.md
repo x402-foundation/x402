@@ -10,6 +10,8 @@ uv add x402[fastapi]
 
 ### Basic Usage
 
+For this EVM example, install both extras with `uv add 'x402[fastapi,evm]'`.
+
 ```python
 from fastapi import FastAPI
 from x402 import x402ResourceServer
@@ -38,10 +40,8 @@ routes = {
 }
 
 
-# Add middleware
-@app.middleware("http")
-async def x402_middleware(request, call_next):
-    return await fastapi_payment_middleware(routes, server)(request, call_next)
+# Create the middleware once to avoid fetching /supported on every request.
+app.middleware("http")(fastapi_payment_middleware(routes, server))
 ```
 
 ### ASGI Middleware Class
