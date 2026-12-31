@@ -88,7 +88,7 @@ The server will start on `http://localhost:4022` with:
 Use the MCP client example (`@x402/mcp-client-example`) to connect and test:
 
 ```bash
-cd ../../../clients/mcp
+cd ../../clients/mcp
 pnpm dev
 ```
 

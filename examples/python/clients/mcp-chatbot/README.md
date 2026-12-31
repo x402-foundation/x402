@@ -50,11 +50,11 @@ cd ../../servers/mcp
 python main.py simple
 
 # Or TypeScript server
-cd ../../../../typescript/examples/servers/mcp
+cd ../../../typescript/servers/mcp
 pnpm dev
 
 # Or Go server
-cd ../../../../go/examples/servers/mcp
+cd ../../../go/servers/mcp
 go run . simple
 ```
 
