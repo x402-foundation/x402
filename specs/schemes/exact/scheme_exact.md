@@ -57,6 +57,13 @@ Each method MUST satisfy:
 
 `transaction-proof` ([`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md)) is a network-agnostic method in this family.
 
+### Nano (`nano:mainnet`)
+
+- **Binding:** [`scheme_exact_nano.md`](./scheme_exact_nano.md) — Nano (`nano:mainnet`, `nano:beta`) network binding to [`transaction-proof`](./scheme_exact_transaction_proof.md) (`assetTransferMethod: "transaction-proof"`, `paymentFlow: "upfront"`, `asset: "XNO"`, `raw` base units `1 XNO = 10^30 raw`, 65-character lowercase `nano_` addresses with Blake2b-40 checksum verification; supports `signature` mode via strict non-torsion Ed25519-Blake2b-512; `commitment` unsupported and `instrument` not defined by this base specification).
+- **Transfer correctness:** Multi-node archival RPC quorum (`>= 2` independent continuously operating synced archival nodes via `block_info`/`blocks_info` with `json_block: true`) verifying `subtype === "send"`, `confirmed === "true"` (cemented ORV finality, zero reorg window), `link_as_account === payTo`, `block_account === payload.payer`, `BigInt(amount) >= BigInt(requiredRaw)`, and fail-closed `local_timestamp > 0` within explicit two-sided proof-age bounds.
+- **Facilitator safety:** Zero protocol fees and client-broadcast P2P `state` send blocks; the facilitator submits nothing, holds no wallet keys, and pays no network fees.
+- **Replay & duplicate delivery:** Follows [`transaction-proof`](./scheme_exact_transaction_proof.md) (`upfront` flow omitting `/verify`, atomic cross-process `/settle` consumption keys returning `duplicate_settlement` on reuse, permanent key retention, and `settlement_pending` when uncemented).
+
 ## Multi-Payee Splits (Optional)
 
 The `exact` scheme MAY carry an optional `extra.splits` array that distributes a single client payment across the primary recipient (`payTo`) and one or more additional recipients in the same atomic settlement. This enables platform fees, revenue sharing, referral commissions, and fee-payer cost recovery without multiple round-trips or separate transactions.
@@ -71,7 +78,7 @@ The extension is network-agnostic in shape but network-specific in encoding and 
 
 When `extra.splits` is absent or empty, the scheme behaves as a single-payee `exact` payment. Networks that do not implement the extension MUST reject requirements that carry a non-empty `splits` array rather than silently ignoring it (which would misdirect the merchant's expected distribution).
 
-Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5). Other networks MAY specify their own encoding of the same model.
+Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5), and Nano defines multi-block `extra.splits` settlement (`payload.splitTransactionIds`) in `scheme_exact_nano.md`. Other networks MAY specify their own encoding of the same model.
 
 ## Version History
 
