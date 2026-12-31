@@ -252,6 +252,24 @@ function createMockHttpServer(
 }
 
 /**
+ * Creates a response body that fails after its first chunk.
+ *
+ * @returns Failing body stream
+ */
+function brokenBody(): ReadableStream<Uint8Array> {
+  let chunks = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (chunks++ === 0) {
+        controller.enqueue(new TextEncoder().encode("part"));
+      } else {
+        controller.error(new Error("body exploded"));
+      }
+    },
+  });
+}
+
+/**
  * Creates a mock Next.js request for testing.
  *
  * @param options - Configuration options for the mock request.
@@ -944,6 +962,58 @@ describe("withX402", () => {
     await expect(wrappedHandler(createMockRequest())).rejects.toThrow("handler exploded");
     expect(mockServer.createCompletedSettlementHeaders).not.toHaveBeenCalled();
     expect(cancel).toHaveBeenCalledWith({ reason: "handler_threw", error: expect.any(Error) });
+  });
+
+  it("echoes before-handler PAYMENT-RESPONSE when the response body fails", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const mockServer = createMockHttpServer({
+      type: "payment-verified",
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+      beforeHandlerSettlement: {
+        phase: "before-handler",
+        flow: "upfront",
+        result: { success: true, transaction: "0xdeposit", network: "eip155:84532" },
+        requirements: mockPaymentRequirements,
+      },
+      cancellationDispatcher: { cancel } as PaymentVerifiedResult["cancellationDispatcher"],
+    });
+    setupMockCreateHttpServer(mockServer);
+    const handler = vi.fn(
+      async () => new NextResponse(brokenBody(), { headers: { "Set-Cookie": "session=handler" } }),
+    );
+
+    const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
+    const response = await wrappedHandler(createMockRequest());
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Internal Server Error" });
+    expect(response.headers.get("PAYMENT-RESPONSE")).toBe("before-handler-receipt");
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(mockServer.processSettlement).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith({
+      reason: "handler_threw",
+      error: new Error("body exploded"),
+    });
+  });
+
+  it("cancels and rethrows when the response body fails and nothing settled", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const mockServer = createMockHttpServer({
+      type: "payment-verified",
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+      cancellationDispatcher: { cancel } as PaymentVerifiedResult["cancellationDispatcher"],
+    });
+    setupMockCreateHttpServer(mockServer);
+    const handler = vi.fn(async () => new NextResponse(brokenBody()));
+
+    const wrappedHandler = withX402(handler, mockRouteConfig, {} as unknown as x402ResourceServer);
+
+    await expect(wrappedHandler(createMockRequest())).rejects.toThrow("body exploded");
+    expect(mockServer.processSettlement).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it("returns 402 when settlement throws error, not the handler response", async () => {

@@ -253,9 +253,22 @@ export function paymentMiddlewareFromHTTPServer(
         // headers over the ones the handler returns.
         const preHandlerHeaders = new Headers(c.newResponse(null).headers);
 
-        // Proceed to the next middleware or route handler
+        // Proceed to the next middleware or route handler. Its response body can
+        // still fail while it is read, which counts as a failed handler.
+        let responseBody: Buffer | undefined;
         try {
           await next();
+          if (c.res.status < 400) {
+            try {
+              responseBody = Buffer.from(await c.res.arrayBuffer());
+            } catch (error) {
+              // Drop the headers of the failed response. Unset it first, because
+              // Hono copies the headers of a response that is still set.
+              c.res = undefined;
+              c.res = new Response(null, { headers: preHandlerHeaders });
+              throw error;
+            }
+          }
         } catch (error) {
           const cancelSettlement = await cancellationDispatcher.cancel({
             reason: "handler_threw",
@@ -276,6 +289,7 @@ export function paymentMiddlewareFromHTTPServer(
               res.headers.set(key, value);
             });
           }
+          c.res = undefined;
           c.res = res;
           return;
         }
@@ -284,7 +298,7 @@ export function paymentMiddlewareFromHTTPServer(
         let res = c.res;
 
         // If the response from the protected route is >= 400, do not settle payment
-        if (res.status >= 400) {
+        if (!responseBody) {
           const cancelSettlement = await cancellationDispatcher.cancel({
             reason: "handler_failed",
             responseStatus: res.status,
@@ -308,9 +322,6 @@ export function paymentMiddlewareFromHTTPServer(
         c.res = undefined;
 
         try {
-          // Get response body for extensions
-          const responseBody = Buffer.from(await res.arrayBuffer());
-
           const responseHeaders: Record<string, string> = {};
           res.headers.forEach((value, key) => {
             responseHeaders[key] = value;
