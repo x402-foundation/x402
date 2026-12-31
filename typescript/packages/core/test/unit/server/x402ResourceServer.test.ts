@@ -17,7 +17,7 @@ import {
   buildVerifyResponse,
   buildSettleResponse,
 } from "../../mocks";
-import { Network } from "../../../src/types";
+import { Network, type SchemeNetworkServer } from "../../../src/types";
 import { FacilitatorCapabilityError, type SettleResponse } from "../../../src/types/facilitator";
 import { HTTPFacilitatorClient } from "../../../src/http/httpFacilitatorClient";
 
@@ -187,6 +187,48 @@ describe("x402ResourceServer", () => {
       server.register("test:network" as Network, new MockSchemeNetworkServer("test-scheme"));
       await server.verifyPayment(buildPaymentPayload(), buildPaymentRequirements());
       expect(calls).toBe(1);
+    });
+  });
+
+  describe("supportsSettlementOverrides", () => {
+    const serverWith = (
+      supportsSettlementOverrides?: SchemeNetworkServer["supportsSettlementOverrides"],
+    ) =>
+      new x402ResourceServer().register(
+        "test:network" as Network,
+        Object.assign(new MockSchemeNetworkServer("test-scheme"), { supportsSettlementOverrides }),
+      );
+
+    it("returns false when the scheme omits the flag", () => {
+      expect(serverWith().supportsSettlementOverrides(buildPaymentRequirements())).toBe(false);
+    });
+
+    it("returns the boolean flag", () => {
+      expect(serverWith(true).supportsSettlementOverrides(buildPaymentRequirements())).toBe(true);
+      expect(serverWith(false).supportsSettlementOverrides(buildPaymentRequirements())).toBe(false);
+    });
+
+    it("evaluates a function flag against the requirements", () => {
+      const server = serverWith(requirements => requirements.extra?.voucherSigner === "server");
+
+      expect(
+        server.supportsSettlementOverrides(
+          buildPaymentRequirements({ extra: { voucherSigner: "server" } }),
+        ),
+      ).toBe(true);
+      expect(
+        server.supportsSettlementOverrides(
+          buildPaymentRequirements({ extra: { voucherSigner: "client" } }),
+        ),
+      ).toBe(false);
+    });
+
+    it("returns false for an unregistered scheme", () => {
+      expect(
+        serverWith(true).supportsSettlementOverrides(
+          buildPaymentRequirements({ scheme: "other-scheme" }),
+        ),
+      ).toBe(false);
     });
   });
 

@@ -529,6 +529,43 @@ export class x402Client {
   }
 
   /**
+   * Converts money to atomic units of a requirement's asset. A digits-only string is already
+   * atomic; other money uses the decimals of the default asset the registered x402 v2 scheme
+   * client knows for the requirement.
+   *
+   * @param money - Atomic digits, or money such as `"$0.05"` or `"0.05 USDC"`
+   * @param requirements - Requirements naming the scheme, network, and asset
+   * @returns The amount in atomic units
+   * @throws Error when no registered scheme knows the asset's decimals or the ticker mismatches
+   */
+  resolveMoneyAmount(money: Money, requirements: PaymentRequirements): bigint {
+    if (typeof money === "string" && isAtomicAmount(money)) {
+      return BigInt(money);
+    }
+    const { amount, symbol } = parseMoney(money);
+    const schemes = this.registeredClientSchemes.get(2);
+    const asset = schemes
+      ? findByNetworkAndScheme(
+          schemes,
+          requirements.scheme,
+          requirements.network,
+        )?.findDefaultAsset?.(requirements.asset, requirements.network)
+      : undefined;
+    const target = `asset ${requirements.asset} on ${requirements.network}`;
+    if (!asset) {
+      throw new Error(
+        `[x402] ${JSON.stringify(money)} cannot be converted for ${target}: no registered ${requirements.scheme} scheme knows its decimals; pass atomic units instead`,
+      );
+    }
+    if (symbol !== undefined && symbol !== asset.symbol.toUpperCase()) {
+      throw new Error(
+        `[x402] ${JSON.stringify(money)} cannot be converted for ${target}: ticker ${symbol} does not match ${asset.symbol}; pass atomic units instead`,
+      );
+    }
+    return BigInt(convertToTokenAmount(amount, asset.decimals));
+  }
+
+  /**
    * Creates a payment payload based on a PaymentRequired response.
    *
    * Automatically extracts x402Version, resource, and extensions from the PaymentRequired

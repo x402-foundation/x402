@@ -257,6 +257,11 @@ export interface SchemeNetworkServer {
   readonly paymentFlows: Readonly<Record<string, PaymentFlowConfig>>;
   readonly schemeHooks?: SchemeServerHooks;
   readonly dynamicExtraFields?: string[];
+  /**
+   * Whether settlement may bill less than `requirements.amount` via a settlement
+   * override. A function decides per requirements. Omitted means unsupported.
+   */
+  readonly supportsSettlementOverrides?: boolean | ((requirements: PaymentRequirements) => boolean);
   enrichPaymentRequiredResponse?: SchemeEnrichPaymentRequiredResponseHook;
   enrichSettlementPayload?: SchemeEnrichSettlementPayloadHook;
   enrichSettlementResponse?: SchemeEnrichSettlementResponseHook;

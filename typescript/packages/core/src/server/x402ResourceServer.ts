@@ -1197,6 +1197,25 @@ export class x402ResourceServer {
   }
 
   /**
+   * Whether the registered scheme accepts partial settlement overrides for these requirements.
+   *
+   * @param requirements - Matched payment requirements
+   * @returns True when the scheme opts in; false when unregistered or omitted
+   */
+  supportsSettlementOverrides(requirements: DeepReadonly<PaymentRequirements>): boolean {
+    const scheme = findByNetworkAndScheme(
+      this.registeredServerSchemes,
+      requirements.scheme,
+      requirements.network as Network,
+    );
+    const support = scheme?.supportsSettlementOverrides;
+    if (typeof support === "function") {
+      return Boolean(support(requirements as PaymentRequirements));
+    }
+    return Boolean(support);
+  }
+
+  /**
    * Create a failure-path cancel hook for a payment that passed pre-handler gates.
    *
    * @param paymentPayload - Signed payment payload from the client

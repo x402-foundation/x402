@@ -146,6 +146,15 @@ export class BatchSvmScheme implements SchemeNetworkServer {
   }
 
   /**
+   * Server-signed channels bill exact partial amounts; client-signed channels bill full chunks.
+   *
+   * @param requirements - Payment requirements for the chunk or request
+   * @returns True when the channel uses server-signed vouchers
+   */
+  readonly supportsSettlementOverrides = (requirements: PaymentRequirements): boolean =>
+    requirements.extra?.voucherSigner === "server";
+
+  /**
    * Attach the receiver authorizer's `CloseAuthorization` to a refund, so the
    * facilitator can close the channel cooperatively with the accepted voucher.
    *
