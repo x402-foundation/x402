@@ -97,7 +97,8 @@
         "pages": [
           "guides/mcp-server-with-x402",
           "guides/testing-your-x402-resource",
-          "guides/migration-v1-to-v2"
+          "guides/migration-v1-to-v2",
+          "guides/debugging-verify-failures"
         ]
       },
       {

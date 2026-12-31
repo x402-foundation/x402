@@ -1,0 +1,106 @@
+---
+title: "Debugging `/verify` failures"
+description: "A practical guide to how facilitator `/verify` checks payments, the exact check order and reason codes, and a step-by-step debugging checklist."
+---
+
+When a facilitator rejects a payment, the HTTP status and `invalidReason` you see help pinpoint which stage of verification failed. This guide walks through how `/verify` works, the order of checks and reason codes in the reference implementation, and a checklist for isolating failures.
+
+<Callout type="info">
+Match programmatically on `invalidReason` / `errorReason` rather than free-text `invalidMessage`. Hosted facilitators may apply stricter validation or limits than the open-source schemas.
+</Callout>
+
+## How `/verify` works
+
+Typical flow (see [Facilitator](/core-concepts/facilitator)):
+
+1. Client hits a paid resource → server returns **HTTP 402** with payment requirements.
+2. Client selects one `accepts[]` entry, signs a payment, and retries with a payment header (`PAYMENT-SIGNATURE` / legacy `X-PAYMENT`).
+3. Resource server asks a facilitator to **verify** (and later **settle**) that payment.
+4. Facilitator returns a `VerifyResponse`: `{ isValid, invalidReason?, invalidMessage?, payer? }`.
+
+### What the resource server sends
+
+The TypeScript HTTP client posts JSON shaped like:
+
+```json
+{
+  "x402Version": 2,
+  "paymentPayload": { /* PaymentPayload */ },
+  "paymentRequirements": { /* PaymentRequirements */ }
+}
+```
+
+Source: [`httpFacilitatorClient.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/http/httpFacilitatorClient.ts#L410-L419).
+
+**v2 `paymentPayload`** (scheme/network live under `accepted`, not at the top level):
+
+| Field | Role |
+| --- | --- |
+| `x402Version` | `2` |
+| `accepted` | Chosen `PaymentRequirements` (`scheme`, `network`, `amount`, `asset`, `payTo`, `maxTimeoutSeconds`, `extra`) |
+| `payload` | Scheme-specific signed data (for example EIP-3009 `authorization` + `signature`) |
+| `resource` | Optional `ResourceInfo` (`url`, `description`, …) echoed from the 402 |
+| `extensions` | Optional |
+
+Schemas: [`PaymentPayloadV2Schema`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/schemas/index.ts#L186-L192), [`PaymentRequirementsV2Schema`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/schemas/index.ts#L155-L163).
+
+**v1** still uses top-level `scheme` / `network` and `maxAmountRequired` instead of `amount` ([`PaymentPayloadV1Schema`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/schemas/index.ts#L139-L144)). Mixing v1 field names with `x402Version: 2` is a common footgun.
+
+### What `/verify` checks (reference path)
+
+**Core dispatcher** ([`x402Facilitator.verify`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/facilitator/x402Facilitator.ts#L283-L355)):
+
+1. `beforeVerify` hooks (can abort with a reason).
+2. Look up registered facilitators for `paymentPayload.x402Version`.
+3. Match `paymentRequirements.scheme` + `network`.
+4. Delegate to the scheme/network mechanism's `verify`.
+
+**Exact EVM / EIP-3009** ([`verifyEIP3009`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/exact/facilitator/eip3009.ts#L78-L361)), in order:
+
+| Check | Typical `invalidReason` |
+| --- | --- |
+| Scheme is `exact` | `invalid_exact_evm_scheme` |
+| `extra.name` / `extra.version` present | `invalid_exact_evm_missing_eip712_domain` |
+| `accepted.network` matches requirements | `invalid_exact_evm_network_mismatch` |
+| Payer `eth_getCode` / signature RPC | `invalid_exact_evm_failed_to_verify_signature` |
+| Signature validity | `invalid_exact_evm_signature` (or non-canonical / factory allowlist variants) |
+| `authorization.to` == `payTo` | `invalid_exact_evm_payload_recipient_mismatch` |
+| `validBefore` still in the future (+6s buffer) | `invalid_exact_evm_payload_authorization_valid_before` |
+| `validAfter` not in the future | `invalid_exact_evm_payload_authorization_valid_after` |
+| `authorization.value` == `amount` | `invalid_exact_evm_payload_authorization_value_mismatch` |
+| Asset is a deployed contract | `asset_not_deployed_contract` (and related) |
+| Optional `eth_call` simulation | e.g. `invalid_exact_evm_insufficient_balance`, `invalid_exact_evm_nonce_already_used` |
+
+Named constants: [`errors.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/exact/facilitator/errors.ts).
+
+Protocol-level codes: [x402 v2 spec §9](https://github.com/x402-foundation/x402/blob/main/specs/x402-specification-v2.md#9-error-handling).
+
+## Debugging checklist
+
+1. **Capture the raw `/verify` request and response** — record the HTTP status, full JSON body, and decoded payment headers (`PAYMENT-REQUIRED` / `PAYMENT-RESPONSE`). Do not rely on a bare client 402 alone.
+2. **Confirm protocol version and field names**
+   - v2: `accepted`, `amount`, CAIP-2 network (`eip155:8453`).
+   - v1: top-level `scheme`/`network`, `maxAmountRequired`.
+   - Keep v1 and v2 shapes separate; bumping only `x402Version` is not enough.
+3. **Validate locally before calling `/verify`** — run `parsePaymentPayload` and `parsePaymentRequirements` from `@x402/core/schemas` (or Python/Go equivalents) on the exact JSON you POST. Keep in mind that hosted facilitators may still enforce stricter field limits or policies than the open-source schemas.
+4. **Walk scheme checks in order** — for exact EVM: scheme → EIP-712 domain → network → signature → `payTo` → time window → amount → asset contract → simulation. Map `invalidReason` to the table above or [`errors.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/exact/facilitator/errors.ts).
+5. **Separate "invalid payment" from "facilitator/RPC failure"**
+   - Structured `200` + `isValid: false` → fix the payment payload or requirements.
+   - `5xx` / `unexpected_error` / transport errors → check request body shape first, then facilitator health and RPC connectivity.
+   - `invalid_exact_evm_failed_to_verify_signature` → retry before asking the client to resign.
+6. **Test end-to-end with a distinct funded payer** — unpaid challenge checks never exercise verify/settle, and some facilitators reject self-sends where payer equals `payTo`.
+
+## Spec error codes (baseline)
+
+From [x402 v2 spec §9](https://github.com/x402-foundation/x402/blob/main/specs/x402-specification-v2.md#9-error-handling) (not exhaustive of every SDK-specific string):
+
+`insufficient_funds`, `invalid_exact_evm_payload_authorization_valid_after`, `invalid_exact_evm_payload_authorization_valid_before`, `invalid_exact_evm_payload_authorization_value_mismatch`, `invalid_exact_evm_payload_signature`, `invalid_exact_evm_payload_recipient_mismatch`, `invalid_network`, `invalid_payload`, `invalid_payment_requirements`, `invalid_scheme`, `unsupported_scheme`, `invalid_x402_version`, `invalid_transaction_state`, `unexpected_verify_error`, `unexpected_settle_error`, `settlement_pending`.
+
+Mechanism packages add more granular codes (see [`errors.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/exact/facilitator/errors.ts)).
+
+## References
+
+- Core verify dispatch: [`x402Facilitator.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/facilitator/x402Facilitator.ts#L283-L355)
+- Schemas: [`schemas/index.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/core/src/schemas/index.ts)
+- EIP-3009 verify: [`eip3009.ts`](https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/exact/facilitator/eip3009.ts)
+- [Facilitator concept](/core-concepts/facilitator) · [Facilitator catalog](/dev-tools/facilitators) · [v1 → v2 migration](/guides/migration-v1-to-v2)
