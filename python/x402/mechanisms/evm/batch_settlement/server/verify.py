@@ -567,33 +567,24 @@ def handle_enrich_payment_required_response(
         return None
 
     accept_network = payment_payload.accepted.network
-    req = next(
-        (
-            r
-            for r in ctx.requirements
-            if r.scheme == SCHEME_BATCH_SETTLEMENT and r.network == accept_network
-        ),
-        None,
-    )
-    if req is None:
-        return None
-
-    write_corrective_accept_extra(
-        req,
-        {
-            "channelId": channel.channel_id,
-            "balance": channel.balance,
-            "totalClaimed": channel.total_claimed,
-            "withdrawRequestedAt": channel.withdraw_requested_at,
-            "refundNonce": str(channel.refund_nonce),
-            "chargedCumulativeAmount": channel.charged_cumulative_amount,
-        },
-        {
-            "signedMaxClaimable": channel.signed_max_claimable,
-            "signature": channel.signature,
-        },
-    )
-    return ctx.requirements
+    channel_state = {
+        "channelId": channel.channel_id,
+        "balance": channel.balance,
+        "totalClaimed": channel.total_claimed,
+        "withdrawRequestedAt": channel.withdraw_requested_at,
+        "refundNonce": str(channel.refund_nonce),
+        "chargedCumulativeAmount": channel.charged_cumulative_amount,
+    }
+    voucher_state = {
+        "signedMaxClaimable": channel.signed_max_claimable,
+        "signature": channel.signature,
+    }
+    matched = False
+    for req in ctx.requirements:
+        if req.scheme == SCHEME_BATCH_SETTLEMENT and req.network == accept_network:
+            write_corrective_accept_extra(req, channel_state, voucher_state)
+            matched = True
+    return ctx.requirements if matched else None
 
 
 __all__ = [

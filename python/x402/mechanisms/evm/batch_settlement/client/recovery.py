@@ -33,16 +33,39 @@ from .storage import BatchSettlementClientContext
 def process_corrective_payment_required(
     deps: BatchSettlementClientDeps,
     payment_required: PaymentRequired,
+    accepted: PaymentRequirements | None = None,
 ) -> bool:
-    """Handle a corrective 402 by resyncing local channel state."""
+    """Handle a corrective 402 by resyncing local channel state.
+
+    ``accepted`` is the requirement the failed payment used. When given, only
+    that channel is matched; without it, the first batch-settlement option is
+    used (legacy behavior for direct callers).
+    """
     err = payment_required.error
     if err not in (ERR_CUMULATIVE_AMOUNT_MISMATCH, ERR_CUMULATIVE_AMOUNT_BELOW_CLAIMED):
         return False
 
+    channel_id: str | None = None
+    if accepted is not None:
+        channel_id = compute_channel_id(build_channel_config(deps, accepted), str(accepted.network))
+
     accept: PaymentRequirements | None = None
-    for a in payment_required.accepts:
-        if a.scheme == SCHEME_BATCH_SETTLEMENT:
-            accept = a
+    for candidate in payment_required.accepts:
+        if candidate.scheme != SCHEME_BATCH_SETTLEMENT:
+            continue
+        if accepted is None:
+            accept = candidate
+            break
+        if candidate.network != accepted.network:
+            continue
+        try:
+            candidate_channel_id = compute_channel_id(
+                build_channel_config(deps, candidate), str(candidate.network)
+            )
+        except Exception:
+            continue
+        if candidate_channel_id == channel_id:
+            accept = candidate
             break
     if accept is None:
         return False
@@ -62,6 +85,16 @@ def process_corrective_payment_required(
     )
 
     if not has_sig:
+        # Older servers only enriched the first option on the network. A
+        # misplaced snapshot isn't evidence that this channel has no
+        # outstanding voucher, so keep the cached charge instead of resetting.
+        if channel_state is None and channel_id is not None:
+            for other in payment_required.accepts:
+                if other.scheme != SCHEME_BATCH_SETTLEMENT or other.network != accept.network:
+                    continue
+                other_state = (other.extra or {}).get("channelState")
+                if isinstance(other_state, dict) and other_state.get("channelId") == channel_id:
+                    return False
         return recover_from_onchain_state(deps, accept)
 
     assert channel_state is not None and voucher_state is not None
