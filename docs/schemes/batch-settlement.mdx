@@ -113,6 +113,8 @@ Register the scheme with a resource server, protect routes with `scheme: "batch-
   </Tab>
   <Tab title="Python">
     ```python
+    from fastapi import Response
+
     from x402 import x402ResourceServer
     from x402.http import FacilitatorConfig, HTTPFacilitatorClient
     from x402.http.middleware.fastapi import payment_middleware, set_settlement_overrides
@@ -157,12 +159,10 @@ Register the scheme with a resource server, protect routes with `scheme: "batch-
         },
     }
 
-    @app.middleware("http")
-    async def x402_payment_middleware(request, call_next):
-        return await payment_middleware(routes, server)(request, call_next)
+    app.middleware("http")(payment_middleware(routes, server))
 
     @app.get("/weather")
-    async def weather(response):
+    async def weather(response: Response):
         set_settlement_overrides(response, {"amount": "50%"})
         return {"report": {"weather": "sunny", "temperature": 70}}
     ```
