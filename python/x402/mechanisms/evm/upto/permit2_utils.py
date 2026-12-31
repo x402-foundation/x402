@@ -88,8 +88,13 @@ def verify_upto_permit2(
     requirements: PaymentRequirements,
     context: FacilitatorContext | None = None,
     simulate: bool = True,
+    simulation_amount: int | None = None,
 ) -> VerifyResponse:
     """Verify an upto Permit2 payment payload.
+
+    simulation_amount: Charge to run the allowance, balance and simulation checks with.
+        Defaults to requirements.amount. Settle passes the actual settlement amount, since
+        the payer only needs to cover what is settled. A zero charge skips these checks.
 
     Verification cascade:
     1. Scheme check (must be "upto")
@@ -276,7 +281,9 @@ def verify_upto_permit2(
             code=payer_code,
         )
         if not is_valid_sig:
-            if len(payer_code) == 0:
+            # A deployed wallet's signature is left to the onchain call, which a zero
+            # settlement never makes.
+            if simulation_amount == 0 or len(payer_code) == 0:
                 return VerifyResponse(
                     is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
                 )
@@ -290,8 +297,11 @@ def verify_upto_permit2(
         return VerifyResponse(is_valid=False, invalid_reason=asset_reason, payer=payer)
 
     # If simulation is disabled, skip allowance/balance/simulation checks (matches Go/TS).
-    if not simulate:
+    if not simulate or simulation_amount == 0:
         return VerifyResponse(is_valid=True, payer=payer)
+
+    if simulation_amount is not None:
+        requirements = requirements.model_copy(update={"amount": str(simulation_amount)})
 
     # 11. Allowance check (reuses exact's implementation which handles extension fallbacks)
     allowance_result = _verify_permit2_allowance(
@@ -543,6 +553,8 @@ def settle_upto_permit2(
     network = str(requirements.network)
     try:
         settlement_amount = int(requirements.amount)
+        if settlement_amount < 0:
+            raise ValueError("negative settlement amount")
     except (ValueError, TypeError):
         return SettleResponse(
             success=False,
@@ -571,7 +583,32 @@ def settle_upto_permit2(
     if reconciled is not None:
         return reconciled
 
-    # Re-verify with permitted.amount (the authorized max), not the settlement amount
+    try:
+        permitted_amount = int(permit2_payload.permit2_authorization.permitted.amount)
+        if permitted_amount < 0:
+            raise ValueError("negative permitted amount")
+    except (ValueError, TypeError):
+        return SettleResponse(
+            success=False,
+            error_reason=ERR_UPTO_INVALID_PAYLOAD,
+            error_message="invalid permitted amount",
+            network=network,
+            payer=payer,
+            transaction="",
+        )
+
+    # Guard: settlement amount must not exceed authorized maximum
+    if settlement_amount > permitted_amount:
+        return SettleResponse(
+            success=False,
+            error_reason=ERR_UPTO_SETTLEMENT_EXCEEDS_AMOUNT,
+            network=network,
+            payer=payer,
+            transaction="",
+        )
+
+    # Re-verify the signed terms with permitted.amount (the authorized max), but check funds
+    # and simulate with the settlement amount.
     verify_requirements = PaymentRequirements(
         scheme=requirements.scheme,
         network=requirements.network,
@@ -588,6 +625,7 @@ def settle_upto_permit2(
         verify_requirements,
         context,
         simulate=simulate_in_settle,
+        simulation_amount=settlement_amount,
     )
     if not verify_result.is_valid:
         return SettleResponse(
@@ -606,17 +644,6 @@ def settle_upto_permit2(
             network=network,
             payer=payer,
             amount="0",
-        )
-
-    # Guard: settlement amount must not exceed authorized maximum
-    permitted_amount = int(permit2_payload.permit2_authorization.permitted.amount)
-    if settlement_amount > permitted_amount:
-        return SettleResponse(
-            success=False,
-            error_reason=ERR_UPTO_SETTLEMENT_EXCEEDS_AMOUNT,
-            network=network,
-            payer=payer,
-            transaction="",
         )
 
     # Resolved once and appended to whichever settlement calldata is broadcast.

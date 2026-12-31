@@ -9,15 +9,22 @@ from unittest.mock import patch
 import pytest
 
 from x402.extensions.eip2612_gas_sponsoring import EIP2612_GAS_SPONSORING_KEY
+from x402.extensions.erc20_approval_gas_sponsoring import (
+    ERC20_APPROVAL_GAS_SPONSORING_KEY,
+    Erc20ApprovalFacilitatorExtension,
+)
+from x402.interfaces import FacilitatorContext
 from x402.mechanisms.evm import get_default_asset
 from x402.mechanisms.evm.asset_cache import reset_asset_contract_cache
 from x402.mechanisms.evm.constants import (
     ERR_ASSET_NOT_DEPLOYED_CONTRACT,
     ERR_ERC20_APPROVAL_BROADCAST_FAILED,
+    ERR_PERMIT2_ALLOWANCE_REQUIRED,
     ERR_PERMIT2_AMOUNT_MISMATCH,
     ERR_PERMIT2_DEADLINE_EXPIRED,
     ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
     ERR_PERMIT2_INSUFFICIENT_BALANCE,
+    ERR_PERMIT2_INVALID_SIGNATURE,
     ERR_PERMIT2_INVALID_SPENDER,
     ERR_PERMIT2_NOT_YET_VALID,
     ERR_PERMIT2_RECIPIENT_MISMATCH,
@@ -40,7 +47,8 @@ from x402.mechanisms.evm.types import (
     UptoPermit2Witness,
 )
 from x402.mechanisms.evm.upto import UptoEvmFacilitatorScheme, UptoEvmSchemeConfig
-from x402.schemas import PaymentPayload, PaymentRequirements, ResourceInfo
+from x402.mechanisms.evm.upto.permit2_utils import settle_upto_permit2
+from x402.schemas import PaymentPayload, PaymentRequirements, ResourceInfo, SettleResponse
 
 NETWORK = "eip155:8453"
 TOKEN_ADDRESS = get_default_asset(NETWORK)["asset"]
@@ -1298,3 +1306,190 @@ class TestUptoEip2612RecoveryByte:
         ]
         assert len(permit_writes) == 1
         assert _permit2612_v(permit_writes[0]) == expected_v
+
+
+class _ChargeLimitedSigner(_RecordingReadSigner):
+    """Signer whose settle simulation reverts when the charge exceeds the payer's funds."""
+
+    def read_contract(self, address: str, abi: list[dict], function_name: str, *args: Any) -> Any:
+        result = super().read_contract(address, abi, function_name, *args)
+        if function_name in {"settle", "settleWithPermit"}:
+            amount = args[1] if function_name == "settle" else args[2]
+            if amount > min(self._balance, self._allowance):
+                raise RuntimeError("TRANSFER_FROM_FAILED")
+        return result
+
+
+class _SimulatingExtensionSigner:
+    def __init__(self) -> None:
+        self.simulated_amounts: list[int] = []
+
+    def simulate_transactions(self, transactions: list[Any]) -> bool:
+        self.simulated_amounts.append(transactions[1].args[1])
+        return True
+
+    def send_transactions(self, transactions: list[Any]) -> list[str]:
+        return ["0x" + "11" * 32, "0x" + "ef" * 32]
+
+    def wait_for_transaction_receipt(self, tx_hash: str) -> TransactionReceipt:
+        return TransactionReceipt(status=1, block_number=1, tx_hash=tx_hash)
+
+
+class TestUptoSettleSimulationAmount:
+    """The ceiling is AMOUNT (1000); these payers hold 400 at settle time."""
+
+    def _settle(
+        self,
+        signer: MockFacilitatorSigner,
+        amount: str,
+        *,
+        payload: PaymentPayload | None = None,
+        context: FacilitatorContext | None = None,
+        simulate_in_settle: bool = True,
+        signature_valid: bool = True,
+    ) -> SettleResponse:
+        facilitator = UptoEvmFacilitatorScheme(
+            signer, config=UptoEvmSchemeConfig(simulate_in_settle=simulate_in_settle)
+        )
+        with patch(
+            "x402.mechanisms.evm.upto.permit2_utils._verify_upto_permit2_signature",
+            return_value=signature_valid,
+        ):
+            return facilitator.settle(
+                payload or make_payment_payload(), make_requirements(amount=amount), context
+            )
+
+    @pytest.mark.parametrize("funds", [{"balance": 400}, {"allowance": 400}])
+    def test_settles_a_charge_the_payer_can_cover(self, funds: dict[str, int]):
+        signer = _ChargeLimitedSigner(**funds)
+
+        result = self._settle(signer, "300")
+
+        assert result.success is True
+        assert result.amount == "300"
+        assert [args[1] for name, args in signer.read_calls if name == "settle"] == [300]
+
+    def test_settles_a_covered_charge_with_eip2612(self):
+        signer = _ChargeLimitedSigner(balance=400)
+        payload = _upto_eip2612_payload("0x" + "aa" * 64 + "1b")
+
+        result = self._settle(signer, "300", payload=payload)
+
+        assert result.success is True
+        assert [args[2] for name, args in signer.read_calls if name == "settleWithPermit"] == [300]
+
+    def test_settles_a_covered_charge_with_erc20_approval(self):
+        signer = _ChargeLimitedSigner(balance=400)
+        extension_signer = _SimulatingExtensionSigner()
+        extension = Erc20ApprovalFacilitatorExtension(signer=extension_signer)
+        payload = make_payment_payload().model_copy(
+            update={
+                "extensions": {
+                    ERC20_APPROVAL_GAS_SPONSORING_KEY: {
+                        "info": {
+                            "from": PAYER,
+                            "asset": TOKEN_ADDRESS,
+                            "spender": PERMIT2_ADDRESS,
+                            "amount": str(2**256 - 1),
+                            "signedTransaction": "0x" + "ff" * 100,
+                            "version": "1",
+                        }
+                    }
+                }
+            }
+        )
+
+        with patch(
+            "x402.extensions.erc20_approval_gas_sponsoring.validate_erc20_approval_for_payment",
+            return_value=("", ""),
+        ):
+            result = self._settle(
+                signer,
+                "300",
+                payload=payload,
+                context=FacilitatorContext({ERC20_APPROVAL_GAS_SPONSORING_KEY: extension}),
+            )
+
+        assert result.success is True
+        assert extension_signer.simulated_amounts == [300]
+
+    @pytest.mark.parametrize(
+        ("funds", "reason"),
+        [
+            ({"balance": 400}, ERR_PERMIT2_INSUFFICIENT_BALANCE),
+            ({"allowance": 400}, ERR_PERMIT2_ALLOWANCE_REQUIRED),
+        ],
+    )
+    def test_rejects_a_charge_the_payer_cannot_cover(self, funds: dict[str, int], reason: str):
+        signer = _ChargeLimitedSigner(**funds)
+
+        result = self._settle(signer, "500")
+
+        assert result.success is False
+        assert result.error_reason == reason
+        assert signer.write_calls == []
+
+    def test_verify_still_requires_the_ceiling(self):
+        facilitator = UptoEvmFacilitatorScheme(_ChargeLimitedSigner(balance=400))
+        with patch(
+            "x402.mechanisms.evm.upto.permit2_utils._verify_upto_permit2_signature",
+            return_value=True,
+        ):
+            result = facilitator.verify(make_payment_payload(), make_requirements())
+
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_INSUFFICIENT_BALANCE
+
+    def test_charge_above_the_ceiling_is_rejected_before_simulation(self):
+        signer = _ChargeLimitedSigner(balance=400)
+
+        result = self._settle(signer, "2000")
+
+        assert result.success is False
+        assert result.error_reason == ERR_UPTO_SETTLEMENT_EXCEEDS_AMOUNT
+        assert signer.read_calls == []
+
+    def test_zero_charge_needs_no_funds_or_simulation(self):
+        signer = _ChargeLimitedSigner(balance=0, allowance=0)
+
+        result = self._settle(signer, "0")
+
+        assert result.success is True
+        assert result.amount == "0"
+        assert signer.read_calls == []
+        assert signer.write_calls == []
+
+    @pytest.mark.parametrize("simulate_in_settle", [False, True])
+    def test_zero_charge_rejects_an_invalid_contract_wallet_signature(
+        self, simulate_in_settle: bool
+    ):
+        signer = MockFacilitatorSigner(code=b"\x01")
+
+        result = self._settle(
+            signer, "0", simulate_in_settle=simulate_in_settle, signature_valid=False
+        )
+
+        assert result.success is False
+        assert result.error_reason == ERR_PERMIT2_INVALID_SIGNATURE
+
+    @pytest.mark.parametrize("simulate_in_settle", [False, True])
+    def test_negative_charge_is_rejected(self, simulate_in_settle: bool):
+        signer = MockFacilitatorSigner()
+
+        result = self._settle(signer, "-1", simulate_in_settle=simulate_in_settle)
+
+        assert result.success is False
+        assert result.error_reason == ERR_UPTO_INVALID_PAYLOAD
+        assert signer.write_calls == []
+
+    def test_negative_ceiling_is_rejected(self):
+        """Called directly, because the facilitator already rejects this payload."""
+        auth = make_upto_permit2_authorization(amount="-1")
+        payload = make_payment_payload(payload_dict=make_upto_payload_dict(auth))
+
+        result = settle_upto_permit2(
+            MockFacilitatorSigner(), payload, make_requirements(amount="0")
+        )
+
+        assert result.success is False
+        assert result.error_reason == ERR_UPTO_INVALID_PAYLOAD
