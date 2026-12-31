@@ -120,6 +120,7 @@ import { ExactCasperScheme as ClientExactCasperScheme } from "../../src/exact/cl
 import { ExactCasperScheme } from "../../src/exact/facilitator/scheme";
 import {
   ErrAmountMismatch,
+  ErrAuthorizationUsed,
   ErrExpired,
   ErrInvalidAsset,
   ErrInvalidPayer,
@@ -135,8 +136,11 @@ import {
   ErrPayToMismatch,
   ErrPublicKeyMismatch,
   ErrSettleFailed,
+  ErrSettlementPending,
 } from "../../src/exact/facilitator/scheme";
-import { toClientCasperSigner } from "../../src/signer";
+import { CasperTransactionExecutionError, toClientCasperSigner } from "../../src/signer";
+import { buildTransferWithAuthorizationDigest, bytesToHex } from "../../src/utils";
+import { InMemoryPendingSettlementStore } from "@x402/core/facilitator";
 import type { ExactCasperPayload, FacilitatorCasperSigner } from "../../src/types";
 
 const testAsset = "aabbccddeeff0011223344556677889900aabbccddeeff001122334455667788";
@@ -197,6 +201,45 @@ async function createValidPayload(
   const clientScheme = new ClientExactCasperScheme(clientSigner);
   const result = await clientScheme.createPaymentPayload(2, requirements);
   return result.payload as ExactCasperPayload;
+}
+
+async function createPayloadWithNonce(
+  privateKey: PrivateKey,
+  requirements: PaymentRequirements,
+  nonce: string,
+): Promise<ExactCasperPayload> {
+  const clientSigner = toClientCasperSigner(privateKey);
+  const authorization = {
+    from: clientSigner.accountAddress(),
+    to: requirements.payTo,
+    value: requirements.amount,
+    validAfter: "0",
+    validBefore: String(Math.floor(Date.now() / 1000) + requirements.maxTimeoutSeconds),
+    nonce,
+  };
+  const digest = buildTransferWithAuthorizationDigest({
+    name: requirements.extra?.name as string,
+    version: requirements.extra?.version as string,
+    network: requirements.network,
+    asset: requirements.asset,
+    authorization,
+  });
+  return {
+    signature: bytesToHex(await clientSigner.signEIP712(digest)),
+    publicKey: clientSigner.publicKey(),
+    authorization,
+  };
+}
+
+function wrapPayload(
+  payload: ExactCasperPayload,
+  requirements: PaymentRequirements,
+): PaymentPayload {
+  return {
+    x402Version: 2,
+    accepted: requirements,
+    payload: payload as unknown as Record<string, unknown>,
+  };
 }
 
 describe("ExactCasperScheme facilitator", () => {
@@ -608,6 +651,395 @@ describe("ExactCasperScheme facilitator", () => {
       errorMessage: "offline",
       transaction: "",
     });
+  });
+
+  it("returns settlement_pending on an unknown confirmation outcome and reconciles the retry", async () => {
+    const payload = await createValidPayload();
+    const store = new InMemoryPendingSettlementStore();
+    let waitCalls = 0;
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          throw new Error(`Timed out waiting for transaction ${"a".repeat(64)}`);
+        }
+      }),
+    });
+    const scheme = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrSettlementPending,
+      transaction: "a".repeat(64),
+    });
+    expect(Object.values(store.entriesSnapshot())).toEqual(["a".repeat(64)]);
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: true,
+      transaction: "a".repeat(64),
+      payer: payload.authorization.from,
+    });
+    // The retry reconciled against the broadcast hash: no second submission.
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+    expect(store.entriesSnapshot()).toEqual({});
+  });
+
+  it("keeps settlement_pending while the broadcast outcome stays unknown", async () => {
+    const payload = await createValidPayload();
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(async () => {
+        throw new Error("rpc unavailable");
+      }),
+    });
+    const scheme = new ExactCasperScheme(signer);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+      ).resolves.toMatchObject({
+        success: false,
+        errorReason: ErrSettlementPending,
+        transaction: "a".repeat(64),
+      });
+    }
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not remember a terminal execution failure as pending", async () => {
+    const payload = await createValidPayload();
+    const store = new InMemoryPendingSettlementStore();
+    const scheme = new ExactCasperScheme(
+      createMockSigner({
+        waitForTransaction: vi.fn(async () => {
+          throw new Error("transaction execution failed: User error: 37005");
+        }),
+      }),
+      { pendingSettlementStore: store },
+    );
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({ success: false, errorReason: ErrSettleFailed });
+    expect(store.entriesSnapshot()).toEqual({});
+  });
+
+  it("downgrades settlement_pending when the pending record cannot be persisted", async () => {
+    const payload = await createValidPayload();
+    const scheme = new ExactCasperScheme(
+      createMockSigner({
+        waitForTransaction: vi.fn(async () => {
+          throw new Error("Timed out waiting for transaction");
+        }),
+      }),
+      {
+        pendingSettlementStore: {
+          get: async () => undefined,
+          set: async () => {
+            throw new Error("store down");
+          },
+          delete: async () => {},
+        },
+      },
+    );
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrSettleFailed,
+      transaction: "a".repeat(64),
+    });
+  });
+
+  it("does not reconcile a different authorization reusing the same nonce", async () => {
+    const privateKey = PrivateKey.generate(KeyAlgorithm.ED25519);
+    const nonce = "c".repeat(64);
+    const requirementsA = buildRequirements();
+    const payloadA = await createPayloadWithNonce(privateKey, requirementsA, nonce);
+    const requirementsB = buildRequirements({ amount: "2000000" });
+    const payloadB = await createPayloadWithNonce(privateKey, requirementsB, nonce);
+    rpcClient.getDictionaryItemByIdentifier.mockImplementation(
+      async (
+        _stateRootHash: string | null,
+        identifier: { contractNamedKey?: { dictionaryName?: string } },
+      ) =>
+        identifier.contractNamedKey?.dictionaryName === "balances"
+          ? dictionaryU256("2000000")
+          : dictionaryBool(false),
+    );
+    const store = new InMemoryPendingSettlementStore();
+    let waitCalls = 0;
+    const signer = createMockSigner({
+      putTransaction: vi
+        .fn()
+        .mockResolvedValueOnce("a".repeat(64))
+        .mockResolvedValueOnce("b".repeat(64)),
+      waitForTransaction: vi.fn(async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          throw new Error("Timed out waiting for transaction");
+        }
+      }),
+    });
+    const scheme = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+
+    await expect(
+      scheme.settle(wrapPayload(payloadA, requirementsA), requirementsA),
+    ).resolves.toMatchObject({ success: false, errorReason: ErrSettlementPending });
+
+    // Same payer and nonce, different value, freshly signed: this must not
+    // claim transaction A's outcome; it settles (or fails) on its own.
+    await expect(
+      scheme.settle(wrapPayload(payloadB, requirementsB), requirementsB),
+    ).resolves.toMatchObject({ success: true, transaction: "b".repeat(64) });
+    expect(signer.putTransaction).toHaveBeenCalledTimes(2);
+    expect(Object.values(store.entriesSnapshot())).toEqual(["a".repeat(64)]);
+  });
+
+  it("serializes a concurrent settle during the confirmation wait", async () => {
+    const payload = await createValidPayload();
+    let releaseWait!: () => void;
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            releaseWait = resolve;
+          }),
+      ),
+    });
+    const scheme = new ExactCasperScheme(signer);
+
+    const first = scheme.settle(buildPaymentPayload(payload), buildRequirements());
+    await vi.waitFor(() => expect(signer.putTransaction).toHaveBeenCalledTimes(1));
+    const second = scheme.settle(buildPaymentPayload(payload), buildRequirements());
+    // Once the first transaction lands, preflight sees the used nonce.
+    rpcClient.getDictionaryItemByIdentifier.mockImplementation(
+      async (
+        _stateRootHash: string | null,
+        identifier: { contractNamedKey?: { dictionaryName?: string } },
+      ) =>
+        identifier.contractNamedKey?.dictionaryName === "balances"
+          ? dictionaryU256("1000000")
+          : dictionaryBool(true),
+    );
+    releaseWait();
+
+    await expect(first).resolves.toMatchObject({ success: true });
+    await expect(second).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrAuthorizationUsed,
+    });
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports in-flight pending to another instance sharing the store", async () => {
+    const payload = await createValidPayload();
+    const store = new InMemoryPendingSettlementStore();
+    let releaseWait!: () => void;
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            releaseWait = resolve;
+          }),
+      ),
+    });
+    const schemeA = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+    const schemeB = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+
+    const first = schemeA.settle(buildPaymentPayload(payload), buildRequirements());
+    await vi.waitFor(() => expect(signer.putTransaction).toHaveBeenCalledTimes(1));
+
+    await expect(
+      schemeB.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrSettlementPending,
+      transaction: "a".repeat(64),
+    });
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+
+    releaseWait();
+    await expect(first).resolves.toMatchObject({ success: true });
+    expect(store.entriesSnapshot()).toEqual({});
+  });
+
+  it("lets only one of two parallel retries claim a pending entry", async () => {
+    const payload = await createValidPayload();
+    let waitCalls = 0;
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          throw new Error("Timed out waiting for transaction");
+        }
+      }),
+    });
+    const scheme = new ExactCasperScheme(signer);
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({ success: false, errorReason: ErrSettlementPending });
+    rpcClient.getDictionaryItemByIdentifier.mockImplementation(
+      async (
+        _stateRootHash: string | null,
+        identifier: { contractNamedKey?: { dictionaryName?: string } },
+      ) =>
+        identifier.contractNamedKey?.dictionaryName === "balances"
+          ? dictionaryU256("1000000")
+          : dictionaryBool(true),
+    );
+
+    const results = await Promise.all([
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ]);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets only one of two instances sharing the store claim a pending entry", async () => {
+    const payload = await createValidPayload();
+    const store = new InMemoryPendingSettlementStore();
+    let waitCalls = 0;
+    let releaseWait!: () => void;
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          throw new Error("Timed out waiting for transaction");
+        }
+        await new Promise<void>(resolve => {
+          releaseWait = resolve;
+        });
+      }),
+    });
+    const schemeA = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+    const schemeB = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+
+    await expect(
+      schemeA.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({ success: false, errorReason: ErrSettlementPending });
+
+    // Two replicas retry at the same moment against one shared store: the
+    // atomic claim admits exactly one reconciler, the other reports
+    // pending instead of also waiting and reporting a second success.
+    const retryA = schemeA.settle(buildPaymentPayload(payload), buildRequirements());
+    const retryB = schemeB.settle(buildPaymentPayload(payload), buildRequirements());
+    await vi.waitFor(() => expect(waitCalls).toBe(2));
+    // While the winner waits, the entry carries the in-flight marker, so a
+    // further retry cannot miss it and broadcast again.
+    expect(Object.values(store.entriesSnapshot())).toEqual([`inflight:${"a".repeat(64)}`]);
+    releaseWait();
+
+    const results = await Promise.all([retryA, retryB]);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results.filter(result => !result.success)).toEqual([
+      expect.objectContaining({
+        errorReason: ErrSettlementPending,
+        transaction: "a".repeat(64),
+      }),
+    ]);
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+    expect(store.entriesSnapshot()).toEqual({});
+  });
+
+  it("downgrades settlement_pending when the retry cannot restore the pending record", async () => {
+    const payload = await createValidPayload();
+    const inner = new InMemoryPendingSettlementStore();
+    let failRestore = false;
+    const store = {
+      get: (key: string) => inner.get(key),
+      set: async (key: string, txHash: string) => {
+        if (failRestore && !txHash.startsWith("inflight:")) {
+          throw new Error("store down");
+        }
+        await inner.set(key, txHash);
+      },
+      delete: (key: string) => inner.delete(key),
+      claim: (key: string, expected: string, replacement: string) =>
+        inner.claim(key, expected, replacement),
+    };
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(async () => {
+        throw new Error("Timed out waiting for transaction");
+      }),
+    });
+    const scheme = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({ success: false, errorReason: ErrSettlementPending });
+    expect(Object.values(inner.entriesSnapshot())).toEqual(["a".repeat(64)]);
+
+    // The retry claims the entry and times out again, but restoring the
+    // bare hash fails: the record is no longer claimable, so this must
+    // not report the retryable settlement_pending shape.
+    failRestore = true;
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrSettleFailed,
+      transaction: "a".repeat(64),
+    });
+    expect(Object.values(inner.entriesSnapshot())).toEqual([`inflight:${"a".repeat(64)}`]);
+    expect(signer.putTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the pending entry when reconciliation confirms terminal failure", async () => {
+    const payload = await createValidPayload();
+    const store = new InMemoryPendingSettlementStore();
+    let waitCalls = 0;
+    const signer = createMockSigner({
+      waitForTransaction: vi.fn(async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          throw new Error("Timed out waiting for transaction");
+        }
+        throw new CasperTransactionExecutionError("User error: 37005");
+      }),
+    });
+    const scheme = new ExactCasperScheme(signer, { pendingSettlementStore: store });
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({ success: false, errorReason: ErrSettlementPending });
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrSettleFailed,
+      transaction: "a".repeat(64),
+    });
+    expect(store.entriesSnapshot()).toEqual({});
+  });
+
+  it("fails closed when the pending store cannot be read", async () => {
+    const payload = await createValidPayload();
+    const signer = createMockSigner();
+    const scheme = new ExactCasperScheme(signer, {
+      pendingSettlementStore: {
+        get: async () => {
+          throw new Error("store down");
+        },
+        set: async () => {},
+        delete: async () => {},
+      },
+    });
+
+    await expect(
+      scheme.settle(buildPaymentPayload(payload), buildRequirements()),
+    ).resolves.toMatchObject({
+      success: false,
+      errorReason: ErrSettlementPending,
+      transaction: "",
+    });
+    expect(signer.putTransaction).not.toHaveBeenCalled();
   });
 
   it("preserves package-hash recipients in settlement runtime args", async () => {
