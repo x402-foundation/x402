@@ -340,7 +340,6 @@ def create_payment_wrapper(
                     return failed
 
             try:
-                # Convert plain handler results without flattening native MCP results.
                 if not isinstance(result, CallToolResult):
                     result_text = json.dumps(result) if isinstance(result, dict) else str(result)
                     result = CallToolResult(

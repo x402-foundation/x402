@@ -782,8 +782,6 @@ _STATIC_AMOUNT_PRICES = [
 
 
 class TestStaticAmountMatch:
-    """Path 1 (static transfer) requires the transfer amount to equal the price exactly."""
-
     @pytest.mark.parametrize(("price", "invalid_reason"), _STATIC_AMOUNT_PRICES)
     def test_v2_static_path_requires_exact_amount(self, price, invalid_reason):
         payload, requirements, facilitator_address = _build_exact_fixture()

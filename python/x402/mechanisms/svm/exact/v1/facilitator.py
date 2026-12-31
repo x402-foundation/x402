@@ -331,7 +331,7 @@ class ExactSvmSchemeV1:
                 is_valid=False, invalid_reason=ERR_RECIPIENT_MISMATCH, payer=payer
             )
 
-        # V1: Verify transfer amount meets maxAmountRequired
+        # V1: Verify transfer amount equals maxAmountRequired
         required_amount = int(requirements.max_amount_required)
         if amount != required_amount:
             return VerifyResponse(is_valid=False, invalid_reason=ERR_AMOUNT_MISMATCH, payer=payer)
