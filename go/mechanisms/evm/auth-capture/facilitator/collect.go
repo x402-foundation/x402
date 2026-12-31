@@ -205,6 +205,25 @@ func checkTimes(extra authcapture.AuthCaptureExtra, requirements types.PaymentRe
 	return nil
 }
 
+// isAcceptedMaxAmount reports whether the signed amount equals the accepted amount and fits the
+// escrow's uint120 maxAmount.
+func isAcceptedMaxAmount(signedAmount, acceptedAmount string) bool {
+	signed, signedOK := evm.ParseUint256String(signedAmount)
+	accepted, acceptedOK := evm.ParseUint256String(acceptedAmount)
+	return signedOK && acceptedOK && signed.BitLen() <= 120 && signed.Cmp(accepted) == 0
+}
+
+func acceptedMaxAmountError(signedAmount, acceptedAmount, payer string) error {
+	if isAcceptedMaxAmount(signedAmount, acceptedAmount) {
+		return nil
+	}
+	signed, signedOK := evm.ParseUint256String(signedAmount)
+	if signedOK && signed.BitLen() > 120 {
+		return x402.NewVerifyError(ErrAmountMismatch, payer, "amount exceeds uint120")
+	}
+	return x402.NewVerifyError(ErrAmountMismatch, payer, fmt.Sprintf("amount mismatch: %s != %s", signedAmount, acceptedAmount))
+}
+
 // checkBindings requires the collector, token and amount to match the requirements. The amount
 // is the one the payer was offered: on a charge settle requirements.Amount carries the charge.
 func checkBindings(acceptedAmount string, requirements types.PaymentRequirements, auth *collectAuth) error {
@@ -214,8 +233,8 @@ func checkBindings(acceptedAmount string, requirements types.PaymentRequirements
 	if auth.token != "" && !strings.EqualFold(auth.token, requirements.Asset) {
 		return x402.NewVerifyError(ErrTokenMismatch, auth.payer, "permitted token mismatch")
 	}
-	if auth.amount != acceptedAmount {
-		return x402.NewVerifyError(ErrAmountMismatch, auth.payer, fmt.Sprintf("amount mismatch: %s != %s", auth.amount, acceptedAmount))
+	if err := acceptedMaxAmountError(auth.amount, acceptedAmount, auth.payer); err != nil {
+		return err
 	}
 	return nil
 }
@@ -366,6 +385,12 @@ func reconstructCollectOutcome(payload types.PaymentPayload, requirements types.
 	auth, err := parseCollectAuth(payload, rc, requirements)
 	if err != nil {
 		return nil, err
+	}
+	if err := acceptedMaxAmountError(auth.amount, payload.Accepted.Amount, auth.payer); err != nil {
+		return nil, err
+	}
+	if auth.validBefore > rc.extra.CaptureDeadline {
+		return nil, x402.NewVerifyError(ErrDeadlineOrdering, auth.payer, "authorization expires after captureDeadline")
 	}
 	op, err := resolveCollectOperation(rc, auth, true)
 	if err != nil {
@@ -551,6 +576,16 @@ func (f *AuthCaptureEvmScheme) settleCollect(
 	fctx *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
 	network := x402.Network(payload.Accepted.Network)
+	// A pending-settlement retry resumes without checkCollectPreconditions, so what the
+	// reconstructed outcome depends on is checked here, and the broadcast is kept pending.
+	var rebuildErr error
+	pendingTx, pending, _ := f.pendingStore.Get(ctx, f.pendingKey(payload, requirements))
+	if pending {
+		_, rebuildErr = reconstructCollectOutcome(payload, requirements)
+	}
+	if rebuildErr != nil {
+		return nil, x402.NewSettleError(x402.ErrSettlementPending, payloadPayer(payload.Payload), network, pendingTx, rebuildErr.Error())
+	}
 	if resp, err := f.resumePending(ctx, payload, requirements, f.resumedCollectCheck(payload, requirements)); resp != nil || err != nil {
 		return resp, err
 	}

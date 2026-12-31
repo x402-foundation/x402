@@ -2,6 +2,10 @@ package authcapture
 
 import (
 	"strings"
+
+	"github.com/ethereum/go-ethereum/common"
+
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 )
 
 // PaymentInfoStruct is the onchain PaymentInfo struct (canonical Solidity names).
@@ -81,14 +85,41 @@ type Permit2Authorization struct {
 // chargeFields are the completion fields a server adds to a collect payload for a charge.
 var chargeFields = []string{"amount", "feeBps", "feeAmount", "feeReceiver", "authorizerSignature"}
 
-func isNonEmptyString(value interface{}) bool {
+// isUint256DecimalString reports whether value is a string of digits within the uint256 range.
+func isUint256DecimalString(value interface{}) bool {
 	s, ok := value.(string)
-	return ok && s != ""
+	if !ok {
+		return false
+	}
+	_, ok = evm.ParseUint256String(s)
+	return ok
 }
 
-func isJSONNumber(value interface{}) bool {
-	_, ok := JSONNumberToUint64(value)
-	return ok
+// isUintNumber reports whether value is a JSON number that fits in a uint<bits>.
+func isUintNumber(value interface{}, bits uint) bool {
+	n, ok := JSONNumberToUint64(value)
+	return ok && n < 1<<bits
+}
+
+// isAnyCaseAddress reports whether value is a 0x-prefixed 20-byte address in any casing, for
+// fields that are checksummed before they are encoded.
+func isAnyCaseAddress(value interface{}) bool {
+	s, ok := value.(string)
+	return ok && len(s) == 42 && common.IsHexAddress(s)
+}
+
+// IsEncodableAddress reports whether value is an address ABI encoding accepts. All-lowercase
+// and all-uppercase hex carry no checksum. Mixed-case addresses must match EIP-55.
+func IsEncodableAddress(value interface{}) bool {
+	if !isAnyCaseAddress(value) {
+		return false
+	}
+	s := value.(string)
+	hexPart := s[2:]
+	if hexPart == strings.ToLower(hexPart) || hexPart == strings.ToUpper(hexPart) {
+		return true
+	}
+	return s == common.HexToAddress(s).Hex()
 }
 
 func isHexString(value interface{}) bool {
@@ -121,9 +152,12 @@ func hasChargeFields(v map[string]interface{}) bool {
 }
 
 // hasFeeField reports which fee field a payload carries: feeBps (v1.0) or feeAmount (v1.1).
+// A field is carried only when it is well-formed and the other one is absent.
 func hasFeeField(v map[string]interface{}) (hasFeeBps, hasFeeAmount bool) {
-	_, hasFeeBps = JSONNumberToUint16(v["feeBps"])
-	_, hasFeeAmount = v["feeAmount"].(string)
+	_, feeBpsPresent := v["feeBps"]
+	_, feeAmountPresent := v["feeAmount"]
+	hasFeeBps = isUintNumber(v["feeBps"], 16) && !feeAmountPresent
+	hasFeeAmount = isUint256DecimalString(v["feeAmount"]) && !feeBpsPresent
 	return hasFeeBps, hasFeeAmount
 }
 
@@ -140,10 +174,9 @@ func isOptionalString(v map[string]interface{}, key string) bool {
 // isCompleteCharge requires the amount, feeReceiver and exactly one fee field. The authorizer
 // signature is optional because a facilitator-delegated authorizer produces it at settle time.
 func isCompleteCharge(v map[string]interface{}) bool {
-	_, hasAmount := v["amount"].(string)
-	_, hasFeeReceiver := v["feeReceiver"].(string)
 	hasFeeBps, hasFeeAmount := hasFeeField(v)
-	return hasAmount && hasFeeReceiver && isOptionalString(v, "authorizerSignature") && hasFeeBps != hasFeeAmount
+	return isUint256DecimalString(v["amount"]) && isAnyCaseAddress(v["feeReceiver"]) &&
+		isOptionalString(v, "authorizerSignature") && hasFeeBps != hasFeeAmount
 }
 
 // isCollectEnvelope checks the fields shared by both collect payload shapes.
@@ -154,14 +187,14 @@ func isCollectEnvelope(v map[string]interface{}) bool {
 	if !isHexString(v["salt"]) {
 		return false
 	}
-	saltNonce := v["saltNonce"]
-	if saltNonce != nil && !isHexString(saltNonce) {
+	saltNonce, saltNoncePresent := v["saltNonce"]
+	if saltNoncePresent && !isHexString(saltNonce) {
 		return false
 	}
 	if !hasChargeFields(v) {
 		return true
 	}
-	return saltNonce != nil && isCompleteCharge(v)
+	return saltNoncePresent && isCompleteCharge(v)
 }
 
 // IsEip3009Payload reports whether value is an EIP-3009-shaped auth-capture collect payload.
@@ -172,6 +205,15 @@ func IsEip3009Payload(value interface{}) bool {
 	}
 	auth, ok := v["authorization"].(map[string]interface{})
 	if !ok || auth == nil {
+		return false
+	}
+	nonce, _ := auth["nonce"].(string)
+	if !IsEncodableAddress(auth["from"]) ||
+		!isAnyCaseAddress(auth["to"]) ||
+		!isUint256DecimalString(auth["value"]) ||
+		!isUint256DecimalString(auth["validAfter"]) ||
+		!isUint256DecimalString(auth["validBefore"]) ||
+		len(nonce) != 66 || !isHexString(nonce) {
 		return false
 	}
 	return isCollectEnvelope(v)
@@ -187,19 +229,18 @@ func IsPermit2Payload(value interface{}) bool {
 	if !ok || auth == nil {
 		return false
 	}
-	for _, key := range []string{"from", "spender", "nonce", "deadline"} {
-		if _, ok := auth[key].(string); !ok {
-			return false
-		}
+	if !IsEncodableAddress(auth["from"]) ||
+		!isAnyCaseAddress(auth["spender"]) ||
+		!isUint256DecimalString(auth["nonce"]) ||
+		!isUint256DecimalString(auth["deadline"]) {
+		return false
 	}
 	permitted, ok := auth["permitted"].(map[string]interface{})
 	if !ok || permitted == nil {
 		return false
 	}
-	for _, key := range []string{"token", "amount"} {
-		if _, ok := permitted[key].(string); !ok {
-			return false
-		}
+	if !isAnyCaseAddress(permitted["token"]) || !isUint256DecimalString(permitted["amount"]) {
+		return false
 	}
 	return isCollectEnvelope(v)
 }
@@ -209,16 +250,26 @@ func isPaymentInfoStructMap(value interface{}) bool {
 	if !ok {
 		return false
 	}
-	for _, key := range []string{"operator", "payer", "receiver", "token", "feeReceiver", "maxAmount"} {
-		if !isNonEmptyString(v[key]) {
+	for _, key := range []string{"operator", "payer", "receiver", "token", "feeReceiver"} {
+		if !IsEncodableAddress(v[key]) {
 			return false
 		}
+	}
+	maxAmount, _ := v["maxAmount"].(string)
+	amount, ok := evm.ParseUint256String(maxAmount)
+	if !ok || amount.BitLen() > 120 {
+		return false
 	}
 	if !isHexString(v["salt"]) {
 		return false
 	}
-	for _, key := range []string{"preApprovalExpiry", "authorizationExpiry", "refundExpiry", "minFeeBps", "maxFeeBps"} {
-		if !isJSONNumber(v[key]) {
+	for _, key := range []string{"preApprovalExpiry", "authorizationExpiry", "refundExpiry"} {
+		if !isUintNumber(v[key], 48) {
+			return false
+		}
+	}
+	for _, key := range []string{"minFeeBps", "maxFeeBps"} {
+		if !isUintNumber(v[key], 16) {
 			return false
 		}
 	}
@@ -250,10 +301,13 @@ func IsCapturePayload(value interface{}) bool {
 	if !isPaymentInfoStructMap(v["paymentInfo"]) || !isHexString(v["saltNonce"]) {
 		return false
 	}
-	for _, key := range []string{"amount", "feeReceiver", "expectedCapturableAmount", "expectedRefundableAmount"} {
-		if !isNonEmptyString(v[key]) {
+	for _, key := range []string{"amount", "expectedCapturableAmount", "expectedRefundableAmount"} {
+		if !isUint256DecimalString(v[key]) {
 			return false
 		}
+	}
+	if !isAnyCaseAddress(v["feeReceiver"]) {
+		return false
 	}
 	return isOptionalString(v, "authorizerSignature") &&
 		isOptionalString(v, "voidAuthorizerSignature") &&
@@ -278,10 +332,12 @@ func IsVoidPayload(value interface{}) bool {
 	if !ok || !IsLifecyclePayload(value) || v["type"] != "void" {
 		return false
 	}
+	_, hasVoidSig := v["voidAuthorizerSignature"]
 	_, hasVoidRemainder := v["voidRemainder"]
 	return isPaymentInfoStructMap(v["paymentInfo"]) &&
 		isHexString(v["saltNonce"]) &&
 		isOptionalString(v, "authorizerSignature") &&
+		!hasVoidSig &&
 		!hasVoidRemainder
 }
 
@@ -295,10 +351,11 @@ func IsRefundPayload(value interface{}) bool {
 		return false
 	}
 	for _, key := range []string{"amount", "expectedCapturableAmount", "expectedRefundableAmount"} {
-		if !isNonEmptyString(v[key]) {
+		if !isUint256DecimalString(v[key]) {
 			return false
 		}
 	}
+	_, hasVoidSig := v["voidAuthorizerSignature"]
 	_, hasVoidRemainder := v["voidRemainder"]
-	return isOptionalString(v, "authorizerSignature") && !hasVoidRemainder
+	return isOptionalString(v, "authorizerSignature") && !hasVoidSig && !hasVoidRemainder
 }

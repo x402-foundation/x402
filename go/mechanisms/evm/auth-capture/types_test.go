@@ -2,6 +2,31 @@ package authcapture
 
 import "testing"
 
+func TestIsEncodableAddress(t *testing.T) {
+	checksummed := "0x209693BC6Afc0c5328Ba36Af03c514eF312287c0"
+	wrongChecksum := []rune(checksummed)
+	wrongChecksum[len(wrongChecksum)-1] = 'C'
+
+	tests := []struct {
+		name  string
+		value interface{}
+		want  bool
+	}{
+		{name: "lowercase", value: "0x209693bc6afc0c5328ba36af03c514ef312287c0", want: true},
+		{name: "uppercase", value: "0x209693BC6AFC0C5328BA36AF03C514EF312287C0", want: true},
+		{name: "valid checksum", value: checksummed, want: true},
+		{name: "bad mixed-case checksum", value: string(wrongChecksum), want: false},
+		{name: "malformed", value: "0x1234", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := IsEncodableAddress(test.value); got != test.want {
+				t.Fatalf("IsEncodableAddress(%v) = %v, want %v", test.value, got, test.want)
+			}
+		})
+	}
+}
+
 func TestIsEip3009Payload(t *testing.T) {
 	future := "4102444800"
 	valid := map[string]interface{}{
@@ -45,6 +70,12 @@ func TestIsEip3009Payload(t *testing.T) {
 		t.Fatal("expected bound payload with saltNonce")
 	}
 
+	nullSaltNonce := copyMap(valid)
+	nullSaltNonce["saltNonce"] = nil
+	if IsEip3009Payload(nullSaltNonce) {
+		t.Fatal("expected saltNonce null to be rejected")
+	}
+
 	lifecycle := copyMap(valid)
 	lifecycle["type"] = "capture"
 	if IsEip3009Payload(lifecycle) {
@@ -72,6 +103,12 @@ func TestIsPermit2Payload(t *testing.T) {
 	delete(noSalt, "salt")
 	if IsPermit2Payload(noSalt) {
 		t.Fatal("expected missing salt to be rejected")
+	}
+
+	nullSaltNonce := copyMap(valid)
+	nullSaltNonce["saltNonce"] = nil
+	if IsPermit2Payload(nullSaltNonce) {
+		t.Fatal("expected saltNonce null to be rejected")
 	}
 
 	badFrom := copyMap(valid)
@@ -107,10 +144,10 @@ func validPermit2() map[string]interface{} {
 		"permit2Authorization": map[string]interface{}{
 			"from": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"permitted": map[string]interface{}{
-				"token":  "0xeeee",
+				"token":  "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
 				"amount": "1000000",
 			},
-			"spender":  "0xdddd",
+			"spender":  "0xdddddddddddddddddddddddddddddddddddddddd",
 			"nonce":    "12345",
 			"deadline": "4102444800",
 		},
@@ -146,7 +183,9 @@ func validCapture() map[string]interface{} {
 }
 
 func validPaymentInfoWire() map[string]interface{} {
-	wire, err := mockPaymentInfo().ToWireMap()
+	info := mockPaymentInfo()
+	info.Payer = "0x5555555555555555555555555555555555555555"
+	wire, err := info.ToWireMap()
 	if err != nil {
 		panic(err)
 	}
@@ -202,6 +241,12 @@ func TestIsVoidPayload(t *testing.T) {
 	capture["type"] = "capture"
 	if IsVoidPayload(capture) || IsVoidPayload("void") {
 		t.Fatal("expected malformed void payloads to be rejected")
+	}
+
+	withVoidSig := copyMap(valid)
+	withVoidSig["voidAuthorizerSignature"] = "0xdead"
+	if IsVoidPayload(withVoidSig) {
+		t.Fatal("expected voidAuthorizerSignature on a void payload to be rejected")
 	}
 }
 
@@ -310,6 +355,12 @@ func TestIsRefundPayload(t *testing.T) {
 	capture["type"] = "capture"
 	if IsRefundPayload(capture) || IsRefundPayload("refund") {
 		t.Fatal("expected a non-refund payload to be rejected")
+	}
+
+	withVoidSig := copyMap(valid)
+	withVoidSig["voidAuthorizerSignature"] = "0xdead"
+	if IsRefundPayload(withVoidSig) {
+		t.Fatal("expected voidAuthorizerSignature on a refund payload to be rejected")
 	}
 }
 

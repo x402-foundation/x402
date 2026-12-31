@@ -328,7 +328,12 @@ func (f *AuthCaptureEvmScheme) Settle(
 // payload_format for a malformed payload of a known shape.
 func unknownShapeReason(payload map[string]interface{}) string {
 	switch payload["type"] {
-	case nil, opCapture, opVoid, opRefund:
+	case opVoid, opRefund:
+		if _, present := payload["voidAuthorizerSignature"]; present {
+			return ErrVoidAuthorizerSignature
+		}
+		return ErrPayloadFormat
+	case nil, opCapture:
 		return ErrPayloadFormat
 	}
 	return ErrPayloadType

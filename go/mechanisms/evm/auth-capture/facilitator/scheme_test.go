@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -223,6 +224,76 @@ func TestVerifyCollect_Rejections(t *testing.T) {
 	}
 }
 
+func TestVerifyCollect_RejectsBadMixedCaseRequirementChecksums(t *testing.T) {
+	letteredFeeRecipient := "0x" + strings.Repeat("d", 40)
+	letteredReceiverAuthorizer := "0x" + strings.Repeat("e", 40)
+	tests := []struct {
+		name   string
+		mutate func(requirements *types.PaymentRequirements)
+	}{
+		{name: "payTo", mutate: func(r *types.PaymentRequirements) {
+			r.PayTo = "0x209693bC6Afc0c5328Ba36Af03c514eF312287c0"
+		}},
+		{name: "asset", mutate: func(r *types.PaymentRequirements) {
+			r.Asset = wrongMixedCaseChecksum(r.Asset)
+		}},
+		{name: "captureAuthorizer", mutate: func(r *types.PaymentRequirements) {
+			r.Extra["captureAuthorizer"] = wrongMixedCaseChecksum(facCaptureAuthorizer)
+		}},
+		{name: "feeRecipient", mutate: func(r *types.PaymentRequirements) {
+			r.Extra["feeRecipient"] = wrongMixedCaseChecksum(letteredFeeRecipient)
+		}},
+		{name: "receiverAuthorizer", mutate: func(r *types.PaymentRequirements) {
+			r.Extra["receiverAuthorizer"] = wrongMixedCaseChecksum(letteredReceiverAuthorizer)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{
+				"feeRecipient":       letteredFeeRecipient,
+				"receiverAuthorizer": letteredReceiverAuthorizer,
+			})
+			test.mutate(&requirements)
+			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+			authorizer, _ := requirements.Extra["captureAuthorizer"].(string)
+			signer := newMockFacSigner(authorizer)
+			scheme := newScheme(signer, AuthCaptureEvmSchemeConfig{})
+
+			_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+			assertVerifyReason(t, err, ErrPayloadFormat)
+
+			_, err = scheme.Settle(context.Background(), payload, requirements, nil)
+			assertSettleReason(t, err, ErrPayloadFormat)
+			assert.Empty(t, signer.writtenFunctions)
+		})
+	}
+}
+
+func TestVerifyCollect_AcceptsLowerUpperAndChecksummedReceiverAuthorizer(t *testing.T) {
+	receiver := "0x" + strings.Repeat("e", 40)
+	tests := []struct {
+		name               string
+		receiverAuthorizer string
+	}{
+		{name: "lowercase", receiverAuthorizer: receiver},
+		{name: "uppercase", receiverAuthorizer: "0x" + strings.Repeat("E", 40)},
+		{name: "checksummed", receiverAuthorizer: common.HexToAddress(receiver).Hex()},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{
+				"receiverAuthorizer": test.receiverAuthorizer,
+			})
+			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+			scheme := newScheme(newMockFacSigner(facCaptureAuthorizer), AuthCaptureEvmSchemeConfig{})
+
+			resp, err := scheme.Verify(context.Background(), payload, requirements, nil)
+			require.NoError(t, err)
+			assert.True(t, resp.IsValid)
+		})
+	}
+}
+
 func TestVerifyCollect_Permit2Rejections(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -428,4 +499,210 @@ func TestVerifyCollect_Permit2OnlyAssetWithoutTokenDomain(t *testing.T) {
 	resp, err := newScheme(newMockFacSigner(facCaptureAuthorizer), AuthCaptureEvmSchemeConfig{}).Verify(context.Background(), payload, requirements, nil)
 	require.NoError(t, err)
 	assert.True(t, resp.IsValid)
+}
+
+func TestVerifyAndSettle_RejectsMalformedPayloadFields(t *testing.T) {
+	collect := func(extra map[string]interface{}, section string, fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+			requirements := facBaseRequirements(facCaptureAuthorizer, extra)
+			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+			target := payload.Payload
+			if section != "" {
+				target = target[section].(map[string]interface{})
+			}
+			for key, value := range fields {
+				target[key] = value
+			}
+			return requirements, payload
+		}
+	}
+	eip3009 := func(fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return collect(nil, "authorization", fields)
+	}
+	permit2 := func(fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return collect(map[string]interface{}{"assetTransferMethod": "permit2"}, "permit2Authorization", fields)
+	}
+	charge := func(fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+			fx := newChargeFixture(t, nil, collectOpts{})
+			payload := fx.complete(t, chargeOpts{})
+			for key, value := range fields {
+				payload.Payload[key] = value
+			}
+			return fx.requirements, payload
+		}
+	}
+	lifecycle := func(build func(t *testing.T, fx lifecycleFixture) map[string]interface{}, section string, fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+			fx := newLifecycleFixture(t, nil)
+			wire := build(t, fx)
+			target := wire
+			if section != "" {
+				target = target[section].(map[string]interface{})
+			}
+			for key, value := range fields {
+				if value == nil {
+					delete(target, key)
+					continue
+				}
+				target[key] = value
+			}
+			return fx.requirements, fx.payload(wire)
+		}
+	}
+	buildCapture := func(t *testing.T, fx lifecycleFixture) map[string]interface{} {
+		return fx.buildCapture(t, captureOpts{})
+	}
+	buildVoid := func(t *testing.T, fx lifecycleFixture) map[string]interface{} { return fx.buildVoid(t) }
+	buildRefund := func(t *testing.T, fx lifecycleFixture) map[string]interface{} { return fx.buildRefund(t, refundOpts{}) }
+	captureInfo := func(fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return lifecycle(buildCapture, "paymentInfo", fields)
+	}
+	captureField := func(fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return lifecycle(buildCapture, "", fields)
+	}
+	refundField := func(fields map[string]interface{}) func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+		return lifecycle(buildRefund, "", fields)
+	}
+	uint120Overflow := new(big.Int).Lsh(big.NewInt(1), 120).String()
+
+	tests := []struct {
+		name  string
+		build func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload)
+	}{
+		{"authorization.from", eip3009(map[string]interface{}{"from": "0x1234"})},
+		{"authorization.from checksum", func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+			requirements, payload := eip3009(nil)(t)
+			authorization := payload.Payload["authorization"].(map[string]interface{})
+			from := common.HexToAddress(authorization["from"].(string)).Hex()
+			letter := strings.IndexFunc(from[2:], unicode.IsLetter) + 2
+			wrong := []rune(from)
+			wrong[letter] = unicode.ToUpper(wrong[letter]) + unicode.ToLower(wrong[letter]) - wrong[letter]
+			authorization["from"] = string(wrong)
+			return requirements, payload
+		}},
+		{"authorization.to", eip3009(map[string]interface{}{"to": nil})},
+		{"authorization.value", eip3009(map[string]interface{}{"value": "abc"})},
+		{"authorization.validAfter", eip3009(map[string]interface{}{"validAfter": "soon"})},
+		{"authorization.validBefore", eip3009(map[string]interface{}{"validBefore": "9999999999.5"})},
+		{"authorization.nonce", eip3009(map[string]interface{}{"nonce": "0x00"})},
+		{"permit2 from", permit2(map[string]interface{}{"from": "0x1234"})},
+		{"permitted.token", permit2(map[string]interface{}{"permitted": map[string]interface{}{"token": "0x1234", "amount": "1000000"}})},
+		{"permitted.amount", permit2(map[string]interface{}{"permitted": map[string]interface{}{"token": facAsset, "amount": "1e6"}})},
+		{"permit2 spender", permit2(map[string]interface{}{"spender": "0x1234"})},
+		{"permit2 nonce", permit2(map[string]interface{}{"nonce": "0xnope"})},
+		{"permit2 deadline", permit2(map[string]interface{}{"deadline": "9999999999.5"})},
+		{"collect salt", charge(map[string]interface{}{"salt": "0xnope"})},
+		{"collect saltNonce", charge(map[string]interface{}{"saltNonce": "0x" + strings.Repeat("22", 33)})},
+		{"collect saltNonce null", func(t *testing.T) (types.PaymentRequirements, types.PaymentPayload) {
+			requirements, payload := eip3009(nil)(t)
+			payload.Payload["saltNonce"] = nil
+			return requirements, payload
+		}},
+		{"charge amount", charge(map[string]interface{}{"amount": "abc"})},
+		{"charge feeAmount", charge(map[string]interface{}{"feeAmount": "abc"})},
+		{"charge feeReceiver", charge(map[string]interface{}{"feeReceiver": "0x1234"})},
+		{"paymentInfo.payer", captureInfo(map[string]interface{}{"payer": "0x1234"})},
+		{"paymentInfo.operator", captureInfo(map[string]interface{}{"operator": "0x1234"})},
+		{"paymentInfo.receiver", captureInfo(map[string]interface{}{"receiver": "0x1234"})},
+		{"paymentInfo.token", captureInfo(map[string]interface{}{"token": "0x1234"})},
+		{"paymentInfo.feeReceiver", captureInfo(map[string]interface{}{"feeReceiver": "0x1234"})},
+		{"paymentInfo.maxAmount", captureInfo(map[string]interface{}{"maxAmount": "abc"})},
+		{"paymentInfo.maxAmount above uint120", captureInfo(map[string]interface{}{"maxAmount": uint120Overflow})},
+		{"paymentInfo.preApprovalExpiry", captureInfo(map[string]interface{}{"preApprovalExpiry": 1.5})},
+		{"paymentInfo.preApprovalExpiry above uint48", captureInfo(map[string]interface{}{"preApprovalExpiry": float64(1 << 48)})},
+		{"paymentInfo.authorizationExpiry", captureInfo(map[string]interface{}{"authorizationExpiry": 1.5})},
+		{"paymentInfo.refundExpiry", captureInfo(map[string]interface{}{"refundExpiry": 1.5})},
+		{"paymentInfo.minFeeBps", captureInfo(map[string]interface{}{"minFeeBps": -1})},
+		{"paymentInfo.maxFeeBps", captureInfo(map[string]interface{}{"maxFeeBps": 1.5})},
+		{"paymentInfo.salt", captureInfo(map[string]interface{}{"salt": "0xnope"})},
+		{"empty paymentInfo.salt", captureInfo(map[string]interface{}{"salt": "0x"})},
+		{"missing paymentInfo", captureField(map[string]interface{}{"paymentInfo": nil})},
+		{"capture saltNonce", captureField(map[string]interface{}{"saltNonce": "0xnope"})},
+		{"void saltNonce", lifecycle(buildVoid, "", map[string]interface{}{"saltNonce": "0xnope"})},
+		{"refund saltNonce", refundField(map[string]interface{}{"saltNonce": "0xnope"})},
+		{"capture amount", captureField(map[string]interface{}{"amount": "abc"})},
+		{"capture feeAmount", captureField(map[string]interface{}{"feeAmount": "-1"})},
+		{"capture feeReceiver", captureField(map[string]interface{}{"feeReceiver": "0x1234"})},
+		{"capture expectedCapturableAmount", captureField(map[string]interface{}{"expectedCapturableAmount": "x"})},
+		{"capture expectedRefundableAmount", captureField(map[string]interface{}{"expectedRefundableAmount": "x"})},
+		{"refund amount", refundField(map[string]interface{}{"amount": "abc"})},
+		{"refund expectedCapturableAmount", refundField(map[string]interface{}{"expectedCapturableAmount": "x"})},
+		{"refund expectedRefundableAmount", refundField(map[string]interface{}{"expectedRefundableAmount": "x"})},
+	}
+	for _, test := range tests {
+		t.Run("rejects a malformed "+test.name+" on verify and settle", func(t *testing.T) {
+			requirements, payload := test.build(t)
+			signer := newMockFacSigner(facCaptureAuthorizer)
+			scheme := newScheme(signer, AuthCaptureEvmSchemeConfig{RefundFunding: true})
+
+			_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+			assertVerifyReason(t, err, ErrPayloadFormat)
+
+			_, err = scheme.Settle(context.Background(), payload, requirements, nil)
+			assertSettleReason(t, err, ErrPayloadFormat)
+			assert.Empty(t, signer.writtenFunctions)
+		})
+	}
+}
+
+func TestSettleCollect_PendingSettlementRevalidatesAcceptedAmount(t *testing.T) {
+	uint120Overflow := new(big.Int).Lsh(big.NewInt(1), 120).String()
+	uint48Overflow := new(big.Int).Lsh(big.NewInt(1), 48).String()
+	tests := []struct {
+		name          string
+		authorization map[string]interface{}
+		amount        string
+		reason        string
+	}{
+		{"a malformed accepted.amount", nil, "abc", ErrAmountMismatch},
+		{"an amount above uint120", map[string]interface{}{"value": uint120Overflow}, uint120Overflow, ErrAmountMismatch},
+		{"a validBefore above uint48", map[string]interface{}{"validBefore": uint48Overflow}, facAmount, ErrDeadlineOrdering},
+	}
+	for _, test := range tests {
+		t.Run("rejects "+test.name+" on verify and keeps a pending settlement on settle", func(t *testing.T) {
+			requirements := facBaseRequirements(facCaptureAuthorizer, nil)
+			payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+			for key, value := range test.authorization {
+				payload.Payload["authorization"].(map[string]interface{})[key] = value
+			}
+			payload.Accepted.Amount = test.amount
+			signer := newMockFacSigner(facCaptureAuthorizer)
+			scheme := newScheme(signer, AuthCaptureEvmSchemeConfig{})
+			store := x402.NewInMemoryPendingSettlementStore()
+			scheme.SetPendingSettlementStore(store)
+
+			_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+			assertVerifyReason(t, err, test.reason)
+			if test.name == "an amount above uint120" {
+				ve := &x402.VerifyError{}
+				require.ErrorAs(t, err, &ve)
+				assert.NotContains(t, ve.InvalidMessage, test.amount+" != "+test.amount)
+				assert.Contains(t, ve.InvalidMessage, "uint120")
+			}
+
+			signature := payload.Payload["signature"].(string)
+			require.NoError(t, store.Set(context.Background(), signature, signer.writeTx))
+			_, err = scheme.Settle(context.Background(), payload, requirements, nil)
+			assertSettleReason(t, err, x402.ErrSettlementPending)
+			stored, found, err := store.Get(context.Background(), signature)
+			require.NoError(t, err)
+			assert.True(t, found)
+			assert.Equal(t, signer.writeTx, stored)
+			assert.Empty(t, signer.writtenFunctions)
+		})
+	}
+}
+
+func TestVerifyAndSettle_RejectsUndecodableERC6492Signature(t *testing.T) {
+	requirements := facBaseRequirements(facCaptureAuthorizer, nil)
+	payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+	payload.Payload["signature"] = "0x1234" + strings.Repeat("6492", 16)
+	scheme := newScheme(newMockFacSigner(facCaptureAuthorizer), AuthCaptureEvmSchemeConfig{})
+
+	_, err := scheme.Verify(context.Background(), payload, requirements, nil)
+	assertVerifyReason(t, err, ErrSignature)
+
+	_, err = scheme.Settle(context.Background(), payload, requirements, nil)
+	assertSettleReason(t, err, ErrSignature)
 }
