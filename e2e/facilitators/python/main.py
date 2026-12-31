@@ -209,18 +209,19 @@ class Erc20ApprovalSigner:
                     print(
                         f"⛽ Funding payer {payer_address} with {deficit} wei for gas"
                     )
-                    fund_tx = {
-                        "to": payer_address,
-                        "value": deficit,
-                        "gas": 21000,
-                        "gasPrice": w3.eth.gas_price,
-                        "nonce": self._signer._reserve_nonce(),
-                        "chainId": w3.eth.chain_id,
-                    }
-                    signed_fund = self._signer._account.sign_transaction(fund_tx)
-                    fund_hash = w3.eth.send_raw_transaction(
-                        signed_fund.raw_transaction
-                    ).hex()
+                    with self._signer._reserved_nonce() as fund_nonce:
+                        fund_tx = {
+                            "to": payer_address,
+                            "value": deficit,
+                            "gas": 21000,
+                            "gasPrice": w3.eth.gas_price,
+                            "nonce": fund_nonce,
+                            "chainId": w3.eth.chain_id,
+                        }
+                        signed_fund = self._signer._account.sign_transaction(fund_tx)
+                        fund_hash = w3.eth.send_raw_transaction(
+                            signed_fund.raw_transaction
+                        ).hex()
                     fund_receipt = w3.eth.wait_for_transaction_receipt(fund_hash)
                     if fund_receipt["status"] != 1:
                         raise RuntimeError(f"gas_funding_failed: {fund_hash}")
@@ -420,8 +421,15 @@ async def verify(request: VerifyRequest):
         # Hooks will automatically:
         # - Track verified payment (on_after_verify)
         # - Extract and catalog discovery info (on_after_verify)
-        if requirements.network.split(":", 1)[0] in ("cardano", "cip34"):
-            # Cardano's synchronous RPC calls must not block the request loop.
+        # Offload synchronous RPC calls (Cardano Blockfrost, EVM web3.py) so concurrent
+        # requests pipeline cleanly instead of blocking uvicorn's event loop.
+        if requirements.network.split(":", 1)[0] in (
+            "cardano",
+            "cip34",
+            "eip155",
+            "base",
+            "base-sepolia",
+        ):
             response = await asyncio.to_thread(
                 lambda: asyncio.run(facilitator.verify(payload, requirements))
             )
@@ -467,8 +475,15 @@ async def settle(request: SettleRequest):
         # - Validate payment was verified (on_before_settle - will abort if not)
         # - Check verification timeout (on_before_settle)
         # - Clean up tracking (on_after_settle / on_settle_failure)
-        if requirements.network.split(":", 1)[0] in ("cardano", "cip34"):
-            # Keep the complete hook/settlement lifecycle together in the worker.
+        if requirements.network.split(":", 1)[0] in (
+            "cardano",
+            "cip34",
+            "eip155",
+            "base",
+            "base-sepolia",
+        ):
+            # Keep the complete hook/settlement lifecycle together in the worker thread so
+            # concurrent EVM settlements pipeline via FacilitatorWeb3Signer._nonce_lock.
             response = await asyncio.to_thread(
                 lambda: asyncio.run(facilitator.settle(payload, requirements))
             )

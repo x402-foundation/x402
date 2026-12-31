@@ -344,11 +344,15 @@ async function ensureSwigFunded(
 
   const swigBalance = await rpc.getTokenAccountBalance(swigAta).send();
   const swigAmount = BigInt(swigBalance.value.amount);
-  const fundTarget = E2E_EXACT_PAYMENT_BASE_UNITS * SWIG_FUND_MULTIPLIER;
+  const parsedMinPayments = Number.parseInt(process.env.SWIG_MIN_PAYMENTS ?? "1", 10);
+  const minPayments = BigInt(Number.isFinite(parsedMinPayments) && parsedMinPayments > 0 ? parsedMinPayments : 1);
+  const minRequired = E2E_EXACT_PAYMENT_BASE_UNITS * minPayments;
+  const targetMultiplier = minPayments * 2n > SWIG_FUND_MULTIPLIER ? minPayments * 2n : SWIG_FUND_MULTIPLIER;
+  const fundTarget = E2E_EXACT_PAYMENT_BASE_UNITS * targetMultiplier;
 
-  if (swigAmount >= E2E_EXACT_PAYMENT_BASE_UNITS) {
+  if (swigAmount >= minRequired) {
     console.log(
-      `✅ Swig wallet has ${swigBalance.value.uiAmountString} USDC (≥ ${E2E_EXACT_PAYMENT_BASE_UNITS} base units for one payment)`,
+      `✅ Swig wallet has ${swigBalance.value.uiAmountString} USDC (≥ ${minRequired} base units for ${minPayments} payment(s))`,
     );
     return;
   }

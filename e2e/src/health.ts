@@ -15,8 +15,9 @@ export async function waitForHealth(
   healthCheck: () => Promise<{ success: boolean }>,
   options?: WaitForHealthOptions,
 ): Promise<boolean> {
-  const maxAttempts = options?.maxAttempts ?? 10;
-  const intervalMs = options?.intervalMs ?? 2000;
+  const maxAttempts = options?.maxAttempts ?? 100;
+  const hasExplicitInterval = options?.intervalMs !== undefined;
+  const baseIntervalMs = options?.intervalMs ?? 100;
   const initialDelayMs = options?.initialDelayMs ?? 0;
   const label = options?.label ?? 'Service';
 
@@ -34,7 +35,10 @@ export async function waitForHealth(
     }
 
     if (attempt < maxAttempts) {
-      await new Promise(resolve => setTimeout(resolve, intervalMs));
+      const delayMs = hasExplicitInterval
+        ? baseIntervalMs
+        : Math.min(attempt <= 10 ? baseIntervalMs : 250, 250);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
     }
   }
 

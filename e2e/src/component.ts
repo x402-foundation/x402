@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { basename, dirname, join, relative, resolve } from 'path';
 import { enrichConfigFromMechanisms } from './mechanisms';
 
@@ -209,36 +209,67 @@ function findTypescriptPackageRoot(componentDir: string): string | null {
   return null;
 }
 
+function isExecutableFile(filePath: string): boolean {
+  try {
+    if (!statSync(filePath).isFile()) {
+      return false;
+    }
+    accessSync(filePath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve how to launch a component.
- * Prefer local run.sh when present (Next); otherwise language defaults.
+ * Prefer local run.sh when present (Next); otherwise direct/prebuilt runtimes
+ * (direct tsx bin, local .venv/bin/python, prebuilt Go binary) with fallbacks.
  */
 export function resolveRunCommand(componentDir: string): string[] {
-  const runShPath = join(componentDir, 'run.sh');
+  const absDir = resolve(componentDir);
+  const runShPath = join(absDir, 'run.sh');
   if (existsSync(runShPath)) {
     return ['bash', 'run.sh'];
   }
 
-  if (existsSync(join(componentDir, 'index.ts'))) {
-    // Nested package (Next) — already handled by run.sh typically
-    if (existsSync(join(componentDir, 'package.json'))) {
+  if (existsSync(join(absDir, 'index.ts'))) {
+    // Nested package (e.g. facilitator/typescript)
+    if (existsSync(join(absDir, 'package.json'))) {
+      const localTsx = join(absDir, 'node_modules', '.bin', 'tsx');
+      if (isExecutableFile(localTsx)) {
+        return [localTsx, 'index.ts'];
+      }
       return ['pnpm', 'exec', 'tsx', 'index.ts'];
     }
 
-    const packageRoot = findTypescriptPackageRoot(componentDir);
+    const packageRoot = findTypescriptPackageRoot(absDir);
     if (!packageRoot) {
       throw new Error(`No TypeScript package root for ${componentDir}`);
     }
 
-    const entry = relative(packageRoot, join(componentDir, 'index.ts'));
+    const rootTsx = join(packageRoot, 'node_modules', '.bin', 'tsx');
+    if (isExecutableFile(rootTsx)) {
+      return [rootTsx, join(absDir, 'index.ts')];
+    }
+
+    const entry = relative(packageRoot, join(absDir, 'index.ts'));
     return ['pnpm', '--dir', packageRoot, 'exec', 'tsx', entry];
   }
 
-  if (existsSync(join(componentDir, 'main.py'))) {
+  if (existsSync(join(absDir, 'main.py'))) {
+    const venvPython = join(absDir, '.venv', 'bin', 'python');
+    if (isExecutableFile(venvPython)) {
+      return [venvPython, 'main.py'];
+    }
     return ['uv', 'run', '--no-sync', 'python', 'main.py'];
   }
 
-  if (existsSync(join(componentDir, 'go.mod')) || existsSync(join(componentDir, 'main.go'))) {
+  if (existsSync(join(absDir, 'go.mod')) || existsSync(join(absDir, 'main.go'))) {
+    const prebuiltBin = join(absDir, basename(absDir));
+    if (isExecutableFile(prebuiltBin)) {
+      return [prebuiltBin];
+    }
     return ['go', 'run', '.'];
   }
 

@@ -44,18 +44,20 @@ export class CoverageTracker {
   private serversCovered = new Set<string>();
   private facilitatorsCovered = new Set<string>();
   private endpointsCovered = new Set<string>();
+  /** Each framework middleware exercises setSettlementOverrides at least once per version. */
+  private settlementOverridesCovered = new Set<string>();
   /** Each auth-capture catalog branch (self-sync, deferred, etc.) at least once per --min run. */
   private authCaptureBranchesCovered = new Set<string>();
 
   /**
    * Generate a coverage key for a component
    * Format: "component-name-protocolFamily-vVersion"
-   * 
+   *
    * Args:
    *   componentName: Name of the component
    *   protocolFamily: Protocol family (e.g., 'evm', 'svm')
    *   version: x402 version number
-   * 
+   *
    * Returns:
    *   Coverage key string
    */
@@ -64,14 +66,16 @@ export class CoverageTracker {
   }
 
   /**
-   * Generate a coverage key for an endpoint
-   * Format: "server-name-endpoint-path-protocolFamily-scheme-assetMethod-vVersion"
+   * Generate a coverage key for an endpoint, scoped by server SDK language
+   * (`typescript`, `go`, `python`) rather than per HTTP framework.
+   * Format: "sdk-endpoint-path-protocolFamily-scheme-assetMethod-vVersion"
    *
-   * This ensures each unique endpoint on a server is tested separately,
-   * including different EVM schemes and asset transfer methods.
+   * Frameworks within an SDK share identical mechanism implementations;
+   * per-framework middleware coverage is guaranteed separately via
+   * `serversCovered` and `settlementOverridesCovered`.
    */
   private getEndpointCoverageKey(
-    serverName: string,
+    serverLanguage: string,
     endpointPath: string,
     protocolFamily: string,
     version: number,
@@ -86,24 +90,29 @@ export class CoverageTracker {
     if (scheme === 'auth-capture' && endpointAssetTransferMethod(scenario.endpoint) === 'permit2') {
       return `global-${endpointPath}-${protocolFamily}-${method}-v${version}`;
     }
-    return `${serverName}-${endpointPath}-${protocolFamily}-${method}-v${version}`;
+    return `${serverLanguage}-${endpointPath}-${protocolFamily}-${method}-v${version}`;
+  }
+
+  private getSettlementOverrideCoverageKey(serverName: string, version: number): string {
+    return `${serverName}-settlementOverride-v${version}`;
   }
 
   /**
    * Check if a scenario provides new coverage
-   * 
+   *
    * A scenario provides new coverage if ANY of its components haven't been
    * tested with this protocol family and version combination.
-   * 
+   *
    * Args:
    *   scenario: Test scenario to evaluate
-   * 
+   *
    * Returns:
    *   true if scenario provides new coverage, false if all components already covered
    */
   isNewCoverage(scenario: TestScenario): boolean {
     const version = scenario.server.config.x402Version ?? 1;
     const protocolFamily = scenario.protocolFamily;
+    const serverLanguage = scenario.server.config.language || scenario.server.name;
 
     const clientKey = this.getCoverageKey(
       scenario.client.name,
@@ -121,7 +130,7 @@ export class CoverageTracker {
       version
     );
     const endpointKey = this.getEndpointCoverageKey(
-      scenario.server.name,
+      serverLanguage,
       endpointPathForCoverageMinimization(scenario.endpoint),
       protocolFamily,
       version,
@@ -134,6 +143,14 @@ export class CoverageTracker {
     const facilitatorNew = !this.facilitatorsCovered.has(facilitatorKey);
     const endpointNew = !this.endpointsCovered.has(endpointKey);
 
+    const hasSettlementOverride = scenario.endpoint.settlementOverride != null;
+    const settlementOverrideKey = hasSettlementOverride
+      ? this.getSettlementOverrideCoverageKey(scenario.server.name, version)
+      : undefined;
+    const settlementOverrideNew =
+      settlementOverrideKey !== undefined &&
+      !this.settlementOverridesCovered.has(settlementOverrideKey);
+
     const authCaptureBranch = endpointPaymentScheme(scenario.endpoint) === 'auth-capture'
       ? endpointAuthCaptureCoverageBranch(scenario.endpoint)
       : undefined;
@@ -142,11 +159,17 @@ export class CoverageTracker {
       authCaptureBranch !== 'other' &&
       !this.authCaptureBranchesCovered.has(authCaptureBranch);
 
-    const isNew = clientNew || serverNew || facilitatorNew || endpointNew || branchNew;
+    const isNew =
+      clientNew ||
+      serverNew ||
+      facilitatorNew ||
+      endpointNew ||
+      settlementOverrideNew ||
+      branchNew;
 
     if (isNew) {
       verboseLog(
-        `  📊 New coverage: ${clientNew ? `client(${clientKey})` : ''} ${serverNew ? `server(${serverKey})` : ''} ${facilitatorNew ? `facilitator(${facilitatorKey})` : ''} ${endpointNew ? `endpoint(${endpointKey})` : ''} ${branchNew ? `authCaptureBranch(${authCaptureBranch})` : ''}`,
+        `  📊 New coverage: ${clientNew ? `client(${clientKey})` : ''} ${serverNew ? `server(${serverKey})` : ''} ${facilitatorNew ? `facilitator(${facilitatorKey})` : ''} ${endpointNew ? `endpoint(${endpointKey})` : ''} ${settlementOverrideNew ? `settlementOverride(${settlementOverrideKey})` : ''} ${branchNew ? `authCaptureBranch(${authCaptureBranch})` : ''}`,
       );
     }
 
@@ -155,13 +178,14 @@ export class CoverageTracker {
 
   /**
    * Mark a scenario's components as covered
-   * 
+   *
    * Args:
    *   scenario: Test scenario to mark as covered
    */
   markCovered(scenario: TestScenario): void {
     const version = scenario.server.config.x402Version ?? 1;
     const protocolFamily = scenario.protocolFamily;
+    const serverLanguage = scenario.server.config.language || scenario.server.name;
 
     const clientKey = this.getCoverageKey(
       scenario.client.name,
@@ -179,7 +203,7 @@ export class CoverageTracker {
       version
     );
     const endpointKey = this.getEndpointCoverageKey(
-      scenario.server.name,
+      serverLanguage,
       endpointPathForCoverageMinimization(scenario.endpoint),
       protocolFamily,
       version,
@@ -191,6 +215,12 @@ export class CoverageTracker {
     this.facilitatorsCovered.add(facilitatorKey);
     this.endpointsCovered.add(endpointKey);
 
+    if (scenario.endpoint.settlementOverride != null) {
+      this.settlementOverridesCovered.add(
+        this.getSettlementOverrideCoverageKey(scenario.server.name, version),
+      );
+    }
+
     const authCaptureBranch = endpointPaymentScheme(scenario.endpoint) === 'auth-capture'
       ? endpointAuthCaptureCoverageBranch(scenario.endpoint)
       : undefined;
@@ -201,7 +231,7 @@ export class CoverageTracker {
 
   /**
    * Get coverage statistics
-   * 
+   *
    * Returns:
    *   Object containing coverage counts for each component type
    */
@@ -210,6 +240,7 @@ export class CoverageTracker {
     servers: number;
     facilitators: number;
     endpoints: number;
+    settlementOverrides: number;
     authCaptureBranches: number;
   } {
     return {
@@ -217,6 +248,7 @@ export class CoverageTracker {
       servers: this.serversCovered.size,
       facilitators: this.facilitatorsCovered.size,
       endpoints: this.endpointsCovered.size,
+      settlementOverrides: this.settlementOverridesCovered.size,
       authCaptureBranches: this.authCaptureBranchesCovered.size,
     };
   }
@@ -280,6 +312,9 @@ export function minimizeScenarios(scenarios: TestScenario[], seed?: number): Tes
   log(`  • Servers: ${stats.servers} unique combinations`);
   log(`  • Facilitators: ${stats.facilitators} unique combinations`);
   log(`  • Endpoints: ${stats.endpoints} unique combinations`);
+  if (stats.settlementOverrides > 0) {
+    log(`  • Settlement overrides: ${stats.settlementOverrides} unique framework combinations`);
+  }
   if (stats.authCaptureBranches > 0) {
     log(`  • Auth-capture branches: ${stats.authCaptureBranches}`);
   }
