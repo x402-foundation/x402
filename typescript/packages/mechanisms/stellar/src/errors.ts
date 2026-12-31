@@ -61,3 +61,11 @@ export class InsufficientBalanceError extends SimulationFailedError {
     this.asset = asset;
   }
 }
+
+/**
+ * Non-terminal settle error reason used when a transaction was broadcast but
+ * confirmation polling ran out of attempts before the ledger reported a final
+ * status. Returned with the broadcast hash as `SettleResponse.transaction`, so
+ * a caller can reconcile onchain instead of submitting a second payment.
+ */
+export const ErrSettlementPending = "settlement_pending";
