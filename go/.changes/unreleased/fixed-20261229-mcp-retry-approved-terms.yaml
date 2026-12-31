@@ -1,0 +1,3 @@
+kind: fixed
+body: 'When `X402MCPClient` retries after a corrective 402, it now signs with the resource and extensions of the first 402, and a payment-creation-failure fallback chooses from that 402 too. The corrective 402 was used before, so a fallback could pay a different `payTo`. `CallToolWithPayment` has no first 402, so it uses the accept and resource of its payload, and still the extensions of the corrective 402 (and its resource when the payload has none).'
+time: 2026-12-29T12:00:00Z
