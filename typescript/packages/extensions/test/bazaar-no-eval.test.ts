@@ -23,13 +23,17 @@ describe("Bazaar discovery extraction without runtime code generation", () => {
     };
 
     try {
-      vi.stubGlobal("Function", function () {
+      const blockedFunction = vi.fn(function () {
         throw new EvalError("Code generation from strings disallowed for this context");
       });
+      vi.stubGlobal("Function", blockedFunction);
       const discovered = extractDiscoveryInfo(paymentPayload, {} as unknown);
       expect(discovered).not.toBeNull();
       expect(discovered!.discoveryInfo).toEqual(declared.bazaar.info);
       expect(errorSpy).not.toHaveBeenCalled();
+
+      expect(extractDiscoveryInfo(paymentPayload, {} as unknown)).not.toBeNull();
+      expect(blockedFunction).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
       errorSpy.mockRestore();

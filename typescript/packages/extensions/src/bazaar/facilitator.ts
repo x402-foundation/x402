@@ -367,17 +367,25 @@ function hasExternalSchemaReference(node: unknown): boolean {
   return false;
 }
 
+let blockedFunction: FunctionConstructor | undefined;
+
 /**
  * Checks whether this runtime permits the dynamic code generation Ajv uses to compile schemas.
- * Not cached: Cloudflare Workers can allow it during startup and block it per request.
+ * Only a negative result is cached, keyed by the current global Function: Cloudflare Workers can
+ * allow it during startup and block it per request, but once blocked it stays blocked.
  *
  * @returns True if a Function can be constructed, false otherwise
  */
 export function supportsDynamicCodeGeneration(): boolean {
+  const currentFunction = Function;
+  if (blockedFunction === currentFunction) {
+    return false;
+  }
   try {
-    new Function("");
+    new currentFunction("");
     return true;
   } catch {
+    blockedFunction = currentFunction;
     return false;
   }
 }
@@ -388,7 +396,8 @@ export function supportsDynamicCodeGeneration(): boolean {
  * {@link validateDiscoveryExtensionSpec} run.
  *
  * @param extension - The discovery extension containing info and schema
- * @returns Validation result indicating if the info matches the schema
+ * @returns Validation result indicating if the info matches the schema, or only protocol
+ *   checks when dynamic code generation is unavailable
  *
  * @example
  * ```typescript
