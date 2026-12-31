@@ -81,6 +81,14 @@ Networks use [CAIP-2](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/cai
 - `tvm:-3` — TON Testnet
 - `tvm:-239` — TON Mainnet
 
+### Canton
+
+`all_networks.py` also settles on Canton. It relays through your participant, which pays the
+traffic. Set `CANTON_FACILITATOR_PARTY`, `CANTON_PARTICIPANT_URL`, `CANTON_USER_ID`, `CANTON_TOKEN`
+and `CANTON_SYNCHRONIZER_ID`. `CANTON_NETWORK` defaults to `canton:mainnet`. The
+[Canton mechanism guide](../../../../python/x402/mechanisms/canton/README.md)
+explains each of them.
+
 ### Cardano
 
 `all_networks.py` also supports Cardano Preprod. Install the example dependencies
@@ -95,7 +103,7 @@ network, supply its matching provider URL and project ID. See the
 [Cardano mechanism guide](../../../../python/x402/mechanisms/cardano/README.md)
 for explicit ADA prices, script payments, Masumi quotes and confirmation policy.
 
-Cardano verification and settlement run in worker threads to keep the HTTP event
+Canton and Cardano verification and settlement run in worker threads to keep the HTTP event
 loop responsive. The example's hooks execute in the same worker event loop as
 the payment operation. If a hook uses an async client, create that client within
 the worker lifecycle; do not share a client bound to the HTTP event loop.

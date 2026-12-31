@@ -168,6 +168,14 @@ advanced/
 2. **Configure network preferences** - Users may prefer specific networks
 3. **Separate keys per environment** - Don't use production keys for testing
 
+### Canton
+
+`all_networks.py` also pays on Canton, through the participant that hosts your party. Set
+`CANTON_PRIVATE_KEY` (the party's Ed25519 key in PKCS8 PEM), `CANTON_PARTY`,
+`CANTON_PARTICIPANT_URL`, `CANTON_USER_ID`, `CANTON_TOKEN`, `CANTON_SYNCHRONIZER_ID` and
+`CANTON_SCAN_URL`. The [Canton mechanism guide](../../../../python/x402/mechanisms/canton/README.md)
+explains each of them.
+
 ### Cardano
 
 `all_networks.py` also supports Cardano Preprod. Install the example dependencies

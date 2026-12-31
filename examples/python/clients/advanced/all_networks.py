@@ -4,7 +4,7 @@ Demonstrates how to create a client that supports all available networks with
 optional chain configuration via environment variables.
 
 New chain support should be added here in alphabetic order by network prefix
-(e.g., "cardano" before "eip155" before "solana" before "tvm").
+(e.g., "canton" before "cardano" before "eip155" before "solana" before "tvm").
 """
 
 import asyncio
@@ -17,6 +17,8 @@ from eth_account import Account
 from x402 import x402Client
 from x402.http import x402HTTPClient
 from x402.http.clients import x402HttpxClient
+from x402.mechanisms.canton import ExternalPartySigner, LedgerClient, ScanClient
+from x402.mechanisms.canton.exact import ExactCantonClientScheme
 from x402.mechanisms.cardano import (
     BlockfrostConfig,
     CardanoProviderConfig,
@@ -42,16 +44,17 @@ load_dotenv()
 
 
 def validate_environment() -> tuple[
-    str | None, str | None, str | None, str | None, str, str
+    str | None, str | None, str | None, str | None, str | None, str, str
 ]:
     """Validate required environment variables.
 
     Returns:
-        Tuple of (cardano_mnemonic, evm_private_key, svm_private_key, tvm_private_key, base_url, endpoint_path).
+        Tuple of (canton_private_key, cardano_mnemonic, evm_private_key, svm_private_key, tvm_private_key, base_url, endpoint_path).
 
     Raises:
         SystemExit: If required environment variables are missing.
     """
+    canton_private_key = os.getenv("CANTON_PRIVATE_KEY")
     cardano_mnemonic = os.getenv("CARDANO_MNEMONIC")
     evm_private_key = os.getenv("EVM_PRIVATE_KEY")
     svm_private_key = os.getenv("SVM_PRIVATE_KEY")
@@ -61,13 +64,14 @@ def validate_environment() -> tuple[
 
     # Validate at least one signer credential is provided
     if (
-        not cardano_mnemonic
+        not canton_private_key
+        and not cardano_mnemonic
         and not evm_private_key
         and not svm_private_key
         and not tvm_private_key
     ):
         print(
-            "❌ Configure CARDANO_MNEMONIC, EVM_PRIVATE_KEY, SVM_PRIVATE_KEY, or TVM_PRIVATE_KEY"
+            "❌ Configure CANTON_PRIVATE_KEY, CARDANO_MNEMONIC, EVM_PRIVATE_KEY, SVM_PRIVATE_KEY, or TVM_PRIVATE_KEY"
         )
         print("Please copy .env-local to .env and fill in the values.")
         sys.exit(1)
@@ -81,6 +85,7 @@ def validate_environment() -> tuple[
         sys.exit(1)
 
     return (
+        canton_private_key,
         cardano_mnemonic,
         evm_private_key,
         svm_private_key,
@@ -94,6 +99,7 @@ async def main() -> None:
     """Main entry point demonstrating httpx with x402 payments."""
     # Validate environment
     (
+        canton_private_key,
         cardano_mnemonic,
         evm_private_key,
         svm_private_key,
@@ -104,6 +110,22 @@ async def main() -> None:
 
     # Create x402 client
     client = x402Client()
+
+    # Register the Canton payment scheme if private key provided
+    if canton_private_key:
+        canton_signer = ExternalPartySigner(
+            os.environ["CANTON_PARTY"],
+            canton_private_key,
+            ledger=LedgerClient(
+                os.environ["CANTON_PARTICIPANT_URL"],
+                user_id=os.environ["CANTON_USER_ID"],
+                synchronizer_id=os.environ["CANTON_SYNCHRONIZER_ID"],
+                token=os.getenv("CANTON_TOKEN"),
+            ),
+            scan=ScanClient(os.environ["CANTON_SCAN_URL"]),
+        )
+        client.register("canton:*", ExactCantonClientScheme(canton_signer))
+        print(f"Initialized Canton party: {canton_signer.party}")
 
     if cardano_mnemonic:
         network = os.getenv("CARDANO_NETWORK", "cardano:preprod")

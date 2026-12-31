@@ -4,6 +4,7 @@ FastAPI-based facilitator service that verifies and settles payments
 on-chain for the x402 protocol.
 
 Supports:
+- Canton networks through a participant's JSON Ledger API
 - Cardano networks through Blockfrost with an optional address-only mnemonic
 - EVM networks (Base Sepolia) via web3.py
 - SVM networks (Solana Devnet) via solders
@@ -42,6 +43,8 @@ from x402.extensions.erc20_approval_gas_sponsoring import (
     Erc20ApprovalFacilitatorExtension,
     WriteContractCall,
 )
+from x402.mechanisms.canton import FacilitatorLedgerSigner, LedgerClient
+from x402.mechanisms.canton.exact import ExactCantonFacilitatorScheme
 from x402.mechanisms.evm import FacilitatorWeb3Signer
 from x402.mechanisms.evm.constants import TX_STATUS_SUCCESS
 from x402.mechanisms.evm.exact import register_exact_evm_facilitator
@@ -108,11 +111,12 @@ if not any(
         os.environ.get("FACILITATOR_EVM_PRIVATE_KEY"),
         os.environ.get("FACILITATOR_SVM_PRIVATE_KEY"),
         os.environ.get("FACILITATOR_TVM_PRIVATE_KEY"),
+        os.environ.get("FACILITATOR_CANTON_PARTY"),
         os.environ.get("BLOCKFROST_PROJECT_ID"),
     ]
 ):
     print(
-        "❌ At least one of FACILITATOR_EVM_PRIVATE_KEY, FACILITATOR_SVM_PRIVATE_KEY, FACILITATOR_TVM_PRIVATE_KEY, or BLOCKFROST_PROJECT_ID is required"
+        "❌ At least one of FACILITATOR_EVM_PRIVATE_KEY, FACILITATOR_SVM_PRIVATE_KEY, FACILITATOR_TVM_PRIVATE_KEY, FACILITATOR_CANTON_PARTY, or BLOCKFROST_PROJECT_ID is required"
     )
     sys.exit(1)
 
@@ -120,6 +124,7 @@ if not any(
 EVM_NETWORK = _resolve_network_caip2("evm")
 SVM_NETWORK = _resolve_network_caip2("svm")
 TVM_NETWORK = _resolve_network_caip2("tvm")
+CANTON_NETWORK = _resolve_network_caip2("canton")
 
 # Initialize the EVM signer from private key when configured
 evm_signer = None
@@ -152,6 +157,20 @@ if os.environ.get("FACILITATOR_TVM_PRIVATE_KEY"):
     tvm_config.provider_base_url = os.environ.get("TVM_RPC_URL")
     tvm_signer = FacilitatorHighloadV3Signer({TVM_NETWORK: tvm_config})
     print(f"TVM Facilitator account: {tvm_signer.get_addresses()[0]}")
+
+# Initialize the Canton signer when its party is configured
+canton_signer = None
+if os.environ.get("FACILITATOR_CANTON_PARTY"):
+    canton_signer = FacilitatorLedgerSigner(
+        [os.environ["FACILITATOR_CANTON_PARTY"]],
+        LedgerClient(
+            os.environ["CANTON_PARTICIPANT_URL"],
+            user_id=os.environ["CANTON_USER_ID"],
+            synchronizer_id=os.environ["CANTON_SYNCHRONIZER_ID"],
+            token=os.environ["CANTON_TOKEN"],
+        ),
+    )
+    print(f"Canton Facilitator account: {canton_signer.get_addresses()[0]}")
 
 
 cardano_signer = None
@@ -357,6 +376,17 @@ if tvm_signer is not None:
         ExactTvmFacilitatorScheme(tvm_signer),
     )
 
+# Register Canton schemes (V2)
+if canton_signer is not None:
+    facilitator.register(
+        [CANTON_NETWORK],
+        ExactCantonFacilitatorScheme(
+            canton_signer,
+            [CANTON_NETWORK],
+            synchronizer_id=os.environ["CANTON_SYNCHRONIZER_ID"],
+        ),
+    )
+
 if cardano_signer is not None:
     facilitator.register(
         [CARDANO_NETWORK],
@@ -420,8 +450,8 @@ async def verify(request: VerifyRequest):
         # Hooks will automatically:
         # - Track verified payment (on_after_verify)
         # - Extract and catalog discovery info (on_after_verify)
-        if requirements.network.split(":", 1)[0] in ("cardano", "cip34"):
-            # Cardano's synchronous RPC calls must not block the request loop.
+        if requirements.network.split(":", 1)[0] in ("canton", "cardano", "cip34"):
+            # The synchronous ledger and RPC calls must not block the request loop.
             response = await asyncio.to_thread(
                 lambda: asyncio.run(facilitator.verify(payload, requirements))
             )
@@ -467,7 +497,7 @@ async def settle(request: SettleRequest):
         # - Validate payment was verified (on_before_settle - will abort if not)
         # - Check verification timeout (on_before_settle)
         # - Clean up tracking (on_after_settle / on_settle_failure)
-        if requirements.network.split(":", 1)[0] in ("cardano", "cip34"):
+        if requirements.network.split(":", 1)[0] in ("canton", "cardano", "cip34"):
             # Keep the complete hook/settlement lifecycle together in the worker.
             response = await asyncio.to_thread(
                 lambda: asyncio.run(facilitator.settle(payload, requirements))

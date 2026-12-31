@@ -302,6 +302,16 @@ def _merge_route_extra(
     return extra
 
 
+def _canton_route_extra(
+    route: CatalogRoute, env: Callable[[str], str | None]
+) -> dict[str, Any]:
+    """Name the token in `extra.instrumentId`, which Canton requires. `CC` is the Amulet."""
+    admin = env("SERVER_CANTON_INSTRUMENT_ADMIN")
+    if not admin:
+        raise ValueError(f"Route {route.path}: SERVER_CANTON_INSTRUMENT_ADMIN is required")
+    return {"instrumentId": {"admin": admin, "id": "Amulet"}}
+
+
 def _cardano_route(
     route: CatalogRoute, network: str, pay_to: str, env: Callable[[str], str | None]
 ) -> tuple[str, dict[str, Any]]:
@@ -346,6 +356,8 @@ def resolve_routes(env: Callable[[str], str | None] = os.getenv) -> list[Resolve
         extra = _merge_route_extra(
             {**(route.requirements_extra or {}), **(extra or {})}, route.payment_flow
         )
+        if route.network == "canton":
+            extra = {**(extra or {}), **_canton_route_extra(route, env)}
         if route.network == "cardano":
             pay_to, cardano_extra = _cardano_route(route, caip2, pay_to, env)
             extra = {**(extra or {}), **cardano_extra} or None

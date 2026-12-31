@@ -13,6 +13,8 @@ import httpx
 from eth_account import Account
 
 from x402 import x402Client, x402ClientSync
+from x402.mechanisms.canton import ExternalPartySigner, LedgerClient, ScanClient
+from x402.mechanisms.canton.exact import ExactCantonClientScheme
 from x402.mechanisms.evm import EthAccountSignerWithRPC
 from x402.mechanisms.evm.exact import register_exact_evm_client
 from x402.mechanisms.evm.upto import UptoEvmClientScheme
@@ -63,6 +65,7 @@ def create_e2e_client(
             ``[0]`` keeps the client on version 0 even when the facilitator
             advertises version 1.
     """
+    canton_private_key = None if svm_only else os.getenv("CLIENT_CANTON_PRIVATE_KEY")
     cardano_mnemonic = None if svm_only else os.getenv("CLIENT_CARDANO_MNEMONIC")
     evm_private_key = None if svm_only else os.getenv("CLIENT_EVM_PRIVATE_KEY")
     svm_private_key = os.getenv("CLIENT_SVM_PRIVATE_KEY")
@@ -84,12 +87,14 @@ def create_e2e_client(
         print(json.dumps({"success": False, "error": "Missing required environment variables"}))
         raise SystemExit(1)
 
-    if not evm_private_key and not svm_private_key and not tvm_private_key and not cardano_mnemonic:
+    if not any(
+        (evm_private_key, svm_private_key, tvm_private_key, canton_private_key, cardano_mnemonic)
+    ):
         print(
             json.dumps(
                 {
                     "success": False,
-                    "error": "At least one of CLIENT_EVM_PRIVATE_KEY, CLIENT_SVM_PRIVATE_KEY, CLIENT_TVM_PRIVATE_KEY, or CLIENT_CARDANO_MNEMONIC must be set",
+                    "error": "At least one of CLIENT_EVM_PRIVATE_KEY, CLIENT_SVM_PRIVATE_KEY, CLIENT_TVM_PRIVATE_KEY, CLIENT_CANTON_PRIVATE_KEY, or CLIENT_CARDANO_MNEMONIC must be set",
                 }
             )
         )
@@ -153,6 +158,20 @@ def create_e2e_client(
             network_caip2_pattern("tvm"),
             ExactTvmClientScheme(WalletV5R1MnemonicSigner(tvm_config)),
         )
+
+    if canton_private_key:
+        canton_signer = ExternalPartySigner(
+            os.environ["CLIENT_CANTON_PARTY"],
+            canton_private_key,
+            ledger=LedgerClient(
+                os.environ["CANTON_PARTICIPANT_URL"],
+                user_id=os.environ["CANTON_USER_ID"],
+                synchronizer_id=os.environ["CANTON_SYNCHRONIZER_ID"],
+                token=os.environ["CANTON_TOKEN"],
+            ),
+            scan=ScanClient(os.environ["CANTON_SCAN_URL"], token=os.getenv("CANTON_SCAN_TOKEN")),
+        )
+        client.register(network_caip2_pattern("canton"), ExactCantonClientScheme(canton_signer))
 
     if cardano_mnemonic:
         from x402.mechanisms.cardano import (

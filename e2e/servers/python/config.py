@@ -127,6 +127,7 @@ def _batch_settlement_server_scheme(pay_to: str) -> Any:
 
 def configure_resource_server(server: Any, cfg: ServerConfig) -> None:
     """Register schemes for configured catalog networks + bazaar on a resource server."""
+    from x402.mechanisms.canton.exact import ExactCantonServerScheme
     from x402.mechanisms.evm.exact import register_exact_evm_server
     from x402.mechanisms.evm.upto import UptoEvmServerScheme
     from x402.mechanisms.svm.exact import register_exact_svm_server
@@ -144,6 +145,9 @@ def configure_resource_server(server: Any, cfg: ServerConfig) -> None:
 
     if cfg.payee("tvm"):
         server.register(network_caip2_pattern("tvm"), ExactTvmServerScheme())
+
+    if cfg.payee("canton"):
+        server.register(network_caip2_pattern("canton"), ExactCantonServerScheme())
 
     if cfg.payee("cardano"):
         from x402.mechanisms.cardano import MasumiIssuerConfig, to_masumi_seller_signer

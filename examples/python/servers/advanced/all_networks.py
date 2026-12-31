@@ -4,7 +4,7 @@ Demonstrates how to create a server that supports all available networks with
 optional chain configuration via environment variables.
 
 New chain support should be added here in alphabetic order by network prefix
-(e.g., "cardano" before "eip155" before "solana" before "tvm").
+(e.g., "canton" before "cardano" before "eip155" before "solana" before "tvm").
 """
 
 import os
@@ -17,28 +17,32 @@ from pydantic import BaseModel
 from x402.http import FacilitatorConfig, HTTPFacilitatorClient, PaymentOption
 from x402.http.middleware.fastapi import PaymentMiddlewareASGI
 from x402.http.types import RouteConfig
+from x402.mechanisms.canton import CANTON_MAINNET_CAIP2
+from x402.mechanisms.canton.exact import ExactCantonServerScheme
 from x402.mechanisms.cardano.exact import ExactCardanoServerScheme
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 from x402.mechanisms.svm.exact import ExactSvmServerScheme
 from x402.mechanisms.tvm import TVM_TESTNET
 from x402.mechanisms.tvm.exact import ExactTvmServerScheme
-from x402.schemas import Network
+from x402.schemas import AssetAmount, Network
 from x402.server import x402ResourceServer
 
 load_dotenv()
 
 # Configuration - optional per network
+CANTON_ADDRESS = os.getenv("CANTON_ADDRESS")
 CARDANO_ADDRESS = os.getenv("CARDANO_ADDRESS")
 EVM_ADDRESS = os.getenv("EVM_ADDRESS")
 SVM_ADDRESS = os.getenv("SVM_ADDRESS")
 TVM_ADDRESS = os.getenv("TVM_ADDRESS")
 
 # Validate at least one address is provided
-if not CARDANO_ADDRESS and not EVM_ADDRESS and not SVM_ADDRESS and not TVM_ADDRESS:
-    print("❌ Configure CARDANO_ADDRESS, EVM_ADDRESS, SVM_ADDRESS, or TVM_ADDRESS")
+if not any((CANTON_ADDRESS, CARDANO_ADDRESS, EVM_ADDRESS, SVM_ADDRESS, TVM_ADDRESS)):
+    print("❌ Configure CANTON_ADDRESS, CARDANO_ADDRESS, EVM_ADDRESS, SVM_ADDRESS, or TVM_ADDRESS")
     sys.exit(1)
 
 # Network configuration
+CANTON_NETWORK: Network = os.getenv("CANTON_NETWORK", CANTON_MAINNET_CAIP2)
 CARDANO_NETWORK: Network = os.getenv("CARDANO_NETWORK", "cardano:preprod")
 EVM_NETWORK: Network = "eip155:84532"  # Base Sepolia
 SVM_NETWORK: Network = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"  # Solana Devnet
@@ -59,13 +63,32 @@ class WeatherResponse(BaseModel):
 # App
 app = FastAPI(
     title="All Networks Server",
-    description="x402 server supporting Cardano, EVM, SVM, and TVM networks",
+    description="x402 server supporting Canton, Cardano, EVM, SVM, and TVM networks",
     version="2.0.0",
 )
 
 
 # Build accepts array dynamically based on configured addresses
 accepts: list[PaymentOption] = []
+if CANTON_ADDRESS:
+    # Canton Coin has no dollar peg, so its price is an amount in atomic units.
+    accepts.append(
+        PaymentOption(
+            scheme="exact",
+            pay_to=CANTON_ADDRESS,
+            price=AssetAmount(
+                amount="100000000",  # 0.01 CC
+                asset="CC",
+                extra={
+                    "instrumentId": {
+                        "admin": os.environ["CANTON_INSTRUMENT_ADMIN"],
+                        "id": "Amulet",
+                    }
+                },
+            ),
+            network=CANTON_NETWORK,
+        )
+    )
 if CARDANO_ADDRESS:
     accepts.append(
         PaymentOption(
@@ -105,6 +128,8 @@ facilitator = HTTPFacilitatorClient(FacilitatorConfig(url=FACILITATOR_URL))
 server = x402ResourceServer(facilitator)
 
 # Register schemes dynamically based on configured addresses
+if CANTON_ADDRESS:
+    server.register(CANTON_NETWORK, ExactCantonServerScheme())
 if CARDANO_ADDRESS:
     server.register(CARDANO_NETWORK, ExactCardanoServerScheme())
 if EVM_ADDRESS:
@@ -140,6 +165,8 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", "4021"))
     print(f"🚀 All Networks Server listening on http://localhost:{port}")
+    if CANTON_ADDRESS:
+        print(f"   Canton: {CANTON_ADDRESS} on {CANTON_NETWORK}")
     if CARDANO_ADDRESS:
         print(f"   Cardano: {CARDANO_ADDRESS} on {CARDANO_NETWORK}")
     if EVM_ADDRESS:

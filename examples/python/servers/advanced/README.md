@@ -368,6 +368,14 @@ server.register(EVM_NETWORK, evm_scheme)
 
 **Use case:** When you want to accept payments in tokens other than USDC, or use different tokens based on conditions (e.g., DAI for large amounts, custom tokens for specific networks).
 
+### Canton
+
+`all_networks.py` also charges 0.01 Canton Coin on Canton. Set `CANTON_ADDRESS` to your party and
+`CANTON_INSTRUMENT_ADMIN` to the party that issues Canton Coin, the DSO. `CANTON_NETWORK` defaults to
+`canton:mainnet`. Your party needs a live Canton Coin `TransferPreapproval`. The
+[Canton mechanism guide](../../../../python/x402/mechanisms/canton/README.md#server)
+explains how to get both.
+
 ### Cardano
 
 `all_networks.py` also supports Cardano Preprod. Install the example dependencies
