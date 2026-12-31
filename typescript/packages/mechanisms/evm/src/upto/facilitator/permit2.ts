@@ -27,6 +27,7 @@ import {
   ErrErc20ApprovalTxFailed,
   ErrPermit2AmountMismatch,
   ErrPermit2FailedToVerifySignature,
+  ErrPermit2InvalidSignature,
   ErrUptoSettlementExceedsAmount,
   ErrUptoFacilitatorMismatch,
   ErrUptoInvalidPayload,
@@ -63,6 +64,27 @@ const uptoProxyConfig: Permit2ProxyConfig = {
   proxyAddress: x402UptoPermit2ProxyAddress,
   proxyABI: x402UptoPermit2ProxyABI,
 };
+
+/**
+ * Parses a non-negative amount string. Empty, negative, and unparsable values fail.
+ *
+ * @param value - Candidate amount
+ * @returns The parsed amount, or undefined when it cannot be settled
+ */
+function parseNonNegativeAmount(value: unknown): bigint | undefined {
+  if (typeof value !== "string" || value.trim() === "") {
+    return undefined;
+  }
+  try {
+    const amount = BigInt(value);
+    if (amount < 0n) {
+      return undefined;
+    }
+    return amount;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface VerifyUptoPermit2Options {
   simulate?: boolean;
@@ -252,7 +274,7 @@ export async function verifyUptoPermit2(
   if (signatureCheck.status === "invalid") {
     return {
       isValid: false,
-      invalidReason: "invalid_permit2_signature",
+      invalidReason: ErrPermit2InvalidSignature,
       payer,
     };
   }
@@ -262,9 +284,7 @@ export async function verifyUptoPermit2(
   }
 
   const facilitatorAddress = getAddress(permit2Payload.permit2Authorization.witness.facilitator);
-  // Per spec §Phase 3 Step 10: at verify time simulate with requirements.amount (the worst-case
-  // charge). Settle passes the actual settlement amount (≤ max) via options.simulationAmount,
-  // as §Settle-Time Verification requires.
+  // Verify simulates `requirements.amount`; settle passes the actual charge in `simulationAmount`.
   const simulationAmount = options?.simulationAmount ?? requiredAmount;
   const uptoSettleArgs = buildUptoPermit2SettleArgs(
     permit2Payload,
@@ -395,17 +415,8 @@ export async function settleUptoPermit2(
 ): Promise<SettleResponse> {
   const payer = permit2Payload.permit2Authorization.from;
   const signature = permit2Payload.signature;
-  let settlementAmount: bigint;
-  try {
-    // BigInt("") is 0n, so an empty amount would otherwise settle as a zero charge.
-    if (typeof requirements.amount !== "string" || requirements.amount.trim() === "") {
-      throw new Error("empty settlement amount");
-    }
-    settlementAmount = BigInt(requirements.amount);
-    if (settlementAmount < 0n) {
-      throw new Error("negative settlement amount");
-    }
-  } catch {
+  const settlementAmount = parseNonNegativeAmount(requirements.amount);
+  if (settlementAmount === undefined) {
     return {
       success: false,
       network: payload.accepted.network,
@@ -444,18 +455,11 @@ export async function settleUptoPermit2(
     }
   }
 
-  let permittedAmount: bigint;
-  try {
-    // settleUptoPermit2 is exported, so do not rely on validateUptoPermit2Payload having run first.
-    const permitted = permit2Payload.permit2Authorization.permitted.amount;
-    if (typeof permitted !== "string" || permitted.trim() === "") {
-      throw new Error("empty permitted amount");
-    }
-    permittedAmount = BigInt(permitted);
-    if (permittedAmount < 0n) {
-      throw new Error("negative permitted amount");
-    }
-  } catch {
+  // settleUptoPermit2 is exported, so do not rely on validateUptoPermit2Payload having run first.
+  const permittedAmount = parseNonNegativeAmount(
+    permit2Payload.permit2Authorization.permitted.amount,
+  );
+  if (permittedAmount === undefined) {
     return {
       success: false,
       network: payload.accepted.network,
@@ -476,12 +480,7 @@ export async function settleUptoPermit2(
     };
   }
 
-  // Re-verify the signature before settling. We override `requirements.amount`
-  // with the *authorized maximum* (`permitted.amount`) — NOT the actual
-  // settlement amount — because `verifyUptoPermit2` performs strict equality
-  // (`permitted.amount === requirements.amount`) to confirm the payload matches
-  // what the client signed. The simulation, however, must charge the actual
-  // settlement amount: the payer only needs to cover what is settled.
+  // Re-verify against the signed ceiling; simulation still uses the settlement amount.
   const verifyRequirements: PaymentRequirements = {
     ...requirements,
     amount: permit2Payload.permit2Authorization.permitted.amount,

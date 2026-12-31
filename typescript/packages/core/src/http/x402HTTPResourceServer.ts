@@ -1299,9 +1299,8 @@ export class x402HTTPResourceServer {
     const findMatch = (
       candidate: string,
     ): { config: RouteConfig; pattern: string; verb: string } | undefined => {
-      // A plain route whose text is the request path wins over patterns that also
-      // match it. Routes with a wildcard or parameter keep registration order, so a
-      // request can't pick one by sending its pattern text (e.g. "/reports/*").
+      // A plain route whose text is the request path wins over patterns that also match it.
+      // Wildcard and parameter routes keep registration order.
       const isExact = (route: CompiledRoute): boolean =>
         route.literalPath.toLowerCase() === candidate.toLowerCase();
       const isPlain = (route: CompiledRoute): boolean => !/\*|\[[^\]]+\]|\/:/.test(route.pattern);

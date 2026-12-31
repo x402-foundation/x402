@@ -20,8 +20,7 @@ const now = () => Math.floor(Date.now() / 1000);
 
 const CEILING = 1_000_000n;
 const METERED = 300_000n;
-// Payer can cover the metered charge but no longer the full ceiling
-// (e.g. another upto session from the same payer settled in between).
+// Payer can cover the metered charge but not the full ceiling.
 const PAYER_BALANCE = 400_000n;
 
 const permit2: UptoPermit2Payload = {
@@ -63,8 +62,7 @@ describe("upto settle-time simulation amount", () => {
     resetAssetContractCache();
     signer = {
       getAddresses: () => [FACILITATOR],
-      // eth_call of x402UptoPermit2Proxy.settle reverts when the charged amount exceeds the
-      // payer's balance, like the real token transfer inside Permit2 would.
+      // settle reverts when the charged amount exceeds the payer's balance.
       readContract: vi
         .fn()
         .mockImplementation(async (args: { functionName?: string; args?: unknown[] }) => {
@@ -96,8 +94,7 @@ describe("upto settle-time simulation amount", () => {
   });
 
   it("still rejects a metered amount the payer cannot cover", async () => {
-    // The diagnostic multicall after a failed simulation reads PERMIT2(), balanceOf(payer)
-    // and allowance(payer, PERMIT2): the allowance is ample, only the balance falls short.
+    // Allowance is ample; only the payer balance falls short.
     const readContract = signer.readContract as ReturnType<typeof vi.fn>;
     const simulate = readContract.getMockImplementation()!;
     readContract.mockImplementation(async (args: { functionName?: string; args?: unknown[] }) => {
@@ -253,8 +250,7 @@ describe("upto settle-time simulation amount", () => {
     } as never);
     vi.mocked(recoverTransactionAddress).mockResolvedValue(payer);
 
-    // Without simulateTransactions this path only runs the prerequisite checks: PERMIT2(),
-    // balanceOf(payer) and allowance(payer, PERMIT2) through one multicall.
+    // Without simulateTransactions this path only runs the prerequisite multicall.
     (signer.readContract as ReturnType<typeof vi.fn>).mockImplementation(
       async (args: { functionName?: string; args?: unknown[] }) => {
         if (args.functionName === "isValidSignature") return "0x1626ba7e";

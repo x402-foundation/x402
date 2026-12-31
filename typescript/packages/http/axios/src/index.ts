@@ -2,6 +2,7 @@ import { x402Client, x402ClientConfig, x402HTTPClient } from "@x402/core/client"
 import { MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError } from "@x402/core/http";
 import { type PaymentRequired } from "@x402/core/types";
 import {
+  isAxiosError,
   type AxiosError,
   type AxiosInstance,
   type AxiosResponse,
@@ -156,6 +157,18 @@ type PaidRequestOutcome = {
 };
 
 /**
+ * Reads a string Axios header, falling back to the lowercase name.
+ *
+ * @param headers - Axios response headers
+ * @param name - Header name to look up
+ * @returns The header value when it is a string, otherwise undefined
+ */
+function axiosHeaderValue(headers: AxiosResponse["headers"], name: string): string | undefined {
+  const value = headers[name] ?? headers[name.toLowerCase()];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
  * Checks whether a rejection is an Axios error that carries an HTTP response.
  *
  * @param error - Value thrown by `axiosInstance.request`
@@ -164,20 +177,14 @@ type PaidRequestOutcome = {
 function isAxiosErrorWithResponse(
   error: unknown,
 ): error is AxiosError & { response: AxiosResponse } {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as AxiosError).isAxiosError === true &&
-    (error as AxiosError).response !== undefined
-  );
+  return isAxiosError(error) && error.response !== undefined;
 }
 
 /**
  * Sends a paid request and returns its response even when Axios rejects it.
  *
- * Paid retries keep the caller's `validateStatus`, so HTTP errors such as 400 or 500
- * reject. The response is still needed to fire payment response hooks, so the
- * rejection is returned alongside it and rethrown by the caller afterwards.
+ * Paid retries keep the caller's `validateStatus`, so HTTP errors reject.
+ * The response is still returned so payment response hooks can run first.
  *
  * @param axiosInstance - Axios instance used to send the request
  * @param config - Request configuration carrying the payment headers
@@ -266,19 +273,12 @@ export function wrapAxiosWithPayment(
         const response = error.response;
         assertAxiosResponseBodyWithinLimit(response.data);
 
-        // Parse payment requirements from response
         let paymentRequired: PaymentRequired;
         try {
-          // Create getHeader function for case-insensitive header lookup
-          const getHeader = (name: string) => {
-            const value = response.headers[name] ?? response.headers[name.toLowerCase()];
-            return typeof value === "string" ? value : undefined;
-          };
-
-          // Try to get from headers first (v2), then from body (v1)
-          const body = response.data as PaymentRequired | undefined;
-
-          paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
+          paymentRequired = httpClient.getPaymentRequiredResponse(
+            name => axiosHeaderValue(response.headers, name),
+            response.data as PaymentRequired | undefined,
+          );
         } catch (parseError) {
           return Promise.reject(
             new Error(
@@ -300,17 +300,12 @@ export function wrapAxiosWithPayment(
             return hookResponse; // Hook succeeded
           }
           assertAxiosResponseBodyWithinLimit(hookResponse.data);
-          // The hook's retry returned another 402 whose requirements may
-          // differ from the first offer. Re-parse them so payment is created
-          // from the latest 402, not the superseded one (#3582). The body-size
-          // guard above already applies, so hookResponse.data is bounded.
+          // Re-parse a hook-retry 402 so payment uses the latest requirements.
           try {
-            const getHookHeader = (name: string) => {
-              const value = hookResponse.headers[name] ?? hookResponse.headers[name.toLowerCase()];
-              return typeof value === "string" ? value : undefined;
-            };
-            const hookBody = hookResponse.data as PaymentRequired | undefined;
-            paymentRequired = httpClient.getPaymentRequiredResponse(getHookHeader, hookBody);
+            paymentRequired = httpClient.getPaymentRequiredResponse(
+              name => axiosHeaderValue(hookResponse.headers, name),
+              hookResponse.data as PaymentRequired | undefined,
+            );
           } catch (parseError) {
             return Promise.reject(
               Object.assign(
@@ -357,13 +352,9 @@ export function wrapAxiosWithPayment(
         }
 
         // Fire payment response hooks and handle recovery
-        const getResponseHeader = (name: string) => {
-          const value = secondResponse.headers[name] ?? secondResponse.headers[name.toLowerCase()];
-          return typeof value === "string" ? value : undefined;
-        };
         const result = await httpClient.processPaymentResult(
           paymentPayload,
-          getResponseHeader,
+          name => axiosHeaderValue(secondResponse.headers, name),
           secondResponse.status,
         );
 
@@ -381,11 +372,11 @@ export function wrapAxiosWithPayment(
             assertAxiosResponseBodyWithinLimit(retryResponse.data);
           }
           // Process the final retry result without another recovery attempt.
-          const getRetryHeader = (name: string) => {
-            const value = retryResponse.headers[name] ?? retryResponse.headers[name.toLowerCase()];
-            return typeof value === "string" ? value : undefined;
-          };
-          await httpClient.processPaymentResult(freshPayload, getRetryHeader, retryResponse.status);
+          await httpClient.processPaymentResult(
+            freshPayload,
+            name => axiosHeaderValue(retryResponse.headers, name),
+            retryResponse.status,
+          );
           if (retryOutcome.error) {
             throw retryOutcome.error;
           }
