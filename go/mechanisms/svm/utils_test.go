@@ -279,6 +279,11 @@ func TestParseAmountValidatesFullFractionalPart(t *testing.T) {
 	amount, err := ParseAmount("1.1234567", 6)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1_123_456), amount)
+
+	// With zero decimals the whole fraction is truncated.
+	amount, err = ParseAmount("1.5", 0)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), amount)
 }
 
 func TestParseAmountBoundsDecimals(t *testing.T) {
