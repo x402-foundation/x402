@@ -294,6 +294,10 @@ The deposit policy controls how much the client deposits when a channel needs fu
 | `depositMultiplier` / `DepositMultiplier` | Deposits `amount x multiplier` for the advertised per-request maximum. The default is `5`; the minimum is `3`. Used as a fallback when no `minDeposit` hint is present. |
 | `depositStrategy` / `DepositStrategy` | Optional callback for caps, dynamic deposits, or opting out of automatic top-up. |
 
+#### Withdraw delay limit
+
+The `maxWithdrawDelaySeconds` option (TypeScript, EVM) caps the `withdrawDelay` a server can announce. The default is 7 days. When a deposit or top-up is needed and the server advertises a longer delay, the client rejects it before anything is signed, so an unused deposit can't stay locked for an unexpectedly long period. Vouchers against an existing balance are not affected.
+
 #### Server-announced `minDeposit` hint
 
 Servers always include `extra.minDeposit` in their 402 response. The default is `10 × amount`; servers can override it per route via `accepts.extra.minDeposit` (an atomic integer string or a money string like `"$1.00"` for default assets).

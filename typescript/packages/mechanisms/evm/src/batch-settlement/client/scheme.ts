@@ -9,7 +9,7 @@ import {
 } from "@x402/core/types";
 import { getAddress } from "viem";
 import { ClientEvmSigner } from "../../signer";
-import { BATCH_SETTLEMENT_SCHEME } from "../constants";
+import { BATCH_SETTLEMENT_SCHEME, DEFAULT_MAX_WITHDRAW_DELAY_SECONDS } from "../constants";
 import {
   BatchSettlementAssetTransferMethod,
   BatchSettlementVoucherPayload,
@@ -73,12 +73,14 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
   private readonly payerAuthorizer: `0x${string}` | undefined;
   private readonly voucherSigner: ClientEvmSigner | undefined;
   private readonly extensionRpcOptions: EvmSchemeOptions | undefined;
+  private readonly maxWithdrawDelaySeconds: number;
 
   /**
    * Constructs a batched client scheme.
    *
    * @param signer - Client EVM wallet used for signing vouchers and ERC-3009 authorizations.
    * @param optionsOrPolicy - Either a full options object or a bare deposit-policy.
+   * @throws If `maxWithdrawDelaySeconds` is not a positive integer.
    */
   constructor(
     private readonly signer: ClientEvmSigner,
@@ -92,6 +94,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
       payerAuthorizer,
       voucherSigner,
       extensionRpcOptions,
+      maxWithdrawDelaySeconds = DEFAULT_MAX_WITHDRAW_DELAY_SECONDS,
     } = resolveClientOptions(optionsOrPolicy);
     this.storage = storage;
     this.depositPolicy = depositPolicy;
@@ -100,6 +103,13 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
     this.payerAuthorizer = payerAuthorizer;
     this.voucherSigner = voucherSigner;
     this.extensionRpcOptions = extensionRpcOptions;
+    this.maxWithdrawDelaySeconds = maxWithdrawDelaySeconds;
+
+    if (!Number.isSafeInteger(maxWithdrawDelaySeconds) || maxWithdrawDelaySeconds <= 0) {
+      throw new Error(
+        `maxWithdrawDelaySeconds must be a positive integer number of seconds (got ${maxWithdrawDelaySeconds})`,
+      );
+    }
 
     if (
       payerAuthorizer !== undefined &&
@@ -124,6 +134,7 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
    * @param paymentRequirements - Server payment requirements (scheme, network, asset, amount).
    * @param context - Optional extensions and the resolved atomic spend cap.
    * @returns A {@link PaymentPayloadResult} ready to be sent as the `X-PAYMENT` header.
+   * @throws If a deposit is needed and `extra.withdrawDelay` exceeds `maxWithdrawDelaySeconds`.
    */
   async createPaymentPayload(
     x402Version: number,
@@ -151,6 +162,14 @@ export class BatchSettlementEvmScheme implements SchemeNetworkClient {
     const needsTopUp = !needsInitialDeposit && BigInt(maxClaimableAmount) > currentBalance;
 
     if (needsInitialDeposit || needsTopUp) {
+      if (config.withdrawDelay > this.maxWithdrawDelaySeconds) {
+        throw new Error(
+          `'withdrawDelay' is ${config.withdrawDelay}s, exceeding the maximum of ` +
+            `${this.maxWithdrawDelaySeconds}s; a deposit could stay locked for that long. ` +
+            `Raise maxWithdrawDelaySeconds on BatchSettlementEvmScheme to allow it.`,
+        );
+      }
+
       const minimumDepositAmount = BigInt(maxClaimableAmount) - currentBalance;
       const maxDeposit = maxDepositFromSpendCap(
         context?.maxAmountPerPayment,

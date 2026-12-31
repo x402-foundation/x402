@@ -63,6 +63,13 @@ export interface BatchSettlementEvmSchemeOptions {
   rpcUrl?: string;
   /** When set, EIP-712 vouchers are signed with this key; deposits still use the main `signer`. */
   voucherSigner?: ClientEvmSigner;
+  /**
+   * Longest `extra.withdrawDelay`, in seconds, that the client will deposit under.
+   * A longer delay is rejected before signing. Must be a positive integer.
+   *
+   * @default DEFAULT_MAX_WITHDRAW_DELAY_SECONDS (7 days)
+   */
+  maxWithdrawDelaySeconds?: number;
 }
 
 /**
@@ -77,6 +84,7 @@ export interface ResolvedClientOptions {
   payerAuthorizer?: `0x${string}`;
   voucherSigner?: ClientEvmSigner;
   extensionRpcOptions?: EvmSchemeOptions;
+  maxWithdrawDelaySeconds?: number;
 }
 
 /**
@@ -97,7 +105,8 @@ export function isBatchSettlementEvmSchemeOptions(
       "salt" in o ||
       "payerAuthorizer" in o ||
       "rpcUrl" in o ||
-      "voucherSigner" in o)
+      "voucherSigner" in o ||
+      "maxWithdrawDelaySeconds" in o)
   );
 }
 
@@ -122,6 +131,7 @@ export function resolveClientOptions(
       payerAuthorizer: second.payerAuthorizer,
       voucherSigner: second.voucherSigner,
       extensionRpcOptions: second.rpcUrl ? { rpcUrl: second.rpcUrl } : undefined,
+      maxWithdrawDelaySeconds: second.maxWithdrawDelaySeconds,
     };
   }
   return {
