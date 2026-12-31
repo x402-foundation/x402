@@ -538,9 +538,11 @@ Unsuccessful Settlement Response:
 
 Send block has been broadcast but not yet confirmed on the network. `transaction` contains the send block's hash (see **Blocks have no expiry** in **Appendix**).
 
-**Resource Server** MUST NOT deliver the resource on this response. Delivery is permitted only under _Scenario 1_ or _Scenario 2_ (i.e. after the block has reached confirmation).
+**`Resource Server`** MUST NOT deliver the resource on this response. Delivery is permitted only under _Scenario 1_ or _Scenario 2_ (i.e. after the block has reached confirmation).
 
-**Resource Server** MAY later re-settle the same `PaymentPayload` (or instruct the **Client** to re-present it). If a subsequent Settlement Response is _Scenario 2_ and the hash is still unserved, delivery proceeds under the rules of _Scenario 2_. Making the client whole (refund, retry policy, etc.) is outside the protocol.
+**`Resource Server`** MAY later re-settle the same `PaymentPayload` (or instruct the **Client** to re-present it). If a subsequent Settlement Response is _Scenario 2_ and the hash is still unserved, delivery proceeds under the rules of _Scenario 2_. Making the client whole (refund, retry policy, etc.) is outside the protocol.
+
+If the block is still unconfirmed after a bound of the **`Resource Server`**'s choosing, it SHOULD stop re-settling and answer 402 again with `settlement_pending` as `PaymentRequired.error`; the **`Client`** then re-presents the original `PaymentPayload` as described under Verification. If the block confirms later, it is a payment to `payTo` and the **`Client`** may present it under _Scenario 2_.
 
 #### Scenario 4
 
@@ -813,18 +815,18 @@ Settlement Response, which names the block in `transaction` as **Unsuccessful Se
 
 One change each from a valid payment of the Common inputs. Every block is correctly signed except V3's.
 
-| Vector | Change from a valid payment | Check that fails | `invalidReason` |
-|---|---|---|---|
-| V3 | signature: last hex character changed | 8 (Valid Block Check) | `error_invalid_block` |
-| V4 | balance = confirmed balance − amount + 1 (sends 1 raw less than the amount) | 13 (Balance Check) | `error_block_amount_mismatch` |
-| V5 | balance = confirmed balance − 2 × amount (sends twice the amount) | 13 (Balance Check) | `error_block_amount_mismatch` |
-| V6 | `link` = public key of another account; `link_as_account` agrees with `link` | 9 (payTo Check) | `error_payto_link_mismatch` |
-| V7 | `previous` = the payer's frontier before V1 (a fork of V1) | 12 (Frontier Hash Check) | `error_previous_not_frontier` |
-| V8 | `work` = `0000000000000001` | 14 (Work Difficulty Check) | `error_invalid_work` |
-| V9 | `accepted.network` = `nano:testnet` while `PaymentRequirements.network` = `nano:mainnet` | 4 (Network Mismatch Check) | `error_network_mismatch` |
-| V10 | `PaymentPayload.x402Version` = 1 | 1 (x402 Version Check) | `error_x402_version_not_supported` |
-| V11 | the payer is an account with no blocks; `previous` = 64 zeros | 11 (Account Check) | `error_account_not_found` |
-| V12 | `link_as_account` names another account while `link` is the key of `payTo` | 9 (payTo Check) | `error_payto_link_mismatch` |
+| Vector | Change from a valid payment                                                              | Check that fails           | `invalidReason`                    |
+| ------ | ---------------------------------------------------------------------------------------- | -------------------------- | ---------------------------------- |
+| V3     | signature: last hex character changed                                                    | 8 (Valid Block Check)      | `error_invalid_block`              |
+| V4     | balance = confirmed balance − amount + 1 (sends 1 raw less than the amount)              | 13 (Balance Check)         | `error_block_amount_mismatch`      |
+| V5     | balance = confirmed balance − 2 × amount (sends twice the amount)                        | 13 (Balance Check)         | `error_block_amount_mismatch`      |
+| V6     | `link` = public key of another account; `link_as_account` agrees with `link`             | 9 (payTo Check)            | `error_payto_link_mismatch`        |
+| V7     | `previous` = the payer's frontier before V1 (a fork of V1)                               | 12 (Frontier Hash Check)   | `error_previous_not_frontier`      |
+| V8     | `work` = `0000000000000001`                                                              | 14 (Work Difficulty Check) | `error_invalid_work`               |
+| V9     | `accepted.network` = `nano:testnet` while `PaymentRequirements.network` = `nano:mainnet` | 4 (Network Mismatch Check) | `error_network_mismatch`           |
+| V10    | `PaymentPayload.x402Version` = 1                                                         | 1 (x402 Version Check)     | `error_x402_version_not_supported` |
+| V11    | the payer is an account with no blocks; `previous` = 64 zeros                            | 11 (Account Check)         | `error_account_not_found`          |
+| V12    | `link_as_account` names another account while `link` is the key of `payTo`               | 9 (payTo Check)            | `error_payto_link_mismatch`        |
 
 V3, V6, V9, V10 and V12 are built on the payer's frontier after V1 (`1D60903EFD920FA78746E18F08C021EE7B8155205709DF5A4125BBDCF96D0BEB`, balance `9787318189447476890320950701`), V7 on the frontier before V1. V11 uses another account, `nano_1nwj688ksukwpae96tszqi4xkd66y59d89xp6kaq66jawjcz7oo5xkowcyyr`, which has no blocks.
 
@@ -1101,19 +1103,19 @@ Once A is confirmed (`frontier` = `confirmed_frontier` = `C1DB4769A2879E49F73114
 
 The V9 block, with `accepted.network` put back to `nano:mainnet`. Check 6 fails before any check reads the block.
 
-| Vector | `accepted.amount` | `PaymentRequirements.amount` | `invalidReason` |
-|---|---|---|---|
-| V16 | `1000000000000000000000000001` (1 raw more) | `1000000000000000000000000000` | `error_amount_mismatch` |
-| V16b | `999999999999999999999999999` (1 raw less) | `1000000000000000000000000000` | `error_amount_mismatch` |
+| Vector | `accepted.amount`                           | `PaymentRequirements.amount`   | `invalidReason`         |
+| ------ | ------------------------------------------- | ------------------------------ | ----------------------- |
+| V16    | `1000000000000000000000000001` (1 raw more) | `1000000000000000000000000000` | `error_amount_mismatch` |
+| V16b   | `999999999999999999999999999` (1 raw less)  | `1000000000000000000000000000` | `error_amount_mismatch` |
 
 ### V17: a network name outside Supported Networks (check 3)
 
 The V9 block again. `nano:dev` is not one of the Supported Networks.
 
-| Vector | `accepted.network` | `PaymentRequirements.network` | Check that fails | `invalidReason` |
-|---|---|---|---|---|
-| V17 | `nano:dev` | `nano:dev` | 3 (Network Supported Check) | `error_unsupported_network` |
-| V17c | `nano:dev` | `nano:mainnet` | 3 (Network Supported Check), which reads both fields and runs before check 4 | `error_unsupported_network` |
+| Vector | `accepted.network` | `PaymentRequirements.network` | Check that fails                                                             | `invalidReason`             |
+| ------ | ------------------ | ----------------------------- | ---------------------------------------------------------------------------- | --------------------------- |
+| V17    | `nano:dev`         | `nano:dev`                    | 3 (Network Supported Check)                                                  | `error_unsupported_network` |
+| V17c   | `nano:dev`         | `nano:mainnet`                | 3 (Network Supported Check), which reads both fields and runs before check 4 | `error_unsupported_network` |
 
 ### V18: the confirmed balance is below the amount (check 13)
 
