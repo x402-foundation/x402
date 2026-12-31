@@ -565,6 +565,7 @@ export type SmartWalletVerifyResult = VerifyResponse & {
  * @param transfer - Matched transfer
  * @param network - CAIP-2 network identifier
  * @returns The source account's owner, or the transfer authority when the account cannot be read
+ *   or is not a token account of the transfer's program and mint
  */
 async function resolveTransferPayer(
   signer: FacilitatorSvmSigner,
@@ -577,10 +578,11 @@ async function resolveTransferPayer(
       commitment: "confirmed",
       encoding: "base64",
     });
-    if (!account) return transfer.authority;
+    if (!account || account.owner !== transfer.programId) return transfer.authority;
     const encoded = Array.isArray(account.data) ? account.data[0] : account.data;
     const data = new Uint8Array(Buffer.from(encoded, "base64"));
-    return decodeTokenAccount(data)?.owner ?? transfer.authority;
+    const tokenAccount = decodeTokenAccount(data);
+    return tokenAccount?.mint === transfer.mint ? tokenAccount.owner : transfer.authority;
   } catch {
     // The payer is informational; a failed read must not reject a valid payment.
     return transfer.authority;

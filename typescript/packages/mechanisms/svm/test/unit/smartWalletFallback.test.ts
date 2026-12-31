@@ -657,9 +657,14 @@ describe("ExactSvmScheme smart wallet fallback path", () => {
   });
 
   it.each([
-    { name: "the source token account's owner", readable: true },
-    { name: "the transfer authority when the source account cannot be read", readable: false },
-  ])("settles a delegated transfer with payer set to $name", async ({ readable }) => {
+    { account: "readable", payer: "owner" },
+    { account: "unsupported", payer: "authority" },
+    { account: "unavailable", payer: "authority" },
+    { account: "missing", payer: "authority" },
+    { account: "too short", payer: "authority" },
+    { account: "wrong program", payer: "authority" },
+    { account: "wrong mint", payer: "authority" },
+  ])("settles a delegated transfer ($account source): $payer", async ({ account, payer }) => {
     const { ExactSvmScheme } = await import("../../src/exact/facilitator/scheme");
 
     const [feePayer, walletProgram, payTo, spender, owner, delegate, source] = await Promise.all(
@@ -684,8 +689,19 @@ describe("ExactSvmScheme smart wallet fallback path", () => {
     const innerInstructions = [{ index: 0, instructions: [transfer] }];
 
     const sourceAccount = new Uint8Array(TOKEN_ACCOUNT_LEN);
-    sourceAccount.set(getAddressEncoder().encode(USDC_DEVNET_ADDRESS as Address), 0);
+    const sourceMint = account === "wrong mint" ? spender.address : USDC_DEVNET_ADDRESS;
+    sourceAccount.set(getAddressEncoder().encode(sourceMint as Address), 0);
     sourceAccount.set(getAddressEncoder().encode(owner.address), 32);
+    const sourceData = account === "too short" ? sourceAccount.subarray(1) : sourceAccount;
+    const getAccountInfo = vi.fn().mockImplementation(async (address: string) => {
+      if (account === "unavailable") throw new Error("RPC unavailable");
+      if (account === "missing" || address !== source.address) return null;
+      return {
+        data: [Buffer.from(sourceData).toString("base64"), "base64"],
+        owner: account === "wrong program" ? walletProgram.address : TOKEN_PROGRAM,
+        lamports: 2039280n,
+      };
+    });
 
     const mockSigner = {
       getAddresses: vi.fn().mockReturnValue([feePayer.address]),
@@ -697,16 +713,7 @@ describe("ExactSvmScheme smart wallet fallback path", () => {
       getTokenAccountBalance: vi.fn().mockResolvedValue(0n),
       fetchAddressLookupTables: vi.fn().mockResolvedValue({}),
       simulateTransactionWithInnerInstructions: vi.fn().mockResolvedValue({ innerInstructions }),
-      getAccountInfo: vi.fn().mockImplementation(async (address: string) => {
-        if (!readable) throw new Error("RPC unavailable");
-        return address === source.address
-          ? {
-              data: [Buffer.from(sourceAccount).toString("base64"), "base64"],
-              owner: TOKEN_PROGRAM,
-              lamports: 2039280n,
-            }
-          : null;
-      }),
+      getAccountInfo: account === "unsupported" ? undefined : getAccountInfo,
     };
 
     const scheme = new ExactSvmScheme(mockSigner as never, undefined, {
@@ -733,7 +740,7 @@ describe("ExactSvmScheme smart wallet fallback path", () => {
     );
 
     expect(result.success).toBe(true);
-    expect(result.payer).toBe(readable ? owner.address : delegate.address);
+    expect(result.payer).toBe(payer === "owner" ? owner.address : delegate.address);
   });
 
   it("verify rejects smart wallet transaction when required memo is missing", async () => {
