@@ -47,7 +47,7 @@ func main() {
 		Routes:                 routes,
 		Facilitators:           e2eserver.NewFacilitatorClients(cfg),
 		Schemes:                schemes,
-		SyncFacilitatorOnStart: true,
+		SyncFacilitatorOnStart: ginmw.BoolPtr(true),
 		Timeout:                30 * time.Second,
 		ErrorHandler: func(c *ginfw.Context, err error) {
 			fmt.Printf("❌ [E2E SERVER ERROR] Payment error occurred\n")

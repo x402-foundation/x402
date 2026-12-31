@@ -1,0 +1,3 @@
+kind: fixed
+body: 'Go HTTP server middleware honours `SyncFacilitatorOnStart: false`. The field is now a `*bool`, so an explicitly-false value is no longer indistinguishable from unset; when false, no `/supported` request is made during construction even with a facilitator configured, and the server still verifies on the first request. The echo, gin and nethttp adapters each export `BoolPtr` so callers do not hand-roll one.'
+time: 2026-12-09T22:45:00Z
