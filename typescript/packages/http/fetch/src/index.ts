@@ -3,6 +3,39 @@ import { MAX_CONTROL_PLANE_RESPONSE_BYTES, readLimitedText } from "@x402/core/ht
 import { type PaymentRequired } from "@x402/core/types";
 
 /**
+ * Parses payment requirements from a 402 body and headers.
+ *
+ * @param httpClient - Client that decodes the payment-required payload
+ * @param response - Fetch response whose headers may carry the v2 payload
+ * @param responseText - Already-read response body
+ * @returns Decoded payment requirements
+ */
+function parsePaymentRequiredResponse(
+  httpClient: x402HTTPClient,
+  response: Response,
+  responseText: string,
+): PaymentRequired {
+  try {
+    let body: PaymentRequired | undefined;
+    try {
+      if (responseText) {
+        body = JSON.parse(responseText) as PaymentRequired;
+      }
+    } catch {
+      // Ignore JSON parse errors - might be header-only response
+    }
+    return httpClient.getPaymentRequiredResponse(name => response.headers.get(name), body);
+  } catch (error) {
+    throw Object.assign(
+      new Error(
+        `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
+      ),
+      { cause: error },
+    );
+  }
+}
+
+/**
  * Caps a 402 that will be returned to the caller. Paid resource payloads are left
  * untouched. The body is re-materialized so callers can still read it.
  *
@@ -75,32 +108,7 @@ export function wrapFetchWithPayment(
     }
 
     const responseText = await readLimitedText(response, MAX_CONTROL_PLANE_RESPONSE_BYTES);
-
-    // Parse payment requirements from response
-    let paymentRequired: PaymentRequired;
-    try {
-      // Create getHeader function for case-insensitive header lookup
-      const getHeader = (name: string) => response.headers.get(name);
-
-      // Try to get from headers first (v2), then from body (v1)
-      let body: PaymentRequired | undefined;
-      try {
-        if (responseText) {
-          body = JSON.parse(responseText) as PaymentRequired;
-        }
-      } catch {
-        // Ignore JSON parse errors - might be header-only response
-      }
-
-      paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
-    } catch (error) {
-      throw Object.assign(
-        new Error(
-          `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
-        ),
-        { cause: error },
-      );
-    }
+    let paymentRequired = parsePaymentRequiredResponse(httpClient, response, responseText);
 
     // Run payment required hooks
     const requestUrl = response.url || request.url;
@@ -122,25 +130,7 @@ export function wrapFetchWithPayment(
       // parse handling below so an oversized body still surfaces as
       // ResponseBodyTooLargeError instead of being wrapped.
       const hookText = await readLimitedText(hookResponse, MAX_CONTROL_PLANE_RESPONSE_BYTES);
-      try {
-        const getHookHeader = (name: string) => hookResponse.headers.get(name);
-        let hookBody: PaymentRequired | undefined;
-        try {
-          if (hookText) {
-            hookBody = JSON.parse(hookText) as PaymentRequired;
-          }
-        } catch {
-          // Ignore JSON parse errors - might be header-only response
-        }
-        paymentRequired = httpClient.getPaymentRequiredResponse(getHookHeader, hookBody);
-      } catch (error) {
-        throw Object.assign(
-          new Error(
-            `Failed to parse payment requirements: ${error instanceof Error ? error.message : "Unknown error"}`,
-          ),
-          { cause: error },
-        );
-      }
+      paymentRequired = parsePaymentRequiredResponse(httpClient, hookResponse, hookText);
     }
 
     // Check if this is already a retry to prevent infinite loops

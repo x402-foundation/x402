@@ -17,7 +17,12 @@ import type {
 import type { FacilitatorClient, VerifiedPaymentCanceledContext } from "@x402/core/server";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import { getAddress, isAddressEqual, zeroAddress } from "viem";
-import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
+import {
+  defaultAssetExtra,
+  findDefaultAsset,
+  getDefaultAsset,
+  toAtomicAmount,
+} from "../../defaultAssets";
 import type { AssetTransferMethod } from "../../types";
 import { AUTH_CAPTURE_SCHEME } from "../constants";
 import { canonicalAuthCaptureEscrow } from "../extra";
@@ -490,19 +495,10 @@ export class AuthCaptureEvmScheme implements SchemeNetworkServer {
   private defaultMoneyConversion(amount: string, network: Network, symbol?: string): AssetAmount {
     const assetInfo = getDefaultAsset(network, symbol);
     const tokenAmount = convertToTokenAmount(amount, assetInfo.decimals);
-    const includeEip712Domain = !assetInfo.assetTransferMethod || assetInfo.supportsEip2612;
     return {
       asset: assetInfo.asset,
       amount: tokenAmount,
-      extra: {
-        ...(includeEip712Domain && {
-          name: assetInfo.name,
-          version: assetInfo.version,
-        }),
-        ...(assetInfo.assetTransferMethod && {
-          assetTransferMethod: assetInfo.assetTransferMethod,
-        }),
-      },
+      extra: defaultAssetExtra(assetInfo),
     };
   }
 }
