@@ -909,6 +909,11 @@ class TestOriginBinding:
                 "xn--bcher-kva.example",
                 "https://bücher.example/resource",
             ),
+            (
+                "https://ΟΣ-test.example/resource",
+                "xn---test-qce2a.example",
+                "https://ΟΣ-test.example/resource",
+            ),
         ],
     )
     def test_assert_siwx_challenge_bound_to_origin_canonicalizes_hosts(
@@ -953,6 +958,9 @@ class TestOriginBinding:
     @pytest.mark.parametrize(
         "domain",
         [
+            "@api.example",
+            "api.example?",
+            "api.example#",
             "api.example.com/evil",
             "user@api.example.com",
             "api.example.com?x=1",

@@ -16,6 +16,7 @@ from x402.extensions.sign_in_with_x.hooks import normalize_configured_origin
         ("https://api.example.com:8443", "https://api.example.com:8443"),
         ("https://API.Example.com", "https://api.example.com"),
         ("https://bücher.example", "https://xn--bcher-kva.example"),
+        ("https://ΟΣ-test.example", "https://xn---test-qce2a.example"),
         ("https://[::1]:8443", "https://[::1]:8443"),
         ("https://[::1]:443", "https://[::1]"),
     ],

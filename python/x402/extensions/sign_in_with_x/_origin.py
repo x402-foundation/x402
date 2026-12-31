@@ -31,8 +31,10 @@ def canonical_netloc(parsed: ParseResult, origin: str) -> str:
     elif any(char in _FORBIDDEN_HOST_CHARS for char in host):
         raise ValueError(f'Invalid SIWX origin: "{origin}" has an invalid host')
     elif any(ord(char) > 127 for char in host):
+        # parsed.hostname lowercases, which can change the IDNA name (e.g. final sigma).
+        raw_host = parsed.netloc.rsplit("@", 1)[-1].rsplit(":", 1)[0]
         try:
-            netloc = idna.encode(host, uts46=True, transitional=False).decode("ascii")
+            netloc = idna.encode(raw_host, uts46=True, transitional=False).decode("ascii")
         except idna.IDNAError as exc:
             raise ValueError(f'Invalid SIWX origin: "{origin}" has an invalid host') from exc
     else:
