@@ -69,6 +69,7 @@ Follow the repository AI-assisted contribution policy in [CONTRIBUTING.md](../..
 
 - Add a test that fails before the fix and passes after it.
 - Don't write tests for what the type system already guarantees, or tests that only restate hard-coded constants.
+- Don't write tests for examples, neither in `examples/` nor as SDK tests that run code from the docs or docstrings. Run the example yourself and say so in the PR description.
 - Cover edge cases, not only happy path.
 
 ## Commits and PRs
