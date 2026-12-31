@@ -1,0 +1,3 @@
+kind: fixed
+body: '`evm.ParseAmount` now keeps the sign of amounts such as `-0.5`, which it returned as a positive amount, and rejects a leading `+`, signs inside the fraction, and trailing text past the token''s precision.'
+time: 2026-12-23T12:00:00Z

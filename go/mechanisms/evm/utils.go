@@ -247,40 +247,14 @@ func IsValidAddress(address string) bool {
 
 // ParseAmount converts a decimal string amount to wei based on token decimals
 func ParseAmount(amount string, decimals int) (*big.Int, error) {
-	// Parse the decimal amount
-	parts := strings.Split(amount, ".")
-	if len(parts) > 2 {
-		return nil, fmt.Errorf("invalid amount format: %s", amount)
+	atomic, err := x402.ConvertToTokenAmount(amount, decimals)
+	if err != nil {
+		return nil, err
 	}
-
-	// Parse integer part
-	intPart, ok := new(big.Int).SetString(parts[0], 10)
+	result, ok := new(big.Int).SetString(atomic, 10)
 	if !ok {
-		return nil, fmt.Errorf("invalid integer part: %s", parts[0])
+		return nil, fmt.Errorf("invalid amount: %s", amount)
 	}
-
-	// Handle decimal part
-	decPart := new(big.Int)
-	if len(parts) == 2 && parts[1] != "" {
-		// Pad or truncate decimal part to match token decimals
-		decStr := parts[1]
-		if len(decStr) > decimals {
-			decStr = decStr[:decimals]
-		} else {
-			decStr += strings.Repeat("0", decimals-len(decStr))
-		}
-
-		decPart, ok = new(big.Int).SetString(decStr, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid decimal part: %s", parts[1])
-		}
-	}
-
-	// Calculate total in smallest unit
-	multiplier := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
-	result := new(big.Int).Mul(intPart, multiplier)
-	result.Add(result, decPart)
-
 	return result, nil
 }
 
