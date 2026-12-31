@@ -94,5 +94,6 @@ The following patterns are NOT supported by `upto` and would require different s
 
 Network-specific rules and implementation details are defined in the per-network scheme documents:
 
+- Stellar: See [`scheme_upto_stellar.md`](./scheme_upto_stellar.md)
 - EVM chains: See [`scheme_upto_evm.md`](./scheme_upto_evm.md)
 - Casper network: See [`scheme_upto_casper.md`](./scheme_upto_casper.md)
