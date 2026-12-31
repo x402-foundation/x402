@@ -1,6 +1,6 @@
 # x402 Agent Trust Extension — Draft Proposal
 
-**Status:** Draft v0.6
+**Status:** Draft v0.7
 **Date:** December 30, 2026
 **Author:** Hello Hub
 **Extension Key:** `agent-trust`
@@ -270,9 +270,10 @@ The server provides delivery proof and opens the dispute window.
 **Attestation verification rules.** When `deliveryProof.type` is `"attestation"`:
 
 - `attesterSignature` MUST verify under the key identified by `attester`, over the RFC 8785 canonical form of the object `{attestationResult, attester, contentHash, criteriaHash, interactionId, requestNonce, settleTx}` with the values given in this response.
+- **How an address attester signs.** When `attester` is an EVM address (`0x…`), `attesterSignature` MUST be an EIP-191 `personal_sign` signature over the UTF-8 bytes of that RFC 8785 canonical form (i.e. the bytes prefixed with `\x19Ethereum Signed Message:\n` and their decimal length). When `attester` is a `did:key`, the signature scheme is the one identified by the DID's multicodec (Ed25519 over the same RFC 8785 bytes for an Ed25519 `did:key`).
 - A client MUST treat the attestation as unusable if `criteriaHash` is missing from `PaymentRequired`, or differs from the value there. Otherwise the criteria could have been chosen after delivery.
 - A client MUST treat the attestation as unusable if `interactionId` is not the one for this payment. This prevents one attestation being replayed on another payment.
-- An unusable attestation is not evidence that delivery failed. It is the absence of a check.
+- An unusable attestation is not evidence that delivery failed. It is a failed check, not a verdict on the delivery: `criteria` is `unverified` (see §3.4), and `deliveryVerified` still depends only on `signature` and `contentHash`.
 
 **Binding triangle (payment ↔ request ↔ delivered bytes).** A valid signature proves that a payment happened, not that it was made for *this* delivery. `deliveryProof` therefore carries `settleTx` and `requestNonce` alongside `interactionId` and `contentHash`, so a third party (a juror, an auditor) can re-verify the whole triangle without trusting either endpoint:
 
@@ -285,12 +286,13 @@ The server provides delivery proof and opens the dispute window.
 
 The facilitator reports verification outcomes for the extension.
 
-**Every check reports a state, not a boolean.** A missing check is never coerced into a pass. Each check in `deliveryChecks` carries one of four states:
+**Every check reports a state, not a boolean.** A missing check is never coerced into a pass. Each check in `deliveryChecks` carries one of these states:
 
 | State | Meaning |
 |---|---|
 | `verified` | The check ran and the evidence establishes the claim |
-| `unverified` | The check ran and the evidence does not establish the claim (a failed signature, a mismatched hash, or an attestation that did not verify) |
+| `not_met` | `criteria` only: a usable attestation from an independent attester carries `attestationResult: "not-met"`. This is a finding about the delivery, not a missing check — the buyer's evidence in the dispute window |
+| `unverified` | The check ran and the evidence does not establish the claim (a failed signature, a mismatched hash, or an attestation that did not verify or did not bind) |
 | `verifier_absent` | A verifier could have run this check and did not — e.g. no `criteriaHash` was published in `PaymentRequired`. This is a fact about what was checked, not a verdict about the delivery. It is the named state for "criteria check skipped" |
 | `could_not_evaluate` | The check was attempted but the evidence source was unreachable. Fail-closed: never a pass, and the only state a retry can change |
 
@@ -301,11 +303,21 @@ The standard checks:
 - `criteria` — the acceptance criteria fixed by `criteriaHash` in `PaymentRequired` were met (`attestation` proofs carry `attestationResult`)
 - `binding` — `settleTx`, `requestNonce`, and `interactionId` refer to this payment and this request
 
+**Mapping `attestationResult` to the `criteria` state** (when `deliveryProof.type` is `attestation`):
+
+| `attestationResult` / situation | `criteria` | Note |
+|---|---|---|
+| `met` | `verified` | — |
+| `not-met` | `not_met` | Only when the attestation is usable and the attester is independent. A finding against the delivery — not the same as a broken signature |
+| `not-evaluated` | `verifier_absent` | A signed answer: asking again will not change it, so it is not `could_not_evaluate` |
+| any value, where the attester is the server or the `payTo` party | `verifier_absent` | The signature may be valid, but nobody independent checked |
+| attestation unusable (bad signature, or `criteriaHash`/`interactionId`/`settleTx`/`requestNonce` mismatch) | `unverified` | — |
+
 **Aggregation rules.**
 
 - `deliveryVerified` is true only when `signature` and `contentHash` are both `verified`. It says nothing about the acceptance criteria.
-- No aggregate may turn `verifier_absent` or `could_not_evaluate` into a pass. A `content-hash`-only proof with a dispute window is *conditional on criteria hash availability* — never a bare pass on criteria.
-- A client that needs "criteria met" MUST read `deliveryChecks.criteria`.
+- No aggregate may turn `not_met`, `verifier_absent` or `could_not_evaluate` into a pass. A `content-hash`-only proof with a dispute window is *conditional on criteria hash availability* — never a bare pass on criteria.
+- A client that needs "criteria met" MUST read `deliveryChecks.criteria`; `not_met` is a finding against the delivery, distinct from the absence of a check.
 - **Fail closed on trust-provider outages.** `reputation` is `verified | unverified | could_not_evaluate`. An unreachable trust provider MUST produce `could_not_evaluate` (with `assuranceLevelFound: null`), never a low score and never a pass: an outage must not read as a bad agent. A server with `minReputation` or `minAssuranceLevel` MUST refuse or defer on `could_not_evaluate`; only `could_not_evaluate` is retryable. Level 0 (`assuranceLevelFound: 0`) is a definite "nothing found" answer and is not retried.
 
 ```json
@@ -515,6 +527,8 @@ An independent trust registry with 2,462 registered services, 1.4M probes, and 2
 Three synthetic offline fixtures contributed by DustFlow / Steve Woods (CC0-1.0), one per uncertain case: a lost response and retry of the same payment commitment, a settled payment whose delivery is not independently verified, and a verified delivery whose final payment is unresolved. Each carries a deterministic event sequence, an expected verdict (`passed` / `incomplete`), a checkable cause, and a reason. The cases are written in the fixture format DSHCorrectover proposed for a replayable verifier-divergence corpus and are intended to test the verdict semantics in §3.4. Gist: `https://gist.github.com/StevieWouldGo/81c144a93fc9609cc576f7583bf125f3`.
 
 The three fixtures map to the states above: case 01 is `deliveryVerified` + replay resolved to one settlement (`passed`); case 02 is settled payment with delivery `unverified` (`incomplete`, open); case 03 is delivery `verified` with payment unresolved (`incomplete`, open).
+
+**Attestation conformance cases — babyblueviper1.** 14 signed cases with a small checker, in `preaction-governance-conformance` at `examples/x402-attested-delivery` (pinned at commit `be11dca928b664621baee54d704dd00bdb43f379`), written against v0.6. They cover a result changed after signing, a signature by another key, a replay from another payment, criteria that were not published before payment, a changed `settleTx` or nonce, and the server or `payTo` attesting itself; they test the §3.3 attestation rules and the §3.4 `criteria` states directly. They sit alongside the DustFlow fixtures in this section.
 
 ---
 
