@@ -356,6 +356,12 @@ If you need more control over the integration, you can use the individual hook a
   </Tab>
 </Tabs>
 
+<Warning>
+**Breaking change for custom integrations:** `createSIWxSettleHook` (and its Go/Python equivalents) records the payment using the HTTP request path from `transportContext.request.path`, not the client-supplied resource URL. If you call `processSettlement` directly or wire the settle hook outside of `x402HTTPResourceServer`, you must pass an `HTTPTransportContext` with a non-empty `request.path`. Without it, SIWX records no access and buyers must pay again on their next request.
+
+Integrations that use `createSIWxResourceServerExtension` (TypeScript/Python) or `RegisterExtension` (Go) with `x402HTTPResourceServer` are unaffected — the HTTP server populates the transport context automatically.
+</Warning>
+
 Similarly, on the client side you can use `createSIWxClientHook` for a single signer, or attach it directly to an HTTP client:
 
 <Tabs>
