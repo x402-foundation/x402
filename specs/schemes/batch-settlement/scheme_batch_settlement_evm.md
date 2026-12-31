@@ -102,7 +102,7 @@ In facilitator-managed mode the server copies `receiverAuthorizer` and `withdraw
   "extra": {
     "receiverAuthorizer": "0xReceiverAuthorizerAddress",
     "withdrawDelay": 900,
-    "name": "USDC",
+    "name": "USD Coin",
     "version": "2",
     "minDeposit": "1000000"
     // Facilitator-managed only:
@@ -166,7 +166,7 @@ The `deposit.authorization` field contains the token transfer authorization — 
     "extra": {
       "receiverAuthorizer": "0xReceiverAuthorizerAddress",
       "withdrawDelay": 900,
-      "name": "USDC",
+      "name": "USD Coin",
       "version": "2"
       // Facilitator-managed only:
       // "voucherManager": "facilitator",
@@ -729,7 +729,7 @@ The recovery baseline is:
       "extra": {
         "receiverAuthorizer": "0xReceiverAuthorizerAddress",
         "withdrawDelay": 900,
-        "name": "USDC",
+        "name": "USD Coin",
         "version": "2",
         // Facilitator-managed only:
         // "voucherManager": "facilitator",
