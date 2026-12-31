@@ -615,7 +615,6 @@ class TestVerify:
                 facilitator.verify(make_payment_payload(), make_requirements())
 
     def test_reports_failed_payer_code_lookup(self):
-        # A failed payer code lookup decided nothing about the signature
         class _PayerCodeFailingSigner(MockFacilitatorSigner):
             def get_code(self, address: str) -> bytes:
                 if address.lower() == PAYER.lower():

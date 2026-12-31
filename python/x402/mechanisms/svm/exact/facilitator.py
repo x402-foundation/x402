@@ -490,7 +490,7 @@ class ExactSvmScheme:
                 is_valid=False, invalid_reason=ERR_RECIPIENT_MISMATCH, payer=payer
             )
 
-        # Verify transfer amount meets requirements
+        # Verify transfer amount equals requirements.amount
         required_amount = int(requirements.amount)
         if amount != required_amount:
             return VerifyResponse(is_valid=False, invalid_reason=ERR_AMOUNT_MISMATCH, payer=payer)

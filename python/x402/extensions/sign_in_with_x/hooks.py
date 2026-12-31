@@ -78,8 +78,7 @@ def _settled_resource_path(ctx: Any) -> str | None:
     transport = getattr(ctx, "transport_context", None)
     if not isinstance(transport, HTTPTransportContext):
         return None
-    path = getattr(transport.request, "path", None)
-    return path if isinstance(path, str) and path else None
+    return transport.request.path or None
 
 
 def create_siwx_settle_hook(options: CreateSIWxSettleHookOptions):

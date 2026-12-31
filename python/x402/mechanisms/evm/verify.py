@@ -24,18 +24,9 @@ class SignatureCheckUnavailableError(Exception):
 
 
 def _is_contract_rejection(error: Exception) -> bool:
-    """Report whether a failed ``isValidSignature`` call is the wallet answering, not a failed read.
+    """True when ``isValidSignature`` failed because the wallet answered.
 
-    web3 raises ``ContractLogicError`` for a revert, including its ``ContractCustomError`` and
-    ``ContractPanicError`` subclasses, whose text carries no "revert", and
-    ``BadFunctionCallOutput`` for an empty return. Any other web3 error and any transport error
-    is a failed read. For a signer that raises plain exceptions, the revert text decides.
-
-    Args:
-        error: The exception raised by the ``isValidSignature`` call.
-
-    Returns:
-        True if the wallet rejected the signature, False if the call did not get an answer.
+    Reverts, custom errors, panics, and empty returns count as answers. Other failures do not.
     """
     if isinstance(error, ContractLogicError | BadFunctionCallOutput):
         return True

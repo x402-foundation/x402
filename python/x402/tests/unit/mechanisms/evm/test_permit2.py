@@ -250,7 +250,7 @@ class _CountingAssetCodeSigner(MockFacilitatorSigner):
 
 
 class _PayerCodeFailingSigner(MockFacilitatorSigner):
-    """Fails get_code for the payer, the way an overloaded RPC node fails a single call."""
+    """Fails ``get_code`` for the payer."""
 
     def get_code(self, address: str) -> bytes:
         if address.lower() == PAYER.lower():
@@ -259,10 +259,7 @@ class _PayerCodeFailingSigner(MockFacilitatorSigner):
 
 
 class _ContractPayerSigner(MockFacilitatorSigner):
-    """Payer is a deployed contract whose isValidSignature call raises ``is_valid_signature_error``.
-
-    Also counts get_code calls for the payer.
-    """
+    """Contract payer whose ``isValidSignature`` raises, and counts payer ``get_code`` calls."""
 
     def __init__(self, *args, is_valid_signature_error: Exception | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -507,7 +504,6 @@ class TestVerifyPermit2:
         assert result.invalid_reason == ERR_INSUFFICIENT_BALANCE
 
     def test_verify_reports_failed_payer_code_lookup(self):
-        # A failed payer code lookup decided nothing about the signature
         facilitator = ExactEvmFacilitatorScheme(_PayerCodeFailingSigner())
         result = self._verify(facilitator)
         assert result.is_valid is False
@@ -524,7 +520,6 @@ class TestVerifyPermit2:
         ],
     )
     def test_verify_reports_unavailable_is_valid_signature_call(self, error):
-        # An isValidSignature call that gets no contract answer is an RPC failure, whatever its text
         signer = _ContractPayerSigner(is_valid_signature_error=error)
         result = self._verify(ExactEvmFacilitatorScheme(signer))
         assert result.is_valid is False
@@ -536,7 +531,6 @@ class TestVerifyPermit2:
         "error",
         [
             Exception("execution reverted"),
-            # The exceptions web3 raises when the wallet answers; only the first mentions a revert
             ContractLogicError("execution reverted: bad signature", data="0x08c379a0"),
             ContractCustomError("0x8baa579f", data="0x8baa579f"),
             ContractPanicError(

@@ -869,10 +869,7 @@ def _verify_permit2_signature(
     signature: bytes,
     code: bytes | None = None,
 ) -> bool:
-    """Verify a Permit2 EIP-712 signature.
-
-    Delegates to signer.verify_typed_data which supports EOA, EIP-1271,
-    and ERC-6492 verification (matching TS/Go universal signature verification).
+    """Verify a Permit2 EIP-712 signature with ``verify_typed_data_strict``.
 
     Args:
         signer: Facilitator signer with verify_typed_data capability.
@@ -886,7 +883,7 @@ def _verify_permit2_signature(
         True if signature is valid.
 
     Raises:
-        SignatureCheckUnavailableError: An ``isValidSignature`` call failed without reverting.
+        SignatureCheckUnavailableError: ``isValidSignature`` failed without a contract answer.
     """
     domain_dict, typed_fields, primary_type, message = _build_permit2_typed_data(
         permit2_authorization, chain_id
