@@ -350,8 +350,6 @@ func TestVerifyUptoPermit2_InvalidSig_PayerIsEOA(t *testing.T) {
 }
 
 func TestVerifyUptoPermit2_PayerCodeLookupFailure_IsFailedToVerify(t *testing.T) {
-	// A payer code lookup that fails decided nothing about the signature: it is an RPC failure,
-	// not invalid_permit2_signature. The token lookup answers, so the asset check passes.
 	evm.ResetAssetContractCache()
 
 	signer := newMockSigner()
@@ -1244,8 +1242,7 @@ func assertSettleError(t *testing.T, err error, want string) {
 	}
 }
 
-// All chain interactions are synthetic; authorization hashing and approval
-// transaction decoding/signature recovery still use the real SDK implementations.
+// chargeSimulationSigner fakes chain reads while hashing and signature recovery stay real.
 type chargeSimulationSigner struct {
 	*mockFacilitatorSigner
 	t               *testing.T

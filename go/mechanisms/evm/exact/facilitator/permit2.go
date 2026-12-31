@@ -177,10 +177,8 @@ func VerifyPermit2(
 	eip2612Info, _ := eip2612gassponsor.ExtractEip2612GasSponsoringInfo(payload.Extensions)
 	erc20Info, erc20Signer := resolveErc20ApprovalSponsor(payload, facilCtx)
 
-	// The standard settle() simulation depends only on permit2Payload, never on the payer
-	// eth_getCode, so it can start concurrently. The result is still read after the signature
-	// and asset checks below, leaving error precedence unchanged. The gas-sponsoring branches
-	// simulate different calls and stay sequential.
+	// Standard settle() simulation does not need the payer eth_getCode, so it can start concurrently.
+	// Read the result after the signature and asset checks so error precedence is unchanged.
 	var simulationCh chan simulationResult
 	if eip2612Info == nil && erc20Signer == nil && opts.shouldSimulateInParallel() {
 		var cancelSimulation context.CancelFunc
@@ -190,9 +188,8 @@ func VerifyPermit2(
 		defer cancelSimulation()
 	}
 
-	// One payer code lookup serves the signature check and the deployed-contract fallback below.
-	// A lookup that fails is an RPC failure, not an invalid signature; it is reported after the
-	// asset check so error precedence is unchanged.
+	// One payer GetCode serves signature verification and the deployed-contract fallback.
+	// A failed lookup is reported after the asset check so error precedence stays the same.
 	payerCode, payerCodeErr := signer.GetCode(ctx, payer)
 	var (
 		sigValid bool

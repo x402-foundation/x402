@@ -261,9 +261,7 @@ func TestEnhancePaymentRequirements_LocalAuthorizerWinsOverFacilitator(t *testin
 	}
 }
 
-// Routes can set `extra.assetTransferMethod = "permit2"` on the accept config to
-// switch the deposit transport. EnhancePaymentRequirements must pass it
-// through unchanged so the client picks the right deposit signer.
+// EnhancePaymentRequirements must keep a route-supplied extra.assetTransferMethod.
 func TestEnhancePaymentRequirements_PassesThroughAssetTransferMethod(t *testing.T) {
 	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
 	req := types.PaymentRequirements{

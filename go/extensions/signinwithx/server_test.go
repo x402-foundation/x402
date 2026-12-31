@@ -623,8 +623,6 @@ func base64DecodeForTest(header string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(header)
 }
 
-// The fixture uses real HTTP processing and local SIWE verification. The only
-// fake payment component is the inert facilitator; no RPC or money is involved.
 type siwxFlowScheme struct{}
 
 func (*siwxFlowScheme) Scheme() string                     { return "exact" }
@@ -790,7 +788,6 @@ func TestSIWXHTTPSettlementFlowsUseServerPath(t *testing.T) {
 				if !weather || joke {
 					t.Errorf("paid map weather=%v joke=%v", weather, joke)
 				}
-				// These are real subsequent HTTP requests, not direct hook calls.
 				paid := server.ProcessHTTPRequest(ctx, request("/weather", map[string]string{HeaderName: siwxFlowHeader(t, key, "/weather", "nonceweather")}), nil)
 				if paid.Type != x402http.ResultNoPaymentRequired {
 					t.Errorf("paid route denied: %#v", paid)

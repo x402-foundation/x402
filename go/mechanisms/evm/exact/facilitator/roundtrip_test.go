@@ -509,8 +509,7 @@ func TestSimulateEIP3009Transfer_IgnoresCodeDeployed(t *testing.T) {
 	}
 }
 
-// payerCodeFailingSigner fails eth_getCode for one address, the way an overloaded RPC node fails
-// a single call, and answers every other call like roundTripSigner.
+// payerCodeFailingSigner fails eth_getCode for one address and otherwise matches roundTripSigner.
 type payerCodeFailingSigner struct {
 	*roundTripSigner
 	failFor string
@@ -523,8 +522,6 @@ func (s *payerCodeFailingSigner) GetCode(ctx context.Context, address string) ([
 	return s.roundTripSigner.GetCode(ctx, address)
 }
 
-// A payer code lookup that fails decided nothing about the signature, so it must not be reported
-// as invalid_permit2_signature.
 func TestVerifyPermit2_PayerCodeLookupFailure_IsFailedToVerify(t *testing.T) {
 	evm.ResetAssetContractCache()
 
@@ -550,7 +547,6 @@ func TestVerifyPermit2_PayerCodeLookupFailure_IsFailedToVerify(t *testing.T) {
 	}
 }
 
-// The signature check reuses the payer code lookup instead of issuing its own.
 func TestVerifyPermit2_EOAPayer_OneCodeLookup(t *testing.T) {
 	evm.ResetAssetContractCache()
 

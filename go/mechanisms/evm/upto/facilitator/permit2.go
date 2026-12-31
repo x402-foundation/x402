@@ -123,9 +123,8 @@ func verifyUptoPermit2(
 		return nil, x402.NewVerifyError(ErrInvalidSignatureFormat, payer, err.Error())
 	}
 
-	// One payer code lookup serves the signature check and the deployed-contract fallback below.
-	// A lookup that fails is an RPC failure, not an invalid signature; it is reported after the
-	// asset check so error precedence is unchanged.
+	// One payer GetCode serves signature verification and the deployed-contract fallback.
+	// A failed lookup is reported after the asset check so error precedence stays the same.
 	payerCode, payerCodeErr := signer.GetCode(ctx, payer)
 	var (
 		sigValid bool
@@ -171,9 +170,8 @@ func verifyUptoPermit2(
 	}
 	amountRequired := simulationAmount.String()
 
-	// Simulate the actual charge during settlement, or the ceiling during verification.
-	// From must equal the facilitator address: the upto proxy enforces
-	// msg.sender == witness.facilitator.
+	// Simulate the settlement charge, or the requirements ceiling during verification.
+	// The upto proxy requires msg.sender == witness.facilitator.
 	eip2612Info, _ := eip2612gassponsor.ExtractEip2612GasSponsoringInfo(payload.Extensions)
 	if eip2612Info != nil {
 		if validErr := validateEip2612PermitForPayment(eip2612Info, payer, tokenAddress); validErr != "" {
