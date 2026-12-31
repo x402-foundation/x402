@@ -29,7 +29,7 @@ import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
 import type { MessagePartialSigner } from "@solana/kit";
 
 import { TOKEN_2022_PROGRAM_ADDRESS, TOKEN_PROGRAM_ADDRESS } from "../../constants";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import {
   encodeVoucherMessageBytes,
   signVoucher,
@@ -356,7 +356,8 @@ export class BatchSvmScheme implements SchemeNetworkServer {
   /**
    * Fold facilitator extras into the accept: `feePayer`, `tokenProgram`,
    * `withdrawDelay`, `minDeposit`, `receiverAuthorizer`, and optional
-   * server-signed `operator` / `voucherSigner`.
+   * server-signed `operator` / `voucherSigner`. Converts a dotted
+   * default-asset amount to atomic units.
    *
    * @param paymentRequirements - Route requirements before enrichment
    * @param supportedKind - Facilitator `/supported` kind for this network
@@ -399,8 +400,9 @@ export class BatchSvmScheme implements SchemeNetworkServer {
     if (!receiverAuthorizer || !validateSvmAddress(receiverAuthorizer)) {
       throw new Error("Payment requirements must include a valid extra.receiverAuthorizer");
     }
+    const requirements = { ...paymentRequirements, amount: toAtomicAmount(paymentRequirements) };
     return Promise.resolve({
-      ...paymentRequirements,
+      ...requirements,
       extra: {
         ...routeExtra,
         ...supportedKind.extra,
@@ -409,7 +411,7 @@ export class BatchSvmScheme implements SchemeNetworkServer {
           paymentRequirements.network,
         ),
         withdrawDelay,
-        minDeposit: this.resolveMinDepositHint(paymentRequirements),
+        minDeposit: this.resolveMinDepositHint(requirements),
         receiverAuthorizer,
         ...(serverSigned
           ? { operator: this.config.operator!.address, voucherSigner: "server" }

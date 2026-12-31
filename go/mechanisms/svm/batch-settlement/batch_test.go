@@ -80,6 +80,27 @@ func TestBatchSettlementSVM(t *testing.T) {
 		require.False(t, hasFlow)
 	})
 
+	t.Run("converts a dotted amount for a default asset", func(t *testing.T) {
+		server := batchserver.NewBatchSvmScheme(&batchserver.Config{ReceiverAuthorizer: authorizer})
+		dotted := req("0.01")
+		enhanced, err := server.EnhancePaymentRequirements(ctx, dotted, kind, nil)
+		require.NoError(t, err)
+		require.Equal(t, "10000", enhanced.Amount)
+		require.Equal(t, "100000", enhanced.Extra[batchsettlement.ExtraMinDeposit])
+
+		enhanced, err = server.EnhancePaymentRequirements(ctx, req("0.000001"), kind, nil)
+		require.NoError(t, err)
+		require.Equal(t, "1", enhanced.Amount)
+		require.Equal(t, "10", enhanced.Extra[batchsettlement.ExtraMinDeposit])
+
+		_, err = server.EnhancePaymentRequirements(ctx, req("0.0000001"), kind, nil)
+		require.ErrorContains(t, err, "below the smallest unit")
+
+		dotted.Asset = svm.USDCMainnetAddress
+		_, err = server.EnhancePaymentRequirements(ctx, dotted, kind, nil)
+		require.ErrorContains(t, err, "not a registered asset")
+	})
+
 	t.Run("publishes route minDeposit overrides and optionally enforces them", func(t *testing.T) {
 		route := req("")
 		route.Extra = cloneExtra(route.Extra)

@@ -11,7 +11,7 @@ import type {
   SupportedKind,
 } from "@x402/core/types";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import { DEFAULT_GRACE_PERIOD_SECONDS } from "../../payment-channels/open";
 import { signVoucher } from "../../payment-channels/voucher";
 import { isUptoSvmPayload } from "../../types";
@@ -198,7 +198,7 @@ export class UptoSvmScheme implements SchemeNetworkServer {
    * Fold the facilitator's `feePayer` into the requirement, declare
    * `receiverAuthorizer` (local signer, else the facilitator's advertised key)
    * / `withdrawDelay`, and optionally embed a fresh blockhash/slot pair for
-   * the client open.
+   * the client open. Converts a dotted default-asset amount to atomic units.
    *
    * @param paymentRequirements - The base payment requirements
    * @param supportedKind - The supported kind from the facilitator's /supported endpoint
@@ -258,7 +258,7 @@ export class UptoSvmScheme implements SchemeNetworkServer {
       }
     }
 
-    return { ...paymentRequirements, extra };
+    return { ...paymentRequirements, amount: toAtomicAmount(paymentRequirements), extra };
   }
 
   /**

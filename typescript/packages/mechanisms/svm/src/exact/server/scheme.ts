@@ -9,7 +9,7 @@ import type {
 } from "@x402/core/types";
 import { resolvePercentAmount } from "@x402/core/server";
 import { convertToTokenAmount, parseMoney } from "@x402/core/utils";
-import { findDefaultAsset, getDefaultAsset } from "../../defaultAssets";
+import { findDefaultAsset, getDefaultAsset, toAtomicAmount } from "../../defaultAssets";
 import { createRpcClient } from "../../utils";
 import {
   assertWithinCapabilities,
@@ -114,7 +114,8 @@ export class ExactSvmScheme implements SchemeNetworkServer {
   }
 
   /**
-   * Build payment requirements for this scheme/network combination
+   * Build payment requirements for this scheme/network combination.
+   * Converts a dotted default-asset amount to atomic units.
    *
    * @param paymentRequirements - The base payment requirements
    * @param supportedKind - The supported kind configuration
@@ -138,6 +139,7 @@ export class ExactSvmScheme implements SchemeNetworkServer {
     // Mark unused parameters to satisfy linter
     void extensionKeys;
 
+    const requirements = { ...paymentRequirements, amount: toAtomicAmount(paymentRequirements) };
     const extra: Record<string, unknown> = {
       ...paymentRequirements.extra,
       // The facilitator provides its address as the fee payer for transaction fees.
@@ -152,13 +154,13 @@ export class ExactSvmScheme implements SchemeNetworkServer {
 
     const splits = paymentRequirements.extra?.splits;
     if (Array.isArray(splits)) {
-      extra.splits = await this.resolveSplitAmounts(splits, paymentRequirements);
+      extra.splits = await this.resolveSplitAmounts(splits, requirements);
     }
 
     // A server MUST NOT issue splits the selected facilitator does not
     // advertise (§5.5), so a misconfigured route fails here rather than as a
     // verify rejection after the client has signed.
-    const resolvedRequirements = { ...paymentRequirements, extra };
+    const resolvedRequirements = { ...requirements, extra };
     if (usesSplitTerms(resolvedRequirements)) {
       assertWithinCapabilities(
         parsePaymentLegs(resolvedRequirements),
@@ -182,7 +184,7 @@ export class ExactSvmScheme implements SchemeNetworkServer {
       }
     }
 
-    return { ...paymentRequirements, extra };
+    return { ...requirements, extra };
   }
 
   /**

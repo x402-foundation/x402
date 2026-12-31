@@ -129,7 +129,8 @@ class ExactSvmScheme:
     ) -> PaymentRequirements:
         """Add scheme-specific enhancements to payment requirements.
 
-        For SVM, adds feePayer from facilitator's supported kind.
+        For SVM, adds feePayer from facilitator's supported kind and converts a
+        dotted default-asset amount to atomic units.
 
         Args:
             requirements: Base payment requirements.
@@ -140,6 +141,8 @@ class ExactSvmScheme:
             Enhanced payment requirements with feePayer in extra.
 
         Raises:
+            ValueError: If the amount is dotted and the asset is not a known default,
+                or if a positive amount is below one atomic unit.
             SplitsError: If ``extra.splits`` / ``extra.ataCreationRequired`` are
                 invalid or exceed what the facilitator advertises (§5.5).
         """
@@ -148,6 +151,21 @@ class ExactSvmScheme:
 
         if not requirements.asset:
             requirements.asset = get_default_asset(str(requirements.network))["asset"]
+
+        if "." in requirements.amount:
+            asset_info = find_default_asset(requirements.asset, str(requirements.network))
+            if asset_info is None:
+                raise ValueError(
+                    f"Token {requirements.asset} is not a registered asset for network "
+                    f"{requirements.network}; provide amount in atomic units"
+                )
+            atomic = convert_to_token_amount(requirements.amount, asset_info["decimals"])
+            if atomic == "0" and requirements.amount.strip("0."):
+                raise ValueError(
+                    f"Amount {requirements.amount} is below the smallest unit of "
+                    f"{asset_info['symbol']}"
+                )
+            requirements.amount = atomic
 
         # Add feePayer from supportedKind.extra to payment requirements
         # The facilitator provides its address as the fee payer for transaction fees

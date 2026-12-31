@@ -200,6 +200,44 @@ class TestEnhancePaymentRequirements:
         assert result.extra is not None
         assert result.extra.get("feePayer") == facilitator_address
 
+    def test_converts_dotted_amount_for_default_asset(self):
+        """Should convert a dotted amount to atomic units before resolving splits."""
+        requirements = self._requirements(
+            {"splits": [{"payTo": USDC_DEVNET_ADDRESS, "amount": "10%"}]}
+        )
+        requirements.pay_to = USDC_MAINNET_ADDRESS
+        requirements.amount = "0.01"
+        supported_kind = self._supported_kind()
+        supported_kind.extra["maxSplits"] = 1
+
+        result = ExactSvmServerScheme().enhance_payment_requirements(
+            requirements, supported_kind, []
+        )
+
+        assert result.amount == "10000"
+        assert result.extra["splits"] == [{"payTo": USDC_DEVNET_ADDRESS, "amount": "1000"}]
+
+    def test_rejects_dotted_amount_for_non_default_asset(self):
+        """Should reject a dotted amount when the asset decimals are unknown."""
+        requirements = self._requirements({})
+        requirements.asset = USDC_MAINNET_ADDRESS
+        requirements.amount = "0.01"
+
+        with pytest.raises(ValueError, match="not a registered asset"):
+            ExactSvmServerScheme().enhance_payment_requirements(
+                requirements, self._supported_kind(), []
+            )
+
+    def test_rejects_positive_amount_below_one_atomic_unit(self):
+        """Should reject a positive amount that converts to zero."""
+        requirements = self._requirements({})
+        requirements.amount = "0.0000001"
+
+        with pytest.raises(ValueError, match="below the smallest unit"):
+            ExactSvmServerScheme().enhance_payment_requirements(
+                requirements, self._supported_kind(), []
+            )
+
     def test_should_preserve_existing_extra_fields(self):
         """Should preserve existing extra fields."""
         server = ExactSvmServerScheme()

@@ -4,7 +4,9 @@ import type {
   FindDefaultAsset,
   GetDefaultAsset,
   Network,
+  PaymentRequirements,
 } from "@x402/core/types";
+import { convertToTokenAmount } from "@x402/core/utils";
 import {
   SOLANA_DEVNET_CAIP2,
   SOLANA_MAINNET_CAIP2,
@@ -149,3 +151,32 @@ export const findDefaultAsset: FindDefaultAsset<SvmDefaultAsset> = (asset, netwo
   }
   return assets.find(entry => entry.asset === asset);
 };
+
+/**
+ * Requirement amount in atomic units. A dotted amount is converted with the decimals of the
+ * default asset; any other amount is returned unchanged.
+ *
+ * @param requirements - Requirements carrying the amount, asset and network
+ * @returns The amount in atomic units
+ * @throws If the amount is dotted and the asset is not a known default, or if a positive amount
+ * is below one atomic unit
+ */
+export function toAtomicAmount(
+  requirements: Pick<PaymentRequirements, "amount" | "asset" | "network">,
+): string {
+  const { amount, asset, network } = requirements;
+  if (!amount.includes(".")) {
+    return amount;
+  }
+  const defaultAsset = findDefaultAsset(asset, network);
+  if (!defaultAsset) {
+    throw new Error(
+      `Token ${asset} is not a registered asset for network ${network}; provide amount in atomic units`,
+    );
+  }
+  const atomic = convertToTokenAmount(amount, defaultAsset.decimals);
+  if (atomic === "0" && /[1-9]/.test(amount)) {
+    throw new Error(`Amount ${amount} is below the smallest unit of ${defaultAsset.symbol}`);
+  }
+  return atomic;
+}
