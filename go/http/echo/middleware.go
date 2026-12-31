@@ -103,7 +103,8 @@ type MiddlewareConfig struct {
 	// Custom settlement handler
 	SettlementHandler func(echo.Context, *x402.SettleResponse)
 
-	// Context timeout for payment operations
+	// Timeout for the payment work before the route handler and, counted again
+	// from zero, for the payment work after it
 	Timeout time.Duration
 }
 
@@ -161,7 +162,9 @@ func WithSettlementHandler(handler func(echo.Context, *x402.SettleResponse)) Mid
 	}
 }
 
-// WithTimeout sets the context timeout for payment operations
+// WithTimeout sets the timeout for the payment work before the route handler and,
+// counted again from zero, for the payment work after it. The time the handler
+// takes does not count
 func WithTimeout(timeout time.Duration) MiddlewareOption {
 	return func(c *MiddlewareConfig) {
 		c.Timeout = timeout
@@ -322,7 +325,7 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 
 			case x402http.ResultPaymentVerified:
 				// Payment verified, continue with settlement handling
-				return handlePaymentVerified(c, next, server, ctx, reqCtx, result, config)
+				return handlePaymentVerified(c, next, server, c.Request().Context(), reqCtx, result, config)
 
 			default:
 				return next(c)
@@ -399,9 +402,12 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 					if !ok {
 						perr = fmt.Errorf("%v", rec)
 					}
+					cancelCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+					defer cancel()
 					headers := server.ResolveCancelledSettlement(
 						result.CancellationDispatcher,
 						x402.VerifiedPaymentCancelOptions{
+							Ctx:    cancelCtx,
 							Reason: x402.CancellationReasonHandlerThrew,
 							Err:    perr,
 						},
@@ -423,11 +429,16 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 	c.Response().Writer = origWriter
 	c.Response().Committed = false
 
+	// The handler may outlast the timeout, so the payment work after it gets its own.
+	settleCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+	defer cancel()
+
 	// If handler returned error, propagate it
 	if err != nil {
 		headers := server.ResolveCancelledSettlement(
 			result.CancellationDispatcher,
 			x402.VerifiedPaymentCancelOptions{
+				Ctx:    settleCtx,
 				Reason: x402.CancellationReasonHandlerThrew,
 				Err:    err,
 			},
@@ -446,6 +457,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 		headers := server.ResolveCancelledSettlement(
 			result.CancellationDispatcher,
 			x402.VerifiedPaymentCancelOptions{
+				Ctx:            settleCtx,
 				Reason:         x402.CancellationReasonHandlerFailed,
 				ResponseStatus: capture.statusCode,
 			},
@@ -463,7 +475,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 	}
 
 	settleResult := server.ProcessSettlement(
-		ctx,
+		settleCtx,
 		*result.PaymentPayload,
 		*result.PaymentRequirements,
 		nil,

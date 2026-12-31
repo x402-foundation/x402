@@ -973,6 +973,151 @@ func TestPaymentMiddleware_WithTimeout(t *testing.T) {
 	}
 }
 
+// newTimeoutTestServer returns a resource server whose facilitator and cancel
+// hooks report the state of the context they were given.
+func newTimeoutTestServer(settle func(ctx context.Context) error, canceled func(ctx context.Context)) *x402.X402ResourceServer {
+	return x402.Newx402ResourceServer(x402.WithFacilitatorClient(&mockFacilitatorClient{
+		settleFunc: func(ctx context.Context, _ []byte, _ []byte) (*x402.SettleResponse, error) {
+			if err := settle(ctx); err != nil {
+				return nil, err
+			}
+			return &x402.SettleResponse{Success: true, Transaction: "0xtx", Network: "eip155:1", Payer: "0xpayer"}, nil
+		},
+	})).
+		Register("eip155:1", &mockSchemeServer{scheme: "exact"}).
+		OnVerifiedPaymentCanceled(func(c x402.VerifiedPaymentCanceledContext) error {
+			canceled(c.Ctx)
+			return nil
+		})
+}
+
+func TestPaymentMiddleware_TimeoutExcludesHandlerTime(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+
+	tests := []struct {
+		name         string
+		handler      func(w http.ResponseWriter, r *http.Request)
+		wantStatus   int
+		wantSettled  bool
+		wantCanceled bool
+	}{
+		{
+			name: "successful handler settles",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(timeout + 50*time.Millisecond)
+				_, _ = w.Write([]byte("content"))
+			},
+			wantStatus:   http.StatusOK,
+			wantSettled:  true,
+			wantCanceled: false,
+		},
+		{
+			name: "failed handler cancels",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(timeout + 50*time.Millisecond)
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+			wantStatus:   http.StatusInternalServerError,
+			wantSettled:  false,
+			wantCanceled: true,
+		},
+		{
+			name: "panicking handler cancels",
+			handler: func(http.ResponseWriter, *http.Request) {
+				time.Sleep(timeout + 50*time.Millisecond)
+				panic("handler panic")
+			},
+			wantStatus:   http.StatusOK, // recorder default, nothing is written
+			wantSettled:  false,
+			wantCanceled: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			settled, canceled := false, false
+			server := newTimeoutTestServer(
+				func(ctx context.Context) error {
+					settled = true
+					return ctx.Err()
+				},
+				func(ctx context.Context) {
+					canceled = true
+					if err := ctx.Err(); err != nil {
+						t.Errorf("Expected a live context in the cancel hook, got %v", err)
+					}
+					if _, ok := ctx.Deadline(); !ok {
+						t.Error("Expected a deadline in the cancel hook")
+					}
+				},
+			)
+			routes := x402http.RoutesConfig{
+				"GET /api": x402http.RouteConfig{
+					Accepts: x402http.PaymentOptions{
+						{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"},
+					},
+				},
+			}
+			wrapped := PaymentMiddleware(routes, server, WithTimeout(timeout))(http.HandlerFunc(tt.handler))
+
+			req := httptest.NewRequest("GET", "/api", nil)
+			req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
+			w := httptest.NewRecorder()
+			func() {
+				defer func() { _ = recover() }()
+				wrapped.ServeHTTP(w, req)
+			}()
+
+			if w.Code != tt.wantStatus {
+				t.Errorf("Expected status %d, got %d: %s", tt.wantStatus, w.Code, w.Body.String())
+			}
+			if settled != tt.wantSettled {
+				t.Errorf("Expected settled=%v, got %v", tt.wantSettled, settled)
+			}
+			if canceled != tt.wantCanceled {
+				t.Errorf("Expected canceled=%v, got %v", tt.wantCanceled, canceled)
+			}
+		})
+	}
+}
+
+func TestPaymentMiddleware_TimeoutLimitsSettlement(t *testing.T) {
+	var settleErr error
+	server := newTimeoutTestServer(
+		func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				settleErr = ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+			return settleErr
+		},
+		func(context.Context) {},
+	)
+	routes := x402http.RoutesConfig{
+		"GET /api": x402http.RouteConfig{
+			Accepts: x402http.PaymentOptions{
+				{Scheme: "exact", PayTo: "0xtest", Price: "$1.00", Network: "eip155:1"},
+			},
+		},
+	}
+	wrapped := PaymentMiddleware(routes, server, WithTimeout(50*time.Millisecond))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("content"))
+	}))
+
+	req := httptest.NewRequest("GET", "/api", nil)
+	req.Header.Set("PAYMENT-SIGNATURE", createPaymentHeader("0xtest"))
+	w := httptest.NewRecorder()
+	wrapped.ServeHTTP(w, req)
+
+	if w.Code != http.StatusPaymentRequired {
+		t.Errorf("Expected status 402, got %d", w.Code)
+	}
+	if !errors.Is(settleErr, context.DeadlineExceeded) {
+		t.Errorf("Expected settlement to reach its deadline, got %v", settleErr)
+	}
+}
+
 // ============================================================================
 // X402Payment (Builder Pattern) Tests
 // ============================================================================

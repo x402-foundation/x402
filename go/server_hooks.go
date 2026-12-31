@@ -247,6 +247,10 @@ func SettledPhasesContain(phases []SettlePhase, want SettlePhase) bool {
 
 // VerifiedPaymentCancelOptions describes a single cancellation event.
 type VerifiedPaymentCancelOptions struct {
+	// Ctx is used by the cancel hooks and the cancel settle, together with the
+	// settle transport of the context the dispatcher was created with. Nil uses
+	// that context as is, which may have expired while the resource handler ran.
+	Ctx            context.Context
 	Reason         VerifiedPaymentCancellationReason
 	Err            error
 	ResponseStatus int
