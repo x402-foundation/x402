@@ -23,6 +23,7 @@
     "@swig-wallet/lib": "^2.0.0",
     "@ton/crypto": "^3.3.0",
     "@x402/aptos": "workspace:*",
+    "@x402/atto": "workspace:*",
     "@x402/avm": "workspace:*",
     "@x402/canton": "workspace:*",
     "@x402/axios": "workspace:*",

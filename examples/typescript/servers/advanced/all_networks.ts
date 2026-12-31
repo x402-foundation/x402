@@ -13,6 +13,7 @@ import express from "express";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { APTOS_TESTNET_CAIP2 } from "@x402/aptos";
 import { ExactAptosScheme } from "@x402/aptos/exact/server";
+import { ExactAttoScheme } from "@x402/atto/exact/server";
 import { ExactAvmScheme } from "@x402/avm/exact/server";
 import { ALGORAND_TESTNET_CAIP2 } from "@x402/avm";
 import { ExactCardanoScheme } from "@x402/cardano/exact/server";
@@ -39,6 +40,7 @@ config();
 const avmAddress = process.env.AVM_ADDRESS as string | undefined;
 const cardanoAddress = process.env.CARDANO_ADDRESS as string | undefined;
 const aptosAddress = process.env.APTOS_ADDRESS as string | undefined;
+const attoAddress = process.env.ATTO_ADDRESS;
 const casperAddress = process.env.CASPER_ADDRESS as string | undefined;
 // Canton: the merchant party to be paid, the instrument admin (DSO for Canton
 // Coin), and the synchronizer the payment settles on.
@@ -61,6 +63,7 @@ if (
   !avmAddress &&
   !cardanoAddress &&
   !aptosAddress &&
+  !attoAddress &&
   !casperAddress &&
   !cantonConfigured &&
   !ccdAddress &&
@@ -74,7 +77,7 @@ if (
   !xrplAddress
 ) {
   console.error(
-    "❌ At least one of AVM_ADDRESS, APTOS_ADDRESS, CARDANO_ADDRESS, CASPER_ADDRESS, CANTON_ADDRESS + CANTON_INSTRUMENT_ADMIN + CANTON_SYNCHRONIZER_ID, CCD_ADDRESS, EVM_ADDRESS, KEETA_ADDRESS, NEAR_ADDRESS, SVM_ADDRESS, STELLAR_ADDRESS, HEDERA_ACCOUNT_ID, TVM_ADDRESS, or XRPL_ADDRESS is required",
+    "❌ At least one of AVM_ADDRESS, APTOS_ADDRESS, ATTO_ADDRESS, CARDANO_ADDRESS, CASPER_ADDRESS, CANTON_ADDRESS + CANTON_INSTRUMENT_ADMIN + CANTON_SYNCHRONIZER_ID, CCD_ADDRESS, EVM_ADDRESS, KEETA_ADDRESS, NEAR_ADDRESS, SVM_ADDRESS, STELLAR_ADDRESS, HEDERA_ACCOUNT_ID, TVM_ADDRESS, or XRPL_ADDRESS is required",
   );
   process.exit(1);
 }
@@ -89,6 +92,7 @@ if (!facilitatorUrl) {
 const AVM_NETWORK = (process.env.AVM_NETWORK || ALGORAND_TESTNET_CAIP2) as Network; // Algorand Testnet
 const CARDANO_NETWORK = "cardano:preprod" as const; // Cardano Preprod Testnet
 const APTOS_NETWORK = (process.env.APTOS_NETWORK || APTOS_TESTNET_CAIP2) as Network; // Aptos Testnet
+const ATTO_NETWORK = (process.env.ATTO_NETWORK || "atto:beta") as Network;
 const CASPER_NETWORK = (process.env.CASPER_NETWORK || "casper:casper-test") as Network; // Casper Testnet
 const CASPER_AMOUNT = (process.env.CASPER_AMOUNT || "900000") as string; // Casper CEP-18 amount (e.g., "1500000000" for 1.5 WCSPR)
 const CASPER_ASSET = (process.env.CASPER_ASSET ||
@@ -132,6 +136,14 @@ if (aptosAddress) {
     price: "$0.001",
     network: APTOS_NETWORK,
     payTo: aptosAddress,
+  });
+}
+if (attoAddress) {
+  accepts.push({
+    scheme: "exact",
+    price: { amount: "1000000", asset: "ATTO" },
+    network: ATTO_NETWORK,
+    payTo: attoAddress,
   });
 }
 const cardanoL1Confirmations = process.env.CARDANO_L1_CONFIRMATIONS?.trim();
@@ -275,6 +287,9 @@ if (avmAddress) {
 if (aptosAddress) {
   server.register(APTOS_NETWORK, new ExactAptosScheme());
 }
+if (attoAddress) {
+  server.register("atto:*", new ExactAttoScheme());
+}
 if (cardanoAddress) {
   server.register(CARDANO_NETWORK, new ExactCardanoScheme());
 }
@@ -353,6 +368,9 @@ app.listen(port, () => {
   }
   if (aptosAddress) {
     console.log(`   Aptos: ${aptosAddress} on ${APTOS_NETWORK}`);
+  }
+  if (attoAddress) {
+    console.log(`   Atto: ${attoAddress} on ${ATTO_NETWORK}`);
   }
   if (cardanoAddress) {
     console.log(`   Cardano: ${cardanoAddress} on ${CARDANO_NETWORK}`);

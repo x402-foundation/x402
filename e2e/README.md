@@ -505,6 +505,19 @@ the client payments.
 
 > **Note:** payer key = `CLIENT_NEAR_*`, relayer key = `FACILITATOR_NEAR_*`, merchant = `SERVER_NEAR_ADDRESS`. `CLIENT_NEAR_ACCOUNT_ID` is required because a NEAR private key identifies a public key, but the signer must also know which account owns that access key to read its nonce and set the delegated action `senderId`. Override the token with `SERVER_NEAR_ASSET` / `SERVER_NEAR_AMOUNT` (defaults: `wrap.testnet` / `1000000000000000000000` = 0.001 wNEAR; set them to a NEP-141 like Circle USDC for stablecoin runs).
 
+#### Atto
+
+Set `CLIENT_ATTO_PRIVATE_KEY` to a 32-byte Ed25519 seed for an opened, funded
+beta account and `SERVER_ATTO_ADDRESS` to a different canonical `atto://`
+address. Fund the client from the [Atto beta faucet](https://atto.cash/faucet-beta).
+Set `ATTO_TESTNET_RPC_URL` to a trusted beta node and `ATTO_WORKER_URL` to an
+Atto work server. For live runs set `ATTO_MAINNET_RPC_URL` and use funded live
+accounts. The client supplies proof-of-work and the facilitator only relays.
+
+```bash
+pnpm test --testnet --min --families=atto --versions=2
+```
+
 ## Example Session
 
 ```bash

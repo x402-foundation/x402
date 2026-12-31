@@ -21,20 +21,20 @@ x402 uses [CAIP-2](https://chainagnostic.org/CAIPs/caip-2) standard network iden
 - **XRPL**: `xrpl:<networkId>` (e.g., `xrpl:0` for mainnet, `xrpl:1` for testnet)
 - **Cardano**: `cardano:<network>` (`mainnet`, `preprod`, or `preview`). CIP-34 aliases (`cip34:1-764824073`, `cip34:0-1`, `cip34:0-2`) are accepted as input aliases and normalized to the canonical form.
 - **Casper**: `casper:<chainName>` (`casper:casper` for mainnet, `casper:casper-test` for testnet)
+- **Atto**: `atto:<network>` (`live`, `beta`, `dev`, or `local`; [namespace registration pending](https://github.com/ChainAgnostic/namespaces/pull/178))
 
 ### Spec-only networks
 
 These networks have a published x402 specification and no reference implementation in the x402 repository: the SDKs do not support them. They are listed so that anyone building for one of these networks can follow the existing specification. Each entry links to the specifications that exist.
 
 - **Sui**: `sui:<network>` (`mainnet`, `testnet`, or `devnet`) — [`exact` spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_sui.md)
-- **Atto**: `atto:<network>` (`live`, `beta`, `dev`, or `local`; [namespace registration pending](https://github.com/ChainAgnostic/namespaces/pull/178)) — [`exact` spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_atto.md)
 - **TRON**: `tron:<chainId>` (e.g., `tron:728126428` for mainnet) — [`exact` spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_tron.md)
 - **Bitcoin Lightning**: `lnbtc:<genesisHashPrefix>` (e.g., `lnbtc:000000000019d6689c085ae165831e93` for mainnet) — [`exact` spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_lnbtc.md)
 - **Starknet**: `starknet:SN_MAIN` or `starknet:SN_SEPOLIA` — [`exact` spec](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_starknet.md)
 
 ## Token Support
 
-x402 supports tokens on EVM, Solana, TON, Algorand (AVM), Stellar, Aptos, Hedera, Keeta, NEAR, Concordium, XRPL, Cardano, Canton, and Casper networks:
+x402 supports tokens on EVM, Solana, TON, Algorand (AVM), Stellar, Aptos, Hedera, Keeta, NEAR, Concordium, XRPL, Cardano, Canton, Casper, and Atto networks:
 
 | Ecosystem | Supported Tokens | Transfer Method |
 |-----------|------------------|-----------------|
@@ -52,6 +52,7 @@ x402 supports tokens on EVM, Solana, TON, Algorand (AVM), Stellar, Aptos, Hedera
 | **XRPL** | XRP or any issued currency (e.g., RLUSD) | Payer-signed `Payment` transaction |
 | **Cardano** | ADA (lovelace) or any Cardano Native Token (e.g., USDM) | Client-signed, facilitator-submitted transaction |
 | **Casper** | Any CEP-18 token with CEP-3009 support | CEP-3009 `transfer_with_authorization` |
+| **Atto** | ATTO (native asset) | Payer-signed, feeless native `SEND` transaction |
 
 Facilitators support **networks**, not specific tokens — any compatible token works on any facilitator that supports that network.
 
@@ -393,7 +394,7 @@ Video Guide: [Adding EVM Chains to x402](https://x.com/jaycoolh/status/192085155
 
 Key takeaways:
 
-* **Any EVM chain** is supported via `eip155:<chainId>` — plus Solana, TON (TVM), Algorand (AVM), Stellar, Aptos, Hedera, Keeta, NEAR, Concordium, XRPL, Cardano, Canton, and Casper
+* **Any EVM chain** is supported via `eip155:<chainId>` — plus Solana, TON (TVM), Algorand (AVM), Stellar, Aptos, Hedera, Keeta, NEAR, Concordium, XRPL, Cardano, Canton, Casper, and Atto
 * [Default assets](#default-assets-for-dollar-string-pricing) are a convenience for `"$0.01"` dollar-string pricing; explicit `TokenAmount` works on any chain
 * Any ERC-20 token works on any EVM facilitator (via EIP-3009 or Permit2)
 * CAIP-2 identifiers provide unambiguous cross-chain support

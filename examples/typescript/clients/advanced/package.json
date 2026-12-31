@@ -20,6 +20,7 @@
     "@keetanetwork/keetanet-client": "^0.18.1",
     "@scure/base": "^1.2.6",
     "@x402/aptos": "workspace:*",
+    "@x402/atto": "workspace:*",
     "@x402/avm": "workspace:*",
     "@x402/canton": "workspace:*",
     "@x402/cardano": "workspace:*",

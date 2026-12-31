@@ -34,6 +34,7 @@
     "@swig-wallet/kit": "^2.0.0",
     "@swig-wallet/lib": "^2.0.0",
     "@x402/aptos": "workspace:*",
+    "@x402/atto": "workspace:*",
     "@x402/avm": "workspace:*",
     "@x402/canton": "workspace:*",
     "@x402/cardano": "workspace:*",

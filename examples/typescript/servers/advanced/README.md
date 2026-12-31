@@ -437,3 +437,9 @@ The `PAYMENT-RESPONSE` header contains base64-encoded JSON with the settlement d
   }
 }
 ```
+
+### Atto all-networks setup
+
+Set `ATTO_ADDRESS` to the merchant's canonical `atto://` address, `ATTO_NETWORK=atto:beta`, and `FACILITATOR_URL` to the local facilitator. The route charges 0.001 ATTO. Fund the payer account with the [Atto beta faucet](https://atto.cash/faucet-beta) and open it before running the client.
+
+Run `pnpm dev:all-networks` in this directory.
