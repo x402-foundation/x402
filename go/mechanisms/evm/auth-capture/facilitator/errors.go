@@ -1,12 +1,14 @@
 package facilitator
 
+import authcapture "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture"
+
 // Error reasons for the auth-capture EVM scheme, as listed in the spec's Error Codes section.
 const (
 	// Verification errors.
 	ErrInvalidScheme                  = "invalid_auth_capture_evm_scheme"
 	ErrNetworkMismatch                = "invalid_auth_capture_evm_network_mismatch"
 	ErrInvalidNetwork                 = "invalid_network"
-	ErrPayloadFormat                  = "invalid_auth_capture_evm_payload_format"
+	ErrPayloadFormat                  = authcapture.ErrPayloadFormat
 	ErrPayloadType                    = "invalid_auth_capture_evm_payload_type"
 	ErrExtra                          = "invalid_auth_capture_evm_extra"
 	ErrUnsupportedOperatorType        = "invalid_auth_capture_evm_unsupported_operator_type"
@@ -51,9 +53,9 @@ const (
 	ErrAmountOverflow            = "invalid_auth_capture_evm_amount_overflow"
 	ErrFeeBps                    = "invalid_auth_capture_evm_fee_bps"
 	ErrFeeBpsRange               = "invalid_auth_capture_evm_fee_bps_range"
-	ErrFeeBpsOutOfRange          = "invalid_auth_capture_evm_fee_bps_out_of_range"
-	ErrZeroFeeReceiver           = "invalid_auth_capture_evm_zero_fee_receiver"
-	ErrFeeReceiver               = "invalid_auth_capture_evm_fee_receiver"
+	ErrFeeBpsOutOfRange          = authcapture.ErrFeeBpsOutOfRange
+	ErrZeroFeeReceiver           = authcapture.ErrZeroFeeReceiver
+	ErrFeeReceiver               = authcapture.ErrFeeReceiver
 	ErrInsufficientAuthorization = "invalid_auth_capture_evm_insufficient_authorization"
 	ErrZeroAuthorization         = "invalid_auth_capture_evm_zero_authorization"
 	ErrRefundExceedsCapture      = "invalid_auth_capture_evm_refund_exceeds_capture"

@@ -314,7 +314,7 @@ func resolveCollectOperation(rc *requestContext, auth *collectAuth, requireCompl
 	if !ok {
 		return collectOperation{}, x402.NewVerifyError(ErrPayloadFormat, auth.payer, "charge fee field does not match the escrow deployment")
 	}
-	if reason := validateSubmittedFee(rc.extra, amount, fee, charge.FeeReceiver); reason != "" {
+	if reason := authcapture.ValidateSubmittedFee(rc.extra, amount, fee, charge.FeeReceiver); reason != "" {
 		return collectOperation{}, x402.NewVerifyError(reason, auth.payer, "submitted fee or feeReceiver does not satisfy extra")
 	}
 	return collectOperation{function: "charge", amount: amount, fee: fee, feeReceiver: charge.FeeReceiver, completed: true}, nil

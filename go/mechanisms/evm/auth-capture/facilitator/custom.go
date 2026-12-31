@@ -96,7 +96,7 @@ func (f *AuthCaptureEvmScheme) expectedDeltas(out *collectOutcome, tokenStore st
 		add(tokenStore, out.amount)
 		return deltas
 	}
-	fee := feeAmountOf(out.fee, out.amount)
+	fee := authcapture.FeeAmountOf(out.fee, out.amount)
 	add(out.paymentInfo.Receiver, new(big.Int).Sub(out.amount, fee))
 	add(out.feeReceiver, fee)
 	return deltas
