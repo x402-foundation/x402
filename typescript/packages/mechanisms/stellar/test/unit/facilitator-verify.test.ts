@@ -666,6 +666,59 @@ describe("ExactStellarScheme#Verify (randomly using 1-2 facilitator signers)", (
         expect(result.payer).toBe(CLIENT_PUBLIC);
       });
 
+      describe("signature expiration ledger tolerance", () => {
+        // maxLedger = currentLedger + ceil(60s / 5s). Moving the facilitator's view of the latest
+        // ledger shifts maxLedger without re-signing the fixture's auth entry.
+        const maxLedgerOffset = 12;
+        const verifyWithExpirationAbove = (scheme: ExactStellarScheme, ledgersAbove: number) => {
+          vi.mocked(mockServer.getLatestLedger).mockResolvedValueOnce({
+            sequence: txSignatureExpiration - maxLedgerOffset - ledgersAbove,
+          } as Api.GetLatestLedgerResponse);
+          return scheme.verify(validPayload, validRequirements);
+        };
+        const withTolerance = (signatureExpirationLedgerTolerance: number) =>
+          new ExactStellarScheme(facilitatorSigners, {
+            maxTransactionFeeStroops: 1_000_000,
+            signatureExpirationLedgerTolerance,
+          });
+
+        it("should allow 2 ledgers of tolerance by default", async () => {
+          expect(await verifyWithExpirationAbove(facilitator, 2)).toEqual(
+            validVerifyResponse(CLIENT_PUBLIC),
+          );
+
+          const result = await verifyWithExpirationAbove(facilitator, 3);
+          expect(result.isValid).toBe(false);
+          expect(result.invalidReason).toBe("invalid_exact_stellar_signature_expiration_too_far");
+        });
+
+        it("should accept an expiration within a configured tolerance", async () => {
+          const scheme = withTolerance(5);
+          expect(await verifyWithExpirationAbove(scheme, 3)).toEqual(
+            validVerifyResponse(CLIENT_PUBLIC),
+          );
+          expect(await verifyWithExpirationAbove(scheme, 5)).toEqual(
+            validVerifyResponse(CLIENT_PUBLIC),
+          );
+        });
+
+        it("should reject an expiration beyond a configured tolerance", async () => {
+          const result = await verifyWithExpirationAbove(withTolerance(5), 6);
+          expect(result.isValid).toBe(false);
+          expect(result.invalidReason).toBe("invalid_exact_stellar_signature_expiration_too_far");
+          expect(result.payer).toBe(CLIENT_PUBLIC);
+        });
+
+        it("should reject a tolerance that is not a non-negative integer", () => {
+          for (const tolerance of [NaN, Infinity, -1, 1.5]) {
+            expect(() => withTolerance(tolerance)).toThrow(
+              "signatureExpirationLedgerTolerance must be a non-negative integer",
+            );
+          }
+          expect(withTolerance(0).signatureExpirationLedgerTolerance).toBe(0);
+        });
+      });
+
       describe("credential type validation", () => {
         it("should reject auth entries with non-sorobanCredentialsAddress credentials", async () => {
           if (!baseSorobanData) {

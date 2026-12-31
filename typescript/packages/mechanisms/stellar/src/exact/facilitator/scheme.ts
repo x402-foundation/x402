@@ -34,7 +34,7 @@ import type {
 const DEFAULT_TIMEOUT_SECONDS = 60;
 const SUPPORTED_X402_VERSION = 2;
 const DEFAULT_MAX_TRANSACTION_FEE_STROOPS = 50_000;
-const SIGNATURE_EXPIRATION_LEDGER_TOLERANCE = 2;
+const DEFAULT_SIGNATURE_EXPIRATION_LEDGER_TOLERANCE = 2;
 
 /**
  * Returns a round-robin selector for choosing which signer to use.
@@ -91,6 +91,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
   public readonly rpcConfig?: RpcConfig;
   public readonly maxTransactionFeeStroops: number;
   public readonly inclusionFeeStroops: number;
+  public readonly signatureExpirationLedgerTolerance: number;
   public readonly feeBumpSigner?: FacilitatorStellarSigner;
   private readonly signerMap: Map<string, FacilitatorStellarSigner>;
   private readonly selectSigner: (addresses: readonly string[]) => string;
@@ -115,6 +116,9 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
    * @param options.maxTransactionFeeStroops - Safety ceiling in stroops; verify rejects if the simulation-derived fee exceeds this (default: 50_000)
    * @param options.inclusionFeeStroops - Inclusion fee bid in stroops for the settlement transaction and the fee bump, on top of the resource fee (default: 100).
    *   Mainnet often needs more than the minimum for Soroban transactions to be included.
+   * @param options.signatureExpirationLedgerTolerance - Extra ledgers an auth entry's signature expiration may exceed the
+   *   maximum allowed ledger by, to absorb skew between the client's and the facilitator's RPC nodes (default: 2).
+   *   Must be a non-negative integer; the constructor throws otherwise.
    * @param options.selectSigner - Callback to select which signer to use (default: round-robin)
    * @param options.feeBumpSigner - Optional signer used as fee source in a fee bump transaction wrapper.
    *   When provided, settle() wraps the inner transaction (signed by the selected signer) in a
@@ -128,6 +132,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       areFeesSponsored = true,
       maxTransactionFeeStroops = DEFAULT_MAX_TRANSACTION_FEE_STROOPS,
       inclusionFeeStroops = Number(BASE_FEE),
+      signatureExpirationLedgerTolerance = DEFAULT_SIGNATURE_EXPIRATION_LEDGER_TOLERANCE,
       selectSigner = roundRobinSelectSigner(),
       feeBumpSigner,
     }: {
@@ -139,6 +144,8 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
       maxTransactionFeeStroops?: number;
       /** Inclusion fee bid in stroops for the settlement transaction and the fee bump (default: 100) */
       inclusionFeeStroops?: number;
+      /** Extra ledgers a signature expiration may exceed the maximum allowed ledger by, for RPC skew (default: 2). Must be a non-negative integer. */
+      signatureExpirationLedgerTolerance?: number;
       /** Optional callback to select which signer to use. Receives addresses array, returns selected address. Defaults to round-robin. */
       selectSigner?: (addresses: readonly string[]) => string;
       /** Optional signer used as fee source in a fee bump transaction wrapper. Decouples fee payment from sequence number management. */
@@ -157,6 +164,16 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
     this.areFeesSponsored = areFeesSponsored ?? true;
     this.maxTransactionFeeStroops = maxTransactionFeeStroops ?? DEFAULT_MAX_TRANSACTION_FEE_STROOPS;
     this.inclusionFeeStroops = inclusionFeeStroops ?? Number(BASE_FEE);
+    this.signatureExpirationLedgerTolerance =
+      signatureExpirationLedgerTolerance ?? DEFAULT_SIGNATURE_EXPIRATION_LEDGER_TOLERANCE;
+    // A whole number of ledgers, at least 0. NaN or Infinity would turn the expiration check off,
+    // and a negative value would reject entries inside the allowed window.
+    if (
+      !Number.isInteger(this.signatureExpirationLedgerTolerance) ||
+      this.signatureExpirationLedgerTolerance < 0
+    ) {
+      throw new Error("signatureExpirationLedgerTolerance must be a non-negative integer");
+    }
     this.selectSigner = selectSigner ?? roundRobinSelectSigner();
     this.feeBumpSigner = feeBumpSigner;
     this.facilitatorSafetyAddresses = this.feeBumpSigner
@@ -782,7 +799,7 @@ export class ExactStellarScheme implements SchemeNetworkFacilitator {
 
       // Check signature expiration is within allowed window (with ledger tolerance for RPC skew)
       const expirationLedger = addressCredentials.signatureExpirationLedger;
-      if (expirationLedger > maxLedger + SIGNATURE_EXPIRATION_LEDGER_TOLERANCE) {
+      if (expirationLedger > maxLedger + this.signatureExpirationLedgerTolerance) {
         return invalidVerifyResponse(
           "invalid_exact_stellar_signature_expiration_too_far",
           fromAddress,
