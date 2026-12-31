@@ -93,6 +93,33 @@ export type SIWxHookEvent =
   | { type: "nonce_reused"; resource: string; nonce: string }
   | { type: "siwx_header_sent"; resource: string };
 
+interface SIWxSettlePathContext {
+  transportContext?: unknown;
+}
+
+/**
+ * Returns the path recorded for a successful SIWX settlement.
+ *
+ * SIWX access checks use the HTTP request path. Without it, skip recording.
+ * The client supplies the payload URL, so it cannot identify the paid route.
+ *
+ * @param ctx - Settle result context
+ * @returns Resource path to record, or undefined when nothing should be recorded
+ */
+function settledResourcePath(ctx: SIWxSettlePathContext): string | undefined {
+  const transport = ctx.transportContext;
+  if (transport && typeof transport === "object" && "request" in transport) {
+    const request = transport.request;
+    if (request && typeof request === "object" && "path" in request) {
+      const path = request.path;
+      if (typeof path === "string" && path.length > 0) {
+        return path;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Creates an onAfterSettle hook that records payments for SIWX.
  *
@@ -112,6 +139,7 @@ export function createSIWxSettleHook(options: CreateSIWxSettleHookOptions) {
   return async (ctx: {
     paymentPayload: { payload: unknown; resource?: { url: string } };
     result: { success: boolean; payer?: string };
+    transportContext?: unknown;
   }): Promise<void> => {
     // Only record payment if settlement succeeded
     if (!ctx.result.success) return;
@@ -120,11 +148,9 @@ export function createSIWxSettleHook(options: CreateSIWxSettleHookOptions) {
     const address = ctx.result.payer;
     if (!address) return;
 
-    // resource is optional per the v2 spec (section 5.2.2)
-    const resourceUrl = ctx.paymentPayload.resource?.url;
-    if (!resourceUrl) return;
+    const resource = settledResourcePath(ctx);
+    if (!resource) return;
 
-    const resource = new URL(resourceUrl).pathname;
     await storage.recordPayment(resource, address);
     onEvent?.({ type: "payment_recorded", resource, address });
   };

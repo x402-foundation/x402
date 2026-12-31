@@ -177,7 +177,7 @@ def _execute_refund(
         if response.status == 402:
             payment_required = _get_refund_payment_required(response)
             # Best-effort state resync before retrying; ignore return value.
-            process_corrective_payment_required(deps, payment_required)
+            process_corrective_payment_required(deps, payment_required, probe.requirements)
             if attempt < max_attempts:
                 continue
             raise RuntimeError(f"Refund failed: server returned 402 after {attempt} attempt(s)")

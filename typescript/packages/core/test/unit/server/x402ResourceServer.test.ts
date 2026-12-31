@@ -3,6 +3,7 @@ import {
   x402ResourceServer,
   AfterSettleAbortError,
   isAfterSettleAborted,
+  resolvePercentAmount,
   resolveSettlementOverrideAmount,
   type SettlePhase,
 } from "../../../src/server/x402ResourceServer";
@@ -3673,6 +3674,19 @@ describe("x402ResourceServer", () => {
   });
 });
 
+describe("resolvePercentAmount", () => {
+  it("floors a share of the base to an atomic unit", () => {
+    expect(resolvePercentAmount("33.33%", 3000n)).toBe(999n);
+    expect(resolvePercentAmount("10.5%", 1000n)).toBe(105n);
+  });
+
+  it("returns undefined for anything but a percent with at most two decimals", () => {
+    for (const raw of ["1000", "$0.05", "-5%", "10.555%", "abc%", "10"]) {
+      expect(resolvePercentAmount(raw, 1000n)).toBeUndefined();
+    }
+  });
+});
+
 describe("resolveSettlementOverrideAmount", () => {
   const baseRequirements = buildPaymentRequirements({ amount: "2000" });
 
@@ -3683,6 +3697,12 @@ describe("resolveSettlementOverrideAmount", () => {
 
     it("passes through '0'", () => {
       expect(resolveSettlementOverrideAmount("0", baseRequirements)).toBe("0");
+    });
+
+    it.each(["", "-1", "0x10", " 100", "1.5"])("rejects non-decimal raw amount %j", raw => {
+      expect(() => resolveSettlementOverrideAmount(raw, baseRequirements)).toThrow(
+        /Invalid settlement override amount/,
+      );
     });
   });
 

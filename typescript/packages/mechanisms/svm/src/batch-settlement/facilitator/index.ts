@@ -31,6 +31,7 @@ export {
 } from "./rentCleanupManager";
 export type {
   BatchSvmRentCleanupManagerConfig,
+  RentCleanupCloseCandidate,
   RentCleanupCloseResult,
   RentCleanupOptions,
   RentCleanupReclaimResult,
@@ -45,6 +46,7 @@ export { createReceiverBindingHistoryReader } from "./receiverBindingHistoryRead
 export type {
   BatchDelegatedReceiverAuth,
   BatchDelegatedSettleContext,
+  BatchDelegatedSettleStep,
   BatchReceiverBindingHistoryReader,
   BatchReceiverBindingHistorySignature,
 } from "./types";

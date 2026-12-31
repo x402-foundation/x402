@@ -14,6 +14,7 @@ pytest.importorskip("eth_keys")
 
 from eth_account import Account
 from eth_account.messages import encode_typed_data
+from eth_keys.constants import SECPK1_N
 
 from x402.mechanisms.evm.batch_settlement.abi import BATCH_SETTLEMENT_ABI
 from x402.mechanisms.evm.batch_settlement.client.channel import (
@@ -47,6 +48,20 @@ from x402.schemas import PaymentRequired, PaymentRequirements
 
 TEST_PRIVATE_KEY = "0xa915e4eaadfaa5e6f59574d2c8e1d2a4cd2b6c0c0b9f6a3c7d9e2b8f5a4e3c2d"
 OTHER_PRIVATE_KEY = "0x" + "22" * 32
+
+
+def _contract_rejected_form(signature: str, form: str) -> str:
+    """Rewrite a 27/28 signature into a form OpenZeppelin ECDSA recovery rejects."""
+    raw = bytearray(bytes.fromhex(signature.removeprefix("0x")))
+    if form == "high-s":
+        s = int.from_bytes(raw[32:64], "big")
+        raw[32:64] = (SECPK1_N - s).to_bytes(32, "big")
+        raw[64] = 28 if raw[64] == 27 else 27
+    elif form == "v01":
+        raw[64] -= 27
+    else:
+        raise AssertionError(form)
+    return "0x" + raw.hex()
 
 
 def _deps() -> BatchSettlementClientDeps:
@@ -133,7 +148,7 @@ def _corrective(
     requirements.extra.update(
         {
             "channelState": {
-                "channelId": "0x" + "ab" * 32,
+                "channelId": recovery.channel_id,
                 "chargedCumulativeAmount": str(charged),
                 "balance": "999999",
                 "totalClaimed": "1",
@@ -229,6 +244,18 @@ class TestProcessCorrectivePaymentRequired:
         assert recovery.deps.storage.get(recovery.channel_id) == recovery.previous
         recovery.sign.assert_not_called()
 
+    @pytest.mark.parametrize("form", ["high-s", "v01"])
+    def test_rejects_signature_forms_the_contract_cannot_recover(self, recovery, form):
+        pr = _corrective(recovery)
+        proof = pr.accepts[0].extra["voucherState"]
+        proof["signature"] = _contract_rejected_form(proof["signature"], form)
+
+        assert process_corrective_payment_required(recovery.deps, pr) is False
+
+        recovery.write.assert_not_called()
+        assert recovery.deps.storage.get(recovery.channel_id) == recovery.previous
+        recovery.sign.assert_not_called()
+
     def test_rejects_another_signers_voucher_without_overwriting_state(self, recovery):
         pr = _corrective(recovery, private_key=OTHER_PRIVATE_KEY)
 
@@ -303,6 +330,69 @@ class TestProcessCorrectivePaymentRequired:
         recovery.write.assert_called_once_with(recovery.channel_id.lower(), expected)
         assert recovery.deps.storage.get(recovery.channel_id) == expected
         recovery.sign.assert_not_called()
+
+    @pytest.mark.parametrize("first_kind", ["another_network", "another_asset", "malformed"])
+    def test_matches_paid_channel_when_another_option_comes_first(self, recovery, first_kind):
+        pr = _corrective(recovery)
+        paid = pr.accepts[0]
+        first = paid.model_copy(deep=True)
+        if first_kind == "another_network":
+            first.network = "eip155:11155111"
+            first.extra.pop("channelState", None)
+            first.extra.pop("voucherState", None)
+        elif first_kind == "another_asset":
+            first.asset = "0x2222222222222222222222222222222222222222"
+        else:
+            first.extra = {}
+        pr.accepts = [first, paid]
+
+        assert process_corrective_payment_required(recovery.deps, pr, recovery.requirements) is True
+
+        recovery.read.assert_called_once_with(
+            BATCH_SETTLEMENT_ADDRESS, BATCH_SETTLEMENT_ABI, "channels", recovery.channel_id
+        )
+        recovery.write.assert_called_once()
+        expected = BatchSettlementClientContext(
+            charged_cumulative_amount="1000",
+            signed_max_claimable="1500",
+            signature=paid.extra["voucherState"]["signature"],
+            balance="10000",
+            total_claimed="500",
+        )
+        assert recovery.deps.storage.get(recovery.channel_id) == expected
+        recovery.sign.assert_not_called()
+
+    def test_old_server_state_only_on_another_asset_keeps_cached_charge(self, recovery):
+        pr = _corrective(recovery)
+        other = pr.accepts[0]
+        other.asset = "0x2222222222222222222222222222222222222222"
+        paid = recovery.requirements.model_copy(deep=True)
+        pr.accepts = [other, paid]
+
+        assert (
+            process_corrective_payment_required(recovery.deps, pr, recovery.requirements) is False
+        )
+
+        recovery.read.assert_not_called()
+        recovery.write.assert_not_called()
+        assert recovery.deps.storage.get(recovery.channel_id) == recovery.previous
+
+    def test_skips_recovery_when_corrective_omits_paid_channel(self, recovery):
+        other = recovery.requirements.model_copy(deep=True)
+        other.pay_to = "0x2222222222222222222222222222222222222222"
+        pr = PaymentRequired(
+            x402_version=2,
+            error=ERR_CUMULATIVE_AMOUNT_MISMATCH,
+            accepts=[other],
+        )
+
+        assert (
+            process_corrective_payment_required(recovery.deps, pr, recovery.requirements) is False
+        )
+
+        recovery.read.assert_not_called()
+        recovery.write.assert_not_called()
+        assert recovery.deps.storage.get(recovery.channel_id) == recovery.previous
 
     @pytest.mark.parametrize("signed_proof", [True, False])
     def test_rpc_failure_preserves_state_and_original_error(self, recovery, signed_proof):

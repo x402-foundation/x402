@@ -83,6 +83,13 @@ export interface BatchSvmFacilitatorConfig {
    * a custom or local build.
    */
   paymentChannelsTreasuryOwner?: string | undefined;
+  /**
+   * Microlamports per compute unit. `0` omits the v1 fee and the v0 `SetComputeUnitPrice`.
+   * Above `maxPriorityFeeMicroLamports` throws at construction. Unset keeps the default.
+   *
+   * Default: `DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS` (1)
+   */
+  computeUnitPriceMicroLamports?: number | undefined;
   maxPriorityFeeMicroLamports?: number | undefined;
   maxComputeUnits?: number | undefined;
   maxRequiredSignatures?: number | undefined;

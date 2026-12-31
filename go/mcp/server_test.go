@@ -1050,7 +1050,8 @@ func (m *mockEnricherScheme) EnrichPaymentRequiredResponse(ctx x402.PaymentRequi
 	}
 }
 
-// mockPayToEnricherScheme fills vacant payTo during 402 enrichment (match-path test).
+// mockPayToEnricherScheme tries to fill vacant payTo. Scheme enrichment may
+// only add extra keys, so the rewrite is dropped before matching.
 type mockPayToEnricherScheme struct {
 	mockSchemeNetworkServer
 }
@@ -1063,15 +1064,15 @@ func (m *mockPayToEnricherScheme) EnrichPaymentRequiredResponse(ctx x402.Payment
 	}
 }
 
-func TestPaymentWrapper_MatchesEnrichedAccept(t *testing.T) {
+func TestPaymentWrapper_SchemeEnrichPayToRewriteDoesNotAffectMatch(t *testing.T) {
 	verifyCalled := false
 	mockFacilitator := &mockFacilitatorClient{
 		verifyFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.VerifyResponse, error) {
 			verifyCalled = true
 			var reqs types.PaymentRequirements
 			_ = json.Unmarshal(requirementsBytes, &reqs)
-			if reqs.PayTo != "enriched-recipient" {
-				t.Fatalf("expected verify against enriched payTo, got %q", reqs.PayTo)
+			if reqs.PayTo != "" {
+				t.Fatalf("expected verify against the original payTo, got %q", reqs.PayTo)
 			}
 			return &x402.VerifyResponse{IsValid: true, Payer: "test-payer"}, nil
 		},
@@ -1099,7 +1100,7 @@ func TestPaymentWrapper_MatchesEnrichedAccept(t *testing.T) {
 
 	payload := types.PaymentPayload{
 		X402Version: 2,
-		Accepted:    types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "enriched-recipient"},
+		Accepted:    types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: originalPayTo},
 		Payload:     map[string]interface{}{"signature": "~test-payer"},
 	}
 	result, err := wrapped(ctx, makeCallToolRequest(nil, mcp.Meta{MCP_PAYMENT_META_KEY: payload}))
@@ -1107,10 +1108,10 @@ func TestPaymentWrapper_MatchesEnrichedAccept(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if result.IsError {
-		t.Fatal("expected success when payload matches enriched accept")
+		t.Fatal("expected success when payload matches the original payTo")
 	}
 	if !verifyCalled {
-		t.Fatal("expected facilitator verify after enriched match")
+		t.Fatal("expected facilitator verify")
 	}
 	if config.Accepts[0].PayTo != originalPayTo {
 		t.Fatalf("config.Accepts must not be mutated by match path, got payTo=%q", config.Accepts[0].PayTo)

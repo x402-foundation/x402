@@ -21,7 +21,9 @@ import {
   paymentMiddlewareFromConfig,
   paymentMiddlewareFromHTTPServer,
   setSettlementOverrides,
+  getVerifiedPayment,
   type SchemeRegistration,
+  type VerifiedPayment,
 } from "./index";
 
 // --- Test Fixtures ---
@@ -227,7 +229,8 @@ function createMockContext(
       method: options.method || "GET",
       header: vi.fn((name: string) => headers[name.toLowerCase()]),
     },
-    res: undefined as Response | undefined,
+    // Hono's c.res getter always returns a Response, empty until a handler sets one
+    res: new Response(null) as Response | undefined,
     header: vi.fn((key: string, value: string) => {
       responseHeaders.set(key, value);
       context._headers[key] = value;
@@ -235,6 +238,10 @@ function createMockContext(
     status: vi.fn((code: number) => {
       context._status = code;
     }),
+    // Like Hono's c.newResponse: a new Response carrying the headers set so far
+    newResponse: vi.fn(
+      (body: string | null) => new Response(body, { headers: Object.fromEntries(responseHeaders) }),
+    ),
     html: vi.fn((body: string, status?: number) => {
       context._body = body;
       context._isHtml = true;
@@ -339,7 +346,7 @@ describe("paymentMiddleware", () => {
     await middleware(context, next);
 
     expect(next).not.toHaveBeenCalled();
-    expect(context.html).toHaveBeenCalledWith("<html>Paywall</html>", 402);
+    expect(context.html).toHaveBeenCalledWith("<html>Paywall</html>", 402, {});
   });
 
   it("returns 402 JSON with an empty object when payment-error has no body", async () => {
@@ -365,7 +372,7 @@ describe("paymentMiddleware", () => {
     await middleware(context, next);
 
     expect(next).not.toHaveBeenCalled();
-    expect(context.json).toHaveBeenCalledWith({}, 402);
+    expect(context.json).toHaveBeenCalledWith({}, 402, {});
   });
 
   it("returns 402 JSON for payment-error", async () => {
@@ -392,7 +399,7 @@ describe("paymentMiddleware", () => {
     await middleware(context, next);
 
     expect(next).not.toHaveBeenCalled();
-    expect(context.json).toHaveBeenCalledWith({ error: "Payment required" }, 402);
+    expect(context.json).toHaveBeenCalledWith({ error: "Payment required" }, 402, {});
   });
 
   it("sets custom headers from payment-error response", async () => {
@@ -510,6 +517,61 @@ describe("paymentMiddleware", () => {
     expect(context.res?.headers.get("PAYMENT-RESPONSE")).toBe("settled");
   });
 
+  it("exposes the verified payment to a handler in a mounted sub-app", async () => {
+    setupMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+        payer: "0xpayer",
+      },
+      { success: true, headers: { "PAYMENT-RESPONSE": "settled" } },
+    );
+
+    let seen: VerifiedPayment | undefined;
+    const api = new Hono();
+    api.get("/test", c => {
+      seen = getVerifiedPayment(c);
+      return c.json({ ok: true });
+    });
+    const app = new Hono();
+    app.use(
+      paymentMiddleware(
+        mockRoutes,
+        {} as unknown as x402ResourceServer,
+        undefined,
+        undefined,
+        false,
+      ),
+    );
+    app.route("/api", api);
+
+    const res = await app.request("/api/test");
+
+    expect(res.status).toBe(200);
+    expect(seen).toEqual({
+      paymentPayload: mockPaymentPayload,
+      paymentRequirements: mockPaymentRequirements,
+      payer: "0xpayer",
+    });
+  });
+
+  it("does not expose a payment when none is required", async () => {
+    setupMockHttpServer({ type: "no-payment-required" });
+
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const context = createMockContext();
+    await middleware(context, vi.fn().mockResolvedValue(undefined));
+
+    expect(getVerifiedPayment(context)).toBeUndefined();
+  });
+
   it("returns the protected body after a delayed settlement", async () => {
     setupMockHttpServer({
       type: "payment-verified",
@@ -586,6 +648,38 @@ describe("paymentMiddleware", () => {
     expect(context.res).not.toBe(original);
     expect(await context.res?.text()).toBe("chunk-1-chunk-2");
     expect(context.res?.headers.get("PAYMENT-RESPONSE")).toBe("settled");
+  });
+
+  it.each([204, 205, 304])("preserves a settled null-body %i response", async status => {
+    setupMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+      },
+      { success: true, headers: { "PAYMENT-RESPONSE": "settled" } },
+    );
+
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const context = createMockContext();
+    const next = vi.fn().mockImplementation(async () => {
+      context.res = new Response(null, { status, headers: { "X-Handler": "preserved" } });
+    });
+
+    await middleware(context, next);
+
+    expect(mockProcessSettlement).toHaveBeenCalledTimes(1);
+    expect(context.json).not.toHaveBeenCalledWith({}, 402);
+    expect(context.res?.status).toBe(status);
+    expect(context.res?.body).toBeNull();
+    expect(context.res?.headers.get("PAYMENT-RESPONSE")).toBe("settled");
+    expect(context.res?.headers.get("X-Handler")).toBe("preserved");
   });
 
   it("strips settlement override header from client response", async () => {
@@ -764,7 +858,8 @@ describe("paymentMiddleware", () => {
 
     await middleware(context, next);
 
-    expect(context.json).toHaveBeenCalledWith({}, 402);
+    expect(context.res?.status).toBe(402);
+    await expect(context.res?.json()).resolves.toEqual({});
   });
 
   it("retries initialization after a facilitator init failure", async () => {
@@ -943,10 +1038,10 @@ describe("paymentMiddleware", () => {
 
     await middleware(context, next);
 
-    expect(context.json).toHaveBeenCalledWith(
-      { error: 'Facilitator settle returned invalid data: {"success":true}' },
-      502,
-    );
+    expect(context.res?.status).toBe(502);
+    await expect(context.res?.json()).resolves.toEqual({
+      error: 'Facilitator settle returned invalid data: {"success":true}',
+    });
   });
 
   it("rethrows when the handler throws and nothing settled before the handler", async () => {

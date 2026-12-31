@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { DEFAULT_ASSETS } from "../../../src/defaultAssets";
 import { UptoEvmScheme } from "../../../src/upto/server/scheme";
-import type { PaymentRequirements } from "@x402/core/types";
+import type { Network, PaymentRequirements } from "@x402/core/types";
 import { convertToTokenAmount } from "@x402/core/utils";
 
 const FACILITATOR_ADDRESS = "0xFAC11174700123456789012345678901234aBCDe";
@@ -11,14 +12,15 @@ describe("UptoEvmScheme (Server)", () => {
   describe("parsePrice", () => {
     describe("Base Sepolia network", () => {
       const network = "eip155:84532";
+      const asset = DEFAULT_ASSETS[network]![0]!;
 
       it("should parse dollar string prices", async () => {
         const result = await server.parsePrice("$0.10", network);
         expect(result.amount).toBe("100000");
-        expect(result.asset).toBe("0x036CbD53842c5426634e7929541eC2318f3dCF7e");
+        expect(result.asset).toBe(asset.asset);
         expect(result.extra).toEqual({
-          name: "USDC",
-          version: "2",
+          name: asset.name,
+          version: asset.version,
           assetTransferMethod: "permit2",
         });
       });
@@ -26,7 +28,7 @@ describe("UptoEvmScheme (Server)", () => {
       it("should parse simple number string prices", async () => {
         const result = await server.parsePrice("0.10", network);
         expect(result.amount).toBe("100000");
-        expect(result.asset).toBe("0x036CbD53842c5426634e7929541eC2318f3dCF7e");
+        expect(result.asset).toBe(asset.asset);
       });
 
       it("should parse number prices", async () => {
@@ -57,14 +59,15 @@ describe("UptoEvmScheme (Server)", () => {
 
     describe("Base mainnet network", () => {
       const network = "eip155:8453";
+      const asset = DEFAULT_ASSETS[network]![0]!;
 
-      it("should use Base mainnet USDC address with permit2", async () => {
+      it("should resolve the network default asset with permit2", async () => {
         const result = await server.parsePrice("1.00", network);
-        expect(result.asset).toBe("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+        expect(result.asset).toBe(asset.asset);
         expect(result.amount).toBe("1000000");
         expect(result.extra).toEqual({
-          name: "USD Coin",
-          version: "2",
+          name: asset.name,
+          version: asset.version,
           assetTransferMethod: "permit2",
         });
       });
@@ -72,14 +75,15 @@ describe("UptoEvmScheme (Server)", () => {
 
     describe("MegaETH network", () => {
       const network = "eip155:4326";
+      const asset = DEFAULT_ASSETS[network]![0]!;
 
-      it("should parse dollar string for 18-decimal token", async () => {
+      it("should parse dollar string for an 18-decimal token", async () => {
         const result = await server.parsePrice("$0.10", network);
-        expect(result.asset).toBe("0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7");
+        expect(result.asset).toBe(asset.asset);
         expect(result.amount).toBe("100000000000000000");
         expect(result.extra).toEqual({
-          name: "MegaUSD",
-          version: "1",
+          name: asset.name,
+          version: asset.version,
           assetTransferMethod: "permit2",
         });
       });
@@ -138,7 +142,7 @@ describe("UptoEvmScheme (Server)", () => {
         });
 
         const result = await customServer.parsePrice("1.00", "eip155:84532");
-        expect(result.asset).toBe("0x036CbD53842c5426634e7929541eC2318f3dCF7e");
+        expect(result.asset).toBe(DEFAULT_ASSETS["eip155:84532"]![0]!.asset);
       });
     });
 
@@ -204,6 +208,42 @@ describe("UptoEvmScheme (Server)", () => {
       expect(result.extra?.version).toBe("2");
     });
 
+    it("should fill the EIP-712 domain missing from extra for a default asset", async () => {
+      const network = "eip155:84532";
+      const asset = DEFAULT_ASSETS[network]![0]!;
+      const result = await server.enhancePaymentRequirements(
+        { ...baseRequirements, network, asset: asset.asset, extra: { version: "custom" } },
+        { x402Version: 2, scheme: "upto", network },
+        [],
+      );
+
+      expect(result.extra).toEqual({
+        name: asset.name,
+        version: "custom",
+        assetTransferMethod: "permit2",
+      });
+    });
+
+    it.each(["$0.01", "asset amount"])(
+      "should omit the EIP-712 domain for a default asset without EIP-2612 priced as %s",
+      async kind => {
+        const [network, asset] = Object.entries(DEFAULT_ASSETS)
+          .map(([n, assets]) => [n as Network, assets[0]!] as const)
+          .find(([, a]) => a.assetTransferMethod === "permit2" && !a.supportsEip2612)!;
+        const price = await server.parsePrice(
+          kind === "asset amount" ? { amount: "10000", asset: asset.asset } : kind,
+          network,
+        );
+        const result = await server.enhancePaymentRequirements(
+          { ...baseRequirements, network, ...price },
+          { x402Version: 2, scheme: "upto", network },
+          [],
+        );
+
+        expect(result.extra).toEqual({ assetTransferMethod: "permit2" });
+      },
+    );
+
     it("should not include facilitatorAddress when not provided", async () => {
       const result = await server.enhancePaymentRequirements(
         baseRequirements,
@@ -228,6 +268,32 @@ describe("UptoEvmScheme (Server)", () => {
       );
 
       expect(result.extra?.facilitatorAddress).toBe("0xFAC11174700123456789012345678901234aBCDe");
+    });
+
+    it("should convert a dotted amount using the default asset decimals", async () => {
+      const network = "eip155:84532";
+      const asset = DEFAULT_ASSETS[network]![0]!;
+      const result = await server.enhancePaymentRequirements(
+        { ...baseRequirements, network, asset: asset.asset, amount: "0.01" },
+        { x402Version: 2, scheme: "upto", network },
+        [],
+      );
+
+      expect(result.amount).toBe(convertToTokenAmount("0.01", asset.decimals));
+    });
+
+    it("should reject a dotted amount when the asset is not a known default", () => {
+      expect(() =>
+        server.enhancePaymentRequirements(
+          {
+            ...baseRequirements,
+            asset: "0x1234567890123456789012345678901234567890",
+            amount: "0.01",
+          },
+          { x402Version: 2, scheme: "upto", network: "eip155:8453" },
+          [],
+        ),
+      ).toThrow("not a registered asset");
     });
 
     it("should throw for invalid facilitatorAddress", () => {

@@ -1,5 +1,11 @@
 name: Lint
-on: [pull_request]
+on:
+  pull_request:
+    # Docs and specs don't affect these checks. Markdown in other folders still runs them.
+    paths-ignore:
+      - "docs/**"
+      - "specs/**/*.md"
+      - "*.md"
 
 permissions:
   contents: read

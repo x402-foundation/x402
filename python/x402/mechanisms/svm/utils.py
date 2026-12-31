@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 try:
     from solders.hash import Hash, ParseHashError
-    from solders.instruction import Instruction
+    from solders.instruction import CompiledInstruction, Instruction
     from solders.keypair import Keypair
     from solders.message import (
         Message,
@@ -305,7 +305,7 @@ def compile_payment_message(
     instructions: list[Instruction],
     recent_blockhash: Hash,
     compute_unit_limit: int = DEFAULT_COMPUTE_UNIT_LIMIT,
-    compute_unit_price_micro_lamports: int = DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+    compute_unit_price_micro_lamports: int | None = None,
 ) -> MessageV0 | MessageV1:
     """Compile a client payment message in the negotiated transaction version.
 
@@ -323,13 +323,26 @@ def compile_payment_message(
         recent_blockhash: Transaction lifetime.
         compute_unit_limit: Requested compute units.
         compute_unit_price_micro_lamports: Priority price per compute unit.
+            ``None`` uses the default of 1. ``0`` pays no priority fee.
 
     Returns:
         The compiled message.
 
     Raises:
-        ValueError: If this client has no builder for ``version``.
+        ValueError: If this client has no builder for ``version``, or the
+            price is not an integer in ``[0, MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS]``.
     """
+    price = compute_unit_price_micro_lamports
+    if price is None:
+        price = DEFAULT_COMPUTE_UNIT_PRICE_MICROLAMPORTS
+    elif isinstance(price, bool) or not isinstance(price, int):
+        raise ValueError("compute_unit_price_micro_lamports must be an integer")
+    elif not 0 <= price <= MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS:
+        raise ValueError(
+            "compute_unit_price_micro_lamports must be in "
+            f"[0, {MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS}], received {price}"
+        )
+
     if version == 0:
         compute_budget_program = Pubkey.from_string(COMPUTE_BUDGET_PROGRAM_ADDRESS)
         set_cu_limit_ix = Instruction(
@@ -340,7 +353,7 @@ def compile_payment_message(
         set_cu_price_ix = Instruction(
             program_id=compute_budget_program,
             accounts=[],
-            data=bytes([3]) + compute_unit_price_micro_lamports.to_bytes(8, "little"),
+            data=bytes([3]) + price.to_bytes(8, "little"),
         )
         return MessageV0.try_compile(
             payer=payer,
@@ -349,7 +362,7 @@ def compile_payment_message(
             recent_blockhash=recent_blockhash,
         )
     if version == 1:
-        fee = priority_fee_lamports(compute_unit_limit, compute_unit_price_micro_lamports)
+        fee = priority_fee_lamports(compute_unit_limit, price)
         config = TransactionConfig(
             priority_fee=fee if fee > 0 else None,
             compute_unit_limit=compute_unit_limit,
@@ -486,34 +499,85 @@ def check_exact_compute_budget(
         ``(invalid_reason, transfer_index)``; the reason is None when the
         layout and budget are within policy.
     """
-    instructions = message.instructions
+    transfer_index = exact_budget_prefix_length(message)
+    max_optional = (
+        MAX_OPTIONAL_INSTRUCTIONS_V1
+        if isinstance(message, MessageV1)
+        else MAX_OPTIONAL_INSTRUCTIONS_V0
+    )
+    if not transfer_index + 1 <= len(message.instructions) <= transfer_index + 1 + max_optional:
+        return ERR_INVALID_INSTRUCTION_COUNT, transfer_index
+    return (
+        check_exact_budget(message, max_compute_unit_price_micro_lamports),
+        transfer_index,
+    )
+
+
+def exact_budget_prefix_length(message: Message | MessageV0 | MessageV1) -> int:
+    """Number of ComputeBudget instructions an exact payment starts with.
+
+    Two (``SetComputeUnitLimit`` + ``SetComputeUnitPrice``) on legacy and
+    version 0; none on version 1, which carries its budget in the message config.
+
+    Args:
+        message: Decoded message of an accepted version.
+
+    Returns:
+        The index of the first payment instruction.
+    """
+    return 0 if isinstance(message, MessageV1) else 2
+
+
+def check_exact_budget(
+    message: Message | MessageV0 | MessageV1,
+    max_compute_unit_price_micro_lamports: int = MAX_COMPUTE_UNIT_PRICE_MICROLAMPORTS,
+    *,
+    max_compute_units: int | None = None,
+    instructions: Sequence[CompiledInstruction] | None = None,
+) -> str | None:
+    """Check an exact payment's compute budget, whatever its instruction count.
+
+    The caller checks the instruction count for its layout first; on legacy
+    and version 0 the message must hold at least the two-instruction prefix.
+
+    Args:
+        message: Decoded message of an accepted version.
+        max_compute_unit_price_micro_lamports: Price cap in microlamports per CU.
+        max_compute_units: Optional sponsor compute-unit ceiling.
+        instructions: Guard-filtered protocol instructions, when already classified.
+
+    Returns:
+        The invalid reason, or None when the budget is within policy.
+    """
+    instructions = message.instructions if instructions is None else instructions
     static_accounts = list(message.account_keys)
     compute_budget_program = Pubkey.from_string(COMPUTE_BUDGET_PROGRAM_ADDRESS)
 
     if isinstance(message, MessageV1):
-        if not 1 <= len(instructions) <= 1 + MAX_OPTIONAL_INSTRUCTIONS_V1:
-            return ERR_INVALID_INSTRUCTION_COUNT, 0
         if any(
             static_accounts[ix.program_id_index] == compute_budget_program for ix in instructions
         ):
-            return ERR_V1_COMPUTE_BUDGET_INSTRUCTION, 0
-        return (
-            check_transaction_v1_config(message.config, max_compute_unit_price_micro_lamports),
-            0,
+            return ERR_V1_COMPUTE_BUDGET_INSTRUCTION
+        return check_transaction_v1_config(
+            message.config, max_compute_unit_price_micro_lamports, max_compute_units
         )
 
-    if not 3 <= len(instructions) <= 3 + MAX_OPTIONAL_INSTRUCTIONS_V0:
-        return ERR_INVALID_INSTRUCTION_COUNT, 2
-
+    if len(instructions) < 2:
+        return ERR_INVALID_COMPUTE_LIMIT
     cu_limit_ix = instructions[0]
     cu_limit_data = bytes(cu_limit_ix.data)
     if (
         static_accounts[cu_limit_ix.program_id_index] != compute_budget_program
-        or len(cu_limit_data) < 1
+        or len(cu_limit_data) < 5
         or cu_limit_data[0] != 2  # SetComputeUnitLimit discriminator
     ):
-        return ERR_INVALID_COMPUTE_LIMIT, 2
+        return ERR_INVALID_COMPUTE_LIMIT
 
+    if (
+        max_compute_units is not None
+        and int.from_bytes(cu_limit_data[1:5], "little") > max_compute_units
+    ):
+        return ERR_COMPUTE_LIMIT_TOO_HIGH
     cu_price_ix = instructions[1]
     cu_price_data = bytes(cu_price_ix.data)
     if (
@@ -521,13 +585,13 @@ def check_exact_compute_budget(
         or len(cu_price_data) < 9
         or cu_price_data[0] != 3  # SetComputeUnitPrice discriminator
     ):
-        return ERR_INVALID_COMPUTE_PRICE, 2
+        return ERR_INVALID_COMPUTE_PRICE
 
     # microLamports is a u64, little-endian
     micro_lamports = int.from_bytes(cu_price_data[1:9], "little")
     if micro_lamports > max_compute_unit_price_micro_lamports:
-        return ERR_COMPUTE_PRICE_TOO_HIGH, 2
-    return None, 2
+        return ERR_COMPUTE_PRICE_TOO_HIGH
+    return None
 
 
 def get_transaction_version(message: object) -> int | str:

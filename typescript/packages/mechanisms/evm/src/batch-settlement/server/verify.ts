@@ -5,7 +5,7 @@ import type {
   VerifyResultContext,
 } from "@x402/core/server";
 import type { VerifyResponse } from "@x402/core/types";
-import type { SchemePaymentRequiredContext } from "@x402/core/types";
+import type { Network, PaymentRequirements, SchemePaymentRequiredContext } from "@x402/core/types";
 import {
   type BatchSettlementChannelStateExtra,
   type BatchSettlementPayload,
@@ -26,7 +26,7 @@ import {
 import * as Errors from "../errors";
 import { pendingTtlMs, requestContextTtlMs } from "../voucherStore";
 import type { BatchSettlementEvmScheme } from "./scheme";
-import { rethrowLockImplementationError, type Channel } from "./storage";
+import { raiseWithdrawRequestedAt, rethrowLockImplementationError, type Channel } from "./storage";
 import { readExtraNumber, readExtraString, readExtraUintString } from "./utils";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -227,7 +227,7 @@ async function reserveAndVerifyLocally(
     }
   }
 
-  scheme.mergeRequestContext(paymentPayload, { channelSnapshot });
+  scheme.mergeRequestContext(paymentPayload, { channelSnapshot, verifyStartedAt: now });
 
   if (isBatchSettlementVoucherPayload(raw)) {
     let localResult: VerifyResponse | undefined;
@@ -316,16 +316,9 @@ export async function handleEnrichPaymentRequiredResponse(
     return;
   }
 
-  const accept = ctx.requirements.find(
-    req =>
-      req.scheme === BATCH_SETTLEMENT_SCHEME && req.network === paymentPayload.accepted.network,
-  );
-  if (!accept) {
-    return;
-  }
-
   writeCorrectiveAcceptExtra(
-    accept,
+    ctx.requirements,
+    paymentPayload.accepted.network,
     {
       channelId: channel.channelId as `0x${string}`,
       balance: channel.balance,
@@ -436,23 +429,24 @@ export function skipHandlerForRefund(channelId: string): {
 }
 
 /**
- * Writes corrective channel and voucher state to a payment requirement.
+ * Writes corrective state to every batch-settlement option on the paid network.
  *
- * @param accept - Payment requirement to enrich.
- * @param accept.extra - Existing extra fields.
+ * @param requirements - Payment options in the corrective 402.
+ * @param network - Network of the original payment.
  * @param channelState - Corrective channel state.
  * @param voucherState - Corrective voucher state.
  */
 export function writeCorrectiveAcceptExtra(
-  accept: { extra?: Record<string, unknown> },
+  requirements: PaymentRequirements[],
+  network: Network,
   channelState: BatchSettlementChannelStateExtra,
   voucherState: BatchSettlementVoucherStateExtra,
 ): void {
-  accept.extra = {
-    ...accept.extra,
-    channelState,
-    voucherState,
-  };
+  for (const accept of requirements) {
+    if (accept.scheme === BATCH_SETTLEMENT_SCHEME && accept.network === network) {
+      accept.extra = { ...accept.extra, channelState, voucherState };
+    }
+  }
 }
 
 /**
@@ -480,7 +474,18 @@ export async function handleAfterVerify(
   | { abort: true; reason: string; message?: string }
 > {
   const { paymentPayload, requirements, result } = ctx;
-  if (!result.isValid || !result.payer) {
+  if (!result.isValid) {
+    if (result.invalidReason === Errors.ErrWithdrawalPending) {
+      await mirrorWithdrawRequestedAt(
+        scheme,
+        paymentPayload,
+        readExtraNumber(result.extra, "withdrawRequestedAt", 0),
+      );
+    }
+    await scheme.clearPendingRequest(paymentPayload);
+    return;
+  }
+  if (!result.payer) {
     return;
   }
 
@@ -508,9 +513,13 @@ export async function handleAfterVerify(
   const withdrawRequestedAt = readExtraNumber(ex, "withdrawRequestedAt", 0);
   const refundNonce = readExtraNumber(ex, "refundNonce", 0);
 
-  // No local row: onchain totalClaimed is the baseline; fail closed if absent.
   if (totalClaimed === undefined) {
     return verificationStateUnavailable();
+  }
+  if (!isRefundVoucher && withdrawRequestedAt !== 0) {
+    await mirrorWithdrawRequestedAt(scheme, paymentPayload, withdrawRequestedAt);
+    await scheme.clearPendingRequest(paymentPayload);
+    return withdrawalPendingAbort();
   }
 
   const prior = requestContext.channelSnapshot;
@@ -554,7 +563,7 @@ export async function handleAfterVerify(
     totalClaimed,
     withdrawRequestedAt,
     refundNonce,
-    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : now,
+    onchainSyncedAt: localVerify ? prior?.onchainSyncedAt : (requestContext.verifyStartedAt ?? now),
     lastRequestTimestamp: now,
   };
 
@@ -562,6 +571,46 @@ export async function handleAfterVerify(
 
   if (isRefundVoucher) {
     return skipHandlerForRefund(channelId);
+  }
+}
+
+/**
+ * Builds the abort for a voucher or deposit against a channel with a pending withdrawal.
+ *
+ * @returns An abort directive with the withdrawal-pending reason.
+ */
+export function withdrawalPendingAbort(): { abort: true; reason: string; message: string } {
+  return {
+    abort: true,
+    reason: Errors.ErrWithdrawalPending,
+    message: "Channel has a pending withdrawal",
+  };
+}
+
+/**
+ * Best-effort mirror of a pending withdrawal onto the stored channel so it is claimed first.
+ *
+ * @param scheme - Owning scheme for storage and request-context access.
+ * @param paymentPayload - Request-scoped payment payload object.
+ * @param at - Onchain `withdrawRequestedAt`.
+ * @param hook - Lifecycle hook name for warning logs.
+ */
+export async function mirrorWithdrawRequestedAt(
+  scheme: BatchSettlementEvmScheme,
+  paymentPayload: VerifyResultContext["paymentPayload"],
+  at: number,
+  hook = "AfterVerify",
+): Promise<void> {
+  const channelId = scheme.readRequestContext(paymentPayload)?.channelId;
+  if (!channelId) {
+    return;
+  }
+  try {
+    await raiseWithdrawRequestedAt(scheme.getStorage(), channelId, at);
+  } catch (err) {
+    console.warn(
+      `[batched] ${hook}: mirror pending withdrawal for channel ${channelId} failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 

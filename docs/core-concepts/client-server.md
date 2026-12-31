@@ -41,7 +41,7 @@ Servers can include:
 
 #### Responsibilities
 
-* **Define payment requirements:** Respond to unauthenticated requests with an HTTP `402 Payment Required`, including all necessary payment details in the response body.
+* **Define payment requirements:** Respond to unauthenticated requests with an HTTP `402 Payment Required`, including all necessary payment details in the base64-encoded `PAYMENT-REQUIRED` response header.
 * **Verify payment payloads:** Validate incoming payment payloads, either locally or by using a facilitator service.
 * **Settle transactions:** Upon successful verification, submit the payment for settlement.
 * **Provide the resource:** Once payment is confirmed, return the requested resource to the client.
@@ -66,7 +66,7 @@ If you are using a facilitator, the x402 SVM libraries already include built-in 
 The typical flow between a client and a server in the x402 protocol is as follows:
 
 1. **Client initiates request** to the server for a paid resource.
-2. **Server responds with `402 Payment Required`**, including the payment requirements in the response body.
+2. **Server responds with `402 Payment Required`**, including the payment requirements in the base64-encoded `PAYMENT-REQUIRED` header.
 3. **Client prepares and submits a payment payload** based on the provided requirements, including it in the `PAYMENT-SIGNATURE` header (Base64-encoded).
 4. **Server verifies the payment payload**, either locally or through a facilitator service.
 5. **Server settles the payment** and confirms transaction completion.

@@ -97,6 +97,10 @@ const (
 	ErrWithdrawDelayMismatch      = "invalid_batch_settlement_evm_withdraw_delay_mismatch"
 	ErrCumulativeExceedsBalance   = "invalid_batch_settlement_evm_cumulative_exceeds_balance"
 
+	// ErrWithdrawalPending rejects a voucher or deposit while onchain
+	// withdrawRequestedAt is non-zero. Refunds are exempt.
+	ErrWithdrawalPending = "invalid_batch_settlement_evm_withdrawal_pending"
+
 	// ── v1.1 managed-voucher / refund-authorizer reasons ──────────────────
 
 	ErrRefundAuthorizerMismatch  = "invalid_batch_settlement_evm_refund_authorizer_mismatch"

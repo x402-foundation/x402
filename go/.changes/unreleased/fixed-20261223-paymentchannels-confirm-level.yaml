@@ -1,0 +1,3 @@
+kind: fixed
+body: 'paymentchannels.ConfirmSignature reports an on-chain failure only once the transaction is confirmed or finalized. getSignatureStatuses already sets the error at processed, where the block can still be dropped, so a transaction that landed later was reported as a terminal failure.'
+time: 2026-12-23T14:00:00.000000+00:00

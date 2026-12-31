@@ -43,7 +43,8 @@ export async function readLimitedText(response: Response, limit: number): Promis
     }
     total += value.byteLength;
     if (total > limit) {
-      await reader.cancel();
+      // Cancellation can wait for another tee branch or reject during cleanup.
+      void reader.cancel().catch(() => undefined);
       throw new ResponseBodyTooLargeError(limit);
     }
     chunks.push(value);

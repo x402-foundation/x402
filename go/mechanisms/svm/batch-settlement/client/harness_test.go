@@ -116,6 +116,7 @@ type rpcStub struct {
 	mu                 sync.Mutex
 	owner              solana.PublicKey
 	programAccountsErr bool
+	programAccounts    []any
 }
 
 func newRPC(t *testing.T) (*rpcStub, string) {
@@ -130,6 +131,7 @@ func newRPC(t *testing.T) (*rpcStub, string) {
 		stub.mu.Lock()
 		owner := stub.owner
 		programErr := stub.programAccountsErr
+		programAccounts := stub.programAccounts
 		stub.mu.Unlock()
 
 		var result any
@@ -150,7 +152,7 @@ func newRPC(t *testing.T) (*rpcStub, string) {
 			if programErr {
 				rpcErr = map[string]any{"code": -32000, "message": "rpc"}
 			} else {
-				result = []any{}
+				result = append([]any{}, programAccounts...)
 			}
 		case "getSlot":
 			result = 123

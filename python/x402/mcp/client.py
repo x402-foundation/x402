@@ -74,6 +74,7 @@ class MCPToolCallResult:
         payment_made: Whether a payment payload was submitted, including failed
             or pending settlement; this alone does not confirm settlement.
         raw_result: The raw MCP CallToolResult for advanced use.
+        structured_content: Structured tool output, when the MCP result has it (keyword-only).
     """
 
     content: list[Any] = field(default_factory=list)
@@ -81,6 +82,7 @@ class MCPToolCallResult:
     payment_response: SettleResponse | dict | None = None
     payment_made: bool = False
     raw_result: Any = None
+    structured_content: dict[str, Any] | None = field(default=None, kw_only=True)
 
 
 class x402MCPSession:
@@ -136,18 +138,15 @@ class x402MCPSession:
         probe_timeout = probe_read_timeout_seconds(
             read_timeout_seconds, self._max_request_timeout_seconds
         )
-        # First call without payment
         result = await self._session.call_tool(
             name=name,
             arguments=arguments or {},
             read_timeout_seconds=probe_timeout,
         )
 
-        # If no error, return directly
         if not result.isError:
             return self._build_result(result, payment_made=False)
 
-        # Try to extract payment required from error content
         payment_required = self._extract_payment_required(result)
         if payment_required is None:
             return self._build_result(result, payment_made=False)
@@ -183,6 +182,7 @@ class x402MCPSession:
                                 convert_mcp_result(result)
                             ),
                             payment_required=corrective,
+                            delivered=not result.isError,
                         )
                     )
                 except Exception as error:
@@ -209,7 +209,8 @@ class x402MCPSession:
 
     def _build_result(self, result: Any, payment_made: bool) -> MCPToolCallResult:
         """Convert MCP result to MCPToolCallResult."""
-        payment_response = extract_payment_response_from_result(convert_mcp_result(result))
+        converted = convert_mcp_result(result)
+        payment_response = extract_payment_response_from_result(converted)
         return MCPToolCallResult(
             content=list(result.content) if result.content else [],
             is_error=getattr(result, "isError", False),
@@ -218,6 +219,7 @@ class x402MCPSession:
             else None,
             payment_made=payment_made,
             raw_result=result,
+            structured_content=converted.structured_content,
         )
 
     def _extract_payment_required(self, result: Any) -> Any:
@@ -472,6 +474,7 @@ class x402MCPClientSync:
                             requirements=accepted,
                             settle_response=extract_payment_response_from_result(mcp_result),
                             payment_required=corrective,
+                            delivered=not mcp_result.is_error,
                         )
                     )
                 except Exception as error:
@@ -558,6 +561,7 @@ class x402MCPClientSync:
             else None,
             payment_made=payment_made,
             raw_result=mcp_result,
+            structured_content=mcp_result.structured_content,
         )
 
 

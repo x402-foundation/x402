@@ -30,10 +30,12 @@ from ..constants import (  # noqa: E402
     ERR_ERC20_APPROVAL_BROADCAST_FAILED,
     ERR_ERC20_APPROVAL_TX_FAILED,
     ERR_INSUFFICIENT_BALANCE,
+    ERR_INVALID_REQUIRED_AMOUNT,
     ERR_NETWORK_MISMATCH,
     ERR_PERMIT2_ALLOWANCE_REQUIRED,
     ERR_PERMIT2_AMOUNT_MISMATCH,
     ERR_PERMIT2_DEADLINE_EXPIRED,
+    ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
     ERR_PERMIT2_INVALID_SIGNATURE,
     ERR_PERMIT2_INVALID_SPENDER,
     ERR_PERMIT2_NOT_YET_VALID,
@@ -58,6 +60,7 @@ from ..types import (  # noqa: E402
     ExactPermit2TokenPermissions,
     ExactPermit2Witness,
     TypedDataField,
+    _is_uint256_string,
 )
 from ..utils import (  # noqa: E402
     create_permit2_nonce,
@@ -68,7 +71,7 @@ from ..utils import (  # noqa: E402
     normalize_address,
     truncate_error_message,
 )
-from ..verify import verify_typed_data_strict  # noqa: E402
+from ..verify import SignatureCheckUnavailableError, verify_typed_data_strict  # noqa: E402
 
 
 def create_permit2_payload(
@@ -251,6 +254,12 @@ def verify_permit2(
         return VerifyResponse(is_valid=False, invalid_reason=ERR_PERMIT2_NOT_YET_VALID, payer=payer)
 
     # 7. Amount check
+    if not _is_uint256_string(requirements.amount):
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_INVALID_REQUIRED_AMOUNT,
+            payer=payer,
+        )
     if amount_val != int(requirements.amount):
         return VerifyResponse(
             is_valid=False, invalid_reason=ERR_PERMIT2_AMOUNT_MISMATCH, payer=payer
@@ -276,6 +285,19 @@ def verify_permit2(
             is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
         )
 
+    # One payer code lookup serves the signature check. A lookup that fails is an RPC failure,
+    # not an invalid signature.
+    try:
+        payer_code = signer.get_code(payer)
+    except Exception as e:
+        logger.warning("Permit2 verify: payer code lookup failed: %s", e)
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
+            invalid_message="payer signature lookup failed",
+            payer=payer,
+        )
+
     try:
         sig_bytes = hex_to_bytes(permit2_payload.signature)
         logger.info(
@@ -290,6 +312,7 @@ def verify_permit2(
             permit2_payload.permit2_authorization,
             chain_id,
             sig_bytes,
+            code=payer_code,
         )
         if not is_valid_sig:
             logger.warning("Permit2 verify: signature verification returned False")
@@ -297,6 +320,14 @@ def verify_permit2(
                 is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
             )
         logger.info("Permit2 verify: signature OK")
+    except SignatureCheckUnavailableError as e:
+        logger.warning("Permit2 verify: isValidSignature call failed: %s", e)
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
+            invalid_message="payer signature lookup failed",
+            payer=payer,
+        )
     except Exception as e:
         logger.warning("Permit2 verify: signature exception: %s", e, exc_info=True)
         return VerifyResponse(
@@ -647,6 +678,17 @@ def _settle_permit2_direct(
         return _map_settle_error(e, network, payer)
 
 
+def _split_eip2612_signature(signature: str) -> tuple[int, bytes, bytes]:
+    """permit() accepts v of 27 or 28."""
+    sig_raw = hex_to_bytes(signature)
+    if len(sig_raw) != 65:
+        raise ValueError("EIP-2612 signature must be 65 bytes")
+    v = sig_raw[64]
+    if v < 27:
+        v += 27
+    return v, sig_raw[:32], sig_raw[32:64]
+
+
 def _settle_permit2_with_eip2612(
     signer: FacilitatorEvmSigner,
     payload: PaymentPayload,
@@ -664,15 +706,7 @@ def _settle_permit2_with_eip2612(
             permit2_payload
         )
 
-        sig_hex = eip2612_info.signature
-        sig_raw = hex_to_bytes(sig_hex)
-        if len(sig_raw) != 65:
-            return _map_settle_error(
-                ValueError("EIP-2612 signature must be 65 bytes"), network, payer
-            )
-        r = sig_raw[:32]
-        s = sig_raw[32:64]
-        v = sig_raw[64]
+        v, r, s = _split_eip2612_signature(eip2612_info.signature)
 
         permit2612_tuple = (
             int(eip2612_info.amount),
@@ -833,6 +867,7 @@ def _verify_permit2_signature(
     permit2_authorization: ExactPermit2Authorization,
     chain_id: int,
     signature: bytes,
+    code: bytes | None = None,
 ) -> bool:
     """Verify a Permit2 EIP-712 signature.
 
@@ -845,9 +880,13 @@ def _verify_permit2_signature(
         permit2_authorization: The authorization that was signed.
         chain_id: Chain ID.
         signature: Signature bytes.
+        code: Payer bytecode already fetched; when given, no second ``eth_getCode`` is issued.
 
     Returns:
         True if signature is valid.
+
+    Raises:
+        SignatureCheckUnavailableError: An ``isValidSignature`` call failed without reverting.
     """
     domain_dict, typed_fields, primary_type, message = _build_permit2_typed_data(
         permit2_authorization, chain_id
@@ -862,4 +901,6 @@ def _verify_permit2_signature(
         primary_type,
         message,
         signature,
+        code=code,
+        raise_unavailable=True,
     )

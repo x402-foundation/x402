@@ -86,7 +86,7 @@ Every other `extra` field means the same thing in all three, as its [`extra` ent
       "payTo": "0xReceiverAddress",
       "maxTimeoutSeconds": 60,
       "extra": {
-        "name": "USDC",
+        "name": "USD Coin",
         "version": "2",
         "authCaptureEscrow": "0xf96815976523E00e65Be8f34cA5e64b4f41EB19c",
         "captureAuthorizer": "0xOperatorAddress",
@@ -693,6 +693,8 @@ The escrow enforces `preApprovalExpiry <= authorizationExpiry <= refundExpiry`, 
 | `preApprovalExpiry`   | `authorize()` / `charge()` | Blocks collecting the client's funds |
 | `authorizationExpiry` | `capture()`                | Blocks capture; enables `reclaim()`  |
 | `refundExpiry`        | `refund()`                 | Blocks refunds                       |
+
+The payer cannot `reclaim()` before `authorizationExpiry`, and `captureDeadline` is server-announced, so a client SHOULD refuse to sign a `captureDeadline` further from now than a window it accepts. Otherwise a server can lock the payer's funds for up to the `uint48` maximum.
 
 
 ### Fee system
