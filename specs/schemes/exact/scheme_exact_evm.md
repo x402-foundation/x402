@@ -145,7 +145,7 @@ The `payload` field must contain:
       "name": "USDC",
       "version": "2"
     }
-  }
+  },
   "payload": {
     "signature": "0x2d6a7588d6acca505cbf0d9a4a227e0c52c6c34008c8e8986a1283259764173608a2ce6496642e377d6da8dbbf5836e9bd15092f9ecab05ded3d6293af148b571c",
     "permit2Authorization": {
@@ -162,7 +162,7 @@ The `payload` field must contain:
         "validAfter": "1740672089"
       }
     }
-  },
+  }
 }
 ```
 
