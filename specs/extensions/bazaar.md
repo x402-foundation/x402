@@ -323,11 +323,11 @@ Facilitators should use `input.type` to determine which validation rules apply. 
 
 The two HTTP structures are closed sets, not menus. `bodyType` and `body`
 MUST NOT appear when `method` is `GET`, `HEAD` or `DELETE`, and MUST be
-present when it is `POST`, `PUT` or `PATCH`. A declaration that carries
-`bodyType` with a body-less method matches neither structure, and a
-facilitator MUST reject it at validation rather than catalog it - whether or
-not the resource's own `schema` would admit it, since that schema is supplied
-by the party being validated.
+present when it is `POST`, `PUT` or `PATCH`. A declaration that breaks
+either rule matches neither structure, and a facilitator MUST reject it at
+validation rather than catalog it - whether or not the resource's own
+`schema` would admit it, since that schema is supplied by the party being
+validated.
 
 ---
 
