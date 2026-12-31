@@ -2,9 +2,11 @@ import { x402Client, x402ClientConfig, x402HTTPClient } from "@x402/core/client"
 import { MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError } from "@x402/core/http";
 import { type PaymentRequired } from "@x402/core/types";
 import {
-  type AxiosError,
+  AxiosError,
+  CanceledError,
   type AxiosInstance,
   type AxiosResponse,
+  type GenericAbortSignal,
   type InternalAxiosRequestConfig,
 } from "axios";
 
@@ -126,41 +128,153 @@ function assertAxiosResponseBodyWithinLimit(
 
 type NodeStreamBody = {
   pipe: unknown;
-  on: (event: string, listener: (...args: never[]) => void) => unknown;
+  on?: (event: string, listener: (...args: never[]) => void) => unknown;
   resume?: () => unknown;
-  getHeaders?: () => Record<string, string>;
+  destroy?: (error?: Error) => unknown;
+  getHeaders?: () => Record<string, string> | undefined;
 };
+
+// Headers a FormData implementation returns that Axios copies under
+// `formDataHeaderPolicy: 'content-only'`; mirrors Axios core/setFormDataHeaders.js.
+const FORM_DATA_CONTENT_HEADERS = ["content-type", "content-length"];
 
 /**
  * Returns whether a request body is a Node stream, which Axios consumes on send.
+ * Matches Axios's own `utils.isStream` (an object with `pipe`) so no body Axios
+ * would treat as a stream is left unbuffered.
  *
  * @param data - Axios request `data`
- * @returns True for objects with `pipe` and `on`, the shape Axios treats as a stream
+ * @returns True for objects with `pipe`, the shape Axios treats as a stream
  */
 function isNodeStreamBody(data: unknown): data is NodeStreamBody {
   return (
-    typeof data === "object" &&
-    data !== null &&
-    typeof (data as NodeStreamBody).pipe === "function" &&
-    typeof (data as NodeStreamBody).on === "function"
+    typeof data === "object" && data !== null && typeof (data as NodeStreamBody).pipe === "function"
   );
 }
 
 /**
- * Reads a Node stream request body into a Buffer.
+ * Reads a Node stream request body into a Buffer before the first send, so the
+ * same bytes can be replayed on the paid retry. Settles once, bounds memory with
+ * `maxBodyLength` while reading instead of after the whole body is buffered,
+ * rejects when the stream is destroyed without ending (which emits `close` but
+ * neither `end` nor `error`), and aborts when `signal` or `cancelToken` fires.
  *
  * @param stream - Stream body from the request config
+ * @param options - Read limits and cancellation hooks
+ * @param options.maxBodyLength - Maximum bytes to buffer, or -1 for unlimited
+ * @param options.signal - The request's abort signal, if any
+ * @param options.cancelToken - The request's Axios cancel token, if any
  * @returns The streamed bytes
  */
-function readNodeStreamBody(stream: NodeStreamBody): Promise<Buffer> {
+function readNodeStreamBody(
+  stream: NodeStreamBody,
+  options: {
+    maxBodyLength: number;
+    signal?: GenericAbortSignal;
+    cancelToken?: InternalAxiosRequestConfig["cancelToken"];
+  },
+): Promise<Buffer> {
+  const { maxBodyLength, signal, cancelToken } = options;
   return new Promise((resolve, reject) => {
+    if (typeof stream.on !== "function") {
+      reject(
+        new AxiosError(
+          "Cannot buffer a stream request body without an event interface",
+          AxiosError.ERR_NOT_SUPPORT,
+        ),
+      );
+      return;
+    }
+
     const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    let onAbort: (() => void) | undefined;
+    let onCancel: ((cancel: unknown) => void) | undefined;
+
+    const cleanup = () => {
+      if (signal && onAbort && typeof signal.removeEventListener === "function") {
+        signal.removeEventListener("abort", onAbort);
+      }
+      if (cancelToken && onCancel) {
+        cancelToken.unsubscribe(onCancel);
+      }
+    };
+    const settle = (run: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      run();
+    };
+    const fail = (error: Error) => settle(() => reject(error));
+    const finish = (body: Buffer) => settle(() => resolve(body));
+    const abort = (error: Error) => {
+      stream.destroy?.();
+      fail(error);
+    };
+
+    if (signal?.aborted) {
+      abort(new CanceledError());
+      return;
+    }
+    if (signal && typeof signal.addEventListener === "function") {
+      onAbort = () => abort(new CanceledError());
+      signal.addEventListener("abort", onAbort);
+    }
+    if (cancelToken) {
+      onCancel = cancel => abort(cancel instanceof Error ? cancel : new CanceledError());
+      cancelToken.subscribe(onCancel);
+    }
+
     stream.on("data", (chunk: Buffer | string) => {
-      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      if (settled) {
+        return;
+      }
+      const part = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      total += part.length;
+      if (maxBodyLength > -1 && total > maxBodyLength) {
+        abort(
+          new AxiosError(
+            "Request body larger than maxBodyLength limit",
+            AxiosError.ERR_BAD_REQUEST,
+          ),
+        );
+        return;
+      }
+      chunks.push(part);
     });
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", (error: Error) => reject(error));
+    stream.on("end", () => finish(Buffer.concat(chunks)));
+    stream.on("error", (error: Error) => fail(error));
+    stream.on("close", () => fail(new CanceledError("Request stream has been aborted")));
     stream.resume?.();
+  });
+}
+
+/**
+ * Applies a FormData implementation's headers (the multipart boundary) to the
+ * request, honoring `config.formDataHeaderPolicy` the way Axios's
+ * core/setFormDataHeaders.js does. Replacing the stream body with a Buffer stops
+ * the Axios http adapter from applying these itself, so the policy is enforced here.
+ *
+ * @param config - Outgoing Axios request config
+ * @param formHeaders - Headers returned by the FormData implementation
+ */
+function setFormDataRequestHeaders(
+  config: InternalAxiosRequestConfig,
+  formHeaders: Record<string, string> | undefined,
+): void {
+  if (config.formDataHeaderPolicy !== "content-only") {
+    if (formHeaders) {
+      config.headers.set(formHeaders);
+    }
+    return;
+  }
+  Object.entries(formHeaders || {}).forEach(([key, value]) => {
+    if (FORM_DATA_CONTENT_HEADERS.includes(key.toLowerCase())) {
+      config.headers.set(key, value);
+    }
   });
 }
 
@@ -179,9 +293,13 @@ async function bufferStreamRequestBody(
   const data = config.data;
   if (isNodeStreamBody(data)) {
     if (typeof data.getHeaders === "function") {
-      config.headers.set(data.getHeaders());
+      setFormDataRequestHeaders(config, data.getHeaders());
     }
-    config.data = await readNodeStreamBody(data);
+    config.data = await readNodeStreamBody(data, {
+      maxBodyLength: typeof config.maxBodyLength === "number" ? config.maxBodyLength : -1,
+      signal: config.signal,
+      cancelToken: config.cancelToken,
+    });
   }
   return config;
 }
