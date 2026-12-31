@@ -1,7 +1,7 @@
 # x402 Agent Trust Extension — Draft Proposal
 
-**Status:** Draft v0.7
-**Date:** December 30, 2026
+**Status:** Draft v0.8
+**Date:** December 31, 2026
 **Author:** Hello Hub
 **Extension Key:** `agent-trust`
 
@@ -53,7 +53,7 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
       "minReputation": 0,
       "acceptedReputationProviders": ["agent-trust", "dominion-observatory", "eas"],
       "minAssuranceLevel": 2,
-      "acceptedProviders": ["world-id", "coinbase-verifications", "concordium-cis-8004"],
+      "acceptedProviders": ["world-id", "coinbase-verifications", "concordium-cis-8004", "self"],
       "requireDeliveryProof": true,
       "criteriaHash": "0x...",
       "disputeProvider": "kleros",
@@ -86,7 +86,7 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
           "type": "integer",
           "minimum": 0,
           "maximum": 4,
-          "description": "0 = nothing found; 1 = controls its wallet (key control); 2 = key control plus a verified operator domain; 3 = key control plus an independent identity attestation; 4 = a named human reviewer's signed sign-off. 'Could not evaluate' is not a level, and clients MUST fail closed on it."
+          "description": "0 = nothing found; 1 = controls its wallet (key control); 2 = key control plus a verified operator domain; 3 = key control plus an independent identity attestation; 4 = a named human reviewer's signed sign-off (a checkable object — see Level 4 sign-off). 'Could not evaluate' is not a level, and clients MUST fail closed on it."
         },
         "acceptedProviders": {
           "type": "array",
@@ -128,9 +128,31 @@ The server advertises its trust requirements. Identity is handled by VCX (or equ
 | 1 | Key control — the agent signs with a key it holds | Nothing about the operator. Anyone can generate a key |
 | 2 | Key control plus a verified operator domain binding the wallet (e.g. a well-known file, DNS record, or TLS-bound endpoint) | Not a legal identity. The domain operator is the only link, and a domain can change hands |
 | 3 | Key control plus an attestation from an independent party that anyone can verify (for example World ID, Coinbase Verifications, or Self). A self-registered ERC-8004 record is useful evidence, but a self-registration does not reach 3 on its own | Not uniqueness, not solvency, not that the agent will deliver |
-| 4 | A named human reviewer's signed sign-off | Not a guarantee of performance — it is one person's judgment at a point in time |
+| 4 | A named human reviewer's signed sign-off — a checkable object naming the agent's wallet, the level confirmed, the evidence checked, the review date and a `validUntil`, signed with a key the reviewer publishes at a stable URL (see Level 4 sign-off) | Not a guarantee of performance — it is one person's judgment at a point in time, and it expires at `validUntil` |
 
 **"Could not evaluate" is not a level.** When the trust provider cannot be reached, the result is `could_not_evaluate` (see §3.4). A server with `minAssuranceLevel` of 1 or higher MUST fail closed on it — refusing or deferring the request — and MUST NOT treat it as level 0 or as a low score. Only `could_not_evaluate` is retryable; a level of 0 means a check was made.
+
+**Level 4 sign-off (checkable).** Level 4 is not a claim on a provider's word: the reviewer's sign-off is a signed object that any client can verify:
+
+```json
+{
+  "agentWallet": "0x...",
+  "levelConfirmed": 4,
+  "evidenceChecked": ["key-control", "domain-binding", "coinbase-verifications", "human-interview"],
+  "reviewedAt": 1767225600,
+  "validUntil": 1769817600,
+  "reviewer": "did:key:z6Mk...",
+  "reviewerKeyUrl": "https://trust.example/reviewers/name.json",
+  "signature": "0x..."
+}
+```
+
+- `signature` MUST verify under the key published by the reviewer at `reviewerKeyUrl`, over the RFC 8785 canonical form of the object without `signature`.
+- `agentWallet` MUST be the wallet being evaluated; a sign-off naming another wallet is unusable.
+- `evidenceChecked` lists the evidence types the reviewer actually inspected (same vocabulary as `levelEvidence`, see below), and `levelConfirmed` MUST NOT exceed what that evidence supports.
+- After `validUntil` the sign-off expires: the result falls back to the highest level the remaining evidence supports (key control alone → 1; plus a verified operator domain → 2; plus an independent attestation → 3). An expired sign-off is never a reason to fail closed; it is simply no longer level 4.
+
+**Level provenance (`asOf`, `levelEvidence`).** A level is only as good as what it was computed from. Next to `assuranceLevelFound`, the trust-provider result carries `asOf` (Unix time the level was determined) and `levelEvidence` — a short list of the evidence types that produced it (for example `["key-control", "domain-binding", "coinbase-verifications"]`). A client can recheck the parts it cares about instead of trusting the number alone, and a server can reject a level whose `asOf` is older than it is willing to accept.
 
 ### 3.2 PaymentPayload.extensions
 
@@ -188,7 +210,7 @@ The client presents its reputation data and optional stake. Identity credentials
         "humanDelegation": {
           "type": "object",
           "properties": {
-            "provider": { "type": "string", "description": "Open string naming the human-delegation source. Known values: 'world-id', 'coinbase-verifications' (EAS on Base), 'concordium-cis-8004' (CIS-8 key bindings), or any open Know-Your-Agent register. Servers MAY restrict the accepted values with acceptedProviders in PaymentRequired." },
+            "provider": { "type": "string", "description": "Open string naming the human-delegation source. Known values: 'world-id', 'coinbase-verifications' (EAS on Base), 'concordium-cis-8004' (CIS-8 key bindings), 'self', or any open Know-Your-Agent register. Servers MAY restrict the accepted values with acceptedProviders in PaymentRequired." },
             "proof": { "type": "string" }
           }
         },
@@ -271,7 +293,9 @@ The server provides delivery proof and opens the dispute window.
 
 - `attesterSignature` MUST verify under the key identified by `attester`, over the RFC 8785 canonical form of the object `{attestationResult, attester, contentHash, criteriaHash, interactionId, requestNonce, settleTx}` with the values given in this response.
 - **How an address attester signs.** When `attester` is an EVM address (`0x…`), `attesterSignature` MUST be an EIP-191 `personal_sign` signature over the UTF-8 bytes of that RFC 8785 canonical form (i.e. the bytes prefixed with `\x19Ethereum Signed Message:\n` and their decimal length). When `attester` is a `did:key`, the signature scheme is the one identified by the DID's multicodec (Ed25519 over the same RFC 8785 bytes for an Ed25519 `did:key`).
+- **Address comparison.** When both `attester` and the party being compared against it (the server, or `payTo`) are EVM addresses, MUST compare the 20-byte values — case-insensitive hex, checksum casing is not significant — not the strings. A self-attestation written with different checksum case is still a self-attestation.
 - A client MUST treat the attestation as unusable if `criteriaHash` is missing from `PaymentRequired`, or differs from the value there. Otherwise the criteria could have been chosen after delivery.
+- A client MUST treat the attestation as unusable if `contentHash` in the attestation differs from the hash of the delivered bytes: an attester's `met` about other bytes is not a finding about this delivery.
 - A client MUST treat the attestation as unusable if `interactionId` is not the one for this payment. This prevents one attestation being replayed on another payment.
 - An unusable attestation is not evidence that delivery failed. It is a failed check, not a verdict on the delivery: `criteria` is `unverified` (see §3.4), and `deliveryVerified` still depends only on `signature` and `contentHash`.
 
@@ -311,7 +335,7 @@ The standard checks:
 | `not-met` | `not_met` | Only when the attestation is usable and the attester is independent. A finding against the delivery — not the same as a broken signature |
 | `not-evaluated` | `verifier_absent` | A signed answer: asking again will not change it, so it is not `could_not_evaluate` |
 | any value, where the attester is the server or the `payTo` party | `verifier_absent` | The signature may be valid, but nobody independent checked |
-| attestation unusable (bad signature, or `criteriaHash`/`interactionId`/`settleTx`/`requestNonce` mismatch) | `unverified` | — |
+| attestation unusable (bad signature, or `criteriaHash`/`contentHash`/`interactionId`/`settleTx`/`requestNonce` mismatch) | `unverified` | A `met` about other bytes is not `verified`: `contentHash` mismatch makes the attestation unusable here too |
 
 **Aggregation rules.**
 
@@ -325,6 +349,8 @@ The standard checks:
   "agent-trust": {
     "reputation": "verified",
     "assuranceLevelFound": 2,
+    "asOf": 1767225600,
+    "levelEvidence": ["key-control", "domain-binding"],
     "deliveryVerified": true,
     "deliveryChecks": {
       "signature": "verified",
@@ -528,7 +554,7 @@ Three synthetic offline fixtures contributed by DustFlow / Steve Woods (CC0-1.0)
 
 The three fixtures map to the states above: case 01 is `deliveryVerified` + replay resolved to one settlement (`passed`); case 02 is settled payment with delivery `unverified` (`incomplete`, open); case 03 is delivery `verified` with payment unresolved (`incomplete`, open).
 
-**Attestation conformance cases — babyblueviper1.** 14 signed cases with a small checker, in `preaction-governance-conformance` at `examples/x402-attested-delivery` (pinned at commit `be11dca928b664621baee54d704dd00bdb43f379`), written against v0.6. They cover a result changed after signing, a signature by another key, a replay from another payment, criteria that were not published before payment, a changed `settleTx` or nonce, and the server or `payTo` attesting itself; they test the §3.3 attestation rules and the §3.4 `criteria` states directly. They sit alongside the DustFlow fixtures in this section.
+**Attestation conformance cases — babyblueviper1.** 17 signed cases with a small checker, in `preaction-governance-conformance` at `examples/x402-attested-delivery` (pinned at commit `a0a34a156d453135e04ef00ba5cff028f5dcdbd1`), written against v0.7. They cover a result changed after signing, a signature by another key, a replay from another payment, criteria that were not published before payment, a changed `settleTx` or nonce, the server or `payTo` attesting itself, and the address rule (a valid EIP-191 attestation, one signed without the prefix, and an attester that is the `payTo` account in different checksum case); they test the §3.3 attestation rules and the §3.4 `criteria` states directly. They sit alongside the DustFlow fixtures in this section.
 
 ---
 
