@@ -15,7 +15,7 @@ try:
     from fastapi.responses import HTMLResponse, JSONResponse
     from starlette.datastructures import MutableHeaders
     from starlette.middleware.base import BaseHTTPMiddleware
-    from starlette.types import ASGIApp
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 except ImportError as e:
     raise ImportError(
         "FastAPI middleware requires fastapi and starlette. Install with: uv add x402[fastapi]"
@@ -177,6 +177,54 @@ def _declared_plain_text_body(response: HTTPResponseInstructions) -> str | None:
     return None
 
 
+_APP_ERROR_SCOPE_KEY = "x402.app_error"
+
+
+def _record_app_error(app: ASGIApp) -> ASGIApp:
+    """Wrap ``app`` so an error that cuts off its response is left in the request scope.
+
+    Starlette ends ``call_next``'s body stream normally when the application
+    raises after its first chunk, and re-raises only once the response is sent.
+    It drops a ``CancelledError`` altogether, so an application that ends with an
+    unfinished body counts as failed too, unless the client disconnected.
+    """
+
+    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+        # An outer middleware may call the application again on the same scope.
+        scope.pop(_APP_ERROR_SCOPE_KEY, None)
+        incomplete = False
+        disconnected = False
+        app_error: Exception | None = None
+
+        async def track_request() -> Message:
+            nonlocal disconnected
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                disconnected = True
+            return message
+
+        async def track_response(message: Message) -> None:
+            nonlocal incomplete
+            if message["type"] == "http.response.start":
+                incomplete = True
+            elif not message.get("more_body", False):
+                incomplete = False
+            await send(message)
+
+        try:
+            await app(scope, track_request, track_response)
+        except Exception as error:
+            app_error = error
+            raise
+        finally:
+            if incomplete and app_error is None and not disconnected:
+                app_error = RuntimeError("Response ended before its body was complete.")
+            if incomplete and app_error is not None:
+                scope[_APP_ERROR_SCOPE_KEY] = app_error
+
+    return wrapped
+
+
 def _decoded_route_path(request: Request) -> str:
     """request.url.path with any ASGI root_path mount prefix stripped,
     mirroring Starlette's own get_route_path so mounted apps stay protected.
@@ -200,6 +248,10 @@ def payment_middleware(
     sync_facilitator_on_start: bool = True,
 ) -> Callable[[Request, Callable[[Request], Awaitable[Response]]], Awaitable[Response]]:
     """Create FastAPI payment middleware with pre-configured server.
+
+    Use ``PaymentMiddlewareASGI`` for routes that stream their response: this
+    function cannot see an exception raised after the first chunk, so it settles
+    and returns the partial body.
 
     Args:
         routes: Route configuration for protected endpoints.
@@ -361,9 +413,8 @@ def payment_middleware(
             dispatcher = result.cancellation_dispatcher
             transport_context = HTTPTransportContext(request=context)
 
-            try:
-                response = await call_next(request)
-            except Exception as error:
+            async def cancel_after_throw(error: Exception) -> Response | None:
+                """Cancel the payment; None when there is no receipt to answer with."""
                 cancel_settlement = None
                 if dispatcher is not None:
                     cancel_settlement = await dispatcher.cancel(
@@ -375,12 +426,20 @@ def payment_middleware(
                     result.payment_payload,
                 )
                 if not isinstance(failure_headers, dict) or not failure_headers:
-                    raise
+                    return None
                 return JSONResponse(
                     content={"error": "Internal Server Error"},
                     status_code=500,
                     headers=failure_headers,
                 )
+
+            try:
+                response = await call_next(request)
+            except Exception as error:
+                failure_response = await cancel_after_throw(error)
+                if failure_response is None:
+                    raise
+                return failure_response
 
             # Don't settle on error responses
             if response.status_code >= 400:
@@ -411,6 +470,14 @@ def payment_middleware(
             body = b""
             async for chunk in response.body_iterator:
                 body += chunk
+
+            # The body is cut off when the handler raised while streaming it.
+            stream_error = request.scope.get(_APP_ERROR_SCOPE_KEY)
+            if stream_error is not None:
+                failure_response = await cancel_after_throw(stream_error)
+                if failure_response is None:
+                    raise stream_error
+                return failure_response
 
             # Extract and strip settlement overrides from the upstream response
             overrides = http_server._extract_settlement_overrides(
@@ -602,7 +669,7 @@ class PaymentMiddlewareASGI(BaseHTTPMiddleware):
             paywall_config: Optional paywall config.
             paywall_provider: Optional custom paywall provider.
         """
-        super().__init__(app)
+        super().__init__(_record_app_error(app))
         self._middleware = payment_middleware(routes, server, paywall_config, paywall_provider)
 
     async def dispatch(

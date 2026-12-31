@@ -12,16 +12,19 @@ import pytest
 # Skip all tests if fastapi not installed
 pytest.importorskip("fastapi")
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
+from starlette.background import BackgroundTask
 from starlette.datastructures import Headers, QueryParams
 
 from x402 import x402Facilitator, x402ResourceServer
 from x402.http.facilitator_client_base import FacilitatorResponseError
 from x402.http.middleware.fastapi import (
+    _APP_ERROR_SCOPE_KEY,
     FastAPIAdapter,
     PaymentMiddlewareASGI,
     _check_if_bazaar_needed,
+    _record_app_error,
     payment_middleware,
     set_settlement_overrides,
 )
@@ -1448,6 +1451,195 @@ class TestPaymentMiddlewareASGI:
 
         assert hasattr(middleware, "_middleware")
         assert callable(middleware._middleware)
+
+
+class TestPaymentMiddlewareASGIStreaming:
+    """A handler that raises while streaming is a handler that threw."""
+
+    RECEIPT = {"PAYMENT-RESPONSE": "receipt"}
+
+    def _get(self, handler, failure_headers=None, outer=None):
+        app = FastAPI()
+        app.get("/api/protected")(handler)
+        dispatcher = MagicMock(spec=PaymentCancellationDispatcher)
+        dispatcher.cancel = AsyncMock()
+
+        with patch("x402.http.middleware.fastapi.x402HTTPResourceServer") as mock_http_server:
+            http_server = mock_http_server.return_value
+            http_server.process_http_request = AsyncMock(
+                return_value=HTTPProcessResult(
+                    type="payment-verified",
+                    payment_payload=make_v2_payload(),
+                    payment_requirements=make_payment_requirements(),
+                    cancellation_dispatcher=dispatcher,
+                )
+            )
+            http_server.create_failure_path_settlement_headers.return_value = failure_headers or {}
+            http_server._extract_settlement_overrides.return_value = None
+            http_server.process_settlement = AsyncMock(
+                return_value=ProcessSettleResult(success=True, headers=self.RECEIPT)
+            )
+            app.add_middleware(PaymentMiddlewareASGI, routes={}, server=MagicMock())
+            if outer is not None:
+                app.add_middleware(outer)
+            with TestClient(app, raise_server_exceptions=False) as client:
+                response = client.get("/api/protected")
+        return response, dispatcher, http_server
+
+    @staticmethod
+    def _stream(error: Exception | None):
+        async def body():
+            yield b"part one, "
+            if error is not None:
+                raise error
+            yield b"part two"
+
+        return lambda: StreamingResponse(body(), media_type="text/plain")
+
+    def test_settles_a_complete_stream(self):
+        response, dispatcher, http_server = self._get(self._stream(None))
+
+        assert response.status_code == 200
+        assert response.text == "part one, part two"
+        assert response.headers["PAYMENT-RESPONSE"] == "receipt"
+        http_server.process_settlement.assert_awaited_once()
+        dispatcher.cancel.assert_not_awaited()
+
+    def test_cancels_when_the_handler_throws_while_streaming(self):
+        error = RuntimeError("upstream died")
+        response, dispatcher, http_server = self._get(self._stream(error))
+
+        assert response.status_code == 500
+        assert "part one" not in response.text
+        http_server.process_settlement.assert_not_called()
+        dispatcher.cancel.assert_awaited_once()
+        options = dispatcher.cancel.await_args.args[0]
+        assert options.reason == "handler_threw"
+        assert options.error is error
+
+    def test_echoes_the_receipt_of_a_payment_settled_before_the_handler(self):
+        response, _, http_server = self._get(
+            self._stream(RuntimeError("upstream died")), failure_headers=self.RECEIPT
+        )
+
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal Server Error"}
+        assert response.headers["PAYMENT-RESPONSE"] == "receipt"
+        http_server.process_settlement.assert_not_called()
+
+    def test_cancels_when_the_stream_throws_before_its_first_chunk(self):
+        async def body():
+            raise RuntimeError("upstream died")
+            yield b""
+
+        response, dispatcher, http_server = self._get(lambda: StreamingResponse(body()))
+
+        assert response.status_code == 500
+        http_server.process_settlement.assert_not_called()
+        dispatcher.cancel.assert_awaited_once()
+
+    # Starlette handles a cancelled stream differently from ASGI spec version 2.4 on.
+    @pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+    def test_cancels_when_the_stream_is_cancelled_from_inside(self, spec_version):
+        async def body():
+            yield b"part one, "
+            raise asyncio.CancelledError
+
+        def with_spec_version(app):
+            async def wrapped(scope, receive, send):
+                scope["asgi"] = {"version": "3.0", "spec_version": spec_version}
+                await app(scope, receive, send)
+
+            return wrapped
+
+        response, dispatcher, http_server = self._get(
+            lambda: StreamingResponse(body()), outer=with_spec_version
+        )
+
+        assert response.status_code == 500
+        http_server.process_settlement.assert_not_called()
+        dispatcher.cancel.assert_awaited_once()
+
+    def test_settles_when_the_client_disconnects_while_streaming(self):
+        cancelled = []
+
+        async def body():
+            yield b"part one, "
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        def disconnects(app):
+            async def wrapped(scope, receive, send):
+                async def receive_disconnect():
+                    await asyncio.sleep(0.05)
+                    return {"type": "http.disconnect"}
+
+                scope["asgi"] = {"version": "3.0", "spec_version": "2.3"}
+                is_http = scope["type"] == "http"
+                await app(scope, receive_disconnect if is_http else receive, send)
+
+            return wrapped
+
+        _, dispatcher, http_server = self._get(lambda: StreamingResponse(body()), outer=disconnects)
+
+        assert cancelled == [True]
+        http_server.process_settlement.assert_awaited_once()
+        dispatcher.cancel.assert_not_awaited()
+
+    def test_settles_a_retry_after_a_failed_attempt(self):
+        class RetryOnce:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send):
+                try:
+                    await self.app(scope, receive, send)
+                except RuntimeError:
+                    await self.app(scope, receive, send)
+
+        attempts = []
+
+        def handler():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("first attempt failed")
+            return StreamingResponse(iter([b"part one, ", b"part two"]))
+
+        response, _, http_server = self._get(handler, outer=RetryOnce)
+
+        assert response.status_code == 200
+        assert response.text == "part one, part two"
+        http_server.process_settlement.assert_awaited_once()
+
+    def test_settles_when_a_background_task_fails_after_the_response(self):
+        def fail():
+            raise RuntimeError("background task failed")
+
+        response, dispatcher, http_server = self._get(
+            lambda: JSONResponse({"ok": True}, background=BackgroundTask(fail))
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"ok": True}
+        http_server.process_settlement.assert_awaited_once()
+        dispatcher.cancel.assert_not_awaited()
+
+    @pytest.mark.parametrize("more_body", [True, False], ids=["cut_off", "complete"])
+    @pytest.mark.asyncio
+    async def test_records_an_error_only_when_the_body_is_incomplete(self, more_body):
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"page", "more_body": more_body})
+            raise RuntimeError("failed")
+
+        scope = {"type": "http"}
+        with pytest.raises(RuntimeError):
+            await _record_app_error(app)(scope, AsyncMock(), AsyncMock())
+
+        assert (_APP_ERROR_SCOPE_KEY in scope) is more_body
 
 
 class TestEncodedPathBypass:
