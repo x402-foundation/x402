@@ -12,15 +12,27 @@ import (
 )
 
 func TestVerifySchemeMismatchReportsUnsupportedScheme(t *testing.T) {
-	cases := map[string]func(string) (types.PaymentPayload, types.PaymentRequirements){
-		"eip3009": func(a string) (types.PaymentPayload, types.PaymentRequirements) { return canonicalAmountEIP3009(a) },
-		"permit2": func(a string) (types.PaymentPayload, types.PaymentRequirements) { return canonicalAmountPermit2(a) },
+	cases := map[string]func() (types.PaymentPayload, types.PaymentRequirements){
+		"eip3009 payload": func() (types.PaymentPayload, types.PaymentRequirements) {
+			payload, requirements := canonicalAmountEIP3009("1000")
+			payload.Accepted.Scheme = "intent"
+			return payload, requirements
+		},
+		"permit2 payload": func() (types.PaymentPayload, types.PaymentRequirements) {
+			payload, requirements := canonicalAmountPermit2("1000")
+			payload.Accepted.Scheme = "intent"
+			return payload, requirements
+		},
+		"permit2 requirements": func() (types.PaymentPayload, types.PaymentRequirements) {
+			payload, requirements := canonicalAmountPermit2("1000")
+			requirements.Scheme = "intent"
+			return payload, requirements
+		},
 	}
 
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
-			payload, requirements := build("1000")
-			payload.Accepted.Scheme = "intent"
+			payload, requirements := build()
 			scheme := NewExactEvmScheme(canonicalAmountSigner{}, nil)
 
 			_, err := scheme.Verify(context.Background(), payload, requirements, nil)
