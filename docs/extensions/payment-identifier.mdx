@@ -266,7 +266,7 @@ const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 function requestFingerprint(
   paymentPayload: PaymentPayload,
   method: string,
-  path: string,
+  url: string,
 ): string {
   const accepted = paymentPayload.accepted;
   const material = JSON.stringify([
@@ -276,7 +276,7 @@ function requestFingerprint(
     accepted.amount,
     accepted.payTo.toLowerCase(),
     method.toUpperCase(),
-    path,
+    url,
   ]);
   return createHash("sha256").update(material).digest("hex");
 }
@@ -284,17 +284,18 @@ function requestFingerprint(
 const resourceServer = new x402ResourceServer(facilitatorClient)
   .register("eip155:84532", new ExactEvmScheme())
   .onAfterSettle(async ({ paymentPayload, transportContext }) => {
-    const paymentId = extractPaymentIdentifier(paymentPayload);
+    const payload = paymentPayload as PaymentPayload;
+    const paymentId = extractPaymentIdentifier(payload);
     const request = (
-      transportContext as { request?: { method?: string; path?: string } } | undefined
+      transportContext as { request?: { method?: string; adapter?: { getUrl(): string } } } | undefined
     )?.request;
     if (paymentId) {
       idempotencyCache.set(paymentId, {
         timestamp: Date.now(),
         fingerprint: requestFingerprint(
-          paymentPayload,
+          payload,
           request?.method ?? "",
-          request?.path ?? "",
+          request?.adapter?.getUrl() ?? "",
         ),
         response: { /* your response data */ },
       });
@@ -308,6 +309,7 @@ Check the cache in an Express middleware registered before the payment middlewar
 
 ```typescript
 import express from "express";
+import { ExpressAdapter } from "@x402/express";
 
 const httpServer = new x402HTTPResourceServer(resourceServer, routes);
 const app = express();
@@ -330,7 +332,8 @@ app.use((req, res, next) => {
   const cached = paymentId ? idempotencyCache.get(paymentId) : undefined;
   if (!cached || Date.now() - cached.timestamp >= CACHE_TTL_MS) return next();
 
-  if (cached.fingerprint !== requestFingerprint(paymentPayload, req.method, req.path)) {
+  const url = new ExpressAdapter(req).getUrl();
+  if (cached.fingerprint !== requestFingerprint(paymentPayload, req.method, url)) {
     return res.status(409).json({ error: "payment id reused for a different request" });
   }
   return res.json(cached.response); // Skip payment, serve from cache
@@ -399,7 +402,7 @@ from x402.extensions.payment_identifier import extract_payment_identifier
 idempotency_cache: dict = {}
 CACHE_TTL_SECONDS = 60 * 60  # 1 hour
 
-def request_fingerprint(payment_payload, method: str, path: str) -> str:
+def request_fingerprint(payment_payload, method: str, url: str) -> str:
     accepted = payment_payload.accepted
     material = [
         accepted.scheme,
@@ -408,7 +411,7 @@ def request_fingerprint(payment_payload, method: str, path: str) -> str:
         accepted.amount,
         accepted.pay_to.lower(),
         method.upper(),
-        path,
+        url,
     ]
     return hashlib.sha256(json.dumps(material).encode()).hexdigest()
 
@@ -419,7 +422,7 @@ async def after_settle(ctx: SettleContext) -> None:
         idempotency_cache[payment_id] = {
             "timestamp": time.time(),
             "fingerprint": request_fingerprint(
-                ctx.payment_payload, request.method, request.path
+                ctx.payment_payload, request.method, request.adapter.get_url()
             ),
             "response": {},  # your response data
         }
@@ -458,10 +461,8 @@ async def idempotency_middleware(request: Request, call_next):
             if payment_id:
                 cached = idempotency_cache.get(payment_id)
                 if cached and time.time() - cached["timestamp"] < CACHE_TTL_SECONDS:
-                    # Same raw path the x402 middleware puts in HTTPRequestContext.path
-                    path = request.scope["raw_path"].decode("ascii").split("?")[0]
                     if cached["fingerprint"] != request_fingerprint(
-                        payment_payload, request.method, path
+                        payment_payload, request.method, str(request.url)
                     ):
                         return Response(
                             content=json.dumps(
@@ -524,6 +525,7 @@ import (
     "encoding/hex"
     "encoding/json"
     "strings"
+    "sync"
     "time"
 
     x402 "github.com/x402-foundation/x402/go/v2"
@@ -540,14 +542,17 @@ type cachedResponse struct {
 
 // In-memory cache (use Redis in production). The key is the payment ID; the
 // stored fingerprint binds that ID to the request it was first served for.
-var processedPayments = make(map[string]cachedResponse)
+var (
+    processedPayments   = make(map[string]cachedResponse)
+    processedPaymentsMu sync.RWMutex
+)
 
 // Fingerprint the payment terms together with the HTTP request they are for.
-func requestFingerprint(payload x402.PaymentPayload, method, path string) string {
+func requestFingerprint(payload x402.PaymentPayload, method, url string) string {
     a := payload.Accepted
     material, _ := json.Marshal([]string{
         a.Scheme, a.Network, strings.ToLower(a.Asset), a.Amount,
-        strings.ToLower(a.PayTo), strings.ToUpper(method), path,
+        strings.ToLower(a.PayTo), strings.ToUpper(method), url,
     })
     sum := sha256.Sum256(material)
     return hex.EncodeToString(sum[:])
@@ -569,9 +574,11 @@ server.OnAfterSettle(func(ctx x402.SettleResultContext) error {
         return nil
     }
 
+    processedPaymentsMu.Lock()
+    defer processedPaymentsMu.Unlock()
     processedPayments[paymentID] = cachedResponse{
         timestamp:   time.Now(),
-        fingerprint: requestFingerprint(payload, transport.Request.Method, transport.Request.Path),
+        fingerprint: requestFingerprint(payload, transport.Request.Method, transport.Request.Adapter.GetURL()),
         contentType: transport.ResponseHeaders.Get("Content-Type"),
         response:    transport.ResponseBody,
     }
@@ -626,14 +633,15 @@ r.Use(func(c *gin.Context) {
         return
     }
 
+    processedPaymentsMu.RLock()
     existing, found := processedPayments[paymentID]
+    processedPaymentsMu.RUnlock()
     if !found || time.Since(existing.timestamp) >= time.Hour {
         c.Next()
         return
     }
 
-    // Same path the x402 middleware puts in HTTPRequestContext.Path.
-    if existing.fingerprint != requestFingerprint(payload, c.Request.Method, c.Request.URL.EscapedPath()) {
+    if existing.fingerprint != requestFingerprint(payload, c.Request.Method, ginmw.NewGinAdapter(c).GetURL()) {
         c.JSON(http.StatusConflict, gin.H{"error": "payment id reused for a different request"})
         c.Abort()
         return
