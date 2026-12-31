@@ -135,6 +135,28 @@ describe("createPaymentWrapper payer", () => {
     });
   });
 
+  it.each([
+    { name: "falls back to the settlement", verified: undefined, expected: "0xbob" },
+    { name: "keeps the verified payer", verified: "0xalice", expected: "0xalice" },
+  ])("after the handler, onAfterSettlement $name", async ({ verified, expected }) => {
+    const server = await createServer(
+      "authorization",
+      () => ({ isValid: true, payer: verified }),
+      () => ({ payer: "0xbob" }),
+    );
+    const onAfterExecution = vi.fn();
+    const onAfterSettlement = vi.fn();
+    const paid = createPaymentWrapper(server, {
+      accepts: [requirements],
+      hooks: { onAfterExecution, onAfterSettlement },
+    });
+
+    await paid(() => toolResult)({}, paidBy("0xalice"));
+
+    expect(onAfterExecution.mock.calls[0][0].payer).toBe(verified);
+    expect(onAfterSettlement.mock.calls[0][0].payer).toBe(expected);
+  });
+
   it("reaches onAfterSettlement when the handler is skipped", async () => {
     const server = await createServer("authorization", payload => ({
       isValid: true,

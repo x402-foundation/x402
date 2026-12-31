@@ -129,14 +129,15 @@ export async function main(): Promise<void> {
     // Hook 3: After settlement - receipts and notifications
     onAfterSettlement: async (context: {
       toolName: string;
-      settlement: { transaction: string; success: boolean; payer?: string };
+      payer?: string;
+      settlement: { transaction: string; success: boolean };
     }) => {
       console.log(`💸 [Hook] Settlement complete: ${context.toolName}`);
       console.log(`   Transaction: ${context.settlement.transaction}`);
       console.log(`   Success: ${context.settlement.success}\n`);
 
       // Example: Send receipt to user
-      // await sendReceipt(context.settlement.payer, context.settlement);
+      // if (context.payer) await sendReceipt(context.payer, context.settlement);
     },
   };
 
