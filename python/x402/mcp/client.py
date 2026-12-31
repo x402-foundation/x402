@@ -34,7 +34,6 @@ from ..client import x402Client, x402ClientSync
 from ..schemas import PaymentPayload, PaymentRequired
 from ..schemas.hooks import PaymentResponseContext
 from ..schemas.responses import SettleResponse
-from .constants import MCP_PAYMENT_META_KEY
 from .types import (
     AfterPaymentContext,
     PaymentRequiredContext,
@@ -165,7 +164,7 @@ class x402MCPSession:
             result = await self._session.call_tool(
                 name=name,
                 arguments=arguments or {},
-                meta={MCP_PAYMENT_META_KEY: payment_payload.model_dump(by_alias=True)},
+                meta=attach_payment_to_meta({}, payment_payload)["_meta"],
                 read_timeout_seconds=paid_timeout,
             )
             response = self._build_result(result, payment_made=True)
