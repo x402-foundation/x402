@@ -142,6 +142,7 @@ func ValidateDiscoveryExtension(extension types.DiscoveryExtension) ValidationRe
 //   - info.input.type must be "http" or "mcp"
 //   - HTTP: if method is present it must be GET/POST/PUT/PATCH/DELETE/HEAD
 //   - HTTP body methods: bodyType must be "json", "form-data", or "text"
+//   - HTTP: bodyType must not be set with a query method, and must be set with a body method
 //   - MCP: toolName (string) and inputSchema (object) are required
 //   - MCP: if transport is present it must be "streamable-http" or "sse"
 //
@@ -192,6 +193,9 @@ func ValidateDiscoveryExtensionSpec(extension types.DiscoveryExtension) Validati
 						`info.input.bodyType is set but method %q is not a body method (POST, PUT, PATCH)`, methodStr))
 				}
 			}
+		} else if methodStr, _ := raw.Input["method"].(string); types.IsBodyMethod(methodStr) {
+			errors = append(errors, fmt.Sprintf(
+				`info.input.bodyType is required for body method %q (json, form-data, text)`, methodStr))
 		}
 	}
 
@@ -218,6 +222,16 @@ func ValidateDiscoveryExtensionSpec(extension types.DiscoveryExtension) Validati
 		return ValidationResult{Valid: false, Errors: errors}
 	}
 	return ValidationResult{Valid: true}
+}
+
+// validateForCatalog validates an extension before it is catalogued: the protocol
+// invariants first, then info against schema. The schema is supplied by the party being
+// validated, so it cannot be the only check.
+func validateForCatalog(extension types.DiscoveryExtension) ValidationResult {
+	if specResult := ValidateDiscoveryExtensionSpec(extension); !specResult.Valid {
+		return specResult
+	}
+	return ValidateDiscoveryExtension(extension)
 }
 
 type DiscoveredResource struct {
@@ -354,7 +368,7 @@ func ExtractDiscoveredResourceFromPaymentPayload(
 				}
 
 				if validate {
-					result := ValidateDiscoveryExtension(extension)
+					result := validateForCatalog(extension)
 					if !result.Valid {
 						return nil, fmt.Errorf("v2 discovery extension validation failed: %s", result.Errors)
 					}
@@ -872,7 +886,7 @@ func ExtractDiscoveredResourceFromPaymentRequired(
 				}
 
 				if validate {
-					result := ValidateDiscoveryExtension(extension)
+					result := validateForCatalog(extension)
 					if !result.Valid {
 						return nil, fmt.Errorf("v2 discovery extension validation failed: %s", result.Errors)
 					}
@@ -1056,7 +1070,7 @@ func ExtractDiscoveryInfoFromExtension(
 	validate bool,
 ) (*types.DiscoveryInfo, error) {
 	if validate {
-		result := ValidateDiscoveryExtension(extension)
+		result := validateForCatalog(extension)
 		if !result.Valid {
 			errorMsg := "Unknown error"
 			if len(result.Errors) > 0 {
@@ -1098,7 +1112,7 @@ func ValidateAndExtract(extension types.DiscoveryExtension) struct {
 	Info   *types.DiscoveryInfo
 	Errors []string
 } {
-	result := ValidateDiscoveryExtension(extension)
+	result := validateForCatalog(extension)
 
 	if result.Valid {
 		return struct {

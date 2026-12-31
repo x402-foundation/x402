@@ -1,0 +1,1 @@
+`validate_discovery_extension_spec` now rejects a body method (POST, PUT, PATCH) without `bodyType`, as the TypeScript and Go validators do, so startup validation of a bazaar route reports it; a declaration with no `method` yet still passes. Extraction already rejected such declarations, and a query method with `bodyType`, through the typed input models.

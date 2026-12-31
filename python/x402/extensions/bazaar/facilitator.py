@@ -491,6 +491,7 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
     - ``info.input.type`` must be ``"http"`` or ``"mcp"``
     - HTTP: if ``method`` is present it must be GET/POST/PUT/PATCH/DELETE/HEAD
     - HTTP body methods: ``bodyType`` must be ``"json"`` | ``"form-data"`` | ``"text"``
+    - HTTP: ``bodyType`` must not be set with a query method, and must be set with a body method
     - MCP: ``toolName`` (string) and ``inputSchema`` (object) are required
     - MCP: if ``transport`` is present it must be ``"streamable-http"`` | ``"sse"``
 
@@ -560,6 +561,10 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
                 errors.append(
                     f'info.input.bodyType is set but method "{method}" is not a body method (POST, PUT, PATCH)'
                 )
+        elif method in _VALID_BODY_METHODS:
+            errors.append(
+                f'info.input.bodyType is required for body method "{method}" (json, form-data, text)'
+            )
 
     if input_type == "mcp":
         tool_name = (

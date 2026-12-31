@@ -1,0 +1,3 @@
+kind: fixed
+body: 'Bazaar extraction (`ExtractDiscoveredResourceFromPaymentPayload`, `ExtractDiscoveredResourceFromPaymentRequired`, `ExtractDiscoveryInfoFromExtension`, `ValidateAndExtract`) now applies the protocol rules of `ValidateDiscoveryExtensionSpec` before checking `info` against the extension''s own `schema`, so a declaration that matches neither HTTP input structure, such as `method: "POST"` without `bodyType` or `method: "GET"` with `bodyType`, is rejected even when its schema admits it. `ValidateDiscoveryExtensionSpec` now also rejects a body method (POST, PUT, PATCH) without `bodyType`; a declaration with no `method` yet still passes. This matches the TypeScript SDK.'
+time: 2026-12-31T12:00:00Z

@@ -4,6 +4,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
 
+import pytest
+
 from x402.extensions.bazaar import (
     BAZAAR,
     BodyDiscoveryInfo,
@@ -393,6 +395,49 @@ class TestExtractDiscoveryInfo:
 
         assert result is not None
         assert result.resource_url == "https://api.example.com/docs"
+
+
+class TestExtractRejectsInputMatchingNeitherHTTPStructure:
+    """A declaration that breaks either closed-set rule is not catalogued, even when the
+    resource's own schema admits it: the typed input models reject the method."""
+
+    PERMISSIVE_SCHEMA = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {"input": {"type": "object", "required": ["type", "method"]}},
+        "required": ["input"],
+    }
+
+    CASES = [
+        {"type": "http", "method": "POST"},
+        {"type": "http", "method": "GET", "bodyType": "json", "body": {}},
+    ]
+
+    def test_schema_alone_admits_them(self) -> None:
+        for input_data in self.CASES:
+            ext = {"info": {"input": input_data}, "schema": self.PERMISSIVE_SCHEMA}
+            assert validate_discovery_extension(ext).valid
+
+    def test_extract_discovery_info_returns_none(self) -> None:
+        for input_data in self.CASES:
+            payload = {
+                "x402Version": 2,
+                "resource": {"url": "https://api.example.com/data"},
+                "accepted": {},
+                "payload": {},
+                "extensions": {
+                    BAZAAR.key: {"info": {"input": input_data}, "schema": self.PERMISSIVE_SCHEMA}
+                },
+            }
+            assert extract_discovery_info(payload, {}) is None
+
+    def test_extension_helpers_raise(self) -> None:
+        for input_data in self.CASES:
+            ext = {"info": {"input": input_data}, "schema": self.PERMISSIVE_SCHEMA}
+            with pytest.raises(ValueError):
+                extract_discovery_info_from_extension(ext)
+            with pytest.raises(ValueError):
+                validate_and_extract(ext)
 
 
 class TestExtractDiscoveryInfoFromExtension:

@@ -408,6 +408,22 @@ class TestValidateDiscoveryExtensionSpec:
         assert not result.valid
         assert any("not a body method" in e for e in result.errors)
 
+    def test_body_method_without_body_type(self):
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        ext = {"info": {"input": {"type": "http", "method": "POST"}}, "schema": {}}
+        result = validate_discovery_extension_spec(ext)
+        assert not result.valid
+        assert any('bodyType is required for body method "POST"' in e for e in result.errors)
+
+    def test_pre_enrichment_body_no_method(self):
+        """Pre-enrichment body extensions omit method and should pass."""
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        ext = {"info": {"input": {"type": "http", "bodyType": "json", "body": {}}}, "schema": {}}
+        result = validate_discovery_extension_spec(ext)
+        assert result.valid
+
     def test_mcp_missing_tool_name(self):
         from x402.extensions.bazaar import validate_discovery_extension_spec
 
