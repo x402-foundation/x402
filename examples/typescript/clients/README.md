@@ -16,6 +16,7 @@ This directory contains TypeScript client examples demonstrating how to make HTT
 | [`erc7702/`](./erc7702/) | Paying from an ERC-7702 delegated EOA |
 | [`offer-receipt/`](./offer-receipt/) | Extracts and verifies signed offers and receipts |
 | [`payment-identifier/`](./payment-identifier/) | Idempotent retries via the `payment-identifier` extension |
+| [`escrowed-settlement/`](./escrowed-settlement/) | Locks funds in escrow and retries with the agreement via the `escrowed-settlement` extension |
 | [`sign-in-with-x/`](./sign-in-with-x/) | Both SIWX flows: auth-only access and paid-once access |
 | [`mcp/`](./mcp/) | MCP client that pays for tool calls |
 | [`mcp-chatbot/`](./mcp-chatbot/) | Chatbot combining an LLM, MCP tool discovery, and x402 payments |

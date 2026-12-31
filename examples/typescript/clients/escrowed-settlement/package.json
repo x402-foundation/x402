@@ -1,0 +1,8 @@
+{
+  "name": "escrowed-settlement-client-example",
+  "private": true,
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "type": "module"
+}

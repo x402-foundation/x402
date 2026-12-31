@@ -1,0 +1,9 @@
+{
+  "name": "escrowed-settlement-server-example",
+  "private": true,
+  "scripts": {
+    "start": "node index.mjs",
+    "test": "node --test escrow.test.mjs"
+  },
+  "type": "module"
+}
