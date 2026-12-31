@@ -217,6 +217,37 @@ func TestEnhancePaymentRequirements(t *testing.T) {
 	assert.NotContains(t, enhanced.Extra, upto.ExtraRecentBlockhash, "blockhash hints need a configured RPC")
 }
 
+func TestEnhancePaymentRequirementsAmount(t *testing.T) {
+	tests := []struct {
+		name       string
+		asset      string
+		amount     string
+		wantAmount string
+		wantErr    string
+	}{
+		{name: "dotted amount without an asset", amount: "0.01", wantAmount: "10000"},
+		{name: "dotted amount for an unregistered mint", asset: svm.USDCMainnetAddress, amount: "0.01", wantErr: "not a registered asset"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scheme, authorizer := newTestScheme(t)
+			requirements := newRequirements(authorizer.Address(), test.amount)
+			requirements.Asset = test.asset
+
+			enhanced, err := scheme.EnhancePaymentRequirements(
+				context.Background(), requirements, types.SupportedKind{Scheme: svm.SchemeUpto, Network: testNetwork}, nil,
+			)
+
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, test.wantAmount, enhanced.Amount)
+		})
+	}
+}
+
 func TestEnhancePaymentRequirementsRejectsUnsupportedNetwork(t *testing.T) {
 	scheme, _ := newTestScheme(t)
 	requirements := types.PaymentRequirements{

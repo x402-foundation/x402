@@ -1,0 +1,3 @@
+kind: fixed
+body: 'The SVM exact and upto servers return an error for a decimal asset amount (for example "0.01") when the mint is not a registered default asset, instead of assuming 9 decimals. A decimal amount that is positive but below one atomic unit, or that overflows uint64, is also rejected. **Breaking:** a route that uses a decimal amount for an unregistered 9-decimal mint must now pass atomic units. The conversion is exported as svm.ToAtomicAmount.'
+time: 2026-12-28T12:00:00.000000+00:00

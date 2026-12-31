@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
-	"strings"
 
 	"github.com/gagliardetto/solana-go/rpc"
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -209,31 +208,20 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 		return requirements, err
 	}
 
-	// Get asset info
-	var assetInfo *svm.AssetInfo
-	var err error
-	if requirements.Asset != "" {
-		assetInfo, err = svm.GetAssetInfo(networkStr, requirements.Asset)
+	if requirements.Asset == "" {
+		defaultAsset, err := svm.GetDefaultAsset(networkStr, "")
 		if err != nil {
 			return requirements, err
 		}
-	} else {
-		assetInfo, err = svm.GetAssetInfo(networkStr, "")
-		if err != nil {
-			return requirements, err
-		}
-		requirements.Asset = assetInfo.Address
+		requirements.Asset = defaultAsset.Asset
 	}
 
 	// Ensure amount is in the correct format (smallest unit)
-	if requirements.Amount != "" && strings.Contains(requirements.Amount, ".") {
-		// Convert decimal to smallest unit
-		amount, err := svm.ParseAmount(requirements.Amount, assetInfo.Decimals)
-		if err != nil {
-			return requirements, fmt.Errorf(ErrFailedToParseAmount+": %w", err)
-		}
-		requirements.Amount = strconv.FormatUint(amount, 10)
+	amount, err := svm.ToAtomicAmount(requirements.Amount, requirements.Asset, networkStr)
+	if err != nil {
+		return requirements, fmt.Errorf(ErrFailedToParseAmount+": %w", err)
 	}
+	requirements.Amount = amount
 
 	// Initialize extra map if needed
 	if requirements.Extra == nil {

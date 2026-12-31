@@ -2,7 +2,10 @@ package svm
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	x402 "github.com/x402-foundation/x402/go/v2"
 )
 
 // SvmDefaultAsset is a USD-pegged SVM asset used for money strings and spend caps.
@@ -80,6 +83,33 @@ func FindDefaultAsset(asset string, network string) *SvmDefaultAsset {
 		}
 	}
 	return nil
+}
+
+// ToAtomicAmount converts a dotted amount to atomic units with the decimals of the
+// default asset. Any other amount is returned unchanged. A dotted amount is rejected
+// when the asset is not a known default, when it does not fit in uint64, or when it is
+// positive but below one atomic unit.
+func ToAtomicAmount(amount string, asset string, network string) (string, error) {
+	if !strings.Contains(amount, ".") {
+		return amount, nil
+	}
+	defaultAsset := FindDefaultAsset(asset, network)
+	if defaultAsset == nil {
+		return "", fmt.Errorf(
+			"token %s is not a registered asset for network %s; provide amount in atomic units", asset, network,
+		)
+	}
+	atomic, err := x402.ConvertToTokenAmount(strings.TrimSpace(amount), defaultAsset.Decimals)
+	if err != nil {
+		return "", err
+	}
+	if _, err := strconv.ParseUint(atomic, 10, 64); err != nil {
+		return "", fmt.Errorf("invalid amount %s: %w", amount, err)
+	}
+	if atomic == "0" && strings.ContainsAny(amount, "123456789") {
+		return "", fmt.Errorf("amount %s is below the smallest unit of %s", amount, defaultAsset.Symbol)
+	}
+	return atomic, nil
 }
 
 func defaultAssetToAssetInfo(info *SvmDefaultAsset) *AssetInfo {
