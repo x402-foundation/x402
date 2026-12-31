@@ -1,6 +1,7 @@
 """Unit tests for x402.http.x402_http_client - HTTP client classes."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -625,6 +626,65 @@ class TestPaymentRoundTripper:
         assert result == "retry_response"
         assert len(retry_called_with) == 1
         assert PAYMENT_SIGNATURE_HEADER in retry_called_with[0]
+
+    def test_hook_retry_402_pays_updated_requirements(self):
+        """A 402 from the hook retry replaces the first offer used for payment."""
+        mock_client = MockX402ClientSync()
+        http_client = x402HTTPClientSync(mock_client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+        tripper = PaymentRoundTripper(http_client)
+
+        first = PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        updated_requirements = make_payment_requirements()
+        updated_requirements.amount = "2000000"
+        updated = PaymentRequired(x402_version=2, accepts=[updated_requirements])
+
+        hook_response = SimpleNamespace(
+            status_code=402,
+            headers={"payment-required": encode_payment_required_header(updated)},
+            content=b"",
+        )
+        paid_response = SimpleNamespace(status_code=200, headers={}, content=b"")
+        responses = [hook_response, paid_response]
+
+        result = tripper.handle_response(
+            request_id="req-hook",
+            status_code=402,
+            headers={PAYMENT_REQUIRED_HEADER: encode_payment_required_header(first)},
+            body=None,
+            retry_func=lambda h: responses.pop(0),
+            request_url="https://api.example.com/",
+        )
+
+        assert result is paid_response
+        assert len(mock_client.create_payment_calls) == 1
+        assert mock_client.create_payment_calls[0].accepts[0].amount == "2000000"
+
+    def test_hook_retry_402_parse_failure_raises(self):
+        """An unparseable 402 from the hook retry is not paid against the first offer."""
+        mock_client = MockX402ClientSync()
+        http_client = x402HTTPClientSync(mock_client)
+        http_client.on_payment_required(
+            lambda ctx: PaymentRequiredHeadersResult(headers={"X-Alt-Auth": "token"})
+        )
+        tripper = PaymentRoundTripper(http_client)
+
+        first = PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+        hook_response = SimpleNamespace(status_code=402, headers={}, content=b"not-json")
+
+        with pytest.raises(ValueError):
+            tripper.handle_response(
+                request_id="req-hook-bad",
+                status_code=402,
+                headers={PAYMENT_REQUIRED_HEADER: encode_payment_required_header(first)},
+                body=None,
+                retry_func=lambda h: hook_response,
+                request_url="https://api.example.com/",
+            )
+
+        assert mock_client.create_payment_calls == []
 
     def test_retry_limit_exceeded(self):
         """Test that retry limit is enforced."""

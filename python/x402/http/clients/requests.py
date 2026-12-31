@@ -178,9 +178,17 @@ class x402HTTPAdapter(HTTPAdapter):
                 if hook_response.status_code != 402:
                     return _finalize_response(hook_response)
                 try:
-                    _read_capped_body(hook_response)
+                    hook_content = _read_capped_body(hook_response)
                 finally:
                     hook_response.close()
+                hook_body = None
+                try:
+                    hook_body = json.loads(hook_content.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    pass
+                payment_required = self._http_client.get_payment_required_response(
+                    hook_response.headers.get, hook_body
+                )
 
             # Create payment payload (sync)
             payment_payload = self._client.create_payment_payload(payment_required)
