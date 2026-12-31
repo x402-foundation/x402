@@ -1,9 +1,8 @@
 import type { HTTPAdapter } from "./x402HTTPResourceServer";
 
 /**
- * HTTPAdapter for a Fetch API `Request`, for runtimes and frameworks whose
- * handlers receive one (Cloudflare Workers, Bun, Deno, SvelteKit, Remix and
- * similar).
+ * HTTPAdapter for a Fetch API `Request`.
+ * Use it when the handler already receives a `Request`.
  */
 export class FetchRequestAdapter implements HTTPAdapter {
   private readonly url: URL;

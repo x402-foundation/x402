@@ -388,9 +388,8 @@ function encodeTransferCalldata(payload: ExactEIP3009Payload, dataSuffix?: Hex):
 
 /**
  * Reports whether the relayer balance is below an uncapped estimate of the transfer gas.
- * Missing estimate or balance reads return false. So does a signer that does not report exactly
- * one address: `writeContract` does not say which address sent, so with several the balance of
- * one says nothing about the broadcast that failed. The fee sample is after the failed broadcast.
+ * Missing reads return false. Several signer addresses also return false: `writeContract`
+ * does not say which address sent. The fee sample is after the failed broadcast.
  *
  * @param signer - Facilitator signer that broadcast the transfer
  * @param erc20Address - ERC-20 token contract address

@@ -31,11 +31,8 @@ export const SETTLEMENT_OVERRIDES_HEADER = "Settlement-Overrides";
 
 export const PAYMENT_REQUIRED_CACHE_CONTROL = "no-store";
 
-// Warning thresholds for the encoded PAYMENT-REQUIRED header. Python aiohttp rejects a
-// single header value over 8,190 bytes. Node.js fetch (undici) fails once the names and
-// values of all response headers together reach 16 KB. Only this one header is visible
-// here, so the second threshold is a proxy: cookies, CORS and caching headers can push a
-// response with a smaller PAYMENT-REQUIRED header over that limit too.
+// Warn at 8190 encoded bytes, then at 16384. Only this header is visible here, so the
+// second threshold is a proxy for the full response header block.
 const PAYMENT_REQUIRED_HEADER_WARN_BYTES = 8190;
 const PAYMENT_REQUIRED_HEADER_MAX_BYTES = 16 * 1024;
 
@@ -271,6 +268,7 @@ export interface CompiledRoute {
   regex: RegExp;
   config: RouteConfig;
   pattern: string;
+  literalPath: string;
 }
 
 /**
@@ -476,6 +474,7 @@ export class x402HTTPResourceServer {
         regex: parsed.regex,
         config,
         pattern: parsed.path,
+        literalPath: this.normalizePath(parsed.path),
       });
     }
 
@@ -1300,13 +1299,25 @@ export class x402HTTPResourceServer {
     const findMatch = (
       candidate: string,
     ): { config: RouteConfig; pattern: string; verb: string } | undefined => {
-      let matchingRoute = this.compiledRoutes.find(
-        route => route.regex.test(candidate) && matchesVerb(route.verb),
-      );
-      if (!matchingRoute && upperMethod === "HEAD") {
-        matchingRoute = this.compiledRoutes.find(
-          route => route.regex.test(candidate) && route.verb === "GET",
+      // A plain route whose text is the request path wins over patterns that also
+      // match it. Routes with a wildcard or parameter keep registration order, so a
+      // request can't pick one by sending its pattern text (e.g. "/reports/*").
+      const isExact = (route: CompiledRoute): boolean =>
+        route.literalPath.toLowerCase() === candidate.toLowerCase();
+      const isPlain = (route: CompiledRoute): boolean => !/\*|\[[^\]]+\]|\/:/.test(route.pattern);
+      const findRoute = (verbMatches: (verb: string) => boolean): CompiledRoute | undefined => {
+        const routes = this.compiledRoutes.filter(route => verbMatches(route.verb));
+        const matching = routes.filter(route => route.regex.test(candidate));
+        return (
+          matching.find(route => isPlain(route) && isExact(route)) ??
+          matching[0] ??
+          routes.find(isExact)
         );
+      };
+      // An explicit HEAD route, even a wildcard, wins over the GET fallback.
+      let matchingRoute = findRoute(matchesVerb);
+      if (!matchingRoute && upperMethod === "HEAD") {
+        matchingRoute = findRoute(verb => verb === "GET");
       }
       if (!matchingRoute) return undefined;
       return {

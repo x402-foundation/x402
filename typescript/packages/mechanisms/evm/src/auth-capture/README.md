@@ -7,7 +7,7 @@ Two payment flows, selected per route by `extra.paymentFlow` (default `"escrow"`
 - **Escrow**: first settle is `authorize` (hold). After the resource runs, finalize with `capture` / `void` (`captureMode: "sync"`, default) or skip that settle and capture later (`captureMode: "deferred"`).
 - **Authorization**: verify, run the resource, then settle as a terminal `charge`. No hold, therefore no `capture` / `void`.
 
-See the [auth-capture EVM specification](../../../../../specs/schemes/auth-capture/scheme_auth_capture_evm.md) for protocol details.
+See the [auth-capture EVM specification](../../../../../../specs/schemes/auth-capture/scheme_auth_capture_evm.md) for protocol details.
 
 ## Import Paths
 
@@ -335,12 +335,11 @@ A server MAY advertise multiple `accepts[]` entries with different `assetTransfe
 
 ## Examples
 
-- [Client example](../../../../../examples/typescript/clients/fetch)
-- [Server example](../../../../../examples/servers/auth-capture)
-- [Facilitator example](../../../../../examples/facilitator/auth-capture)
+- [Client example](../../../../../../examples/typescript/clients/fetch)
+- [Server example](../../../../../../examples/typescript/servers/auth-capture)
+- [Facilitator example](../../../../../../examples/typescript/facilitator/auth-capture)
 
 ## See Also
 
-- [Proposed v1.1 scheme specification](../../../../../specs/proposed/scheme_auth_capture_evm.md)
-- [Frozen v1.0 scheme specification](https://github.com/x402-foundation/x402/blob/main/specs/schemes/auth-capture/scheme_auth-capture_evm.md)
+- [Scheme specification (v1.1 and v1.0)](../../../../../../specs/schemes/auth-capture/scheme_auth_capture_evm.md)
 - [`AuthCaptureEscrow` contract](https://github.com/base/commerce-payments)

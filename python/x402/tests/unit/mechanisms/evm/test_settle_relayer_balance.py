@@ -1,8 +1,4 @@
-"""Exact EIP-3009 settle: relayer gas shortfall behind an ambiguous broadcast failure.
-
-Mirrors go/mechanisms/evm/exact/facilitator/eip3009_settle_relayer_balance_test.go and the
-TypeScript cases for `facilitatorCannotCoverTransferGas`.
-"""
+"""Exact EIP-3009 settle: relayer gas shortfall behind an ambiguous broadcast failure."""
 
 from __future__ import annotations
 
@@ -49,7 +45,7 @@ from .test_settle_signature_reason import (
 TRANSFER_GAS = 135_325
 MAX_FEE_PER_GAS = 6_000_000
 
-# The message reported in #4589: the estimate ran out of gas at the node's cap.
+# The estimate ran out of gas at the node's cap.
 GAS_ALLOWANCE = RuntimeError(
     "execution reverted with reason: gas required exceeds allowance (19039)"
 )
@@ -305,8 +301,7 @@ PARSED = ParsedEIP3009Authorization(
 
 
 class TestEstimatedCalldataIsTheBroadcastCalldata:
-    """A plain wallet (65-byte signature) and a contract wallet use different
-    transferWithAuthorization overloads, and both carry the data suffix."""
+    """The gas estimate uses the same transferWithAuthorization calldata as the broadcast."""
 
     @pytest.mark.parametrize(
         "signature_length,expected_abi",

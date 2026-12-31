@@ -1,7 +1,12 @@
 import { x402Client, x402ClientConfig, x402HTTPClient } from "@x402/core/client";
 import { MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError } from "@x402/core/http";
 import { type PaymentRequired } from "@x402/core/types";
-import { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from "axios";
+import {
+  type AxiosError,
+  type AxiosInstance,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from "axios";
 
 type X402RetryConfig = InternalAxiosRequestConfig & { __is402Retry?: boolean };
 type AxiosHeaderValue = string | string[];
@@ -144,6 +149,54 @@ function createX402RetryConfig(config: InternalAxiosRequestConfig): X402RetryCon
   };
 }
 
+type PaidRequestOutcome = {
+  response: AxiosResponse;
+  /** The Axios rejection to rethrow once payment response hooks have run. */
+  error?: AxiosError;
+};
+
+/**
+ * Checks whether a rejection is an Axios error that carries an HTTP response.
+ *
+ * @param error - Value thrown by `axiosInstance.request`
+ * @returns True when the error has a response whose headers and status can be read
+ */
+function isAxiosErrorWithResponse(
+  error: unknown,
+): error is AxiosError & { response: AxiosResponse } {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as AxiosError).isAxiosError === true &&
+    (error as AxiosError).response !== undefined
+  );
+}
+
+/**
+ * Sends a paid request and returns its response even when Axios rejects it.
+ *
+ * Paid retries keep the caller's `validateStatus`, so HTTP errors such as 400 or 500
+ * reject. The response is still needed to fire payment response hooks, so the
+ * rejection is returned alongside it and rethrown by the caller afterwards.
+ *
+ * @param axiosInstance - Axios instance used to send the request
+ * @param config - Request configuration carrying the payment headers
+ * @returns The response, plus the Axios error when the status was rejected
+ */
+async function sendPaidRequest(
+  axiosInstance: AxiosInstance,
+  config: X402RetryConfig,
+): Promise<PaidRequestOutcome> {
+  try {
+    return { response: await axiosInstance.request(config) };
+  } catch (error) {
+    if (isAxiosErrorWithResponse(error)) {
+      return { response: error.response, error };
+    }
+    throw error;
+  }
+}
+
 /**
  * Wraps an Axios instance with x402 payment handling.
  *
@@ -247,7 +300,27 @@ export function wrapAxiosWithPayment(
             return hookResponse; // Hook succeeded
           }
           assertAxiosResponseBodyWithinLimit(hookResponse.data);
-          // Hook's retry got 402, fall through to payment
+          // The hook's retry returned another 402 whose requirements may
+          // differ from the first offer. Re-parse them so payment is created
+          // from the latest 402, not the superseded one (#3582). The body-size
+          // guard above already applies, so hookResponse.data is bounded.
+          try {
+            const getHookHeader = (name: string) => {
+              const value = hookResponse.headers[name] ?? hookResponse.headers[name.toLowerCase()];
+              return typeof value === "string" ? value : undefined;
+            };
+            const hookBody = hookResponse.data as PaymentRequired | undefined;
+            paymentRequired = httpClient.getPaymentRequiredResponse(getHookHeader, hookBody);
+          } catch (parseError) {
+            return Promise.reject(
+              Object.assign(
+                new Error(
+                  `Failed to parse payment requirements: ${parseError instanceof Error ? parseError.message : "Unknown error"}`,
+                ),
+                { cause: parseError },
+              ),
+            );
+          }
         }
 
         // Create payment payload
@@ -275,8 +348,10 @@ export function wrapAxiosWithPayment(
           setAxiosHeader(paidConfig.headers, key, value);
         });
 
-        // Retry the request with payment
-        const secondResponse = await axiosInstance.request(paidConfig);
+        // Retry the request with payment. HTTP error statuses are kept so the payment
+        // response hooks below run before the rejection is rethrown.
+        const paidOutcome = await sendPaidRequest(axiosInstance, paidConfig);
+        const secondResponse = paidOutcome.response;
         if (secondResponse.status === 402) {
           assertAxiosResponseBodyWithinLimit(secondResponse.data);
         }
@@ -300,7 +375,8 @@ export function wrapAxiosWithPayment(
           Object.entries(retryHeaders).forEach(([key, value]) => {
             setAxiosHeader(retryConfig.headers, key, value);
           });
-          const retryResponse = await axiosInstance.request(retryConfig);
+          const retryOutcome = await sendPaidRequest(axiosInstance, retryConfig);
+          const retryResponse = retryOutcome.response;
           if (retryResponse.status === 402) {
             assertAxiosResponseBodyWithinLimit(retryResponse.data);
           }
@@ -310,9 +386,15 @@ export function wrapAxiosWithPayment(
             return typeof value === "string" ? value : undefined;
           };
           await httpClient.processPaymentResult(freshPayload, getRetryHeader, retryResponse.status);
+          if (retryOutcome.error) {
+            throw retryOutcome.error;
+          }
           return retryResponse;
         }
 
+        if (paidOutcome.error) {
+          throw paidOutcome.error;
+        }
         return secondResponse;
       } catch (retryError) {
         return Promise.reject(retryError);

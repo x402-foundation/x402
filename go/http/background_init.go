@@ -51,9 +51,7 @@ func HandleBackgroundInitError(err error) {
 	processExit(1)
 }
 
-// StartupInitializer retries a startup Initialize that left no route with
-// facilitator support, so a facilitator that was briefly unreachable at startup
-// does not leave the server unable to accept payments until it restarts.
+// StartupInitializer retries Initialize while no route has facilitator support.
 type StartupInitializer struct {
 	server   *HTTPServer
 	timeout  time.Duration
@@ -82,10 +80,8 @@ func InitializeOnStart(server *HTTPServer, timeout time.Duration) *StartupInitia
 	return startup
 }
 
-// Ensure retries Initialize while no route has facilitator support. Concurrent
-// callers share one attempt, bounded by the startup timeout. It returns the
-// attempt's error, or ctx's error if ctx ends first. A capability or route
-// error is returned for every later call without retrying.
+// Ensure retries Initialize until a route has facilitator support, sharing one in-flight attempt.
+// A capability or route error is returned on every later call without retrying.
 func (i *StartupInitializer) Ensure(ctx context.Context) error {
 	if i == nil || i.done.Load() {
 		return nil

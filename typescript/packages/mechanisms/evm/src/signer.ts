@@ -95,9 +95,8 @@ export type FacilitatorEvmSigner = {
    * A fee cap makes the node limit the gas it will try to balance / maxFeePerGas.
    * viem's `estimateGas` fills that cap unless called with `prepare: false`.
    *
-   * Together with `getBalance` and `estimateFeesPerGas`, this lets exact EIP-3009 settlement
-   * report a relayer gas shortfall. That check runs only when `getAddresses()` returns exactly
-   * one address: with several, the address that sent the failed broadcast is unknown.
+   * With `getBalance` and `estimateFeesPerGas`, exact EIP-3009 settlement can report a
+   * relayer gas shortfall when `getAddresses()` returns exactly one address.
    */
   estimateCallGas?(args: {
     to: `0x${string}`;
