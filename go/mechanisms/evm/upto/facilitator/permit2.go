@@ -133,7 +133,7 @@ func verifyUptoPermit2(
 		sigErr   error
 	)
 	if payerCodeErr == nil {
-		sigValid, sigData, sigErr = verifyUptoPermit2Signature(ctx, knownCodeSigner{signer, payer, payerCode}, permit2Payload.Permit2Authorization, signatureBytes, chainID)
+		sigValid, sigData, sigErr = verifyUptoPermit2Signature(ctx, signer, permit2Payload.Permit2Authorization, signatureBytes, chainID, payerCode)
 	}
 
 	assetReason, assetErr := assetCheck.Await()
@@ -441,6 +441,7 @@ func verifyUptoPermit2Signature(
 	authorization evm.UptoPermit2Authorization,
 	signature []byte,
 	chainID *big.Int,
+	payerCode []byte,
 ) (bool, *evm.ERC6492SignatureData, error) {
 	hash, err := evm.HashUptoPermit2Authorization(authorization, chainID)
 	if err != nil {
@@ -450,7 +451,7 @@ func verifyUptoPermit2Signature(
 	var hash32 [32]byte
 	copy(hash32[:], hash)
 
-	return evm.VerifyUniversalSignature(ctx, signer, authorization.From, hash32, signature, true)
+	return evm.VerifyUniversalSignatureWithCode(ctx, signer, authorization.From, hash32, signature, true, payerCode)
 }
 
 var validateEip2612PermitForPayment = evm.ValidateEip2612PermitForPayment
