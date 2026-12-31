@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -183,8 +183,15 @@ func ValidateSolanaAddress(address string) bool {
 	return err == nil
 }
 
+// maxDecimals bounds the decimals ParseAmount accepts; SPL mint decimals is a u8.
+const maxDecimals = 255
+
 // ParseAmount converts a decimal string amount to token smallest units
 func ParseAmount(amount string, decimals int) (uint64, error) {
+	if decimals < 0 || decimals > maxDecimals {
+		return 0, fmt.Errorf("invalid decimals: %d", decimals)
+	}
+
 	// Remove any whitespace
 	amount = strings.TrimSpace(amount)
 
@@ -200,28 +207,37 @@ func ParseAmount(amount string, decimals int) (uint64, error) {
 		return 0, fmt.Errorf("invalid integer part: %s", parts[0])
 	}
 
-	// Handle decimal part
-	decPart := uint64(0)
+	// Handle decimal part (digits past the token decimals are truncated)
+	decPart := new(big.Int)
 	if len(parts) == 2 && parts[1] != "" {
-		// Pad or truncate decimal part to match token decimals
+		// Validate every fractional digit before any of them is truncated
 		decStr := parts[1]
+		if strings.Trim(decStr, "0123456789") != "" {
+			return 0, fmt.Errorf("invalid decimal part: %s", parts[1])
+		}
+
+		// Pad or truncate decimal part to match token decimals
 		if len(decStr) > decimals {
 			decStr = decStr[:decimals]
 		} else {
 			decStr += strings.Repeat("0", decimals-len(decStr))
 		}
 
-		decPart, err = strconv.ParseUint(decStr, 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("invalid decimal part: %s", parts[1])
+		if decStr != "" {
+			decPart.SetString(decStr, 10)
 		}
 	}
 
-	// Calculate total in smallest unit
-	multiplier := uint64(math.Pow10(decimals))
-	result := intPart*multiplier + decPart
+	// Calculate total in smallest unit with exact integer arithmetic; a
+	// float64 scale such as math.Pow10(20) is already out of uint64 range.
+	multiplier := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
+	result := new(big.Int).Mul(new(big.Int).SetUint64(intPart), multiplier)
+	result.Add(result, decPart)
+	if !result.IsUint64() {
+		return 0, fmt.Errorf("amount overflows uint64: %s", amount)
+	}
 
-	return result, nil
+	return result.Uint64(), nil
 }
 
 // FormatAmount converts an amount in smallest units to a decimal string
@@ -230,21 +246,25 @@ func FormatAmount(amount uint64, decimals int) string {
 		return "0"
 	}
 
-	divisor := uint64(math.Pow10(decimals))
-	quotient := amount / divisor
-	remainder := amount % divisor
-
-	// Format the decimal part with leading zeros
-	decStr := fmt.Sprintf("%0*d", decimals, remainder)
+	// Place the decimal point in the digit string instead of dividing by
+	// 10^decimals, which does not fit uint64 past 19 decimals.
+	digits := strconv.FormatUint(amount, 10)
+	if decimals <= 0 {
+		return digits
+	}
+	if len(digits) <= decimals {
+		digits = strings.Repeat("0", decimals-len(digits)+1) + digits
+	}
+	intStr := digits[:len(digits)-decimals]
 
 	// Remove trailing zeros
-	decStr = strings.TrimRight(decStr, "0")
+	decStr := strings.TrimRight(digits[len(digits)-decimals:], "0")
 
 	if decStr == "" {
-		return fmt.Sprintf("%d", quotient)
+		return intStr
 	}
 
-	return fmt.Sprintf("%d.%s", quotient, decStr)
+	return intStr + "." + decStr
 }
 
 // MessageHash returns a stable, immutable cache key for a transaction by hashing its
