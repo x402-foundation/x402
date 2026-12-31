@@ -647,9 +647,12 @@ func TestCleanupReportsBroadcastFailures(t *testing.T) {
 	assert.True(t, harness.exists(record.ChannelID), "a failed close is retried on the next pass")
 }
 
-// Abandon-closing one second early would seal a channel the client can still
-// spend against, so the grace boundary is exact.
-func TestCleanupAbandonCloseBoundaryIsExact(t *testing.T) {
+// Cleanup applies the abandon grace period: an Open channel still inside it is
+// kept, one past it is closed. The exact one-second boundary is tested against
+// a fixed clock in paymentchannels (TestOpenChannelDueBoundaryIsExact); here
+// Cleanup reads the wall clock itself, so the cases stay well clear of the
+// boundary and a slow scheduler cannot move a case across it.
+func TestCleanupAbandonCloseHonoursGrace(t *testing.T) {
 	const grace = int64(120)
 
 	tests := []struct {
@@ -657,9 +660,8 @@ func TestCleanupAbandonCloseBoundaryIsExact(t *testing.T) {
 		offset    int64
 		wantClose bool
 	}{
-		{name: "one second before the grace period elapses", offset: 1, wantClose: false},
-		{name: "exactly at the grace period", offset: 0, wantClose: true},
-		{name: "one second after the grace period", offset: -1, wantClose: true},
+		{name: "inside the grace period", offset: 30, wantClose: false},
+		{name: "past the grace period", offset: -30, wantClose: true},
 	}
 
 	for _, test := range tests {
