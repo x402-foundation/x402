@@ -17,7 +17,13 @@ from x402.http.utils import (
     encode_payment_response_header,
 )
 from x402.http.x402_http_client import x402HTTPClientSync
-from x402.schemas import PaymentPayload, PaymentRequired, PaymentRequirements, SettleResponse
+from x402.schemas import (
+    PaymentPayload,
+    PaymentRequired,
+    PaymentRequirements,
+    ResourceInfo,
+    SettleResponse,
+)
 from x402.schemas.hooks import PaymentRequiredHeadersResult, RecoveredResponseResult
 
 
@@ -41,7 +47,11 @@ def make_v2_payload(signature: str = "0xmock") -> PaymentPayload:
 
 
 ENCODED_REQUIRED = encode_payment_required_header(
-    PaymentRequired(x402_version=2, accepts=[make_payment_requirements()])
+    PaymentRequired(
+        resource=ResourceInfo(url="https://example.com/resource"),
+        x402_version=2,
+        accepts=[make_payment_requirements()],
+    )
 )
 
 
