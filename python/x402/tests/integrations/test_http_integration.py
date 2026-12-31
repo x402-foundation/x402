@@ -702,7 +702,7 @@ class TestDynamicPricing:
 
 class TestSettlementFailureWithContext:
     """Regression test: _build_settlement_failure_response must unpack the tuple
-    from _get_route_config (which returns tuple[RouteConfig, str] | None).
+    from _get_route_config (which returns tuple[RouteConfig, str, str] | None).
 
     Before the fix, passing a context that matched a route would raise
     AttributeError because the code accessed .settlement_failed_response_body
