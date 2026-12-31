@@ -19,6 +19,7 @@ import {
 
 const FIX = fileURLToPath(new URL("../../src/__fixtures__/", import.meta.url));
 const CC_RAW = readFileSync(FIX + "mainnet-transfer-preapproval-0.1.21.b64", "utf8").trim();
+const USDCX_RAW = readFileSync(FIX + "mainnet-usdcx-transfer-preapproval.b64", "utf8").trim();
 const CC = JSON.parse(readFileSync(FIX + "mainnet-0.1.21.json", "utf8")).transfer as {
   sender: string;
   receiver: string;
@@ -71,6 +72,14 @@ describe("assertPreparedTransferMatches", () => {
     expect(() =>
       assertPreparedTransferMatches(CC_RAW, intent({ sender: "notme::1220" + "bb".repeat(32) })),
     ).toThrow(PreparedTransferMismatchError);
+  });
+
+  it("refuses the holdings event of a USDCx transfer on any other contract", () => {
+    const bytes = Buffer.from(USDCX_RAW, "base64");
+    bytes.write("Another", bytes.lastIndexOf("Holding", bytes.indexOf("EventLog_HoldingsChange")));
+    expect(() => assertPreparedTransferMatches(bytes.toString("base64"), intent())).toThrow(
+      'unexpected exercise(s) "EventLog_HoldingsChange" ',
+    );
   });
 
   it("refuses a synchronizer other than the pinned one", () => {

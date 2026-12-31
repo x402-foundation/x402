@@ -2640,6 +2640,13 @@ const EVENT_LOG_HOLDINGS_CHANGE = {
   templates: [
     "Splice.ExternalPartyConfigState:ExternalPartyConfigState",
     "Splice.AmuletEventLog:AmuletEventLog",
+    // Registry tokens such as USDCx log on the holding itself, or on the
+    // transfer rule when the holding has a label. Inspected in
+    // utility-registry-holding-v0 0.3.3 and utility-registry-v0 0.8.3: both run
+    // the same default implementation, with the registrar instead of the DSO, so
+    // the event has no children. Inspect again when these packages change.
+    "Utility.Registry.Holding.V0.Holding:Holding",
+    "Utility.Registry.V0.Rule.Transfer:TransferRule",
   ],
 } as const;
 
