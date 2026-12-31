@@ -13,6 +13,7 @@
   },
   "include": [
     "index.ts",
+    "index.test.ts",
     "bazaar.ts",
     "custom-money-definition.ts",
     "dynamic-pay-to.ts",
