@@ -268,6 +268,7 @@ export interface CompiledRoute {
   regex: RegExp;
   config: RouteConfig;
   pattern: string;
+  literalPath: string;
 }
 
 /**
@@ -473,6 +474,7 @@ export class x402HTTPResourceServer {
         regex: parsed.regex,
         config,
         pattern: parsed.path,
+        literalPath: this.normalizePath(parsed.path),
       });
     }
 
@@ -1297,13 +1299,25 @@ export class x402HTTPResourceServer {
     const findMatch = (
       candidate: string,
     ): { config: RouteConfig; pattern: string; verb: string } | undefined => {
-      let matchingRoute = this.compiledRoutes.find(
-        route => route.regex.test(candidate) && matchesVerb(route.verb),
-      );
-      if (!matchingRoute && upperMethod === "HEAD") {
-        matchingRoute = this.compiledRoutes.find(
-          route => route.regex.test(candidate) && route.verb === "GET",
+      // A plain route whose text is the request path wins over patterns that also
+      // match it. Routes with a wildcard or parameter keep registration order, so a
+      // request can't pick one by sending its pattern text (e.g. "/reports/*").
+      const isExact = (route: CompiledRoute): boolean =>
+        route.literalPath.toLowerCase() === candidate.toLowerCase();
+      const isPlain = (route: CompiledRoute): boolean => !/\*|\[[^\]]+\]|\/:/.test(route.pattern);
+      const findRoute = (verbMatches: (verb: string) => boolean): CompiledRoute | undefined => {
+        const routes = this.compiledRoutes.filter(route => verbMatches(route.verb));
+        const matching = routes.filter(route => route.regex.test(candidate));
+        return (
+          matching.find(route => isPlain(route) && isExact(route)) ??
+          matching[0] ??
+          routes.find(isExact)
         );
+      };
+      // An explicit HEAD route, even a wildcard, wins over the GET fallback.
+      let matchingRoute = findRoute(matchesVerb);
+      if (!matchingRoute && upperMethod === "HEAD") {
+        matchingRoute = findRoute(verb => verb === "GET");
       }
       if (!matchingRoute) return undefined;
       return {

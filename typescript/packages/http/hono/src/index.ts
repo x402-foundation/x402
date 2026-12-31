@@ -246,6 +246,13 @@ export function paymentMiddlewareFromHTTPServer(
         } = result;
         verifiedPayments.set(c, { paymentPayload, paymentRequirements, payer });
 
+        // Snapshot the headers earlier middleware set (e.g. X-Request-Id) so
+        // settlement error responses keep them but not the handler's headers.
+        // c.newResponse() copies them without reading c.res: reading c.res here
+        // would create the response early, and Hono would then copy these early
+        // headers over the ones the handler returns.
+        const preHandlerHeaders = new Headers(c.newResponse(null).headers);
+
         // Proceed to the next middleware or route handler
         try {
           await next();
@@ -325,10 +332,11 @@ export function paymentMiddlewareFromHTTPServer(
               response.isHtml || isRawStringResponse(response)
                 ? String(response.body ?? "")
                 : JSON.stringify(response.body ?? {});
-            res = new Response(body, {
-              status: response.status,
-              headers: response.headers,
+            const headers = new Headers(preHandlerHeaders);
+            Object.entries(response.headers).forEach(([key, value]) => {
+              headers.set(key, value);
             });
+            res = new Response(body, { status: response.status, headers });
           } else {
             res = new Response(res.body === null ? null : responseBody, {
               status: res.status,
@@ -346,14 +354,18 @@ export function paymentMiddlewareFromHTTPServer(
             res.headers.delete(SETTLEMENT_OVERRIDES_HEADER);
           }
         } catch (error) {
+          // Build the error response directly: `c.json` would re-apply the
+          // headers the route handler set (e.g. Set-Cookie) to it.
           if (error instanceof FacilitatorResponseError) {
-            res = facilitatorErrorResponse(c, error);
-            c.res = res;
+            c.res = Response.json(
+              { error: error.message },
+              { status: 502, headers: preHandlerHeaders },
+            );
             return;
           }
           console.error(error);
           // If settlement fails, return an error response
-          res = c.json({}, 402);
+          res = Response.json({}, { status: 402, headers: preHandlerHeaders });
         }
 
         // Restore the response (potentially modified with settlement headers)
