@@ -11,6 +11,7 @@ import (
 
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/svm/paymentchannels/generated"
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 const maxSafeInteger int64 = 1<<53 - 1
@@ -603,8 +604,7 @@ func asInt64(value any) (int64, bool) {
 		}
 		return int64(typed), true
 	case json.Number:
-		parsed, err := typed.Int64()
-		return parsed, err == nil
+		return types.JSONNumberInt64(typed)
 	default:
 		return 0, false
 	}

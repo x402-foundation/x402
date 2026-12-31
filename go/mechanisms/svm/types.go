@@ -9,6 +9,8 @@ import (
 
 	solana "github.com/gagliardetto/solana-go"
 	"github.com/gagliardetto/solana-go/rpc"
+
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 // ExactSvmPayload represents a SVM (Solana) payment payload
@@ -202,8 +204,8 @@ func uptoOpenSlotString(value interface{}) (string, bool) {
 	case uint64:
 		return strconv.FormatUint(v, 10), true
 	case json.Number:
-		parsed, err := strconv.ParseUint(v.String(), 10, 64)
-		if err != nil {
+		parsed, ok := types.JSONNumberUint64(v)
+		if !ok {
 			return "", false
 		}
 		return strconv.FormatUint(parsed, 10), true
@@ -219,8 +221,8 @@ func jsonNumberIsInt64(value interface{}) bool {
 	case int64, int:
 		return true
 	case json.Number:
-		_, err := v.Int64()
-		return err == nil
+		_, ok := types.JSONNumberInt64(v)
+		return ok
 	default:
 		return false
 	}

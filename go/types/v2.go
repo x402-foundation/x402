@@ -1,8 +1,11 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/big"
 	"regexp"
 )
 
@@ -21,6 +24,7 @@ func checkNetworkV2(network string) error {
 
 // PaymentPayload represents a v2 payment payload structure
 // V2 has accepted field with nested scheme/network/requirements
+// Numbers in Payload, Extensions, and Accepted.Extra decode as json.Number.
 type PaymentPayload struct {
 	X402Version int                    `json:"x402Version"`
 	Payload     map[string]interface{} `json:"payload"`
@@ -36,6 +40,7 @@ func (p PaymentPayload) GetNetwork() string                 { return p.Accepted.
 func (p PaymentPayload) GetPayload() map[string]interface{} { return p.Payload }
 
 // PaymentRequirements represents v2 payment requirements structure
+// Numbers in Extra decode as json.Number.
 type PaymentRequirements struct {
 	Scheme            string                 `json:"scheme"`
 	Network           string                 `json:"network"`
@@ -58,7 +63,7 @@ func (r PaymentRequirements) GetExtra() map[string]interface{} { return r.Extra 
 // UnmarshalJSON rejects a V2 network that is not a CAIP-2 identifier.
 func (r *PaymentRequirements) UnmarshalJSON(data []byte) error {
 	var decoded requirementsFields
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := unmarshalV2(data, &decoded); err != nil {
 		return err
 	}
 	if err := checkNetworkV2(decoded.Network); err != nil {
@@ -81,7 +86,7 @@ func (p *PaymentPayload) UnmarshalJSON(data []byte) error {
 		payloadFields: &decoded,
 		Accepted:      &accepted,
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalV2(data, &raw); err != nil {
 		return err
 	}
 	if raw.Accepted != nil {
@@ -97,6 +102,7 @@ func (p *PaymentPayload) UnmarshalJSON(data []byte) error {
 }
 
 // PaymentRequired represents a v2 402 response structure
+// Numbers in Extensions and in each Accepts Extra decode as json.Number.
 type PaymentRequired struct {
 	X402Version int                    `json:"x402Version"`
 	Error       string                 `json:"error,omitempty"`
@@ -114,7 +120,7 @@ func (p *PaymentRequired) UnmarshalJSON(data []byte) error {
 		*requiredFields
 		Accepts []requirementsFields `json:"accepts"`
 	}{requiredFields: &decoded}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalV2(data, &raw); err != nil {
 		return err
 	}
 	if raw.Accepts != nil {
@@ -161,6 +167,60 @@ type SupportedResponse struct {
 	Kinds      []SupportedKind     `json:"kinds"`      // Array of kinds with version in each element
 	Extensions []string            `json:"extensions"` // Protocol extensions supported
 	Signers    map[string][]string `json:"signers"`    // CAIP family → Signer addresses
+}
+
+// Custom UnmarshalJSON cannot observe the caller's UseNumber setting.
+func unmarshalV2(data []byte, dest interface{}) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dest); err != nil {
+		return err
+	}
+	_, err := dec.Token()
+	if err == io.EOF {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("invalid character after top-level value")
+}
+
+func integralJSONRat(n json.Number) (*big.Rat, bool) {
+	r, ok := new(big.Rat).SetString(n.String())
+	if !ok || !r.IsInt() {
+		return nil, false
+	}
+	return r, true
+}
+
+// JSONNumberInt64 reports n as an int64 when it is an integer, including
+// integral decimals such as 60.0.
+func JSONNumberInt64(n json.Number) (int64, bool) {
+	r, ok := integralJSONRat(n)
+	if !ok || !r.Num().IsInt64() {
+		return 0, false
+	}
+	return r.Num().Int64(), true
+}
+
+// JSONNumberUint64 reports n as a uint64 when it is a non-negative integer,
+// including integral decimals such as 60.0.
+func JSONNumberUint64(n json.Number) (uint64, bool) {
+	r, ok := integralJSONRat(n)
+	if !ok || r.Sign() < 0 || !r.Num().IsUint64() {
+		return 0, false
+	}
+	return r.Num().Uint64(), true
+}
+
+// CanonicalIntegralJSONNumber rewrites an integral json.Number to integer text.
+func CanonicalIntegralJSONNumber(n json.Number) (json.Number, bool) {
+	r, ok := integralJSONRat(n)
+	if !ok {
+		return n, false
+	}
+	return json.Number(r.Num().String()), true
 }
 
 // Unmarshal helpers

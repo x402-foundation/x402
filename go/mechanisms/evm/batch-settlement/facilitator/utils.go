@@ -2,6 +2,7 @@ package facilitator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"strings"
@@ -399,6 +400,10 @@ func ValidateChannelConfig(
 		switch v := requirements.Extra["withdrawDelay"].(type) {
 		case float64:
 			expectedDelay = int(v)
+		case json.Number:
+			if parsed, ok := types.JSONNumberInt64(v); ok {
+				expectedDelay = int(parsed)
+			}
 		case int:
 			expectedDelay = v
 		case int64:

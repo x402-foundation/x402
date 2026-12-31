@@ -1174,7 +1174,7 @@ func payloadRecord(payload any) (map[string]any, bool) {
 
 func decodeAs[T any](value any) (T, error) {
 	var out T
-	raw, err := json.Marshal(value)
+	raw, err := json.Marshal(normalizeIntegralJSONNumbers(value))
 	if err != nil {
 		return out, err
 	}
@@ -1182,6 +1182,30 @@ func decodeAs[T any](value any) (T, error) {
 		return out, err
 	}
 	return out, nil
+}
+
+func normalizeIntegralJSONNumbers(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = normalizeIntegralJSONNumbers(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = normalizeIntegralJSONNumbers(item)
+		}
+		return out
+	case json.Number:
+		if canon, ok := types.CanonicalIntegralJSONNumber(typed); ok {
+			return canon
+		}
+		return typed
+	default:
+		return value
+	}
 }
 
 func extraInt(extra map[string]any, key string) (int64, bool) {

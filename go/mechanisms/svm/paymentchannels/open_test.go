@@ -2,6 +2,7 @@ package paymentchannels
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"testing"
 
 	solana "github.com/gagliardetto/solana-go"
@@ -698,6 +699,19 @@ func TestVerifyOpenTransactionRejectsForgedPayerSignature(t *testing.T) {
 
 	_, err = VerifyOpenTransaction(encodeTransaction(t, tx), fixture.expected())
 	require.ErrorContains(t, err, "invalid signature for payload.from")
+}
+
+func TestParseU64JSONNumber(t *testing.T) {
+	got, err := ParseU64(json.Number("60.0"), "n")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(60), got)
+
+	got, err = ParseU64(json.Number("9007199254740993"), "n")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(9007199254740993), got)
+
+	_, err = ParseU64(json.Number("1.25"), "n")
+	require.Error(t, err)
 }
 
 func TestOpenArgsRoundTrip(t *testing.T) {

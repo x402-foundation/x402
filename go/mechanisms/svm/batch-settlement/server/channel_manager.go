@@ -871,8 +871,8 @@ func advertisedCapacity(value any) int {
 	case float64:
 		n = v
 	case json.Number:
-		parsed, err := v.Int64()
-		if err != nil {
+		parsed, ok := types.JSONNumberInt64(v)
+		if !ok {
 			return 0
 		}
 		n = float64(parsed)

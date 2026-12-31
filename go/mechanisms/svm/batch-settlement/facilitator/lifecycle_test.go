@@ -2,6 +2,7 @@ package facilitator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -2431,4 +2432,29 @@ type slotSigner struct {
 
 func (s *slotSigner) GetSlot(context.Context, string, rpc.CommitmentType) (uint64, error) {
 	return s.slot, nil
+}
+
+func TestDecodeAsIntegralWithdrawDelayFromPaymentPayload(t *testing.T) {
+	body := []byte(`{"x402Version":2,"accepted":{"scheme":"batch-settlement","network":"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1","amount":"1","asset":"mint","payTo":"receiver","maxTimeoutSeconds":60},"payload":{"type":"refund","channelConfig":{"payer":"p","payerAuthorizer":"p","receiver":"r","receiverAuthorizer":"a","token":"t","withdrawDelay":60.0,"salt":"0","openSlot":1},"voucher":{"channelId":"c","maxClaimableAmount":"1","expiresAt":1,"signature":"s"}}}`)
+	payload, err := types.ToPaymentPayload(body)
+	require.NoError(t, err)
+	config, ok := payload.Payload["channelConfig"].(map[string]any)
+	require.True(t, ok)
+	delay, ok := config["withdrawDelay"].(json.Number)
+	require.True(t, ok)
+	require.Equal(t, "60.0", delay.String())
+
+	decoded, err := decodeAs[batchsettlement.BatchRefundPayload](payload.Payload)
+	require.NoError(t, err)
+	require.Equal(t, 60, decoded.ChannelConfig.WithdrawDelay)
+
+	parsed, err := batchsettlement.ParseBatchPayload(payload.Payload)
+	require.NoError(t, err)
+	require.Equal(t, 60, parsed.ChannelConfig.WithdrawDelay)
+
+	config["withdrawDelay"] = json.Number("1.25")
+	_, err = decodeAs[batchsettlement.BatchRefundPayload](payload.Payload)
+	require.Error(t, err)
+	_, err = batchsettlement.ParseBatchPayload(payload.Payload)
+	require.Error(t, err)
 }

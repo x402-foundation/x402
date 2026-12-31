@@ -2,8 +2,11 @@ package batchsettlement
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
+
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 // AuthorizerSigner is the interface for a dedicated key that provides EIP-712
@@ -330,6 +333,12 @@ func ChannelConfigFromMap(data map[string]interface{}) (ChannelConfig, error) {
 	switch v := data["withdrawDelay"].(type) {
 	case float64:
 		config.WithdrawDelay = int(v)
+	case json.Number:
+		parsed, ok := types.JSONNumberInt64(v)
+		if !ok {
+			return config, fmt.Errorf("missing or invalid channelConfig.withdrawDelay")
+		}
+		config.WithdrawDelay = int(parsed)
 	case int:
 		config.WithdrawDelay = v
 	case int64:
@@ -718,7 +727,7 @@ func writePendingFields(result map[string]interface{}, pendingId string, cancel 
 	}
 }
 
-// ExtraInt reads a JSON number stored as int, int64, or float64.
+// ExtraInt reads a JSON number stored as int, int64, float64, or json.Number.
 func ExtraInt(v interface{}) (int, bool) {
 	switch n := v.(type) {
 	case int:
@@ -727,6 +736,12 @@ func ExtraInt(v interface{}) (int, bool) {
 		return int(n), true
 	case float64:
 		return int(n), true
+	case json.Number:
+		parsed, ok := types.JSONNumberInt64(n)
+		if !ok || parsed != int64(int(parsed)) {
+			return 0, false
+		}
+		return int(parsed), true
 	default:
 		return 0, false
 	}
@@ -823,6 +838,10 @@ func ChannelStateRequirementsFromMap(data map[string]interface{}) *BatchSettleme
 	switch v := data["withdrawRequestedAt"].(type) {
 	case float64:
 		cs.WithdrawRequestedAt = int(v)
+	case json.Number:
+		if parsed, ok := types.JSONNumberInt64(v); ok {
+			cs.WithdrawRequestedAt = int(parsed)
+		}
 	case int:
 		cs.WithdrawRequestedAt = v
 	case int64:

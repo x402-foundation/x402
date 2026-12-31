@@ -1035,8 +1035,8 @@ func extraInt(value any) (int, bool) {
 		}
 		return int(typed), true
 	case json.Number:
-		parsed, err := typed.Int64()
-		if err != nil {
+		parsed, ok := types.JSONNumberInt64(typed)
+		if !ok {
 			return 0, false
 		}
 		return int(parsed), true

@@ -1,6 +1,7 @@
 package batchsettlement
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -777,6 +778,20 @@ func TestClientVsEnrichedPayloadGuards(t *testing.T) {
 	refund["pendingId"] = "0xpending"
 	if !IsRefundPayload(refund) || !IsEnrichedRefundPayload(refund) {
 		t.Fatal("enriched refund should pass both refund guards")
+	}
+}
+
+func TestExtraIntJSONNumber(t *testing.T) {
+	got, ok := ExtraInt(json.Number("9007199254740993"))
+	if !ok || got != 9007199254740993 {
+		t.Fatalf("exact integer: got %d ok=%v", got, ok)
+	}
+	got, ok = ExtraInt(json.Number("60.0"))
+	if !ok || got != 60 {
+		t.Fatalf("integral decimal: got %d ok=%v", got, ok)
+	}
+	if _, ok := ExtraInt(json.Number("1.25")); ok {
+		t.Fatal("expected 1.25 to be rejected")
 	}
 }
 
