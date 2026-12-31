@@ -275,12 +275,13 @@ func (s *realFacilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context
 			if receipt.Status == 0 {
 				status = uint64(evm.TxStatusFailed)
 			}
-			return &evm.TransactionReceipt{
+			out := &evm.TransactionReceipt{
 				Status:      status,
 				BlockNumber: receipt.BlockNumber.Uint64(),
 				TxHash:      receipt.TxHash.Hex(),
 				Logs:        receipt.Logs,
-			}, nil
+			}
+			return out, nil
 		}
 
 		if time.Now().After(deadline) {
@@ -977,12 +978,13 @@ func (s *permit2FacilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Cont
 			if receipt.Status == 0 {
 				status = uint64(evm.TxStatusFailed)
 			}
-			return &evm.TransactionReceipt{
+			out := &evm.TransactionReceipt{
 				Status:      status,
 				BlockNumber: receipt.BlockNumber.Uint64(),
 				TxHash:      receipt.TxHash.Hex(),
 				Logs:        receipt.Logs,
-			}, nil
+			}
+			return out, nil
 		}
 
 		if time.Now().After(deadline) {

@@ -38,16 +38,24 @@ type customRun struct {
 
 func newCustomRun(t *testing.T, charge bool) *customRun {
 	t.Helper()
-	var payload types.PaymentPayload
-	var requirements types.PaymentRequirements
 	if charge {
 		fx := newChargeFixture(t, map[string]interface{}{"operatorType": "custom"}, collectOpts{})
-		payload, requirements = fx.complete(t, chargeOpts{}), fx.requirements
-	} else {
-		requirements = facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{"operatorType": "custom"})
-		payload = buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+		return finishCustomRun(t, true, fx.complete(t, chargeOpts{}), fx.requirements)
 	}
+	return newCustomRunOn(t, facNetwork, facAsset)
+}
 
+func newCustomRunOn(t *testing.T, network, asset string) *customRun {
+	t.Helper()
+	requirements := facBaseRequirements(facCaptureAuthorizer, map[string]interface{}{"operatorType": "custom"})
+	requirements.Network = network
+	requirements.Asset = asset
+	payload := buildCollectPayload(t, requirements, newKeySigner(t), collectOpts{})
+	return finishCustomRun(t, false, payload, requirements)
+}
+
+func finishCustomRun(t *testing.T, charge bool, payload types.PaymentPayload, requirements types.PaymentRequirements) *customRun {
+	t.Helper()
 	signer := newMockFacSigner(customSubmitter)
 	signer.tokenStore = customTokenStore
 	// The custom operator is not a signer address, so the scheme is relay-only.
@@ -326,6 +334,21 @@ func TestVerifyCustomCollect_Rejections(t *testing.T) {
 	}
 }
 
+func TestVerifyCustomCollect_GasTokenDropStillFailsWithoutAReceipt(t *testing.T) {
+	run := newCustomRunOn(t, "eip155:5042", "0x3600000000000000000000000000000000000000")
+	s := run.happy()
+	capturable, refundable := run.finalState()
+	s.after = run.reads(true, capturable, refundable, func(address string) *big.Int {
+		if strings.EqualFold(address, customSubmitter) {
+			return big.NewInt(-1)
+		}
+		return run.delta(address)
+	})
+	run.script(s)
+
+	assertVerifyReason(t, run.verify(), ErrUnexpectedPaymentState)
+}
+
 func TestVerifyCustomCollect_SimulatorFailures(t *testing.T) {
 	t.Run("the simulator errors", func(t *testing.T) {
 		run := newCustomRun(t, false)
@@ -457,6 +480,121 @@ func TestSettleCustomCollect(t *testing.T) {
 		assert.False(t, resp.Success)
 		assert.Empty(t, run.signer.writtenFunctions)
 	})
+
+	const (
+		arcToken       = "0x3600000000000000000000000000000000000000"
+		arcGasFeeUnits = 22738
+	)
+
+	t.Run("a gas-token fee with no transfer out of the facilitator settles", func(t *testing.T) {
+		for _, network := range []string{"eip155:5042", "eip155:5042002"} {
+			t.Run(network, func(t *testing.T) {
+				run := newCustomRunOn(t, network, arcToken)
+				arm(run)
+				run.debitSubmitter(arcGasFeeUnits)
+
+				resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+				require.NoError(t, err)
+				assert.True(t, resp.Success, resp.ErrorMessage)
+			})
+		}
+	})
+
+	t.Run("another facilitator fee between the balance reads still settles", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		run.debitSubmitter(arcGasFeeUnits * 2)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.True(t, resp.Success, resp.ErrorReason+" "+resp.ErrorMessage)
+	})
+
+	t.Run("a gas-token receipt that transfers the payment token out of the facilitator is rejected", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		run.debitSubmitter(arcGasFeeUnits)
+		run.signer.receipt.Logs = append(run.signer.receipt.Logs, transferLog(arcToken, customSubmitter, run.pre.paymentInfo.Receiver, 1))
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a gas-token receipt that sends native USDC out of the facilitator is rejected", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		run.debitSubmitter(arcGasFeeUnits)
+		run.signer.receipt.Logs = append(run.signer.receipt.Logs, transferLog("0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE", customSubmitter, run.pre.paymentInfo.Receiver, 1))
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a non-gas token rejects any facilitator debit", func(t *testing.T) {
+		run := newCustomRun(t, false)
+		arm(run)
+		run.debitSubmitter(1)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("an Arc payment in another token rejects a facilitator debit", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", facAsset)
+		arm(run)
+		run.debitSubmitter(1)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+
+	t.Run("a payer debit off by one is rejected on a gas-token payment", func(t *testing.T) {
+		run := newCustomRunOn(t, "eip155:5042", arcToken)
+		arm(run)
+		write := run.signer.afterWrite
+		run.signer.afterWrite = func(function string) {
+			write(function)
+			key := strings.ToLower(run.pre.payer)
+			run.signer.balances[key].Sub(run.signer.balances[key], big.NewInt(1))
+		}
+		run.debitSubmitter(arcGasFeeUnits)
+
+		resp, err := run.scheme.Settle(context.Background(), run.payload, run.requirements, nil)
+		require.NoError(t, err)
+		assert.False(t, resp.Success)
+		assert.Equal(t, ErrUnexpectedPaymentState, resp.ErrorReason)
+	})
+}
+
+func (r *customRun) debitSubmitter(units int64) {
+	write := r.signer.afterWrite
+	r.signer.afterWrite = func(function string) {
+		write(function)
+		key := strings.ToLower(customSubmitter)
+		r.signer.balances[key].Sub(r.signer.balances[key], big.NewInt(units))
+	}
+}
+
+func transferLog(token, from, to string, value int64) *gethtypes.Log {
+	data := make([]byte, 32)
+	big.NewInt(value).FillBytes(data)
+	return &gethtypes.Log{
+		Address: common.HexToAddress(token),
+		Topics: []common.Hash{
+			common.HexToHash("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"),
+			common.BytesToHash(common.HexToAddress(from).Bytes()),
+			common.BytesToHash(common.HexToAddress(to).Bytes()),
+		},
+		Data: data,
+	}
 }
 
 func TestCustomOperatorRequiresASimulatingSigner(t *testing.T) {

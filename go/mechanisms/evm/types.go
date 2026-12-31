@@ -315,7 +315,7 @@ type TypedDataField struct {
 	Type string `json:"type"`
 }
 
-// TransactionReceipt represents the receipt of a mined transaction
+// TransactionReceipt represents the receipt of a mined transaction.
 type TransactionReceipt struct {
 	Status      uint64            `json:"status"`
 	BlockNumber uint64            `json:"blockNumber"`
