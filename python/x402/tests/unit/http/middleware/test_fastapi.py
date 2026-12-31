@@ -1741,3 +1741,14 @@ class TestMissingRawPath:
         # decoded "?" (or "#"), and Starlette still routes the request to the
         # paid /report/{topic}/full handler, so it must be gated.
         assert await self._get_status(app, path, raw_path) == 402
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [("/api/premium", 402), ("/public", 200)],
+        ids=["protected", "unprotected"],
+    )
+    async def test_str_raw_path_takes_the_same_fallback(self, app, path, expected) -> None:
+        # ASGI says raw_path is bytes, but a server that sends a str should get
+        # the fallback a missing raw_path gets, not an AttributeError.
+        assert await self._get_status(app, path, path) == expected
