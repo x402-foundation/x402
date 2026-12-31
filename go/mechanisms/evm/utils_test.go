@@ -108,3 +108,38 @@ func TestInvalidBroadcastHashError(t *testing.T) {
 		t.Errorf("ErrorMessage %q does not mention the invalid hash", se.ErrorMessage)
 	}
 }
+
+func TestParseAmount(t *testing.T) {
+	cases := []struct {
+		amount   string
+		decimals int
+		want     string
+	}{
+		{"1.5", 6, "1500000"},
+		{"0.5", 6, "500000"},
+		{"-1.5", 6, "-1500000"},
+		{"-0.5", 6, "-500000"},
+		{"-0.0000001", 6, "0"},
+		{"-0", 6, "0"},
+		{"1.5", 0, "1"},
+		{"-1.5", 0, "-1"},
+		{"-0.5", 0, "0"},
+	}
+	for _, tc := range cases {
+		got, err := ParseAmount(tc.amount, tc.decimals)
+		if err != nil {
+			t.Errorf("ParseAmount(%q, %d) error: %v", tc.amount, tc.decimals, err)
+			continue
+		}
+		if got.String() != tc.want {
+			t.Errorf("ParseAmount(%q, %d) = %s, want %s", tc.amount, tc.decimals, got, tc.want)
+		}
+	}
+	// Malformed inputs ConvertToTokenAmount rejects must error here too,
+	// not re-parse a second sign after the leading one is stripped.
+	for _, amount := range []string{"--1.5", "-+1.5", "+1.5", "1.-5", "-.5", ""} {
+		if got, err := ParseAmount(amount, 6); err == nil {
+			t.Errorf("ParseAmount(%q, 6) = %s, want error", amount, got)
+		}
+	}
+}

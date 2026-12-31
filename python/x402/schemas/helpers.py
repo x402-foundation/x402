@@ -414,9 +414,13 @@ def convert_to_token_amount(decimal_amount: str, decimals: int) -> str:
         )
     if not re.fullmatch(r"-?\d+\.?\d*", decimal_amount):
         raise ValueError(f"Invalid amount: {decimal_amount}")
-    int_part, _, dec_part = decimal_amount.partition(".")
+    negative = decimal_amount.startswith("-")
+    int_part, _, dec_part = decimal_amount.removeprefix("-").partition(".")
     padded_dec = (dec_part + "0" * decimals)[:decimals]
-    return (int_part + padded_dec).lstrip("0") or "0"
+    magnitude = (int_part + padded_dec).lstrip("0")
+    if not magnitude:
+        return "0"
+    return f"-{magnitude}" if negative else magnitude
 
 
 def resolve_percent_amount(raw_amount: str, base: int) -> int | None:

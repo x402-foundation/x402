@@ -99,9 +99,12 @@ export function convertToTokenAmount(decimalAmount: string, decimals: number): s
   if (!/^-?\d+\.?\d*$/.test(decimalAmount)) {
     throw new Error(`Invalid amount: ${decimalAmount}`);
   }
-  const [intPart, decPart = ""] = decimalAmount.split(".");
+  const negative = decimalAmount.startsWith("-");
+  const [intPart, decPart = ""] = (negative ? decimalAmount.slice(1) : decimalAmount).split(".");
   const paddedDec = decPart.padEnd(decimals, "0").slice(0, decimals);
-  return (intPart + paddedDec).replace(/^0+/, "") || "0";
+  const magnitude = (intPart + paddedDec).replace(/^0+/, "");
+  if (!magnitude) return "0";
+  return negative ? `-${magnitude}` : magnitude;
 }
 
 /**

@@ -245,10 +245,23 @@ func IsValidAddress(address string) bool {
 	return err == nil
 }
 
+// parseAmountPattern mirrors ConvertToTokenAmount's tokenAmountPattern so
+// the two converters accept exactly the same inputs: an optional single
+// leading "-", digits, and an optional fractional part. Without it,
+// big.Int.SetString would happily re-parse a second sign ("--1.5", "-+1.5")
+// or a signed fraction ("1.-5") after the leading sign is stripped.
+var parseAmountPattern = regexp.MustCompile(`^-?\d+\.?\d*$`)
+
 // ParseAmount converts a decimal string amount to wei based on token decimals
 func ParseAmount(amount string, decimals int) (*big.Int, error) {
-	// Parse the decimal amount
-	parts := strings.Split(amount, ".")
+	if !parseAmountPattern.MatchString(amount) {
+		return nil, fmt.Errorf("invalid amount format: %s", amount)
+	}
+	// Parse the magnitude first and reapply the sign at the end, matching
+	// ConvertToTokenAmount: a negative amount with a zero integer part
+	// (e.g. "-0.5") must not lose or flip its sign.
+	negative := strings.HasPrefix(amount, "-")
+	parts := strings.Split(strings.TrimPrefix(amount, "-"), ".")
 	if len(parts) > 2 {
 		return nil, fmt.Errorf("invalid amount format: %s", amount)
 	}
@@ -270,9 +283,14 @@ func ParseAmount(amount string, decimals int) (*big.Int, error) {
 			decStr += strings.Repeat("0", decimals-len(decStr))
 		}
 
-		decPart, ok = new(big.Int).SetString(decStr, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid decimal part: %s", parts[1])
+		// With decimals == 0 the truncated decStr is empty; the fraction is
+		// dropped entirely, matching ConvertToTokenAmount ("1.5" -> "1"),
+		// instead of failing SetString("").
+		if decStr != "" {
+			decPart, ok = new(big.Int).SetString(decStr, 10)
+			if !ok {
+				return nil, fmt.Errorf("invalid decimal part: %s", parts[1])
+			}
 		}
 	}
 
@@ -280,6 +298,9 @@ func ParseAmount(amount string, decimals int) (*big.Int, error) {
 	multiplier := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
 	result := new(big.Int).Mul(intPart, multiplier)
 	result.Add(result, decPart)
+	if negative {
+		result.Neg(result)
+	}
 
 	return result, nil
 }

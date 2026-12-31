@@ -428,6 +428,12 @@ describe("Utils", () => {
 
       it("should handle negative numbers", () => {
         expect(convertToTokenAmount("-1.5", 6)).toBe("-1500000");
+        expect(convertToTokenAmount("-0.5", 6)).toBe("-500000");
+      });
+
+      it("truncates a negative amount smaller than one atomic unit to 0", () => {
+        expect(convertToTokenAmount("-0.0000001", 6)).toBe("0");
+        expect(convertToTokenAmount("-0", 6)).toBe("0");
       });
 
       it("should handle very large numbers", () => {
