@@ -247,13 +247,14 @@ Response bodies are a server implementation concern. All x402 protocol informati
 
 HTTP transport maps x402 errors to standard HTTP status codes:
 
-| x402 Error       | HTTP Status | Description                                     |
-| ---------------- | ----------- | ----------------------------------------------- |
-| Payment Required | 402         | Payment needed to access resource               |
-| Invalid Payment  | 400         | Malformed payment payload or requirements       |
-| Payment Failed   | 402         | Payment verification or settlement failed       |
-| Server Error     | 500         | Internal server error during payment processing |
-| Success          | 200         | Payment verified and settled successfully       |
+| x402 Error         | HTTP Status | Description                                                                                                                                                                           |
+| ------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Payment Required   | 402         | Payment needed to access resource                                                                                                                                                     |
+| Invalid Payment    | 400         | Malformed payment payload or requirements                                                                                                                                             |
+| Payment Failed     | 402         | Payment verification or settlement failed                                                                                                                                             |
+| Server Error       | 500         | Internal server error during payment processing                                                                                                                                       |
+| Success            | 200         | Payment verified and settled successfully                                                                                                                                             |
+| Settlement Skipped | 200         | Payment verified and response delivered without settlement (`PAYMENT-RESPONSE` `success: false`, `errorReason: "settlement_skipped"`; see [Offer and Receipt Extension §5.6](../extensions/extension-offer-and-receipt.md)) |
 
 ## References
 

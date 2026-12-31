@@ -168,7 +168,7 @@ Servers communicate payment settlement results using the `_meta["x402/payment-re
 
 ### Settlement Failure
 
-When payment settlement fails, servers return a tool result with `isError: true`. The response follows the same format as Payment Required Signaling. If settlement fails after the tool has already executed, the server should not return the tool's content - only the payment error.
+When payment settlement fails, servers return a tool result with `isError: true`. The response follows the same format as Payment Required Signaling. If settlement fails after the tool has already executed, the server should not return the tool's content - only the payment error. (Exception: when a server intentionally skips settlement on a degraded, empty, or stale result, it MAY return the tool's content with `isError` omitted or `false` and set `_meta["x402/payment-response"]` with `success: false` and `errorReason: "settlement_skipped"`; see [Offer and Receipt Extension §5.6](../extensions/extension-offer-and-receipt.md).)
 
 ```json
 {
@@ -216,6 +216,7 @@ When payment settlement fails, servers return a tool result with `isError: true`
 | Payment Required | Tool result with `isError: true` | No payment provided, returns `PaymentRequired` |
 | Payment Invalid | Tool result with `isError: true` | Payment verification failed, returns `PaymentRequired` with reason |
 | Settlement Failed | Tool result with `isError: true` | Settlement failed after execution, returns failure details |
+| Settlement Skipped | Tool result (`isError: false`) with `_meta["x402/payment-response"].success: false` (`errorReason: "settlement_skipped"`) | Payment verified and fallback result delivered without settlement (see [Offer and Receipt Extension §5.6](../extensions/extension-offer-and-receipt.md)) |
 
 ## References
 
