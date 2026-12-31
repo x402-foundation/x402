@@ -124,7 +124,7 @@ v2Scheme := facilitator.NewExactSvmScheme(signer, cache)
 v1Scheme := v1facilitator.NewExactSvmSchemeV1(signer, cache)
 ```
 
-For full details on the race condition and mitigation strategy, see the [Exact SVM Scheme Specification](../../specs/schemes/exact/scheme_exact_svm.md#duplicate-settlement-mitigation-recommended).
+For full details on the race condition and mitigation strategy, see the [Exact SVM Scheme Specification](../../../specs/schemes/exact/scheme_exact_svm.md#duplicate-settlement-mitigation-recommended).
 
 ## Future Schemes
 

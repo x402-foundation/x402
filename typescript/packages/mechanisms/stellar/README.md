@@ -41,7 +41,7 @@ This package provides three main components for handling x402 payments on Stella
 - `FacilitatorStellarSigner` - TypeScript type for facilitator signers
 
 > [!NOTE]
-> Facilitators currently always sponsor transaction fees (`areFeesSponsored: true`). Settlement fees are derived from the settle-time simulation (`simulationResourceFee + inclusionBuffer`); `maxTransactionFeeStroops` is a safety ceiling, not a per-transaction budget. A non-sponsored flow will be added later. See [spec](../../../specs/schemes/exact/scheme_exact_stellar.md#paymentrequirements-for-exact) for details.
+> Facilitators currently always sponsor transaction fees (`areFeesSponsored: true`). Settlement fees are derived from the settle-time simulation (`simulationResourceFee + inclusionBuffer`); `maxTransactionFeeStroops` is a safety ceiling, not a per-transaction budget. A non-sponsored flow will be added later. See [spec](../../../../specs/schemes/exact/scheme_exact_stellar.md#paymentrequirements-for-exact) for details.
 
 **Server:**
 
@@ -86,7 +86,7 @@ Supports Soroban tokens implementing [SEP-41](https://github.com/stellar/stellar
 - Any Soroban token contract with `transfer(from, to, amount)` function
 - Default asset is USDC (primary, 7 decimals)
 
-> **For detailed protocol flow, transaction structure, and verification rules, see the [Exact Scheme Specification](../../../specs/schemes/exact/scheme_exact_stellar.md).**
+> **For detailed protocol flow, transaction structure, and verification rules, see the [Exact Scheme Specification](../../../../specs/schemes/exact/scheme_exact_stellar.md).**
 
 ## Usage Patterns
 

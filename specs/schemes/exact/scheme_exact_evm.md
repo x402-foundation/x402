@@ -91,7 +91,7 @@ If the transaction broadcasts successfully but its confirmation cannot be establ
 
 ## 2. AssetTransferMethod: `Permit2`
 
-This asset transfer method uses the `permitWitnessTransferFrom` from the [canonical **Permit2** contract](#canonical-permit2) combined with a [`x402ExactPermit2Proxy`](#reference-implementation-x402ExactPermit2Proxy) to enforce receiver address security via the "Witness" pattern.
+This asset transfer method uses the `permitWitnessTransferFrom` from the [canonical **Permit2** contract](#canonical-permit2) combined with a [`x402ExactPermit2Proxy`](#reference-implementation-x402exactpermit2proxy) to enforce receiver address security via the "Witness" pattern.
 
 ### Phase 1: One-Time Gas Approval
 
@@ -124,7 +124,7 @@ The `payload` field must contain:
 - `signature`: The signature for `permitWitnessTransferFrom`.
 - `permit2Authorization`: Parameters to reconstruct the message.
 
-**Important Logic:** The `spender` in the signature is the **[x402ExactPermit2Proxy](#reference-implementation-x402ExactPermit2Proxy)**, not the Facilitator. This Proxy enforces that funds are only sent to the `witness.to` address.
+**Important Logic:** The `spender` in the signature is the **[x402ExactPermit2Proxy](#reference-implementation-x402exactpermit2proxy)**, not the Facilitator. This Proxy enforces that funds are only sent to the `witness.to` address.
 
 > **Requirement**: This contract will be deployed to the same address across all supported EVM chains using `CREATE2` to ensure consistent behavior and simpler integration.
 

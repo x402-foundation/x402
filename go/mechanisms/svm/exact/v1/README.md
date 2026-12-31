@@ -95,6 +95,6 @@ The transaction structure, verification logic, and settlement process are identi
 
 ## See Also
 
-- [V2 Implementation](../README.md) - Recommended for new implementations
-- [x402 Protocol Specification](../../../../specs/)
+- [V2 Implementation](../../README.md) - Recommended for new implementations
+- [x402 Protocol Specification](../../../../../specs/)
 
