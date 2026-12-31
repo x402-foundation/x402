@@ -69,15 +69,23 @@ describe("ExactSvmScheme — recent blockhash in the 402 challenge", () => {
     expect(req.extra?.feePayer).toBe("FeePay3r1111111111111111111111111111111111");
   });
 
-  it("omits the blockhash when the configured RPC fails", async () => {
+  it("drops previous blockhash hints when the configured RPC fails", async () => {
     getLatestBlockhashSend.mockRejectedValueOnce(new Error("RPC unavailable"));
     const scheme = new ExactSvmScheme({ rpcUrl: "https://rpc.example" });
+    const extra = Object.freeze({
+      recentBlockhash: "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k",
+      lastValidBlockHeight: "12345",
+      memo: "invoice-42",
+    });
 
-    const req = await scheme.enhancePaymentRequirements(base as never, supportedKind as never, []);
+    const req = await scheme.enhancePaymentRequirements(
+      { ...base, extra } as never,
+      supportedKind as never,
+      [],
+    );
 
-    expect(req.extra?.recentBlockhash).toBeUndefined();
-    expect(req.extra?.lastValidBlockHeight).toBeUndefined();
-    expect(req.extra?.feePayer).toBe("FeePay3r1111111111111111111111111111111111");
+    expect(getLatestBlockhashSend).toHaveBeenCalledOnce();
+    expect(req.extra).toStrictEqual({ memo: extra.memo, feePayer: supportedKind.extra.feePayer });
   });
 });
 
