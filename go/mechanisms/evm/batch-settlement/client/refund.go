@@ -48,7 +48,7 @@ type RefundContext interface {
 	VoucherSigner() evm.ClientEvmSigner
 	BuildChannelConfig(requirements types.PaymentRequirements) (batchsettlement.ChannelConfig, error)
 	RecoverSession(ctx context.Context, requirements types.PaymentRequirements) (*BatchSettlementClientContext, error)
-	ProcessCorrectivePaymentRequired(ctx context.Context, errorReason string, accepts []types.PaymentRequirements) (bool, error)
+	ProcessCorrectivePaymentRequired(ctx context.Context, errorReason string, accepts []types.PaymentRequirements, accepted *types.PaymentRequirements) (bool, error)
 }
 
 // RefundChannel sends a cooperative refund request to the channel that backs `url`.
@@ -242,7 +242,7 @@ func executeRefund(
 			if attempt >= maxAttempts {
 				return nil, fmt.Errorf("refund failed: server returned 402 after %d attempt(s)", attempt)
 			}
-			recovered, recErr := scheme.ProcessCorrectivePaymentRequired(ctx, paymentRequired.Error, paymentRequired.Accepts)
+			recovered, recErr := scheme.ProcessCorrectivePaymentRequired(ctx, paymentRequired.Error, paymentRequired.Accepts, &requirements)
 			if recErr != nil || !recovered {
 				reason := paymentRequired.Error
 				if reason == "" {

@@ -1,0 +1,12 @@
+kind: fixed
+body: >-
+  Fixed batch-settlement corrective 402 recovery picking the first batch-settlement
+  option instead of the paid channel. Recovery now matches the paid network and
+  locally derived channel id, skips malformed alternatives, and keeps the cached
+  charge when an older server put the paid channel state on a different asset
+  option.
+
+  Breaking: BatchSettlementEvmScheme.ProcessCorrectivePaymentRequired takes an
+  additional accepted *types.PaymentRequirements argument with the original
+  payment requirements. Pass nil to keep the previous first-option behavior.
+time: 2026-12-31T08:30:00Z
