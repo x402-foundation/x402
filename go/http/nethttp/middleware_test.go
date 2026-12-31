@@ -394,8 +394,14 @@ func TestPaymentMiddleware_Returns402JSONForPaymentError(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("Failed to parse response: %v", err)
 	}
+	if len(response) == 0 {
+		t.Errorf("Expected non-empty body mirroring requirements, got empty body")
+	}
+	if _, exists := response["x402Version"]; !exists {
+		t.Error("Expected x402Version in mirrored response body")
+	}
 	if response["error"] != "Payment required" {
-		t.Errorf("Expected body {error: Payment required}, got %v", response)
+		t.Errorf("Expected error 'Payment required' in mirrored response body, got %v", response["error"])
 	}
 }
 
