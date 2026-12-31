@@ -14,6 +14,7 @@ from x402.mechanisms.svm import (
     FacilitatorSvmSigner,
     KeypairSigner,
     convert_to_token_amount,
+    format_amount,
     get_usdc_address,
     normalize_network,
     validate_svm_address,
@@ -219,6 +220,16 @@ class TestConvertToTokenAmount:
             convert_to_token_amount("", 6)
         with pytest.raises(ValueError, match="Invalid amount"):
             convert_to_token_amount("NaN", 6)
+
+
+class TestFormatAmount:
+    """Test format_amount function."""
+
+    def test_should_format_exact_plain_decimals(self):
+        """Should neither use scientific notation nor round."""
+        assert format_amount(1500000, 6) == "1.5"
+        assert format_amount(1, 9) == "0.000000001"
+        assert format_amount(12345678901234567890123456789, 9) == "12345678901234567890.123456789"
 
 
 class TestConstants:

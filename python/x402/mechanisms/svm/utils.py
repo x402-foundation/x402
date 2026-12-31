@@ -5,7 +5,6 @@ import binascii
 import hashlib
 import re
 from collections.abc import Sequence
-from decimal import Decimal
 from typing import TYPE_CHECKING
 
 try:
@@ -27,7 +26,7 @@ except ImportError as e:
         "SVM mechanism requires solana packages. Install with: pip install x402[svm]"
     ) from e
 
-from ...schemas.helpers import convert_to_token_amount
+from ...schemas.helpers import convert_to_token_amount, format_token_amount
 from .constants import (
     ACCEPTED_TRANSACTION_VERSIONS,
     ADVERTISED_TRANSACTION_VERSIONS,
@@ -207,9 +206,7 @@ def format_amount(amount: int, decimals: int) -> str:
     Returns:
         Decimal string.
     """
-    d = Decimal(amount)
-    divisor = Decimal(10**decimals)
-    return str(d / divisor)
+    return format_token_amount(amount, decimals)
 
 
 def transaction_message_hash(tx: VersionedTransaction) -> str:

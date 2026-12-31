@@ -2,7 +2,6 @@
 
 import os
 import re
-from decimal import Decimal
 
 try:
     from eth_utils import to_checksum_address
@@ -11,7 +10,7 @@ except ImportError as e:
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
 
-from ...schemas.helpers import convert_to_token_amount
+from ...schemas.helpers import convert_to_token_amount, format_token_amount
 from .constants import (
     AssetInfo,
 )
@@ -224,9 +223,7 @@ def format_amount(amount: int, decimals: int) -> str:
     Returns:
         Decimal string.
     """
-    d = Decimal(amount)
-    divisor = Decimal(10**decimals)
-    return str(d / divisor)
+    return format_token_amount(amount, decimals)
 
 
 def hex_to_bytes(hex_str: str) -> bytes:

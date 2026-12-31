@@ -278,6 +278,19 @@ class TestFormatAmount:
         assert format_amount(100, 2) == "1"
         assert format_amount(1, 0) == "1"
 
+    @pytest.mark.parametrize(
+        ("amount", "decimals", "expected"),
+        [
+            (1, 18, "0.000000000000000001"),
+            (0, 18, "0"),
+            (100, 0, "100"),
+            (123456789012345678901234567890123, 18, "123456789012345.678901234567890123"),
+        ],
+    )
+    def test_should_format_exact_plain_decimals(self, amount, decimals, expected):
+        """Should neither use scientific notation nor round."""
+        assert format_amount(amount, decimals) == expected
+
 
 class TestHexToBytes:
     """Test hex_to_bytes function."""

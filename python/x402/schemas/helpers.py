@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from decimal import Decimal
 from typing import Any, TypedDict, TypeVar
 
 from .base import Money, Network
@@ -417,6 +418,12 @@ def convert_to_token_amount(decimal_amount: str, decimals: int) -> str:
     int_part, _, dec_part = decimal_amount.partition(".")
     padded_dec = (dec_part + "0" * decimals)[:decimals]
     return (int_part + padded_dec).lstrip("0") or "0"
+
+
+def format_token_amount(amount: int, decimals: int) -> str:
+    """Convert token smallest units to an exact plain decimal string."""
+    formatted = f"{Decimal(f'{amount}E-{decimals}'):f}"
+    return formatted.rstrip("0").rstrip(".") if "." in formatted else formatted
 
 
 def resolve_percent_amount(raw_amount: str, base: int) -> int | None:
