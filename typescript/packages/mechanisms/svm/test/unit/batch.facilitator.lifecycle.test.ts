@@ -272,7 +272,7 @@ describe("batch facilitator lifecycle", () => {
     await expect(
       api.assertSettlementAccounts(requirements(), payer.address, TOKEN_PROGRAM_ADDRESS, 1n),
     ).rejects.toThrow(`missing ${label} ATA`);
-    expect(getAccountInfo).toHaveBeenCalledTimes(missingIndex + 1);
+    expect(getAccountInfo).toHaveBeenCalledTimes(3);
   });
 
   it("identifies a settlement ATA owned by the wrong token program", async () => {

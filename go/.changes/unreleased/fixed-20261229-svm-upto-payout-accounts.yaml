@@ -1,0 +1,3 @@
+kind: fixed
+body: 'The SVM `upto` facilitator now rejects a deposit with `invalid_upto_svm_settlement_simulation` when the payer, `payTo` or treasury token account is missing or unusable, and a nonzero claim when the `payTo` account is. A `payTo` without a token account previously settled successfully while the payment-channels program sent the payment to its treasury.'
+time: 2026-12-29T18:00:00Z

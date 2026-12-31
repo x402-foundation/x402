@@ -1,4 +1,5 @@
-import { generateKeyPairSigner } from "@solana/kit";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +10,8 @@ const channelMocks = vi.hoisted(() => ({
   simulateOpenSettleDistribute: vi.fn(),
   submitChannelTransactionWithSigner: vi.fn(),
 }));
+
+const chain = vi.hoisted(() => ({ readAccount: vi.fn() }));
 
 vi.mock("../../src/payment-channels/facilitator", async () => {
   const actual = await vi.importActual<typeof import("../../src/payment-channels/facilitator")>(
@@ -35,7 +38,9 @@ vi.mock("../../src/utils", async () => {
           value: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 1n },
         }),
       }),
-      getAccountInfo: () => ({ send: async () => ({ value: null }) }),
+      getAccountInfo: (account: string) => ({
+        send: async () => ({ value: await chain.readAccount(account) }),
+      }),
       getProgramAccounts: () => ({ send: async () => [] }),
       simulateTransaction: () => ({ send: async () => ({ value: { err: null } }) }),
       sendTransaction: () => ({ send: async () => USDC_MAINNET_ADDRESS }),
@@ -82,7 +87,8 @@ import {
 } from "../../src/upto/facilitator/rentCleanupManager";
 import type { UptoSvmPayloadV2 } from "../../src/types";
 import { peekWireTransactionVersion } from "../../src/utils";
-import { challengeExpiresAt, MAX_TIMEOUT_SECONDS } from "./upto.testUtils";
+import { tokenAccountInfo } from "./helpers/tokenAccount";
+import { challengeExpiresAt, depositAtaReader, MAX_TIMEOUT_SECONDS } from "./upto.testUtils";
 
 const OPEN_SLOT = 123_456_789n;
 const WITHDRAW_DELAY = 900;
@@ -199,6 +205,9 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
       rentPayer: feePayer.address,
       splits: [{ bps: 10_000, recipient: receiverAuthorizer.address }],
     });
+    chain.readAccount.mockImplementation(
+      depositAtaReader(payer.address, receiverAuthorizer.address),
+    );
     const facilitator = new UptoSvmScheme(toFacilitatorSvmSigner(feePayer), config);
     return { facilitator, feePayer, payload, requirements, receiverAuthorizer, uptoPayload };
   }
@@ -603,6 +612,44 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    ["missing", null, /missing recipient ATA/],
+    ["frozen", { state: 2 }, /recipient ATA \w+ is frozen/],
+    ["unreadable", "429", /read recipient ATA \w+: 429/],
+  ])(
+    "refuses the deposit while the payTo token account is %s, then accepts it once usable",
+    async (_label, override, message) => {
+      const { facilitator, payload, requirements } = await buildFixture();
+      const healthy = chain.readAccount.getMockImplementation()!;
+      const [payToAta] = await findAssociatedTokenPda({
+        mint: address(requirements.asset),
+        owner: address(requirements.payTo),
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      });
+      chain.readAccount.mockImplementation(async (account: string) => {
+        if (account !== payToAta) return healthy(account);
+        if (typeof override === "string") throw new Error(override);
+        return (
+          override &&
+          tokenAccountInfo({ mint: requirements.asset, owner: requirements.payTo, ...override })
+        );
+      });
+
+      await expect(facilitator.settle(payload, requirements)).resolves.toMatchObject({
+        success: false,
+        errorReason: "invalid_upto_svm_settlement_simulation",
+        errorMessage: expect.stringMatching(message),
+      });
+      expect(channelMocks.broadcastOpen).not.toHaveBeenCalled();
+
+      chain.readAccount.mockImplementation(healthy);
+      await expect(facilitator.settle(payload, requirements)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(channelMocks.broadcastOpen).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("reverts the channel row when open broadcast is rejected and retries", async () => {
     const { facilitator, payload, requirements, uptoPayload } = await buildFixture();
     channelMocks.channelExists.mockResolvedValue(false);
@@ -715,6 +762,73 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
     ).resolves.toMatchObject({ success: true, amount: "0" });
     // Zero-charge path: no voucher is submitted onchain (has_voucher = 0).
     expect(channelMocks.submitChannelTransactionWithSigner).toHaveBeenCalled();
+  });
+
+  describe("payout accounts at claim", () => {
+    async function claimFixture(amount: bigint) {
+      const fixture = await buildFixture();
+      const { payload, receiverAuthorizer, requirements, uptoPayload } = fixture;
+      const voucherSignature = await signVoucher(receiverAuthorizer, {
+        channelId: uptoPayload.channelId,
+        cumulativeAmount: amount,
+        expiresAt: BigInt(uptoPayload.expiresAt),
+      });
+      const claim = () =>
+        fixture.facilitator.settle(
+          { ...payload, payload: { ...uptoPayload, voucherSignature } },
+          { ...requirements, amount: amount.toString() },
+        );
+      const healthy = chain.readAccount.getMockImplementation()!;
+      const breakAccount = async (owner: string, override: { state: number } | string | null) => {
+        const [ata] = await findAssociatedTokenPda({
+          mint: address(requirements.asset),
+          owner: address(owner),
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        });
+        chain.readAccount.mockImplementation(async (account: string) => {
+          if (account !== ata) return healthy(account);
+          if (typeof override === "string") throw new Error(override);
+          return override && tokenAccountInfo({ mint: requirements.asset, owner, ...override });
+        });
+      };
+      const repair = () => chain.readAccount.mockImplementation(healthy);
+      return { ...fixture, breakAccount, claim, repair };
+    }
+
+    it.each([
+      ["missing", null, /missing recipient ATA/],
+      ["frozen", { state: 2 }, /recipient ATA \w+ is frozen/],
+      ["unreadable", "429", /read recipient ATA \w+: 429/],
+    ])(
+      "refuses the claim while the payTo token account is %s, then settles it once usable",
+      async (_label, override, message) => {
+        const { breakAccount, claim, repair, requirements } = await claimFixture(1858n);
+        await breakAccount(requirements.payTo, override);
+
+        await expect(claim()).resolves.toMatchObject({
+          success: false,
+          errorReason: "invalid_upto_svm_settlement_simulation",
+          errorMessage: expect.stringMatching(message),
+        });
+        expect(channelMocks.submitChannelTransactionWithSigner).not.toHaveBeenCalled();
+
+        repair();
+        await expect(claim()).resolves.toMatchObject({ success: true, amount: "1858" });
+        expect(channelMocks.submitChannelTransactionWithSigner).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("settles the claim when the payer has closed their own token account", async () => {
+      const { breakAccount, claim, uptoPayload } = await claimFixture(1858n);
+      await breakAccount(uptoPayload.from, null);
+      await expect(claim()).resolves.toMatchObject({ success: true, amount: "1858" });
+    });
+
+    it("refunds a zero charge without a usable payTo token account", async () => {
+      const { breakAccount, claim, requirements } = await claimFixture(0n);
+      await breakAccount(requirements.payTo, null);
+      await expect(claim()).resolves.toMatchObject({ success: true, amount: "0" });
+    });
   });
 
   describe("duplicate settlement cache", () => {
@@ -1005,6 +1119,9 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
       const fixture = await (async () => {
         const payer = await generateKeyPairSigner();
         const receiverAuthorizer = await generateKeyPairSigner();
+        chain.readAccount.mockImplementation(
+          depositAtaReader(payer.address, receiverAuthorizer.address),
+        );
         const open = await buildOpenPaymentChannelTransaction({
           authorizedSigner: receiverAuthorizer.address,
           blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
@@ -1205,6 +1322,9 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
       const feePayer = await generateKeyPairSigner();
       const payer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
+      chain.readAccount.mockImplementation(
+        depositAtaReader(payer.address, receiverAuthorizer.address),
+      );
       const open = await buildOpenPaymentChannelTransaction({
         authorizedSigner: receiverAuthorizer.address,
         blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },
@@ -1282,6 +1402,9 @@ describe("UptoSvmScheme facilitator channel lifecycle", () => {
       const feePayer = await generateKeyPairSigner();
       const payer = await generateKeyPairSigner();
       const receiverAuthorizer = await generateKeyPairSigner();
+      chain.readAccount.mockImplementation(
+        depositAtaReader(payer.address, receiverAuthorizer.address),
+      );
       const open = await buildOpenPaymentChannelTransaction({
         authorizedSigner: receiverAuthorizer.address,
         blockhash: { blockhash: USDC_MAINNET_ADDRESS, lastValidBlockHeight: 0n },

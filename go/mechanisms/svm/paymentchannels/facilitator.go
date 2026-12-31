@@ -29,9 +29,8 @@ const (
 	DefaultChannelReadBackoffStep = 200 * time.Millisecond
 
 	// DefaultSettleComputeUnitLimit is the default inline v1 compute limit for
-	// facilitator-submitted settlement transactions. A measured claim with a
-	// warm recipient ATA consumes ~21.6k CU; a distribute that must recreate a
-	// closed recipient ATA adds ~25k. 100k keeps headroom over that worst case.
+	// facilitator-submitted settlement transactions. A measured claim
+	// consumes ~21.6k CU; 100k leaves headroom over it.
 	DefaultSettleComputeUnitLimit uint32 = 100_000
 
 	// DefaultSettleLoadedAccountsDataSizeLimit is the inline v1 account-data

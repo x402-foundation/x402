@@ -596,6 +596,17 @@ func (f *UptoSvmScheme) settleDeposit(
 			"a deposit settlement for this channel is already in flight")
 	}
 
+	// The simulation alone passes when payTo has no usable token account.
+	if err := paymentchannels.StartSettlementAccountsRead(ctx, f.signer, requirements, paymentchannels.SettlementAccountsArgs{
+		Payer:         uptoPayload.From,
+		TokenProgram:  auth.tokenProgram.String(),
+		TreasuryOwner: f.config.PaymentChannelsTreasuryOwner,
+		Reason:        ErrSettlementSimulation,
+	}).Result(ctx, auth.maxAmount); err != nil {
+		f.settlementCache.Delete(depositKey)
+		return nil, x402.NewSettleError(ErrSettlementSimulation, uptoPayload.From, network, "", err.Error())
+	}
+
 	if err := paymentchannels.SimulateOpenSettleDistribute(
 		ctx, f.signer, auth.feePayer, uptoPayload.OpenTransaction, paymentchannels.SettlementSimChannel{
 			ChannelID:     auth.channelID,
@@ -838,6 +849,12 @@ func (f *UptoSvmScheme) settleClaim(
 		blockhashErr   error
 		wg             sync.WaitGroup
 	)
+	// Distribute sends the payment to the treasury when payTo has no usable token
+	// account, and simulating it still passes. A zero charge pays payTo nothing.
+	var recipientRead *paymentchannels.SettlementAccountsRead
+	if actual > 0 {
+		recipientRead = paymentchannels.StartRecipientAccountRead(ctx, f.signer, requirements, tokenProgram.String(), ErrSettlementSimulation)
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -855,6 +872,12 @@ func (f *UptoSvmScheme) settleClaim(
 	}
 	if blockhashErr != nil {
 		return nil, x402.NewSettleError(ErrPaymentRequirements, uptoPayload.From, network, "", blockhashErr.Error())
+	}
+
+	if recipientRead != nil {
+		if err := recipientRead.Result(ctx, 0); err != nil {
+			return nil, x402.NewSettleError(ErrSettlementSimulation, uptoPayload.From, network, "", err.Error())
+		}
 	}
 
 	if !hasVoucher {

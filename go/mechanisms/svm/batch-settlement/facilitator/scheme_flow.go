@@ -242,7 +242,7 @@ func (f *BatchSvmScheme) validateDeposit(ctx context.Context, payload batchsettl
 	if err := f.verifyOpen(ctx, payload, requirements, terms, channelID, deposit, slotRead); err != nil {
 		return ValidatedDeposit{}, err
 	}
-	if err := settlement.result(ctx, deposit); err != nil {
+	if err := settlement.Result(ctx, deposit); err != nil {
 		return ValidatedDeposit{}, err
 	}
 	validated.ExpectedDeposit = deposit
@@ -477,8 +477,8 @@ func (f *BatchSvmScheme) settleOpenReplay(ctx context.Context, key string, valid
 	return DepositResponse(validated.ChannelID, channel, x402.Network(requirements.Network), signature, validated.Deposit), nil
 }
 
-func (f *BatchSvmScheme) verifyTopUpSettlementAccounts(ctx context.Context, settlement *settlementAccountsRead, network, wire string, deposit uint64) error {
-	err := settlement.result(ctx, deposit)
+func (f *BatchSvmScheme) verifyTopUpSettlementAccounts(ctx context.Context, settlement *paymentchannels.SettlementAccountsRead, network, wire string, deposit uint64) error {
+	err := settlement.Result(ctx, deposit)
 	if err == nil {
 		return nil
 	}

@@ -34,7 +34,11 @@ const (
 // mockSigner is a facilitator signer over ephemeral keys that records every
 // transaction it is asked to broadcast.
 type mockSigner struct {
-	mu sync.Mutex
+	// accountErr, when set, fails every token account read.
+	accountErr error
+	// tokenAccounts are served before the RPC, keyed by address.
+	tokenAccounts map[solana.PublicKey]*rpc.Account
+	mu            sync.Mutex
 
 	keys []solana.PrivateKey
 	sent []*solana.Transaction
@@ -158,10 +162,35 @@ func (s *mockSigner) GetAccountInfo(
 	_ string,
 	opts *rpc.GetAccountInfoOpts,
 ) (*rpc.GetAccountInfoResult, error) {
+	if tokenAccount, ok := s.tokenAccounts[account]; ok {
+		if s.accountErr != nil {
+			return nil, s.accountErr
+		}
+		return &rpc.GetAccountInfoResult{Value: tokenAccount}, nil
+	}
 	if s.rpc == nil {
 		return nil, errors.New("mock signer has no RPC client")
 	}
 	return s.rpc.GetAccountInfoWithOpts(ctx, account, opts)
+}
+
+// setTokenAccount funds owner's associated token account in the given SPL
+// account state (1 initialized, 2 frozen) and returns its address.
+func (s *mockSigner) setTokenAccount(t *testing.T, mint, owner solana.PublicKey, state byte) solana.PublicKey {
+	t.Helper()
+	ata, err := paymentchannels.FindATA(owner, mint, solana.TokenProgramID)
+	require.NoError(t, err)
+
+	data := make([]byte, paymentchannels.TokenAccountLen)
+	copy(data[0:32], mint[:])
+	copy(data[32:64], owner[:])
+	binary.LittleEndian.PutUint64(data[64:72], 1_000_000)
+	data[108] = state
+	if s.tokenAccounts == nil {
+		s.tokenAccounts = map[solana.PublicKey]*rpc.Account{}
+	}
+	s.tokenAccounts[ata] = &rpc.Account{Owner: solana.TokenProgramID, Data: rpc.DataBytesOrJSONFromBytes(data)}
+	return ata
 }
 
 func (s *mockSigner) GetLatestBlockhash(ctx context.Context, _ string) (solana.Hash, uint64, error) {
@@ -575,6 +604,12 @@ func newPaymentFixtureWithVersion(t *testing.T, signer *mockSigner, authorizer s
 		deposit:      10_000,
 		graceSeconds: 3600,
 		expiresAt:    time.Now().Unix() + 600,
+	}
+
+	for _, owner := range []solana.PublicKey{
+		payerKey.PublicKey(), fixture.payTo, paymentchannels.TreasuryOwner(testNetwork),
+	} {
+		signer.setTokenAccount(t, fixture.mint, owner, 1)
 	}
 
 	open, err := paymentchannels.BuildOpenTransaction(paymentchannels.BuildOpenArgs{

@@ -27,7 +27,7 @@ import { BatchSvmScheme as BatchClient } from "../../src/batch-settlement/client
 import { deriveBatchChannelId, encodeBatchVoucherMessage } from "../../src/batch-settlement/codec";
 import { BatchError } from "../../src/batch-settlement/errors";
 import { BatchSvmScheme as BatchFacilitator } from "../../src/batch-settlement/facilitator/scheme";
-import { assertSettlementAccounts } from "../../src/batch-settlement/facilitator/settlementAccounts";
+import { assertSettlementAccounts } from "../../src/payment-channels/settlementAccounts";
 import { encodeReceiverBindingMemo } from "../../src/batch-settlement/receiverBinding";
 import { BatchSvmScheme as BatchServer } from "../../src/batch-settlement/server/scheme";
 import { MemoryChannelStore } from "../../src/batch-settlement/server/storage";
@@ -503,6 +503,7 @@ describe("settlement-readiness checks", () => {
   const args = () => ({
     deposit: 10_000n,
     payer: payer.address,
+    reason: BatchError.SETTLEMENT_SIMULATION,
     tokenProgram: TOKEN_PROGRAM_ADDRESS,
     treasuryOwner: getPaymentChannelsTreasuryOwner(NETWORK),
   });
@@ -513,6 +514,16 @@ describe("settlement-readiness checks", () => {
       assertSettlementAccounts({ getAccountInfo }, requirements(), args()),
     ).resolves.toBeUndefined();
     expect(getAccountInfo).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads the accounts at once and reports the first failure in order", async () => {
+    const pending: Array<(account: null) => void> = [];
+    const getAccountInfo = vi.fn(() => new Promise<null>(resolve => pending.push(resolve)));
+    const check = assertSettlementAccounts({ getAccountInfo }, requirements(), args());
+    const refused = expect(check).rejects.toThrow(/missing payer ATA/);
+    await vi.waitFor(() => expect(getAccountInfo).toHaveBeenCalledTimes(3));
+    pending.reverse().forEach(resolve => resolve(null));
+    await refused;
   });
 
   it.each([

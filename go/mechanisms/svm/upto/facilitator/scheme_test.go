@@ -675,6 +675,49 @@ func TestDepositSettleDoesNotBroadcastWhenSimulationFails(t *testing.T) {
 	assert.Empty(t, signer.sentTransactions(), "a failed simulation must not escrow the client's deposit")
 }
 
+func TestDepositSettleRefusesAnUnusablePayToTokenAccount(t *testing.T) {
+	tests := []struct {
+		name    string
+		breakIt func(signer *mockSigner, fixture *paymentFixture)
+		message string
+	}{
+		{"missing", func(signer *mockSigner, fixture *paymentFixture) {
+			delete(signer.tokenAccounts, signer.setTokenAccount(t, fixture.mint, fixture.payTo, 1))
+		}, "missing recipient ATA"},
+		{"frozen", func(signer *mockSigner, fixture *paymentFixture) {
+			signer.setTokenAccount(t, fixture.mint, fixture.payTo, 2)
+		}, "is frozen"},
+		{"unreadable", func(signer *mockSigner, _ *paymentFixture) {
+			signer.accountErr = errors.New("429 too many requests")
+		}, "429 too many requests"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			signer := newMockSigner(t, 1)
+			stub := newStubRPC(t)
+			fixture := newPaymentFixture(t, signer)
+			scheme := newScheme(signer, stub, nil)
+			signer.onSend = func(*solana.Transaction) {
+				stub.setAccount(fixture.channelID.String(), fixture.openChannel().encode(t))
+			}
+			test.breakIt(signer, fixture)
+
+			_, err := scheme.Settle(context.Background(), fixture.payload, fixture.requirements, nil)
+
+			assert.Equal(t, ErrSettlementSimulation, settleErrorReason(t, err))
+			assert.ErrorContains(t, err, test.message)
+			assert.Empty(t, signer.sentTransactions(), "the deposit must not be escrowed")
+
+			signer.accountErr = nil
+			signer.setTokenAccount(t, fixture.mint, fixture.payTo, 1)
+			_, err = scheme.Settle(context.Background(), fixture.payload, fixture.requirements, nil)
+			require.NoError(t, err, "the same payment settles once the account is usable")
+			assert.Len(t, signer.sentTransactions(), 1)
+		})
+	}
+}
+
 func TestDepositSettleReleasesTheCacheOnBroadcastFailure(t *testing.T) {
 	signer := newMockSigner(t, 1)
 	signer.sendErr = errors.New("blockhash not found")
@@ -764,6 +807,76 @@ func TestClaimSettleDistributesTheMeteredAmount(t *testing.T) {
 		paymentchannels.Ed25519ProgramID, paymentchannels.ProgramID, paymentchannels.ProgramID,
 	}, programs, "the voucher precompile must immediately precede settle_and_seal")
 	assert.Equal(t, solana.MessageVersionV1, sent[0].Message.GetVersion())
+}
+
+func TestClaimSettleRefusesAnUnusablePayToTokenAccount(t *testing.T) {
+	tests := []struct {
+		name    string
+		breakIt func(signer *mockSigner, fixture *paymentFixture)
+		message string
+	}{
+		{"missing", func(signer *mockSigner, fixture *paymentFixture) {
+			delete(signer.tokenAccounts, signer.setTokenAccount(t, fixture.mint, fixture.payTo, 1))
+		}, "missing recipient ATA"},
+		{"frozen", func(signer *mockSigner, fixture *paymentFixture) {
+			signer.setTokenAccount(t, fixture.mint, fixture.payTo, 2)
+		}, "is frozen"},
+		{"unreadable", func(signer *mockSigner, _ *paymentFixture) {
+			signer.accountErr = errors.New("429 too many requests")
+		}, "429 too many requests"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			signer := newMockSigner(t, 1)
+			stub := newStubRPC(t)
+			fixture := newPaymentFixture(t, signer)
+			scheme := newScheme(signer, stub, nil)
+			stub.setAccount(fixture.channelID.String(), fixture.openChannel().encode(t))
+			test.breakIt(signer, fixture)
+
+			_, err := scheme.Settle(context.Background(), fixture.claimPayload(t, 1858), fixture.claimRequirements(1858), nil)
+
+			assert.Equal(t, ErrSettlementSimulation, settleErrorReason(t, err))
+			assert.ErrorContains(t, err, test.message)
+			assert.Empty(t, signer.sentTransactions(), "the channel must stay open")
+
+			signer.accountErr = nil
+			signer.setTokenAccount(t, fixture.mint, fixture.payTo, 1)
+			_, err = scheme.Settle(context.Background(), fixture.claimPayload(t, 1858), fixture.claimRequirements(1858), nil)
+			require.NoError(t, err, "the same claim settles once the account is usable")
+			assert.Len(t, signer.sentTransactions(), 1)
+		})
+	}
+}
+
+func TestClaimSettleIgnoresAccountsThatCannotLoseThePayment(t *testing.T) {
+	tests := []struct {
+		name   string
+		amount uint64
+		owner  func(fixture *paymentFixture) solana.PublicKey
+	}{
+		{"the payer closed their own account", 1858, func(f *paymentFixture) solana.PublicKey { return f.payerKey.PublicKey() }},
+		{"a zero charge pays payTo nothing", 0, func(f *paymentFixture) solana.PublicKey { return f.payTo }},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			signer := newMockSigner(t, 1)
+			stub := newStubRPC(t)
+			fixture := newPaymentFixture(t, signer)
+			scheme := newScheme(signer, stub, nil)
+			stub.setAccount(fixture.channelID.String(), fixture.openChannel().encode(t))
+			delete(signer.tokenAccounts, signer.setTokenAccount(t, fixture.mint, test.owner(fixture), 1))
+
+			_, err := scheme.Settle(
+				context.Background(), fixture.claimPayload(t, test.amount), fixture.claimRequirements(test.amount), nil,
+			)
+
+			require.NoError(t, err)
+			assert.Len(t, signer.sentTransactions(), 1)
+		})
+	}
 }
 
 func intPtr(v int) *int { return &v }
