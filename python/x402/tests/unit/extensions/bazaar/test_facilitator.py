@@ -398,19 +398,22 @@ class TestExtractDiscoveryInfo:
 
 
 class TestExtractRejectsInputMatchingNeitherHTTPStructure:
-    """A declaration that breaks either closed-set rule is not catalogued, even when the
-    resource's own schema admits it: the typed input models reject the method."""
+    """A declaration that breaks a protocol rule is not catalogued, even when the
+    resource's own schema admits it: extraction applies the spec rules before the schema."""
 
     PERMISSIVE_SCHEMA = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "properties": {"input": {"type": "object", "required": ["type", "method"]}},
+        "properties": {"input": {"type": "object", "required": ["type"]}},
         "required": ["input"],
     }
 
     CASES = [
         {"type": "http", "method": "POST"},
         {"type": "http", "method": "GET", "bodyType": "json", "body": {}},
+        # The typed models accept these; only the spec rules reject them.
+        {"type": "http", "method": "POST", "body_type": "json", "body": {}},
+        {"type": "mcp", "toolName": "", "inputSchema": {"type": "object"}},
     ]
 
     def test_schema_alone_admits_them(self) -> None:
@@ -436,8 +439,36 @@ class TestExtractRejectsInputMatchingNeitherHTTPStructure:
             ext = {"info": {"input": input_data}, "schema": self.PERMISSIVE_SCHEMA}
             with pytest.raises(ValueError):
                 extract_discovery_info_from_extension(ext)
-            with pytest.raises(ValueError):
-                validate_and_extract(ext)
+            if input_data in self.CASES[:2]:
+                # The typed models already refuse to parse these.
+                with pytest.raises(ValueError):
+                    validate_and_extract(ext)
+            else:
+                result = validate_and_extract(ext)
+                assert not result.valid
+                assert result.info is None
+
+    def test_spec_rules_run_on_the_wire_fields(self) -> None:
+        ext = {"info": {"input": self.CASES[2]}, "schema": self.PERMISSIVE_SCHEMA}
+        with pytest.raises(ValueError, match='bodyType is required for body method "POST"'):
+            extract_discovery_info_from_extension(ext)
+        ext = {"info": {"input": self.CASES[3]}, "schema": self.PERMISSIVE_SCHEMA}
+        assert any("toolName" in e for e in validate_and_extract(ext).errors)
+
+    def test_mcp_tool_with_empty_input_schema_is_still_catalogued(self) -> None:
+        ext = {
+            "info": {"input": {"type": "mcp", "toolName": "t", "inputSchema": {}}},
+            "schema": self.PERMISSIVE_SCHEMA,
+        }
+        assert validate_and_extract(ext).valid
+        payload = {
+            "x402Version": 2,
+            "resource": {"url": "https://api.example.com/mcp"},
+            "accepted": {},
+            "payload": {},
+            "extensions": {BAZAAR.key: ext},
+        }
+        assert extract_discovery_info(payload, {}) is not None
 
 
 class TestExtractDiscoveryInfoFromExtension:

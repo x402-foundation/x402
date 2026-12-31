@@ -582,7 +582,7 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
             if isinstance(input_data, dict)
             else getattr(input_data, "input_schema", None)
         )
-        if not input_schema or not isinstance(input_schema, dict):
+        if not isinstance(input_schema, dict):
             errors.append(
                 "info.input.inputSchema is required and must be an object for MCP extensions"
             )
@@ -600,6 +600,23 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
     return (
         ValidationResult(valid=True) if not errors else ValidationResult(valid=False, errors=errors)
     )
+
+
+def _validate_for_catalog(
+    raw: dict[str, Any] | DiscoveryExtension, extension: DiscoveryExtension
+) -> ValidationResult:
+    """Validate an extension before it is catalogued.
+
+    The protocol invariants are checked first, then ``info`` against ``schema``. The
+    schema is supplied by the party being validated, so it cannot be the only check.
+    The invariants are checked on the extension as received, so a field the typed
+    models accept under another name (such as ``body_type``) is not read as the
+    wire field (``bodyType``).
+    """
+    spec_result = validate_discovery_extension_spec(raw)
+    if not spec_result.valid:
+        return spec_result
+    return validate_discovery_extension(extension)
 
 
 def _get_method_from_info(info: DiscoveryInfo | dict[str, Any]) -> str:
@@ -685,7 +702,7 @@ def extract_discovery_info(
                     extension = parse_discovery_extension(bazaar_ext)
 
                     if validate:
-                        result = validate_discovery_extension(extension)
+                        result = _validate_for_catalog(bazaar_ext, extension)
                         if not result.valid:
                             logger.warning(
                                 "V2 discovery extension validation failed: %s",
@@ -797,7 +814,7 @@ def extract_discovery_info_from_extension(
         ext = extension
 
     if validate:
-        result = validate_discovery_extension(ext)
+        result = _validate_for_catalog(extension, ext)
         if not result.valid:
             error_msg = ", ".join(result.errors) if result.errors else "Unknown error"
             raise ValueError(f"Invalid discovery extension: {error_msg}")
@@ -836,7 +853,7 @@ def validate_and_extract(
     else:
         ext = extension
 
-    result = validate_discovery_extension(ext)
+    result = _validate_for_catalog(extension, ext)
 
     if result.valid:
         return ValidationExtractResult(valid=True, info=ext.info)
