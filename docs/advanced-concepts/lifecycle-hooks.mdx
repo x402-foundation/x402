@@ -617,11 +617,11 @@ Register hooks on the MCP client for payment lifecycle events specific to tool c
 
 Register hooks in the `PaymentWrapperConfig.hooks` object when creating a payment wrapper. Use cases include rate limiting, logging tool executions or sending payment receipts.
 
-* **onBeforeExecution** — Runs before the tool handler. Return `false` when your policy denies the call. May set the settlement amount within its verified ceiling.
+* **onBeforeExecution** — Runs before the tool handler. Return `false` when your policy denies the call. May set the settlement amount within its verified ceiling. The context includes `payer` (the payer address reported by the facilitator from the verify response, or from the before-handler settlement for flows that settle before the handler; `undefined` if not reported).
 
   An `upfront` payment has already settled at this point, and an `escrow` payment has already locked funds. Apply buyer spend limits on the client before it creates a payment payload.
-* **onAfterExecution** — Runs after the tool handler returns, before settlement. May set the settlement amount within its verified ceiling.
-* **onAfterSettlement** — Runs after successful payment settlement.
+* **onAfterExecution** — Runs after the tool handler returns, before settlement. May set the settlement amount within its verified ceiling. The context includes `payer` (same as `onBeforeExecution`).
+* **onAfterSettlement** — Runs after successful payment settlement. The context includes `payer` (same as `onBeforeExecution`).
 
 <Tabs>
   <Tab title="TypeScript">
@@ -631,13 +631,15 @@ Register hooks in the `PaymentWrapperConfig.hooks` object when creating a paymen
     const paid = createPaymentWrapper(resourceServer, {
       accepts,
       hooks: {
-        onBeforeExecution: ({ toolName, arguments: args }) =>
-          isToolCallAllowed(toolName, args),
+        onBeforeExecution: ({ toolName, arguments: args, payer }) => {
+          console.log(`Payment from: ${payer}`);
+          return isToolCallAllowed(toolName, args);
+        },
         onAfterExecution: async ({ toolName, result }) => {
           console.log(`Tool ${toolName} executed successfully`);
         },
-        onAfterSettlement: async ({ settlement }) => {
-          await sendReceipt({ transaction: settlement.transaction });
+        onAfterSettlement: async ({ settlement, payer }) => {
+          await sendReceipt({ transaction: settlement.transaction, payer });
         },
       },
     });
