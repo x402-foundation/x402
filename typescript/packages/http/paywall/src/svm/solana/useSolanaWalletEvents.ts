@@ -8,7 +8,7 @@ import { getStandardEventsFeature, type StandardEventsChangeProperties } from ".
 
 type Params = {
   activeWallet: WalletWithSolanaFeatures | null;
-  targetChain: "solana:mainnet" | "solana:devnet";
+  targetChain: "solana:mainnet" | "solana:devnet" | "solana:testnet";
   chainName: string;
   setActiveWallet: (wallet: WalletWithSolanaFeatures | null) => void;
   setActiveAccount: (account: WalletAccount | null) => void;

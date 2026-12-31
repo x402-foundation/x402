@@ -9,7 +9,7 @@ import type { WalletOption } from "./types";
 type Params = {
   walletOptions: WalletOption[];
   activeWallet: WalletWithSolanaFeatures | null;
-  targetChain: "solana:mainnet" | "solana:devnet";
+  targetChain: "solana:mainnet" | "solana:devnet" | "solana:testnet";
   attemptedSilentConnectWalletsRef: MutableRefObject<Set<string>>;
   setSelectedWalletValue: (value: string) => void;
   setActiveWallet: (wallet: WalletWithSolanaFeatures | null) => void;

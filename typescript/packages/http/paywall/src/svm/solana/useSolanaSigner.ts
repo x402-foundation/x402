@@ -14,7 +14,7 @@ import { getSolanaSignTransactionFeature } from "./features";
 type Params = {
   activeWallet: WalletWithSolanaFeatures | null;
   activeAccount: WalletAccount | null;
-  targetChain: "solana:mainnet" | "solana:devnet";
+  targetChain: "solana:mainnet" | "solana:devnet" | "solana:testnet";
 };
 
 /**
