@@ -288,16 +288,34 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
       return "invalid_exact_xrpl_max_timeout_mismatch";
     }
     if (
-      requirements.extra?.areFeesSponsored !== false ||
-      payload.accepted.extra?.areFeesSponsored !== false
+      !isFeeSponsorshipDisabled(requirements.extra?.areFeesSponsored) ||
+      !isFeeSponsorshipDisabled(payload.accepted.extra?.areFeesSponsored)
     ) {
       return "invalid_exact_xrpl_fees_sponsored_unsupported";
     }
     if (payload.accepted.extra?.invoiceId !== requirements.extra?.invoiceId) {
       return "invalid_exact_xrpl_invoice_mismatch";
     }
+    // accepted.extra.invoiceId equals requirements.extra.invoiceId here, so one
+    // comparison covers both. Payloads may omit the copy; the signed InvoiceID
+    // is what binds the payment to the invoice.
+    const payloadInvoiceId = payload.payload.invoiceId;
+    if (payloadInvoiceId !== undefined && payloadInvoiceId !== requirements.extra?.invoiceId) {
+      return "invalid_exact_xrpl_invoice_mismatch";
+    }
     if (payload.accepted.extra?.destinationTag !== requirements.extra?.destinationTag) {
       return "invalid_exact_xrpl_destination_tag_mismatch";
+    }
+    const requiredSourceTag = requirements.extra?.sourceTag;
+    const acceptedSourceTag = payload.accepted.extra?.sourceTag;
+    if (
+      (requiredSourceTag !== undefined && !isValidDestinationTag(requiredSourceTag)) ||
+      (acceptedSourceTag !== undefined && !isValidDestinationTag(acceptedSourceTag))
+    ) {
+      return "invalid_exact_xrpl_source_tag_malformed";
+    }
+    if (acceptedSourceTag !== requiredSourceTag) {
+      return "invalid_exact_xrpl_source_tag_mismatch";
     }
     if (requirements.asset !== "XRP") {
       try {
@@ -336,6 +354,11 @@ export class ExactXrplScheme implements SchemeNetworkFacilitator {
       if (transaction.DestinationTag !== requiredDestinationTag) {
         return "invalid_exact_xrpl_payload_destination_tag_mismatch";
       }
+    }
+    // Without a negotiated tag, a payer-signed SourceTag is allowed.
+    const requiredSourceTag = requirements.extra?.sourceTag;
+    if (requiredSourceTag !== undefined && transaction.SourceTag !== requiredSourceTag) {
+      return "invalid_exact_xrpl_payload_source_tag_mismatch";
     }
     if (hasDelegateField(transaction)) {
       return "invalid_exact_xrpl_payload_delegate_not_allowed";
@@ -684,6 +707,16 @@ function invalidVerify(reason: string, payer: string, message?: string): VerifyR
     invalidMessage: message,
     payer,
   };
+}
+
+/**
+ * Checks whether an areFeesSponsored value means the payer pays the fee.
+ *
+ * @param areFeesSponsored - Value of extra.areFeesSponsored
+ * @returns Whether the value is false or omitted
+ */
+function isFeeSponsorshipDisabled(areFeesSponsored: unknown): boolean {
+  return areFeesSponsored === undefined || areFeesSponsored === false;
 }
 
 /**

@@ -25,6 +25,10 @@ export type ExactXrplPayload = {
    * Hex-encoded signed XRPL transaction blob.
    */
   signedTxBlob: string;
+  /**
+   * Verbatim `extra.invoiceId` from the requirements, when provided.
+   */
+  invoiceId?: string;
 };
 
 /**
@@ -32,10 +36,10 @@ export type ExactXrplPayload = {
  */
 export type XrplPaymentRequirementsExtra = {
   /**
-   * Always false: the payer pays the XRPL transaction fee embedded in the
+   * False or omitted: the payer pays the XRPL transaction fee embedded in the
    * signed transaction, so facilitator fee sponsorship is not supported.
    */
-  areFeesSponsored: boolean;
+  areFeesSponsored?: boolean;
   /**
    * Selects how the signed transaction is sequenced. Defaults to "sequence".
    */
@@ -48,6 +52,11 @@ export type XrplPaymentRequirementsExtra = {
    * Optional destination tag required by the receiver.
    */
   destinationTag?: number;
+  /**
+   * Optional facilitator attribution tag selected by the resource server. The
+   * signed transaction must carry it as SourceTag.
+   */
+  sourceTag?: number;
   /**
    * Required IOU issuer address for issued-currency payments.
    */

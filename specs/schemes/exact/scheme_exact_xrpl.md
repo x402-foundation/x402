@@ -18,7 +18,7 @@ This scheme facilitates payments of a specific amount of XRP or an issued curren
 
 XRPL charges the transaction fee to the transaction `Account`. This exact scheme therefore does not support facilitator-sponsored network fees for the signed `Payment` transaction. Supporting fee sponsorship would require a different payment model, not only a facilitator implementation change.
 
-`PaymentRequirements.extra.areFeesSponsored` MUST be present and MUST be `false`.
+`PaymentRequirements.extra.areFeesSponsored` is optional. If present, it MUST be `false`. If omitted, it MUST be treated as `false`. Clients and facilitators MUST reject every other value, including `true` and `null`.
 
 ## Asset Transfer Methods
 
@@ -116,7 +116,8 @@ The resource server advertises payment requirements in the `accepts` array.
   "extra": {
     "areFeesSponsored": false,
     "assetTransferMethod": "sequence",
-    "invoiceId": "INV-2025-001"
+    "invoiceId": "INV-2025-001",
+    "sourceTag": 804681468
   }
 }
 ```
@@ -150,15 +151,18 @@ The resource server advertises payment requirements in the `accepts` array.
 | `payTo`                  | string  | Yes      | XRPL classic address receiving the payment       |
 | `amount`                 | string  | Yes      | XRP drops string or IOU issued-currency value    |
 | `maxTimeoutSeconds`      | integer | Yes      | Maximum validity window for payment attempt      |
-| `extra.areFeesSponsored` | boolean | Yes      | Must be `false` for XRPL exact payments          |
+| `extra.areFeesSponsored` | boolean | No       | `false` when present; omitted means `false`      |
 | `extra.assetTransferMethod` | string | No     | `"sequence"` (default) or `"ticketSequence"`     |
 | `extra.invoiceId`        | string  | No       | Unique invoice identifier for binding            |
 | `extra.destinationTag`   | integer | No       | DestinationTag for hosted accounts               |
+| `extra.sourceTag`        | integer | No       | Expected-facilitator label selected by server    |
 | `extra.issuer`           | string  | IOU only | Classic address of the IOU issuer                |
 
 `extra.destinationTag` applies to both native XRP and IOU payments. It is used when the receiver is a hosted account or otherwise requires a destination tag for attribution.
 
-`extra.areFeesSponsored` is always `false` because this scheme uses payer-signed XRPL `Payment` transactions whose fee is paid by the payer account.
+`extra.sourceTag` applies to both native XRP and IOU payments. It is an optional label, selected by the resource server, for the facilitator it expects to submit the signed transaction. When present, it MUST be an integer from `0` through `4294967295` (XRPL `uint32`), and the client MUST echo the exact value in `PaymentPayload.accepted.extra.sourceTag` and sign it as the transaction's `SourceTag`. When it is absent, a payer MAY still sign a `SourceTag` of its own, which has no facilitator-attribution meaning. A facilitator MUST NOT choose, inject, or replace a `SourceTag` that the resource server did not include in `PaymentRequirements`. `SourceTag` does not prove which party submitted the transaction.
+
+`extra.areFeesSponsored` can only be `false` because this scheme uses payer-signed XRPL `Payment` transactions whose fee is paid by the payer account. Resource servers MAY send `false` explicitly or omit the field. Clients echo the requirements they received in `accepted` and do not add the field when it was omitted.
 
 `extra.assetTransferMethod` selects how the signed transaction is sequenced. See [Asset Transfer Methods](#asset-transfer-methods) for negotiation rules and tradeoffs.
 
@@ -216,16 +220,18 @@ The `PAYMENT-SIGNATURE` header contains a base64-encoded `PaymentPayload`.
     "extra": {
       "areFeesSponsored": false,
       "assetTransferMethod": "sequence",
-      "invoiceId": "INV-2025-001"
+      "invoiceId": "INV-2025-001",
+      "sourceTag": 804681468
     }
   },
   "payload": {
-    "signedTxBlob": "120000228000000024000000036840000000000000C732103AB40A0490F9B7ED8DF29D246BF2D6269820A0EE7742ACDD457BEA7C7D0931EDB74473045022100..."
+    "invoiceId": "INV-2025-001",
+    "signedTxBlob": "1200002280000000232FF676FC24000000036840000000000000C732103AB40A0490F9B7ED8DF29D246BF2D6269820A0EE7742ACDD457BEA7C7D0931EDB74473045022100..."
   }
 }
 ```
 
-The XRP example uses `assetTransferMethod="sequence"`, so the signed blob carries the payer account's current `Sequence`.
+The XRP example uses `assetTransferMethod="sequence"`, so the signed blob carries the payer account's current `Sequence`. It also carries the negotiated `extra.sourceTag` as `SourceTag`.
 
 ### IOU Example
 
@@ -247,6 +253,7 @@ The XRP example uses `assetTransferMethod="sequence"`, so the signed blob carrie
     }
   },
   "payload": {
+    "invoiceId": "INV-2025-002",
     "signedTxBlob": "1200002280000000240000000020290000C3516840000000000000C732103AB40A0490F9B7ED8DF29D246BF2D6269820A0EE7742ACDD457BEA7C7D0931EDB74473045022100..."
   }
 }
@@ -259,6 +266,9 @@ The IOU example uses `assetTransferMethod="ticketSequence"`, so the signed blob 
 | Field          | Type   | Required | Description                              |
 | -------------- | ------ | -------- | ---------------------------------------- |
 | `signedTxBlob` | string | Yes      | Hex-encoded signed XRPL transaction blob |
+| `invoiceId`    | string | No       | Verbatim copy of `extra.invoiceId`       |
+
+When `extra.invoiceId` is present, clients SHOULD include `payload.invoiceId` as an unmodified copy (not the SHA-256 hash). When `extra.invoiceId` is absent, clients MUST omit it. The copy is unsigned: the signed transaction's `InvoiceID` remains the source of truth for invoice binding. See [Invoice Binding](#8-invoice-binding).
 
 ## Facilitator Verification Rules (MUST)
 
@@ -273,11 +283,14 @@ The facilitator MUST reject if:
 - `paymentPayload.accepted.network` is unsupported
 - `paymentPayload.accepted` does not match `paymentRequirements` on `scheme`, `network`, `asset`, `payTo`, `amount`, or `maxTimeoutSeconds`
 - Required `extra` keys are missing or mismatched:
-  - `areFeesSponsored=false`
   - `assetTransferMethod` when present in `paymentRequirements.extra` (the payload MUST NOT select a different method; when the requirement omits it, `accepted.extra.assetTransferMethod` MAY declare the selected method, see section 7)
   - `issuer` for IOU payments
   - `invoiceId` when invoice binding is required
   - `destinationTag` when destination tag binding is required
+  - `sourceTag` when present in either `paymentRequirements.extra` or `accepted.extra`
+- `areFeesSponsored` is present with any value other than `false` in `paymentRequirements.extra` or `accepted.extra` (an omitted value is equivalent to `false`, so omitting it on only one side is not a mismatch)
+- `sourceTag` is present in `paymentRequirements.extra` or `accepted.extra` and is not an integer from `0` through `4294967295` (`null` is malformed, not absent)
+- `paymentPayload.payload.invoiceId` is present and does not equal both `accepted.extra.invoiceId` and `paymentRequirements.extra.invoiceId`
 
 ### 2. Transaction Decoding
 
@@ -293,6 +306,11 @@ The facilitator MUST reject if:
 
 - `tx_json.Destination` MUST equal `paymentRequirements.payTo`.
 - If `paymentRequirements.extra.destinationTag` is present, `tx_json.DestinationTag` MUST be present and equal.
+
+### 4.1. Source Tag Validation
+
+- If `paymentRequirements.extra.sourceTag` is present, `tx_json.SourceTag` MUST be present and equal.
+- If `paymentRequirements.extra.sourceTag` is absent, `accepted.extra.sourceTag` MUST be absent. A payer-signed `tx_json.SourceTag` MAY be present and MUST NOT cause rejection.
 
 ### 5. Network Binding
 
@@ -398,6 +416,8 @@ The transaction includes:
 - Comparison is case-insensitive.
 
 The facilitator MUST reject if `invoiceId` is present and `InvoiceID` is missing or mismatched. Memos MUST NOT be used for invoice binding.
+
+`payload.invoiceId` does not replace this check. Facilitators MUST accept payloads that omit it and MUST validate `InvoiceID` whether or not it is present. When it is present, the equality rule in [Envelope Checks](#1-envelope-checks-x402-v2) also applies.
 
 ### 9. Safety Checks (MUST)
 

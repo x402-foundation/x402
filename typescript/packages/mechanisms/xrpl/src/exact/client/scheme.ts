@@ -60,11 +60,13 @@ export class ExactXrplScheme implements SchemeNetworkClient {
       method,
     );
     const signed = await this.signer.sign(preparedPayment);
+    const invoiceId = paymentRequirements.extra?.invoiceId;
 
     return {
       x402Version,
       payload: {
         signedTxBlob: signed.signedTxBlob,
+        ...(invoiceId !== undefined ? { invoiceId } : {}),
       },
     };
   }
@@ -96,6 +98,12 @@ export class ExactXrplScheme implements SchemeNetworkClient {
         "XRPL exact payments require extra.destinationTag to be a 32-bit unsigned integer",
       );
     }
+    const sourceTag = requirements.extra?.sourceTag;
+    if (sourceTag !== undefined && !isValidDestinationTag(sourceTag)) {
+      throw new Error(
+        "XRPL exact payments require extra.sourceTag to be a 32-bit unsigned integer",
+      );
+    }
     const isXrp = requirements.asset === "XRP";
     let amount: Payment["Amount"] = requirements.amount;
     let sendMax: Payment["SendMax"];
@@ -120,6 +128,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
       ...(this.options.feeDrops !== undefined ? { Fee: this.options.feeDrops } : {}),
       ...(lastLedgerSequence !== undefined ? { LastLedgerSequence: lastLedgerSequence } : {}),
       ...(destinationTag !== undefined ? { DestinationTag: destinationTag } : {}),
+      ...(sourceTag !== undefined ? { SourceTag: sourceTag } : {}),
       ...(networkId > 1024 ? { NetworkID: networkId } : {}),
     };
 
@@ -186,7 +195,7 @@ export class ExactXrplScheme implements SchemeNetworkClient {
       ? await this.options.preparePaymentTransaction(transaction, requirements)
       : await this.autofillPaymentTransaction(transaction, requirements);
 
-    this.validatePreparedPaymentTransaction(preparedPayment, requirements.network, method);
+    this.validatePreparedPaymentTransaction(preparedPayment, requirements, method);
     return preparedPayment;
   }
 
@@ -225,12 +234,12 @@ export class ExactXrplScheme implements SchemeNetworkClient {
    * Ensures the transaction can be submitted after signing.
    *
    * @param transaction - Prepared XRPL payment transaction
-   * @param network - XRPL network id
+   * @param requirements - Payment requirements to satisfy
    * @param method - Selected asset transfer method
    */
   private validatePreparedPaymentTransaction(
     transaction: Payment,
-    network: Network,
+    requirements: PaymentRequirements,
     method: XrplAssetTransferMethod,
   ): void {
     if (transaction.TransactionType !== "Payment") {
@@ -257,7 +266,11 @@ export class ExactXrplScheme implements SchemeNetworkClient {
     if (typeof transaction.LastLedgerSequence !== "number") {
       throw new Error("preparePaymentTransaction must set LastLedgerSequence");
     }
-    const networkId = parseXrplNetworkId(network);
+    const sourceTag = requirements.extra?.sourceTag;
+    if (sourceTag !== undefined && transaction.SourceTag !== sourceTag) {
+      throw new Error("preparePaymentTransaction must keep the SourceTag from extra.sourceTag");
+    }
+    const networkId = parseXrplNetworkId(requirements.network);
     if (networkId <= 1024 && transaction.NetworkID !== undefined) {
       throw new Error(
         "preparePaymentTransaction must not set NetworkID for standard XRPL networks",
@@ -282,9 +295,10 @@ export class ExactXrplScheme implements SchemeNetworkClient {
     if (!isXrplNetwork(requirements.network)) {
       throw new Error(`Unsupported XRPL network: ${requirements.network}`);
     }
-    if (requirements.extra?.areFeesSponsored !== false) {
+    const areFeesSponsored = requirements.extra?.areFeesSponsored;
+    if (areFeesSponsored !== undefined && areFeesSponsored !== false) {
       throw new Error(
-        "XRPL exact payments require extra.areFeesSponsored to be false; the payer pays the XRPL transaction fee",
+        "XRPL exact payments require extra.areFeesSponsored to be false when provided; the payer pays the XRPL transaction fee",
       );
     }
     if (requirements.extra?.invoiceId !== undefined) {
