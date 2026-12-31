@@ -8,7 +8,6 @@
  */
 
 import { domainToASCII } from "node:url";
-import Ajv from "ajv/dist/2020.js";
 import type {
   PaymentPayload,
   PaymentRequirements,
@@ -21,6 +20,7 @@ import type { DiscoveredHTTPResource } from "./http/types";
 import type { DiscoveredMCPResource } from "./mcp/types";
 import { BAZAAR } from "./types";
 import { buildV1CatalogExtensions, extractDiscoveryInfoV1 } from "./v1/facilitator";
+import { validateWithSchema } from "../shared/validateWithSchema";
 
 /**
  * Valid routeTemplate pattern: must start with "/", contain only safe URL path characters
@@ -397,19 +397,16 @@ export function validateDiscoveryExtension(extension: DiscoveryExtension): Valid
       };
     }
 
-    const ajv = new Ajv({ strict: false, allErrors: true });
-    const validate = ajv.compile(extension.schema);
-
     // The schema describes the structure of info directly
     // Schema has properties: { input: {...}, output: {...} }
     // So we validate extension.info which has { input: {...}, output: {...} }
-    const valid = validate(extension.info);
+    const { valid, errors: schemaErrors } = validateWithSchema(extension.schema, extension.info);
 
     if (valid) {
       return { valid: true };
     }
 
-    const errors = validate.errors?.map(err => {
+    const errors = schemaErrors?.map(err => {
       const path = err.instancePath || "(root)";
       return `${path}: ${err.message}`;
     }) || ["Unknown validation error"];
