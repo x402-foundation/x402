@@ -132,10 +132,10 @@ const paid = createPaymentWrapper(resourceServer, {
     },
 
     // Called after successful settlement
-    onAfterSettlement: async ({ toolName, settlement }) => {
+    onAfterSettlement: async ({ toolName, payer, settlement }) => {
       // Send receipt to user
-      if (settlement.payer) {
-        await sendReceipt(settlement.payer, {
+      if (payer) {
+        await sendReceipt(payer, {
           tool: toolName,
           transaction: settlement.transaction,
           network: settlement.network,

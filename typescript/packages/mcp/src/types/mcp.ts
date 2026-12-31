@@ -213,7 +213,8 @@ export interface ServerHookContext {
   paymentPayload: PaymentPayload;
   /**
    * Payer reported by the facilitator: from the verify response, or from the
-   * before-handler settlement for flows that settle before the handler. Undefined if not reported.
+   * before-handler settlement for flows that settle before the handler. If neither names one,
+   * `onAfterSettlement` gets it from the after-handler settlement. Undefined if not reported.
    */
   payer?: string;
 }

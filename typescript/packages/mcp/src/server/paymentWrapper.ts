@@ -759,6 +759,7 @@ async function settlePaymentResult(
     if (config.hooks?.onAfterSettlement) {
       const settlementContext: SettlementContext = {
         ...hookContext,
+        payer: hookContext.payer ?? settleResult.payer,
         settlement: settleResult,
       };
       await config.hooks.onAfterSettlement(settlementContext);
