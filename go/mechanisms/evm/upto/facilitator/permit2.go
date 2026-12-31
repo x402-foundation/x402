@@ -123,9 +123,8 @@ func verifyUptoPermit2(
 		return nil, x402.NewVerifyError(ErrInvalidSignatureFormat, payer, err.Error())
 	}
 
-	// One payer code lookup serves the signature check and the deployed-contract fallback below.
-	// A lookup that fails is an RPC failure, not an invalid signature; it is reported after the
-	// asset check so error precedence is unchanged.
+	// One payer GetCode serves signature verification and the deployed-contract fallback.
+	// A failed lookup is reported after the asset check so error precedence stays the same.
 	payerCode, payerCodeErr := signer.GetCode(ctx, payer)
 	var (
 		sigValid bool
@@ -133,7 +132,7 @@ func verifyUptoPermit2(
 		sigErr   error
 	)
 	if payerCodeErr == nil {
-		sigValid, sigData, sigErr = verifyUptoPermit2Signature(ctx, knownCodeSigner{signer, payer, payerCode}, permit2Payload.Permit2Authorization, signatureBytes, chainID)
+		sigValid, sigData, sigErr = verifyUptoPermit2Signature(ctx, signer, permit2Payload.Permit2Authorization, signatureBytes, chainID, payerCode)
 	}
 
 	assetReason, assetErr := assetCheck.Await()
@@ -171,9 +170,8 @@ func verifyUptoPermit2(
 	}
 	amountRequired := simulationAmount.String()
 
-	// Simulate the actual charge during settlement, or the ceiling during verification.
-	// From must equal the facilitator address: the upto proxy enforces
-	// msg.sender == witness.facilitator.
+	// Simulate the settlement charge, or the requirements ceiling during verification.
+	// The upto proxy requires msg.sender == witness.facilitator.
 	eip2612Info, _ := eip2612gassponsor.ExtractEip2612GasSponsoringInfo(payload.Extensions)
 	if eip2612Info != nil {
 		if validErr := validateEip2612PermitForPayment(eip2612Info, payer, tokenAddress); validErr != "" {
@@ -441,6 +439,7 @@ func verifyUptoPermit2Signature(
 	authorization evm.UptoPermit2Authorization,
 	signature []byte,
 	chainID *big.Int,
+	payerCode []byte,
 ) (bool, *evm.ERC6492SignatureData, error) {
 	hash, err := evm.HashUptoPermit2Authorization(authorization, chainID)
 	if err != nil {
@@ -450,7 +449,7 @@ func verifyUptoPermit2Signature(
 	var hash32 [32]byte
 	copy(hash32[:], hash)
 
-	return evm.VerifyUniversalSignature(ctx, signer, authorization.From, hash32, signature, true)
+	return evm.VerifyUniversalSignatureWithCode(ctx, signer, authorization.From, hash32, signature, true, payerCode)
 }
 
 var validateEip2612PermitForPayment = evm.ValidateEip2612PermitForPayment

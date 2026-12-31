@@ -163,17 +163,14 @@ type SettleContext struct {
 	Phase              SettlePhase
 	PayloadBytes       []byte // Raw bytes for extensions needing full data
 	RequirementsBytes  []byte // Raw bytes for extensions needing full data
-	// TransportContext is the server transport for this settlement, when the
-	// caller has one. Nil for direct SettlePayment callers. HTTP sets it via
-	// WithSettleTransport because SettlePaymentWithExtensions has no transport
-	// argument; hooks must prefer it over client-supplied payload fields.
+	// TransportContext is the server transport for this settlement, or nil for direct SettlePayment.
+	// HTTP sets it with WithSettleTransport; hooks should use it instead of client payload fields.
 	TransportContext interface{}
 }
 
 type settleTransportKey struct{}
 
-// WithSettleTransport returns a context that carries the server transport into
-// settle hooks. The parent context is preserved.
+// WithSettleTransport returns a context that carries the server transport into settle hooks.
 func WithSettleTransport(ctx context.Context, transport interface{}) context.Context {
 	if ctx == nil {
 		ctx = context.Background()

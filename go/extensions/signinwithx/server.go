@@ -172,7 +172,7 @@ func (e *ServerExtension) onAfterSettle(ctx x402.SettleResultContext) error {
 		return nil
 	}
 
-	resource, ok := settledResourcePath(ctx)
+	resource, ok := httpResourcePath(ctx.TransportContext)
 	if !ok {
 		return nil
 	}
@@ -275,12 +275,6 @@ func randomNonce() string {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b[:])
-}
-
-// settledResourcePath uses the same HTTP request path as SIWX access checks.
-// Without that path, skip recording because the client supplies the payload URL.
-func settledResourcePath(ctx x402.SettleResultContext) (string, bool) {
-	return httpResourcePath(ctx.TransportContext)
 }
 
 func httpResourcePath(transport interface{}) (string, bool) {
