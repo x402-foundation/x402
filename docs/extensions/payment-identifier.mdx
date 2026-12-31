@@ -514,9 +514,9 @@ routes := x402http.RoutesConfig{
 }
 ```
 
-### Step 2: Extract Payment ID
+### Step 2: Cache Responses After Settlement
 
-Use the `ExtractPaymentIdentifier()` utility to get the payment ID from the payload:
+Store responses after successful payment settlement. `OnAfterSettle` runs only once the payment has settled, and its transport context carries the request that was served and the response body the handler produced:
 
 ```go
 import (
@@ -526,8 +526,21 @@ import (
     "strings"
     "time"
 
+    x402 "github.com/x402-foundation/x402/go/v2"
     "github.com/x402-foundation/x402/go/v2/extensions/paymentidentifier"
+    x402http "github.com/x402-foundation/x402/go/v2/http"
 )
+
+type cachedResponse struct {
+    timestamp   time.Time
+    fingerprint string
+    contentType string
+    response    []byte
+}
+
+// In-memory cache (use Redis in production). The key is the payment ID; the
+// stored fingerprint binds that ID to the request it was first served for.
+var processedPayments = make(map[string]cachedResponse)
 
 // Fingerprint the payment terms together with the HTTP request they are for.
 func requestFingerprint(payload x402.PaymentPayload, method, path string) string {
@@ -540,50 +553,102 @@ func requestFingerprint(payload x402.PaymentPayload, method, path string) string
     return hex.EncodeToString(sum[:])
 }
 
-// In your handler
-payload := c.MustGet("x402_payload").(x402.PaymentPayload)
-
-paymentID, err := paymentidentifier.ExtractPaymentIdentifier(payload, true)
-if err != nil {
-    // Handle invalid payment ID
-    c.JSON(400, gin.H{"error": err.Error()})
-    return
-}
-
-fingerprint := requestFingerprint(payload, c.Request.Method, c.Request.URL.Path)
-
-// Check for duplicate
-if existing, found := processedPayments[paymentID]; found && time.Since(existing.timestamp) < time.Hour {
-    if existing.fingerprint != fingerprint {
-        c.JSON(409, gin.H{"error": "payment id reused for a different request"})
-        return
+// server is the x402ResourceServer passed to the payment middleware.
+server.OnAfterSettle(func(ctx x402.SettleResultContext) error {
+    payload, ok := ctx.Payload.(x402.PaymentPayload)
+    if !ok {
+        return nil
     }
-    // Same ID, same request: return cached response
-    c.JSON(200, existing.response)
-    return
-}
+    paymentID, err := paymentidentifier.ExtractPaymentIdentifier(payload, false)
+    if err != nil || paymentID == "" {
+        return nil
+    }
+
+    transport, ok := ctx.TransportContext.(*x402http.HTTPTransportContext)
+    if !ok || transport.Request == nil {
+        return nil
+    }
+
+    processedPayments[paymentID] = cachedResponse{
+        timestamp:   time.Now(),
+        fingerprint: requestFingerprint(payload, transport.Request.Method, transport.Request.Path),
+        contentType: transport.ResponseHeaders.Get("Content-Type"),
+        response:    transport.ResponseBody,
+    }
+    return nil
+})
 ```
 
-### Step 3: Cache Responses
+### Step 3: Check Cache Before Payment
 
-Store responses after successful payment processing:
+Check the cache in a Gin middleware registered before the payment middleware, so a matching replay skips payment while a mismatched reuse gets `409 Conflict`:
 
 ```go
-type cachedResponse struct {
-    timestamp   time.Time
-    fingerprint string
-    response    interface{}
-}
+import (
+    "encoding/base64"
+    "encoding/json"
+    "net/http"
+    "time"
 
-// In-memory cache (use Redis in production)
-var processedPayments = make(map[string]cachedResponse)
+    "github.com/gin-gonic/gin"
+    x402 "github.com/x402-foundation/x402/go/v2"
+    "github.com/x402-foundation/x402/go/v2/extensions/paymentidentifier"
+    ginmw "github.com/x402-foundation/x402/go/v2/http/gin"
+)
 
-// After processing payment
-processedPayments[paymentID] = cachedResponse{
-    timestamp:   time.Now(),
-    fingerprint: fingerprint,
-    response:    responseData,
-}
+// Run before the x402 payment middleware: a replay with the same payment ID
+// and the same request fingerprint is served from the cache; the same ID on a
+// different request is rejected with 409 Conflict.
+r.Use(func(c *gin.Context) {
+    paymentHeader := c.GetHeader("PAYMENT-SIGNATURE")
+    if paymentHeader == "" {
+        paymentHeader = c.GetHeader("X-PAYMENT")
+    }
+    if paymentHeader == "" {
+        c.Next()
+        return
+    }
+
+    decoded, err := base64.StdEncoding.DecodeString(paymentHeader)
+    if err != nil {
+        c.Next()
+        return
+    }
+    var payload x402.PaymentPayload
+    if err := json.Unmarshal(decoded, &payload); err != nil {
+        c.Next()
+        return
+    }
+
+    paymentID, err := paymentidentifier.ExtractPaymentIdentifier(payload, false)
+    if err != nil || paymentID == "" {
+        c.Next()
+        return
+    }
+
+    existing, found := processedPayments[paymentID]
+    if !found || time.Since(existing.timestamp) >= time.Hour {
+        c.Next()
+        return
+    }
+
+    // Same path the x402 middleware puts in HTTPRequestContext.Path.
+    if existing.fingerprint != requestFingerprint(payload, c.Request.Method, c.Request.URL.EscapedPath()) {
+        c.JSON(http.StatusConflict, gin.H{"error": "payment id reused for a different request"})
+        c.Abort()
+        return
+    }
+
+    contentType := existing.contentType
+    if contentType == "" {
+        contentType = "application/json"
+    }
+    c.Data(http.StatusOK, contentType, existing.response)
+    c.Abort()
+})
+
+// Payment middleware — only runs for requests that pass the idempotency check.
+r.Use(ginmw.PaymentMiddleware(routes, server))
 ```
 
 </Tab>
