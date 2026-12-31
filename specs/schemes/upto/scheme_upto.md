@@ -96,3 +96,4 @@ Network-specific rules and implementation details are defined in the per-network
 
 - EVM chains: See [`scheme_upto_evm.md`](./scheme_upto_evm.md)
 - Casper network: See [`scheme_upto_casper.md`](./scheme_upto_casper.md)
+- Stellar: See [`scheme_upto_stellar.md`](./scheme_upto_stellar.md)
