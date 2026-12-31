@@ -1,0 +1,3 @@
+kind: fixed
+body: Copy typed slices and maps in payment requirement `extra`, such as `[]string`, when snapshotting requirements, so a scheme that edits one in place during 402 enrichment is reverted and cannot change the caller's configuration.
+time: 2026-12-31T12:00:00.000000Z
