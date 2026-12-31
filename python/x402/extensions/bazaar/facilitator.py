@@ -611,7 +611,10 @@ def _validate_for_catalog(
     schema is supplied by the party being validated, so it cannot be the only check.
     The invariants are checked on the extension as received, so a field the typed
     models accept under another name (such as ``body_type``) is not read as the
-    wire field (``bodyType``).
+    wire field (``bodyType``). A ``DiscoveryExtension`` passed in already parsed is
+    taken as canonical: its fields are read by their model names, so a snake_case
+    key the parser accepted is no longer visible. Pass the received dict to have
+    the wire names checked.
     """
     spec_result = validate_discovery_extension_spec(raw)
     if not spec_result.valid:
