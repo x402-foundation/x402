@@ -17,6 +17,7 @@ import { ExactSvmSchemeV1 } from "@x402/svm/v1";
 import { ExactAptosScheme } from "@x402/aptos/exact/client";
 import { Account, Ed25519PrivateKey, PrivateKey, PrivateKeyVariants } from "@aptos-labs/ts-sdk";
 import { ExactCasperScheme } from "@x402/casper/exact/client";
+import { UptoCasperScheme as UptoCasperClientScheme } from "@x402/casper/upto/client";
 import { ClientCasperSigner, createClientCasperSigner } from "@x402/casper";
 import { createClientHederaSigner, PrivateKey as HederaPrivateKey } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
@@ -360,6 +361,10 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
     schemes.push({
       network: networkCaip2Pattern("casper"),
       client: new ExactCasperScheme(casperClientSigner),
+    });
+    schemes.push({
+      network: networkCaip2Pattern("casper"),
+      client: new UptoCasperClientScheme(casperClientSigner),
     });
   }
   if (hederaClientSigner) {

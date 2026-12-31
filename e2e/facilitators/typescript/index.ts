@@ -22,10 +22,12 @@ import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { toFacilitatorAptosSigner } from "@x402/aptos";
 import { ExactAptosScheme } from "@x402/aptos/exact/facilitator";
 import {
+  UPTO_CONTRACTS_BY_NETWORK as CASPER_UPTO_CONTRACTS_BY_NETWORK,
   FacilitatorCasperSigner,
   createFacilitatorCasperSigner,
 } from "@x402/casper";
 import { ExactCasperScheme } from "@x402/casper/exact/facilitator";
+import { UptoCasperScheme as UptoCasperFacilitatorScheme } from "@x402/casper/upto/facilitator";
 import { toFacilitatorAvmSigner } from "@x402/avm";
 import { ExactAvmScheme } from "@x402/avm/exact/facilitator";
 import { toFacilitatorCantonSigner } from "@x402/canton";
@@ -877,6 +879,12 @@ if (casperFacilitatorSigner) {
     CASPER_NETWORK as Network,
     new ExactCasperScheme(casperFacilitatorSigner),
   );
+  if (CASPER_UPTO_CONTRACTS_BY_NETWORK[CASPER_NETWORK]) {
+    facilitator.register(
+      CASPER_NETWORK as Network,
+      new UptoCasperFacilitatorScheme(casperFacilitatorSigner),
+    );
+  }
 }
 if (hederaSigner) {
   facilitator.register(

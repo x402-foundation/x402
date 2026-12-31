@@ -5,6 +5,7 @@ import express from "express";
 import { paymentMiddleware, setSettlementOverrides, x402ResourceServer } from "@x402/express";
 import { UptoEvmScheme } from "@x402/evm/upto/server";
 import { UptoSvmScheme } from "@x402/svm/upto/server";
+import { UptoCasperScheme } from "@x402/casper/upto/server";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { declareEip2612GasSponsoringExtension } from "@x402/extensions";
 import type { Network } from "@x402/core/types";
@@ -12,12 +13,14 @@ config();
 
 const SOLANA_DEVNET = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1" as Network;
 const EVM_NETWORK = "eip155:84532" as Network;
+const CASPER_NETWORK = "casper:casper-test" as Network;
 
 const evmAddress = process.env.EVM_ADDRESS as `0x${string}` | undefined;
 const svmAddress = process.env.SVM_ADDRESS;
 const svmReceiverAuthorizerKey = process.env.SVM_RECEIVER_AUTHORIZER_PRIVATE_KEY?.trim();
-if (!evmAddress && !svmAddress) {
-  console.error("Missing required EVM_ADDRESS or SVM_ADDRESS environment variable");
+const casperAddress = process.env.CASPER_ADDRESS?.trim();
+if (!evmAddress && !svmAddress && !casperAddress) {
+  console.error("Missing required EVM_ADDRESS, SVM_ADDRESS or CASPER_ADDRESS environment variable");
   process.exit(1);
 }
 
@@ -42,6 +45,10 @@ if (svmAddress) {
       rpcUrl: process.env.SVM_RPC_URL,
     }),
   );
+}
+
+if (casperAddress) {
+  resourceServer = resourceServer.register(CASPER_NETWORK, new UptoCasperScheme());
 }
 
 try {
@@ -74,6 +81,14 @@ if (svmAddress) {
     price: maxPrice,
     network: SOLANA_DEVNET,
     payTo: svmAddress,
+  });
+}
+if (casperAddress) {
+  accepts.push({
+    scheme: "upto",
+    price: maxPrice,
+    network: CASPER_NETWORK,
+    payTo: casperAddress,
   });
 }
 
@@ -121,6 +136,7 @@ app.get("/api/generate", (req, res) => {
 const enabledNetworks = [
   evmAddress ? "EVM (Base Sepolia)" : null,
   svmAddress ? "Solana (devnet)" : null,
+  casperAddress ? `Casper (${CASPER_NETWORK})` : null,
 ]
   .filter(Boolean)
   .join(", ");

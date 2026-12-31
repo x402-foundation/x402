@@ -344,6 +344,7 @@ Codes are taken, in order of preference, from:
 | `invalid_upto_casper_payload_deadline` | `deadline` leaves too little time to settle, or is later than `now + maxTimeoutSeconds` plus allowed skew. |
 | `invalid_upto_casper_payload_settlement_exceeds_amount` | At `/settle`, `PaymentRequirements.amount` exceeds `permitted.amount`. |
 | `invalid_upto_casper_permit2_paused` | Permit2 is paused by its admin. Permit2 reverts before using the nonce, so the same authorization can settle after `unpause` while `deadline` has not passed. |
+| `invalid_upto_casper_preflight_failed` | The facilitator could not read the chain state needed for Phase 3 steps 5 to 9, for example because its RPC node is unreachable. Verification is inconclusive: the authorization was not found invalid, and can be retried until `deadline`. |
 | `duplicate_settlement` | The authorization `(network, from, nonce)` is already tracked (see [Duplicate Settlement Mitigation](#duplicate-settlement-mitigation)): a settlement is in flight, or the authorization was already settled for zero. The SVM and XRPL `upto` profiles use the same code. |
 
 ### On-Chain Reverts

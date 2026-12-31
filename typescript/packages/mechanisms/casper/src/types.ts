@@ -1,6 +1,6 @@
 import type { Network } from "@x402/core/types";
 import type { Transaction } from "casper-js-sdk";
-import type { NetworkConfig } from "./constants";
+import { UPTO_CONTRACTS_BY_NETWORK, type NetworkConfig } from "./constants";
 
 /**
  * Authorization fields for an exact Casper payment.
@@ -70,3 +70,128 @@ export type FacilitatorCasperSigner = {
   /** Wait for a submitted transaction to execute successfully. */
   waitForTransaction(network: Network, transactionHash: string): Promise<void>;
 };
+
+/**
+ * Canonical upto Permit2 and proxy contract package hashes for a network.
+ */
+export type UptoContracts = {
+  /** Permit2 contract package hash (hex, no prefix). */
+  permit2Package: string;
+  /** Upto proxy contract package hash (hex, no prefix). */
+  proxyPackage: string;
+};
+
+/**
+ * Token and amount permitted by an upto Permit2 authorization.
+ */
+export type UptoTokenPermissions = {
+  /** Token package hash. */
+  token: string;
+  /** Maximum amount, decimal string. */
+  amount: string;
+};
+
+/**
+ * Witness bound into an upto Permit2 authorization.
+ */
+export type UptoWitness = {
+  /** Recipient address. */
+  to: string;
+  /** Facilitator address. */
+  facilitator: string;
+  /** Earliest valid time, decimal string. */
+  validAfter: string;
+};
+
+/**
+ * Permit2 authorization for an upto Casper payment.
+ */
+export type UptoPermit2Authorization = {
+  /** Payer address. */
+  from: string;
+  /** Permitted token and amount. */
+  permitted: UptoTokenPermissions;
+  /** Spender address. */
+  spender: string;
+  /** Permit2 nonce, decimal string. */
+  nonce: string;
+  /** Deadline, decimal string. */
+  deadline: string;
+  /** Witness data. */
+  witness: UptoWitness;
+};
+
+/**
+ * Payload for an upto Casper payment.
+ */
+export type UptoCasperPayload = {
+  /** Signed Permit2 authorization. */
+  permit2Authorization: UptoPermit2Authorization;
+  /** Payer public key hex. */
+  publicKey: string;
+  /** EIP-712 signature hex. */
+  signature: string;
+};
+
+/**
+ * Returns the canonical upto contracts for a network.
+ *
+ * @param network - CAIP-2 network identifier
+ * @returns The Permit2 and proxy package hashes
+ */
+export function getUptoContracts(network: string): UptoContracts {
+  if (!Object.hasOwn(UPTO_CONTRACTS_BY_NETWORK, network)) {
+    throw new Error(`upto not deployed on network ${network}`);
+  }
+  return UPTO_CONTRACTS_BY_NETWORK[network];
+}
+
+/**
+ * Parses an untrusted upto payload, requiring every field to be a non-empty string.
+ *
+ * @param value - Untrusted payload value
+ * @returns The validated payload
+ */
+export function parseUptoPayload(value: unknown): UptoCasperPayload {
+  const root = asRecord(value);
+  const auth = asRecord(root.permit2Authorization);
+  const permitted = asRecord(auth.permitted);
+  const witness = asRecord(auth.witness);
+  const str = (obj: Record<string, unknown>, key: string, name: string): string => {
+    const v = obj[key];
+    if (typeof v !== "string" || v === "") {
+      throw new Error(`upto payload missing field ${name}`);
+    }
+    return v;
+  };
+  const p = "permit2Authorization";
+  return {
+    permit2Authorization: {
+      from: str(auth, "from", `${p}.from`),
+      permitted: {
+        token: str(permitted, "token", `${p}.permitted.token`),
+        amount: str(permitted, "amount", `${p}.permitted.amount`),
+      },
+      spender: str(auth, "spender", `${p}.spender`),
+      nonce: str(auth, "nonce", `${p}.nonce`),
+      deadline: str(auth, "deadline", `${p}.deadline`),
+      witness: {
+        to: str(witness, "to", `${p}.witness.to`),
+        facilitator: str(witness, "facilitator", `${p}.witness.facilitator`),
+        validAfter: str(witness, "validAfter", `${p}.witness.validAfter`),
+      },
+    },
+    publicKey: str(root, "publicKey", "publicKey"),
+    signature: str(root, "signature", "signature"),
+  };
+}
+
+/**
+ * Narrows a value to a plain record, treating anything else as empty.
+ *
+ * @param value - Value to narrow
+ * @returns The record, or an empty object
+ */
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+}

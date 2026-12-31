@@ -1,13 +1,16 @@
 /**
- * Upto facilitator example (EVM + SVM)
+ * Upto facilitator example (EVM + SVM + Casper)
  *
- * Registers the `upto` scheme on Base Sepolia and/or Solana Devnet. For SVM,
- * wires {@link UptoSvmRentCleanupManager} to the scheme's channel storage so
- * abandoned channels are sealed and rent is reclaimed asynchronously.
+ * Registers the `upto` scheme on Base Sepolia, Solana Devnet and/or Casper
+ * Testnet. For SVM, wires {@link UptoSvmRentCleanupManager} to the scheme's
+ * channel storage so abandoned channels are sealed and rent is reclaimed
+ * asynchronously. For Casper, settles through the x402UptoPermit2Proxy.
  */
 
 import { base58 } from "@scure/base";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
+import { createFacilitatorCasperSigner } from "@x402/casper";
+import { UptoCasperScheme } from "@x402/casper/upto/facilitator";
 import { x402Facilitator } from "@x402/core/facilitator";
 import type { Network } from "@x402/core/types";
 import {
@@ -35,15 +38,19 @@ dotenv.config();
 const PORT = process.env.PORT || "4022";
 const EVM_NETWORK = "eip155:84532" as Network;
 const SVM_NETWORK = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1" as Network;
+const CASPER_NETWORK = "casper:casper-test" as Network;
 
 const evmPrivateKey = process.env.EVM_PRIVATE_KEY?.trim();
 const svmPrivateKey = process.env.SVM_PRIVATE_KEY?.trim();
 const evmRpcUrl = process.env.EVM_RPC_URL;
 const svmRpcUrl = process.env.SVM_RPC_URL;
+const casperPrivateKey = process.env.CASPER_PRIVATE_KEY?.trim();
+const casperRpcUrl = process.env.CASPER_RPC_URL;
+const casperSpeculativeRpcUrl = process.env.CASPER_SPECULATIVE_RPC_URL;
 
-if (!evmPrivateKey && !svmPrivateKey) {
+if (!evmPrivateKey && !svmPrivateKey && !casperPrivateKey) {
   console.error(
-    "❌ At least one of EVM_PRIVATE_KEY or SVM_PRIVATE_KEY is required",
+    "❌ At least one of EVM_PRIVATE_KEY, SVM_PRIVATE_KEY or CASPER_PRIVATE_KEY is required",
   );
   process.exit(1);
 }
@@ -184,6 +191,30 @@ if (svmPrivateKey) {
   );
 }
 
+if (casperPrivateKey) {
+  const casperSigner = await createFacilitatorCasperSigner(
+    casperPrivateKey,
+    process.env.CASPER_PRIVATE_KEY_ALGORITHM === "secp256k1" ? 2 : 1, // Default to ED25519
+    {
+      rpcUrlConfig: casperRpcUrl
+        ? { [CASPER_NETWORK]: casperRpcUrl }
+        : undefined,
+      // Optional. When set, verify also simulates settle here by sending a
+      // signed settle deploy, so use only an endpoint you trust.
+      speculativeRpcUrlConfig: casperSpeculativeRpcUrl
+        ? { [CASPER_NETWORK]: casperSpeculativeRpcUrl }
+        : undefined,
+    },
+  );
+  console.info(
+    `Casper Facilitator account: ${casperSigner.getAddresses(CASPER_NETWORK)[0]}`,
+  );
+
+  // The default settlement cache and pending-settlement store are in-memory.
+  // Replace them with shared stores when running more than one replica.
+  facilitator.register(CASPER_NETWORK, new UptoCasperScheme(casperSigner));
+}
+
 const app = express();
 app.use(express.json());
 
@@ -264,6 +295,7 @@ app.get("/supported", async (_req, res) => {
 const enabledNetworks = [
   evmPrivateKey ? "EVM (Base Sepolia)" : null,
   svmPrivateKey ? "Solana (devnet)" : null,
+  casperPrivateKey ? `Casper (${CASPER_NETWORK})` : null,
 ]
   .filter(Boolean)
   .join(", ");

@@ -139,5 +139,5 @@ FACILITATOR_URL=http://localhost:4022 go run .
 
 # Terminal 3 — client
 cd ../../clients/http
-RESOURCE_SERVER_URL=http://localhost:4021 ENDPOINT_PATH=/api/generate go run .
+SERVER_URL=http://localhost:4021/api/generate go run .
 ```

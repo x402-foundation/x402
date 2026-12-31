@@ -16,7 +16,9 @@ import (
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/casper"
 	exactcasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/client"
+	uptocasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/client"
 	authcaptureclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/client"
 	batchedclient "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement/client"
 	exactevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/client"
@@ -240,6 +242,10 @@ func BuildPaymentClientWithOptions(opts PaymentClientOptions) *PaymentClientCont
 
 		casperPattern := x402.Network(networkCaip2Pattern("casper"))
 		x402Client.Register(casperPattern, exactcasper.NewExactCasperScheme(casperSigner))
+		// Upto is testnet-only; skip it when the configured network has no deployment.
+		if _, err := casper.GetUptoContracts(resolveNetworkCaip2("casper")); err == nil {
+			x402Client.Register(casperPattern, uptocasper.NewUptoCasperScheme(casperSigner))
+		}
 	}
 
 	return &PaymentClientContext{

@@ -11,7 +11,9 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 	ginmw "github.com/x402-foundation/x402/go/v2/http/gin"
+	casperpkg "github.com/x402-foundation/x402/go/v2/mechanisms/casper"
 	casper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/server"
+	uptocasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/upto/server"
 	evm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/server"
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/server"
 )
@@ -103,6 +105,16 @@ func main() {
 			Network: casperNetwork,
 			PayTo:   casperAddress,
 		})
+		// Upto is deployed on casper:casper-test only; the client's Permit2
+		// allowance must cover the max price (see mechanisms/casper/README.md).
+		if _, err := casperpkg.GetUptoContracts(string(casperNetwork)); err == nil {
+			paymentOptions = append(paymentOptions, x402http.PaymentOption{
+				Scheme:  "upto",
+				Price:   "$0.001",
+				Network: casperNetwork,
+				PayTo:   casperAddress,
+			})
+		}
 	}
 
 	// Configure routes
@@ -132,6 +144,10 @@ func main() {
 		schemes = append(schemes, ginmw.SchemeConfig{
 			Network: casperNetwork,
 			Server:  casper.NewExactCasperScheme(),
+		})
+		schemes = append(schemes, ginmw.SchemeConfig{
+			Network: casperNetwork,
+			Server:  uptocasper.NewUptoCasperScheme(),
 		})
 	}
 

@@ -24,6 +24,7 @@ import { toClientCardanoSigner } from "@x402/cardano";
 import { ExactCardanoScheme } from "@x402/cardano/exact/client";
 import { createClientCasperSigner } from "@x402/casper";
 import { ExactCasperScheme } from "@x402/casper/exact/client";
+import { UptoCasperScheme } from "@x402/casper/upto/client";
 import { toClientCantonSigner } from "@x402/canton";
 import { ExactCantonScheme } from "@x402/canton/exact/client";
 import { ExactConcordiumScheme } from "@x402/concordium/exact/client";
@@ -207,6 +208,7 @@ async function main(): Promise<void> {
       process.env.CASPER_PRIVATE_KEY_ALGORITHM === "secp256k1" ? 2 : 1, // Default to ED25519 if not specified
     );
     client.register("casper:*", new ExactCasperScheme(casperSigner));
+    client.register("casper:*", new UptoCasperScheme(casperSigner));
     console.log(`Initialized Casper account: ${casperSigner.accountAddress()}`);
   }
 

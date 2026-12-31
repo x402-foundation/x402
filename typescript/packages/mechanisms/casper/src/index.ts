@@ -1,4 +1,5 @@
 export * from "./exact";
+export * from "./upto";
 export * from "./types";
 export * from "./constants";
 export * from "./signer";
@@ -16,3 +17,16 @@ export {
   findDefaultAsset,
   type CasperDefaultAsset,
 } from "./defaultAssets";
+export * from "./permit2";
+export * from "./settlementCache";
+export {
+  activeContract,
+  cep18AllowanceKey,
+  cep18BalanceKey,
+  dictionaryURef,
+  isDictionaryItemMissing,
+  latestBlock,
+  permit2NonceKey,
+  selectActiveContractVersion,
+  type ChainBlock,
+} from "./chainstate";
