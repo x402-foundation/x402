@@ -34,12 +34,12 @@
   "routes": {
     "/exact/canton": {
       "scheme": "exact",
-      "sdks": ["typescript"],
+      "sdks": ["typescript", "go"],
       "price": { "amount": "100000000", "asset": "CC" }
     },
     "/exact/canton/upfront": {
       "scheme": "exact",
-      "sdks": ["typescript"],
+      "sdks": ["typescript", "go"],
       "paymentFlow": "upfront",
       "price": { "amount": "100000000", "asset": "CC" }
     }

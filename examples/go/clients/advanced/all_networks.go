@@ -11,11 +11,14 @@ import (
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
+	exactcanton "github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/client"
+	cantonledger "github.com/x402-foundation/x402/go/v2/mechanisms/canton/ledger"
 	exactcasper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/client"
 	exactevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/client"
 	uptoevm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/upto/client"
 	exactsvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/client"
 	uptosvm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/upto/client"
+	cantonsigners "github.com/x402-foundation/x402/go/v2/signers/canton"
 	casperSigners "github.com/x402-foundation/x402/go/v2/signers/casper"
 	evmsigners "github.com/x402-foundation/x402/go/v2/signers/evm"
 	svmsigners "github.com/x402-foundation/x402/go/v2/signers/svm"
@@ -31,7 +34,7 @@ import (
  * (e.g., "eip155" before "solana").
  */
 
-func runAllNetworksExample(ctx context.Context, evmPrivateKey, svmPrivateKey, casperPrivateKey, url string) error {
+func runAllNetworksExample(ctx context.Context, evmPrivateKey, svmPrivateKey, casperPrivateKey, cantonPrivateKey, url string) error {
 	fmt.Println("📦 Creating client with all available networks...\n")
 
 	// Create x402 client
@@ -68,6 +71,28 @@ func runAllNetworksExample(ctx context.Context, evmPrivateKey, svmPrivateKey, ca
 		}
 		client.Register("casper:*", exactcasper.NewExactCasperScheme(casperSigner))
 		fmt.Printf("✅ Registered Casper networks (casper:*) — exact\n")
+	}
+
+	// Register Canton scheme if private key is provided. The payer's participant
+	// prepares the transfer and the payer signs it; the signed transaction
+	// travels inline in the payload, so any facilitator can relay it onchain.
+	if cantonPrivateKey != "" {
+		cantonSigner, err := cantonsigners.NewClientSigner(cantonsigners.ClientSignerConfig{
+			Ledger: cantonledger.Config{
+				ParticipantURL: os.Getenv("CANTON_PARTICIPANT_URL"),
+				Token:          os.Getenv("CANTON_TOKEN"),
+				UserID:         os.Getenv("CANTON_USER_ID"),
+				SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+			},
+			Scan:          cantonledger.ScanConfig{ScanURL: os.Getenv("CANTON_SCAN_URL")},
+			Party:         os.Getenv("CANTON_PARTY"),
+			PrivateKeyPEM: cantonPrivateKey,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to create Canton signer: %w", err)
+		}
+		client.Register("canton:*", exactcanton.NewExactCantonScheme(cantonSigner, nil))
+		fmt.Printf("✅ Registered Canton networks (canton:*): exact\n")
 	}
 
 	// Wrap HTTP client with payment handling

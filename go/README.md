@@ -51,6 +51,7 @@ Helper packages to simplify client implementation:
 - **`signers/evm`** - EVM signer helpers (creates signers from private keys)
 - **`signers/svm`** - SVM signer helpers (creates signers from private keys)
 - **`signers/casper`** - Casper signer helpers (client and facilitator signers from ed25519 or secp256k1 keys)
+- **`signers/canton`** - Canton signer helpers (client and facilitator signers over a participant's JSON Ledger API)
 
 These eliminate 95-99% of boilerplate code for creating signers.
 
@@ -74,6 +75,11 @@ Payment scheme implementations that can be registered by clients, servers, and f
   - `facilitator/` - Facilitator-side channel opening, settlement, and rent cleanup
 
 - **`mechanisms/casper/exact`** - Casper exact payment using CEP-3009 transfer with authorization
+  - `client/` - Client-side payment creation
+  - `server/` - Server-side payment verification
+  - `facilitator/` - Facilitator-side payment settlement
+
+- **`mechanisms/canton/exact`** - Canton exact payment using a CIP-56 transfer factory
   - `client/` - Client-side payment creation
   - `server/` - Server-side payment verification
   - `facilitator/` - Facilitator-side payment settlement
@@ -124,6 +130,7 @@ The package is designed with extreme modularity:
 │  - EVM exact (client/server/facil.)    │
 │  - SVM exact (client/server/facil.)    │
 │  - Casper exact (client/server/facil.) │
+│  - Canton exact (client/server/facil.) │
 └─────────────────────────────────────────┘
                   │
                   ▼
@@ -132,6 +139,7 @@ The package is designed with extreme modularity:
 │  - EVM client signers                   │
 │  - SVM client signers                   │
 │  - Casper client/facilitator signers    │
+│  - Canton client/facilitator signers    │
 └─────────────────────────────────────────┘
 ```
 
@@ -228,15 +236,20 @@ github.com/x402-foundation/x402/go/v2
 │   │   ├── client/            - SVM upto client mechanism
 │   │   ├── server/            - SVM upto server mechanism
 │   │   └── facilitator/       - SVM upto facilitator mechanism
-│   └── casper/exact/
-│       ├── client/            - Casper client mechanism
-│       ├── server/            - Casper server mechanism
-│       └── facilitator/       - Casper facilitator mechanism
+│   ├── casper/exact/
+│   │   ├── client/            - Casper client mechanism
+│   │   ├── server/            - Casper server mechanism
+│   │   └── facilitator/       - Casper facilitator mechanism
+│   └── canton/exact/
+│       ├── client/            - Canton client mechanism
+│       ├── server/            - Canton server mechanism
+│       └── facilitator/       - Canton facilitator mechanism
 │
 ├── signers/                   - Signer helpers
 │   ├── evm/                   - EVM client signers
 │   ├── svm/                   - SVM client signers
-│   └── casper/                - Casper client and facilitator signers
+│   ├── casper/                - Casper client and facilitator signers
+│   └── canton/                - Canton client and facilitator signers
 │
 ├── extensions/                - Protocol extensions
 │   └── bazaar/                - API discovery
@@ -278,6 +291,15 @@ Casper networks using CAIP-2 identifiers:
 
 Use `casper:*` wildcard to support all Casper networks. Casper supports the exact scheme on x402 v2 only.
 
+### Canton
+
+Canton networks using CAIP-2 identifiers:
+- Canton Mainnet (`canton:mainnet`)
+- Canton Testnet (`canton:testnet`)
+- Canton Devnet (`canton:devnet`)
+
+Use `canton:*` wildcard to support all Canton networks. Canton supports the exact scheme on x402 v2 only; the Global Synchronizer travels in `extra.synchronizerId`.
+
 ## Supported Schemes
 
 ### Exact Payment
@@ -286,11 +308,12 @@ Transfer an exact amount to access a resource:
 - **EVM**: Uses EIP-3009 `transferWithAuthorization` (USDC compatible tokens)
 - **SVM**: Uses Solana token transfers (USDC SPL token)
 - **Casper**: Uses CEP-3009 `transfer_with_authorization` (csprUSD and other CEP-18 tokens)
+- **Canton**: Uses a CIP-56 `TransferFactory_Transfer` (Canton Coin and registry tokens)
 
 ## Features
 
 - ✅ Protocol v2 with v1 backward compatibility
-- ✅ Multi-chain support (EVM, SVM and Casper)
+- ✅ Multi-chain support (EVM, SVM, Casper and Canton)
 - ✅ Modular architecture - use core primitives directly or with helpers
 - ✅ Type safe with strong typing throughout
 - ✅ Framework agnostic core
@@ -313,6 +336,7 @@ Transfer an exact amount to access a resource:
 - **[mechanisms/evm/](mechanisms/evm/README.md)** - EVM payment mechanisms
 - **[mechanisms/svm/](mechanisms/svm/README.md)** - SVM payment mechanisms
 - **[mechanisms/casper/](mechanisms/casper/README.md)** - Casper payment mechanisms
+- **[mechanisms/canton/](mechanisms/canton/README.md)** - Canton payment mechanisms
 - **[extensions/](extensions/)** - Protocol extensions
 
 ### Examples

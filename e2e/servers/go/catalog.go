@@ -564,6 +564,19 @@ func mergeRouteExtra(priceExtra map[string]interface{}, routeExtra map[string]in
 	return extra
 }
 
+// cantonRouteExtra pins the instrument in extra.instrumentId ({admin, id});
+// verify rejects a requirement without it. CC is the Amulet instrument.
+func cantonRouteExtra(route CatalogRoute) map[string]interface{} {
+	admin := os.Getenv("SERVER_CANTON_INSTRUMENT_ADMIN")
+	if admin == "" {
+		fmt.Printf("❌ Route %s: SERVER_CANTON_INSTRUMENT_ADMIN is required\n", route.Path)
+		os.Exit(1)
+	}
+	return map[string]interface{}{
+		"instrumentId": map[string]interface{}{"admin": admin, "id": "Amulet"},
+	}
+}
+
 // ResolvedRoutes resolves every catalog route against this process's env.
 // Routes whose network has no configured payee address are dropped, so the
 // server only advertises what it can settle.
@@ -586,6 +599,14 @@ func ResolvedRoutes() []ResolvedRoute {
 			os.Exit(1)
 		}
 		extra := mergeRouteExtra(priceExtra, route.RequirementsExtra, route.PaymentFlow)
+		if route.Network == "canton" {
+			if extra == nil {
+				extra = map[string]interface{}{}
+			}
+			for key, value := range cantonRouteExtra(route) {
+				extra[key] = value
+			}
+		}
 		if len(route.SchemeExtra) > 0 {
 			if extra == nil {
 				extra = map[string]interface{}{}

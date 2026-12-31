@@ -1,0 +1,7 @@
+kind: added
+body: >-
+  Add the Canton exact scheme: client, server and facilitator for canton:*
+  networks, with client and facilitator signers, so an agent can pay onchain in
+  Canton Coin and registry tokens and a facilitator can verify and settle those
+  payments.
+time: 2026-12-16T12:00:00Z

@@ -11,6 +11,7 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	x402http "github.com/x402-foundation/x402/go/v2/http"
 	ginmw "github.com/x402-foundation/x402/go/v2/http/gin"
+	canton "github.com/x402-foundation/x402/go/v2/mechanisms/canton/exact/server"
 	casper "github.com/x402-foundation/x402/go/v2/mechanisms/casper/exact/server"
 	evm "github.com/x402-foundation/x402/go/v2/mechanisms/evm/exact/server"
 	svm "github.com/x402-foundation/x402/go/v2/mechanisms/svm/exact/server"
@@ -37,10 +38,12 @@ func main() {
 	evmAddress := os.Getenv("EVM_PAYEE_ADDRESS")
 	svmAddress := os.Getenv("SVM_PAYEE_ADDRESS")
 	casperAddress := os.Getenv("CASPER_PAYEE_ADDRESS")
+	cantonAddress := os.Getenv("CANTON_ADDRESS")
+	cantonInstrumentAdmin := os.Getenv("CANTON_INSTRUMENT_ADMIN")
 
 	// Validate at least one address is provided
-	if evmAddress == "" && svmAddress == "" && casperAddress == "" {
-		fmt.Println("❌ At least one of EVM_PAYEE_ADDRESS, SVM_PAYEE_ADDRESS, or CASPER_PAYEE_ADDRESS is required")
+	if evmAddress == "" && svmAddress == "" && casperAddress == "" && cantonAddress == "" {
+		fmt.Println("❌ At least one of EVM_PAYEE_ADDRESS, SVM_PAYEE_ADDRESS, CASPER_PAYEE_ADDRESS, or CANTON_ADDRESS is required")
 		os.Exit(1)
 	}
 
@@ -55,6 +58,10 @@ func main() {
 	evmNetwork := x402.Network("eip155:84532")                            // Base Sepolia
 	svmNetwork := x402.Network("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1") // Solana Devnet
 	casperNetwork := x402.Network("casper:casper-test")                   // Casper Testnet
+	cantonNetwork := x402.Network("canton:mainnet")                       // override with CANTON_NETWORK
+	if v := os.Getenv("CANTON_NETWORK"); v != "" {
+		cantonNetwork = x402.Network(v)
+	}
 	fmt.Printf("🚀 Starting All Networks Server...\n")
 	if evmAddress != "" {
 		fmt.Printf("   EVM Payee address: %s\n", evmAddress)
@@ -67,6 +74,10 @@ func main() {
 	if casperAddress != "" {
 		fmt.Printf("   Casper Payee address: %s\n", casperAddress)
 		fmt.Printf("   Casper Network: %s\n", casperNetwork)
+	}
+	if cantonAddress != "" {
+		fmt.Printf("   Canton Payee party: %s\n", cantonAddress)
+		fmt.Printf("   Canton Network: %s\n", cantonNetwork)
 	}
 	fmt.Printf("   Facilitator: %s\n", facilitatorURL)
 
@@ -104,6 +115,25 @@ func main() {
 			PayTo:   casperAddress,
 		})
 	}
+	if cantonAddress != "" {
+		// Canton prices are explicit asset amounts: Canton Coin has no dollar
+		// peg. instrumentId names the registrar (the DSO for Canton Coin).
+		paymentOptions = append(paymentOptions, x402http.PaymentOption{
+			Scheme: "exact",
+			Price: x402.AssetAmount{
+				Amount: "100000000", // 0.01 CC (1 CC = 1e10 atomic units)
+				Asset:  "CC",
+				Extra: map[string]interface{}{
+					"instrumentId": map[string]interface{}{
+						"admin": cantonInstrumentAdmin,
+						"id":    "Amulet",
+					},
+				},
+			},
+			Network: cantonNetwork,
+			PayTo:   cantonAddress,
+		})
+	}
 
 	// Configure routes
 	routes := x402http.RoutesConfig{
@@ -132,6 +162,12 @@ func main() {
 		schemes = append(schemes, ginmw.SchemeConfig{
 			Network: casperNetwork,
 			Server:  casper.NewExactCasperScheme(),
+		})
+	}
+	if cantonAddress != "" {
+		schemes = append(schemes, ginmw.SchemeConfig{
+			Network: cantonNetwork,
+			Server:  canton.NewExactCantonScheme(),
 		})
 	}
 

@@ -39,6 +39,7 @@ Signer interfaces differ between client and facilitator roles:
 - `mechanisms/evm.ClientEvmSigner` - EIP-712 signing
 - `mechanisms/svm.ClientSvmSigner` - Ed25519 transaction signing
 - `mechanisms/casper.ClientCasperSigner` - EIP-712 signing with Casper-formatted addresses
+- `mechanisms/canton.ClientCantonSigner` - Prepares and Ed25519-signs a CIP-56 transfer via a participant
 
 #### Facilitator Signers
 
@@ -52,6 +53,7 @@ Signer interfaces differ between client and facilitator roles:
 - `mechanisms/evm.FacilitatorEvmSigner` - Verify EIP-712, submit EIP-3009 transactions
 - `mechanisms/svm.FacilitatorSvmSigner` - Verify transactions, submit to Solana
 - `mechanisms/casper.FacilitatorCasperSigner` - Verify EIP-712 signatures, submit Casper transactions, poll for execution
+- `mechanisms/canton.FacilitatorCantonSigner` - Verify payer signatures, relay the signed transaction, look up its outcome
 
 The facilitator signer interface is **significantly more complex** than the client signer interface because it must interact with the blockchain.
 
@@ -75,10 +77,16 @@ This package provides **helper implementations** of mechanism-defined signer int
   - Helpers: `NewClientSignerFromKeyFile(path, algo)` and `NewClientSignerFromSecret(hex, algo)` - Creates Casper client signer (ed25519 or secp256k1)
   - Eliminates: ~60 lines of EIP-712 signing and address-formatting code
 
+- **`signers/canton`** - Implements `mechanisms/canton.ClientCantonSigner` interface
+  - Helper: `NewClientSigner(ClientSignerConfig)` - Creates a Canton client signer over a participant's JSON Ledger API and an SV Scan
+
 **Facilitator Signers**:
 
 - **`signers/casper`** - Implements `mechanisms/casper.FacilitatorCasperSigner` interface
   - Helper: `NewFacilitatorSigner(FacilitatorSignerConfig)` - Manages a per-network registry of keys and RPC URLs; verifies signatures, signs transactions, submits via `PutTransaction`, and polls for execution via `WaitForTransaction`
+
+- **`signers/canton`** - Implements `mechanisms/canton.FacilitatorCantonSigner` interface
+  - Helper: `NewFacilitatorSigner(FacilitatorSignerConfig)` - Verifies payer signatures and relays the payer-signed transaction through a participant; holds no payer key
 
 ### Future Helpers
 
@@ -132,6 +140,8 @@ The architecture flows from mechanisms to signers:
 | **SVM Facilitator Signer** | `mechanisms/svm` package | Application (or future helper) |
 | **Casper Client Signer** | `mechanisms/casper` package | `signers/casper` package (helper) |
 | **Casper Facilitator Signer** | `mechanisms/casper` package | `signers/casper` package (helper) |
+| **Canton Client Signer** | `mechanisms/canton` package | `signers/canton` package (helper) |
+| **Canton Facilitator Signer** | `mechanisms/canton` package | `signers/canton` package (helper) |
 
 Applications can always implement mechanism interfaces directly if the helpers don't meet their needs.
 
@@ -151,11 +161,17 @@ signers/
 │   ├── client_test.go  - Tests
 │   └── README.md       - SVM-specific documentation
 │
-└── casper/             - Casper signer helpers
-    ├── client.go       - Implements mechanisms/casper.ClientCasperSigner
-    ├── facilitator.go  - Implements mechanisms/casper.FacilitatorCasperSigner
+├── casper/             - Casper signer helpers
+│   ├── client.go       - Implements mechanisms/casper.ClientCasperSigner
+│   ├── facilitator.go  - Implements mechanisms/casper.FacilitatorCasperSigner
+│   ├── client_test.go  - Tests
+│   └── README.md       - Casper-specific documentation
+│
+└── canton/             - Canton signer helpers
+    ├── client.go       - Implements mechanisms/canton.ClientCantonSigner
+    ├── facilitator.go  - Implements mechanisms/canton.FacilitatorCantonSigner
     ├── client_test.go  - Tests
-    └── README.md       - Casper-specific documentation
+    └── README.md       - Canton-specific documentation
 ```
 
 ## Usage
@@ -221,6 +237,52 @@ signer := caspersigners.NewFacilitatorSigner(
 // Returns: mechanisms/casper.FacilitatorCasperSigner implementation
 ```
 
+### Canton Client Signer
+
+```go
+import (
+    "os"
+
+    "github.com/x402-foundation/x402/go/v2/mechanisms/canton/ledger"
+    cantonsigners "github.com/x402-foundation/x402/go/v2/signers/canton"
+)
+
+signer, _ := cantonsigners.NewClientSigner(cantonsigners.ClientSignerConfig{
+    Ledger: ledger.Config{
+        ParticipantURL: os.Getenv("CANTON_PARTICIPANT_URL"),
+        Token:          os.Getenv("CANTON_TOKEN"),
+        UserID:         os.Getenv("CANTON_USER_ID"),
+        SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+    },
+    Scan:          ledger.ScanConfig{ScanURL: os.Getenv("CANTON_SCAN_URL")},
+    Party:         os.Getenv("CANTON_PARTY"),
+    PrivateKeyPEM: os.Getenv("CANTON_PRIVATE_KEY"),
+})
+// Returns: mechanisms/canton.ClientCantonSigner implementation
+```
+
+### Canton Facilitator Signer
+
+```go
+import (
+    "os"
+
+    "github.com/x402-foundation/x402/go/v2/mechanisms/canton/ledger"
+    cantonsigners "github.com/x402-foundation/x402/go/v2/signers/canton"
+)
+
+signer := cantonsigners.NewFacilitatorSigner(cantonsigners.FacilitatorSignerConfig{
+    Ledger: ledger.Config{
+        ParticipantURL: os.Getenv("CANTON_PARTICIPANT_URL"),
+        Token:          os.Getenv("CANTON_TOKEN"),
+        UserID:         os.Getenv("CANTON_USER_ID"),
+        SynchronizerID: os.Getenv("CANTON_SYNCHRONIZER_ID"),
+    },
+    FacilitatorParties: []string{os.Getenv("CANTON_FACILITATOR_PARTY")},
+})
+// Returns: mechanisms/canton.FacilitatorCantonSigner implementation
+```
+
 ## Helper Philosophy
 
 The helpers in this package:
@@ -248,6 +310,7 @@ The signers package is here to help, but it doesn't constrain what mechanisms ca
 - **[EVM Signers](evm/README.md)** - EVM-specific signer helpers
 - **[SVM Signers](svm/README.md)** - SVM-specific signer helpers
 - **[Casper Signers](casper/README.md)** - Casper-specific signer helpers (client + facilitator)
+- **[Canton Signers](canton/README.md)** - Canton-specific signer helpers (client + facilitator)
 - **[Mechanisms](../mechanisms/README.md)** - Mechanism implementations that define signer interfaces
 - **[CLIENT.md](../CLIENT.md)** - Using client signers
 - **[FACILITATOR.md](../FACILITATOR.md)** - Facilitator signer requirements
