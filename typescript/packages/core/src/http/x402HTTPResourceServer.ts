@@ -1302,24 +1302,25 @@ export class x402HTTPResourceServer {
     const findMatch = (
       candidate: string,
     ): { config: RouteConfig; pattern: string; verb: string } | undefined => {
-      // Exact literal match first within each verb tier: when the request path
-      // is precisely the registered pattern text, that route is the only
-      // defensible answer — no wildcard compilation of another route may
-      // shadow it. This is what keeps a literal colon in a path (parsed as
-      // :param elsewhere) from misquoting sibling resources.
-      const exactLiteral = (route: CompiledRoute): boolean =>
+      // A plain route whose text is the request path wins over patterns that also
+      // match it. Routes with a wildcard or parameter keep registration order, so a
+      // request can't pick one by sending its pattern text (e.g. "/reports/*").
+      const isExact = (route: CompiledRoute): boolean =>
         route.literalPath.toLowerCase() === candidate.toLowerCase();
-      const regexMatch = (route: CompiledRoute): boolean => route.regex.test(candidate);
-      // Verb-exactness dominates path shape across BOTH passes: the HEAD→GET
-      // fallback is a fallback of last resort, so an explicit HEAD wildcard
-      // must win over a GET route even when the GET route is an exact literal.
-      let matchingRoute =
-        this.compiledRoutes.find(route => exactLiteral(route) && matchesVerb(route.verb)) ??
-        this.compiledRoutes.find(route => regexMatch(route) && matchesVerb(route.verb));
+      const isPlain = (route: CompiledRoute): boolean => !/\*|\[[^\]]+\]|\/:/.test(route.pattern);
+      const findRoute = (verbMatches: (verb: string) => boolean): CompiledRoute | undefined => {
+        const routes = this.compiledRoutes.filter(route => verbMatches(route.verb));
+        const matching = routes.filter(route => route.regex.test(candidate));
+        return (
+          matching.find(route => isPlain(route) && isExact(route)) ??
+          matching[0] ??
+          routes.find(isExact)
+        );
+      };
+      // An explicit HEAD route, even a wildcard, wins over the GET fallback.
+      let matchingRoute = findRoute(matchesVerb);
       if (!matchingRoute && upperMethod === "HEAD") {
-        matchingRoute =
-          this.compiledRoutes.find(route => exactLiteral(route) && route.verb === "GET") ??
-          this.compiledRoutes.find(route => regexMatch(route) && route.verb === "GET");
+        matchingRoute = findRoute(verb => verb === "GET");
       }
       if (!matchingRoute) return undefined;
       return {

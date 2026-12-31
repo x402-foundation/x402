@@ -243,6 +243,20 @@ describe("exact-match and literal-collision precedence", () => {
     expect(match("/api/Premium", "GET")).toBe(premium);
   });
 
+  it("doesn't let a request pick a pattern route by sending its pattern text", () => {
+    const first = { accepts: [] as never[], description: "first route" };
+    const second = { accepts: [] as never[], description: "second route" };
+
+    for (const [firstPath, secondPath] of [
+      ["/reports/:id", "/reports/*"],
+      ["/reports/*", "/reports/:id"],
+      ["/reports/*", "/reports/[id]"],
+    ]) {
+      const match = probe({ [`GET ${firstPath}`]: first, [`GET ${secondPath}`]: second });
+      expect(match(secondPath, "GET")).toBe(first);
+    }
+  });
+
   it("does not match paths nobody registered", () => {
     const match = probe({
       "POST /v1/m/openai~gpt-4.1:batch": { accepts: [] as never[], description: "batch" },
