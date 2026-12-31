@@ -1,0 +1,58 @@
+{
+  "version": "network-map/v2",
+  "supersedes_sha256": "0e037db4f997cf610075fdaa821f3f1e357749cf287474ce39976917872c35db",
+  "scope": "Offline comparison policy. Alias targets copied from the pinned v1 map, not freshly observed. No historical counts are reproduced or revised.",
+  "map": {
+    "base": {
+      "caip2": "eip155:8453",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "solana": {
+      "caip2": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "payTo": "solana-base58-32",
+      "asset": "solana-base58-32"
+    },
+    "polygon": {
+      "caip2": "eip155:137",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "arbitrum": {
+      "caip2": "eip155:42161",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "avalanche": {
+      "caip2": "eip155:43114",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "sei": {
+      "caip2": "eip155:1329",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "xlayer": {
+      "caip2": "eip155:196",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "solana-mainnet": {
+      "caip2": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "payTo": "solana-base58-32",
+      "asset": "solana-base58-32"
+    },
+    "base-sepolia": {
+      "caip2": "eip155:84532",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    },
+    "arc": {
+      "caip2": "eip155:5042",
+      "payTo": "evm-hex20",
+      "asset": "evm-hex20"
+    }
+  },
+  "unmapped_rule": "Compare the network, payTo and asset as exact strings. Address syntax remains unmeasured; equality is not address validity."
+}

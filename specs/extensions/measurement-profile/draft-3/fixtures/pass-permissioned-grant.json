@@ -1,0 +1,76 @@
+{
+  "summary": "Synthetic draft-3 conformance case: pass-permissioned-grant (romeoreynolds #4/#5 valid permissioned record with grant pin)",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-3/pass-permissioned-grant.json",
+    "sha256": "1c029d908f085f5ea16c6969483f12f8b931519cab4bb9b64477282304fa337b"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-3",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "permissioned",
+      "unit": "payment",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-3/permissioned-intents.json",
+        "sha256": "7fee4eb6b34ae28f35ef6ab8fe653bf3e0428ae94d71fef08a8c6c61689fcd69",
+        "size": 3
+      },
+      "as_of": "2026-12-07T00:00:00Z",
+      "terms_source": "header",
+      "permission": {
+        "granted_by": "did:web:seller.example",
+        "scope": "staging-settlement-retry-2026-12",
+        "as_of": "2026-12-06T12:00:00Z",
+        "sha256": "f8b7faf3db18ccbabed737b4cfa531df9886cc334145c3f110d2313c052ea0ca"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      },
+      {
+        "id": "x402.client-intent-nonce",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      },
+      {
+        "id": "x402.seller-retry-idempotency",
+        "level": "permissioned",
+        "checked": 3,
+        "failed": 1
+      },
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned",
+        "reason": "not_defined"
+      }
+    ],
+    "signature": "ed25519:wq4xrTeG7KfrDr2EJdB4sb78zHY+/0DvnHN0ns9r3aQk520GD/mvcelY6FKqtfzZNJjZyer8b+U0floJOfBQCQ=="
+  },
+  "expect": {
+    "verdict": "valid"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "summary": "Edit: x402.replay-protection is moved from not_measured to a reported result, at probe level unpaid_request.",
+  "credit": "romeoreynolds, case 2: https://github.com/x402-foundation/x402/issues/4127#issuecomment-7055352302",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/2026-12-01.json",
+    "sha256": "17c1862ddc35d9f7ab46bb4223006ecf5d227f474a640b15096f889cce28151f"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-1",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/populations/2026-12-01.json",
+        "sha256": "dacf3eac782c9b6075d7c24624506c7c8d4176fbcd4ea5873adf5e68c1fc1f85",
+        "size": 3
+      },
+      "as_of": "2026-12-01T00:00:00Z",
+      "terms_source": "payment_required"
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      },
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:rCx3GVgDGHxTxxVmNrfP+3WHCZCGO3s+/yhyWWcxrTEvI6tpABE87kGnOimfwGKMF6vqnKEvvkiaJF9mLWOcAA=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "result_above_probe_level"
+  }
+}

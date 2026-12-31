@@ -1,0 +1,8 @@
+{
+  "id": "x402-http-envelope/draft-2",
+  "request_method": "GET",
+  "timeout_ms": 15000,
+  "redirects": "manual",
+  "retries": 0,
+  "payment_expected": true
+}

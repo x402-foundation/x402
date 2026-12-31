@@ -1,0 +1,25 @@
+{
+  "schema": "x402-carrier-case-counterexample/1",
+  "constructed": true,
+  "real_network_requests": 0,
+  "payments": 0,
+  "a": "7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "b": "7aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "a_hex": "5b7eb425f863f4f57ee2d212e296903291ef24802802e6060488b2f286bca1af",
+  "b_hex": "61a4a4a3a7c075b034cb9544d1ac39767a3daf370e680b6fac9012f286bca1af",
+  "decoded_bytes_each": 32,
+  "ascii_lower_equal": true,
+  "bytes_equal": false,
+  "draft_1": {
+    "terms_agree": "offer",
+    "carriers_disjoint": false,
+    "challenge_correctness": "pass"
+  },
+  "draft_2": {
+    "terms_agree": "differ",
+    "carrier_mismatch": "disjoint",
+    "carriers_disjoint": true,
+    "challenge_correctness": "not_measured",
+    "challenge_reason": "carriers_disjoint"
+  }
+}

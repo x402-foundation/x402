@@ -1,0 +1,50 @@
+{
+  "summary": "Valid. At probe level unpaid_request the record reports the passive check x402.payto-nonzero and lists the three permissioned checks under not_measured. Every other fixture is this record with one edit.",
+  "credit": "romeoreynolds, the record that should pass: https://github.com/x402-foundation/x402/issues/4127#issuecomment-7055352302",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/2026-12-01.json",
+    "sha256": "e4c5f5b7ca7d7794c5273b93ae66a7891c0d2128fe65edcda2c3d798a522349e"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-1",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/populations/2026-12-01.json",
+        "sha256": "dacf3eac782c9b6075d7c24624506c7c8d4176fbcd4ea5873adf5e68c1fc1f85",
+        "size": 3
+      },
+      "as_of": "2026-12-01T00:00:00Z",
+      "terms_source": "payment_required"
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:+mD0eA9VDcEwbIE4Vv5maAPMHvjDGn1rvYZ/PgXeXKlE/oBrIh+a/0euHDp6i6aygmzsubkf2nb4+VXlBYkuDQ=="
+  },
+  "expect": {
+    "verdict": "valid"
+  }
+}

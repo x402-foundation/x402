@@ -1,0 +1,76 @@
+{
+  "summary": "Synthetic draft-3 conformance case: permission-grant-unpinned (romeoreynolds #4: permission grant object without sha256 fails pin requirement)",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/draft-3/permission-grant-unpinned.json",
+    "sha256": "20bd10b423d5f610c12f96a1cd11bb4413b535aba27cf937dc7cb34fbc2381d1"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-3",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "permissioned",
+      "unit": "payment",
+      "population": {
+        "uri": "https://publisher.example/fixtures/draft-3/permissioned-intents.json",
+        "sha256": "7fee4eb6b34ae28f35ef6ab8fe653bf3e0428ae94d71fef08a8c6c61689fcd69",
+        "size": 3
+      },
+      "as_of": "2026-12-07T00:00:00Z",
+      "terms_source": "header",
+      "permission": {
+        "granted_by": "did:web:seller.example",
+        "scope": "staging-settlement-retry-2026-12",
+        "as_of": "2026-12-06T12:00:00Z"
+      }
+    },
+    "checks": [
+      {
+        "id": "x402.payto-nonzero",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      },
+      {
+        "id": "x402.client-intent-nonce",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      },
+      {
+        "id": "x402.seller-retry-idempotency",
+        "level": "permissioned",
+        "checked": 3,
+        "failed": 1
+      },
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.availability",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "reason": "out_of_scope"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned",
+        "reason": "not_defined"
+      }
+    ],
+    "signature": "ed25519:JB40izmBYwpiAYKmr2zX1VjZa3NT206CqWWs3FL6mw99+61WoyH6MOBcIF2t/sJjcanUjVCjYfb0uwGdpySxDA=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "not_pinned"
+  }
+}

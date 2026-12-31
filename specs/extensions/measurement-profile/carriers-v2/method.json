@@ -1,0 +1,12 @@
+{
+  "id": "x402-http-carriers/draft-2",
+  "request_method": "GET",
+  "timeout_ms": 15000,
+  "redirects": "manual",
+  "retries": 0,
+  "payment_expected": true,
+  "network_map": {
+    "uri": "https://publisher.example/fixtures/carriers-v2/network-map.json",
+    "sha256": "15a77e8db4ea95e87cde48ce3e5425542596824bcbe47d3f76736d22ba261f8f"
+  }
+}

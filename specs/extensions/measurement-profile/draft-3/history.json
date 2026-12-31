@@ -1,0 +1,101 @@
+{
+  "prior_fixture_count": 19,
+  "prior_files_unchanged": true,
+  "files": [
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/digest-not-canonical.json",
+      "bytes": 1764,
+      "sha256": "92e05d1b42e44fc45e452272b388d7eac1f2744914b49618488f4e70490fb5b4"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-not-in-set.json",
+      "bytes": 1555,
+      "sha256": "aa5442a733c8ca8c90409581b6b839a106efd20f0c9afa8a5ec6b1827f234fbb"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-not-named.json",
+      "bytes": 1555,
+      "sha256": "2df888fbf478690bcdca7267716ce476f751ca90337a382dc7ab669ff2e3c641"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/key-set.json",
+      "bytes": 353,
+      "sha256": "03ebf74e43187570d4e4391d13883c6f56e0a460a6fb527ceebe1beb809ff2b9"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/mislabelled-check.json",
+      "bytes": 1575,
+      "sha256": "bd398d2ea04b6e9c8ef14b19b94751e35bc33d0832227c36a978faf03b9cd4e6"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/overclaiming-record.json",
+      "bytes": 1650,
+      "sha256": "16aa2d14d8bb6a8beb5095c60d20f48844504f458ba2a3f7204d9d7e78cfba73"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/pass-not-measured.json",
+      "bytes": 1678,
+      "sha256": "03c3f1c0ee22501f7bdfe915ec5ac1d35d252ef52ae99a91c5b640b1a2db31bd"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/population-not-pinned.json",
+      "bytes": 1488,
+      "sha256": "5ec82db416669bf5797942ff7a7fee51e2c44493a3dc97c7cd201adeef4289bc"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/population-undated.json",
+      "bytes": 1509,
+      "sha256": "d495925068366a0b5c86b264f2bfeb4ea678740d3cbba6a800ebccd56ca6fe38"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/undefined-check.json",
+      "bytes": 1620,
+      "sha256": "c96b8989008a1bc8cfe4c5ca10c4ff5694adbd1b38d5c24eec8db48fac8bba23"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/fixtures/wrong-key-named.json",
+      "bytes": 1645,
+      "sha256": "b29e49029985f60af97d53185859b5fd97c8089365c31a3f22880521f15905b6"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/listing-cannot-observe-http.json",
+      "bytes": 1972,
+      "sha256": "4ab246656175ebea43e67268da2d898a4097c6884217c0cf6454166c96fa128d"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/method-missing.json",
+      "bytes": 1765,
+      "sha256": "e6f6cc89a358322106e69a2b23ad66e2699e15c8b6e36745627e2f9cb54083c7"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/observations-unpinned.json",
+      "bytes": 1867,
+      "sha256": "686f9c57bebbdc43a3aeae043126651a993a27632fe05c1d7a35a12de8e88888"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/pass-http-partial.json",
+      "bytes": 1915,
+      "sha256": "eb46a1865b21a635e8024054fe643abc375c838b36e785cac8c696cc0f458c79"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/undefined-check.json",
+      "bytes": 1947,
+      "sha256": "262515318be77b8f0f238e5eac72597ba9135a38e509f63e78d91164b1f8ad96"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/unpaid-cannot-report-replay.json",
+      "bytes": 2022,
+      "sha256": "b1ef3c0dfb6aacac099f549e483e24850e282ec0b4d69d851e8ee47d0f164126"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/unspecified-response-location.json",
+      "bytes": 1979,
+      "sha256": "1d3b18594ac0efca69a6503833b2022548d1dd3bea80bc1a3d7660f2249cdd3b"
+    },
+    {
+      "path": "specs/extensions/measurement-profile/draft-2/fixtures/wrong-unit.json",
+      "bytes": 1936,
+      "sha256": "957c4a251fdc21a661145798b7c7f810f3f69e9907f976a5657e93770ecdfa64"
+    }
+  ]
+}

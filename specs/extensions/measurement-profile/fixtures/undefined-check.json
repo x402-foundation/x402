@@ -1,0 +1,51 @@
+{
+  "summary": "Edit: the reported check is x402.challenge-correctness, which this profile does not define, so nothing says what counts as failed.",
+  "credit": "meloliva14: https://github.com/x402-foundation/x402/issues/4127#issuecomment-6937683810",
+  "signed_with": "did:web:publisher.example#test-key-1",
+  "pointer": {
+    "uri": "https://publisher.example/records/2026-12-01.json",
+    "sha256": "74678d923924092dc00d99bb92c9727e3b85752d1aad7e3c83282f42f45420d4"
+  },
+  "record": {
+    "profile": "x402-measurement-profile/draft-1",
+    "kid": "did:web:publisher.example#test-key-1",
+    "definition": {
+      "probe_level": "unpaid_request",
+      "unit": "resource",
+      "population": {
+        "uri": "https://publisher.example/populations/2026-12-01.json",
+        "sha256": "dacf3eac782c9b6075d7c24624506c7c8d4176fbcd4ea5873adf5e68c1fc1f85",
+        "size": 3
+      },
+      "as_of": "2026-12-01T00:00:00Z",
+      "terms_source": "payment_required"
+    },
+    "checks": [
+      {
+        "id": "x402.challenge-correctness",
+        "level": "passive",
+        "checked": 3,
+        "failed": 0
+      }
+    ],
+    "not_measured": [
+      {
+        "id": "x402.replay-protection",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.settle-idempotency",
+        "level": "permissioned"
+      },
+      {
+        "id": "x402.payto-key-storage",
+        "level": "permissioned"
+      }
+    ],
+    "signature": "ed25519:F7BSFNc84T83BSRV845zHfUZAumjmfILh6VsA4Z79srRO09X1e7WE3NcNYLGu531dq7f2koNWoehpGjznyTmAw=="
+  },
+  "expect": {
+    "verdict": "invalid",
+    "reason": "definition_missing"
+  }
+}
