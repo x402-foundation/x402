@@ -5,6 +5,7 @@ export type Transport = 'http' | 'mcp';
 export type PaymentScheme = 'exact' | 'upto' | 'batch-settlement' | 'auth-capture';
 export type AssetTransferMethod =
   | 'eip3009'
+  | 'tip3009'
   | 'permit2'
   | 'sequence'
   | 'ticketSequence'

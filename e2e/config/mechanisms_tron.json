@@ -1,0 +1,87 @@
+{
+  "env": {
+    "SERVER_TRON_ADDRESS": {
+      "required": true,
+      "roles": [
+        "server"
+      ]
+    },
+    "CLIENT_TRON_PRIVATE_KEY": {
+      "required": true,
+      "roles": [
+        "client"
+      ]
+    },
+    "FACILITATOR_TRON_PRIVATE_KEY": {
+      "required": true,
+      "roles": [
+        "facilitator"
+      ]
+    },
+    "TRON_TIP3009_ASSET": {
+      "required": false,
+      "roles": [
+        "server",
+        "client",
+        "facilitator"
+      ]
+    },
+    "TRON_TIP3009_NAME": {
+      "required": false,
+      "roles": [
+        "server"
+      ]
+    },
+    "TRON_TIP3009_VERSION": {
+      "required": false,
+      "roles": [
+        "server"
+      ]
+    }
+  },
+  "testnet": {
+    "name": "TRON Nile",
+    "caip2": "tron:3448148188",
+    "rpcUrlDefault": "https://nile.trongrid.io"
+  },
+  "mainnet": {
+    "name": "TRON",
+    "caip2": "tron:728126428",
+    "rpcUrlDefault": "https://api.trongrid.io"
+  },
+  "routes": {
+    "/exact/tron/permit2": {
+      "scheme": "exact",
+      "assetTransferMethod": "permit2",
+      "sdks": [
+        "typescript"
+      ],
+      "maxTimeoutSeconds": 240,
+      "price": {
+        "usd": "$0.000001",
+        "declareAssetTransferMethod": true
+      }
+    },
+    "/exact/tron/tip3009": {
+      "scheme": "exact",
+      "assetTransferMethod": "tip3009",
+      "sdks": [
+        "typescript"
+      ],
+      "maxTimeoutSeconds": 240,
+      "requiresEnv": "TRON_TIP3009_ASSET",
+      "price": {
+        "amount": "1",
+        "assetEnv": "TRON_TIP3009_ASSET",
+        "extraEnv": {
+          "name": {
+            "env": "TRON_TIP3009_NAME"
+          },
+          "version": {
+            "env": "TRON_TIP3009_VERSION"
+          }
+        }
+      }
+    }
+  }
+}

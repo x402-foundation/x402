@@ -1,3 +1,6 @@
+import { TronWeb } from "tronweb";
+import { MemoryDeliveryStore, TRON_NILE } from "@x402/tron";
+import { ExactTronScheme } from "@x402/tron/exact/server";
 /**
  * All Networks Server Example
  *
@@ -36,6 +39,8 @@ import type { Network, Price } from "@x402/core/types";
 config();
 
 // Configuration - optional per network
+const tronAddress = process.env.TRON_ADDRESS;
+const tronNetwork = (process.env.TRON_NETWORK || TRON_NILE) as Network;
 const avmAddress = process.env.AVM_ADDRESS as string | undefined;
 const cardanoAddress = process.env.CARDANO_ADDRESS as string | undefined;
 const aptosAddress = process.env.APTOS_ADDRESS as string | undefined;
@@ -58,6 +63,7 @@ const xrplAddress = process.env.XRPL_ADDRESS as string | undefined;
 
 // Validate at least one address is provided
 if (
+  !tronAddress &&
   !avmAddress &&
   !cardanoAddress &&
   !aptosAddress &&
@@ -74,7 +80,7 @@ if (
   !xrplAddress
 ) {
   console.error(
-    "❌ At least one of AVM_ADDRESS, APTOS_ADDRESS, CARDANO_ADDRESS, CASPER_ADDRESS, CANTON_ADDRESS + CANTON_INSTRUMENT_ADMIN + CANTON_SYNCHRONIZER_ID, CCD_ADDRESS, EVM_ADDRESS, KEETA_ADDRESS, NEAR_ADDRESS, SVM_ADDRESS, STELLAR_ADDRESS, HEDERA_ACCOUNT_ID, TVM_ADDRESS, or XRPL_ADDRESS is required",
+    "❌ At least one of TRON_ADDRESS, AVM_ADDRESS, APTOS_ADDRESS, CARDANO_ADDRESS, CASPER_ADDRESS, CANTON_ADDRESS + CANTON_INSTRUMENT_ADMIN + CANTON_SYNCHRONIZER_ID, CCD_ADDRESS, EVM_ADDRESS, KEETA_ADDRESS, NEAR_ADDRESS, SVM_ADDRESS, STELLAR_ADDRESS, HEDERA_ACCOUNT_ID, TVM_ADDRESS, or XRPL_ADDRESS is required",
   );
   process.exit(1);
 }
@@ -220,6 +226,9 @@ if (keetaAddress) {
     payTo: keetaAddress,
   });
 }
+if (tronAddress) {
+  accepts.push({ scheme: "exact", price: "$0.000001", network: tronNetwork, payTo: tronAddress });
+}
 if (nearAddress) {
   accepts.push({
     scheme: "exact",
@@ -265,7 +274,10 @@ if (xrplAddress) {
 }
 
 // Create facilitator client
-const facilitatorClient = new HTTPFacilitatorClient({ url: facilitatorUrl });
+const facilitatorClient = new HTTPFacilitatorClient({
+  url: facilitatorUrl,
+  ...(tronAddress ? { timeoutMs: 180000 } : {}),
+});
 
 // Create x402 resource server and register schemes dynamically
 const server = new x402ResourceServer(facilitatorClient);
@@ -312,6 +324,21 @@ if (xrplAddress) {
   server.register(XRPL_NETWORK, new ExactXrplScheme());
 }
 
+if (tronAddress) {
+  const node = new TronWeb({ fullHost: process.env.TRON_RPC_URL! });
+  server.register(
+    "tron:*",
+    new ExactTronScheme({
+      deliveryStore: new MemoryDeliveryStore(), // DEVELOPMENT ONLY; production requires shared durable storage.
+      resourceProcessingSeconds: 20,
+      clockSkewSeconds: 10,
+      getChainTime: async () => {
+        const block = await node.trx.getCurrentBlock();
+        return { timestamp: block.block_header.raw_data.timestamp / 1000, observedAt: Date.now() };
+      },
+    }),
+  );
+}
 // Create Express app
 const app = express();
 

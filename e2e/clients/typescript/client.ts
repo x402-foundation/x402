@@ -1,3 +1,6 @@
+import { TronWeb } from "tronweb";
+import { createClientTronSigner } from "@x402/tron";
+import { ExactTronScheme } from "@x402/tron/exact/client";
 import { createPublicClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base, baseSepolia } from "viem/chains";
@@ -388,6 +391,11 @@ export async function createE2EClient(options: E2EClientOptions = {}): Promise<E
   }
   if (tvmScheme) {
     schemes.push({ network: networkCaip2Pattern("tvm"), client: tvmScheme });
+  }
+  if (wants("tron") && process.env.CLIENT_TRON_PRIVATE_KEY) {
+    const network = resolveNetworkCaip2("tron");
+    const wallet = new TronWeb({ fullHost: process.env.TRON_RPC_URL!, privateKey: process.env.CLIENT_TRON_PRIVATE_KEY });
+    schemes.push({ network: networkCaip2Pattern("tron"), client: new ExactTronScheme(createClientTronSigner(wallet, network)) });
   }
   if (wants("near") && process.env.CLIENT_NEAR_ACCOUNT_ID && process.env.CLIENT_NEAR_PRIVATE_KEY) {
     const nearNetwork = resolveNetworkCaip2("near") as `${string}:${string}`;

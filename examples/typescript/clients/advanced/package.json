@@ -39,7 +39,9 @@
     "dotenv": "^16.4.7",
     "viem": "^2.48.11",
     "@solana/kit": "^8.5.0",
-    "xrpl": "^4.6.0"
+    "xrpl": "^4.6.0",
+    "@x402/tron": "workspace:*",
+    "tronweb": "^6.5.2"
   },
   "devDependencies": {
     "@eslint/js": "^9.24.0",
