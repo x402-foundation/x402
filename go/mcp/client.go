@@ -448,6 +448,7 @@ func buildMCPToolCallResultFromSDK(result *mcp.CallToolResult, paymentMade bool)
 		IsError:         result.IsError,
 		PaymentResponse: paymentResponse,
 		PaymentMade:     paymentMade,
+		RawResult:       result,
 	}
 	if sc, ok := result.StructuredContent.(map[string]interface{}); ok {
 		built.StructuredContent = sc
