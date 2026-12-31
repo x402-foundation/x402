@@ -49,6 +49,16 @@ class TestConstructorValidation:
         with pytest.raises(ValueError, match="Invalid builder code"):
             BuilderCodeFacilitatorExtension(service_code="Bad-Code")
 
+    @pytest.mark.parametrize("field", ["builder_code", "service_code"])
+    def test_rejects_trailing_newline(self, field: str) -> None:
+        with pytest.raises(ValueError, match="Invalid builder code"):
+            BuilderCodeFacilitatorExtension(**{field: f"{WALLET}\n"})
+
+    def test_drops_echoed_codes_with_trailing_newline(self) -> None:
+        payload = _payload({BUILDER_CODE: {"info": {"a": f"{APP}\n", "s": [f"{SERVICE}\n"]}}})
+        parsed = _parse(BuilderCodeFacilitatorExtension(builder_code=WALLET), payload)
+        assert parsed == BuilderCodeSuffixData(w=WALLET)
+
     def test_default_key(self) -> None:
         assert BuilderCodeFacilitatorExtension().key == BUILDER_CODE
 

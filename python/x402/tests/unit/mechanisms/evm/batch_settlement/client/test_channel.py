@@ -214,6 +214,33 @@ class TestUpdateChannelFromSettle:
 
         assert storage.get(channel_id.lower()) is None
 
+    def test_rejects_charged_amount_with_trailing_newline(self):
+        storage = InMemoryClientChannelStorage()
+        channel_id = "0xabc1230000000000000000000000000000000000000000000000000000000001"
+
+        with pytest.raises(ValueError, match="invalid chargedAmount"):
+            update_channel_from_settle(
+                storage,
+                {
+                    "server": {"charged_amount": "1000\n"},
+                    "local": {"channel_id": channel_id, "request_amount": "1000"},
+                },
+            )
+
+    def test_skips_write_when_charged_cumulative_amount_has_trailing_newline(self):
+        storage = InMemoryClientChannelStorage()
+        channel_id = "0xabc1230000000000000000000000000000000000000000000000000000000001"
+
+        update_channel_from_settle(
+            storage,
+            {
+                "server": {"charged_amount": "1000", "charged_cumulative_amount": "1000\n"},
+                "local": {"channel_id": channel_id, "request_amount": "1000"},
+            },
+        )
+
+        assert storage.get(channel_id) is None
+
     def test_rejects_charged_amount_greater_than_requirements_amount(self):
         storage = InMemoryClientChannelStorage()
         channel_id = "0xabc1230000000000000000000000000000000000000000000000000000000005"

@@ -63,6 +63,9 @@ class TestIsValidRouteTemplate:
         assert _is_valid_route_template("/users/ bad") is False
         assert _is_valid_route_template("/path with spaces") is False
 
+    def test_returns_false_for_trailing_newline(self) -> None:
+        assert _is_valid_route_template("/users/:userId\n") is False
+
     def test_dotdot_segment_prefix_is_rejected(self) -> None:
         assert _is_valid_route_template("/users/..hidden") is False
 

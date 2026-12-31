@@ -16,7 +16,7 @@ _BASE64_RE = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
 
 def parse_siwx_header(header: str) -> SIWxPayload:
     """Parse SIGN-IN-WITH-X header into structured payload."""
-    if not _BASE64_RE.match(header):
+    if not _BASE64_RE.fullmatch(header):
         raise ValueError("Invalid SIWX header: not valid base64")
 
     json_str = safe_base64_decode(header)

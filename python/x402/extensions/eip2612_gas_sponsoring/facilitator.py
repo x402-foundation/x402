@@ -44,14 +44,14 @@ def extract_eip2612_gas_sponsoring_info(
 def validate_eip2612_gas_sponsoring_info(info: Eip2612GasSponsoringInfo) -> bool:
     """Validate info fields against the JSON Schema patterns."""
     return (
-        bool(_HEX_ADDRESS.match(info.from_address))
-        and bool(_HEX_ADDRESS.match(info.asset))
-        and bool(_HEX_ADDRESS.match(info.spender))
-        and bool(_DECIMAL_STRING.match(info.amount))
-        and bool(_DECIMAL_STRING.match(info.nonce))
-        and bool(_DECIMAL_STRING.match(info.deadline))
-        and bool(_HEX_STRING.match(info.signature))
-        and bool(_VERSION_STRING.match(info.version))
+        bool(_HEX_ADDRESS.fullmatch(info.from_address))
+        and bool(_HEX_ADDRESS.fullmatch(info.asset))
+        and bool(_HEX_ADDRESS.fullmatch(info.spender))
+        and bool(_DECIMAL_STRING.fullmatch(info.amount))
+        and bool(_DECIMAL_STRING.fullmatch(info.nonce))
+        and bool(_DECIMAL_STRING.fullmatch(info.deadline))
+        and bool(_HEX_STRING.fullmatch(info.signature))
+        and bool(_VERSION_STRING.fullmatch(info.version))
     )
 
 

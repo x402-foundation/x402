@@ -1,0 +1,1 @@
+Builder codes, payment identifiers, Bazaar route templates, gas sponsoring info, SVM addresses, SIWX headers and EVM chain IDs, batch-settlement client amounts, and percent or dollar settlement overrides with a trailing newline are now rejected, matching the TypeScript SDK. Previously the Python validators accepted them because `$` also matches before a final newline.

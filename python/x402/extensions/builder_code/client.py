@@ -44,7 +44,7 @@ class BuilderCodeClientExtension:
                 f"{MAX_CLIENT_SERVICE_CODES}."
             )
         for code in codes:
-            if not BUILDER_CODE_PATTERN.match(code):
+            if not BUILDER_CODE_PATTERN.fullmatch(code):
                 raise ValueError(
                     f'Invalid builder code: "{code}". '
                     "Must be 1-32 characters, lowercase alphanumeric and underscores only."

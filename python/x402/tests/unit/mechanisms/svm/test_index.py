@@ -66,6 +66,10 @@ class TestValidateSvmAddress:
         assert validate_svm_address("0x1234567890abcdef") is False
         assert validate_svm_address("too-short") is False
 
+    def test_should_reject_trailing_newline(self):
+        """Should reject an otherwise valid address followed by a newline."""
+        assert validate_svm_address(f"{USDC_MAINNET_ADDRESS}\n") is False
+
     def test_should_reject_addresses_with_invalid_characters(self):
         """Should reject addresses with invalid base58 characters (0, O, I, l)."""
         # 'O' not allowed in base58

@@ -125,7 +125,7 @@ def validate_svm_address(address: str) -> bool:
     Returns:
         True if address is valid, False otherwise.
     """
-    return bool(re.match(SVM_ADDRESS_REGEX, address))
+    return bool(re.fullmatch(SVM_ADDRESS_REGEX, address))
 
 
 def get_usdc_address(network: str) -> str:

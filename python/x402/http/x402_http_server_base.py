@@ -724,7 +724,7 @@ class x402HTTPServerBase:
         if percent_amount is not None:
             resolved = str(percent_amount)
         else:
-            dollar_match = re.match(r"^\$(\d+(?:\.\d+)?)$", raw_amount)
+            dollar_match = re.fullmatch(r"^\$(\d+(?:\.\d+)?)$", raw_amount)
             if dollar_match:
                 if decimals is None:
                     raise ValueError(
@@ -756,7 +756,7 @@ class x402HTTPServerBase:
         # Only `$…` overrides need asset decimals. Atomic and percent formats must
         # not force a decimals lookup (unknown custom mints would otherwise fail).
         decimals = None
-        if re.match(r"^\$(\d+(?:\.\d+)?)$", raw_amount):
+        if re.fullmatch(r"^\$(\d+(?:\.\d+)?)$", raw_amount):
             scheme = self._server.get_registered_scheme(requirements.network, requirements.scheme)
             if scheme is not None:
                 get_decimals = getattr(scheme, "get_asset_decimals", None)

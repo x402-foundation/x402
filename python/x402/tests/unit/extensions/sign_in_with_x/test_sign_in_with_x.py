@@ -166,6 +166,10 @@ class TestParseEncode:
         with pytest.raises(ValueError, match="not valid base64"):
             parse_siwx_header("not-valid-base64!@#")
 
+    def test_base64_with_trailing_newline(self):
+        with pytest.raises(ValueError, match="not valid base64"):
+            parse_siwx_header(encode_siwx_header(_valid_payload()) + "\n")
+
     def test_invalid_json(self):
         import base64
 
@@ -463,8 +467,9 @@ class TestVerifyStructuredErrors:
         assert "Unsupported chain namespace" in (result.invalid_message or "")
 
     @pytest.mark.asyncio
-    async def test_rejects_malformed_evm_chain_id(self):
-        payload = _valid_payload(chainId="eip155:not-a-number")
+    @pytest.mark.parametrize("chain_id", ["eip155:not-a-number", "eip155:8453\n"])
+    async def test_rejects_malformed_evm_chain_id(self, chain_id: str):
+        payload = _valid_payload(chainId=chain_id)
         result = await verify_siwx_signature(payload)
         assert result.is_valid is False
         assert result.invalid_reason == "invalid_siwx_chain_id"

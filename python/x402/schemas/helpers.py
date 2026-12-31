@@ -425,7 +425,7 @@ def resolve_percent_amount(raw_amount: str, base: int) -> int | None:
     Returns:
         The floored share, or None when ``raw_amount`` is not a percent string.
     """
-    percent_match = re.match(r"^(\d+(?:\.\d{0,2})?)%$", raw_amount)
+    percent_match = re.fullmatch(r"^(\d+(?:\.\d{0,2})?)%$", raw_amount)
     if not percent_match:
         return None
     parts = percent_match.group(1).split(".")

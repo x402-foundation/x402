@@ -33,6 +33,12 @@ class TestDeclareBuilderCodeExtension:
         with pytest.raises(ValueError, match="Invalid builder code"):
             declare_builder_code_extension("")
 
+    def test_rejects_trailing_newline(self) -> None:
+        with pytest.raises(ValueError, match="Invalid builder code"):
+            declare_builder_code_extension("bc_my_service\n")
+        with pytest.raises(ValueError, match="Invalid builder code"):
+            declare_builder_code_extension("bc_my_service", "bc_server_sdk\n")
+
     def test_declares_service_codes(self) -> None:
         declaration = declare_builder_code_extension("bc_my_service", ["bc_server_sdk", "bc_other"])
         assert declaration == {

@@ -168,7 +168,7 @@ def _is_valid_route_template(value: str | None) -> bool:
     """
     if not value:
         return False
-    if not _ROUTE_TEMPLATE_RE.match(value):
+    if not _ROUTE_TEMPLATE_RE.fullmatch(value):
         return False
     # Decode to a fixed point before traversal checks, so that %2e%2e,
     # %252e%252e, and deeper encodings are all caught rather than just the
