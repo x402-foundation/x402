@@ -283,7 +283,10 @@ class ExactSvmSchemeV1:
             ]
             if len(memo_ixs) != 1:
                 return VerifyResponse(is_valid=False, invalid_reason=ERR_MEMO_COUNT, payer=payer)
-            actual_memo = bytes(memo_ixs[0].data).decode("utf-8")
+            try:
+                actual_memo = bytes(memo_ixs[0].data).decode("utf-8")
+            except UnicodeDecodeError:
+                return VerifyResponse(is_valid=False, invalid_reason=ERR_MEMO_MISMATCH, payer=payer)
             if actual_memo != expected_memo:
                 return VerifyResponse(is_valid=False, invalid_reason=ERR_MEMO_MISMATCH, payer=payer)
 
