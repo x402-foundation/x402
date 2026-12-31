@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/big"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	authcapture "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture"
+	"github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture/facilitator"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
 
@@ -480,6 +482,99 @@ func TestLifecycleManager_Capture(t *testing.T) {
 		record, _ = manager.Get(ctx, hash)
 		assert.Equal(t, "1000000", record.CapturableAmount)
 	})
+}
+
+func TestLifecycleManager_CaptureRejectsAnInvalidFeeBeforeSigning(t *testing.T) {
+	const otherReceiver = "0x5555555555555555555555555555555555555555"
+	v1_0 := map[string]interface{}{"authCaptureEscrow": authcapture.AuthCaptureEscrowV1_0Address}
+	openRecipient := map[string]interface{}{"feeRecipient": authcapture.ZeroAddress}
+	bps := func(v uint16) *authcapture.CaptureFee { return &authcapture.CaptureFee{Bps: &v} }
+	flat := func(v int64) *authcapture.CaptureFee { return &authcapture.CaptureFee{Amount: big.NewInt(v)} }
+	both := &authcapture.CaptureFee{Bps: bps(50).Bps, Amount: big.NewInt(5000)}
+
+	// The route allows 0 to 100 bps, so at most 5000 on a capture of 500000.
+	tests := []struct {
+		name   string
+		extra  map[string]interface{}
+		opts   CaptureOptions
+		reason string
+	}{
+		{name: "amount above the captured amount's maximum", opts: CaptureOptions{Fee: flat(5001)}, reason: facilitator.ErrFeeBpsOutOfRange},
+		{name: "negative amount", opts: CaptureOptions{Fee: flat(-1)}, reason: facilitator.ErrFeeBpsOutOfRange},
+		{name: "bps above the maximum on v1.0", extra: v1_0, opts: CaptureOptions{Fee: bps(101)}, reason: facilitator.ErrFeeBpsOutOfRange},
+		{name: "receiver other than the route's", opts: CaptureOptions{FeeReceiver: otherReceiver}, reason: facilitator.ErrFeeReceiver},
+		{name: "malformed receiver", extra: openRecipient, opts: CaptureOptions{FeeReceiver: "nope"}, reason: facilitator.ErrFeeReceiver},
+		{name: "fee without a receiver", extra: openRecipient, opts: CaptureOptions{Fee: flat(1)}, reason: facilitator.ErrZeroFeeReceiver},
+		{name: "bps on v1.1", opts: CaptureOptions{Fee: bps(50)}, reason: ErrInvalidFeeTerms},
+		{name: "amount on v1.0", extra: v1_0, opts: CaptureOptions{Fee: flat(5000)}, reason: ErrInvalidFeeTerms},
+		{name: "both encodings on v1.1", opts: CaptureOptions{Fee: both}, reason: ErrInvalidFeeTerms},
+		{name: "both encodings on v1.0", extra: v1_0, opts: CaptureOptions{Fee: both}, reason: ErrInvalidFeeTerms},
+		{name: "empty fee", opts: CaptureOptions{Fee: &authcapture.CaptureFee{}}, reason: ErrInvalidFeeTerms},
+	}
+	for _, mode := range []struct {
+		name   string
+		scheme func(*mockSigner) *AuthCaptureEvmScheme
+		extra  map[string]interface{}
+	}{
+		{name: "self", scheme: newTestScheme, extra: deferredExtra},
+		{name: "delegated", scheme: func(*mockSigner) *AuthCaptureEvmScheme { return delegatedScheme() }, extra: delegatedDeferredExtra},
+	} {
+		for _, test := range tests {
+			t.Run(mode.name+"/"+test.name, func(t *testing.T) {
+				extra := maps.Clone(mode.extra)
+				maps.Copy(extra, test.extra)
+				signer := &mockSigner{address: testSignerAddress}
+				scheme := mode.scheme(signer)
+				client := &fakeFacilitator{}
+				hash := authorize(t, scheme, extra)
+
+				opts := test.opts
+				opts.Amount = big.NewInt(500000)
+				_, err := scheme.NewLifecycleManager(client).Capture(context.Background(), hash, &opts)
+				require.ErrorContains(t, err, test.reason+": ")
+				assert.Empty(t, signer.lastPrimaryType, "nothing is signed")
+				assert.Empty(t, client.payloads, "nothing is sent")
+				assert.Equal(t, "1000000", storedPayment(t, scheme, hash).CapturableAmount)
+			})
+		}
+	}
+}
+
+func TestLifecycleManager_CaptureAcceptsAFeeWithinTheRouteTerms(t *testing.T) {
+	const receiver = "0x5555555555555555555555555555555555555555"
+	bps := uint16(100)
+	tests := []struct {
+		name  string
+		extra map[string]interface{}
+		opts  CaptureOptions
+		field string
+		want  interface{}
+	}{
+		{
+			name:  "bps on v1.0",
+			extra: map[string]interface{}{"authCaptureEscrow": authcapture.AuthCaptureEscrowV1_0Address},
+			opts:  CaptureOptions{Fee: &authcapture.CaptureFee{Bps: &bps}},
+			field: "feeBps",
+			want:  float64(100),
+		},
+		{
+			name:  "a receiver of the caller's choice on an open route",
+			extra: map[string]interface{}{"feeRecipient": authcapture.ZeroAddress},
+			opts:  CaptureOptions{Fee: &authcapture.CaptureFee{Amount: big.NewInt(10000)}, FeeReceiver: receiver},
+			field: "feeReceiver",
+			want:  receiver,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			extra := maps.Clone(deferredExtra)
+			maps.Copy(extra, test.extra)
+			manager, client, _, hash := newManager(t, extra)
+			_, err := manager.Capture(context.Background(), hash, &test.opts)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, client.sent(t).Payload[test.field])
+		})
+	}
 }
 
 func TestLifecycleManager_Void(t *testing.T) {

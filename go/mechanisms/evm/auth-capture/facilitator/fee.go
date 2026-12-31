@@ -2,9 +2,7 @@ package facilitator
 
 import (
 	"math/big"
-	"strings"
 
-	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	authcapture "github.com/x402-foundation/x402/go/v2/mechanisms/evm/auth-capture"
 )
 
@@ -21,40 +19,4 @@ func parseSubmittedFee(feeBps *uint16, feeAmount string, deployment *authcapture
 	}
 	amount, ok := parseUint(feeAmount)
 	return authcapture.CaptureFee{Amount: amount}, ok && feeBps == nil
-}
-
-// feeWithinBounds applies the escrow's fee range: feeBps in [min, max] on v1.0, and
-// feeAmount in [amount*min/10000, amount*max/10000] on v1.1.
-func feeWithinBounds(fee authcapture.CaptureFee, amount *big.Int, extra authcapture.AuthCaptureExtra) bool {
-	if fee.Bps != nil {
-		return *fee.Bps >= extra.MinFeeBps && *fee.Bps <= extra.MaxFeeBps
-	}
-	lowest := authcapture.FeeAmountFromBps(amount, extra.MinFeeBps)
-	highest := authcapture.FeeAmountFromBps(amount, extra.MaxFeeBps)
-	return fee.Amount.Cmp(lowest) >= 0 && fee.Amount.Cmp(highest) <= 0
-}
-
-// feeAmountOf is the absolute fee the escrow takes from amount for a submitted fee.
-func feeAmountOf(fee authcapture.CaptureFee, amount *big.Int) *big.Int {
-	if fee.Bps != nil {
-		return authcapture.FeeAmountFromBps(amount, *fee.Bps)
-	}
-	return fee.Amount
-}
-
-// validateSubmittedFee returns the invalidReason for a charge or capture fee the escrow would
-// reject or the extra does not allow, or "" when it is valid. A zero extra.feeRecipient lets the
-// submitter name any receiver, which the escrow then requires to be non-zero for a non-zero fee.
-func validateSubmittedFee(extra authcapture.AuthCaptureExtra, amount *big.Int, fee authcapture.CaptureFee, feeReceiver string) string {
-	switch {
-	case !evm.IsValidAddress(feeReceiver):
-		return ErrFeeReceiver
-	case authcapture.IsNonZeroAddress(extra.FeeRecipient) && !strings.EqualFold(feeReceiver, extra.FeeRecipient):
-		return ErrFeeReceiver
-	case !feeWithinBounds(fee, amount, extra):
-		return ErrFeeBpsOutOfRange
-	case !authcapture.IsNonZeroAddress(feeReceiver) && feeAmountOf(fee, amount).Sign() != 0:
-		return ErrZeroFeeReceiver
-	}
-	return ""
 }

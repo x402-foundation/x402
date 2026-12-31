@@ -227,7 +227,7 @@ func (f *AuthCaptureEvmScheme) checkCapturePreconditions(
 	if amount.Sign() <= 0 {
 		return nil, x402.NewVerifyError(ErrInsufficientAuthorization, payer, "amount must be > 0 and <= capturableAmount")
 	}
-	if reason := validateSubmittedFee(lc.extra, amount, fee, p.FeeReceiver); reason != "" {
+	if reason := authcapture.ValidateSubmittedFee(lc.extra, amount, fee, p.FeeReceiver); reason != "" {
 		return nil, x402.NewVerifyError(reason, payer, "submitted fee or feeReceiver does not satisfy extra")
 	}
 

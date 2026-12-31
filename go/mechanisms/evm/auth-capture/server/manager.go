@@ -17,7 +17,8 @@ const lifecycleRequirementsTimeout = 1
 
 // CaptureOptions tunes a manager capture. A nil Amount captures everything capturable. A nil Fee
 // charges the route's minimum fee, and a Fee must use the deployment's encoding (feeBps on v1.0,
-// feeAmount on v1.1). An empty FeeReceiver pays the route's feeRecipient.
+// feeAmount on v1.1) and stay within the route's bounds. An empty FeeReceiver pays the route's
+// feeRecipient, and another receiver is allowed only when that is the zero address.
 type CaptureOptions struct {
 	Amount        *big.Int
 	Fee           *authcapture.CaptureFee
@@ -203,11 +204,19 @@ func (m *LifecycleManager) Capture(ctx context.Context, paymentInfoHash string, 
 	if opts.Fee != nil {
 		fee = *opts.Fee
 	}
+	feeReceiver := firstNonEmpty(opts.FeeReceiver, call.extra.FeeRecipient)
+	isV1_0 := call.deployment.Version == authcapture.AuthCaptureDeploymentV1_0
+	if (fee.Bps != nil) != isV1_0 || (fee.Amount != nil) == isV1_0 {
+		return nil, fmt.Errorf("%s: the fee must be Bps only on v1.0 deployments and Amount only on v1.1", ErrInvalidFeeTerms)
+	}
+	if reason := authcapture.ValidateSubmittedFee(call.extra, amount, fee, feeReceiver); reason != "" {
+		return nil, fmt.Errorf("%s: the route does not allow the capture fee or fee receiver", reason)
+	}
 	fields, err := buildCaptureFields(ctx, signer, call.deployment, call.extra, call.chainID, captureTerms{
 		paymentInfoHash: call.record.PaymentInfoHash,
 		amount:          amount,
 		fee:             fee,
-		feeReceiver:     firstNonEmpty(opts.FeeReceiver, call.extra.FeeRecipient),
+		feeReceiver:     feeReceiver,
 		capturable:      call.capturable,
 		refundable:      call.refundable,
 		voidRemainder:   opts.VoidRemainder,
