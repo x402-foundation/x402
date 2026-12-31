@@ -5,7 +5,7 @@ EVM implementation of the x402 payment protocol using the **Exact** payment sche
 ## Installation
 
 ```bash
-uv add x402[evm]
+uv add 'x402[evm]'
 ```
 
 ## Overview

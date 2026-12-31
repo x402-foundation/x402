@@ -5,7 +5,7 @@ Solana implementation of the x402 payment protocol using the **Exact** payment s
 ## Installation
 
 ```bash
-uv add x402[svm]
+uv add 'x402[svm]'
 ```
 
 ## Overview

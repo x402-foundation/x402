@@ -5,7 +5,7 @@ Server-side middleware for protecting routes with x402 payments.
 ## FastAPI (Async)
 
 ```bash
-uv add x402[fastapi]
+uv add 'x402[fastapi]'
 ```
 
 ### Basic Usage
@@ -71,7 +71,7 @@ async def weather(request: Request):
 ## Flask (Sync)
 
 ```bash
-uv add x402[flask]
+uv add 'x402[flask]'
 ```
 
 ### Basic Usage
