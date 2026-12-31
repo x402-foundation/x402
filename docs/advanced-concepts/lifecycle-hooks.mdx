@@ -617,11 +617,13 @@ Register hooks on the MCP client for payment lifecycle events specific to tool c
 
 Register hooks in the `PaymentWrapperConfig.hooks` object when creating a payment wrapper. Use cases include rate limiting, logging tool executions or sending payment receipts.
 
-* **onBeforeExecution** — Runs before the tool handler. Return `false` when your policy denies the call. May set the settlement amount within its verified ceiling. The context includes `payer` (the payer address reported by the facilitator from the verify response, or from the before-handler settlement for flows that settle before the handler; `undefined` if not reported).
+All three hooks and the tool handler itself receive a `payer` field in their context: the payer address reported by the facilitator from the verify response, or from the before-handler settlement for flows that settle before the handler. It is `undefined` if the facilitator did not report a payer.
+
+* **onBeforeExecution** — Runs before the tool handler. Return `false` when your policy denies the call. May set the settlement amount within its verified ceiling.
 
   An `upfront` payment has already settled at this point, and an `escrow` payment has already locked funds. Apply buyer spend limits on the client before it creates a payment payload.
-* **onAfterExecution** — Runs after the tool handler returns, before settlement. May set the settlement amount within its verified ceiling. The context includes `payer` (same as `onBeforeExecution`).
-* **onAfterSettlement** — Runs after successful payment settlement. The context includes `payer` (same as `onBeforeExecution`).
+* **onAfterExecution** — Runs after the tool handler returns, before settlement. May set the settlement amount within its verified ceiling.
+* **onAfterSettlement** — Runs after successful payment settlement.
 
 <Tabs>
   <Tab title="TypeScript">
