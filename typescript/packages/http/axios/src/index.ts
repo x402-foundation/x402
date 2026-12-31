@@ -1,8 +1,12 @@
 import { x402Client, x402ClientConfig, x402HTTPClient } from "@x402/core/client";
-import { MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError } from "@x402/core/http";
+import {
+  getResponseHeadersOverflowError,
+  MAX_CONTROL_PLANE_RESPONSE_BYTES,
+  ResponseBodyTooLargeError,
+} from "@x402/core/http";
 import { type PaymentRequired } from "@x402/core/types";
 import {
-  type AxiosError,
+  AxiosError,
   type AxiosInstance,
   type AxiosResponse,
   type InternalAxiosRequestConfig,
@@ -247,6 +251,18 @@ export function wrapAxiosWithPayment(
       return response;
     },
     async (error: AxiosError) => {
+      const overflowError = getResponseHeadersOverflowError(error);
+      if (overflowError) {
+        const diagnostic = AxiosError.from(
+          error,
+          error.code,
+          error.config,
+          error.request,
+          error.response,
+        );
+        diagnostic.message = overflowError.message;
+        return Promise.reject(diagnostic);
+      }
       if (!error.response || error.response.status !== 402) {
         return Promise.reject(error);
       }
