@@ -33,7 +33,7 @@ Each entry uses the `asset` field (not `address`) for the on-chain identifier. F
 | Function | Purpose |
 |----------|---------|
 | `getDefaultAsset(network, symbol?)` | Forward lookup for money parsing. Omit `symbol` for the network default (first list entry). Pass a ticker (e.g. `"USDC"`) to resolve suffixed prices like `"$0.10 USDC"`. **Throws** when the network or symbol is unknown. |
-| `findDefaultAsset(asset, network)` | Reverse lookup for spend controls and client-side USD-cap checks. Returns the matching entry or **`undefined`** / **`None`** when the asset is not a known USD-pegged default. |
+| `findDefaultAsset(asset, network)` | Reverse lookup for spend controls and client-side USD-cap checks. Returns the matching entry or **`undefined`** / **`None`** when the asset is not a known default. |
 
 Scheme clients expose the reverse lookup so `@x402/core`'s `x402Client` can enforce spend limits on recognized stablecoins.
 
@@ -41,17 +41,20 @@ Scheme clients expose the reverse lookup so `@x402/core`'s `x402Client` can enfo
 
 The **first** asset in each network's array is what a bare `"$0.10"` resolves to. Additional entries support suffixed prices (`"$0.10 USDT"`) on networks that list more than one USD-pegged token.
 
-### USD-peg invariant
+### Currency and spend caps
 
-All entries in `DEFAULT_ASSETS` are treated as **USD-pegged**. By default the client only allows assets the reverse lookup recognizes, with a `$1` USD spend cap (`maxAmountPerPayment`). Opt into other tokens via `spendControls.allowedAssets` (list or `true`), or pass `spendControls: false` to disable all spend controls.
+Entries are **USD-pegged unless they say otherwise**. An entry may set `currency` to the ISO 4217 code it tracks (e.g. `"JPY"`); omitted means `"USD"`.
 
-Adding non-USD denominations (EUR, JPY, etc.) would require:
+By default the client only allows assets the reverse lookup recognizes. The cap that applies depends on the entry's currency:
 
-- Explicit currency metadata on entries (not just `symbol`)
-- Currency-aware money parsing (`parseMoney`) and spend-control logic
-- Separate caps per currency rather than a single USD ceiling
+- **USD** (the default): `spendControls.maxAmountPerPayment`, `$1` unless set. Unchanged by this field.
+- **Any other currency**: `spendControls.maxAmountPerPaymentByCurrency[code]`, in that currency's units (e.g. `{ JPY: "150" }`). There is **no default cap outside USD**: a non-USD entry whose currency has no configured cap is rejected before signing, so every default asset is always under some cap. `false` leaves that currency uncapped.
 
-Until that exists, only list tokens intended to track USD.
+An atomic `spendControls.allowedAssets[].maxAmountPerPayment` takes priority over both. Opt into non-default tokens via `spendControls.allowedAssets` (list or `true`), or pass `spendControls: false` to disable all spend controls.
+
+Keep a non-USD entry out of index 0, so a bare `"$0.10"` still resolves to a USD asset.
+
+Known limits: the server's `$` settlement override still reads a dollar amount against the asset it settles, and the paywall renders decimals from each network's first entry. Adding a non-USD entry changes neither.
 
 ## SVM network endpoints
 
