@@ -236,6 +236,7 @@ const DEFAULT_CONFIRMATION_TIMEOUT_MS = 180_000;
  * @param client - The client to convert (must have 'address' property)
  * @param options - Optional signer behavior
  * @param options.confirmationTimeoutMs - Receipt-wait bound in milliseconds. Defaults to 180_000.
+ * @throws If the client has no top-level address.
  * @returns FacilitatorEvmSigner with getAddresses() support
  */
 export function toFacilitatorEvmSigner<TReceipt extends FacilitatorEvmReceipt>(
@@ -249,6 +250,12 @@ export function toFacilitatorEvmSigner<TReceipt extends FacilitatorEvmReceipt>(
 ): Omit<FacilitatorEvmSigner, "waitForTransactionReceipt"> & {
   waitForTransactionReceipt(args: FacilitatorEvmReceiptArgs): Promise<TReceipt>;
 } {
+  if (!client.address) {
+    throw new Error(
+      "toFacilitatorEvmSigner requires a top-level address. Pass address: account.address alongside the client methods.",
+    );
+  }
+
   return {
     ...client,
     getAddresses: () => [client.address],
