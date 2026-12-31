@@ -363,7 +363,7 @@ def create_payment_wrapper(
                 content=[
                     block.model_dump(by_alias=True, exclude_none=True) for block in result.content
                 ],
-                is_error=bool(result.isError),
+                is_error=result.isError,
                 meta=result_meta.copy(),
                 structured_content=result.structuredContent,
             )
