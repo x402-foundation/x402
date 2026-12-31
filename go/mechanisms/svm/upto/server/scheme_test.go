@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"strconv"
 	"testing"
 
@@ -383,14 +384,65 @@ func TestValidateFacilitatorSupport(t *testing.T) {
 	}
 }
 
-func TestGetAssetDecimals(t *testing.T) {
-	scheme, _ := newTestScheme(t)
+type settleRecorder struct {
+	amount string
+}
 
-	usdc := svm.DefaultAssets[svm.SolanaDevnetCAIP2][0]
-	assert.Equal(t, usdc.Decimals, scheme.GetAssetDecimals(usdc.Asset, testNetwork))
-	assert.Equal(t, usdc.Decimals, scheme.GetAssetDecimals(usdc.Symbol, testNetwork), "symbols resolve like mint addresses")
-	assert.Equal(t, svm.DefaultDecimals, scheme.GetAssetDecimals(solana.SysVarRentPubkey.String(), testNetwork),
-		"unregistered mints fall back to the stablecoin default rather than guessing")
+func (r *settleRecorder) Verify(context.Context, []byte, []byte) (*x402.VerifyResponse, error) {
+	return &x402.VerifyResponse{IsValid: true}, nil
+}
+
+func (r *settleRecorder) Settle(_ context.Context, _, requirementsBytes []byte) (*x402.SettleResponse, error) {
+	var requirements types.PaymentRequirements
+	if err := json.Unmarshal(requirementsBytes, &requirements); err != nil {
+		return nil, err
+	}
+	r.amount = requirements.Amount
+	return &x402.SettleResponse{Success: true, Network: x402.Network(requirements.Network)}, nil
+}
+
+func (r *settleRecorder) GetSupported(context.Context) (x402.SupportedResponse, error) {
+	return x402.SupportedResponse{Kinds: []types.SupportedKind{{
+		X402Version: x402.ProtocolVersion,
+		Scheme:      svm.SchemeUpto,
+		Network:     svm.SolanaDevnetCAIP2,
+		Extra:       map[string]interface{}{upto.ExtraFeePayer: solana.SysVarClockPubkey.String()},
+	}}}, nil
+}
+
+func TestSettlePaymentConvertsDollarOverride(t *testing.T) {
+	scheme, authorizer := newTestScheme(t)
+	tests := []struct {
+		name       string
+		asset      string
+		wantAmount string
+		wantErr    string
+	}{
+		{name: "default asset", asset: svm.USDCDevnetAddress, wantAmount: "50000"},
+		{name: "unregistered mint", asset: solana.SysVarRentPubkey.String(), wantErr: "asset decimals are unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			facilitator := &settleRecorder{}
+			server := x402.Newx402ResourceServer(x402.WithFacilitatorClient(facilitator))
+			server.Register(svm.SolanaDevnetCAIP2, scheme)
+			require.NoError(t, server.Initialize(context.Background()))
+
+			requirements := newRequirements(authorizer.Address(), "1000000")
+			requirements.Network = svm.SolanaDevnetCAIP2
+			requirements.Asset = tt.asset
+			payload := newPayload(authorizer.Address())
+			payload.Accepted = requirements
+
+			_, err := server.SettlePayment(context.Background(), payload, requirements, &x402.SettlementOverrides{Amount: "$0.05"})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAmount, facilitator.amount)
+		})
+	}
 }
 
 func TestSettleOnCancelRefundsOnlyFailedHandlers(t *testing.T) {
