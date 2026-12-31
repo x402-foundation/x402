@@ -8,12 +8,16 @@ routing through the retry.
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock, Mock, call
+
+import pytest
 
 from x402 import x402ResourceServer, x402ResourceServerSync
 from x402.schemas import (
     PaymentPayload,
     PaymentRequirements,
     ResourceInfo,
+    SettleError,
     SettleResponse,
     SupportedKind,
     SupportedResponse,
@@ -127,6 +131,32 @@ class _StubAsyncFacilitatorClient:
     async def settle(self, payload, requirements) -> SettleResponse:
         self.calls.append((payload, requirements))
         return self._responses.pop(0)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    ("reason", "tx", "retries"),
+    [
+        ("settlement_pending", "0xpending", True),
+        ("settlement_pending", "", False),
+        ("transaction_failed", "0xfailed", False),
+    ],
+)
+def test_thrown_settle_error_retry(use_async, reason, tx, retries):
+    first = SettleError(reason, transaction=tx)
+    second = SettleError("settlement_pending", transaction="0xsecond")
+    client = Mock()
+    client.settle = (AsyncMock if use_async else Mock)(side_effect=[first, second])
+    payload, requirements = _payload(), _requirements()
+
+    with pytest.raises(SettleError) as caught:
+        if use_async:
+            asyncio.run(settle_with_pending_retry_async(client, payload, requirements))
+        else:
+            settle_with_pending_retry(client, payload, requirements)
+
+    assert caught.value is (second if retries else first)
+    assert client.settle.call_args_list == [call(payload, requirements)] * (2 if retries else 1)
 
 
 class TestSettleWithPendingRetrySync:
