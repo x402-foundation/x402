@@ -3,7 +3,7 @@ package facilitator
 // Facilitator error constants for the exact EVM scheme (V1)
 const (
 	// Verify errors
-	ErrUnsupportedScheme               = "invalid_exact_evm_unsupported_scheme"
+	ErrUnsupportedScheme               = "unsupported_scheme"
 	ErrNetworkMismatch                 = "invalid_exact_evm_network_mismatch"
 	ErrInvalidPayload                  = "invalid_exact_evm_payload"
 	ErrMissingSignature                = "invalid_exact_evm_payload_missing_signature"
