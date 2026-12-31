@@ -193,10 +193,7 @@ export function createFacilitatorNearSigner(
   const queueTimeoutMs = config.queueTimeoutMs ?? DEFAULT_QUEUE_TIMEOUT_MS;
   const maxQueuedSettlements = config.maxQueuedSettlements ?? DEFAULT_MAX_QUEUED_SETTLEMENTS;
 
-  // A relayer's access-key nonce advances when its transaction is included, but it is
-  // read here at `final` finality, so a new submission only sees the new nonce once the
-  // previous transaction is final. Submissions on one relayer therefore run one at a
-  // time; otherwise two concurrent settlements would both sign the same nonce.
+  // Relayer nonces are read at finality, so submissions on one relayer run one at a time.
   // A relayer has an entry while a submission is in flight; it holds the waiting ones.
   const relayerQueues = new Map<string, Array<() => void>>();
   const serializeByRelayer = async <T>(relayerId: string, task: () => Promise<T>): Promise<T> => {
@@ -206,8 +203,7 @@ export function createFacilitatorNearSigner(
     } else if (waiting.length >= maxQueuedSettlements) {
       throw new Error("relayer_queue_full");
     } else {
-      // Only the wait is bounded. Cutting off a started submission would let the next one
-      // reuse its nonce while its transaction can still land.
+      // Bound only the wait: cutting off a started submission could reuse its nonce.
       await new Promise<void>((resolve, reject) => {
         const start = () => {
           clearTimeout(timer);

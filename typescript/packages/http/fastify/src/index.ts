@@ -100,9 +100,8 @@ function getHeaderValue(headers: Record<string, string>, headerName: string): st
 }
 
 /**
- * Serializes a settlement failure body for the onSend payload. String bodies are sent as-is
- * unless the media type ends in `/json` or `+json`; other bodies are JSON-encoded, or
- * stringified when `isHtml` is set.
+ * Serializes a settlement failure body for the onSend payload.
+ * Non-JSON string bodies are sent as-is; other bodies are JSON-encoded or stringified.
  *
  * @param body - Settlement failure response body
  * @param contentType - Content-Type sent with the response

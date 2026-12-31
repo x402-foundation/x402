@@ -373,7 +373,7 @@ export function resolveSettlementOverrideAmount(
     } else if (/^\d+$/.test(rawAmount)) {
       resolved = rawAmount;
     } else {
-      // BigInt() would otherwise accept "", "-1", "0x10" and " 100".
+      // Atomic units must be digits; BigInt() also accepts "", "-1", "0x10", and " 100".
       throw new Error(
         `Invalid settlement override amount "${rawAmount}": expected atomic units, a percent, or a $ price.`,
       );

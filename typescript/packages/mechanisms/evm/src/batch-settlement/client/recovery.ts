@@ -50,7 +50,7 @@ export async function processCorrectivePaymentRequired(
     try {
       return computeChannelId(buildChannelConfig(deps, candidate), candidate.network) === channelId;
     } catch {
-      // A malformed alternative shouldn't prevent matching the paid channel.
+      // Skip a malformed alternative so the paid channel can still match.
       return false;
     }
   });
@@ -66,8 +66,7 @@ export async function processCorrectivePaymentRequired(
     voucherState.signature !== undefined;
 
   if (!hasSig) {
-    // Older servers only enriched the first option on the network. A misplaced
-    // snapshot isn't evidence that this channel has no outstanding voucher.
+    // A snapshot on another option does not prove this channel has no voucher.
     if (
       !channelState &&
       channelId &&

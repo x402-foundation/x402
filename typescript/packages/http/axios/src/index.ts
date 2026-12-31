@@ -183,9 +183,8 @@ function isAxiosErrorWithResponse(
 /**
  * Sends a paid request and returns its response even when Axios rejects it.
  *
- * Paid retries keep the caller's `validateStatus`, so HTTP errors such as 400 or 500
- * reject. The response is still needed to fire payment response hooks, so the
- * rejection is returned alongside it and rethrown by the caller afterwards.
+ * Paid retries keep the caller's `validateStatus`, so HTTP errors reject.
+ * The response is still returned so payment response hooks can run first.
  *
  * @param axiosInstance - Axios instance used to send the request
  * @param config - Request configuration carrying the payment headers
@@ -301,10 +300,7 @@ export function wrapAxiosWithPayment(
             return hookResponse; // Hook succeeded
           }
           assertAxiosResponseBodyWithinLimit(hookResponse.data);
-          // The hook's retry returned another 402 whose requirements may
-          // differ from the first offer. Re-parse them so payment is created
-          // from the latest 402, not the superseded one (#3582). The body-size
-          // guard above already applies, so hookResponse.data is bounded.
+          // Re-parse a hook-retry 402 so payment uses the latest requirements.
           try {
             paymentRequired = httpClient.getPaymentRequiredResponse(
               name => axiosHeaderValue(hookResponse.headers, name),

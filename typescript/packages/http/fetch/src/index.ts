@@ -122,13 +122,8 @@ export function wrapFetchWithPayment(
       if (hookResponse.status !== 402) {
         return hookResponse; // Hook succeeded
       }
-      // The hook's retry returned another 402 whose requirements may differ
-      // from the first offer. Re-parse them so payment is created from the
-      // latest 402, not the superseded one (#3582). Read through
-      // readLimitedText so the hook body is subject to the same response-size
-      // bound as every other control-plane read. The read sits outside the
-      // parse handling below so an oversized body still surfaces as
-      // ResponseBodyTooLargeError instead of being wrapped.
+      // Re-parse a hook-retry 402 so payment uses the latest requirements.
+      // Read the body first so an oversized payload still raises ResponseBodyTooLargeError.
       const hookText = await readLimitedText(hookResponse, MAX_CONTROL_PLANE_RESPONSE_BYTES);
       paymentRequired = parsePaymentRequiredResponse(httpClient, hookResponse, hookText);
     }

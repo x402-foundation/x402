@@ -284,9 +284,7 @@ export async function verifyUptoPermit2(
   }
 
   const facilitatorAddress = getAddress(permit2Payload.permit2Authorization.witness.facilitator);
-  // Per spec §Phase 3 Step 10: at verify time simulate with requirements.amount (the worst-case
-  // charge). Settle passes the actual settlement amount (≤ max) via options.simulationAmount,
-  // as §Settle-Time Verification requires.
+  // Verify simulates `requirements.amount`; settle passes the actual charge in `simulationAmount`.
   const simulationAmount = options?.simulationAmount ?? requiredAmount;
   const uptoSettleArgs = buildUptoPermit2SettleArgs(
     permit2Payload,
@@ -482,12 +480,7 @@ export async function settleUptoPermit2(
     };
   }
 
-  // Re-verify the signature before settling. We override `requirements.amount`
-  // with the *authorized maximum* (`permitted.amount`) — NOT the actual
-  // settlement amount — because `verifyUptoPermit2` performs strict equality
-  // (`permitted.amount === requirements.amount`) to confirm the payload matches
-  // what the client signed. The simulation, however, must charge the actual
-  // settlement amount: the payer only needs to cover what is settled.
+  // Re-verify against the signed ceiling; simulation still uses the settlement amount.
   const verifyRequirements: PaymentRequirements = {
     ...requirements,
     amount: permit2Payload.permit2Authorization.permitted.amount,
