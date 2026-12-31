@@ -26,7 +26,8 @@ specs/
 │   ├── upto/
 │   ├── auth-capture/
 │   ├── batch-settlement/
-│   └── clearing/
+│   ├── clearing/
+│   └── work/
 ├── extensions/                # optional functionality beyond core payment mechanics
 ├── transports-v2/             # (transports-v1/ kept alongside)
 │   ├── http.md
@@ -41,7 +42,7 @@ specs/
 
 ### Schemes
 
-Schemes define how funds are transferred from client to server. Each scheme has:
+Schemes define what a client provides as payment and how it is verified and settled. Each scheme has:
 
 1. **Scheme overview** (`scheme_<name>.md`) - Describes the scheme's purpose and behavior
 2. **Chain implementations** (`scheme_<name>_<chain>.md`) - Network-specific implementation details
@@ -52,6 +53,7 @@ Current schemes:
 - `auth-capture` - Holds funds, then captures, voids or refunds
 - `batch-settlement` - Grants access immediately and settles later, in batches
 - `clearing` - Settles offchain via a clearing operator with periodic netted onchain closes
+- `work` - Pays with a provider-issued proof-of-work solution
 
 ### Transports
 

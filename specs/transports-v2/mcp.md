@@ -10,12 +10,33 @@ The MCP transport implements x402 payment flows over the Model Context Protocol.
 2. Server returns a tool result with `isError: true` and `PaymentRequired` data
 3. Client extracts payment requirements and creates a `PaymentPayload`
 4. Client retries the tool call with payment in `_meta["x402/payment"]`
-5. Server verifies payment, executes tool, settles payment
+5. Server processes payment and executes the tool in the order required by the [payment flow](../x402-specification-v2.md#61-asset-transfer-methods-and-payment-flow-models)
 6. Server returns tool result with settlement info in `_meta["x402/payment-response"]`
+
+## Work profile selection
+
+An unpaid tool call MAY carry the [`work` profile hint](../schemes/work/scheme_work.md#optional-profile-selection)
+as an array of strings in `params._meta["x402/work-profiles"]`. The hint
+is separate from the tool arguments, as in these example `params`.
+
+```json
+{
+  "name": "report",
+  "arguments": {},
+  "_meta": {
+    "x402/work-profiles": ["quai/sha256d-v1", "quai/scrypt-v1"]
+  }
+}
+```
+
+If the server honors the hint and filtering leaves no payment option,
+it MUST return a tool result with `isError: true` explaining that no
+profile matched, without a `PaymentRequired` object. If any option remains,
+the usual payment required signaling applies.
 
 ## Payment Required Signaling
 
-When a tool requires payment, servers MUST return a tool result with `isError: true` containing the `PaymentRequired` data.
+When a tool requires payment and an offer is available, servers MUST return a tool result with `isError: true` containing the `PaymentRequired` data.
 
 **Mechanism**: Tool result with `isError: true`, `structuredContent`, and `content` fields  
 **Data Format**: `PaymentRequired` schema

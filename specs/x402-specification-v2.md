@@ -123,8 +123,8 @@ Each `PaymentRequirements` object in the `accepts` array contains:
 | ------------------- | -------- | -------- |---------------------------------------------------------------------------------------------------------------------------|
 | `scheme`            | `string` | Required | Payment scheme identifier (e.g., "exact")                                                                                 |
 | `network`           | `string` | Required | Blockchain network identifier in CAIP-2 format (e.g., "eip155:84532")                                                     |
-| `amount`            | `string` | Required | Required payment amount in atomic token units                                                                             |
-| `asset`             | `string` | Required | Token contract address or ISO 4217 currency code for fiat     |
+| `amount`            | `string` | Required | Required payment amount in atomic units of the asset as defined by the scheme |
+| `asset`             | `string` | Required | Token contract address, ISO 4217 currency code for fiat, or a scheme-defined identifier for a non-monetary unit such as a [work profile](./schemes/work/scheme_work.md#payment-envelope) |
 | `payTo`             | `string` | Required | Recipient wallet address or role constant (e.g., "merchant")                                                              |
 | `maxTimeoutSeconds` | `number` | Required | Maximum time allowed for payment completion                                                                               |
 | `extra`             | `object` | Optional | Additional information. Reserved protocol keys: `assetTransferMethod`, `paymentFlow` (section 6.1); other keys are scheme-specific |
@@ -247,7 +247,7 @@ The `SettleResponse` schema contains the following fields:
 | `errorReason` | `string`  | Optional | Error reason if settlement failed (omitted if successful)             |
 | `errorMessage` | `string`  | Optional | Human-readable explanation of `errorReason`                          |
 | `payer`       | `string`  | Optional | Address of the payer's wallet                                         |
-| `transaction` | `string`  | Required | Blockchain transaction hash (empty string if no transaction was broadcast; MUST be non-empty when `errorReason` is `settlement_pending` — see §9 Error Handling) |
+| `transaction` | `string`  | Required | Blockchain transaction hash if broadcast, otherwise the scheme-defined offchain settlement identifier or an empty string if none. MUST be non-empty when `errorReason` is `settlement_pending` (see §9 Error Handling). |
 | `network`     | `string`  | Required | Blockchain network identifier in CAIP-2 format                        |
 | `amount`      | `string`  | Optional | The actual amount settled in atomic units (omitted if not applicable) |
 | `extensions`  | `object`  | Optional | Protocol extensions data                                              |
