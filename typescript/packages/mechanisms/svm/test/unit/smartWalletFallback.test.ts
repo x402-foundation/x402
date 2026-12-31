@@ -3,6 +3,7 @@ import {
   appendTransactionMessageInstruction,
   createTransactionMessage,
   generateKeyPairSigner,
+  getAddressEncoder,
   getCompiledTransactionMessageEncoder,
   pipe,
   setTransactionMessageFeePayer,
@@ -17,6 +18,7 @@ import {
   SOLANA_DEVNET_CAIP2,
 } from "../../src/constants";
 import { USDC_DEVNET_ADDRESS } from "../../src/defaultAssets";
+import { TOKEN_ACCOUNT_LEN } from "../../src/payment-channels/tokenAccount";
 import { encodeSignedTransaction, placeholderFeePayerSignature } from "./helpers/signedTransaction";
 import * as Errors from "../../src/exact/facilitator/errors";
 
@@ -166,12 +168,13 @@ function buildMockInnerTransfer(
   destination: string,
   authority: string,
   amount: string,
+  source?: string,
 ) {
   return {
     programId,
     parsed: {
       type: "transferChecked",
-      info: { mint, destination, authority, tokenAmount: { amount } },
+      info: { source, mint, destination, authority, tokenAmount: { amount } },
     },
   } as Record<string, unknown>;
 }
@@ -651,6 +654,93 @@ describe("ExactSvmScheme smart wallet fallback path", () => {
 
     expect(result.isValid).toBe(true);
     expect(result.payer).toBe(payer.address);
+  });
+
+  it.each([
+    { account: "readable", payer: "owner" },
+    { account: "unsupported", payer: "authority" },
+    { account: "unavailable", payer: "authority" },
+    { account: "missing", payer: "authority" },
+    { account: "too short", payer: "authority" },
+    { account: "wrong program", payer: "authority" },
+    { account: "wrong mint", payer: "authority" },
+  ])("settles a delegated transfer ($account source): $payer", async ({ account, payer }) => {
+    const { ExactSvmScheme } = await import("../../src/exact/facilitator/scheme");
+
+    const [feePayer, walletProgram, payTo, spender, owner, delegate, source] = await Promise.all(
+      Array.from({ length: 7 }, () => generateKeyPairSigner()),
+    );
+    mockAtaMap[payTo.address] = payTo.address;
+
+    const txBase64 = await buildSmartWalletPayload(
+      feePayer.address,
+      walletProgram.address,
+      spender.address,
+    );
+
+    const transfer = buildMockInnerTransfer(
+      TOKEN_PROGRAM,
+      USDC_DEVNET_ADDRESS,
+      payTo.address,
+      delegate.address,
+      "100000",
+      source.address,
+    );
+    const innerInstructions = [{ index: 0, instructions: [transfer] }];
+
+    const sourceAccount = new Uint8Array(TOKEN_ACCOUNT_LEN);
+    const sourceMint = account === "wrong mint" ? spender.address : USDC_DEVNET_ADDRESS;
+    sourceAccount.set(getAddressEncoder().encode(sourceMint as Address), 0);
+    sourceAccount.set(getAddressEncoder().encode(owner.address), 32);
+    const sourceData = account === "too short" ? sourceAccount.subarray(1) : sourceAccount;
+    const getAccountInfo = vi.fn().mockImplementation(async (address: string) => {
+      if (account === "unavailable") throw new Error("RPC unavailable");
+      if (account === "missing" || address !== source.address) return null;
+      return {
+        data: [Buffer.from(sourceData).toString("base64"), "base64"],
+        owner: account === "wrong program" ? walletProgram.address : TOKEN_PROGRAM,
+        lamports: 2039280n,
+      };
+    });
+
+    const mockSigner = {
+      getAddresses: vi.fn().mockReturnValue([feePayer.address]),
+      signTransaction: vi.fn().mockResolvedValue(txBase64),
+      simulateTransaction: vi.fn().mockResolvedValue(undefined),
+      sendTransaction: vi.fn().mockResolvedValue("mockSignature"),
+      confirmTransaction: vi.fn().mockResolvedValue(undefined),
+      getConfirmedTransactionInnerInstructions: vi.fn().mockResolvedValue({ innerInstructions }),
+      getTokenAccountBalance: vi.fn().mockResolvedValue(0n),
+      fetchAddressLookupTables: vi.fn().mockResolvedValue({}),
+      simulateTransactionWithInnerInstructions: vi.fn().mockResolvedValue({ innerInstructions }),
+      getAccountInfo: account === "unsupported" ? undefined : getAccountInfo,
+    };
+
+    const scheme = new ExactSvmScheme(mockSigner as never, undefined, {
+      enableSmartWalletVerification: true,
+      smartWalletAllowedPrograms: [walletProgram.address],
+    });
+    const requirements = {
+      scheme: "exact",
+      network: SOLANA_DEVNET_CAIP2,
+      asset: USDC_DEVNET_ADDRESS,
+      amount: "100000",
+      payTo: payTo.address,
+      maxTimeoutSeconds: 3600,
+      extra: { feePayer: feePayer.address },
+    };
+
+    const result = await scheme.settle(
+      {
+        x402Version: 2,
+        accepted: requirements,
+        payload: { transaction: txBase64 },
+      } as never,
+      requirements as never,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.payer).toBe(payer === "owner" ? owner.address : delegate.address);
   });
 
   it("verify rejects smart wallet transaction when required memo is missing", async () => {

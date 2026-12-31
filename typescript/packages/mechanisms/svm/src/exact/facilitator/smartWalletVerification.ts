@@ -18,6 +18,7 @@ import {
   type Transaction,
 } from "@solana/kit";
 import type { PaymentRequirements, VerifyResponse } from "@x402/core/types";
+import { decodeTokenAccount } from "../../payment-channels/tokenAccount";
 import type { FacilitatorSvmSigner, SvmInnerInstructionsResult } from "../../signer";
 import {
   checkTransactionV1Budget,
@@ -118,6 +119,7 @@ function assertLimit(name: string, value: number | undefined, min: number): void
 export type TransferCheckedInfo = {
   programId: string;
   amount: bigint;
+  source?: string;
   mint: string;
   destination: string;
   authority: string;
@@ -455,6 +457,7 @@ export function extractTransfersFromInnerInstructions(
         transfers.push({
           programId,
           amount: BigInt(amountStr),
+          source: info.source as string | undefined,
           mint: String(info.mint ?? ""),
           destination: String(info.destination ?? ""),
           authority: String(info.authority ?? info.owner ?? ""),
@@ -485,12 +488,13 @@ export function extractTransfersFromInnerInstructions(
         1,
         true,
       );
+      const source = accountKeys[accounts[0]];
       const mint = accountKeys[accounts[1]];
       const destination = accountKeys[accounts[2]];
       const authority = accountKeys[accounts[3]];
-      if (!mint || !destination || !authority) continue;
+      if (!source || !mint || !destination || !authority) continue;
 
-      transfers.push({ programId, amount, mint, destination, authority });
+      transfers.push({ programId, amount, source, mint, destination, authority });
     }
   }
 
@@ -521,6 +525,7 @@ export function extractTopLevelTransfers(
     transfers.push({
       programId: progId,
       amount,
+      source: accts[0].address.toString(),
       mint: accts[1].address.toString(),
       destination: accts[2].address.toString(),
       authority: accts[3].address.toString(),
@@ -549,6 +554,40 @@ export type SmartWalletVerifyResult = VerifyResponse & {
   /** With splits: transfers invoked at the top level (no CPI to re-confirm). */
   topLevelTransfers?: TransferCheckedInfo[];
 };
+
+/**
+ * Resolves the wallet whose tokens a transfer spends: the owner of its source
+ * token account. The transfer authority differs from it when the owner has
+ * delegated the account, e.g. to an allowance program. This is the
+ * owner at verification time, not at transfer time.
+ *
+ * @param signer - Facilitator signer whose RPC reads the source account
+ * @param transfer - Matched transfer
+ * @param network - CAIP-2 network identifier
+ * @returns The source account's owner, or the transfer authority when the account cannot be read
+ *   or is not a token account of the transfer's program and mint
+ */
+async function resolveTransferPayer(
+  signer: FacilitatorSvmSigner,
+  transfer: TransferCheckedInfo,
+  network: string,
+): Promise<string> {
+  if (!signer.getAccountInfo || !transfer.source) return transfer.authority;
+  try {
+    const account = await signer.getAccountInfo(transfer.source, network, {
+      commitment: "confirmed",
+      encoding: "base64",
+    });
+    if (!account || account.owner !== transfer.programId) return transfer.authority;
+    const encoded = Array.isArray(account.data) ? account.data[0] : account.data;
+    const data = new Uint8Array(Buffer.from(encoded, "base64"));
+    const tokenAccount = decodeTokenAccount(data);
+    return tokenAccount?.mint === transfer.mint ? tokenAccount.owner : transfer.authority;
+  } catch {
+    // The payer is informational; a failed read must not reject a valid payment.
+    return transfer.authority;
+  }
+}
 
 /**
  * Full smart wallet verification pipeline.
@@ -729,7 +768,7 @@ export async function verifySmartWalletTransaction(
     }
     return {
       isValid: true,
-      payer: matched[0].authority,
+      payer: await resolveTransferPayer(signer, matched[0], requirements.network),
       matchedTransfers: matched,
       topLevelTransfers,
     };
@@ -793,7 +832,7 @@ export async function verifySmartWalletTransaction(
 
   return {
     isValid: true,
-    payer: matchingTransfers[0].authority,
+    payer: await resolveTransferPayer(signer, matchingTransfers[0], requirements.network),
     matchedTransfer: matchingTransfers[0],
   };
 }
