@@ -334,9 +334,7 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 // handlePaymentError handles payment error responses
 func handlePaymentError(c echo.Context, response *x402http.HTTPResponseInstructions) error {
 	// Set headers
-	for key, value := range response.Headers {
-		c.Response().Header().Set(key, value)
-	}
+	x402http.ApplyPaymentResponseHeaders(c.Response().Header(), response.Headers)
 
 	// Send response body
 	contentType := response.Headers["Content-Type"]
@@ -409,9 +407,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 						result.PaymentPayload,
 						origWriter.Header(),
 					)
-					for key, value := range headers {
-						origWriter.Header().Set(key, value)
-					}
+					x402http.ApplyPaymentResponseHeaders(origWriter.Header(), headers)
 					panic(rec)
 				}
 			}()
@@ -435,9 +431,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 			result.PaymentPayload,
 			origWriter.Header(),
 		)
-		for key, value := range headers {
-			origWriter.Header().Set(key, value)
-		}
+		x402http.ApplyPaymentResponseHeaders(origWriter.Header(), headers)
 		return err
 	}
 
@@ -453,9 +447,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 			result.PaymentPayload,
 			capture.Header(),
 		)
-		for key, value := range headers {
-			origWriter.Header().Set(key, value)
-		}
+		x402http.ApplyPaymentResponseHeaders(origWriter.Header(), headers)
 		// Write captured error response
 		origWriter.WriteHeader(capture.statusCode)
 		_, _ = origWriter.Write(capture.body.Bytes())
@@ -481,9 +473,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 	if !settleResult.Success {
 		x402http.RestoreHeaders(origWriter.Header(), preHandlerHeaders)
 		// Always set PAYMENT-RESPONSE header on settlement failure
-		for key, value := range settleResult.Headers {
-			origWriter.Header().Set(key, value)
-		}
+		x402http.ApplyPaymentResponseHeaders(origWriter.Header(), settleResult.Headers)
 		switch {
 		case config.ErrorHandler != nil:
 			errorReason := settleResult.ErrorReason
@@ -500,9 +490,7 @@ func handlePaymentVerified(c echo.Context, next echo.HandlerFunc, server *x402ht
 	}
 
 	// Add settlement headers
-	for key, value := range settleResult.Headers {
-		origWriter.Header().Set(key, value)
-	}
+	x402http.ApplyPaymentResponseHeaders(origWriter.Header(), settleResult.Headers)
 	origWriter.Header().Set("Cache-Control", x402http.WithPrivateCacheControl(origWriter.Header().Get("Cache-Control")))
 
 	// Call settlement handler if configured
