@@ -29,7 +29,11 @@ export interface BatchOperationStore {
     requestId: string,
     ceiling: bigint,
   ): Promise<{ created: boolean; operation: BatchOperation }>;
-  /** Atomically mark a reservation completed so the request cannot be reused. */
+  /**
+   * Atomically mark a reservation completed so the request cannot be reused.
+   * Called after the charge is committed to the channel store. If it fails, the
+   * charge stands and the operation stays reserved until it is reconciled.
+   */
   complete(operation: Extract<BatchOperation, { status: "completed" }>): Promise<void>;
   /** End failed or canceled work while retaining the consumed request id. */
   release(channelId: string, requestId: string): Promise<void>;

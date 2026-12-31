@@ -57,6 +57,7 @@ type ChannelState struct {
 }
 
 // ChannelStore persists channel records. Update is atomic per channel.
+// Update may run the updater again after a write conflict, so an updater must not write to another store.
 // List is optional: a store that only serves requests does not implement channelLister.
 type ChannelStore interface {
 	Get(channelID string) (*ChannelState, error)
@@ -116,6 +117,9 @@ type BatchOperationStore interface {
 	// Reserve atomically creates a request reservation unless the operation already exists.
 	// An existing operation is returned unchanged, whatever its ceiling; the scheme rejects the reuse.
 	Reserve(channelID, requestID string, ceiling uint64) (ReserveResult, error)
+	// Complete atomically marks a reservation completed so the request cannot be reused.
+	// It is called after the charge is committed to the channel store. If it fails, the
+	// charge stands and the operation stays reserved until it is reconciled.
 	Complete(operation BatchOperation) error
 	Release(channelID, requestID string) error
 }
