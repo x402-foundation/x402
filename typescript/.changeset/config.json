@@ -12,6 +12,7 @@
       "@x402/base",
       "@x402/avm",
       "@x402/aptos",
+      "@x402/bsv",
       "@x402/cardano",
       "@x402/casper",
       "@x402/stellar",
