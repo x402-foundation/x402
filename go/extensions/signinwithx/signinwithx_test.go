@@ -250,6 +250,8 @@ func TestNormalizeConfiguredOrigin(t *testing.T) {
 		want   string
 	}{
 		{name: "path", origin: "https://api.example.com/profile", want: "must not include a path, query, or fragment"},
+		{name: "query", origin: "https://api.example.com?x=1", want: "must not include a path, query, or fragment"},
+		{name: "fragment", origin: "https://api.example.com#frag", want: "must not include a path, query, or fragment"},
 		{name: "invalid url", origin: "not-a-url", want: "not a valid URL"},
 		{name: "ftp", origin: "ftp://api.example.com", want: "must use http or https"},
 		{name: "credentials", origin: "https://user:pass@api.example.com", want: "must not include credentials"},

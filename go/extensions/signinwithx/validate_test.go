@@ -28,21 +28,3 @@ func TestNormalizeConfiguredOriginCanonicalizesHost(t *testing.T) {
 		}
 	}
 }
-
-func TestNormalizeConfiguredOriginRejects(t *testing.T) {
-	cases := []string{
-		"",
-		"api.example.com",
-		"ftp://api.example.com",
-		"https://user:pass@api.example.com",
-		"https://api.example.com/path",
-		"https://api.example.com?x=1",
-		"https://api.example.com#frag",
-	}
-
-	for _, c := range cases {
-		if _, err := normalizeConfiguredOrigin(c); err == nil {
-			t.Errorf("normalizeConfiguredOrigin(%q) returned nil error, want failure", c)
-		}
-	}
-}
